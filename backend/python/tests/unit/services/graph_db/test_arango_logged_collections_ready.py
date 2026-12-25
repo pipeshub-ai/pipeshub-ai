@@ -15,6 +15,7 @@ def _provider(index_results: list[bool]) -> ArangoHTTPProvider:
     p.http_client = MagicMock()
     p.http_client.collection_exists = AsyncMock(return_value=True)
     p.http_client.ensure_persistent_index = AsyncMock(side_effect=index_results)
+    p.http_client.ensure_ttl_index = AsyncMock()           # the record values' tombstone TTL index
     return p
 
 

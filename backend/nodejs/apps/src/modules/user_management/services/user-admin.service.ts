@@ -3,7 +3,7 @@ import {
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import { Logger } from '../../../libs/services/logger.service';
-import { isValidId } from '../../../libs/repositories/ids';
+import { idOf, isValidId } from '../../../libs/repositories/ids';
 import {
   createUnitOfWork,
   unitsAreAtomic,
@@ -74,14 +74,14 @@ function addValidObjectId(ids: Set<string>, value: unknown): void {
 }
 
 /**
- * Live role of an active (not deleted) user in the org, or null when there is none.
+ * Live role and kind of an active (not deleted) user in the org, or null when there is none.
  * Based on User.role (admin groups are no longer supported). Invalid ids return null
  * instead of throwing CastError.
  */
-export const getActiveUserOrgRole = async (
+export const getActiveUserOrgStanding = async (
   userId: string,
   orgId: string,
-): Promise<UserRole | null> => {
+): Promise<{ role: UserRole; kind: 'person' | 'service' } | null> => {
   if (!isValidId(userId) || !isValidId(orgId)) {
     return null;
   }
@@ -101,10 +101,17 @@ export const getActiveUserOrgRole = async (
   // Clamped rather than refused: this answers "what is this caller", and the
   // caller may legitimately be a service account.
   if (user.kind === 'service') {
-    return 'member';
+    return { role: 'member', kind: 'service' };
   }
-  return user.role === 'admin' ? 'admin' : 'member';
+  return { role: user.role === 'admin' ? 'admin' : 'member', kind: 'person' };
 };
+
+/** Live role of an active (not deleted) user in the org, or null when there is none. */
+export const getActiveUserOrgRole = async (
+  userId: string,
+  orgId: string,
+): Promise<UserRole | null> =>
+  (await getActiveUserOrgStanding(userId, orgId))?.role ?? null;
 
 /**
  * Org admin check based on User.role. Invalid ids return false (deny) instead of
@@ -114,6 +121,50 @@ export const isUserOrgAdmin = async (
   userId: string,
   orgId: string,
 ): Promise<boolean> => (await getActiveUserOrgRole(userId, orgId)) === 'admin';
+
+/** How long a turn waits for the stored role before it goes on without the measurement frames. */
+export const MEASUREMENT_ROLE_TIMEOUT_MS = 300;
+
+/**
+ * Whether a caller's `includeRetrievalContext` is honoured. The run's measurement frames carry per-call cache reads
+ * and writes, which tell when the same prompt was sent before, so they go to an org admin or a service account
+ * (evaluation clients run as one), never to a member. Both are read from the stored user record, never a role claim:
+ * a service account's OAuth client-credentials token names the account as the user and carries no claim of its own,
+ * and a claim on a token decides nothing. The frames are extra: a record that cannot be read within
+ * `MEASUREMENT_ROLE_TIMEOUT_MS` answers false, and the turn goes on without them.
+ */
+export const mayReceiveMeasurementFrames = async (
+  user: { userId?: unknown; orgId?: unknown } | undefined,
+): Promise<boolean> => {
+  if (user?.userId == null || user.orgId == null) return false;
+  // Some request paths carry the ids as ObjectIds.
+  const userId = idOf(user.userId);
+  const orgId = idOf(user.orgId);
+  if (!isValidId(userId) || !isValidId(orgId)) return false;
+  let timer: NodeJS.Timeout | undefined;
+  const unread = Symbol('unread');
+  try {
+    const standing = await Promise.race([
+      getActiveUserOrgStanding(userId, orgId),
+      new Promise<typeof unread>((resolve) => {
+        timer = setTimeout(() => {
+          resolve(unread);
+        }, MEASUREMENT_ROLE_TIMEOUT_MS);
+      }),
+    ]);
+    if (standing !== unread) {
+      return standing?.kind === 'service' || standing?.role === 'admin';
+    }
+  } catch {
+    // Read as not allowed below.
+  } finally {
+    clearTimeout(timer);
+  }
+  Logger.getInstance().warn('measurement_frames.dropped', {
+    reason: 'role_unread',
+  });
+  return false;
+};
 
 /**
  * Active org admin user IDs for notifications / internal APIs.

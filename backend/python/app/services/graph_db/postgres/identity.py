@@ -1228,10 +1228,13 @@ class IdentityMixin(PgBase):
         return out
 
     async def get_team_owner_removal_info(self, team_id: str, user_ids: list[str], transaction: str | None = None) -> dict[str, Any]:
-        rows = await self._id_rows("""/* pipeshub:graph.get_team_owner_removal_info */ SELECT array_agg(p.from_id) FILTER (WHERE p.from_coll = 'users' AND p.from_id = ANY($3::text[])) AS removing,
-              count(*) AS total FROM graph.edges p WHERE p.org_id = $1 AND p.coll = 'permission' AND p.to_coll = 'teams' AND p.to_id = $2 AND p.doc->>'role' = 'OWNER'""",
+        rows = await self._id_rows("""/* pipeshub:graph.get_team_owner_removal_info */ SELECT array_agg(DISTINCT u.id) FILTER (WHERE u.id = ANY($3::text[])) AS removing,
+              array_agg(DISTINCT u.id) FILTER (WHERE u.id = ANY($3::text[]) AND NOT (u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true')) AS inactive, count(DISTINCT u.id) FILTER (WHERE (u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true')) AS total
+              FROM graph.edges p JOIN graph.nodes u ON u.org_id = p.org_id AND u.coll = 'users' AND u.id = p.from_id
+              WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.to_coll = 'teams' AND p.to_id = $2 AND p.doc->>'role' = 'OWNER'""",
                                 [current_org_id(), team_id, list(user_ids)], transaction)
-        return {"owners_being_removed": list(rows[0]["removing"] or []), "total_owner_count": rows[0]["total"]}
+        return {"owners_being_removed": list(rows[0]["removing"] or []), "total_owner_count": rows[0]["total"],
+                "inactive_owners": list(rows[0]["inactive"] or [])}
 
     # ---- knowledge bases: the collection itself ------------------------------------------------------------------
     async def get_knowledge_base(self, kb_id: str, user_id: str, transaction: str | None = None) -> dict | None:
@@ -1259,7 +1262,9 @@ class IdentityMixin(PgBase):
             WHERE org_id = $1 AND coll = 'apps' AND id = $2 AND doc->>'type' = $4 RETURNING doc""", [org, kb_id, _j(clean), _KB], transaction, write=True)
         return _arango(_doc(rows[0]["doc"]), "apps") if rows else None
 
-    async def _get_kb_context_for_record(self, record_id: str, transaction: str | None = None) -> dict | None:
+    async def _get_kb_context_for_record(self, record_id: str, transaction: str | None = None, *,
+                                         raise_on_error: bool = False) -> dict | None:
+        """``raise_on_error`` changes nothing here: a failed read always raises."""
         rows = await self._id_rows("""/* pipeshub:graph.get_kb_context_for_record */ SELECT kb.id, kb.doc->>'name' AS name, kb.doc->>'orgId' AS org FROM graph.edges b
             JOIN graph.nodes kb ON kb.org_id = b.org_id AND kb.coll = 'apps' AND kb.id = b.to_id AND kb.doc->>'type' = $3
             WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'records' AND b.from_id = $2 ORDER BY kb.id LIMIT 1""", [current_org_id(), record_id, _KB], transaction)

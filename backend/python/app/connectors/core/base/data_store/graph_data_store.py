@@ -642,11 +642,14 @@ class GraphTransactionStore(TransactionStore):
             {"defaultKnowledgeBaseId": expected}, transaction=self.txn,
         )
 
-    async def lock_app_if_unchanged(self, connector_id: str, expected: dict) -> bool:
+    async def lock_app_if_unchanged(self, connector_id: str, expected: dict, *, write_back: bool = False) -> bool:
         """Whether the connector's app document still holds ``expected``. It is write-locked until this transaction ends,
-        so a sync cannot start between this check and the commit."""
+        so a sync cannot start between this check and the commit.
+
+        ``write_back`` writes ``expected`` again. ArangoDB skips an update without attributes, so a transaction that began
+        before another holder of the lock committed takes it all the same and goes on reading what was before."""
         return await self.graph_provider.update_node_fields_if_match(
-            connector_id, CollectionNames.APPS.value, {}, expected, transaction=self.txn,
+            connector_id, CollectionNames.APPS.value, expected if write_back else {}, expected, transaction=self.txn,
         )
 
     async def set_app_access_limit(self, connector_id: str, access_limit: str | None, permission_model: str | None) -> None:
@@ -2561,7 +2564,7 @@ _HARMLESS_WRITERS = frozenset({
     "replace_record_entity_relations", "replace_records_entity_relations",
     # which knowledge base a user calls their default: a field of the user node, never an edge or an access rule
     "name_default_knowledge_base",
-    # an empty write that only locks the app document
+    # a write that only locks the app document: empty, or of the values it was just compared with
     "lock_app_if_unchanged",
     # these two write the app document, and add its connector to `structural_connectors` themselves (they are not provider
     # methods, so `_CONNECTOR_WRITERS` cannot list them)

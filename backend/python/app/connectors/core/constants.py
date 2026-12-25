@@ -128,6 +128,9 @@ class ConnectorStateKeys:
     # The toggleSeq of the last turn-on whose appEnabled was published, written once the publish returned. A turn-on
     # retried while that one's publish is still out sees it lower than toggleSeq, and leaves the off markers alone.
     HANDED_OFF_SEQ = "handedOffSeq"
+    # When a switch-off for revoked credentials turned the connector off and its appDisabled event and owner notice are still
+    # owed. Written with isActive false, removed once both are out; the refresh scan delivers one older than its lease.
+    SWITCH_OFF_NOTICE_PENDING_AT = "switchOffNoticePendingAt"
     PENDING_FULL_SYNC = "pendingFullSync"
     # When a filter save narrowed what the connector syncs; the next full sync may delete more than usual.
     SCOPE_CHANGED_AT = "scopeChangedAt"

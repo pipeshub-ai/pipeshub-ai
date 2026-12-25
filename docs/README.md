@@ -43,5 +43,5 @@ In-repo design docs:
 
 Upgrading:
 
-- [Upgrading to 1.0: SAML and generic OAuth sign-in are removed](./deployment/upgrading-to-1.0-sign-in.md)
+- [Upgrading to 1.0: generic OAuth sign-in is removed, and SAML needs a license key](./deployment/upgrading-to-1.0-sign-in.md)
 - [Upgrading with `MONGO_AUTO_INDEX=false` — find and build the MongoDB indexes a release adds](./deployment/mongodb-indexes-before-upgrade.md)

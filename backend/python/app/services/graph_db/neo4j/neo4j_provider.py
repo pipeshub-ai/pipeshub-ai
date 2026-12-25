@@ -204,6 +204,7 @@ from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
 from app.services.featureflag.platform_settings import is_kh_scope_listing_enabled
 from app.services.graph_db import attr_rev, edge_effects
 from app.services.graph_db.attr_rev import STORE_SET_FIELDS
+from app.services.graph_db.common.active_user import cypher_active_user
 from app.services.graph_db.common.app_opens import (
     cypher_app_level,
     cypher_app_opens,
@@ -1406,6 +1407,27 @@ def repository_code_files_query(hint: str) -> str:
 
 # SEEK, not a scan of the index: right after a bulk load the planner has no statistics and takes an ordered scan with a filter (1,400 hits for 100 rows).
 _WAITING_PAGE_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"
+# The record index's change feed: a connector's records by the store's write clock, then id, read in the index's own order.
+_CHANGE_FEED_INDEX = "record_org_connector_changed"
+_CHANGE_FEED_HINT = "USING INDEX SEEK r:Record(orgId, connectorId, changedAt, id)"
+# A record's resolved values: the fixed property names written out, never one built from a value (a property key name is
+# database-wide). A unit test holds them equal to attr_rev.RESOLVED_VALUE_PROPERTIES.
+_RESOLVED_VALUES_SET = (
+    "r.rv_kw = row.v.rv_kw, r.rv_nk = row.v.rv_nk, r.rv_nv = row.v.rv_nv, r.rv_dk = row.v.rv_dk, r.rv_dv = row.v.rv_dv, "
+    "r.rv_unknown = row.v.rv_unknown, r.rv_draft = row.v.rv_draft, r.rv_extracted = row.v.rv_extracted, "
+    "r.rv_corrected = row.v.rv_corrected, r.rvFence = row.v.rvFence, r.rvHash = row.v.rvHash"
+)
+_RESOLVED_VALUES_MAP = ".rv_kw, .rv_nk, .rv_nv, .rv_dk, .rv_dv, .rv_unknown, .rv_draft, .rv_extracted, .rv_corrected, .rvFence, .rvHash"
+
+
+def _neo4j_resolved_values(values: dict[str, Any]) -> dict[str, Any]:
+    """``values`` as Neo4j stores them: a list property holds one type, so a number list with a float in it is all floats."""
+    out = dict(values)
+    for name in ("rv_nv", "rv_dv"):
+        numbers = out.get(name)
+        if numbers and any(isinstance(x, float) for x in numbers):
+            out[name] = [float(x) for x in numbers]
+    return out
 
 
 def stale_stage_states_query(hint: str) -> str:
@@ -1579,6 +1601,7 @@ _HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     "record_parked_flag": ("Record", ("connectorId", "indexingStatus", "parkedWhileOff", "id")),
     NEO4J_PENDING_INDEX_NAME: ("Record", ("connectorId", "sourceVersionPendingAt", "id")),
     _CONNECTOR_KEY_INDEX: ("Record", ("connectorId", "id")),
+    _CHANGE_FEED_INDEX: ("Record", ("orgId", "connectorId", "changedAt", "id")),
     _REPOSITORY_BLOCKS_INDEX: ("Block", ("orgId", "recordGroupId", "id")),
 }
 # The three seeks of ``get_waiting_split_page`` are asked by definition too: the same index under another name serves the hint.
@@ -2392,6 +2415,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         indexes.append(
             "CREATE INDEX record_org_id_key IF NOT EXISTS "
             "FOR (n:Record) ON (n.orgId, n.id)"
+        )
+
+        # COMPOSITE: the record index's change feed reads a connector's records past its cursor on (changedAt, id); id trails so a
+        # run of records sharing one changedAt is read in the index's order, not sorted.
+        indexes.append(
+            f"CREATE INDEX {_CHANGE_FEED_INDEX} IF NOT EXISTS "
+            "FOR (n:Record) ON (n.orgId, n.connectorId, n.changedAt, n.id)"
         )
 
 
@@ -15553,6 +15583,100 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                     op="delete_connector_sync_edges", connector_id=connector_id)
             return (0, False)
 
+    async def get_records_changed_since(self, org_id: str, connector_id: str, *, since_ms: int,
+                                        after: tuple[int, str] | None, limit: int) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_records_changed_since`: a seek of ``record_org_connector_changed`` from the larger of
+        ``since_ms`` and the cursor's time; the rest of the cursor is a filter after the seek, so the read stays one range. The projector
+        can wait a pass, so the read is a background one: ``GraphIndexNotReady`` while the index is not online, never a label scan."""
+        n = attr_rev.feed_page(limit)
+        after_at, after_key = (int(after[0]), str(after[1])) if after is not None else (None, None)
+        since = max(int(since_ms), after_at) if after_at is not None else int(since_ms)
+
+        def feed(using: str) -> str:
+            return f"""
+            MATCH (r:Record)
+            {using  # vocabulary: closed (the change feed's index hint constant, or "" for the unhinted twin)
+            }
+            WHERE r.orgId = $org_id AND r.connectorId = $connector_id AND r.changedAt >= $since
+              AND r.id IS NOT NULL  // a seek of a composite index needs a predicate on each of its properties; the cursor's is inside an OR
+              AND ($after_at IS NULL OR r.changedAt > $after_at OR r.id > $after_key)
+            RETURN r.id AS _key, r.attrRev AS attrRev, r.changedAt AS changedAt
+            ORDER BY r.orgId, r.connectorId, r.changedAt, r.id
+            LIMIT $limit
+            """
+
+        rows = await self._execute_hinted(
+            feed(_CHANGE_FEED_HINT), feed(""),
+            {"org_id": org_id, "connector_id": connector_id, "since": since, "after_at": after_at, "after_key": after_key, "limit": n},
+            None, index=_CHANGE_FEED_INDEX, background=True,
+        )
+        return [{"_key": r["_key"], "attrRev": r["attrRev"], "changedAt": r["changedAt"]} for r in rows]
+
+    async def get_connector_record_keys(self, org_id: str, connector_id: str, *, after_key: str | None,
+                                        limit: int) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_connector_record_keys`: a seek of ``record_connector_id_key`` in its own order, a background
+        read (``GraphIndexNotReady`` while the index is not online)."""
+        n = attr_rev.feed_page(limit)
+
+        def keys(using: str) -> str:
+            return f"""
+            MATCH (r:Record)
+            {using  # vocabulary: closed (the connector key index hint constant, or "" for the unhinted twin)
+            }
+            WHERE r.connectorId = $connector_id AND r.id > $after_key AND r.orgId = $org_id
+            RETURN r.id AS _key, r.attrRev AS attrRev, r.changedAt AS changedAt
+            ORDER BY r.connectorId, r.id
+            LIMIT $limit
+            """
+
+        rows = await self._execute_hinted(
+            keys(_CONNECTOR_KEY_HINT), keys(""),
+            {"org_id": org_id, "connector_id": connector_id, "after_key": after_key or "", "limit": n},
+            None, index=_CONNECTOR_KEY_INDEX, background=True,
+        )
+        return [{"_key": r["_key"], "attrRev": r["attrRev"], "changedAt": r["changedAt"]} for r in rows]
+
+    async def write_resolved_values(self, org_id: str, rows: Sequence[attr_rev.ResolvedValuesRow]) -> list[str]:
+        """See :meth:`IGraphDBProvider.write_resolved_values`: the fixed ``rv_*`` properties of the record node, set by a statement
+        without the bump. Each node's write lock is taken first, in id order, so the checks read the newest committed
+        ``attrRev`` and ``rvFence`` (a read takes no lock under read committed)."""
+        ordered = attr_rev.resolved_values_batch(rows)
+        if not ordered:
+            return []
+        payload = [{"k": row.key, "c": row.connector_id, "n": row.attr_rev, "v": _neo4j_resolved_values(row.stored())}
+                   for row in ordered]
+        written = await self.client.execute_query(
+            f"""
+            UNWIND $rows AS row
+            MATCH (r:Record {{id: row.k}})
+            WHERE r.orgId = $org_id AND r.connectorId = row.c
+            SET r.{_MATCH_LOCK} = true
+            REMOVE r.{_MATCH_LOCK}
+            WITH r, row
+            WHERE coalesce(r.attrRev, 0) = row.n AND (r.rvFence IS NULL OR r.rvFence <= row.v.rvFence)
+              AND (r.rvHash IS NULL OR r.rvHash <> row.v.rvHash OR r.rvFence % 4294967296 <> row.n)
+            SET {_RESOLVED_VALUES_SET}
+            RETURN r.id AS id
+            """,
+            parameters={"org_id": org_id, "rows": payload},
+        )
+        return [r["id"] for r in written or []]
+
+    async def read_resolved_values(self, org_id: str, keys: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.read_resolved_values`."""
+        if not keys:
+            return {}
+        rows = await self.client.execute_query(
+            f"""
+            UNWIND $keys AS k
+            MATCH (r:Record {{id: k}})
+            WHERE r.orgId = $org_id AND r.rvHash IS NOT NULL
+            RETURN r.id AS id, r.attrRev AS attrRev, r {{{_RESOLVED_VALUES_MAP}}} AS v
+            """,
+            parameters={"org_id": org_id, "keys": sorted(set(keys))},
+        )
+        return {r["id"]: dict(r["v"]) for r in rows or [] if attr_rev.current_values(dict(r["v"]), r["attrRev"])}
+
     async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int,
                                 after_row: str | None = None) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.read_deletion_log`: keyset on (deletedAt, elementId); ``rowId`` is the row's
@@ -17169,30 +17293,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             # Get record to determine connector type
             record = await self.get_document(record_id, CollectionNames.RECORDS.value)
+            # One answer for a record that is missing and one the caller cannot open.
+            refusal = {"success": False, "code": 404, "reason": f"Record not found: {record_id}"}
             if not record:
-                return {
-                    "success": False,
-                    "code": 404,
-                    "reason": f"Record not found: {record_id}"
-                }
-
-            if record.get("isDeleted"):
-                return {
-                    "success": False,
-                    "code": 400,
-                    "reason": "Cannot reindex deleted record"
-                }
-
-            if is_code_record(record):
-                return {
-                    "success": False,
-                    "code": 400,
-                    "reason": (
-                        "Records from GitHub and GitLab cannot be reindexed individually "
-                        "because they belong to a repository-wide code graph. "
-                        "Run a connector sync instead."
-                    ),
-                }
+                return refusal
 
             connector_name = record.get("connectorName", "")
             connector_id = record.get("connectorId", "")
@@ -17203,15 +17307,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # Get user
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
-                return {
-                    "success": False,
-                    "code": 404,
-                    "reason": f"User not found: {user_id}"
-                }
+                return refusal
 
             user_key = user.get('_key') or user.get('id')
             if not user_key:
-                return {"success": False, "code": 404, "reason": "User key not found"}
+                return refusal
 
             user_role = None
 
@@ -17219,7 +17319,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # No access answers as a missing record does, so the answer does not tell that the id exists.
             if origin == OriginTypes.UPLOAD.value:
                 # KB record - check KB permissions
-                kb_context = await self._get_kb_context_for_record(record_id)
+                kb_context = await self._get_kb_context_for_record(record_id, raise_on_error=True)
                 if not kb_context:
                     return {
                         "success": False,
@@ -17248,7 +17348,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     }
 
                 # Check if connector is enabled before allowing reindex
-                if connector_id:
+                if connector_id and not is_code_record(record):
                     connector_doc = await self.get_document(connector_id, CollectionNames.APPS.value)
                     if connector_doc and not connector_doc.get("isActive", False):
                         display_name = connector_doc.get("name", "connector")
@@ -17258,12 +17358,34 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                             "reason": f"The connector '{display_name}' is currently disabled. Enable it from Connector Settings and try again."
                         }
             else:
+                if record_id not in (await self.check_access(
+                    user_key, org_id, node_ids=[record_id],
+                )).node_ids:
+                    return refusal
                 return {
                     "success": False,
                     "code": 400,
                     "reason": f"Unsupported record origin: {origin}"
                 }
 
+            # After the access check: only a caller who may open the record is told its state.
+            if record.get("isDeleted"):
+                return {
+                    "success": False,
+                    "code": 400,
+                    "reason": "Cannot reindex deleted record"
+                }
+
+            if is_code_record(record):
+                return {
+                    "success": False,
+                    "code": 400,
+                    "reason": (
+                        "Records from GitHub and GitLab cannot be reindexed individually "
+                        "because they belong to a repository-wide code graph. "
+                        "Run a connector sync instead."
+                    ),
+                }
 
             # Create event data for router to publish
             try:
@@ -17387,34 +17509,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             # Get record group
             record_group = await self.get_document(record_group_id, CollectionNames.RECORD_GROUPS.value)
+            # One answer for a group that is missing and one the caller cannot open.
+            refusal = {"success": False, "code": 404, "reason": f"Record group not found: {record_group_id}"}
             if not record_group:
-                return {
-                    "success": False,
-                    "code": 404,
-                    "reason": f"Record group not found: {record_group_id}"
-                }
+                return refusal
 
             connector_id = record_group.get("connectorId", "")
             connector_name = record_group.get("connectorName", "")
-            if not connector_id or not connector_name:
-                return {
-                    "success": False,
-                    "code": 400,
-                    "reason": "Record group does not have a connector id or name"
-                }
 
             # Get user
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
-            if not user:
-                return {
-                    "success": False,
-                    "code": 404,
-                    "reason": f"User not found: {user_id}"
-                }
-
-            user_key = user.get('_key') or user.get('id')
+            user_key = (user or {}).get("_key") or (user or {}).get("id")
             if not user_key:
-                return {"success": False, "code": 404, "reason": "User key not found"}
+                return refusal
 
             try:
                 allowed = record_group_id in (await self.check_access(
@@ -17425,10 +17532,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                         op="reindex_record_group_records")
                 return {"success": False, "code": 500, "reason": action_failed("check access to this record group")}
             if not allowed:
+                return refusal
+
+            if not connector_id or not connector_name:
                 return {
                     "success": False,
-                    "code": 403,
-                    "reason": "You do not have access to this record group"
+                    "code": 400,
+                    "reason": "Record group does not have a connector id or name"
                 }
 
             # After the access check: the 409 names the connector.
@@ -17839,9 +17949,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def _get_kb_context_for_record(
         self,
         record_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict | None:
-        """Get KB context for a record."""
+        """Get KB context for a record. A failed read is None, or raises with ``raise_on_error``."""
         try:
             self.logger.debug(f"Finding KB context for record {record_id}")
 
@@ -17868,6 +17980,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return None
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_get_kb_context_for_record")
             return None
@@ -21417,6 +21531,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         except SchemaValidationError:
             raise
         except Exception as e:
+            if transaction:  # the caller owns the transaction: it handles the failure and logs it once
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="update_kb_permission")
             return {
                 "success": False,
@@ -21460,6 +21576,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return {"success": True}
 
         except Exception as e:
+            if transaction:  # the caller owns the transaction: it handles the failure and logs it once
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="remove_kb_permission")
             return {"success": False, "reason": str(e)}
 
@@ -23060,17 +23178,20 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def count_kb_owners(
         self,
         kb_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        besides: Sequence[str] = (),
     ) -> int:
-        """Count number of owners for a KB."""
+        """The active users who own the KB, less those of ``besides``."""
         try:
-            query = """
-            MATCH (u:User)-[p:PERMISSION {role: "OWNER"}]->(kb:App {id: $kb_id, type: "KB"})
+            query = f"""
+            MATCH (u:User)-[p:PERMISSION {{role: "OWNER"}}]->(kb:App {{id: $kb_id, type: "KB"}})
+            WHERE {cypher_active_user("u")} AND NOT u.id IN $besides
             RETURN count(DISTINCT u) as owner_count
             """
             results = await self.client.execute_query(
                 query,
-                parameters={"kb_id": kb_id},
+                parameters={"kb_id": kb_id, "besides": list(besides)},
                 txn_id=transaction
             )
             return results[0].get("owner_count", 0) if results else 0
@@ -32900,46 +33021,32 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None
     ) -> dict[str, Any]:
         """
-        Get information about owners being removed and total owner count for a team.
+        Get information about owners being removed and active owner count for a team.
         """
         try:
             team_label = collection_to_label(CollectionNames.TEAMS.value)
             user_label = collection_to_label(CollectionNames.USERS.value)
             permission_rel = edge_collection_to_relationship(CollectionNames.PERMISSION.value)
 
-            # Get owners being removed
+            # One statement, so each owner is active or not once: a second one could see an account's change that the first did not
             owners_query = f"""
             MATCH (u:{user_label})-[p:{permission_rel}]->(team:{team_label} {{id: $team_id}})
-            WHERE u.id IN $user_ids AND p.role = 'OWNER'
-            RETURN u.id as userId
+            WHERE p.role = 'OWNER'
+            RETURN DISTINCT u.id as userId, NOT {cypher_active_user("u")} as inactive
             """
 
             owners_result = await self.client.execute_query(
                 owners_query,
-                parameters={"team_id": team_id, "user_ids": user_ids},
-                txn_id=transaction
-            )
-
-            owners_being_removed = [r.get("userId") for r in owners_result]
-
-            # Get total owner count
-            count_query = f"""
-            MATCH (u)-[p:{permission_rel}]->(team:{team_label} {{id: $team_id}})
-            WHERE p.role = 'OWNER'
-            RETURN count(p) as count
-            """
-
-            count_result = await self.client.execute_query(
-                count_query,
                 parameters={"team_id": team_id},
                 txn_id=transaction
             )
 
-            total_owner_count = count_result[0].get("count", 0) if count_result else 0
+            named = [r for r in owners_result if r.get("userId") in user_ids]
 
             return {
-                "owners_being_removed": owners_being_removed,
-                "total_owner_count": total_owner_count
+                "owners_being_removed": [r.get("userId") for r in named],
+                "total_owner_count": sum(not r.get("inactive") for r in owners_result),
+                "inactive_owners": [r.get("userId") for r in named if r.get("inactive")],
             }
 
         except Exception:
@@ -32952,7 +33059,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None
     ) -> dict[str, Any]:
         """
-        Get team info, current permissions for specific users, and total owner count.
+        Get team info, current permissions for specific users, and active owner count.
         """
         try:
             team_label = collection_to_label(CollectionNames.TEAMS.value)
@@ -32973,11 +33080,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             team = team_result[0].get("team") if team_result else None
 
-            # Get current permissions for specific users
+            # The given users and every owner in one statement, as in get_team_owner_removal_info
             perms_query = f"""
             MATCH (u:{user_label})-[p:{permission_rel}]->(team:{team_label} {{id: $team_id}})
-            WHERE u.id IN $user_ids
-            RETURN u.id as userId, p.role as role
+            WHERE u.id IN $user_ids OR p.role = 'OWNER'
+            RETURN u.id as userId, p.role as role, NOT {cypher_active_user("u")} as inactive
             """
 
             perms_result = await self.client.execute_query(
@@ -32986,27 +33093,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 txn_id=transaction
             )
 
-            permissions = {r.get("userId"): r.get("role") for r in perms_result}
-
-            # Get total owner count
-            count_query = f"""
-            MATCH (u)-[p:{permission_rel}]->(team:{team_label} {{id: $team_id}})
-            WHERE p.role = 'OWNER'
-            RETURN count(p) as count
-            """
-
-            count_result = await self.client.execute_query(
-                count_query,
-                parameters={"team_id": team_id},
-                txn_id=transaction
-            )
-
-            owner_count = count_result[0].get("count", 0) if count_result else 0
+            named = [r for r in perms_result if r.get("userId") in user_ids]
+            owners = {r.get("userId"): r.get("inactive") for r in perms_result if r.get("role") == "OWNER"}
 
             return {
                 "team": team,
-                "permissions": permissions,
-                "owner_count": owner_count
+                "permissions": {r.get("userId"): r.get("role") for r in named},
+                "owner_count": sum(not inactive for inactive in owners.values()),
+                "inactive_owners": [r.get("userId") for r in named if r.get("role") == "OWNER" and r.get("inactive")],
             }
 
         except Exception:

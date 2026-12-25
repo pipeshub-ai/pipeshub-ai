@@ -367,10 +367,24 @@ async def test_one_team_its_members_search_and_the_removal_of_members(w: World) 
     assert await w.p.find_team_by_name(w.org, "  T1 ") == {"id": "t1", "name": "t1"}
     assert await w.p.find_team_by_name(w.org, "t1", exclude_team_id="t1") is None and await w.p.find_team_by_name(_org(), "t1") is None
     info = await w.p.get_team_owner_removal_info("t1", ["me", "ann"])
-    assert info == {"owners_being_removed": ["me"], "total_owner_count": 1}
+    assert info == {"owners_being_removed": ["me"], "total_owner_count": 1, "inactive_owners": []}
     gone = await w.p.delete_team_member_edges("t1", ["ann", "nobody"])
     assert [(e["from_id"], e["to_id"], e["role"]) for e in gone] == [("ann", "t1", "READER")]
     assert (await w.p.get_team_with_users("t1", w.org, "me"))["memberCount"] == 2
+
+
+async def test_only_active_users_count_as_a_teams_owners(w: World) -> None:
+    await member(w, "me", userId="uid-me", isActive=True)
+    await member(w, "off", userId="uid-off", isActive=True, isDisabled=True)
+    await member(w, "gone", userId="uid-gone", isActive=False)
+    await _team(w, "t1", owner="me")
+    for u in ("off", "gone"):
+        await w.edge("permission", ("users", u), ("teams", "t1"), type="USER", role="OWNER")
+    info = await w.p.get_team_owner_removal_info("t1", ["me", "off"])
+    assert (sorted(info["owners_being_removed"]), info["total_owner_count"], info["inactive_owners"]) == (["me", "off"], 1, ["off"])
+    roles = await w.p.get_team_permissions_and_owner_count("t1", ["me", "off", "gone"])
+    assert (roles["owner_count"], sorted(roles["inactive_owners"])) == (1, ["gone", "off"])
+    assert roles["permissions"] == {"me": "OWNER", "off": "OWNER", "gone": "OWNER"}
 
 
 async def test_a_team_is_a_grantee_of_the_access_check(w: World) -> None:

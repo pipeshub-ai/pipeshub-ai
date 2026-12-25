@@ -300,3 +300,17 @@ def test_la11_a_tools_full_name_is_always_named_after_its_server(namespace: str,
 
     assert may_name_tool_of(build_namespaced_tool_name(namespace, tool), namespace)
     assert not may_name_tool_of(build_namespaced_tool_name("other", tool), namespace)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+@pytest.mark.parametrize("first_use", [False, True], ids=["older-worker", "first-use"])
+async def test_la16_a_server_the_agent_may_not_use_is_neither_granted_nor_listed(
+    *, first_use: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unusable = AsyncMock(return_value=frozenset({"mcp-9"}))
+    monkeypatch.setattr("app.edition_config.unusable_agent_mcp_server_ids", unusable)
+    definition, listing = await _saved(first_use=first_use)
+    assert definition["mcpServers"] == []
+    listing.assert_not_awaited()
+    assert unusable.await_args is not None and unusable.await_args.kwargs["agent"]["_key"] == "agent-1"

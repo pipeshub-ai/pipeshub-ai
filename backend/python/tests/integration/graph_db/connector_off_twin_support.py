@@ -344,7 +344,7 @@ async def check_a_failed_mark_sends_no_app_disabled_event(world: World) -> None:
     await world.set_off({POLICY: "hide", "authType": "OAUTH"})
     service = _refresh_service(_FailsOnce(world.graph, "update_node_fields_if_match"))
 
-    async def consumer(connector_id: str) -> bool:
+    async def consumer(connector_id: str, **_numbered: object) -> bool:
         await world.graph.update_node(connector_id, CollectionNames.APPS.value, {"isActive": False})
         return True
     service._send_app_disabled_event = AsyncMock(side_effect=consumer)
@@ -531,7 +531,7 @@ def _striking_service(graph: Any) -> Any:  # noqa: ANN401
 
 
 def _consumer(graph: Any, sent: list) -> Any:  # noqa: ANN401
-    async def publish(connector_id: str) -> bool:
+    async def publish(connector_id: str, **_numbered: object) -> bool:
         sent.append(connector_id)
         await graph.update_node(connector_id, CollectionNames.APPS.value, {"isActive": False})   # the appDisabled consumer's write
         return True
@@ -598,7 +598,7 @@ async def check_a_sign_in_before_the_direct_write_leaves_it_on_and_tells_no_one(
 
     async def sign_in() -> None:
         await world.graph.update_node(app, apps, {REVOKED: None, "isAuthenticated": True})
-    b = _striking_service(_HookOn(world.graph, lambda updates: updates == {"isActive": False}, sign_in))
+    b = _striking_service(_HookOn(world.graph, lambda updates: updates.get("isActive") is False, sign_in))
     b._send_app_disabled_event = AsyncMock(return_value=False)
     trs = "app.connectors.core.base.token_service.token_refresh_service"
     with patch(f"{trs}.notify_connector_permissions_changed", new_callable=AsyncMock), patch(f"{trs}.log_deauthenticated") as deauthenticated:
@@ -611,9 +611,9 @@ async def check_a_sign_in_before_the_direct_write_leaves_it_on_and_tells_no_one(
 
 
 async def check_a_crash_between_the_statement_and_the_publish_is_finished_by_the_next_scan(world: World) -> None:
-    """A process dies after the switch-off statement and before its publish: the connector is signed out under the mark but still
-    on, and its owner was never told. A restarted process's scan finishes it (publishes, its consumer stops the connector) and tells
-    the owner."""
+    """A process dies after the switch-off statement and before it turns the connector off: the connector is signed out under the
+    mark but still on, and its owner was never told. A restarted process's scan finishes it (turns it off, publishes to stop the
+    sync) and tells the owner."""
     from unittest.mock import AsyncMock, patch
 
     from app.connectors.core.base.token_service.token_refresh_service import (
@@ -623,11 +623,10 @@ async def check_a_crash_between_the_statement_and_the_publish_is_finished_by_the
     app, apps = world.apps["off"], CollectionNames.APPS.value
     trs = "app.connectors.core.base.token_service.token_refresh_service"
     await world.set_off({POLICY: "hide", "authType": "OAUTH", "isActive": True, REVOKED: None})
-    b = _striking_service(world.graph)
-
-    async def die(_connector_id: str) -> bool:
+    async def die() -> None:
         raise _Crash
-    b._send_app_disabled_event = AsyncMock(side_effect=die)
+    b = _striking_service(_HookOn(world.graph, lambda updates: updates.get("isActive") is False, die))
+    b._send_app_disabled_event = AsyncMock(return_value=True)
     try:
         with patch(f"{trs}.notify_connector_permissions_changed", new_callable=AsyncMock):
             await b._switch_off(app, reason="refresh_token_invalid", rejected=RejectedCredential(refresh_token="new"))
@@ -693,3 +692,210 @@ async def check_a_reverted_off_restores_a_handoff_only_for_the_state_it_read(wor
     assert not await _revert_toggle(g, app, stored, "isActive", {ADMIN_OFF: stamp}, previous=True, written_at=stamp, logger=log, toggle_seq=seq)
     after = await g.get_document(app, apps)
     assert after["toggleSeq"] == later and after.get("isActive") is False and after.get(ADMIN_OFF) == stamp, after
+
+
+def _unfinished(world: World) -> dict[str, Any]:
+    return {POLICY: "hide", "authType": "OAUTH", "isActive": True, "isAuthenticated": False, REVOKED: world.now - HOUR_MS}
+
+
+async def check_a_sign_in_between_the_scan_read_and_its_finish_stops_nothing(world: World) -> None:
+    """Bus up. The scan reads an unfinished switch-off, then a sign-in lands before it finishes. The finish's write is refused (no
+    mark, signed in), so nothing is published: no consumer stops the reconnected connector, and no one is told."""
+    from unittest.mock import AsyncMock, patch
+
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    await world.set_off(_unfinished(world))
+
+    async def sign_in() -> None:
+        await world.graph.update_node(app, apps, {REVOKED: None, "isAuthenticated": True})
+    scanner, sent = _striking_service(_HookOn(world.graph, lambda updates: updates.get("isActive") is False, sign_in)), []
+    scanner._send_app_disabled_event = AsyncMock(side_effect=_consumer(world.graph, sent))
+    scanner._filter_authenticated_oauth_connectors = AsyncMock(return_value=[])
+    with patch("app.connectors.core.base.token_service.token_refresh_service.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await scanner._refresh_org_tokens(world.org)
+    stored = await world.graph.get_document(app, apps)
+    assert (stored.get("isAuthenticated"), stored.get("isActive"), stored.get(REVOKED)) == (True, True, None), stored
+    assert sent == []
+    scanner._notify_switched_off.assert_not_awaited()
+
+
+async def check_a_lagging_consumer_hears_one_switch_off(world: World, *, scans: int = 3) -> None:
+    """Bus up, but its consumer has not applied appDisabled yet (lag, or the consumer down). Scan after scan finds the same switch-off:
+    the first finish turns the connector off, so it is published and its owner told once, not once per scan."""
+    from unittest.mock import AsyncMock, patch
+
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    await world.set_off(_unfinished(world))
+    scanner = _striking_service(world.graph)
+    scanner._send_app_disabled_event = AsyncMock(return_value=True)  # taken by the bus, applied by no one
+    scanner._filter_authenticated_oauth_connectors = AsyncMock(return_value=[])
+    with patch("app.connectors.core.base.token_service.token_refresh_service.notify_connector_permissions_changed", new_callable=AsyncMock):
+        for _ in range(scans):
+            await scanner._refresh_org_tokens(world.org)
+    stored = await world.graph.get_document(app, apps)
+    assert (stored.get("isAuthenticated"), stored.get("isActive")) == (False, False) and stored.get(REVOKED) is not None, stored
+    assert (scanner._send_app_disabled_event.await_count, scanner._notify_switched_off.await_count) == (1, 1)
+
+
+async def check_two_scanners_finish_an_unfinished_switch_off_once(world: World, *, bus: bool, graph_b: Any = None) -> None:  # noqa: ANN401
+    """Two processes (``graph_b``: the second one's own connection to the store) scan the same unfinished switch-off at once, and scan
+    again while the consumer has not run (bus up: a stand-in that publishes and writes nothing). Only the scanner whose write turned
+    the connector off publishes and tells its owner."""
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    await world.set_off(_unfinished(world))
+    scanners = [_striking_service(world.graph), _striking_service(graph_b if graph_b is not None else world.graph)]
+    for scanner in scanners:
+        scanner._send_app_disabled_event = AsyncMock(return_value=bus)
+        scanner._filter_authenticated_oauth_connectors = AsyncMock(return_value=[])
+    with patch("app.connectors.core.base.token_service.token_refresh_service.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await asyncio.gather(*(scanner._refresh_org_tokens(world.org) for scanner in scanners))
+        await asyncio.gather(*(scanner._refresh_org_tokens(world.org) for scanner in scanners))
+    stored = await world.graph.get_document(app, apps)
+    assert (stored.get("isAuthenticated"), stored.get("isActive")) == (False, False) and stored.get(REVOKED) is not None, stored
+    assert sum(scanner._notify_switched_off.await_count for scanner in scanners) == 1
+    assert sum(scanner._send_app_disabled_event.await_count for scanner in scanners) == 1
+
+
+# The owed-notice marker (spelled out, as the gate's fields are): written with isActive false, removed once appDisabled and the
+# owner notice are both out; a scan takes over one older than the lease.
+PENDING = "switchOffNoticePendingAt"
+_TRS = "app.connectors.core.base.token_service.token_refresh_service"
+
+
+async def _switched_off_by_a_process_that_dies_at_the_publish(world: World) -> int:
+    """A strike's whole switch-off, by a process that dies as it publishes appDisabled: the off write landed with its marker, and
+    nothing was sent or told. Answers the marker."""
+    from unittest.mock import AsyncMock, patch
+
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    await world.set_off({POLICY: "hide", "authType": "OAUTH", "isActive": True, REVOKED: None, "toggleSeq": 3})
+    b = _striking_service(world.graph)
+
+    async def die(_connector_id: str, **_numbered: object) -> bool:
+        raise _Crash
+    b._send_app_disabled_event = AsyncMock(side_effect=die)
+    with contextlib.suppress(_Crash), patch(f"{_TRS}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await b._switch_off(app, reason="refresh_token_invalid", rejected=RejectedCredential(refresh_token="new"))
+    stored = await world.graph.get_document(app, apps)
+    assert (stored.get("isAuthenticated"), stored.get("isActive")) == (False, False) and stored.get(REVOKED) is not None, stored
+    assert isinstance(stored.get(PENDING), (int, float)), stored
+    b._notify_switched_off.assert_not_awaited()
+    return int(stored[PENDING])
+
+
+def _scanner(graph: Any, *, sent: list | None = None, told: Any = True) -> Any:  # noqa: ANN401
+    from unittest.mock import AsyncMock
+
+    scanner = _striking_service(graph)
+    scanner._send_app_disabled_event = AsyncMock(side_effect=_consumer(graph, sent)) if sent is not None else AsyncMock(return_value=True)
+    scanner._notify_switched_off = AsyncMock(side_effect=told) if isinstance(told, list) else AsyncMock(return_value=told)
+    scanner._filter_authenticated_oauth_connectors = AsyncMock(return_value=[])
+    return scanner
+
+
+async def _scan_at(world: World, clock: int, *scanners: Any) -> None:  # noqa: ANN401
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    with patch(f"{_TRS}.notify_connector_permissions_changed", new_callable=AsyncMock), patch(f"{_TRS}.get_epoch_timestamp_in_ms", return_value=clock):
+        await asyncio.gather(*(scanner._refresh_org_tokens(world.org) for scanner in scanners))
+
+
+async def check_a_switch_off_whose_process_died_at_the_publish_is_told_by_a_later_scan(world: World) -> None:
+    """The off write lands and the process dies as it publishes: the connector is off, its sync was never told to stop and its
+    owner never told. A restarted process's scan leaves it to its sender for the lease, then sends one appDisabled with the stored
+    toggle and one notice, and removes the marker; a later scan sends nothing."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        SWITCH_OFF_NOTICE_LEASE_MS,
+    )
+
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    pending = await _switched_off_by_a_process_that_dies_at_the_publish(world)
+    sent: list = []
+    restarted = _scanner(world.graph, sent=sent)
+    await _scan_at(world, pending + SWITCH_OFF_NOTICE_LEASE_MS - 1, restarted)
+    assert sent == []
+    await _scan_at(world, pending + SWITCH_OFF_NOTICE_LEASE_MS, restarted)
+    await _scan_at(world, pending + 2 * SWITCH_OFF_NOTICE_LEASE_MS + 1, restarted)
+    assert sent == [app]
+    restarted._send_app_disabled_event.assert_awaited_once_with(app, toggle_seq=3)
+    restarted._notify_switched_off.assert_awaited_once_with(app)
+    stored = await world.graph.get_document(app, apps)
+    assert PENDING not in stored and (stored.get("isAuthenticated"), stored.get("isActive")) == (False, False), stored
+
+
+async def check_a_sign_in_between_the_stop_and_the_scan_gets_no_late_notice(world: World) -> None:
+    """The off write lands and the process dies; the owner signs in before any scan. The sign-in's write (the registry's, as both
+    sign-in routes make it) removes the marker in its statement, so no scan sends an event or a notice."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        SWITCH_OFF_NOTICE_LEASE_MS,
+    )
+    from app.connectors.core.registry.connector_registry import (
+        ConnectorRegistry,
+    )
+
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    pending = await _switched_off_by_a_process_that_dies_at_the_publish(world)
+    registry = ConnectorRegistry.__new__(ConnectorRegistry)
+    registry.logger, registry._graph_provider, registry._collection_name = logging.getLogger("connector-off-twin"), world.graph, apps
+    assert await registry.update_connector_instance(
+        connector_id=app, updates={"isAuthenticated": True, REVOKED: None}, user_id=world.user_id, org_id=world.org, is_admin=True,
+        unset=(PENDING,),
+    )
+    stored = await world.graph.get_document(app, apps)
+    assert PENDING not in stored and stored.get("isAuthenticated") is True, stored
+    scanner = _scanner(world.graph)
+    await _scan_at(world, pending + SWITCH_OFF_NOTICE_LEASE_MS, scanner)
+    scanner._send_app_disabled_event.assert_not_awaited()
+    scanner._notify_switched_off.assert_not_awaited()
+    stored = await world.graph.get_document(app, apps)
+    assert (stored.get("isAuthenticated"), stored.get("isActive"), stored.get(REVOKED)) == (True, False, None), stored
+
+
+async def check_two_scanners_tell_an_owed_switch_off_once(world: World, *, graph_b: Any = None) -> None:  # noqa: ANN401
+    """Two processes (``graph_b``: the second one's own connection) scan the same owed notice past its lease at once, and again:
+    the marker moves by compare-and-set, so one of them sends the event and the notice."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        SWITCH_OFF_NOTICE_LEASE_MS,
+    )
+
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    pending = await _switched_off_by_a_process_that_dies_at_the_publish(world)
+    scanners = [_scanner(world.graph), _scanner(graph_b if graph_b is not None else world.graph)]
+    await _scan_at(world, pending + SWITCH_OFF_NOTICE_LEASE_MS, *scanners)
+    await _scan_at(world, pending + 3 * SWITCH_OFF_NOTICE_LEASE_MS, *scanners)
+    assert sum(s._send_app_disabled_event.await_count for s in scanners) == 1
+    assert sum(s._notify_switched_off.await_count for s in scanners) == 1
+    assert PENDING not in await world.graph.get_document(app, apps)
+
+
+async def check_a_failed_notice_keeps_the_marker_for_the_next_scan(world: World) -> None:
+    """The switch-off sends its event but its owner notice fails: the marker stays, and a scan past the lease tells the owner and
+    removes it."""
+    from unittest.mock import AsyncMock, patch
+
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        SWITCH_OFF_NOTICE_LEASE_MS,
+        RejectedCredential,
+    )
+
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    await world.set_off({POLICY: "hide", "authType": "OAUTH", "isActive": True, REVOKED: None})
+    b = _striking_service(world.graph)
+    b._send_app_disabled_event = AsyncMock(return_value=True)
+    b._notify_switched_off = AsyncMock(return_value=False)
+    with patch(f"{_TRS}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        assert await b._switch_off(app, reason="refresh_token_invalid", rejected=RejectedCredential(refresh_token="new")) is False
+    pending = (await world.graph.get_document(app, apps)).get(PENDING)
+    assert isinstance(pending, (int, float))
+    scanner = _scanner(world.graph)
+    await _scan_at(world, int(pending) + SWITCH_OFF_NOTICE_LEASE_MS, scanner)
+    scanner._notify_switched_off.assert_awaited_once_with(app)
+    assert PENDING not in await world.graph.get_document(app, apps)
