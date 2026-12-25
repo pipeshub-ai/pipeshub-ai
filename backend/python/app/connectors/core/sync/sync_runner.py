@@ -1467,6 +1467,19 @@ def _stop_cause(lease: SyncLease | None, coordinator: SyncCoordinator | None, *,
 
 _START_STATUS_TRIES = 3
 
+#: A run that could not record its start re-issues its served request at most this often per connector.
+_START_FAILED_REISSUE_EVERY_S = 600.0
+_START_FAILED_REISSUED_AT: dict[str, float] = {}
+
+
+def _may_reissue_after_failed_start(connector_id: str) -> bool:
+    now = time.monotonic()
+    last = _START_FAILED_REISSUED_AT.get(connector_id)
+    if last is not None and now - last < _START_FAILED_REISSUE_EVERY_S:
+        return False
+    _START_FAILED_REISSUED_AT[connector_id] = now
+    return True
+
 
 def _announce_sync_end(
     connector: "BaseConnector", connector_id: str, sync_type: str, outcome: SyncRunOutcome, *,
@@ -1627,7 +1640,7 @@ async def run_sync_task(
             platform_events.emit("connector.sync.start_not_recorded", connector=name if isinstance(name, str) else "unknown")
             if resync_served:
                 # Whether the write never landed or landed with every reply lost, the request this run was serving is not known to be served:
-                # it goes back (setting the flag is idempotent), so the finish or the stale repair still re-issues it.
+                # it goes back (setting the flag is idempotent), so the finalizer re-issues it (once per _START_FAILED_REISSUE_EVERY_S), and the stale repair does when the row is left running.
                 try:
                     await graph_provider.update_node(connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True})
                 except Exception as restore_error:
@@ -1852,10 +1865,11 @@ async def run_sync_task(
                     # Re-issued even after a stop: /sync/stop clears the flags before
                     # it stops anything, so a request still flagged now arrived after
                     # the stop -- a re-enable, say -- and dropping it left the
-                    # connector enabled and never synced. Not after a run that could not record its start: the store is refusing the
-                    # app document's writes, so the re-issued run fails the same way, seconds later, for as long as it does; the
-                    # flag stays set for the next scheduled run.
-                    None if start_failed else resync_spec,
+                    # connector enabled and never synced. After a run that could not record its start: at most once in
+                    # ``_START_FAILED_REISSUE_EVERY_S`` per connector (a store that refuses the app document's writes would fail the re-issued run
+                    # the same way, seconds later, for as long as it does; a start whose replies were all lost has nothing wrong, and a
+                    # connector with no schedule would otherwise keep the request until its next boot or manual run).
+                    None if start_failed and not _may_reissue_after_failed_start(connector_id) else resync_spec,
                     # Derived here, not in _finalize: that only receives the
                     # connector when it is also responsible for closing it.
                     getattr(

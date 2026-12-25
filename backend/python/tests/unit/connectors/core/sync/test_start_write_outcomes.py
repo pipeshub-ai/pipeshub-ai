@@ -93,3 +93,13 @@ async def test_a_committed_start_whose_replies_are_all_lost(monkeypatch) -> None
     submitted = await _run(g)
     print(f"LOSTREPLY submitted={len(submitted)} pendingResync={g.row.get('pendingResync')} status={g.row.get('status')} upserts={g.upserts}")
     assert g.row.get("pendingResync") is True or submitted, "the request this run was serving is lost: the run never started, the row is IDLE, the flag is gone"
+
+
+@pytest.mark.asyncio
+async def test_a_committed_start_whose_replies_are_all_lost_is_re_issued_by_the_finish_and_not_in_a_loop() -> None:
+    """The request goes back on the row and the finalizer re-issues it (a connector with no schedule would otherwise keep it until its next boot or
+    manual run); a second failed start of the same connector inside the window re-issues nothing (a store that refuses every write)."""
+    getattr(sr, "_START_FAILED_REISSUED_AT", {}).clear()
+    first = await _run(G(_base(), lose_reply=10))
+    second = await _run(G(_base(), lose_reply=10))
+    assert len(first) == 1 and second == []
