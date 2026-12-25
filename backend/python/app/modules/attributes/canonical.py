@@ -75,7 +75,13 @@ def canonical_epoch_ms(value: object) -> int | None:
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, (int, float)):
-        return int(value) if math.isfinite(value) else None
+        # An int past the float range (JSON text can carry one) is no date; math.isfinite raises on it, as float() does
+        # in canonical_number.
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:
+            return None
+        return int(value) if finite else None
     text = str(value).strip()
     if not text:
         return None

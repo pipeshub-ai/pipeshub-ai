@@ -140,6 +140,12 @@ def test_a_date_past_two_to_the_53_is_unreadable_and_the_record_still_projects()
     assert p.notes.unreadable_values == 2 and p.document.doc_hash
 
 
+def test_a_value_too_large_for_a_float_is_unknown_and_the_record_still_projects() -> None:
+    p = _project(_node(sourceAttributes={DUE.key: 10**400, POINTS.key: 10**400, TEAM.key: "Core"}))
+    assert p.rv.values["rv_dv"] == [] and p.rv.values["rv_nv"] == []
+    assert {DUE.key, POINTS.key} <= set(p.document.attributes["attr_unknown"]) and p.document.doc_hash
+
+
 def test_a_definition_flipped_to_row_only_changes_the_hash_at_the_same_fence() -> None:
     node = _node(sourceAttributes={TEAM.key: "Core"})
     before = _project(node)
