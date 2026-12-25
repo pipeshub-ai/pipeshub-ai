@@ -988,6 +988,31 @@ class TestSearchThatDidNotCoverEverything:
         assert "search again before saying it does not" in result
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("source_ids", "answers"),
+        [
+            (None, [{**_found(), "searchIncomplete": _INCOMPLETE, "storageIncomplete": True}]),
+            (["private-kb-app", "wiki"], [{**_found(), "searchIncomplete": _INCOMPLETE, "storageIncomplete": True}, _empty()]),
+        ],
+        ids=["one-search", "per-source"],
+    )
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_storage_loss_is_said_from_its_flag_when_another_gap_holds_the_notice(
+        self, mock_parse, source_ids, answers,
+    ) -> None:
+        """An answer keeps one searchIncomplete: storage that could not read some matches is read from the flag, so the
+        model is told even when the notice names another gap."""
+        from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE
+
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.side_effect = answers
+
+        result = await self._render(_state(retrieval), source_ids=source_ids)
+
+        assert "Top 1 block" in result
+        assert f"Note: {STORAGE_INCOMPLETE_MESSAGE} {self._INCOMPLETE}" in result
+
+    @pytest.mark.asyncio
     @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
     async def test_a_record_storage_could_not_read_while_the_context_was_built_reaches_the_model(self, mock_parse) -> None:
         """The search page was complete, but storage failed while its records were read for the answer: the model's
@@ -1416,84 +1441,74 @@ class TestExecuteSearchEntityFilters:
         assert parsed["result_count"] == 0
 
 
-    @pytest.mark.asyncio
-    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
-    async def test_an_empty_retry_keeps_the_first_searchs_incomplete_notice(self, mock_parse) -> None:
-        """The empty answer reported is the entity-filtered one, which storage left incomplete: a retry that found
-        nothing and says nothing of storage does not turn it into "No results found"."""
-        notice = "Some sources couldn't be read just now, so these results are incomplete."
-        retrieval = AsyncMock()
-        retrieval.search_with_filters.side_effect = [
-            {"status_code": 200, "searchResults": [], "virtual_to_record_map": {}, "searchIncomplete": notice,
-             "storageIncomplete": True},
-            {"status_code": 200, "searchResults": [], "virtual_to_record_map": {}},
-        ]
-        state = _entity_search_state(
-            retrieval, _kg_entity_id_filter_key={"t1": ("topics", "Context graph governance")},
-        )
-        parsed = json.loads(await execute_search(state, "context graph", entity_ids=["t1"]))
-        assert retrieval.search_with_filters.call_count == 2
-        assert parsed["status"] == "error" and parsed["message"].startswith(notice)
-
+    _INCOMPLETE = "1 of 2 parts of the search index could not be searched, so this search may have missed documents."
+    _TOPIC = {"t1": ("topics", "Context graph governance")}
+    _TWO_SOURCES = {"apps": ["private-kb-app", "wiki"], "kb": []}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("source_ids", "first_attempt", "said"),
+        [
+            (["private-kb-app", "wiki"], [_empty(), {"status_code": 503, "message": "Retrieval service unavailable"}],
+             "1 of the sources you named could not be searched"),
+            (None, [{**_empty(), "searchIncomplete": _INCOMPLETE}], _INCOMPLETE),
+        ],
+        ids=["a-source-answered-503", "part-of-the-index-was-not-searched"],
+    )
     @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
-    async def test_an_empty_answer_storage_left_incomplete_is_never_no_results(self, mock_parse) -> None:
-        """The structured flag alone says storage could not read matches; the tool does not need the words."""
-        retrieval = AsyncMock()
-        retrieval.search_with_filters.return_value = {
-            "status_code": 200, "searchResults": [], "virtual_to_record_map": {}, "storageIncomplete": True,
-        }
-        parsed = json.loads(await execute_search(_entity_search_state(retrieval), "context graph"))
-        assert parsed["status"] == "error"
-        assert parsed["message"].startswith("Some sources couldn't be read just now, so these results are incomplete.")
-
-    @pytest.mark.asyncio
-    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
-    async def test_a_retry_with_results_does_not_say_nothing_matched_where_storage_could_not_read(
-        self, mock_parse,
+    async def test_an_empty_retry_keeps_the_first_searchs_incomplete_notice(
+        self, mock_parse, source_ids, first_attempt, said,
     ) -> None:
+        """The empty answer reported is the entity-filtered one, which did not search everything: a retry without the
+        filter that found nothing and missed nothing does not turn it into "No results found"."""
         retrieval = AsyncMock()
-        retrieval.search_with_filters.side_effect = [
-            {"status_code": 200, "searchResults": [], "virtual_to_record_map": {}, "storageIncomplete": True},
-            {
-                "status_code": 200,
-                "searchResults": [{"virtual_record_id": "vr1", "block_index": 0}],
-                "virtual_to_record_map": {"vr1": {"id": "r1"}},
-            },
-        ]
-        state = _entity_search_state(
-            retrieval, _kg_entity_id_filter_key={"t1": ("topics", "Context graph governance")},
-        )
-        with patch(
-            "app.modules.retrieval.context.builder.get_flattened_results",
-            new_callable=AsyncMock,
-        ) as mock_flatten, patch(
-            "app.modules.retrieval.context.builder.enrich_records_with_graph_context",
-            new_callable=AsyncMock,
-        ), patch(
-            "app.modules.retrieval.context.renderer.build_message_content_array",
-        ) as mock_build_content, patch(
-            "app.agents.actions.knowledge_graph.ops.search.get_record_id_shortener_if_enabled",
-            return_value=None,
-        ), patch("app.agents.actions.knowledge_graph.ops.search.BlobStorage"), patch(
-            "app.modules.agents.record_escalation.build_candidates",
-        ) as mock_build_cands, patch(
-            "app.agents.actions.knowledge_graph.ops.search.dedupe_append_final_results",
-            side_effect=lambda old, new: old + new,
-        ):
-            mock_flatten.side_effect = _flatten_into(
-                {"vr1": {"id": "r1"}}, [{"virtual_record_id": "vr1", "block_index": 0}],
-            )
-            mock_build_content.return_value = ([[{"type": "text", "text": "Fallback content"}]], MagicMock())
-            plan = MagicMock()
-            plan.has_candidates = False
-            mock_build_cands.return_value = plan
-            result = await execute_search(state, "context graph", entity_ids=["t1"])
+        retrieval.search_with_filters.side_effect = [*first_attempt, *([_empty()] * len(first_attempt))]
+        state = _entity_search_state(retrieval, filters=self._TWO_SOURCES, _kg_entity_id_filter_key=self._TOPIC)
+        parsed = json.loads(await execute_search(state, "context graph", entity_ids=["t1"], source_ids=source_ids))
+        assert retrieval.search_with_filters.call_count == 2 * len(first_attempt)
+        assert parsed["status"] == "error" and said in parsed["message"]
+        assert parsed["message"] != "No results found"
 
-        assert "Fallback content" in result and "NOT limited to it" in result
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("source_ids", "first_attempt", "said"),
+        [
+            (["private-kb-app", "wiki"], [_empty(), {"status_code": 503, "message": "Retrieval service unavailable"}],
+             "1 of the sources you named could not be searched"),
+            (None, [{**_empty(), "searchIncomplete": _INCOMPLETE}], _INCOMPLETE.rstrip(".")),
+        ],
+        ids=["a-source-answered-503", "part-of-the-index-was-not-searched"],
+    )
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_a_retry_with_results_does_not_say_nothing_matched_inside_an_incomplete_entity_search(
+        self, mock_parse, source_ids, first_attempt, said,
+    ) -> None:
+        """A 503 from a source inside the entity filter is not "nothing matched there": the retry's results are shown
+        with a note that the entity search was incomplete."""
+        retrieval = AsyncMock()
+        retry = [_found(), *([_empty()] * (len(first_attempt) - 1))]
+        retrieval.search_with_filters.side_effect = [*first_attempt, *retry]
+        state = _entity_search_state(
+            retrieval, filters=self._TWO_SOURCES, _kg_entity_id_filter_key=self._TOPIC, final_results=[],
+        )
+        with contextlib.ExitStack() as stack:
+            for patcher in _RENDER_PATCHES:
+                stack.enter_context(patcher)
+            result = await execute_search(state, "context graph", entity_ids=["t1"], source_ids=source_ids)
+
+        assert "Enterprise pricing strategy 2026" in result and "NOT limited to it" in result
         assert "nothing matched inside" not in result
-        assert "couldn't be read" in result
+        assert "found nothing, but it was incomplete" in result and said in result
+
+    @pytest.mark.asyncio
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_a_503_inside_the_entity_filter_is_reported_and_never_retried_without_it(self, mock_parse) -> None:
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.return_value = {"status_code": 503, "message": "Retrieval service unavailable"}
+        state = _entity_search_state(retrieval, _kg_entity_id_filter_key=self._TOPIC)
+        parsed = json.loads(await execute_search(state, "context graph", entity_ids=["t1"]))
+        assert retrieval.search_with_filters.call_count == 1
+        assert parsed["status"] == "error" and parsed.get("status_code") == 503
 
 
 # ---------------------------------------------------------------------------

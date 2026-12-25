@@ -2577,7 +2577,7 @@ export interface UnindexedMatch {
 }
 
 export interface SearchResponse {
-  /** Absent when nothing was saved: `saveHistory: false`, or an empty answer storage left incomplete. */
+  /** Absent when nothing was saved: `saveHistory: false`, or a name-only answer storage left incomplete. */
   searchId?: string;
   searchResponse: {
     searchResults: SearchResultItem[];

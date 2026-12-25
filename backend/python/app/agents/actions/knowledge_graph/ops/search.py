@@ -471,7 +471,7 @@ def unresolved_entity_ids(state: "ChatState", entity_ids: list[str] | None) -> l
 
 def _with_gap(incomplete: str | None, answer: dict[str, Any]) -> str | None:
     """``incomplete`` joined with what ``answer`` could not search: its ``searchIncomplete``, and storage loss read from
-    the structured flag (an empty answer storage left incomplete may carry no ``searchIncomplete``)."""
+    the structured flag (an answer keeps one ``searchIncomplete``, which may name another gap)."""
     gap = incomplete or answer.get("searchIncomplete") or None
     if answer.get(degraded_notice.STORAGE_INCOMPLETE_FLAG) is True and not (gap or "").startswith(
         degraded_notice.STORAGE_INCOMPLETE_MESSAGE,
@@ -503,8 +503,9 @@ def _entity_notes(
         if filter_search_gap:
             # That search was incomplete: "nothing matched" is not known, and the model must not read it so.
             notes.append(
-                f"Note: the search inside the requested department/category/topic/language found nothing it could "
-                f"read ({filter_search_gap}), so these results are NOT limited to it.{scope_left}"
+                "Note: the search inside the requested department/category/topic/language found nothing, but it was "
+                f"incomplete ({filter_search_gap.rstrip('.')}), so a match inside it may still exist. These results are "
+                f"NOT limited to it.{scope_left}"
             )
         else:
             notes.append(
@@ -1289,7 +1290,11 @@ async def _execute_search(
             if fallback_results:
                 search_results, virtual_to_record_map = fallback_results, fallback_map
                 entity_filter_dropped = True
-                entity_search_gap = first_gaps[1]
+                first_failed, first_incomplete = first_gaps
+                entity_search_gap = "; ".join(filter(None, (
+                    f"{first_failed} of the sources you named could not be searched" if first_failed else None,
+                    first_incomplete,
+                ))) or None
                 if outside_dates_task is not None:
                     # The results shown dropped the entity filter, so the
                     # search without dates drops it too.
