@@ -134,7 +134,7 @@ jobs:
         # report. Shards 2 and 7 run their folder minus what the others name, so a new test file runs there.
         # scripts/test_permission_conformance_shards.py checks that every case runs exactly once; each shard checks its run against its
         # own collection, so no count is written here.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         include:
           # The graph-permissions suite ran in no workflow before; it includes the tests that a connector list never shows another
           # organization's connectors. Two of its slowest files run here, about half of it.
@@ -186,6 +186,8 @@ jobs:
               --ignore=tests/permissions/test_conformance_graph.py
               --ignore=tests/permissions/test_access_limit_nobody_gains.py
               --ignore=tests/permissions/test_access_limit_reach.py
+              --ignore=tests/permissions/test_explain.py
+              --ignore=tests/permissions/test_pinned_scope.py
             pytest_args: -p no:logging --timeout=3000
             allow: test_generation_paths::test_an_edge_another_transaction_removed_and_this_write_put_back_moves_the_generation[arango]
           # The Knowledge Hub conformance again with Neo4j browsing by the legacy browse (KH_BROWSE_MODE=legacy, the opt-out from the default
@@ -219,12 +221,19 @@ jobs:
             tests: tests/permissions/test_conformance_graph.py
             k: not withdrawn
             pytest_args: -p no:logging --timeout=3000
-          # The access limit over the generated worlds, out of shard 7, which it took past the limit (24 and 12 min on a slow runner)
+          # Out of shard 7, which they took past the limit: the access limit over the generated worlds (24 and 12 min on a slow runner)
           - shard: 12
             suite: tests.permissions
             tests: >-
               tests/permissions/test_access_limit_nobody_gains.py
               tests/permissions/test_access_limit_reach.py
+            pytest_args: -p no:logging --timeout=3000
+          # and the pinned scopes and the explanations (about 24 and 10 min on a slow runner)
+          - shard: 13
+            suite: tests.permissions
+            tests: >-
+              tests/permissions/test_pinned_scope.py
+              tests/permissions/test_explain.py
             pytest_args: -p no:logging --timeout=3000
     services:
       neo4j:
