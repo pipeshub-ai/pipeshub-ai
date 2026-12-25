@@ -568,6 +568,14 @@ def parse_source_attributes(raw: object) -> dict[str, Any] | None:
         return None
     return parsed if isinstance(parsed, dict) else None
 
+# What a replace or an indexing run changes on a stored record, by the key it is stored under.
+_CONTENT_FIELDS = {
+    "storage_document_id": "storageDocumentId", "size_in_bytes": "sizeInBytes", "md5_hash": "md5Checksum",
+    "external_revision_id": "externalRevisionId",
+}
+# What to read of a stored row for ``Record.keep_content_stored_since``.
+STORED_CONTENT_FIELDS = ("_key", "orgId", *_CONTENT_FIELDS.values())
+
 
 class Record(StampedOnce):
     # Core record properties
@@ -684,6 +692,10 @@ class Record(StampedOnce):
     hide_weburl: bool = Field(default=False, description="Flag indicating if web URL should be hidden")
     is_internal: bool = Field(default=False, description="Flag indicating if record is internal")
     is_placeholder: bool = Field(default=False, description="Stub parent created for a not-yet-synced or out-of-scope ancestor; reconciled when the real record syncs")
+    read_content: dict[str, Any] | None = Field(
+        default=None, exclude=True, repr=False,
+        description="Document id, size, checksum and revision as read from the store; None for a new object",
+    )
     push_origin: bool = Field(default=False, description="Created by an API push; indexing never fetches a remote image for it")
     # Digests of where the record lives and what it refers to (record_refs); a save whose digests did not change writes
     # no link fact. Internal: never returned by an API.
@@ -997,16 +1009,47 @@ class Record(StampedOnce):
             "trashed_external_record_id": record_doc.get("trashedExternalRecordId"),
         }
 
+    def keep_content_stored_since(self, stored: Mapping[str, Any]) -> None:
+        """Run before a record that was read back is saved: what nobody changed since the read is taken from the
+        stored row, so that a save does not undo a replace or an indexing run that happened in between."""
+        if self.read_content is None:
+            return
+        read = dict(self.read_content)
+        for name, key in _CONTENT_FIELDS.items():
+            if name not in read or getattr(self, name) != read[name]:
+                continue
+            value = stored.get(key)
+            # An old file has its size on the file document only.
+            if value is None and name == "size_in_bytes":
+                continue
+            setattr(self, name, value)
+            read[name] = value
+        self.read_content = read
+
+    def content_replaced(self) -> None:
+        """New content was put on this record: its save writes exactly what the caller sets. No checksum known so
+        far describes it, and a new size equal to the one that was read must not be taken for an unchanged one."""
+        self.md5_hash = None
+        self.read_content = None
+
     @staticmethod
-    def stored_content_from_arango(record_doc: dict) -> dict[str, Any]:
+    def stored_content_from_arango(record_doc: dict, *, file_size: int | None = None) -> dict[str, Any]:
         """Constructor kwargs for what a stored record says about its content, which every record type reads back:
         a typed record without them has no stored document to open, and saving it again empties them. Whoever puts
         new content on a record that was read sets or clears the size and checksum itself."""
+        document_id, checksum = record_doc.get("storageDocumentId"), record_doc.get("md5Checksum")
+        size = record_doc.get("sizeInBytes")
+        if size is None:
+            size = file_size
         return {
-            "storage_document_id": record_doc.get("storageDocumentId"),
-            "size_in_bytes": record_doc.get("sizeInBytes"),
-            "md5_hash": record_doc.get("md5Checksum"),
+            "storage_document_id": document_id,
+            "size_in_bytes": size,
+            "md5_hash": checksum,
             "push_origin": record_doc.get(PUSH_ORIGIN_FIELD) is True,
+            "read_content": {
+                "storage_document_id": document_id, "size_in_bytes": size, "md5_hash": checksum,
+                "external_revision_id": record_doc.get("externalRevisionId"),
+            },
         }
 
     @staticmethod
@@ -1218,9 +1261,8 @@ class FileRecord(Record):
             uploaded_by=arango_base_record.get("uploadedBy"),
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
             **Record.delete_state_from_arango(arango_base_record),
-            **Record.stored_content_from_arango(arango_base_record)
             # A file written before the record carried its own size keeps it on the file document.
-            | {"size_in_bytes": size if (size := arango_base_record.get("sizeInBytes")) is not None else arango_base_file_record.get("sizeInBytes")},
+            **Record.stored_content_from_arango(arango_base_record, file_size=arango_base_file_record.get("sizeInBytes")),
             **Record.dates_from_arango(arango_base_record),
             **Record.progress_state_from_arango(arango_base_record),
         )

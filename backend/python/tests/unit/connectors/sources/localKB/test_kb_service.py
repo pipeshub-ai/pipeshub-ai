@@ -4245,9 +4245,11 @@ class TestReplacedFileChecksum:
 
     async def test_replacing_a_file_clears_the_checksum(self) -> None:
         graph = AsyncMock()
-        graph.get_file_record_by_id = AsyncMock(return_value=MagicMock(
-            external_revision_id="1", source_timestamp_origin="UPLOAD", md5_hash="of-the-old-bytes",
-        ))
+        graph.get_file_record_by_id = AsyncMock(return_value=FileRecord.from_arango_record({"isFile": True}, {
+            "_key": "r", "orgId": "o", "recordName": "n", "recordType": "FILE", "externalRecordId": "e",
+            "externalRevisionId": "1", "version": 0, "origin": "UPLOAD", "connectorName": "KB", "connectorId": "kb",
+            "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "md5Checksum": "of-the-old-bytes",
+        }))
         graph.get_document = AsyncMock(return_value={"recordName": "n"})
         processor = AsyncMock()
         svc = KnowledgeBaseService(MagicMock(), graph, MagicMock(), processor_for_kb=AsyncMock(return_value=processor))
