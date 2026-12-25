@@ -32,17 +32,10 @@
   "formatted-sql": 1
  },
  "graph/0014_keyed_record_lookups.py": {
-  "ban-drop-function": 1,
-  "formatted-sql": 2
- },
- "graph/0015_pending_virtual_record_index.py": {
-  "formatted-sql": 1
+  "ban-drop-function": 1
  },
  "graph/0016_stage_unheld_replacing_holders.py": {
   "ban-drop-function": 1
- },
- "graph/0017_weburl_lookups.py": {
-  "formatted-sql": 2
  },
  "graph/0018_hot_lookups_seek.py": {
   "ban-drop-function": 3
@@ -225,12 +218,6 @@
  "kg/0015_counts.sql": {
   "prefer-bigint-over-smallint": 2
  },
- "kg/0019_trash.py": {
-  "formatted-sql": 4
- },
- "kg/0020_records_undecided.py": {
-  "formatted-sql": 1
- },
  "kg/0021_grant_only_changes.py": {
   "formatted-sql": 4
  },
@@ -327,15 +314,11 @@
   "ban-drop-function": 1
  },
  "retrieval/0005_term_frequencies.py": {
-  "ban-drop-function": 1,
-  "formatted-sql": 7
+  "ban-drop-function": 1
  },
  "retrieval/0005_term_frequencies.sql": {
   "prefer-bigint-over-int": 3,
   "prefer-bigint-over-smallint": 6
- },
- "retrieval/0006_member_keys.py": {
-  "formatted-sql": 1
  },
  "retrieval/0008_lexical_bounds.py": {
   "ban-drop-function": 1,
