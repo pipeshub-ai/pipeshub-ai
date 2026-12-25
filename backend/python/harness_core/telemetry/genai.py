@@ -70,11 +70,12 @@ def usage_attributes(usage: TokenUsage | None) -> dict[str, int | None]:
     """A model call's usage as span attributes; every value ``None`` (so not set) when the provider reported none."""
     if usage is None:
         return dict.fromkeys((INPUT_TOKENS, OUTPUT_TOKENS, CACHE_READ_INPUT_TOKENS, CACHE_CREATION_INPUT_TOKENS))
+    known = usage.cache_known  # an unknown cache count is left unset, never sent as a 0 (a miss)
     return {
         INPUT_TOKENS: usage.input_tokens,
         OUTPUT_TOKENS: usage.output_tokens,
-        CACHE_READ_INPUT_TOKENS: usage.cache_read_tokens,
-        CACHE_CREATION_INPUT_TOKENS: usage.cache_write_tokens,
+        CACHE_READ_INPUT_TOKENS: usage.cache_read_tokens if known else None,
+        CACHE_CREATION_INPUT_TOKENS: usage.cache_write_tokens if known else None,
     }
 
 

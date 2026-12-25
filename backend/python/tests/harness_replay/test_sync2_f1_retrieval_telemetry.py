@@ -27,6 +27,17 @@ DOCS = [
 ]
 
 
+
+@pytest.fixture(autouse=True)
+def measurement_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The measurement frames are an admin's: Node answers the caller's stored role as admin."""
+    from unittest.mock import AsyncMock
+
+    from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
+
+    answer = AsyncMock(return_value=CallerRole(CallerRoleStatus.VALID, role="admin"))
+    monkeypatch.setattr("app.api.middlewares.auth.fetch_caller_role", answer)
+
 def _spec(*, opted_in: bool, chat: bool = False) -> DriveSpec:
     route = {"route": CHAT_ROUTE, "chat_mode": "internal_search"} if chat else {}
     return DriveSpec(

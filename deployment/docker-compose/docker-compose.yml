@@ -5,10 +5,19 @@
 # Manual quick-start — env.template ships a working slim stack (Neo4j, Redis
 # Streams, Redis KV). Set the passwords in it, then start:
 #
-#   cp env.template .env && $EDITOR .env      # set SECRET_KEY (openssl rand -base64 32), NEO4J_PASSWORD
-#                                             # and MONGO_PASSWORD; with the sandbox profile, EGRESS_PROXY_COMPONENT_KEY
-#                                             # and SANDBOX_BROKER_COMPONENT_KEY too
+#   cp env.template .env && $EDITOR .env      # set every value listed below
 #   docker compose -p pipeshub-ai up -d
+#
+# env.template is hardened and runs the sandbox broker, so these must not be empty:
+#   SECRET_KEY                      openssl rand -base64 32
+#   NEO4J_PASSWORD, MONGO_PASSWORD, REDIS_PASSWORD
+#                                   openssl rand -hex 24 (one each)
+#   QDRANT_API_KEY                  openssl rand -hex 32
+#   EGRESS_PROXY_COMPONENT_KEY, SANDBOX_BROKER_COMPONENT_KEY
+#                                   openssl rand -base64 32 (one each)
+#   DOCKER_PROXY_BROKER_TOKEN       openssl rand -hex 32: the Docker socket proxy does not start without a credential
+# With SANDBOX_MODE=docker set DOCKER_PROXY_TOKEN (openssl rand -hex 32) as well. On Linux also set DOCKER_GID to
+# the output of: stat -c %g /var/run/docker.sock
 #
 # Do not pass COMPOSE_PROFILES on the command line: it replaces the value in
 # .env rather than adding to it, so a profile set there would be dropped.
@@ -443,6 +452,7 @@ services:
 
       # Security
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
+      # true hides members' emails from other users, in the API (Node) and in agent answers (Python).
       - HIDE_EMAIL=${HIDE_EMAIL:-}
 
       # Data of deleted organizations: "false" erases it after the waiting period, blank only logs it

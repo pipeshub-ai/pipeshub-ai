@@ -9,13 +9,13 @@
     "signature": "sha256:f50cb98aba8d81b09fc1a37c5caeb6b869ee290cc68a04d2d378c7bfed325d7c"
   },
   "/tools/knowledgegraph/find_records": {
-    "description": "sha256:0375e14b7b27f725249ada039b9ecb6399f60ce3b791408835232c273b8e75a1",
+    "description": "sha256:494fbd3c724a14a0d6b7249c053f589a1ee040761395a7651f9ab09d62c7c876",
     "display_name": "sha256:cbbb9b42208ce8450866fb41c258da6ef0177bda9318c5566595caa73347c540",
     "method": "sha256:d3053b042de263df0f6d364673b7d3c35edb7d2550ebeaf961b7e749fd0dd75d",
-    "parameters": "sha256:51135ab14557287874297e1f69d8ebb8a8514840dc365f015fb2cb6340f61d6e",
+    "parameters": "sha256:1c087a9a2df1baf77de7a1fa605969c22839a3fed27e5cffc24f5046df0087c2",
     "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
     "short_description": "sha256:303db2be2d9cfc3a0cb162d3a322a66211d6c4c751ac6f9a05740288d7b8bb10",
-    "signature": "sha256:6f640b7220a0b2fe154fb2e3de440990f89f0acd0e3d3d728c093cc4abc850bb"
+    "signature": "sha256:4e1bc1c06f4ffbd39082b1bbd8de1785b3b9ad10c025df6f0441adafe4838c06"
   },
   "/tools/knowledgegraph/find_records_by_entity": {
     "description": "sha256:8f01d4aaa5de09efb47ed2fe4140502e07e9f4445de3f1c306bc5cd780fce1d4",
