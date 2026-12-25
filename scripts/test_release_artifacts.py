@@ -94,13 +94,27 @@ class Preflight(Sandbox):
 
     def test_a_signed_reviewed_stable_release_passes(self) -> None:
         self.assertEqual(self.problems(), [])
-        self.assertEqual(self.problems(signing="key", public_key=True), [])
+        self.assertEqual(self.problems(signing="key", repository="o/r"), [])
 
     def test_a_stable_release_that_would_not_be_signed_is_refused(self) -> None:
         for kw in ({"signing": ""}, {"signing": "on"}, {"ref_type": "branch", "ref_name": "main"},
                    {"ref_name": "v1.3.0"}):
             with self.subTest(kw=kw):
                 self.assertTrue(self.problems(**kw))
+
+    def test_releases_of_this_repository_are_keyless_only(self) -> None:
+        # Installers already released verify keyless, so they would refuse a release signed with a key.
+        for repository in ("pipeshub-ai/pipeshub-ai", ""):
+            for version in ("1.4.0", "1.4.0-rc.1"):
+                with self.subTest(repository=repository, version=version):
+                    problems = self.problems(signing="key", repository=repository, version=version,
+                                             ref_name=f"v{version}")
+                    self.assertIn("signed both ways", " ".join(problems))
+        self.assertEqual(self.problems(signing="keyless", repository="pipeshub-ai/pipeshub-ai"), [])
+        done = self.signing_step(self.tagged_tree("1.4.0", "1.4.0"), signing="key",
+                                 repository="pipeshub-ai/pipeshub-ai")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("signed both ways", done.stdout)
 
     def test_an_environment_without_a_reviewer_is_refused(self) -> None:
         for environment in (None, {"message": "Not Found"}, {"protection_rules": []},
@@ -170,7 +184,8 @@ class Preflight(Sandbox):
                 self.assertIn("release-prepare", " ".join(problems))
 
     def signing_step(self, tree: Path, rulesets: list[dict[str, Any]] | None = RULED, environment: bool = True,
-                     ref_type: str = "tag", signing: str = "keyless") -> subprocess.CompletedProcess[str]:
+                     ref_type: str = "tag", signing: str = "keyless",
+                     repository: str = "o/r") -> subprocess.CompletedProcess[str]:
         found = json.dumps(REVIEWED if environment else {"message": "Not Found"})
         listed = "\n".join(str(n) for n in range(len(rulesets or [])))
         for n, ruleset in enumerate(rulesets or []):
@@ -182,7 +197,7 @@ class Preflight(Sandbox):
 esac""")
         return self.bash(step_script("release-publish.yml", "preflight", "Release signing is ready"), cwd=tree,
                          VERSION="1.4.0", PROMOTE="true", REF_TYPE=ref_type, REF_NAME="v1.4.0", SIGNING=signing,
-                         GITHUB_REPOSITORY="o/r", ENVIRONMENT_JSON=str(self.dir / "environment.json"),
+                         GITHUB_REPOSITORY=repository, ENVIRONMENT_JSON=str(self.dir / "environment.json"),
                          TAG_RULESETS_JSON=str(self.dir / "rulesets.json"))
 
     def test_the_workflow_step_fails_closed(self) -> None:
@@ -582,15 +597,12 @@ class TrustedRootAnchor(Sandbox):
         actual = hashlib.sha256((COMPOSE_DIR / "sigstore-trusted-root.json").read_bytes()).hexdigest()
         self.assertEqual((self.published(), pinned), (actual, actual))
 
-    def follow_the_guide(self, root: bytes, listed: str, key: str = "") -> subprocess.CompletedProcess[str]:
+    def follow_the_guide(self, root: bytes, listed: str) -> subprocess.CompletedProcess[str]:
         """The guide's commands, on a folder whose signed manifest lists the archive `listed`."""
         (block,) = [b for b in re.findall(r"(?ms)^```bash\n(.*?)^```", self.GUIDE.read_text(encoding="utf-8"))
                     if "cosign verify-blob" in b]
         script = (block.replace("<the SHA-256 above, from github.com>", self.published())
                   .replace("<version>", "1.4.0").replace("<arch>", "amd64"))
-        if key:
-            self.assertIn("\n# signer=(--key ", script)
-            script = re.sub(r"(?m)^# (signer=\(--key )[^)]*\)", rf"\g<1>{key})", script)
         folder = self.dir / "bundle"
         folder.mkdir(exist_ok=True)
         (folder / "sigstore-trusted-root.json").write_bytes(root)
@@ -621,34 +633,8 @@ class TrustedRootAnchor(Sandbox):
         self.assertNotIn("tar ", self.calls())
 
 
-class KeySignedReleases(Sandbox):
-    """RELEASE_SIGNING=key: operators verify with a public key they get from the repository at the release's tag."""
-
-    def test_the_committed_public_key_says_which_way_a_release_is_signed(self) -> None:
-        args = {"version": "1.4.0", "promote": True, "ref_type": "tag", "ref_name": "v1.4.0", "environment": REVIEWED,
-                "rulesets": RULED}
-        self.assertEqual(release.preflight(**args, signing="key", public_key=True), [])
-        self.assertEqual(release.preflight(**args, signing="keyless", public_key=False), [])
-        for signing, public_key in (("key", False), ("keyless", True)):
-            with self.subTest(signing=signing):
-                problems = release.preflight(**args, signing=signing, public_key=public_key)
-                self.assertIn(release.PUBLIC_KEY.as_posix(), " ".join(problems))
-
-    def test_the_guides_commands_verify_with_the_key_in_key_mode(self) -> None:
-        guide = TrustedRootAnchor("follow_the_guide")
-        guide.setUp()
-        self.addCleanup(guide.doCleanups)
-        genuine = (COMPOSE_DIR / "sigstore-trusted-root.json").read_bytes()
-        archive = "pipeshub-offline-1.4.0-amd64-deploy.tar.gz"
-        for key, wanted, unwanted in (("", "--certificate-identity-regexp", "--key"),
-                                      ("/k/release-cosign.pub", "--key /k/release-cosign.pub", "--certificate-")):
-            with self.subTest(key=key):
-                done = guide.follow_the_guide(genuine, archive, key)
-                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                (verified,) = [line for line in guide.calls().splitlines() if line.startswith("cosign verify-blob")]
-                self.assertIn(wanted, verified)
-                self.assertNotIn(unwanted, verified)
-                self.assertIn("--trusted-root sigstore-trusted-root.json", verified)
+class OwnSigningKey(Sandbox):
+    """PIPESHUB_IMAGE_PUBKEY: images or bundles someone mirrored and signed with their own key."""
 
     def test_the_installer_checks_a_key_signed_bundle_without_the_network(self) -> None:
         # Without --trusted-root, cosign fetches Sigstore's root over the network, with a key too.
@@ -660,19 +646,6 @@ class KeySignedReleases(Sandbox):
         self.assertIn("--key /k/release.pub", self.calls())
         self.assertIn("--trusted-root /r/root.json", self.calls())
         self.assertNotIn("--certificate-", self.calls())
-
-    def test_a_key_signed_bundle_is_checked_with_the_published_key_before_it_is_attached(self) -> None:
-        job = jobs("release-publish.yml")["offline-bundle"]
-        names = [step.get("name") for step in job["steps"]]
-        name = "Check the bundle with the published key"
-        self.assertLess(names.index(name), names.index("Attach the bundle to the release"))
-        step = job["steps"][names.index(name)]
-        self.assertEqual(step["if"], "vars.RELEASE_SIGNING == 'key'")
-        self.stub("cosign", "true")
-        done = self.bash(step["run"], VERSION="1.4.0", ARCH="amd64")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn(f"--key {release.PUBLIC_KEY.as_posix()}", self.calls())
-        self.assertIn("--trusted-root", self.calls())
 
 
 class SigningGuards(unittest.TestCase):

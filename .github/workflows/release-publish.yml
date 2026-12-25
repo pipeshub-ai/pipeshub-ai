@@ -749,8 +749,8 @@ jobs:
   # anything. Keyless: a Sigstore certificate naming this workflow at the
   # release tag, recorded in Rekor; no key exists to steal. It signs only for a
   # tag push once the owner has turned it on (repository variable
-  # RELEASE_SIGNING: keyless, or key for the vault-held key in the
-  # RELEASE_COSIGN_KEY secret), and waits for the release-signing environment's
+  # RELEASE_SIGNING: keyless; elsewhere also key, for the RELEASE_COSIGN_KEY
+  # secret, which the preflight refuses for this repository), and waits for the release-signing environment's
   # reviewers: that approval is the owner's go-ahead for each release. Off, its
   # steps are no-ops and promotion goes ahead with unsigned images, as before.
   sign:
@@ -1570,19 +1570,6 @@ jobs:
           root="$(offline_bundle_trusted_root "$m")"
           test -n "$root"
           verify_offline_bundle_signature "$m" "$root"
-
-      # The command operators run: a missing or other key stops the release before the bundle is attached.
-      - name: Check the bundle with the published key
-        if: vars.RELEASE_SIGNING == 'key'
-        env:
-          VERSION: ${{ needs.resolve.outputs.version }}
-          ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          m="$RUNNER_TEMP/bundle/pipeshub-offline-${VERSION}-${ARCH}.manifest"
-          cosign verify-blob --offline --new-bundle-format --bundle "${m}.sigstore.json" \
-            --trusted-root deployment/docker-compose/sigstore-trusted-root.json \
-            --key docs/agent-harness-v2/guides/release-cosign.pub "$m"
 
       - name: Attach the bundle to the release
         env:

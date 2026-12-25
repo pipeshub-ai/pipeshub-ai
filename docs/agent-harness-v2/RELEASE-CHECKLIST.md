@@ -62,9 +62,7 @@ its check passes on the release commit.
      cannot read the bypass list, so check that by hand. Nor can it protect against a tag that drops the check: only
      the ruleset does that.
   2. Create the `release-signing` environment with a maintainer as required reviewer, then set the repository variable
-     `RELEASE_SIGNING=keyless` (or `key`, with `RELEASE_COSIGN_KEY`/`RELEASE_COSIGN_PASSWORD` from the vault, and its
-     public key committed as `guides/release-cosign.pub`; the preflight requires the file for `key` and refuses it for
-     `keyless`).
+     `RELEASE_SIGNING=keyless` (the preflight refuses `key` here).
   3. Push the release tag and approve the `sign` jobs. Check: `cosign verify pipeshubai/pipeshub-ai:<version>
      --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]'
      --certificate-oidc-issuer https://token.actions.githubusercontent.com` succeeds, and `image-digests.txt` is on

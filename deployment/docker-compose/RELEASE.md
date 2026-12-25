@@ -165,8 +165,11 @@ Verify, scan and sign take each image by the digest its build produced, and
 tag is published only by a run that signs. A run that finds its revision already
 published releases that image only with this workflow's signature and build
 provenance from a release tag; it does not sign or attest it again. If the check
-fails, find out who pushed the tag, then bump `PG_IMAGE_REV`. Changing
-`RELEASE_SIGNING` between `keyless` and `key` needs a new revision too.
+fails, find out who pushed the tag, then bump `PG_IMAGE_REV`.
+
+Releases of this repository are signed keyless only, and the preflight refuses
+`RELEASE_SIGNING=key`: installers already released verify keyless. Switching would
+need one release signed both ways, whose installer knows both.
 
 The GHCR copies, the chart, the digest list and the offline bundle are published
 only when every release tag holds the digest the run signed. A repeated
@@ -192,10 +195,6 @@ cosign verify ghcr.io/pipeshub-ai/charts/pipeshub-ai:<version> \
   --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
-
-That is for a keyless release, the default. For a key-signed one, replace both `--certificate-` options with
-`--key release-cosign.pub`, the file at `docs/agent-harness-v2/guides/release-cosign.pub` on github.com at the
-release's tag.
 
 Before unpacking an offline bundle's deploy archive on a host (the installer is inside it), follow
 [the air-gapped install guide](../../docs/agent-harness-v2/guides/air-gapped-install.md#docker-compose): it checks the
