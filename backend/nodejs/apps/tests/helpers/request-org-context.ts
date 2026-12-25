@@ -67,10 +67,10 @@ export function withRequestOrg<T extends object>(controller: T): T {
  * Mocha's `it` with each test body run as a request of `orgId` does: for files that call services directly, which act for
  * the org the request runs as. A file shadows the global with it: `const it = itAsOrg(ORG_ID)`.
  */
-export function itAsOrg(orgId: string): (title: string, fn: (this: Mocha.Context) => unknown) => Mocha.Test {
+export function itAsOrg(orgId: string, userId?: string): (title: string, fn: (this: Mocha.Context) => unknown) => Mocha.Test {
   return (title, fn) =>
     globalThis.it(title, function (this: Mocha.Context) {
-      return asRequestUser({ orgId }, () => fn.call(this))
+      return asRequestUser({ orgId, userId }, () => fn.call(this))
     })
 }
 

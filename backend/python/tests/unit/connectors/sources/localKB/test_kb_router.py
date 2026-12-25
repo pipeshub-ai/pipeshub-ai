@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from app.api.middlewares.token_policy import AuthTokenType
 from app.connectors.sources.localKB.api import kb_router as kb_router_module
 from app.connectors.sources.localKB.api.kb_router import (
     HTTP_INTERNAL_SERVER_ERROR,
@@ -19,6 +20,7 @@ from app.connectors.sources.localKB.api.kb_router import (
     kb_router,
 )
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
+from app.core import org_context
 
 
 def _make_app(kb_service_mock=None, kafka_service_mock=None, logger_mock=None):
@@ -538,9 +540,52 @@ class TestProjectScopeOnlyOnProjectKb:
         getattr(kb_svc, service_method).assert_not_awaited()
 
 
+def _service(*scopes: str, **claims: str) -> dict:
+    return {"orgId": "org1", "token_type": AuthTokenType.SCOPED.value, "scopes": list(scopes), **claims}
+
+
+@pytest.mark.parametrize(("user", "sent", "by_project"), [
+    (None, {}, False), (None, {"byProject": "yes"}, False), (_service("project-files:grant", userId="user1"), {"byProject": True}, True)])
+def test_a_grant_is_the_projects_only_with_its_service_token(user, sent, by_project) -> None:
+    method, path, body, service_method = TestProjectScopeOnlyOnProjectKb.CALLS[1][:4]
+    app, kb_svc, _k = _make_app(user=user)
+    called = AsyncMock(return_value=TestProjectScopeOnlyOnProjectKb.OK[service_method])
+    setattr(kb_svc, service_method, called)
+    assert TestClient(app).request(method, path, json={**body, **sent}).status_code == 200
+    assert (called.await_args.kwargs["by_project"], called.await_args.kwargs["requester_id"]) == (by_project, "user1")
+
+
+@pytest.mark.parametrize(("user", "sent"), [
+    (None, {"byProject": True}),
+    (_oauth("project:write"), {"byProject": True}),
+    (_service("project-files:grant", userId="user1"), {}),
+    (_service("principal:erase", userId="user1"), {"byProject": True}),
+    (_service("principal:erase"), {"byProject": True}),
+])
+def test_no_other_call_is_the_projects(user, sent) -> None:
+    app, kb_svc, _k = _make_app(user=user)
+    app.state.graph_provider.get_document = AsyncMock(return_value={"id": "kb1", "orgId": "org1", "isHidden": True})
+    with org_context.for_org("org1", job="test"):
+        answer = TestClient(app).post("/api/v1/kb/kb1/permissions", json={"userIds": ["u1"], "teamIds": [], "role": "OWNER", **sent})
+    assert answer.status_code == 403
+    kb_svc.create_kb_permissions.assert_not_awaited()
+    kb_svc.give_project_files_to_owner.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("change", "status"), [
+    ({}, 200), ({"role": "WRITER"}, 400), ({"userIds": ["u1", "u2"]}, 400), ({"userIds": []}, 400), ({"teamIds": ["t1"]}, 400)])
+def test_without_a_user_only_the_owner_is_given_access(change, status) -> None:
+    app, kb_svc, _k = _make_app(user=_service("project-files:grant"))
+    kb_svc.give_project_files_to_owner = AsyncMock(return_value=TestProjectScopeOnlyOnProjectKb.OK["create_kb_permissions"])
+    body = {"userIds": ["u1"], "teamIds": [], "role": "OWNER", "byProject": True, **change}
+    assert TestClient(app).post("/api/v1/kb/kb1/permissions", json=body).status_code == status
+    assert [c.args for c in kb_svc.give_project_files_to_owner.await_args_list] == ([("kb1", "u1")] if status == 200 else [])
+    kb_svc.create_kb_permissions.assert_not_awaited()
+
+
 @pytest.mark.parametrize(("sent", "by_project"), [({}, False), ({"byProject": True}, True), ({"byProject": "yes"}, False)])
-@pytest.mark.parametrize("method,path,body,service_method,_,__", TestProjectScopeOnlyOnProjectKb.CALLS[1:3])
-def test_a_change_is_the_projects_only_when_it_says_so(method, path, body, service_method, _, __, sent, by_project) -> None:
+def test_a_removal_is_the_projects_only_when_it_says_so(sent, by_project) -> None:
+    method, path, body, service_method = TestProjectScopeOnlyOnProjectKb.CALLS[2][:4]
     app, kb_svc, _k = _make_app()
     called = AsyncMock(return_value=TestProjectScopeOnlyOnProjectKb.OK[service_method])
     setattr(kb_svc, service_method, called)
@@ -552,7 +597,7 @@ def test_a_projects_grant_ends_before_its_caller_stops_waiting(monkeypatch) -> N
     monkeypatch.setattr(kb_router_module, "PROJECT_GRANT_SECONDS", 0.05)
     changed = AsyncMock()
     monkeypatch.setattr(kb_router_module, "notify_kb_records_changed", changed)
-    app, kb_svc, _k = _make_app()
+    app, kb_svc, _k = _make_app(user=_service("project-files:grant", userId="user1"))
     ended = []
 
     async def slow(**_: object) -> dict:
@@ -568,6 +613,8 @@ def test_a_projects_grant_ends_before_its_caller_stops_waiting(monkeypatch) -> N
     assert TestClient(app).post("/api/v1/kb/kb1/permissions", json={**body, "byProject": True}).status_code == 503
     assert ended == [True]
     changed.assert_awaited_once()      # part of it may be written
+    app, kb_svc, _k = _make_app()
+    kb_svc.create_kb_permissions = slow
     assert TestClient(app).post("/api/v1/kb/kb1/permissions", json=body).status_code == 200
 
 

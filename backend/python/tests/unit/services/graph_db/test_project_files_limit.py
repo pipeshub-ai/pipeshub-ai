@@ -33,5 +33,16 @@ def test_only_what_is_more_than_given_goes_or_is_lowered(held: HeldGrant, remove
 
 def test_the_last_owner_stays_until_the_named_one_has_a_grant() -> None:
     former = HeldGrant("former", USERS, "u-9", "OWNER")
-    assert limit_grants([former, HeldGrant("g", USERS, "u-8", "READER")], GIVES, []) == (["g"], [], 1)
-    assert limit_grants([former, OWNER], GIVES, []) == (["former"], [], 0)
+    assert limit_grants([former, HeldGrant("g", USERS, "u-8", "READER")], GIVES, []) == (["g"], [], 1, False)
+    assert limit_grants([former, OWNER], GIVES, []) == (["former"], [], 0, True)
+
+
+@pytest.mark.parametrize("held", [
+    HeldGrant("g", USERS, None, "OWNER"),
+    HeldGrant("g", ORGS, "org-1", "OWNER"),
+    HeldGrant("g", ORGS, None, "OWNER"),
+])
+def test_only_a_user_of_the_organization_is_kept_as_an_owner(held: HeldGrant) -> None:
+    former = HeldGrant("former", USERS, "u-9", "OWNER")
+    assert limit_grants([held], GIVES, []) == (["g"], [], 0, False)
+    assert limit_grants([held, former], GIVES, []) == (["g"], [], 1, False)

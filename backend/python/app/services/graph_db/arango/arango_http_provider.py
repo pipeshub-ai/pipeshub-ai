@@ -22203,7 +22203,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 {"lower": [{"ref": g.ref, "role": role} for g, role in limit.lower], "timestamp": timestamp,
                  "@permissions": CollectionNames.PERMISSION.value},
                 txn_id=transaction)
-        return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left}
+        return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left, "owned": limit.owned}
 
     @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["kb_id"])))
     async def remove_kb_permission(

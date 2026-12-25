@@ -95867,7 +95867,10 @@ paths:
                   ownersLeft:
                     type: integer
                     minimum: 0
-                    description: Other owners kept, as the named owner has no grant yet and a collection keeps an owner.
+                    description: Other users of the org kept as owners, as the named owner has no such grant yet.
+                  owned:
+                    type: boolean
+                    description: Whether the named owner holds the OWNER role.
         '400':
           description: The body doesn't say who may have access; nothing was changed
         '401':

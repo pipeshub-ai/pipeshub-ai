@@ -48,9 +48,9 @@ async function expectRejection(
 
 const ORG_ID = new mongoose.Types.ObjectId().toString();
 // The services act for the org the request runs as.
-const it = itAsOrg(ORG_ID);
-const OTHER_ORG_ID = new mongoose.Types.ObjectId().toString();
 const OWNER_ID = new mongoose.Types.ObjectId().toString();
+const it = itAsOrg(ORG_ID, OWNER_ID);
+const OTHER_ORG_ID = new mongoose.Types.ObjectId().toString();
 const PROJECT_ID = new mongoose.Types.ObjectId().toString();
 
 const CONNECTOR_BACKEND = 'http://localhost:8088';
@@ -92,6 +92,12 @@ function teamMember(role: 'editor' | 'viewer'): { member: any; id: string } {
     id,
     member: { principalType: 'team', principalId: id, role },
   };
+}
+
+/** What the service token of a request says. */
+function claimsOf(headers: Record<string, string>): Record<string, unknown> {
+  const value = Object.entries(headers).find(([k]) => k.toLowerCase() === 'authorization')![1];
+  return jwt.verify(value.replace('Bearer ', ''), 'scoped') as Record<string, unknown>;
 }
 
 /** Bodies of every call the stub received for `method uri`, in call order. */
@@ -564,7 +570,7 @@ describe('ProjectKnowledgeBaseService', () => {
       users.set('outsider', 'READER');
       teams.add(ALL);
       exec
-        .withArgs(permissionsUrl(KB), HttpMethod.POST, HEADERS, sinon.match({ teamIds: sinon.match.some(sinon.match(gone.id)) }))
+        .withArgs(permissionsUrl(KB), HttpMethod.POST, sinon.match.object, sinon.match({ teamIds: sinon.match.some(sinon.match(gone.id)) }))
         .resolves(respond(404, { detail: 'One or more of the selected teams no longer exists' }));
       const warn = sinon.stub(Logger.prototype, 'warn');
 
@@ -613,6 +619,11 @@ describe('ProjectKnowledgeBaseService', () => {
         users: { [OWNER_ID]: 'OWNER', [editor.id]: 'WRITER', [viewer.id]: 'READER' },
         teams: [team.id, ALL].sort(),
       });
+      // A grant names who gives it on a service token, never on their own; everything else is asked as them.
+      for (const { args } of exec.getCalls()) {
+        if (args[1] !== HttpMethod.POST) expect(args[2]).to.equal(HEADERS);
+        else expect(claimsOf(args[2])).to.deep.include({ orgId: ORG_ID, userId: OWNER_ID, scopes: ['project-files:grant'] });
+      }
       // The KB API rejects a team grant that carries a role.
       expect(writes().find(([, body]) => (body as any).teamIds.length > 0)?.[1]).to.not.have.property('role');
     });
@@ -975,6 +986,8 @@ describe('ProjectKnowledgeBaseService', () => {
       /** Runs once, before the connectors service answers the next limit. */
       let meanwhile: (() => Promise<void> | void) | undefined;
       let ownersLeft: number;
+      /** Grants the check itself sent, with the note that stood then. */
+      let gifts: Array<{ uri: string; headers: Record<string, string>; body: any; mark: string | null }>;
       const RANK: Record<string, number> = { READER: 1, WRITER: 2, OWNER: 3 };
       const check = () => checkFileAccess(appConfig, ORG_ID, PROJECT_ID, mark);
       /** The process ends right after a request of the save was answered: nothing after it runs. */
@@ -992,21 +1005,32 @@ describe('ProjectKnowledgeBaseService', () => {
         limits = [];
         meanwhile = undefined;
         ownersLeft = 0;
+        gifts = [];
         sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
           const body = JSON.parse(this.body);
+          if (this.uri === permissionsUrl(KB)) {
+            gifts.push({ uri: this.uri, headers: this.headers, body, mark });
+            if (refused(HttpMethod.POST, body)) return respond(400, { detail: 'refused by the collection' });
+            body.userIds.forEach((id: string) => users.set(id, body.role));
+            return respond(200);
+          }
           limits.push({ headers: this.headers, body });
           const run = meanwhile;
           meanwhile = undefined;
           await run?.();
           let closed = 0;
           let lowered = 0;
+          const owned = [...users].some(([id, role]) => role === 'OWNER' && body.users[id] === 'OWNER');
+          const kept = [...users].filter(([id, role]) => !owned && role === 'OWNER' && body.users[id] !== 'OWNER');
+          ownersLeft = Math.max(ownersLeft, kept.length);
           for (const [id, role] of [...users]) {
             const most = body.users[id];
+            if (kept.some(([who]) => who === id)) continue;
             if (!most) closed += Number(users.delete(id));
             else if (RANK[role]! > RANK[most]!) { users.set(id, most); lowered += 1; }
           }
           for (const id of [...teams]) if (!body.teamIds.includes(id)) closed += Number(teams.delete(id));
-          return respond(200, { found: true, closed, lowered, ownersLeft });
+          return respond(200, { found: true, closed, lowered, ownersLeft, owned });
         });
       });
 
@@ -1049,8 +1073,7 @@ describe('ProjectKnowledgeBaseService', () => {
         expect([...teams]).to.deep.equal([]);
         const { headers, body } = limits[0]!;
         expect(body).to.deep.equal({ collectionId: KB, users: { [OWNER_ID]: 'OWNER' }, teamIds: [] });
-        const token = Object.entries(headers).find(([k]) => k.toLowerCase() === 'authorization')![1].replace('Bearer ', '');
-        const claims = jwt.verify(token, 'scoped') as Record<string, unknown>;
+        const claims = claimsOf(headers);
         expect(claims).to.include({ orgId: ORG_ID });
         expect(claims.scopes).to.deep.equal(['principal:erase']);
         expect(claims).to.not.have.property('userId');
@@ -1167,6 +1190,79 @@ describe('ProjectKnowledgeBaseService', () => {
         ownersLeft = 0;
         await check();
         expect(mark).to.equal('');
+      });
+
+      it("gives the project's stored owner, and nobody else, the owner's grant, and then the former owner's goes", async () => {
+        const viewer = userMember('viewer');
+        stored = project({ userId: 'next', members: [viewer.member] });
+        clock.tick(2 * LONGEST_GRANT_MS);
+
+        await check();
+
+        expect(gifts).to.have.length(1);
+        expect(gifts[0]!.body).to.deep.equal({ userIds: ['next'], teamIds: [], role: 'OWNER', byProject: true });
+        const claims = claimsOf(gifts[0]!.headers);
+        expect(claims).to.deep.include({ orgId: ORG_ID, scopes: ['project-files:grant'] });
+        expect(claims).to.not.have.property('userId');
+        // Noted before it was sent, and to be checked as long as any grant.
+        expect(gifts[0]!.mark).to.equal(`checking:${Date.now()}:${mark}`);
+        expect(mark).to.match(new RegExp(`^${Date.now()}:`));
+        expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', next: 'OWNER' });
+
+        ownersLeft = 0;
+        clock.tick(MINUTE);
+        expect(await check()).to.equal(1);
+        expect(state().users).to.deep.equal({ next: 'OWNER' });
+        clock.tick(LONGEST_GRANT_MS);
+        await check();
+        expect(mark).to.equal('');
+        expect(gifts).to.have.length(1);
+      });
+
+      it('goes on checking while the stored owner is gone or deactivated, and gives them the files once they are back', async () => {
+        stored = project({ userId: 'gone' });
+        unknown.add('gone');
+        const warn = sinon.stub(Logger.prototype, 'warn');
+        for (let i = 0; i < 2; i++) {
+          clock.tick(2 * LONGEST_GRANT_MS);
+          await check();
+          expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
+          expect(mark).to.equal('0:');
+        }
+        expect(warn.getCalls().map((c) => c.args[1])).to.deep.equal(
+          [400, 400].map((statusCode) => ({ projectId: PROJECT_ID, statusCode })),
+        );
+        unknown.clear();
+        await check();
+        expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', gone: 'OWNER' });
+      });
+
+      it('asks an older connectors service for no grant', async () => {
+        stored = project({ userId: 'next' });
+        const execute = AIServiceCommand.prototype.execute as sinon.SinonStub;
+        execute.onCall(0).resolves(respond(200, { found: true, closed: 0, lowered: 0, ownersLeft: 1 }));
+        await check();
+        expect(gifts).to.have.length(0);
+        expect(mark).to.equal('0:');
+      });
+
+      it('sends no grant when another save or check has noted the project meanwhile', async () => {
+        stored = project({ userId: 'next' });
+        meanwhile = async () => {
+          clock.tick(2 * MINUTE);
+          await markAccess(PROJECT_ID);
+        };
+        await check();
+        expect(gifts).to.have.length(0);
+        expect(mark).to.match(/^\d+:/);
+      });
+
+      it('stays noted when the answer to the grant is lost', async () => {
+        stored = project({ userId: 'next' });
+        const execute = AIServiceCommand.prototype.execute as sinon.SinonStub;
+        execute.onCall(1).resolves(respond(503));
+        await expectRejection(check(), Error, /answered 503/);
+        expect(mark).to.match(new RegExp(`^checking:${Date.now()}:${Date.now()}:`));
       });
 
       it("touches nothing of another organization's project", async () => {

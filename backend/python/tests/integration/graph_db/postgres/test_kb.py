@@ -158,7 +158,7 @@ async def test_a_limit_and_a_change_of_owners_take_turns_so_an_owner_stays(w: Wo
     except BaseException:
         await w.p.rollback_transaction(txn)
         raise
-    assert await asyncio.wait_for(limit, 30) == {"closed": 0, "lowered": 0, "ownersLeft": 1}
+    assert await asyncio.wait_for(limit, 30) == {"closed": 0, "lowered": 0, "ownersLeft": 1, "owned": False}
     assert await w.p.count_kb_owners("kb1") == 1
 
 

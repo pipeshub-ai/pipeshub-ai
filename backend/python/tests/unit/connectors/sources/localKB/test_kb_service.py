@@ -39,6 +39,7 @@ from app.connectors.sources.localKB.handlers.kb_service import (
     is_dot_folder_name,
     upload_path_has_invalid_segment,
 )
+from app.core import org_context
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import FileRecord, SourcePerson
 from app.services.graph_db.common.record_visibility import RecordVisibility
@@ -2093,6 +2094,35 @@ class TestCreateKbPermissions:
         assert (result["success"], result["code"]) == (False, code)
         assert ("project" in result["reason"]) == (code == 403)
         assert not any(w.await_count for w in writes)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("kb", "owner", "code"), [
+        ({}, {}, None),
+        ({"orgId": "org2"}, {}, 404),
+        ({"orgId": None}, {}, 404),
+        (None, {}, 404),
+        ({"isHidden": False}, {}, 403),
+        ({"status": "DELETING"}, {}, 409),
+        ({}, None, 400),
+        ({}, {"isActive": False}, 400),
+        ({}, {"isDisabled": True}, 400),
+    ])
+    async def test_the_projects_owner_is_given_its_files(self, service, kb: dict | None, owner: dict | None, code: int | None) -> None:
+        graph = service.graph_provider
+        graph.get_document = AsyncMock(
+            return_value=None if kb is None else {"id": "kb1", "orgId": "org1", "type": "KB", "isHidden": True, **kb})
+        graph.get_user_by_user_id = AsyncMock(return_value=None if owner is None else {"id": "gk_u1", "isActive": True, **owner})
+        graph.create_kb_permissions = AsyncMock(return_value={"success": True, "grantedCount": 1})
+        with org_context.for_org("org1", job="test"):
+            result = await service.give_project_files_to_owner("kb1", "u1")
+        if code is None:
+            assert result["success"] is True
+            graph.create_kb_permissions.assert_awaited_once_with(
+                kb_id="kb1", requester_id="u1", user_ids=["gk_u1"], team_ids=[], role="OWNER")
+            graph.get_user_by_user_id.assert_awaited_once_with("u1", raise_on_error=True, org_id="org1")
+            return
+        assert (result["success"], result["code"]) == (False, code)
+        graph.create_kb_permissions.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_repeat_share_names_no_one(self, service) -> None:

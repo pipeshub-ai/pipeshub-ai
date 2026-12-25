@@ -27,7 +27,7 @@ BODY = {"collectionId": "kb-1", "users": {"u-1": "OWNER", "u-2": "READER"}, "tea
 
 @pytest.fixture
 def call(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Response]:
-    graph = SimpleNamespace(limit_project_files_access=AsyncMock(return_value={"closed": 1, "lowered": 0, "ownersLeft": 0}))
+    graph = SimpleNamespace(limit_project_files_access=AsyncMock(return_value={"closed": 1, "lowered": 0, "ownersLeft": 0, "owned": True}))
     notify = AsyncMock()
     monkeypatch.setattr(entity, "get_services", AsyncMock(return_value={"graph_provider": graph, "logger": MagicMock()}))
     monkeypatch.setattr(entity, "notify_kb_records_changed", notify)
@@ -51,13 +51,13 @@ def call(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Response]:
 
 def test_the_organization_is_the_tokens(call) -> None:
     answer = call()
-    assert (answer.status_code, answer.json()) == (200, {"found": True, "closed": 1, "lowered": 0, "ownersLeft": 0})
+    assert (answer.status_code, answer.json()) == (200, {"found": True, "closed": 1, "lowered": 0, "ownersLeft": 0, "owned": True})
     call.graph.assert_awaited_once_with("kb-1", "org-1", BODY["users"], ["t-1"])
     call.notify.assert_awaited_once_with("kb-1", scope_org="org-1")
 
 
 def test_nothing_taken_drops_no_cache(call) -> None:
-    call.graph.return_value = {"closed": 0, "lowered": 0, "ownersLeft": 0}
+    call.graph.return_value = {"closed": 0, "lowered": 0, "ownersLeft": 0, "owned": True}
     assert call().status_code == 200
     call.notify.assert_not_awaited()
 

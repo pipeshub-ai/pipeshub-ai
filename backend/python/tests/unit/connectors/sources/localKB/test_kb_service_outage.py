@@ -98,6 +98,11 @@ def _no_side_stores(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(kb_module, "notify_kb_records_changed", AsyncMock())
 
 
+async def _give_project_files_to_owner(service: KnowledgeBaseService) -> dict:
+    service.graph_provider.get_document = AsyncMock(return_value={"id": KB, "orgId": "org1", "isHidden": True})
+    return await service.give_project_files_to_owner(KB, "u2")
+
+
 async def _finish_delete(service: KnowledgeBaseService) -> dict:
     # The cascade's own steps answer their failures; what reaches the catch-all is one that raised.
     service.graph_provider.kb_status = APP_STATUS_DELETING
@@ -121,6 +126,7 @@ CALLS: dict[str, Callable[[KnowledgeBaseService], Awaitable[dict]]] = {
     "delete_records_in_kb": lambda s: s.delete_records_in_kb(KB, ["r1"], "user1"),
     "delete_records_in_folder": lambda s: s.delete_records_in_folder(KB, "f1", ["r1"], "user1"),
     "create_kb_permissions": lambda s: s.create_kb_permissions(KB, "user1", ["u2"], [], "READER"),
+    "give_project_files_to_owner": _give_project_files_to_owner,
     "update_kb_permission": lambda s: s.update_kb_permission(KB, "user1", ["u2"], [], "WRITER"),
     "remove_kb_permission": lambda s: s.remove_kb_permission(KB, "user1", ["u2"], []),
     "list_kb_permissions": lambda s: s.list_kb_permissions(KB, "user1"),
