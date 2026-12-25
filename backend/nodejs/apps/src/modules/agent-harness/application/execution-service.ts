@@ -96,7 +96,7 @@ import { runTranscript } from '../projection/transcript';
 import {
   joinLabels,
   MAX_LABEL_CHILD_DEPTH,
-  ownWorkLabel,
+  runLabel,
   spawnedChildren,
   TurnLabel,
 } from '../domain/turn-labels';
@@ -1662,15 +1662,35 @@ export class ExecutionService {
     const transcript = runTranscript(events, run.runId);
     if (transcript === null) return undefined;
     const label = await this.turnLabel(run, events);
-    if (transcript.kind !== 'answer') return { ...transcript, label };
-    // What the run's tools read, cited or not, goes on its answer as a classic turn's does.
+    const keepsText =
+      transcript.kind === 'answer' ||
+      transcript.parts?.some((part) => part['type'] === 'text') === true;
+    if (!keepsText) return { ...transcript, label };
+    // What the run's tools read, cited or not, goes on its answer as a classic turn's does, and on a failure that keeps
+    // the answers it came after.
     const read = await this.sourcesRead(run, events);
+    if (read === undefined) return { ...transcript, label };
+    // Not known in full: nobody could be shown the kept answers, and a record's delete would not find them.
+    const storable = (part: Record<string, unknown>): boolean =>
+      read.complete || part['keptAnswer'] !== true;
+    if (transcript.kind !== 'answer')
+      return {
+        ...transcript,
+        ...(transcript.parts !== undefined
+          ? { parts: transcript.parts.filter(storable) }
+          : {}),
+        sourcesRead: read,
+        label,
+      };
+    // A question asked before the run has no parts.
+    const { parts } = transcript.completion;
     return {
       ...transcript,
-      completion:
-        read === undefined
-          ? transcript.completion
-          : { ...transcript.completion, sourcesRead: read },
+      completion: {
+        ...transcript.completion,
+        ...(Array.isArray(parts) ? { parts: parts.filter(storable) } : {}),
+        sourcesRead: read,
+      },
       label,
     };
   }
@@ -1741,7 +1761,7 @@ export class ExecutionService {
   ): Promise<TurnLabel> {
     try {
       return joinLabels([
-        ownWorkLabel(events, run.runId),
+        runLabel(events, run.runId),
         ...(await this.childLabels(run.orgId, events, run.runId, 0)),
         ...(pinsHistory(run) ? [] : await this.store.historyLabels(run)),
       ]);
@@ -1773,7 +1793,7 @@ export class ExecutionService {
       const own = await this.runEvents(orgId, child);
       labels.push(
         joinLabels([
-          ownWorkLabel(own, child),
+          runLabel(own, child),
           ...(await this.childLabels(orgId, own, child, depth + 1)),
         ]),
       );

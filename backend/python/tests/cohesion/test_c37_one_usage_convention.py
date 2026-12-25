@@ -36,7 +36,11 @@ SITES: dict[str, str] = {
 CALLERS: dict[str, frozenset[str]] = {
     "legacy_input_tokens": frozenset({"harness_core/kernel/fold.py"}),
     # spend.py: the token dimension weighs fresh prompt tokens apart from cached reads (ENGBUDGET).
-    "uncached_input_tokens": frozenset({"harness_core/gateway/messages_wire.py", "harness_core/access/spend.py"}),
+    # usage_transport.py logs the uncached part of each call; prompt_cache_metrics.py counts it per route (prompt cache).
+    "uncached_input_tokens": frozenset({
+        "harness_core/gateway/messages_wire.py", "harness_core/access/spend.py",
+        "app/agents/agent_loop/usage_transport.py", "app/plugins/telemetry/modules/prompt_cache_metrics.py",
+    }),
 }
 DEFINED_IN = {
     "legacy_input_tokens": "harness_core/models/families.py",

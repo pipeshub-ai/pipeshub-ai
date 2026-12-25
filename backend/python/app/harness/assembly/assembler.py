@@ -176,6 +176,7 @@ from app.services.featureflag.platform_settings import (
 )
 from app.services.rate_budget import priority_for_run_kind, rate_priority_for_class
 from app.utils.run_model_scope import hold_run_model_scope
+from app.utils.time_conversion import resolve_zone
 from harness_core import bindings
 from harness_core.activity import BoundedCommandActivity
 from harness_core.budget.run_budget import RunBudget
@@ -217,6 +218,7 @@ from harness_core.memories import (
     ForgetMemoryTool,
     MemoryContextHost,
     MemoryContextShaper,
+    MemoryNoteResolver,
     MemoryRecallStep,
     RecallMemoriesTool,
     RememberTool,
@@ -241,6 +243,7 @@ from harness_core.tools.tags import TAG_EFFECT_READ
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, MutableMapping, Sequence
+    from datetime import tzinfo
 
     from pydantic import JsonValue
 
@@ -876,7 +879,7 @@ class PipesHubRuntimeAssembler:
                 after_run=() if command else built.after_run,
                 pre_run_gate=None if command else ClarificationGate(),
                 shaper=_viewed(
-                    MemoryContextShaper(built.shaper) if memory is not None and memory.recalled else built.shaper,
+                    MemoryContextShaper(built.shaper, notes, log=log) if (notes := memory_notes(memory, log)) else built.shaper,
                     tools.workspace,
                 ),
                 review=None if command else PipesHubResponseReview(built.shaper, built.hooks, log),
@@ -897,6 +900,8 @@ class PipesHubRuntimeAssembler:
                     env, built.presenter, log, counted=claim.journal_accepts(ATTACHMENT_COUNT)
                 ),
                 history=LegacyHistory(env, log, answers_only=run.history_answers_only),
+                # The standing note's text, resolved on each request (MEM-V2 V1.5); with no memories given, none.
+                notes=memory_notes(memory, log),
                 audience=run.history_audience,
                 # A chat others read: earlier turns as their questions and answers' text only (``x.pipeshub.history``).
                 answers_only_history=run.history_answers_only,
@@ -1459,7 +1464,7 @@ def _compose(
     flat_names = catalog.offered_names()
     pre_run: list[PreRunStep] = []
     if memory is not None and memory.recalled:
-        pre_run.append(MemoryRecallStep(memory.source, log=log))
+        pre_run.append(MemoryRecallStep(memory.source, zone=memory.zone, log=log))
     if workspace is not None:
         pre_run.append(WorkspaceViewStep(workspace, log))
     composition = None
@@ -1784,10 +1789,17 @@ class _RunMemory:
     source: MemorySource
     recalled: bool
     write_scopes: tuple[MemoryScope, ...]
+    # The person's zone, for the day each note was learned; None renders it in UTC.
+    zone: tzinfo | None = None
     # Admitted while memory could not be checked: the source answers unavailable to every call, nothing is written
     # (no write scope, so no after-turn extraction), and `remember` is offered with `remember_scopes` only to say so.
     unavailable: bool = False
     remember_scopes: tuple[MemoryScope, ...] = ()
+
+
+def memory_notes(memory: _RunMemory | None, log: HarnessLog) -> MemoryNoteResolver | None:
+    """The resolver of the run's standing note (MEM-V2 V1.5): only for a run its admission gave memories."""
+    return MemoryNoteResolver(memory.source, zone=memory.zone, log=log) if memory is not None and memory.recalled else None
 
 
 def remember_tool(memory: _RunMemory | None, registry: ToolRegistry) -> SourcedTool | None:
@@ -1815,7 +1827,7 @@ def recall_memories_tool(
     labels = tool_state.get(SKILL_LABELS_STATE)
     if memory is None or not isinstance(labels, list):
         return None
-    registry.register_tool(RecallMemoriesTool(memory.source, labels))
+    registry.register_tool(RecallMemoriesTool(memory.source, labels, zone=memory.zone))
     return SourcedTool(
         RECALL_MEMORIES_TOOL, f"{PLATFORM}@memory/{RECALL_MEMORIES_TOOL}", None, provenance=NO_CONTENT_RULE
     )
@@ -1887,7 +1899,7 @@ def run_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> _RunMemory
         log.warning("memory.unavailable", reason="memory_unavailable", detail="no_memory_route")
         return None
     scopes = tuple(cast("MemoryScope", scope) for scope in pin.write_scopes if scope in MEMORY_SCOPES)
-    return _RunMemory(claim.memories, bool(pin.recalled), scopes)
+    return _RunMemory(claim.memories, bool(pin.recalled), scopes, resolve_zone(run.timezone))
 
 
 def _context_host(

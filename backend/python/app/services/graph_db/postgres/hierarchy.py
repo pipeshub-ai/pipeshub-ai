@@ -17,12 +17,12 @@ from app.services.graph_db.common.name_match import name_query_key
 from app.services.graph_db.common.utils import (
     CANONICAL_PARENT_RELATION_TYPES,
     PATH_MAX_CANDIDATES,
+    counted_in_stats,
     deleted_record_taxonomy_refs,
     select_canonical_chain_names,
 )
 from app.services.graph_db.copy_fence import CopyFenceError
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     PgBase,
     _arango,
     _check_type_edge,
@@ -35,6 +35,7 @@ from app.services.graph_db.postgres.base import (
 )
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.kg.reader import seeks
+from app.services.graph_db.postgres.link_keys import _hard_delete_marks
 from app.services.graph_db.postgres.records import _TYPE_COLLS
 from app.services.graph_db.taxonomy import RECORD_ENRICHMENT_EDGE_COLLECTIONS
 from app.utils import error_class
@@ -51,6 +52,10 @@ _EDGE_COLLS = sorted({*EDGE_COLLECTION_TO_RELATIONSHIP, CollectionNames.RECORD_L
 _NODE_COLLS = ["records", "blocks", *_TYPE_COLLS]
 
 
+def _removed(record: dict) -> dict:
+    return {"record_id": record["id"], "name": record.get("recordName", "Unknown"), "counted": counted_in_stats(record)}
+
+
 async def _remove_records(tx: Tx, org: str, ids: list[str]) -> int:
     """Remove records with their type documents, blocks and every edge touching any of them; returns the records removed."""
     if not ids:
@@ -59,6 +64,8 @@ async def _remove_records(tx: Tx, org: str, ids: list[str]) -> int:
     # commits, so the reads below (statements of their own, with fresh snapshots) see what it wrote instead of leaving it without an owner.
     await tx.execute("""/* pipeshub:graph.records_remove_lock_records */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])
         ORDER BY id FOR UPDATE""", org, ids)
+    # A token on each key the records live at, and their link state and key edges gone, in this unit.
+    await _hard_delete_marks(tx, org, ids)
     extra = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.records_remove_blocks */ SELECT id FROM graph.nodes
         WHERE org_id = $1 AND coll = 'blocks' AND doc->>'recordId' = ANY($2::text[])""", org, ids)]
     linked = [r["to_id"] for r in await tx.fetch("""/* pipeshub:graph.records_remove_types */ SELECT e.to_id FROM graph.edges e
@@ -150,7 +157,7 @@ class HierarchyMixin(PgBase):
         for e in edges:
             fc, fi, tc, ti, props = _edge(e)
             _check_type_edge(collection, fc)
-            _VALIDATOR.validate_edge(collection, props)
+            self._validator.validate_edge(collection, props)
             key = _ekey(collection, props)
             rows.setdefault((fc, fi, tc, ti, key), {"fc": fc, "fi": fi, "tc": tc, "ti": ti, "k": key, "doc": props})      # the first of a duplicate wins, as MERGE ... ON CREATE
         # as batch_create_edges: the app locks of lock_grants are taken before the first row is written
@@ -220,14 +227,16 @@ class HierarchyMixin(PgBase):
                                                   org, colls, from_collection, from_id, to_collection, kind), transaction, write=True)
 
     async def delete_edges_by_relationship_types(self, from_id: str, from_collection: str, collection: str, relationship_types: list[str],
-                                                 transaction: str | None = None, *, raise_on_error: bool = False) -> int:
+                                                 transaction: str | None = None, *, raise_on_error: bool = False,
+                                                 keep_address_matched: bool = False) -> int:
         """``nodeRelations`` is the hierarchy and the links, ``recordLinks`` the links only (Neo4j's ``NODE_RELATION|RECORD_LINK`` and ``RECORD_LINK``)."""
         org = current_org_id()
         colls, kind = _edge_scope(collection)
         try:
             return await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.delete_edges_by_relationship_types */ WITH d AS (DELETE FROM graph.edges e WHERE e.org_id = $1
-                AND e.coll = ANY($2::text[]) AND e.from_coll = $3 AND e.from_id = $4 AND e.doc->>'relationshipType' = ANY($5::text[]) AND ($6::int = 0 OR ($6::int = 1 AND e.ekey = '') OR ($6::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> ''))) RETURNING 1)
-                SELECT count(*) FROM d""", org, colls, from_collection, from_id, relationship_types, kind), transaction, write=True)
+                AND e.coll = ANY($2::text[]) AND e.from_coll = $3 AND e.from_id = $4 AND e.doc->>'relationshipType' = ANY($5::text[]) AND ($6::int = 0 OR ($6::int = 1 AND e.ekey = '') OR ($6::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))
+                AND (NOT $7::boolean OR NOT e.doc ? 'matchedBy') RETURNING 1)
+                SELECT count(*) FROM d""", org, colls, from_collection, from_id, relationship_types, kind, keep_address_matched), transaction, write=True)
         except Exception as e:
             if raise_on_error:
                 raise
@@ -561,7 +570,7 @@ class HierarchyMixin(PgBase):
                 await self.commit_transaction(txn)
             gone = {r.get("externalRecordId") for r, _ in recs}
             reparented = [{k: v for k, v in r.items() if k != "parent_external_id"} for r in reparented if r.get("parent_external_id") in gone]
-            return {"success": True, "deleted_records": [{"record_id": r["id"], "name": r.get("recordName", "Unknown")} for r, _ in recs],
+            return {"success": True, "deleted_records": [_removed(r) for r, _ in recs],
                     "failed_records": failed, "total_requested": len(record_ids), "successfully_deleted": len(roots), "failed_count": len(failed),
                     "eventData": await self._delete_events(recs, refs), "reparented": reparented}
         except BaseException as e:   # a cancel too: the unit must be rolled back and its connection given up
@@ -586,7 +595,7 @@ class HierarchyMixin(PgBase):
             await self._q(lambda tx: _remove_records(tx, org, keys), txn, write=True)
             if transaction is None:
                 await self.commit_transaction(txn)
-            return {"success": True, "deleted_records": [{"record_id": r["id"], "name": r.get("recordName", "Unknown")} for r, _ in recs], "failed_records": [],
+            return {"success": True, "deleted_records": [_removed(r) for r, _ in recs], "failed_records": [],
                     "total_requested": 1, "successfully_deleted": len(roots), "failed_count": 0, "eventData": await self._delete_events(recs, refs)}
         except BaseException as e:   # a cancel too: the unit must be rolled back and its connection given up
             if transaction is None:

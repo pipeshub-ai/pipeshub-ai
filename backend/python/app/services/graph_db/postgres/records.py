@@ -10,6 +10,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
+    INDEXING_SETTLED_STATUSES,
     RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
     ProgressStatus,
@@ -35,7 +37,6 @@ from app.services.graph_db.interface.graph_db_provider import (
     record_projection,
 )
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     CODE_FILE,
     SCOPE_FIELDS,
     PgBase,
@@ -47,6 +48,7 @@ from app.services.graph_db.postgres.base import (
     _sync_code_file_scope,
     _timeout_ms,
 )
+from app.services.graph_db.postgres.link_keys import _hard_delete_marks
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -491,7 +493,7 @@ class RecordsMixin(PgBase):
         """See ``IGraphDBProvider.write_attempt_start``: one UPDATE, the run rule read from the stored document."""
         org = current_org_id()
         upd = {k: v for k, v in fields.items() if k not in ("_key", "_id", "id")}
-        _VALIDATOR.validate_node_update(_RECORDS, upd)
+        self._validator.validate_node_update(_RECORDS, upd)
         rev = upd.get("contentRev")
         run = sql_patch("doc", WriteKind.ATTEMPT_START, now="$4::bigint", rev="$5::text" if rev is not None else None)
         args: list[Any] = [org, record_id, _j(upd), now if now is not None else get_epoch_timestamp_in_ms()]
@@ -511,7 +513,7 @@ class RecordsMixin(PgBase):
         if not ids:
             return []
         extra = {"queuedAtTimestamp": get_epoch_timestamp_in_ms()} if new_status == ProgressStatus.QUEUED.value else {}
-        _VALIDATOR.validate_node_update(_RECORDS, {"indexingStatus": new_status, **extra})
+        self._validator.validate_node_update(_RECORDS, {"indexingStatus": new_status, **extra})
         run = sql_patch("doc", WriteKind.STATUS_VAR, now="$6::bigint", status="$4::text")
         # A database error raises (Neo4j logs it and returns []): the Kafka handler reads [] as "the record moved on" and discards the message, which
         # would drop the final FAILED marking and leave the record in its old status; raising lets the consumer retry.
@@ -582,7 +584,7 @@ class RecordsMixin(PgBase):
         if not rows:
             return 0
         org = current_org_id()
-        _VALIDATOR.validate_node_update(_RECORDS, {"queuedAtTimestamp": rows[0][1]})
+        self._validator.validate_node_update(_RECORDS, {"queuedAtTimestamp": rows[0][1]})
         try:
             out = await self._q(lambda tx: tx.fetch(
                 """/* pipeshub:graph.mark_waiting_records */ UPDATE graph.nodes n
@@ -656,7 +658,7 @@ class RecordsMixin(PgBase):
         extra: dict[str, Any] = {"reason": None}
         if to_status == ProgressStatus.QUEUED.value:
             extra["queuedAtTimestamp"] = get_epoch_timestamp_in_ms()
-        _VALIDATOR.validate_node_update(_RECORDS, {"indexingStatus": to_status, **{k: v for k, v in extra.items() if v is not None}})
+        self._validator.validate_node_update(_RECORDS, {"indexingStatus": to_status, **{k: v for k, v in extra.items() if v is not None}})
         run = sql_patch("doc", WriteKind.STATUS_VAR, now="$6::bigint", status="$4::text")
         rows = await self._q(lambda tx: tx.fetch(with_run_patch("""/* pipeshub:graph.transition_unsupported */ UPDATE graph.nodes
             SET doc = doc || jsonb_build_object('indexingStatus', $4::text) || $5::jsonb || {RUN_PATCH}
@@ -675,7 +677,7 @@ class RecordsMixin(PgBase):
         ids = _uniq(record_ids)
         if not ids:
             return
-        _VALIDATOR.validate_node_update(_RECORDS, {"indexingStatus": status, **(fields or {})})
+        self._validator.validate_node_update(_RECORDS, {"indexingStatus": status, **(fields or {})})
         try:
             run = sql_patch("doc", WriteKind.STATUS_VAR, now="$4::bigint", status="$3::text")
             await self._q(lambda tx: tx.execute(with_run_patch("""/* pipeshub:graph.update_indexing_status_for_record_ids */ UPDATE graph.nodes
@@ -688,6 +690,30 @@ class RecordsMixin(PgBase):
                 raise        # with ``fields`` (a Force reindex's request) a lost write must not be read as a request that was made
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="update_indexing_status_for_record_ids")
 
+    async def count_connector_records_by_status(self, connector_id: str, statuses: list[str], *, transaction: str | None = None) -> dict[str, int]:
+        """Live records of the connector per indexing status, for ``statuses`` only; internal, placeholder, deleted and folder records stay out, as in the stats."""
+        org = current_org_id()
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.count_connector_records_by_status */ SELECT r.doc->>'indexingStatus' AS status, count(*) AS cnt
+            FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND r.doc->>'indexingStatus' = ANY($3::text[])
+              AND coalesce((r.doc->>'isInternal')::boolean, false) = false AND coalesce((r.doc->>'isPlaceholder')::boolean, false) = false
+              AND coalesce((r.doc->>'isDeleted')::boolean, false) = false AND NOT coalesce(r.doc->>'mimeType', '') = ANY($4::text[])
+            GROUP BY 1""", org, connector_id, list(statuses), list(FOLDER_MIME_TYPES)), transaction)
+        return {row["status"]: int(row["cnt"]) for row in rows or [] if row["status"]}
+
+    async def count_records_indexed_since(
+        self, connector_id: str, since_ms: int, *, transaction: str | None = None,
+    ) -> tuple[int, int | None]:
+        """How many of the connector's records indexing finished with after ``since_ms``, by ``lastIndexTimestamp``,
+        and the earliest of those finish times."""
+        org = current_org_id()
+        row = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.count_records_indexed_since */
+            SELECT count(*) AS cnt, min((r.doc->>'lastIndexTimestamp')::numeric) AS first FROM graph.nodes r
+            WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND r.doc->>'indexingStatus' = ANY($3::text[])
+              AND jsonb_typeof(r.doc->'lastIndexTimestamp') = 'number' AND (r.doc->>'lastIndexTimestamp')::numeric > $4""",
+                                                   org, connector_id, INDEXING_SETTLED_STATUSES, since_ms), transaction)
+        first = row["first"] if row else None
+        return int(row["cnt"] if row else 0), int(first) if first is not None else None
+
     async def update_record_fields_for_ids(self, record_ids: list[str], fields: dict[str, Any]) -> int:
         """Set ``fields`` on each existing record that is neither internal nor a placeholder, whatever its status; the
         statement writes nothing else. Returns how many were written; a failure raises."""
@@ -695,7 +721,7 @@ class RecordsMixin(PgBase):
         ids = _uniq(record_ids)
         if not ids or not fields:
             return 0
-        _VALIDATOR.validate_node_update(_RECORDS, dict(fields))
+        self._validator.validate_node_update(_RECORDS, dict(fields))
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.update_record_fields_for_ids */ UPDATE graph.nodes
             SET doc = doc || $3::jsonb
             WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])
@@ -788,6 +814,7 @@ class RecordsMixin(PgBase):
             # so the read below (a statement of its own, with a fresh snapshot) sees what it wrote instead of leaving a type document no record owns.
             await tx.execute("""/* pipeshub:graph.delete_records_lock */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])
                 ORDER BY id FOR UPDATE""", org, ids)
+            await _hard_delete_marks(tx, org, ids)
             return await tx.fetchval("""/* pipeshub:graph.delete_records_with_their_types */ WITH typed AS (
                   SELECT e.to_coll AS coll, e.to_id AS id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'isOfType' AND e.from_coll = 'records'
                     AND e.from_id = ANY($2::text[]) AND e.to_coll = ANY($3::text[])

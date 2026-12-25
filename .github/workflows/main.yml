@@ -129,15 +129,6 @@ jobs:
         working-directory: frontend
         run: npm run i18n:check && npm run i18n:keys && npm run test:i18n
 
-      # The coverage run, not plain test:unit: the minimum lives in
-      # frontend/vitest.config.ts (coverage.thresholds) and is checked only when
-      # coverage is on. A run below it fails here with "Coverage for <metric>
-      # does not meet global threshold".
-      - name: Run frontend unit tests with coverage
-        run: |
-          cd frontend
-          npm run test:unit:coverage
-
       # The Electron local-sync tests drive a real file watcher against a real
       # temporary directory, so they are slower than the vitest suite (~45s) and
       # must run one file at a time — see the note on test:electron.
@@ -180,6 +171,96 @@ jobs:
           read -r -a specs <<< "$SERVED_UI_SPECS"
           npx playwright test --project=served-ui "${specs[@]}"
           AF_THEME=dark npx playwright test --project=served-ui "${specs[@]}"
+
+  # The frontend unit suite, one job per shard: on one runner it took about 28 minutes. Vitest splits the test files over
+  # the shards, so a new file needs no entry. One shard's coverage means nothing on its own, so each writes a blob report
+  # with its thresholds at 0, and frontend-unit-tests merges them and checks the real minimum.
+  frontend-unit:
+    name: frontend-unit (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: |
+          cd frontend
+          npm ci --ignore-scripts
+
+      - name: Run frontend unit tests (shard ${{ matrix.shard }})
+        working-directory: frontend
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: >-
+          npx vitest run --coverage --shard="$SHARD" --reporter=default --reporter=blob
+          --coverage.thresholds.statements=0 --coverage.thresholds.branches=0
+          --coverage.thresholds.functions=0 --coverage.thresholds.lines=0
+
+      - name: Upload the shard's report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-unit-blob-${{ matrix.shard }}
+          path: frontend/.vitest-reports/
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+  # Fails unless every shard passed, then holds the shards' coverage, merged, to the minimum in frontend/vitest.config.ts
+  # (coverage.thresholds): "Coverage for <metric> does not meet global threshold".
+  frontend-unit-tests:
+    needs: [changes, frontend-unit]
+    if: ${{ !cancelled() && needs.changes.outputs.frontend == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Every shard passed
+        env:
+          RESULT: ${{ needs.frontend-unit.result }}
+        run: test "$RESULT" = success
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: |
+          cd frontend
+          npm ci --ignore-scripts
+
+      - name: Download the shards' reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: frontend-unit-blob-*
+          path: frontend/.vitest-reports
+          merge-multiple: true
+
+      - name: Check the merged coverage
+        working-directory: frontend
+        run: npx vitest run --merge-reports --coverage
 
   ruff-lint-pr:
     runs-on: ubuntu-latest
@@ -491,6 +572,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The merge commit and its parents: the test inventory is compared with the base's.
+          fetch-depth: 2
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -516,10 +599,13 @@ jobs:
       - name: Test the coverage script
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
-      # The committed test inventory, the gap totals and every harness file's claim stay current: its unit tests ran
-      # above, but nothing ran the check itself, and it sat red on main from 2026-12-12 unnoticed.
-      - name: Check the harness test inventory is current
-        run: python3 scripts/harness_test_inventory.py --check
+      # Fails if a harness file has no component, the gap totals are stale, or the generated test inventory is committed.
+      # The inventory is built here instead; HEAD^1 is the branch the pull request merges into, and the tests lost
+      # against it go to the job summary and a warning, never a failure.
+      - name: Check the harness component map and list lost tests
+        run: |
+          set -o pipefail
+          python3 scripts/harness_test_inventory.py --check --base 'HEAD^1' | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Fails only when a connector is registered without an integration test
       # that was not already recorded as a known gap. Existing gaps do not fail
@@ -530,3 +616,13 @@ jobs:
       - name: Report coverage
         if: always()
         run: python3 scripts/connector_coverage.py >> "$GITHUB_STEP_SUMMARY"
+
+      # Last, and never a failure: a failed upload would otherwise skip the checks after it or fail the job.
+      - name: Upload the test inventory
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-inventory
+          path: docs/test-plan/generated/inventory.*
+          if-no-files-found: ignore

@@ -9,6 +9,10 @@ search, and people to the person roles, so neither is an attribute.
 Jira has no per-user field security (a field configuration hides a field for a
 project, not for a person), so every attribute here is visible to whoever may
 read the issue.
+
+``JiraAttributeSource`` is Jira's adapter for the shared kit
+(``app.connectors.core.attributes``); the functions below keep the names the
+connector and its callers use.
 """
 
 from __future__ import annotations
@@ -16,19 +20,24 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from app.connectors.core.attributes import kit as attribute_kit
+from app.connectors.core.attributes.kit import AttributeKit
+from app.connectors.core.attributes.source import AttributeSource, FieldSpec
+from app.modules.attributes.definition import Cardinality
 from app.modules.record_index.catalog import (
     AttributeDefinition,
     AttributeType,
-    InvalidAttribute,
-    attribute_key,
 )
 
 #: Catalog attributes per Jira site: one catalog entry holds them all, so this bounds that one value. The catalog is
 #: read only by a lookup by name, never listed, so a site's every filterable field fits well below it.
-MAX_CATALOG_ATTRIBUTES_PER_CONNECTOR = 10_000
+MAX_CATALOG_ATTRIBUTES_PER_CONNECTOR = attribute_kit.MAX_DEFINITIONS_PER_CONNECTOR
 #: Custom fields an issue search asks for: each one is a field in every issue of every page. The first ones by field
 #: id, so a field added later (a higher id) never pushes out one already kept.
-MAX_FETCHED_ATTRIBUTES = 500
+MAX_FETCHED_ATTRIBUTES = attribute_kit.MAX_FETCHED_FIELDS
+
+#: Whoever may read an issue: Jira shows a field to every reader of the issue or to none of them.
+ISSUE_READER = "issue_reader"
 
 _SCALAR_TYPES: dict[str, AttributeType] = {
     "number": AttributeType.NUMBER,
@@ -59,10 +68,53 @@ def attribute_type(field_def: Mapping[str, Any]) -> AttributeType | None:
     return _SCALAR_TYPES.get(kind)
 
 
+def _is_array(field_def: Mapping[str, Any]) -> bool:
+    schema = field_def.get("schema") or {}
+    return isinstance(schema, Mapping) and str(schema.get("type") or "") == "array"
+
+
 def _field_order(field_id: str) -> tuple[int, str]:
     """``customfield_10016`` by its number, so a site's fields keep one order whatever order /field returns them in."""
     _, _, number = field_id.rpartition("_")
     return (int(number), field_id) if number.isdigit() else (2**63, field_id)
+
+
+class JiraAttributeSource(AttributeSource):
+    log_name = "jira"
+    record_audiences = frozenset({ISSUE_READER})
+
+    def field_spec(self, raw: Mapping[str, Any]) -> FieldSpec | None:
+        if not isinstance(raw, Mapping) or not raw.get("custom"):
+            return None
+        attr_type = attribute_type(raw)
+        field_id, name = str(raw.get("id") or ""), str(raw.get("name") or raw.get("untranslatedName") or "").strip()
+        if attr_type is None or not field_id or not name:
+            return None
+        return FieldSpec(
+            field_id=field_id, label=name, type=attr_type, audiences=self.record_audiences,
+            aliases=tuple(str(c) for c in raw.get("clauseNames") or () if str(c) != field_id and "[" not in str(c)),
+            # A multi select or a labels-like list holds several values: each is matched and grouped on its own.
+            cardinality=Cardinality.MANY if _is_array(raw) else Cardinality.ONE,
+        )
+
+    def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
+        if isinstance(raw, Mapping):
+            if "value" in raw:
+                child = raw.get("child")
+                child_value = child.get("value") if isinstance(child, Mapping) else None
+                return f"{raw['value']} / {child_value}" if child_value else raw["value"]
+            return raw.get("name")
+        return raw
+
+    def field_order(self, field_id: str) -> tuple[Any, ...]:
+        return _field_order(field_id)
+
+
+SOURCE = JiraAttributeSource()
+
+
+def attribute_kit_for(connector_id: str, connector_name: str) -> AttributeKit:
+    return AttributeKit(SOURCE, connector_id, connector_name)
 
 
 def catalog_definitions(
@@ -70,45 +122,19 @@ def catalog_definitions(
 ) -> tuple[list[AttributeDefinition], int]:
     """The catalog entries of a site's filterable custom fields, by field id, and how many were left out past
     ``MAX_CATALOG_ATTRIBUTES_PER_CONNECTOR``."""
-    eligible = []
-    for f in fields:
-        if not isinstance(f, Mapping) or not f.get("custom"):
-            continue
-        attr_type = attribute_type(f)
-        field_id, name = str(f.get("id") or ""), str(f.get("name") or f.get("untranslatedName") or "").strip()
-        if attr_type is not None and field_id and name:
-            eligible.append((field_id, name, attr_type, f))
-    eligible.sort(key=lambda e: _field_order(e[0]))
-    out: list[AttributeDefinition] = []
-    left_out = 0
-    for field_id, name, attr_type, f in eligible:
-        if len(out) >= MAX_CATALOG_ATTRIBUTES_PER_CONNECTOR:
-            left_out += 1
-            continue
-        try:
-            out.append(AttributeDefinition(
-                key=attribute_key(connector_id, field_id), label=name, type=attr_type,
-                connector_name=connector_name, connector_id=connector_id,
-                aliases=tuple(str(c) for c in f.get("clauseNames") or () if str(c) != field_id and "[" not in str(c)),
-            ))
-        except InvalidAttribute:
-            continue
-    return out, left_out
+    found = attribute_kit_for(connector_id, connector_name).definitions(
+        fields, max_definitions=MAX_CATALOG_ATTRIBUTES_PER_CONNECTOR, max_fetched=MAX_FETCHED_ATTRIBUTES,
+    )
+    return list(found.definitions), found.left_out
 
 
 def fetched_definitions(definitions: Iterable[AttributeDefinition]) -> list[AttributeDefinition]:
     """The attributes an issue search asks Jira for: the first ``MAX_FETCHED_ATTRIBUTES`` by field id."""
-    return sorted(definitions, key=lambda d: _field_order(d.field_id))[:MAX_FETCHED_ATTRIBUTES]
-
-
-def _plain(value: Any) -> Any:  # noqa: ANN401
-    if isinstance(value, Mapping):
-        if "value" in value:
-            child = value.get("child")
-            child_value = child.get("value") if isinstance(child, Mapping) else None
-            return f"{value['value']} / {child_value}" if child_value else value["value"]
-        return value.get("name")
-    return value
+    definitions = list(definitions)
+    if not definitions:
+        return []
+    kit = attribute_kit_for(definitions[0].connector_id, definitions[0].connector_name)
+    return list(kit.fetched(definitions, max_fetched=MAX_FETCHED_ATTRIBUTES).values())
 
 
 def issue_attributes(
@@ -116,17 +142,4 @@ def issue_attributes(
 ) -> dict[str, Any]:
     """An issue's values, by catalog key, for the fields ``definitions`` (by Jira field id) names.
     A field the issue leaves empty is left out."""
-    out: dict[str, Any] = {}
-    for field_id, definition in definitions.items():
-        raw = fields.get(field_id)
-        if raw is None or raw in ("", []):
-            continue
-        value = [_plain(v) for v in raw] if isinstance(raw, list) else _plain(raw)
-        if isinstance(value, list):
-            value = [v for v in value if v not in (None, "")]
-            if not value:
-                continue
-        elif value in (None, ""):
-            continue
-        out[definition.key] = value
-    return out
+    return attribute_kit.record_values(SOURCE, fields, definitions)

@@ -25,6 +25,7 @@ from app.agents.actions.knowledge_graph.ops.timeline import (
     TIMELINE_SUMMARIES_ENV_VAR,
 )
 from app.api.routes.search import SearchQuery, search
+from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE, STORAGE_OUTAGE_MESSAGE
 
 _DAY_MS = 24 * 60 * 60 * 1000
 
@@ -628,3 +629,32 @@ class TestTheWholeSpanSearchCountsForTheCaveat:
 
         assert status == 200
         assert _CAVEAT not in body["timeline"]["notes"]
+
+
+class TestAPeriodStorageCouldNotReadInFull:
+    @staticmethod
+    def _april(lost: dict[str, Any], rest: dict[str, Any]) -> Any:  # noqa: ANN401
+        return lambda time_range: lost if time_range["source_created_after_ms"] == _ms("2025-04-01") else rest
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("notice", [STORAGE_INCOMPLETE_MESSAGE, "Part of this search could not run in full."])
+    async def test_the_matches_that_were_read_do_not_come_with_a_plain_success(self, notice: str) -> None:
+        index = _Index({"apr": ("2025-04-09", 0.9)})
+        read = await index.search_with_filters(limit=5)
+        lost = {**read, "message": STORAGE_INCOMPLETE_MESSAGE, "searchIncomplete": notice, "storageIncomplete": True}
+        status, body = await _scripted(_Scripted(whole=read, period=self._april(lost, _status(404))))
+
+        assert status == 200 and body["searchResults"]
+        assert body["message"] == STORAGE_INCOMPLETE_MESSAGE
+        assert body["searchIncomplete"] == notice
+
+    @pytest.mark.asyncio
+    async def test_an_empty_timeline_storage_failed_for_is_an_outage(self) -> None:
+        """No period has a readable record and storage could not read some of them: a 503 that says so, never a 200
+        with no results that reads as "nothing happened then" (SEC-184)."""
+        outage = {**_status(503, "down"), "status": "storage_unavailable", "searchIncomplete": STORAGE_INCOMPLETE_MESSAGE}
+        empty = _status(200, "No results")
+        status, body = await _scripted(_Scripted(whole=empty, period=self._april(outage, empty)))
+
+        assert status == 503 and body.get("searchResults", []) == []
+        assert body["message"] == STORAGE_OUTAGE_MESSAGE

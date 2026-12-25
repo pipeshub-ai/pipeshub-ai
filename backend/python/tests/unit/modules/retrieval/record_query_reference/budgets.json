@@ -1,0 +1,5 @@
+{
+  "u-admin": {"seed": 3, "records": 1200, "counters": {"grants_reads": 1, "admission_calls": 3, "max_ids_per_admission": 500, "scans": 1, "row_reads": 3, "facts_read_unadmitted": 0}},
+  "u-restricted": {"seed": 3, "records": 1200, "counters": {"grants_reads": 1, "admission_calls": 3, "max_ids_per_admission": 500, "scans": 1, "row_reads": 3, "facts_read_unadmitted": 0}},
+  "u-none": {"seed": 3, "records": 1200, "counters": {"grants_reads": 1, "admission_calls": 3, "max_ids_per_admission": 500, "scans": 1, "row_reads": 0, "facts_read_unadmitted": 0}}
+}

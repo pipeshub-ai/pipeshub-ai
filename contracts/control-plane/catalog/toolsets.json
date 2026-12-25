@@ -9062,11 +9062,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/knowledgegraph@c.5e7f4c3b320b",
+      "ref": "toolset:pipeshub/knowledgegraph@c.c6bcec87980c",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "knowledgegraph",
-      "version": "c.5e7f4c3b320b",
+      "version": "c.c6bcec87980c",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -9629,13 +9629,30 @@
                   "type": "string",
                   "description": "Cursor from the previous page's output, copied exactly. Omit for the first page.",
                   "required": false
+                },
+                {
+                  "name": "text",
+                  "type": "object",
+                  "description": "{\"about\": topic or wording to rank by, \"phrases\": [exact strings the user typed, up to 5]}.",
+                  "required": false,
+                  "properties": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "phrases": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               ]
             },
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:a8f133c4d2e7781e19d05669e9579cb41c1cf730473399c757a0eef76c0570f3"
+            "digest": "sha256:1b065a12a909303addabf6f093519477216d762a8e553f9c2bb11945fd2cc8b0"
           },
           {
             "name": "find_records_by_value",
@@ -10104,7 +10121,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:a48c74c45d17841f1019c69a7996ff0766d1a0c70b62dd3bd14f03465ddb8f80",
+      "descriptorSetDigest": "sha256:50ff8df2059b06d5ce04bc1b6409aad703ec6f4d6c5fbe02afea9fd8b3feb637",
       "deprecated": false,
       "createdAt": 0
     },

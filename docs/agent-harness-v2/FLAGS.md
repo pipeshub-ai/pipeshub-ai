@@ -39,15 +39,17 @@ durable engine runs cover coding-agent work.
 "Durable path for the org" means: `REPLICA_SET_AVAILABLE`, `AGENT_HARNESS_RELAY_ENABLED` and
 `AGENT_HARNESS_WORKER_ENABLED` all `true` and a durable journal (a replica set, not standalone or PSA), the
 org's Labs flag `ENABLE_AGENT_HARNESS` ("Agent harness") on, the operator's env kill switch `AGENT_HARNESS_KILL_SWITCH` off, and the
-chat's model family allowed. All of these hold at defaults on Compose, and on Helm with `values-cloud.yaml`,
-`values-eks.yaml` or `values-local.yaml`. They do not hold on Helm's own `values.yaml`: its MongoDB is two data
-members and an arbiter, the journal probe answers `arbiter`, and durable chat stays off there (chat runs on today's
-loop). A request whose chat mode the durable loop does not run (`planExecute`, Universal Agent Mode, project chats)
+chat's model family allowed. The Labs flag is off until an org admin turns it on. All the others hold at defaults on
+Compose, and on Helm with `values-cloud.yaml`,
+`values-eks.yaml`, `values-aks.yaml`, `values-gke.yaml`, `values-k3s.yaml` or `values-local.yaml`. They do not hold on
+Helm's own `values.yaml`, nor with `values-openshift.yaml`, which keeps its MongoDB: two data members and an arbiter,
+so the journal probe answers `arbiter` and durable chat stays off there (chat runs on today's loop). A request whose chat mode the durable loop does not run (`planExecute`, Universal Agent Mode, project chats)
 stays on legacy.
 
 **Where the journal is durable.** What Node's startup probe (`probeJournalDurability`) answers on the MongoDB each
 shipped file deploys; C-16 FM-10 runs the probe on each and fails when this table, `flags.json` or the files differ.
-Anything but `majority` keeps durable chat off, and `GET /api/v1/health` says why in `agentHarness.detail`.
+Anything but `majority` keeps durable chat off, whatever the Labs flag says; "on" in the table means that an org with
+the Labs flag gets it. When the journal keeps it off, `GET /api/v1/health` says why in `agentHarness.detail`.
 
 | Deployment | Journal probe | Durable chat |
 |---|---|---|
@@ -57,6 +59,10 @@ Anything but `majority` keeps durable chat off, and `GET /api/v1/health` says wh
 | Helm, `values-cloud.yaml` | `majority` | on |
 | Helm, `values-eks.yaml` | `majority` | on |
 | Helm, `values-eks.yaml` + `values-eks-single-az.yaml` | `majority` | on |
+| Helm, `values-aks.yaml` | `majority` | on |
+| Helm, `values-gke.yaml` | `majority` | on |
+| Helm, `values-k3s.yaml` | `majority` | on |
+| Helm, `values-openshift.yaml` | `arbiter` | off |
 
 Helm's own `values.yaml` keeps its arbiter for now (STATUS: deferred Helm items); install with one of the other
 presets, or set `mongodb.replicaCount=3` and `mongodb.arbiter.enabled=false`, for durable chat.
@@ -164,7 +170,7 @@ flight ended: with them off, a run still queued is never claimed and fails at it
 | Ask before writes in durable runs | `/services/agentHarness/approvals` = `{"default": {"writes": "ask"}}`, set by the operator in the configuration store |
 | Scheduled and triggered agent runs | Durable chat on for the org, then Labs → "Scheduled and Triggered Agent Runs (Experimental)"; users create schedules with `POST /api/v1/agent-harness/schedules` |
 | Knowledge publications (D21) | Labs → "Knowledge Publications (Experimental)"; an owner of a knowledge base or record group (or an org admin) publishes it with `POST /api/v1/agent-harness/publications` and revokes with `DELETE /api/v1/agent-harness/publications/{publicationId}` |
-| Governed memory (P7.3) | `/services/agentHarness/memory` = `{"orgs": {"<orgId>": {"mode": "user", "review": "auto"}}}`, set by an org admin (`PUT /api/v1/agent-harness/admin/memory-policy`); `agent` also lets agents keep memories, which an admin reviews |
+| Governed memory (P7.3) | nothing: with no policy source bound, every org runs under PERSONAL_MEMORY (user, auto): each person's own memories, a first-party turn's kept at once and anything else waiting on their Memories page, where each person can also turn their own memory off. A policy source an edition binds (`AGENT_HARNESS_MEMORY_SETTINGS`) decides per org instead; `agent` mode and `review: always` exist only through such a binding |
 | STDIO MCP servers in sandboxes (D23) | `MCP_STDIO_RUNNERS=true` on the query service and the worker, with the sandbox broker running (`SANDBOX_MODE=broker`); the runner image (`MCP_RUNNER_IMAGE`, default the sandbox image) must hold each server's program; an instance reaches only the hosts it declares (a catalog entry's, or a custom server's "Hosts it reaches" at setup), through the egress proxy |
 | The MCP hub (P2.8): cached tool lists, pooled sessions, the description scanner's hold on flagged tools, pinned URLs (approved tools only where an edition requires an admin's approval, D-MCP-5) | for harness runs, on wherever the harness is (`MCP_HUB` unset follows `AGENT_HARNESS_WORKER_ENABLED`; D-MCP-1; the classic agent chat, builder and agent save keep x4's behaviour), or for every surface `MCP_HUB=true` on the query service, the worker and the connectors service; instances that predate the default are baselined once (their current tools approved, except those the description scanner flags); where an edition requires it (D-MCP-5; never in OSS), an admin approves each MCP instance's tools (`GET`/`PUT /api/v1/mcp-servers/instances/{instanceId}/manifest`): until then its tools are not registered (`mcp_tool_unapproved`) |
 | HTTPS from MCP runners to their listed hosts (P5.4b) | `docker compose … -f docker-compose.egress-tunnels.yml` (sets `EGRESS_CONNECT_TUNNELS=true` on the egress proxy and the PipesHub service, and gives the proxy a network off the host; it is also the sign-in add-on people's own Claude accounts need); list `host:443` among the hosts the instance declares. The proxy cannot see inside a tunnel: anything sent through a tunnel to an allowed host leaves unread; it checks only the `CONNECT` line, the allowlist and the resolved address |
@@ -237,10 +243,10 @@ startup with an error naming the flag (`InvalidEnvFlag`). C-16 fails on a read t
 | `KNOWLEDGE_GRAPH_RECORD_QUERY` | labs | org | `false` | org admin (Labs) | find_records (exact filters, totals and groups over records) in place of the listing tools, where the graph store serves it; a pin holds it as rollout.KNOWLEDGE_GRAPH_RECORD_QUERY | — |
 | `agentHarness.modelFamilies` | config | org | `unset` | org admin (POST /api/v1/configurationManager/platform/settings) | which models' runs the harness admits (HarnessRollout) | — |
 | `/services/agentHarness/approvals` | config | deployment | `unset` | operator (the configuration store): the deployment-wide default and agents[agentKey] (one agent's rule in every org) | whether a durable run's write and execute tools wait for an approval | — |
-| `/services/agentHarness/memory` | config | org | `unset` | org admin (PUT /api/v1/agent-harness/admin/memory-policy, config:write + admin; P7.3) | governed memory: whether durable runs are given the user's (and, under agent, the agent's) memories and may propose new ones, and whether kept memories wait for review | — |
+| `/services/agentHarness/memory` | config | org | `unset` | a memory policy source an edition binds (AGENT_HARNESS_MEMORY_SETTINGS); unbound, every org runs under PERSONAL_MEMORY (user, auto) and nothing writes the document (P7.3) | governed memory: whether durable runs are given the user's (and, under agent, the agent's) memories and may propose new ones, and whether kept memories wait for review | — |
 | `/services/agentHarness/engineProfiles` | config | org | `unset` | nothing in this build writes it | an org's engine ceiling (allowed engines, limits) where one is set; unset: every released engine with the release's limits | — |
 | `/services/agentHarness/modelAccess` | config | org | `unset` | nothing in this build writes it | an org's narrowing of the signed vendor rules for engine runs' model access (A1) where one is set; unset: every signed vendor row on, consumer plans off | — |
-| `/services/agentHarness/sessionRetention` | config | org | `unset` | org admin (PUT /api/v1/agent-harness/admin/session-retention, config:write + admin) | automatic erasure of conversations idle longer than the period | — |
+| `/services/agentHarness/sessionRetention` | config | org | `unset` | a retention source an edition binds (AGENT_HARNESS_SESSION_RETENTION); unbound, no org sets a period (NO_RETENTION) and nothing writes the document | automatic erasure of conversations idle longer than the period | — |
 | `/services/agentHarness/repositoryCache` | config | deployment | `unset` | the harness worker (app.harness.repositories.CacheStatusPublisher, on change or at most once a minute) | WP-63: the git hosts screen's cache line and its low-disk warning (`context.deployment.cache`); a status, not a setting: the worker's own disk guard refuses new fetches below 10% free | — |
 | `engineProfile` | config | agent | `unset` | agent author (POST /api/v1/agents/create, PUT /api/v1/agents/{agentKey}; parsed and checked under the org ceiling on write, a widening refused ENGINE_PROFILE_WIDENING) | whether an agent's durable runs use an engine | — |
 | `chatMode` | request | request | `auto` | the user, per request | which requests of a durable org run durably; deep runs its sub-agents as durable child runs | — |
@@ -300,7 +306,7 @@ Durable runs are given the facts and preferences their actor (or agent) kept, la
 | Needs | On when | Otherwise | Reason |
 |---|---|---|---|
 | feature `durable_chat` | true | absent | the legacy route has no memory |
-| flag `/services/agentHarness/memory` | mode user or agent for the org | absent | absent: off (today's behaviour); malformed: off; unreadable (the store cannot be read): memory is unavailable for the run, never off: the run is pinned `unavailable` and says so, and nothing settles until it can be read |
+| flag `/services/agentHarness/memory` | mode user or agent for the org | absent | unbound: every org runs under PERSONAL_MEMORY (user, auto); a bound source that is absent or malformed for the org: off; unreadable (the store cannot be read): memory is unavailable for the run, never off: the run is pinned `unavailable` and says so, and nothing settles until it can be read |
 | condition `worker_feature_governed_memory` | true | waits | a run whose spec pins memory is routed only to workers advertising governed_memory |
 
 ### `collaborator_turns`
