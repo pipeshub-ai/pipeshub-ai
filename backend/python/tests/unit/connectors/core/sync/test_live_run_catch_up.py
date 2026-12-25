@@ -207,6 +207,8 @@ def _decide(row, *, owed=OWED_ALWAYS, leased=None, owe=True, wait_s=300.0):
 
             async def owe_catch_up():
                 seen.owed_calls += 1
+                if isinstance(owe, BaseException):
+                    raise owe
                 return owe
 
             async def never(*a):
@@ -337,9 +339,19 @@ def test_a_released_licence_never_writes_over_a_status_that_is_not_a_running_one
 
 
 def test_a_released_licence_gives_back_the_running_status_the_fence_wrote() -> None:
-    g = Graph(_row(**{rc.BOOT_RESUME_TOKEN: "t1"}))
+    g = Graph(_row(status="IDLE"))
+    assert _begin(g) is True and g.row["status"] == "SYNCING"
     asyncio.run(rc.release_licence(g, "c1", "t1"))
     assert g.row["status"] == "IDLE" and g.row[rc.BOOT_RESUME_TOKEN] is None
+
+
+def test_a_released_licence_leaves_a_newer_run_that_kept_the_token_alone() -> None:
+    """An ordinary run that started after the fence keeps the token (a merged upsert) and owns the status: the cleanup is not its."""
+    g = Graph(_row(status="IDLE"))
+    assert _begin(g) is True
+    g.row.update(lastSyncStartedAtTimestamp=NOW + 5000, updatedAtTimestamp=NOW + 5000)  # the newer run's start write
+    asyncio.run(rc.release_licence(g, "c1", "t1"))
+    assert g.row["status"] == "SYNCING" and g.row["lastSyncStartedAtTimestamp"] == NOW + 5000
 
 
 def test_a_status_that_changes_between_the_read_and_the_release_is_left_alone() -> None:
@@ -403,3 +415,25 @@ def test_the_recorded_debt_is_written_on_a_row_that_still_runs() -> None:
     running = _row(id="c1")
     owe, g = _owe_job([{"id": "c1", "status": "IDLE"}, running])
     assert asyncio.run(owe()) is True and g.row.get("pendingResync") is True
+
+
+# --- phase B when the graph cannot record the debt ---------------------------------------------------------------------------------
+def test_a_failure_while_recording_the_debt_is_decided_again_and_never_published_behind_the_live_run() -> None:
+    seen = _decide({"status": "SYNCING"}, leased=True, owe=RuntimeError("graph down"))
+    assert seen.published == [] and seen.waits is True
+
+
+# --- a full sync asked for after the start write's read keeps the flag that re-issues it ----------------------------------------------
+def test_the_run_restores_the_resync_flag_when_a_full_sync_was_asked_for_after_the_decision_read() -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    reads = [{"id": "c1", "pendingResync": True}, {"id": "c1", "pendingResync": False, "pendingFullSync": True, "lastSyncStartedAtTimestamp": 1}]
+    gp = AsyncMock()
+    gp.get_document = AsyncMock(side_effect=lambda **_: reads.pop(0) if len(reads) > 1 else reads[0])
+    gp.update_node = AsyncMock()
+    gp.batch_upsert_nodes = AsyncMock()
+    connector = MagicMock()
+    connector.run_sync = AsyncMock()
+    with patch("app.connectors.core.sync.sync_dispatcher.get_dispatcher", lambda: None):
+        asyncio.run(sr.run_sync_task(connector, "c1", gp, LOG))
+    assert any(c.args[2] == {"pendingResync": True} for c in gp.update_node.await_args_list), gp.update_node.await_args_list

@@ -79,5 +79,5 @@ def test_lapsed_licence_over_a_live_pod_clock_run_owes_the_catch_up(start) -> No
 
     calls, waits = asyncio.run(go())
     print(f"TAKEOVER start={start} calls={calls} published={seen.published} owed={seen.owed} waits={waits}")
-    assert seen.owed == 1 or seen.published == 0 and seen.owed == 1, (
+    assert seen.owed == 1 and seen.published == 0, (
         f"the dead holder's licence was confirmed over a live run that began before the boot (or may have): no catch-up recorded: {calls}")

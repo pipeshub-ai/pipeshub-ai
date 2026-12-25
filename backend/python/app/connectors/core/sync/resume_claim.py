@@ -337,6 +337,10 @@ JUDGED_RUN: contextvars.ContextVar[tuple[int, int] | None] = contextvars.Context
 
 _BEGIN_ATTEMPTS = 4
 
+#: The start time each licence's fence wrote on its row, by connector: (token, start). ``release_licence`` gives the running status back only
+#: while the row still shows that start (a newer ordinary run keeps the token, as the upsert merges omitted fields, and owns the status).
+_FENCED_START: dict[str, tuple[str, int]] = {}
+
 
 async def owe_catch_up_on_live_run(graph_provider: Any, connector_id: str, doc: dict[str, Any]) -> bool:  # noqa: ANN401
     """Record, on the row, the catch-up a live run owes: ``pendingResync``, as a compare-and-set on the run the row shows (its status and
@@ -397,6 +401,7 @@ async def begin_licence(
                 {BOOT_RESUME_TOKEN: current, "status": doc.get("status"), start_key: doc.get(start_key), "updatedAtTimestamp": doc.get("updatedAtTimestamp")},
             )
             if applied:
+                _FENCED_START[connector_id] = (token, now)
                 return True
             again = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
             if not isinstance(again, dict) or again.get(BOOT_RESUME_TOKEN) != current:
@@ -416,19 +421,23 @@ async def release_licence(graph_provider: Any, connector_id: str, token: str) ->
     and the stale-sync repair and the next boot recover the connector)."""
     from app.config.constants.arangodb import AppStatus, CollectionNames
 
+    fenced = _FENCED_START.pop(connector_id, None)
+    fenced_start = fenced[1] if fenced is not None and fenced[0] == token else None
+    start_key = "lastSyncStartedAtTimestamp"
     with contextlib.suppress(Exception):
         doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
         if not isinstance(doc, dict) or doc.get(BOOT_RESUME_TOKEN) != token:
             return
         status = doc.get("status")
-        if status in _STATUS_RUNNING:
-            # the status the fence wrote: given back, as a compare-and-set on the row as read
+        if status in _STATUS_RUNNING and fenced_start is not None and doc.get(start_key) == fenced_start:
+            # the status the fence wrote, on the start the fence wrote: given back, as a compare-and-set on the row as read
             updates = {BOOT_RESUME_TOKEN: None, "status": AppStatus.IDLE.value}
-            expected = {BOOT_RESUME_TOKEN: token, "status": status}
         else:
-            # any other status (DELETING, QUEUED, IDLE, ...) is not ours to write: only the token goes
-            updates, expected = {BOOT_RESUME_TOKEN: None}, {BOOT_RESUME_TOKEN: token, "status": status}
-        await graph_provider.update_node_fields_if_match(connector_id, CollectionNames.APPS.value, updates, expected)
+            # any other status (DELETING, QUEUED, IDLE, ...) or another run's start is not ours to write: only the token goes
+            updates = {BOOT_RESUME_TOKEN: None}
+        await graph_provider.update_node_fields_if_match(
+            connector_id, CollectionNames.APPS.value, updates, {BOOT_RESUME_TOKEN: token, "status": status, start_key: doc.get(start_key)},
+        )
 
 
 # --- the state operators read (health, metrics, logs) --------------------------------------------------------------------
@@ -1523,7 +1532,13 @@ class ResumeClaim:
                 # owed), and no event may be published behind it (a consumer in another process cannot see it). The catch-up is
                 # recorded on the row, and the run's own finish runs the connector once more (a run that dies leaves the flag for
                 # the stale repair and the next boot).
-                recorded = True if job.owe_catch_up is None else await job.owe_catch_up()
+                try:
+                    recorded = True if job.owe_catch_up is None else await job.owe_catch_up()
+                except Exception as e:  # a graph that cannot be read or written now: decide again, never publish behind the live run
+                    error_class.log_failure(
+                        self.logger, "resume_claim.owe_catch_up_failed", e, level=logging.WARNING, include_error_text=False, connector_id=job.connector_id
+                    )
+                    recorded = False
                 if not recorded:
                     self._finish_in_background(holder, stamp, started=False)  # the row moved: ask again from the claim
                     settled = True

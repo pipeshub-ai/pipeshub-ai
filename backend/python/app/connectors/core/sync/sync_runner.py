@@ -1644,6 +1644,12 @@ async def run_sync_task(
             doc = await graph_provider.get_document(
                 document_key=connector_id, collection=CollectionNames.APPS.value
             )
+            if (
+                resync_served and doc is not None and doc.get(ConnectorStateKeys.PENDING_FULL_SYNC) and not doc.get(ConnectorStateKeys.PENDING_RESYNC)
+            ):
+                # A full sync was asked for after the start write's decision read: this incremental run cannot serve it, so the flag that makes
+                # the finish re-issue it goes back (setting it is idempotent).
+                await graph_provider.update_node(connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True})
             if doc is not None:
                 stored_runs = doc.get(ConnectorStateKeys.SYNC_RUNS)
                 if doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) is not None:
