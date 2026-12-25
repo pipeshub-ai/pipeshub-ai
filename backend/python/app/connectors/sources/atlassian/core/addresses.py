@@ -164,7 +164,8 @@ class ConfluenceScheme(AddressScheme):
         ``/confluence``: this scheme reads only those, so the page publishes the short link it has elsewhere."""
         parts = address_parts(target.url)
         page = _page(parts) if parts is not None else None
-        if page is None:
+        # The short link holds eight bytes and reads back no leading zero (``tiny_page_id``): another id has none.
+        if page is None or not _PAGE_ID.fullmatch(page[1]):
             return ()
         short = f"{page[0]}/x/{tiny_of(page[1])}"
         if _CONFLUENCE_TINY.match(short):

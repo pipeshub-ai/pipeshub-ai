@@ -170,3 +170,13 @@ def test_a_reader_that_folds_path_case_adds_no_short_link(monkeypatch: pytest.Mo
     monkeypatch.setattr(record_refs, "read_address", folding)
 
     assert len(_keys(f"{ROOT_SITE}/spaces/OPS/pages/12345")) == 1
+
+
+@pytest.mark.parametrize("page_id", ["18446744073709551616", "99999999999999999999999", "0123"])
+def test_a_page_id_with_no_short_link_publishes_none(page_id: str) -> None:
+    """An id the short-link form cannot hold (more than eight bytes, or a leading zero that would not read back) gives
+    the page its own key alone, instead of failing the save or the backfill page it is on."""
+    stored = f"{CUSTOM_SITE}/spaces/OPS/pages/{page_id}"
+
+    assert ConfluenceScheme().also_served_at(ConfluenceScheme().parse(address_parts(stored))) == ()
+    assert len(_keys(stored)) == 1
