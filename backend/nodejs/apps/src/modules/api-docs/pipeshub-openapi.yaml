@@ -22896,8 +22896,9 @@ components:
       additionalProperties: false
       description: |
         Message pagination returned inside the `conversation` object. The
-        handler paginates backwards from the end of the stored message array,
-        then sorts the selected page in memory before serialization.
+        handler paginates backwards from the end of the stored message array.
+        The selected page keeps the stored order, unless `sortBy` names
+        `messageType` or `content`, which sorts the page by that field.
       required:
         - page
         - limit
@@ -70264,7 +70265,7 @@ paths:
         - Agents
       summary: Get agent conversation by ID
       description: |
-        Returns the conversation with paginated/sorted messages and filter metadata.
+        Returns the conversation with one page of its messages and filter metadata.
 
         **Message Pagination:**
 
