@@ -1048,6 +1048,8 @@ echo "== scripts/pipeshub-compose.sh reads the saved override list as install.sh
     printf 'PIPESHUB_COMPOSE_OVERRIDES=old.yml\n%s\n' "$line" >"$work/.env"
     check_exact "reads $line" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" "docker-compose.yml:a.yml:b.yml"
   done
+  printf 'export COMPOSE_FILE=c.yml\nPIPESHUB_COMPOSE_OVERRIDES=a.yml\n' >"$work/.env"
+  check_exact "an exported COMPOSE_FILE line comes first" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" ""
   echo 'IMAGE_TAG=x' >"$work/.env"
   check_exact "no saved list keeps the default file" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" ""
 )

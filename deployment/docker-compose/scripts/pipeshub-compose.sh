@@ -5,7 +5,7 @@
 #   scripts/pipeshub-compose.sh exec pg-backup pgbackrest info
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [ -z "${COMPOSE_FILE:-}" ] && [ -f .env ] && ! grep -q '^COMPOSE_FILE=' .env; then
+if [ -z "${COMPOSE_FILE:-}" ] && [ -f .env ] && ! grep -qE '^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE=' .env; then
   # Read as install.sh reads it (env_assignments, _unquote): the last line, indented or exported too, without its quotes
   # or a comment after the value.
   overrides="$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?PIPESHUB_COMPOSE_OVERRIDES=//p' .env | tail -1)"
