@@ -119,7 +119,7 @@ def worst_stall(lat: Iterable, t0: float, t1: float) -> float:
 
 def gate(results: list[dict], limit: float = LIMIT_S, need: int = REQUIRED_RUNS, blocking: frozenset = BLOCKING) -> list[dict]:
     rules = []
-    for shape in sorted({r["shape"] for r in results}, key=lambda s: (s not in SHAPES, s)):
+    for shape in sorted({r["shape"] for r in results}, key=lambda s: (SHAPES.index(s) if s in SHAPES else len(SHAPES), s)):
         rs = [r for r in results if r["shape"] == shape]
 
         def rule(name: str, ok: bool, detail: str, shape: str = shape) -> None:

@@ -101,4 +101,5 @@ def test_the_64_leaf_shape_is_reported_but_does_not_block():
     rules = gate(green() + green("leaves64", stall=5.0))
     assert not verdicts(rules, "leaves64")["no probe stall over 3.0 s"]
     assert not any(r["blocking"] for r in rules if r["shape"] == "leaves64")
+    assert [r["shape"] for r in gate(green("leaves64") + green())][::4] == ["realistic", "leaves64"]      # the blocking shape first
     assert exit_code(rules, report_only=False) == 0
