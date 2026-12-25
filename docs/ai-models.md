@@ -150,6 +150,8 @@ Outside the Private AI modes, search merges keyword and vector results and does 
    | `RERANKER_API_KEY` | Optional. Sent as `Authorization: Bearer <key>`. Never logged and never part of an error. |
    | `RERANKER_WIRE_FORMAT` | `cohere` (default; also what Jina, LiteLLM, vLLM and Infinity speak) or `voyage`. Any other value means no service is configured. |
 
+   With Helm, set `config.reranker.url`, `config.reranker.model` and, if needed, `config.reranker.wireFormat`. The key comes from a Secret you create, named in `config.reranker.apiKeySecret.name` and `.key`. If `networkPolicy` is on, check that the app may reach the service ([chart README](../deployment/helm/pipeshub-ai/README.md#search-reranker-and-other-app-settings)).
+
 2. An admin turns on **Rerank Search Results** in Workspace → Labs (advanced flags; `ENABLE_SEARCH_RERANK`).
 
 **What leaves the deployment.** For each search, the question and the text of up to 64 passages (each cut to 1,600 characters, with its record's name) are sent to the service at `RERANKER_URL`. Only passages the asker may read are sent: the step runs after the permission filter, as in the Private modes. Point the URL at a service inside your network if passages must not leave it.

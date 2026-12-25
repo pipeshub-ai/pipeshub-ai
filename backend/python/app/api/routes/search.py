@@ -93,7 +93,7 @@ from app.modules.retrieval.title_hits import (
     find_unindexed_matches,
     is_named,
 )
-from app.services.graph_db.common.utils import api_records
+from app.services.graph_db.common.utils import shown_api_records
 from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
     IGraphDBProvider,
@@ -1035,10 +1035,10 @@ async def search(
                 hide_record_source_paths(request, results)
                 for key in ("records", "virtual_to_record_map"):
                     if results.get(key):
-                        results[key] = api_records(results[key])
+                        results[key] = await shown_api_records(results[key])
                 outside_dates = results.get("outsideDates")
                 if isinstance(outside_dates, dict) and outside_dates.get("records"):
-                    results["outsideDates"] = {**outside_dates, "records": api_records(outside_dates["records"])}
+                    results["outsideDates"] = {**outside_dates, "records": await shown_api_records(outside_dates["records"])}
                 timer.mark("retrieval")
                 timer.emit(
                     logger, "search", detail=format_spans(stages),

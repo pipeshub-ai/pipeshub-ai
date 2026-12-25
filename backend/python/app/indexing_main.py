@@ -98,6 +98,9 @@ from app.modules.indexing.rate_limit_deferral import (
     deferral_due,
     is_deferred_until_later,
 )
+from app.modules.indexing.record_index_projector_loop import (
+    run_record_index_projector_loop,
+)
 from app.modules.indexing.record_label_repair import run_record_label_repair_loop
 from app.modules.indexing.record_republish import (
     is_parked_duplicate,
@@ -4215,6 +4218,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         init_accessible_records_invalidator(logger, cache, graph_provider)
     except Exception as e:
         logger.warning(f"Failed to register accessible-records invalidator: {error_text(e)}")
+    # Node re-checks the memory citations of a record once it is indexed (MEM-V2-CIT-3b).
+    from app.modules.citation_verifier.indexed_events import (
+        install_record_indexed_events,
+        lazy_producer,
+    )
+
+    install_record_indexed_events(lazy_producer(app_container.config_service(), logger))
 
     from app.services.permissions.wiring import register_viewer_scope_version
 
@@ -4277,6 +4287,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             run_scope_sweep_loop(app_container, graph_provider, _all_org_ids),
             worker_loop,
         )
+        app.state.record_index_projector_future = asyncio.run_coroutine_threadsafe(
+            run_record_index_projector_loop(app_container, graph_provider, _all_org_ids),
+            worker_loop,
+        )
         app.state.property_sweep_future = asyncio.run_coroutine_threadsafe(
             run_property_projection_sweep_loop(app_container, graph_provider, _all_org_ids),
             worker_loop,
@@ -4302,6 +4316,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
         app.state.scope_sweep_task = spawn_detached(
             run_scope_sweep_loop(app_container, graph_provider, _all_org_ids)
+        )
+        app.state.record_index_projector_task = spawn_detached(
+            run_record_index_projector_loop(app_container, graph_provider, _all_org_ids)
         )
         app.state.property_sweep_task = spawn_detached(
             run_property_projection_sweep_loop(app_container, graph_provider, _all_org_ids)
@@ -4416,6 +4433,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             pass
         except Exception as e:
             logger.error(f"Error during scope sweep future shutdown: {error_text(e)}")
+
+    projector_task = getattr(app.state, "record_index_projector_task", None)
+    if projector_task:
+        if not projector_task.done():
+            projector_task.cancel()
+        try:
+            await projector_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"Error during record index projector shutdown: {type(e).__name__}")
+
+    projector_future = getattr(app.state, "record_index_projector_future", None)
+    if projector_future:
+        if not projector_future.done():
+            projector_future.cancel()
+        try:
+            await asyncio.wrap_future(projector_future)
+        except (asyncio.CancelledError, RuntimeError):
+            pass
+        except Exception as e:
+            logger.error(f"Error during record index projector future shutdown: {type(e).__name__}")
 
     backfill_task = getattr(app.state, "backfill_task", None)
     if backfill_task:
