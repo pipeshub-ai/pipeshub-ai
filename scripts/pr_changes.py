@@ -233,6 +233,16 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/modules/retrieval/people_*.py",
     # The record-query catalog doubles the Redis confirm suite drives (tests/integration/kv/test_catalog_confirm_redis_it.py).
     f"{PYTHON}/tests/unit/modules/retrieval/test_record_query_attributes.py",
+    # Imported as ``from tests.<package> import <module>``, a form the rule test did not follow.
+    f"{PYTHON}/tests/permissions/test_explain.py",
+    f"{PYTHON}/tests/permissions/test_record_index_parity.py",
+    f"{PYTHON}/tests/permissions/test_stamp_graph_stores.py",
+    f"{PYTHON}/tests/permissions/test_subtree_query_real_graph.py",
+    f"{PYTHON}/tests/unit/agents/actions/knowledge_graph/test_find_records_attributes.py",
+    f"{PYTHON}/tests/unit/agents/actions/knowledge_graph/test_find_records_surface.py",
+    f"{PYTHON}/tests/unit/agents/actions/knowledge_graph/test_record_query_tool.py",
+    f"{PYTHON}/tests/unit/harness/assembly/world.py",
+    f"{PYTHON}/tests/unit/modules/attributes/fixtures/v1_store_c2c731c5.py",
     f"{PYTHON}/tests/unit/modules/transformers/test_entity_vectorstore_delete.py",
     f"{PYTHON}/tests/unit/services/artifact_registry/fakes.py",
     f"{PYTHON}/tests/unit/services/principal_lifecycle/support.py",

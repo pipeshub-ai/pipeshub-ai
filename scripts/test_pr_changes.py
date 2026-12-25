@@ -288,6 +288,19 @@ def _module_file(python: Path, module: str) -> Path | None:
     return None
 
 
+def _tests_imports(text: str) -> set[str]:
+    """Every ``tests...`` module a file may import: ``from tests.a import b`` may name the module ``tests.a.b``."""
+    found = set(_TESTS_IMPORT.findall(text))
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return found
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "tests":
+            found.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return found
+
+
 def _helpers_the_integration_tests_import() -> set[str]:
     python = ROOT / "backend" / "python"
     integration = python / "tests" / "integration"
@@ -298,7 +311,7 @@ def _helpers_the_integration_tests_import() -> set[str]:
         if path in seen:
             continue
         seen.add(path)
-        for module in _TESTS_IMPORT.findall(path.read_text(encoding="utf-8", errors="ignore")):
+        for module in _tests_imports(path.read_text(encoding="utf-8", errors="ignore")):
             found = _module_file(python, module)
             if found is not None and found not in seen:
                 todo.append(found)
