@@ -203,7 +203,7 @@ def test_a_contradicting_share_leader_is_still_not_read() -> None:
 
 
 @pytest.mark.parametrize("request_text", [
-    "Summarize what changed since 2023", "Summarize the changes before 2023", "Summarize the changes after the 2023 audit",
+    "Summarize what changed since 2023", "Summarize the changes before 2023",
     "Summarize the plan until 2024", "Summarize the plan till 2024", "Summarize the plan from 2022 to 2024",
     "Summarize the plan from Q1 until Q3", "Summarize the minutes between 2022 and 2024", "Summarize the risks as of Q3 2023",
     "Summarize the rules prior to 2023",
@@ -224,6 +224,20 @@ def test_an_incidental_year_decides_as_the_rule_without_the_veto(titles: dict[st
 
     request_text = "Summarize the board pack and what changed since 2023"
     assert _whole_read_decision(request_text, _order(order), titles) == _ranked_decision(request_text, _order(order), titles)
+
+
+@pytest.mark.parametrize(("request_text", "titles"), [
+    # A year or quarter after a time word is a time only when it stands right after it, as a word of its own: "from"
+    # and "after the" also lead to a name, and so does a file name.
+    ("List the risks from the Q3 2024 board pack", {"a": Q3_23, "b": "HR Policy"}),
+    ("Summarize the risks from Q3-2024-Board-Pack.pdf", {"a": Q3_23, "b": "HR Policy"}),
+    ("Extract every action item from the 2023 board pack", {"a": "Board Pack 2024", "b": "HR Policy"}),
+    ("Summarize everything after the 2023 board pack", {"a": "Board Pack 2024", "b": "HR Policy"}),
+    ("Summarize the board pack from Q3 2024", {"a": Q3_23, "b": "HR Policy"}),
+    ("Summarize the changes after the 2023 audit", {"a": "Audit 2024", "b": "HR Policy"}),
+])
+def test_a_year_or_quarter_in_a_name_after_a_time_word_still_vetoes(request_text: str, titles: dict[str, str]) -> None:
+    assert _whole_read_decision(request_text, _order("6A2B"), titles) == (None, "named_absent")
 
 
 def test_a_year_naming_the_document_still_vetoes_another_year() -> None:

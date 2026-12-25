@@ -1034,34 +1034,28 @@ def _identifier(word: str) -> tuple[str, str] | None:
     return None
 
 
-# A year or quarter right after these words is a time ("what changed since 2023"), not part of a document's name, so
-# it is no identifier. Leaving one out only gives back the decision without the veto, so a short closed list is safe
-# in any language: a time word it lacks keeps today's veto.
-_TIME_WORDS: Final = frozenset({"since", "before", "after", "until", "till", "from", "between"})
-_TIME_PAIRS: Final = frozenset({("as", "of"), ("prior", "to")})
-# The word that continues a range a time word opened: "from 2022 to 2024", "between Q1 and Q3".
-_RANGE_ENDS: Final = {"from": frozenset({"to", "until", "till"}), "between": frozenset({"and"})}
+# A year or quarter standing right after one of these words, as a word of its own, is a time ("what changed since
+# 2023", "from 2022 to 2024"), not part of a document's name, so it is no identifier. Not after "the" ("after the 2023
+# audit" names one) or inside a file name, and "from" only opening a range ("the board pack from Q3 2024" names one).
+# Leaving one out only gives back the decision without the veto, so a short closed list is safe in any language.
+_TIME_ID: Final = r"(?:q[1-4]|(?:19|20)\d\d|(?:first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter)(?![\w-]|\.\w)"
+_TIME_IDS: Final = rf"{_TIME_ID}(?:\s+{_TIME_ID})*"
+_TIME_RE: Final = regex.compile(
+    rf"(?<![\w-])(?:(?:since|before|after|until|till|as\s+of|prior\s+to)\s+{_TIME_IDS}"
+    rf"|from\s+{_TIME_IDS}\s+(?:to|until|till)\s+{_TIME_IDS}|between\s+{_TIME_IDS}\s+and\s+{_TIME_IDS})",
+    regex.IGNORECASE,
+)
 
 
 def _identifiers(text: str) -> dict[str, set[str]]:
     """The identifiers ``text`` states, by class, less the years and quarters a time word introduces."""
     found: dict[str, set[str]] = {}
+    text = _TIME_RE.sub(" ", text)
     for m in _DOTTED_CODE_RE.finditer(text.casefold()):
         found.setdefault("code:" + m.group(1), set()).add(m.group(0))
-    words = _word_list(_DOTTED_CODE_RE.sub(" ", text))
-    opener, after_time = "", False
-    for i, word in enumerate(words):
-        found_id = _identifier(word)
-        if found_id and opener and found_id[0] in {"year", "quarter"}:
-            after_time = True
-            continue
-        if found_id:
+    for word in _word_list(_DOTTED_CODE_RE.sub(" ", text)):
+        if found_id := _identifier(word):
             found.setdefault(found_id[0], set()).add(found_id[1])
-        if word in _TIME_WORDS or (i and (words[i - 1], word) in _TIME_PAIRS):
-            opener = word
-        elif not (opener and (word == "the" or (after_time and word in _RANGE_ENDS.get(opener, ())))):
-            opener = ""
-        after_time = False
     return found
 
 
