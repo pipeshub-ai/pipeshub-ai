@@ -11,11 +11,12 @@ Credentials (environment): ``PG_ADMIN_URL`` (CREATEROLE: switches logins), ``PG_
 ``PG_BACKUP_URL`` (reads the rows ``kernel.backup_allows`` admits, all of them here, to prove emptiness and to find the org tables'
 sequence maxima, which the migrator reads for global tables;
 an org it may not read is refused, not taken as empty), ``PG_RESTORE_PASSWORD``
-(the restore login's password for this window). ``export [--org <id>] --dir <d>`` (migrate and backup credentials) writes one CSV per table
-that holds that org's rows, with ONLY those rows; ``load [--org <id>] --dir <d>`` (``PG_RESTORE_URL``) inserts them in key order and refuses,
+(the restore login's password for this window). ``export [--org <id>] --dir <d>`` (migrate and backup credentials) writes, into a new or
+empty directory, one CSV per table that holds that org's rows, with ONLY those rows; ``load [--org <id>] --dir <d>`` (``PG_RESTORE_URL``) inserts them in key order and refuses,
 loudly and before inserting, a file holding another org's rows: a multi-row INSERT with one foreign row is rejected whole by the database.
 A listed table this database does not have is skipped while its file is empty and refused once it holds rows. The graph store move's
-bookkeeping (schema ``migration``) is never exported, loaded, checked for emptiness or sequenced.
+bookkeeping (schema ``migration``) is never exported, loaded or checked for emptiness (an older export's is skipped unread); ``sequences``
+still moves its sequences past every row present, as for every column-owned sequence.
 An install has one org, so ``export`` and ``load`` default to it: the only org with rows (``export``) or the only org in the
 files (``load``); with none or several, they refuse and ask for ``--org``. ``open`` always needs ``--org``: its target is empty.
 """
@@ -208,9 +209,8 @@ def restore_sequences(migrate: psycopg.Connection, backup: psycopg.Connection) -
             "JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass "
             "AND d.deptype IN ('a', 'i') JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid "
             "JOIN pg_class t ON t.oid = d.refobjid JOIN pg_namespace tn ON tn.oid = t.relnamespace "
-            "JOIN pg_namespace n ON n.oid = s.relnamespace WHERE s.relkind = 'S' AND n.nspname NOT IN ('kernel', 'pg_catalog') AND tn.nspname <> %s "
-            "AND NOT EXISTS (SELECT 1 FROM kernel.rls_registry g WHERE g.rel = d.refobjid AND g.class = 'internal') ORDER BY 1",
-            (_INSTALL_STATE_SCHEMA,)).fetchall()
+            "JOIN pg_namespace n ON n.oid = s.relnamespace WHERE s.relkind = 'S' AND n.nspname NOT IN ('kernel', 'pg_catalog') "
+            "AND NOT EXISTS (SELECT 1 FROM kernel.rls_registry g WHERE g.rel = d.refobjid AND g.class = 'internal') ORDER BY 1").fetchall()
         window = migrate.execute("SELECT org FROM kernel.restore_window").fetchone()
         if window is None:
             raise Refused("no restore window is open")
@@ -252,7 +252,9 @@ def close_window(admin: psycopg.Connection, migrate: psycopg.Connection, *, aban
 def export_org(migrate: psycopg.Connection, backup: psycopg.Connection, org: str, directory: Path) -> list[str]:
     """Write one CSV per registered org-scoped table that holds ``org``'s rows, with ONLY those rows, parents before children, plus
     ``order.txt``, all read in one REPEATABLE READ snapshot. A table without the org's rows is left out, so a destination that lacks it
-    still loads the export."""
+    still loads the export. ``directory`` must be new or empty: a file of an earlier export left beside this one would pass for it."""
+    if directory.exists() and (not directory.is_dir() or any(directory.iterdir())):
+        raise Refused(f"{directory} is not an empty directory; export into a new or empty one")
     tables = [r[0] for r in _org_tables(migrate)]
     deps = {t: set() for t in tables}
     for child, parent in migrate.execute(
@@ -308,14 +310,40 @@ def _check_org(migrate: psycopg.Connection, org: str) -> None:
         raise Refused(f"{org!r} is not an org id")
 
 
+def _listed(directory: Path) -> list[str]:
+    """The table names ``order.txt`` lists, in its order."""
+    path = directory / "order.txt"
+    if not path.is_file():
+        raise Refused(f"order.txt is missing in {directory}; nothing was inserted")
+    return path.read_text(encoding="utf-8").split()
+
+
+def _install_state(table: str) -> bool:
+    """Older exports list the store-move bookkeeping: rows that name keys in the exporting install's source store, never loaded."""
+    return table.startswith(_INSTALL_STATE_SCHEMA + ".")
+
+
+def _table_file(directory: Path, table: str) -> tuple[list[str], list[list[str | None]]]:
+    """A listed table's header and rows; a missing file, or one without a header naming org_id, is refused."""
+    path = directory / f"{table}.csv"
+    if not path.is_file():
+        raise Refused(f"{table}: {path.name} is missing; nothing was inserted")
+    with path.open(newline="", encoding="utf-8") as f:
+        reader = csv.reader(f)
+        columns = next(reader, [])
+        if "org_id" not in columns:
+            raise Refused(f"{table}: {path.name} has no header naming org_id; nothing was inserted")
+        return columns, [[None if v == "\\N" else v for v in r] for r in reader]
+
+
 def org_in_files(directory: Path) -> str:
     """The one org named by the exported files. Refuses when the files hold no rows or rows of several orgs."""
     orgs: set[str] = set()
-    for table in (directory / "order.txt").read_text(encoding="utf-8").split():
-        with (directory / f"{table}.csv").open(newline="", encoding="utf-8") as f:
-            reader = csv.reader(f)
-            at = next(reader).index("org_id")
-            orgs |= {r[at] for r in reader}
+    for table in _listed(directory):
+        if not _install_state(table):
+            columns, rows = _table_file(directory, table)
+            at = columns.index("org_id")
+            orgs |= {r[at] or "" for r in rows}
     if len(orgs) != 1:
         raise Refused(f"the files hold rows of {len(orgs)} orgs; pass --org" if orgs else "the files hold no rows; pass --org")
     return next(iter(orgs))
@@ -364,18 +392,15 @@ def load_org(restore: psycopg.Connection, migrate: psycopg.Connection, org: str,
     checked first: a missing file, a table name that is not in ``registered`` (the registry's own spelling) and whose file holds
     rows, or a file holding another org's rows fails the whole load before anything is inserted. A name not in ``registered`` opens
     a file only when it is a plain ``schema.table``, and its empty file is skipped (older exports list every org table, empty or not).
-    File contents never reach SQL as identifiers."""
-    files = {}
-    for table in (directory / "order.txt").read_text(encoding="utf-8").split():
+    The store-move bookkeeping an older export lists is skipped unread, with a notice. File contents never reach SQL as identifiers."""
+    files, skipped = {}, []
+    for table in _listed(directory):
+        if _install_state(table):
+            skipped.append(table)
+            continue
         if table not in registered and not _PLAIN_TABLE.fullmatch(table):
             raise Refused(f"{table!r} is not a registered table; nothing was inserted")
-        path = directory / f"{table}.csv"
-        if not path.is_file():
-            raise Refused(f"{table}: {path.name} is missing; nothing was inserted")
-        with path.open(newline="", encoding="utf-8") as f:
-            reader = csv.reader(f)
-            columns = next(reader)
-            rows = [[None if v == "\\N" else v for v in r] for r in reader]
+        columns, rows = _table_file(directory, table)
         if table not in registered:
             if rows:
                 raise Refused(f"{table!r} is not a registered table and its file holds rows (migrate this database first); nothing was inserted")
@@ -384,6 +409,9 @@ def load_org(restore: psycopg.Connection, migrate: psycopg.Connection, org: str,
         at = columns.index("org_id")
         if foreign := sorted({r[at] or "" for r in rows if r[at] != org}):
             raise Refused(f"{table}: rows belong to other orgs ({foreign}); nothing was inserted")
+    if skipped:
+        print(f"restore_window: skipped {', '.join(skipped)}: the graph store move's bookkeeping of the exporting install, not org data",
+              file=sys.stderr)
     with _loading(restore, migrate, org):
         return {table: restore_rows(restore, migrate, org, table, columns, rows) for table, (columns, rows) in files.items()}
 
