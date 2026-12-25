@@ -11,6 +11,10 @@ import { DATE_ONLY_FIELDS, dateOnlyApiName, isoDay } from './date-only-fields';
  * the two lists.
  */
 export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
+  // Link keys: what the record lives at and refers to, and a probe still joining its referrers.
+  'linkKeysDigest',
+  'linkRefsDigest',
+  'linksJoinPending',
   'deferralPending',
   'waitingMarker',
   'strandRepublish',

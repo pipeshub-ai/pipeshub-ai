@@ -225,6 +225,14 @@ fields:
   md5_hash:
     required: false
     type: string
+  # What the store last wrote of the record's link keys and of the references it holds. Kept for the services:
+  # an API answer leaves both out (INTERNAL_RECORD_FIELDS).
+  link_keys_digest:
+    required: false
+    type: string
+  link_refs_digest:
+    required: false
+    type: string
   mime_type:
     required: false
     type: string
