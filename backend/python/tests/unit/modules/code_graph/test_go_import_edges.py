@@ -143,3 +143,20 @@ async def test_the_partitioned_build_selects_the_new_files_importers_too(graph, 
         store.close()
     assert "a/v1/extra.go" in _targets(graph, IMPORTS_FROM, "cmd/ia/main.go")
     await _same_as_full(graph)
+
+
+@pytest.mark.asyncio
+async def test_a_file_added_under_a_nested_module_reaches_its_importers(graph, index_file) -> None:
+    """`sub/go.mod` is its own module: a file added to `sub/x` owes `example.com/sub/x`'s importers an edge."""
+    graph.code_files["gomod2"] = "sub/go.mod"
+    await _world(graph, index_file, {
+        "a": ("lib/a.go", b"package lib\n\nfunc A() {}\n"),
+        "s": ("sub/x/s.go", b"package x\n\nfunc S() {}\n"),
+        "m": ("cmd/m/main.go", b"package main\n\nimport (\n\t\"example.com/app/lib\"\n\t\"example.com/sub/x\"\n)\n\n"
+                               b"func main() { lib.A(); x.S() }\n"),
+        "n": ("sub/cmd/main.go", b"package main\n\nimport \"example.com/sub/x\"\n\nfunc main() { x.S() }\n")})
+    assert _targets(graph, IMPORTS_FROM, "sub/cmd/main.go") == {"sub/x/s.go"}
+    await index_file("s2", "sub/x/extra.go", b"package x\n\nfunc E() {}\n", "go")
+    await _incremental(graph, {"s2"})
+    assert _targets(graph, IMPORTS_FROM, "sub/cmd/main.go") == {"sub/x/s.go", "sub/x/extra.go"}
+    await _same_as_full(graph)

@@ -65,3 +65,20 @@ async def test_a_qualified_supertype_picks_among_same_named_classes(graph, index
     await index_file("q", "src/q/Q.kt", b"package q\n\nclass Q : Outer2.Inner()\n", "kotlin")
     await _build(graph)
     assert _targets(graph, INHERITS, "src/q/Q.kt") == {"src/b/B.kt::class:Outer2.Inner"}
+
+
+@pytest.mark.asyncio
+async def test_a_superclass_called_only_by_a_secondary_constructor_is_inherits(graph, index_file) -> None:
+    """`class MyView : View { constructor(c: Int) : super(c) }` (Android): the one bare supertype is the superclass
+    (review F5). With two bare supertypes which one is the class is unknown: both stay IMPLEMENTS."""
+    assert _facts(b"class A : View {\n    constructor(c: Int) : super(c)\n}\n") == [(INHERITS, "View", None)]
+    assert _facts(b"class B : View, I {\n    constructor(c: Int) : super(c)\n}\n") == [
+        (IMPLEMENTS, "View", None), (IMPLEMENTS, "I", None)]
+    assert _facts(b"class C(x: Int) : I {\n    constructor() : this(1)\n}\n") == [(IMPLEMENTS, "I", None)]
+    await index_file("v", "v/View.kt", b"package v\n\nopen class View(c: Int) {\n    open fun draw() {}\n}\n", "kotlin")
+    await index_file("m", "v/MyView.kt", b"package v\n\nclass MyView : View {\n    constructor(c: Int) : super(c)\n"
+                     b"    override fun draw() {}\n}\n", "kotlin")
+    await _build(graph)
+    assert _targets(graph, INHERITS, "v/MyView.kt") == {"v/View.kt::class:View"}
+    assert _targets(graph, IMPLEMENTS, "v/MyView.kt") == set()
+    assert _targets(graph, OVERRIDES, "v/MyView.kt") == {"v/View.kt::method:View.draw"}

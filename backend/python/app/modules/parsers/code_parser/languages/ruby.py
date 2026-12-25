@@ -13,14 +13,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.modules.parsers.code_parser.models import SINGLETON_MIXIN, PendingEdgeFact, Relation
+from app.modules.parsers.code_parser.models import SINGLETON_MIXIN, STATIC, PendingEdgeFact, Relation
 
 if TYPE_CHECKING:
     from tree_sitter import Node
 
     from app.modules.parsers.code_parser.lang_config import LanguageConfig
 
-__all__ = ["callee", "heritage"]
+__all__ = ["callee", "heritage", "modifiers"]
 
 _NAMES = frozenset({"constant", "scope_resolution"})
 _MIXINS = frozenset({"include", "extend"})
@@ -67,6 +67,20 @@ def heritage(node: Node, src: bytes, out: list[PendingEdgeFact], idx: int) -> No
                 name, prefix = _split(arg, src)
                 out.append(PendingEdgeFact(relation=Relation.IMPLEMENTS, to_name=name, line=stmt.start_point[0] + 1,
                                            from_symbol=idx, qualified_prefix=prefix, context=context))
+
+
+def modifiers(node: Node, _src: bytes) -> tuple[str, ...]:
+    """STATIC for a singleton method (`def self.x`, or a `def` inside `class << self`): the builder's mixin lookup
+    reads it, as an `include`d module's singleton methods are not the class's and an `extend`ed one's instance
+    methods are its singleton methods."""
+    if node.type == "singleton_method":
+        return (STATIC,)
+    if node.type != "method":
+        return ()
+    up = node.parent
+    while up is not None and up.type not in ("class", "module", "singleton_class", "method", "singleton_method"):
+        up = up.parent
+    return (STATIC,) if up is not None and up.type == "singleton_class" else ()
 
 
 def _identifiers(node: Node) -> list[Node]:

@@ -9,6 +9,8 @@ from app.modules.parsers.code_parser.engine import parse_code
 from .test_import_binding import _build, _targets
 
 CALLS = RecordRelations.CALLS.value
+IMPLEMENTS = RecordRelations.IMPLEMENTS.value
+INHERITS = RecordRelations.INHERITS.value
 
 
 def _bare(source: bytes) -> set[str]:
@@ -67,20 +69,28 @@ def test_locals_params_and_bound_names_are_not_calls() -> None:
       e
     end
     for i in [1] do i end
+    w ||= 1
     case item
     in [a, *r] then a
     in {name:, age: Integer => g} then name
     in Hash | [q] then q
     end
     item => {k:}
-    item; opts; rest; key; kw; blk; total; x; y; n; r; g; k
+    item; opts; rest; key; kw; blk; total; x; y; n; r; g; k; w
   end
 end
 """
     bare = _bare(src)
     assert "risky" in bare
     assert not bare & {"item", "opts", "rest", "key", "kw", "blk", "total", "x", "y", "n", "e", "i", "a", "r",
-                       "name", "g", "q", "k"}
+                       "name", "g", "q", "k", "w"}
+
+
+def test_a_name_bound_in_one_method_is_a_call_in_another() -> None:
+    """Bound names are per method: `helper = 1` in `a` leaves `helper` in `b` a call."""
+    src = b"class A\n  def a\n    helper = 1\n    helper\n  end\n  def b\n    helper\n  end\nend\n"
+    calls = [(f.to_name, f.line) for f in parse_code(src, "ruby").pending if f.relation == CALLS and not f.is_member_call]
+    assert calls == [("helper", 7)]
 
 
 def test_a_definition_name_and_a_methods_slot_are_no_calls() -> None:
@@ -186,3 +196,93 @@ async def test_a_qualified_constructor_outside_the_repo_is_no_repo_class(graph, 
     await _build(graph)
     assert _targets(graph, CALLS, "lib/other/svc.rb") == {"lib/my_app/logger.rb::class:MyApp.Logger"}
 
+
+
+def _confidence_all(graph) -> dict[str, str]:
+    out = {}
+    for edge in graph.code_edges(CALLS):
+        src, doc = (graph.blocks[edge[end].partition("/")[2]] for end in ("_from", "_to"))
+        out[f"{src['qualifiedName']} -> {graph.code_files[doc['recordId']]}::{doc['qualifiedName']}"] = edge["confidence"]
+    return out
+
+
+@pytest.mark.asyncio
+async def test_a_modules_own_methods_call_each_other(graph, index_file) -> None:
+    """`def self.` methods, `module_function` and a concern's instance methods call their siblings (review F1)."""
+    await index_file("u", "lib/util.rb", b"module Util\n  def self.helper(x); end\n  def self.run\n    helper(1)\n"
+                     b"    helper\n  end\nend\n", "ruby")
+    await index_file("m", "lib/mf.rb", b"module Mf\n  module_function\n  def a(x); end\n  def b\n    a(1)\n  end\nend\n",
+                     "ruby")
+    await index_file("t", "app/models/concerns/trackable.rb",
+                     b"module Trackable\n  extend ActiveSupport::Concern\n  def track(x); end\n  def run_track\n"
+                     b"    track(1)\n  end\n  class << self\n    def build\n      helper2\n    end\n"
+                     b"    def helper2; end\n  end\nend\n", "ruby")
+    await _build(graph)
+    assert _confidence_all(graph) == {
+        "method:Util.run -> lib/util.rb::method:Util.helper": "EXTRACTED",
+        "method:Mf.b -> lib/mf.rb::method:Mf.a": "EXTRACTED",
+        "method:Trackable.run_track -> app/models/concerns/trackable.rb::method:Trackable.track": "EXTRACTED",
+        "method:Trackable.build -> app/models/concerns/trackable.rb::method:Trackable.helper2": "EXTRACTED",
+    }
+
+
+@pytest.mark.asyncio
+async def test_include_names_a_module_and_a_superclass_a_class(graph, index_file) -> None:
+    """`include Searchable` is the concern, never a same-named class; `< Payment` is the class, never a nearer
+    namespace module, and the class chain walks what the edges name (review F2, F3)."""
+    await index_file("cs", "app/models/concerns/searchable.rb", b"module Searchable\n  def search; end\nend\n", "ruby")
+    await index_file("ss", "app/services/searchable.rb", b"class Searchable\n  def search; end\nend\n", "ruby")
+    await index_file("p", "app/models/post.rb", b"class Post\n  include Searchable\n  def run\n    search\n  end\nend\n",
+                     "ruby")
+    await index_file("pm", "app/models/refund/payment.rb", b"module Payment\n  def helper; end\nend\n", "ruby")
+    await index_file("pc", "lib/payment.rb", b"class Payment\n  def charge; end\nend\n", "ruby")
+    await index_file("r", "app/models/refund/refund.rb",
+                     b"class Refund < Payment\n  def run\n    charge\n    helper\n  end\nend\n", "ruby")
+    await _build(graph)
+    assert _targets(graph, IMPLEMENTS, "app/models/post.rb") == {"app/models/concerns/searchable.rb::module:Searchable"}
+    assert _targets(graph, CALLS, "app/models/post.rb") == {"app/models/concerns/searchable.rb::method:Searchable.search"}
+    assert _targets(graph, INHERITS, "app/models/refund/refund.rb") == {"lib/payment.rb::class:Payment"}
+    assert _targets(graph, CALLS, "app/models/refund/refund.rb") == {"lib/payment.rb::method:Payment.charge"}
+
+
+@pytest.mark.asyncio
+async def test_include_and_extend_keep_method_kinds(graph, index_file) -> None:
+    """Through `extend`, singleton callers (`def self.`, the class body) see the module's instance methods and
+    instance methods see nothing; through `include`, instance methods see its instance methods only (review F4)."""
+    await index_file("f", "lib/finders.rb", b"module Finders\n  def find_all; end\nend\n", "ruby")
+    await index_file("h", "lib/helpy.rb", b"module Helpy\n  def h; end\n  def self.k; end\nend\n", "ruby")
+    await index_file("a", "app/models/account.rb",
+                     b"class Account\n  extend Finders\n  find_all\n  def inst\n    find_all\n  end\n"
+                     b"  def self.s\n    find_all\n  end\nend\n", "ruby")
+    await index_file("o", "app/models/order.rb",
+                     b"class Order\n  include Helpy\n  def self.s\n    h\n  end\n  def i\n    h\n    k\n  end\nend\n",
+                     "ruby")
+    await _build(graph)
+    got = _confidence_all(graph)
+    found = {k.partition(":")[0] if k.startswith("statements:") else k.partition(" -> ")[0]
+             for k in got if k.endswith("Finders.find_all")}
+    assert found == {"method:Account.s", "statements"}
+    assert {k for k in got if "Order" in k} == {"method:Order.i -> lib/helpy.rb::method:Helpy.h"}
+
+
+@pytest.mark.asyncio
+async def test_a_bare_name_the_chain_misses_counts_unresolved_or_external(graph, index_file) -> None:
+    """A lowercase miss with a same-named def elsewhere is unresolved (a repo name, not proven), one with none is
+    external: they differ in what the run reports."""
+    from app.modules.code_graph.edge_builder import build_code_graph_edges
+
+    from .conftest import GROUP_ID, ORG_ID
+
+    await index_file("o", "lib/other.rb", b"class Other\n  def errors; end\nend\n", "ruby")
+    await index_file("u", "app/u.rb", b"class U\n  def f\n    errors\n  end\nend\n", "ruby")
+    result = await build_code_graph_edges(graph_provider=graph, facts_source=graph, org_id=ORG_ID,
+                                          record_group_id=GROUP_ID)
+    one = (result.unresolved, result.external_refs)
+    await index_file("u", "app/u.rb", b"class U\n  def f\n    errors\n    zzz_nowhere\n  end\nend\n", "ruby")
+    result = await build_code_graph_edges(graph_provider=graph, facts_source=graph, org_id=ORG_ID,
+                                          record_group_id=GROUP_ID)
+    assert (result.unresolved, result.external_refs) == (one[0], one[1] + 1)
+    await index_file("o", "lib/other.rb", b"class Other\nend\n", "ruby")
+    result = await build_code_graph_edges(graph_provider=graph, facts_source=graph, org_id=ORG_ID,
+                                          record_group_id=GROUP_ID)
+    assert (result.unresolved, result.external_refs) == (one[0] - 1, one[1] + 2)
