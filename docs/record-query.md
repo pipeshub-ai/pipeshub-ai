@@ -542,8 +542,9 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   missing. A value from extraction answers only for keys that take one, and
   the total is then labelled `includes_extracted_values`. Claim maps never
   leave the engine: a row carries only the bound keys' values.
-- **Relative dates.** A date bound may be `now` or `today` with an offset in
-  hours, days or weeks (`today-1d`, `now-24h`, `today+2w`), read once per
+- **Relative dates.** A date bound may be `now` or `today` with an offset:
+  `today` moves by days or weeks (`today-1d`, `today+2w`), `now` also by
+  hours (`now-24h`); `today-1h` is refused. A bound is read once per
   request at its own time and in the asker's time zone. `today` is the
   asker's calendar date. A calendar date (a due date stored as its UTC
   midnight in `due`, `start_date`, `target_date` or `close_date`, or a DATE

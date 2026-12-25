@@ -301,7 +301,9 @@ async def run_record_query(
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes)
     result.stopped = stopped if result.approximate else None
-    result.checked_all = not (stopped_early or found.capped or undecided or (walk is not None and walk.approximate))
+    # A row admitted past the cap and dropped was read but not returned: a holder may be among them.
+    result.checked_all = not (over or stopped_early or found.capped or undecided
+                              or (walk is not None and walk.approximate))
     result.connector_ids, result.resolved_query = connector_ids, query
     _count_where(query, admitted_rows, result.matched_ids)
     result.notes = _notes(query, walk, approximate=result.approximate)

@@ -55,6 +55,7 @@ from app.modules.attributes.resolver import (
 from app.modules.attributes.values_pass import chunk_is_current
 from app.modules.retrieval.record_query.model import (
     FieldCondition,
+    check_date_bound,
     is_attribute_key,
     walk_conditions,
 )
@@ -206,9 +207,16 @@ def _check_condition(cond: FieldCondition, d: AttributeDefinition) -> None:
                     raise AttributeQueryError(f"{d.label} is a number: its bounds are numbers") from None
         return
     if d.type is AttributeType.DATE:
-        if any(b is not None and not isinstance(b, str) for b in (cond.from_, cond.to)):
+        try:
+            # Text a number bound passes ("3") is no date; left to the evaluator, it fails only once a holder is read.
+            for b in (cond.from_, cond.to):
+                if b is not None:
+                    if not isinstance(b, str):
+                        raise ValueError(b)
+                    check_date_bound(b)
+        except ValueError:
             raise AttributeQueryError(f"{d.label} is a date: its bounds are YYYY-MM-DD or now/today with an offset "
-                                      "(today-7d)")
+                                      "(today-7d)") from None
         return
     raise AttributeQueryError(f'{d.label} ({d.type.value}) takes "in" or "missing", not "from"/"to"')
 

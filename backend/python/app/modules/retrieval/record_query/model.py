@@ -101,7 +101,7 @@ def _group_by_role_form(role: str) -> str:
     return f'{{"person_role": "{role}"}}'
 
 
-def _date_bound(bound: object) -> None:
+def check_date_bound(bound: object) -> None:
     """Raises ``ValueError`` unless ``bound`` is a date (``YYYY-MM-DD``) or a relative bound (``now``, ``today-7d``)."""
     if is_relative(bound):
         TimeAnchor(0).resolve(str(bound), end=False)
@@ -162,7 +162,7 @@ class FieldCondition(_Strict):
                 if isinstance(bound, str) and not _finite(bound):
                     # A date or a relative bound; a number written as text is read as a number when the key is bound.
                     try:
-                        _date_bound(bound)
+                        check_date_bound(bound)
                     except ValueError:
                         raise ValueError(f"{self.field} bounds are numbers, dates (YYYY-MM-DD) or now/today with an "
                                          "offset (today-7d)") from None
@@ -190,7 +190,7 @@ class FieldCondition(_Strict):
                     continue
                 if spec.kind is FieldKind.DATE:
                     try:
-                        _date_bound(bound)
+                        check_date_bound(bound)
                     except RelativeDateError as exc:
                         raise ValueError(str(exc)) from None
                 elif not _finite(bound):

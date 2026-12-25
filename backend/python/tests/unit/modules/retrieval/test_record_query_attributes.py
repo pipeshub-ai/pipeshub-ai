@@ -236,12 +236,20 @@ def test_a_key_outside_the_askers_view_is_one_unknown_attribute_whatever_the_rea
     ({"where": [{"field": POINTS, "in": ["3"]}]}, "from"),
     ({"where": [{"field": SEVERITY, "from": 1}]}, '"in"'),
     ({"where": [{"field": SHIP, "from": 5}]}, "date"),
+    ({"where": [{"field": SHIP, "from": "3"}]}, "date"),  # number text passes the grammar but is no date
+    ({"where": [{"field": SHIP, "to": "1e3"}]}, "date"),
     ({"group_by": {"field": POINTS}}, "grouped"),
     ({"aggregate": {"op": "sum", "field": SEVERITY}}, "number"),
 ])
 def test_a_key_used_against_its_type_is_refused_with_the_rule(query: dict[str, Any], message: str) -> None:
     with pytest.raises(attr.AttributeQueryError, match=message):
         attr.bind(q(**query), DEFS)
+
+
+def test_a_date_key_keeps_its_written_and_relative_bounds() -> None:
+    query = q(where=[{"field": SHIP, "from": "2026-12-01", "to": "today+7d"}])
+    attr.bind(query, DEFS)
+    assert (query.where[0].from_, query.where[0].to) == ("2026-12-01", "today+7d")
 
 
 def test_binding_reads_number_bounds_and_enum_labels_as_stored() -> None:
@@ -592,6 +600,17 @@ async def test_a_rescan_gets_what_is_left_of_the_deadline_and_the_scan_ends_with
     assert all(later[1] < earlier[1] for earlier, later in zip(reads, reads[1:]))
     started = reads[0][0]
     assert max(at + timeout for at, timeout in reads) <= started + engine.DEADLINE_SECONDS + engine._SERVER_GRACE_SECONDS
+
+
+async def test_a_scan_that_admits_past_the_cap_and_keeps_fewer_rows_has_not_checked_all(readable: set[str]) -> None:
+    # Newest first: one the asker cannot read, one naming the key with no value, then the holder. The rescan admits the
+    # last two in one window; only the first is kept, so the holder was read but not returned.
+    rows = [_row(1, {SEVERITY: "High"}), _row(2, {SEVERITY: None}), _row(3, {SEVERITY: "High"})]
+    readable |= {"r002", "r003"}
+    query = q(where=[{"field": SEVERITY, "missing": False}], describe=[SEVERITY], limit=0)
+    result = await engine.run_record_query(FakeProvider(rows), CONTEXT, query, attributes=_binding(SEVERITY),
+                                           anchor=TimeAnchor(NOW), scan_cap=1, until_deadline=True)
+    assert result.checked_all is False
 
 
 def test_a_boolean_value_is_summarized_and_grouped_in_the_form_a_filter_matches() -> None:
