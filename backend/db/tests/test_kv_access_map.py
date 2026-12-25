@@ -109,8 +109,9 @@ READS = {
         "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_HMAC_KEY_PATH"),  # indexing_main.py::_bind_fleet_state, at start
         # the class admission's live numbers: indexing_main.py::lifespan attaches the store (attach_parse_admission_config)
         "/services/indexing/parseAdmission": ("app/modules/parse_engine/admission.py::LiveAdmissionConfig.refresh", "ADMISSION_CONFIG_KEY"),
-        # the record index backfill (app/scripts/record_index_backfill.py, run in indexing's environment): the catalog, and its checkpoints
-        "/services/recordIndex/catalog/*": ("app/modules/record_index/stores.py::ConfigCatalogStore.load", "CATALOG_ROOT"),
+        # the record index backfill (app/scripts/record_index_backfill.py, run in indexing's environment): the catalog, read through
+        # GenerationalCatalogStore (the v1 pages of a scope it has not saved, and the v1 seal it lists), and its checkpoints
+        "/services/recordIndex/catalog/*": ("app/modules/attributes/catalog_store.py::GenerationalCatalogStore._load_v1_scope", "self._v1_dir(org_id, scope)"),
         "/services/recordIndex/backfill/*": ("app/modules/record_index/stores.py::ConfigCheckpointStore.load", "self._key(org_id, connector_id)"),
         # the key fence: compared on every encrypted write (encrypted_store.py); its own lease kept at start (boot_keys.py), an upsert
         "/services/keyFence": ("app/config/key_fence.py::KeyFence.check", "FENCE_KEY"),

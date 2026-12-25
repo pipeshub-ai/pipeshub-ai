@@ -5,7 +5,6 @@ import { createLeaderLease } from '../../../libs/repositories/agent-harness/lead
 import { createPartRegistry } from '../../../libs/repositories/agent-harness/memory-parts';
 import { createMemoryIndexFeed } from '../../../libs/repositories/agent-harness/memory-index-feed';
 import { getOutboxRepository } from '../../../libs/repositories/outbox';
-import { IndexedPartIngestion } from '../application/memory-index/indexed-part-ingestion';
 import { MemoryIndexAuthority } from '../application/memory-index/memory-index-authority';
 import { MemoryIndexMarks } from '../application/memory-index/memory-index-marks';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
@@ -14,6 +13,7 @@ import { getUserRepository } from '../../../libs/repositories/user';
 import type { UserRepository } from '../../../libs/repositories/user/types';
 import { silentHarnessLogger } from '../application/harness-log';
 import { PartChangeConsumer } from '../application/memory-parts/part-change-consumer';
+import { PartIngestion } from '../application/memory-parts/part-ingestion';
 import { PartReconciler } from '../application/memory-parts/part-reconciler';
 import { ChatNodeReconciler } from '../application/memory-parts/chat-node-reconciler';
 import { chatMemoryAllowance } from '../application/chat-records';
@@ -63,15 +63,17 @@ export const bindMemoryParts: HarnessBinder = ({
   container
     .bind<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS)
     .toDynamicValue(() => {
-      const registry = createPartRegistry();
-      const conversations = getConversationRepository();
       const feed = createMemoryIndexFeed();
+      // Every write of the registry marks what it changed in its own unit.
+      const registry = createPartRegistry(
+        new MemoryIndexMarks(feed, getOutboxRepository()),
+      );
+      const conversations = getConversationRepository();
       const erasedAuthors = erasedAuthorsVia(getUserRepository);
-      const ingestion = new IndexedPartIngestion(
+      const ingestion = new PartIngestion(
         conversations,
         registry,
         erasedAuthors,
-        new MemoryIndexMarks(feed, getOutboxRepository()),
       );
       const log = logger ?? silentHarnessLogger;
       const chatNodes =
