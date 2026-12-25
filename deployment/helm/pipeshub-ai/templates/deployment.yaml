@@ -44,7 +44,7 @@ spec:
       {{- $_ := set $podAnnotations "prometheus.io/port" (toString .Values.metrics.node.port) }}
       {{- $_ := set $podAnnotations "prometheus.io/path" "/metrics" }}
       {{- end }}
-      {{- with include "pipeshub-ai.etcdTls.podAnnotation" . | fromYaml }}
+      {{- with include "pipeshub-ai.etcdTls.podAnnotation" (dict "root" . "client" "pipeshub-ai") | fromYaml }}
       {{- $podAnnotations = merge $podAnnotations . }}
       {{- end }}
       {{- if .Values.metrics.harness.enabled }}
@@ -66,9 +66,8 @@ spec:
         {{- end }}
     spec:
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
-      {{- with .Values.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
+      {{- with include "pipeshub-ai.imagePullSecrets" . }}
+      {{- . | nindent 6 }}
       {{- end }}
       serviceAccountName: {{ include "pipeshub-ai.serviceAccountName" . }}
       automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
