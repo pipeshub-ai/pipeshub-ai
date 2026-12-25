@@ -109,6 +109,7 @@ from app.agents.agent_loop.skills.resource_blobs import (
     content_type_for,
     fetch_many,
     purge_many,
+    skill_files_refusal_text,
     skill_resource_blobs,
 )
 from app.config.constants.arangodb import CollectionNames
@@ -120,6 +121,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 
+    from app.agents.agent_loop.skills.bundle_source import SkillCheck
     from app.agents.agent_loop.skills.ledger_manager import SkillOrigins
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -140,6 +142,7 @@ __all__ = [
     "erase_skill_author",
     "member_teams",
     "move_skills",
+    "unchecked_text",
 ]
 
 logger = logging.getLogger(__name__)
@@ -152,6 +155,14 @@ _PERMISSION = CollectionNames.PERMISSION.value
 _USERS = CollectionNames.USERS.value
 _AGENT_HAS_SKILL = CollectionNames.AGENT_HAS_SKILL.value
 _AGENT_INSTANCES = CollectionNames.AGENT_INSTANCES.value
+
+# Trust checks one listing runs at a time: each may read a skill's files.
+_TRUST_CHECKS = 8
+# What a listing shows of a skill's own text.
+_WORDS_SHOWN = frozenset({
+    "description", "category", "subcategory", "tags", "concepts", "related", "requires", "deprecatedReason",
+    "commandArguments",
+})
 
 _SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
@@ -738,6 +749,19 @@ def is_creator(doc: Mapping[str, Any], user_key: str | None, account_id: str | N
     return created_by in {person for person in (user_key, account_id) if person}
 
 
+def held_back_text(name: str) -> str:
+    """What a load by name is told of a skill the trust check refuses."""
+    return (
+        f"Skill {name!r} is not approved for use: the safety check held it back. "
+        "Its owner can see why, and change it, on the Skills page"
+    )
+
+
+def unchecked_text(name: str) -> str:
+    """What a load by name is told of a skill the trust check could not decide on."""
+    return f"Skill {name!r} can't be checked right now, so it can't be used; try again shortly"
+
+
 @dataclass(frozen=True, slots=True)
 class SkillVisibility:
     """Which of an org's skills a reader sees: builtins always; a custom skill when one of ``viewers`` owns it,
@@ -804,6 +828,9 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         agent_grant_owners: Iterable[str] | None = None,
         agent_grant_teams: Iterable[str] = (),
         run_writes: bool = False,
+        trust: SkillCheck | None = None,
+        pinned: Collection[str] = (),
+        held_back: dict[str, str] | None = None,
     ) -> None:
         """`visibility` decides which of the org's skills a read sees (`SkillVisibility`; unstated, the acting
         user's). For a run: `also_visible` names the agent's assigned skills, which its creator chose for everyone
@@ -816,6 +843,9 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         `own_skills=False` (a run whose answer others read) leaves out the person's own skills, so a read then sees
         the builtins, the `also_visible` skills and those this store created. `account_id` is the person's account
         id, which a skill a run created before runs stamped the graph user key holds as its `createdBy`.
+        `trust` (a run's store): an imported skill it does not admit is left out of `list_skills`, what a load of it
+        is told is kept by name in `held_back`, and its content is not handed out; None (the Skills page): its owner
+        still reads it. A `pinned` skill stays listed whatever it became: the run reads the content it was admitted with, checked there.
 
         `is_admin` is set only by a caller that has itself checked the acting
         user's organization role (never from a request body). It lets the store
@@ -837,6 +867,9 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             self._agent_owner = SkillVisibility.of(agent_grant_owners, teams=agent_grant_teams)
         self._visibility = visibility
         self._run_writes = run_writes
+        self._trust = trust
+        self._pinned = frozenset(pinned)
+        self._held_back = held_back if held_back is not None else {}
         self._allow_builtin_writes = allow_builtin_writes
         # A run's store: every write is that run's model's, stamped with the run's label as it stands then.
         self._provenance = provenance
@@ -1186,12 +1219,58 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         except Exception as e:
             raise SkillGraphUnreadable("The org's skills could not be listed") from e
 
+    async def _require_trusted(self, doc: Mapping[str, Any] | None) -> None:
+        """Raises `RegistryError` for an imported skill whose content, as `doc` holds it, a run may not use."""
+        if self._trust is None or doc is None:
+            return
+        from app.agents.agent_loop.skills.bundle_source import check_document
+        from app.harness.supply_chain.skills import SkillUntrusted
+
+        name = doc["name"]
+        try:
+            _ = await check_document(self, self._org_id, doc, self._trust)
+        except SkillUntrusted as e:
+            raise RegistryError(unchecked_text(name) if e.undecided else held_back_text(name)) from e
+        except SkillResourcesUnavailable as e:
+            # Unread is unchecked: not handed out, but not called refused either.
+            raise RegistryError(skill_files_refusal_text(name, e)) from e
+
+    async def _trusted(self, docs: list[dict]) -> list[dict]:
+        """``docs`` without those a run may not use. A pinned one stays, but with none of the words it holds now. So
+        does a disabled import, unchecked: no run loads it, and nothing of it is shown."""
+        from app.harness.supply_chain.skills import IMPORTED, skill_source
+
+        gate = asyncio.Semaphore(_TRUST_CHECKS)
+
+        def wordless(doc: dict) -> dict:
+            return {k: v for k, v in doc.items() if k not in _WORDS_SHOWN}
+
+        async def usable(doc: dict) -> dict | None:
+            if self._trust is not None and doc.get("status") == SkillStatus.DISABLED.value:
+                imported = skill_source({"SKILL.md": str(doc.get("content") or "").encode("utf-8")}) == IMPORTED
+                return wordless(doc) if imported else doc
+            try:
+                async with gate:
+                    await self._require_trusted(doc)
+            except RegistryError as e:
+                if doc["name"] in self._pinned:
+                    return wordless(doc)
+                if isinstance(e.__cause__, SkillResourcesUnavailable):
+                    logger.warning("skill %r: its files could not be read for the trust check, not listed", doc["name"])
+                else:
+                    self._held_back[doc["name"]] = str(e)
+                return None
+            _ = self._held_back.pop(doc["name"], None)
+            return doc
+
+        return [doc for doc in await asyncio.gather(*(usable(doc) for doc in docs)) if doc is not None]
+
     # ---- SkillReader --------------------------------------------------
 
     async def list_skills(self, filter: SkillFilter | None = None) -> list[SkillMetadata]:
         # Raises: a failed read answered as no skills would drop every assigned skill from a run's offer.
         docs = await self._org_skill_docs()
-        docs = [d for d in docs if self._sees(d)]
+        docs = await self._trusted([d for d in docs if self._sees(d)])
         for doc in docs:
             self._seen(doc)
         metadatas = [self._doc_to_metadata(d) for d in docs]
@@ -1201,10 +1280,12 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
     async def get_skill(self, name: str) -> Skill | None:
         doc = await self._get_org_doc(name, raise_on_error=True)  # a failed read is not a missing skill
+        await self._require_trusted(doc)
         return self._doc_to_skill(doc) if doc is not None else None
 
     async def get_resource(self, skill_name: str, resource_path: str) -> str | bytes | None:
         doc = await self._get_org_doc(skill_name, raise_on_error=True)
+        await self._require_trusted(doc)
         if doc is None:
             return None
         return (await _read_resources(self._org_id, doc, only=resource_path)).get(resource_path)
@@ -1214,6 +1295,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         call names every file, which are then read from blob storage
         together — see `SkillBundleResolver`, the caller this exists for."""
         doc = await self._get_org_doc(skill_name, raise_on_error=True)  # {} would stage the skill with no files
+        await self._require_trusted(doc)
         if doc is None:
             return {}
         return await _read_resources(self._org_id, doc)

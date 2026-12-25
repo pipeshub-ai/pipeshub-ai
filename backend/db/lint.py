@@ -27,7 +27,8 @@ Portable subset (``portable_ratchet``, every .sql and every revision's upgrade()
 PostgreSQL without a superuser refuses (ALTER SYSTEM, LOAD, tablespaces, COPY with a server file or PROGRAM, LEAKPROOF, event triggers,
 untrusted languages, SUPERUSER/REPLICATION roles, superuser-only settings, privileges ON PARAMETER, CREATE EXTENSION other than
 ``IF NOT EXISTS`` of ``REVISION_EXTENSIONS``), what breaks behind a transaction pooler (session advisory locks), turning the runner's
-lock_timeout or statement_timeout off, and Squawk's rules (less ``SQUAWK_EXCLUDED``). Findings already on main are counted in
+lock_timeout or statement_timeout off, Squawk's rules (less ``SQUAWK_EXCLUDED``), and SQL that a revision's .py (``downgrade()`` too)
+builds by formatting (``formatted-sql``: code scanners report it as injection). Findings already on main are counted in
 ``<location root>/portable-baseline.json``; a file with more findings of a rule than its count fails, and ``--update-baseline`` only lowers it.
 """
 import ast
@@ -574,6 +575,13 @@ def _online_indexes(text: str) -> set[tuple[str, str]]:
     return {(_key(e["table"]), e["name"]) for e in entries if e.get("table") and e.get("name")}
 
 
+def _shipped(py_text: str, released: dict[str, int]) -> bool:
+    """A revision a release shipped (epoch up to ``released``), or one without a readable ``<branch>_<epoch>`` id: neither is read."""
+    rev = _module_assign(py_text, "revision")
+    branch, _, epoch = rev.value.rpartition("_") if isinstance(rev, ast.Constant) and isinstance(rev.value, str) else ("", "", "")
+    return not epoch.isdigit() or int(epoch) <= released.get(branch, 0)
+
+
 def lint_revision(py: Path, released: dict[str, int]) -> list[str]:
     """Index rules for a revision's .py, with or without a .sql. A revision a release shipped (epoch up to ``released``) is not read:
     it cannot change, and a database that ran it keeps what it built.
@@ -584,10 +592,9 @@ def lint_revision(py: Path, released: dict[str, int]) -> list[str]:
         ``%``, ``.format``, a call, a name other than a module constant): a drop inside the upgrade's transaction keeps every reader of the
         table waiting until the commit, and SQL built at run time may be one."""
     text = py.read_text(encoding="utf-8")
-    rev = _module_assign(text, "revision")
-    branch, _, epoch = rev.value.rpartition("_") if isinstance(rev, ast.Constant) and isinstance(rev.value, str) else ("", "", "")
-    if not epoch.isdigit() or int(epoch) <= released.get(branch, 0):
+    if _shipped(text, released):
         return []
+    epoch = _module_assign(text, "revision").value.rpartition("_")[2]
     sql_file = py.with_suffix(".sql")
     runtime: list[str] = []
     const_sql, _ = _upgrade_sql(text, runtime)
@@ -765,6 +772,43 @@ def portable_findings(sql: str) -> list[tuple[str, str]]:
     return [(rule, f"{msg}: {re.sub(r'\s+', ' ', s)[:60]!r}") for s in statements(sql) for rule, msg in _portable_statement(s).items()]
 
 
+def _literal(node: ast.expr) -> bool:
+    return (isinstance(node, ast.Constant) and isinstance(node.value, str)) or (
+        isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and _literal(node.left) and _literal(node.right))
+
+
+def _formatted(node: ast.expr, module: dict[str, ast.expr], seen: frozenset[str] = frozenset()) -> bool:
+    if isinstance(node, ast.JoinedStr):
+        return any(isinstance(v, ast.FormattedValue) for v in node.values)
+    if isinstance(node, ast.BinOp):
+        return isinstance(node.op, ast.Mod) or (isinstance(node.op, ast.Add) and not _literal(node))
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+        return True
+    if isinstance(node, ast.Name) and node.id in module and node.id not in seen:
+        return _formatted(module[node.id], module, seen | {node.id})
+    return False
+
+
+def formatted_sql(py_text: str) -> list[tuple[str, str]]:
+    """("formatted-sql", message) for each SQL argument of an execute / exec_driver_sql / text call anywhere in a revision (``downgrade()``
+    too) that is built by formatting: an f-string with a placeholder, ``%``, ``.format``, ``+`` with anything but literals, or a module name
+    bound to one. Code scanners (Semgrep's formatted-sql-query and sqlalchemy-execute-raw-query) report each as possible SQL injection
+    whatever the values are, so a revision writes its statements out in full. A call or a name bound in a function is not followed.
+    The ratchet reads it for revisions no release has shipped only: a shipped one cannot change."""
+    tree = ast.parse(py_text)
+    module = {n.targets[0].id: n.value for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)}
+    seen: set[int] = set()
+    found = []
+    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call) and _call_name(n.func) in _EXEC_CALLS):
+        arg = _sql_arg(call)
+        if arg is call or id(arg) in seen:
+            continue
+        seen.add(id(arg))
+        if _formatted(arg, module):
+            found.append(("formatted-sql", f"line {arg.lineno}: SQL built by formatting, write the statement out: {ast.unparse(arg)[:60]!r}"))
+    return found
+
+
 # Squawk (https://squawkhq.com) checks the expand/contract rules. The rules left out are enforced here more precisely, or by the runner:
 SQUAWK_VERSION = "2.76.0"          # requirements-test.lock pins the same (tests/test_unit.py)
 SQUAWK_EXCLUDED = {
@@ -812,7 +856,7 @@ def _baseline_root(path: Path) -> Path | None:
 
 
 def portable_ratchet(files: list[Path], *, update: bool = False, root_of: Callable[[Path], Path | None] | None = None) -> list[str]:
-    """The portable-subset rules and Squawk over ``files`` (.sql, and .py revisions), against the baseline of each file's location root
+    """The portable-subset rules, Squawk and ``formatted_sql`` over ``files`` (.sql, and .py revisions), against the baseline of each file's location root
     (``<root>/portable-baseline.json``: {file relative to the root: {rule: count}}). More findings of a rule in a file than its baseline fails;
     ``update`` (a run over every file) writes the counts found, and never raises one. ``root_of(file)`` gives the root (``_baseline_root``)."""
     root_of = root_of or _baseline_root
@@ -820,7 +864,11 @@ def portable_ratchet(files: list[Path], *, update: bool = False, root_of: Callab
     keys = {f: str(f.resolve().relative_to(r)) if r else str(f) for f, r in roots.items()}
     sql = {f: s for f in files if (s := revision_sql(f)).strip()}
     counts: dict = {}
-    for f, rule, msg in [(f, rule, msg) for f, s in sql.items() for rule, msg in portable_findings(s)] + squawk_findings(sql):
+    found = [(f, rule, msg) for f, s in sql.items() for rule, msg in portable_findings(s)] + squawk_findings(sql)
+    released = _released()
+    found += [(f, rule, msg) for f in files if f.suffix == ".py" and not _shipped(text := f.read_text(encoding="utf-8"), released)
+              for rule, msg in formatted_sql(text)]
+    for f, rule, msg in found:
         counts.setdefault(roots[f], {}).setdefault(keys[f], {}).setdefault(rule, []).append(msg)
     bad = []
     for root in set(roots.values()):

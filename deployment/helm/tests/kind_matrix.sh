@@ -135,8 +135,9 @@ up() {
   mkdir -p "$WORK"
   profile_values
   LLM_KEY="sk-e2e-$(rand 16)"; CONTROL="$(rand 16)"; JIRA_TOKEN="pat-canary-$(rand 12)"
-  local mongo_password admin_email admin_password
+  local mongo_password admin_email admin_password setup_token
   mongo_password="$(rand 12)"; admin_email="e2e-admin-$RUN@e2etest.pipeshub.local"; admin_password="E2e-$(rand 10)!1a"
+  setup_token="$(rand 16)"
 
   say "cluster $CLUSTER for $E2E_STACK"
   kind create cluster --name "$CLUSTER" --wait 180s >"$WORK/kind.log" 2>&1 || { tail -20 "$WORK/kind.log"; die "kind create failed"; }
@@ -157,6 +158,7 @@ up() {
     --set image.repository="${E2E_APP_IMAGE%:*}" --set image.tag="${E2E_APP_IMAGE##*:}" --set image.pullPolicy=Never \
     --set config.sandboxDockerImage="$sandbox_image" \
     --set secretKey="$(rand 32)" \
+    --set setupToken="$setup_token" \
     --set mongodb.auth.rootPassword="$mongo_password" \
     --set 'mongodb.auth.usernames[0]=pipeshub' --set "mongodb.auth.passwords[0]=$(rand 12)" \
     --set 'mongodb.auth.databases[0]=pipeshub' \
@@ -199,7 +201,7 @@ EOF
   say "seeding"
   for step in seed durable harness; do
     E2E_API="http://127.0.0.1:$(envv E2E_APP_PORT)" E2E_ADMIN_EMAIL="$admin_email" E2E_ADMIN_PASSWORD="$admin_password" \
-    E2E_LLM_KEY="$LLM_KEY" E2E_STATE="$WORK/seed.json" python3 "$E2E/seed.py" "$step" >>"$WORK/seed.log" 2>&1 \
+    E2E_LLM_KEY="$LLM_KEY" E2E_STATE="$WORK/seed.json" PIPESHUB_SETUP_TOKEN="$setup_token" python3 "$E2E/seed.py" "$step" >>"$WORK/seed.log" 2>&1 \
       || { tail -20 "$WORK/seed.log"; die "seed.py $step failed"; }
   done
   say "left running: run=$RUN stack=$E2E_STACK (bash $0 down $RUN)"

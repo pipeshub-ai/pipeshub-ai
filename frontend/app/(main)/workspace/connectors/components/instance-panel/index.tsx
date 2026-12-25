@@ -18,7 +18,7 @@ import { usePollWhile } from '@/lib/hooks/use-poll-while';
 import { useConnectorsStore } from '../../store';
 import { ConnectorsApi } from '../../api';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
-import { fetchInstanceStats } from '../../utils/fetch-instance-stats';
+import { fetchInstanceStats, statsInFlight } from '../../utils/fetch-instance-stats';
 import { removeElectronLocalSync } from '../../utils/electron-local-sync';
 import type { ConnectorScope, InstancePanelTab } from '../../types';
 import { OverviewTab } from './overview-tab';
@@ -173,10 +173,7 @@ export function InstanceManagementPanel() {
   }, [isInstancePanelOpen, instanceId, addToast, t]);
 
   // Indexing goes on after the sync has ended, so the counts are read until nothing is waiting.
-  const counts = instanceId ? instanceStats[instanceId]?.stats : undefined;
-  const inFlight = [counts?.indexingStatus, counts?.extractionStatus, counts?.entitiesStatus].some(
-    (c) => (c?.QUEUED ?? 0) + (c?.IN_PROGRESS ?? 0) > 0
-  );
+  const inFlight = statsInFlight(instanceId ? instanceStats[instanceId]?.stats : undefined);
   usePollWhile(isInstancePanelOpen && inFlight, async () => {
     if (instanceId) await fetchInstanceStats(instanceId, { force: true, suppressErrorToast: true });
   });

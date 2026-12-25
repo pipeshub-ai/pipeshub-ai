@@ -382,6 +382,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
             self.logger.info("👥 Zoom: synced %d app users", len(app_users))
         await self._register_authenticated_identity()
 
+        self.progress.set_units("user", 0, len(users))
         refused = 0
         for zoom_user in users:
             try:
@@ -395,6 +396,8 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                 )
                 self._read_everything = False
                 continue
+            finally:
+                self.progress.advance_units("user")
 
         if users and refused == len(users):
             self.run_state.note(
@@ -1332,7 +1335,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
             if not record_results:
                 return
 
-            self.logger.info("Starting reindex for %d Zoom records", len(record_results))
+            self.logger.debug("Starting reindex for %d Zoom records", len(record_results))
 
             reindexable: list[Record] = []
             skipped_count = 0
@@ -1352,7 +1355,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     await self.data_entities_processor.reindex_existing_records(
                         reindexable
                     )
-                    self.logger.info(
+                    self.logger.debug(
                         "Published reindex events for %d Zoom meeting records", len(reindexable)
                     )
                 except NotImplementedError as e:

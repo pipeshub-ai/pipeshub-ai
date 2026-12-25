@@ -1,6 +1,7 @@
 """Unit tests for app.services.redis.cluster_provider.ClusterRedisProvider."""
 
 import gc
+import ssl
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -127,6 +128,11 @@ class TestCreateClient:
         accepted = inspect.signature(RedisCluster.__init__).parameters
 
         assert set(provider._client_kwargs(ClientOptions())) - set(accepted) == set()
+
+    def test_tls_refuses_anything_below_tls_1_2(self) -> None:
+        provider = ClusterRedisProvider(_config(cluster_endpoints=["127.0.0.1:1"], tls=True))
+
+        assert provider._client_kwargs(ClientOptions())["ssl_min_version"] == ssl.TLSVersion.TLSv1_2
 
     def test_three_retries_unless_asked_otherwise(self, mock_cluster_cls) -> None:
         provider = ClusterRedisProvider(_config())

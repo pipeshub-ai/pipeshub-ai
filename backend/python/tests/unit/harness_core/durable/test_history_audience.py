@@ -9,7 +9,10 @@ turn. Bob's own earlier turn reaches his model in full. A run with no audience
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
+
+import pytest
 
 from harness_core.contracts import canonical_json
 from harness_core.journal import LegacyImport
@@ -31,6 +34,9 @@ if TYPE_CHECKING:
     from harness_core.kernel.core.messages import Message
 
 ALICE, BOB = "p_alice", "p_bob"
+QUOTES = json.loads(
+    (Path(__file__).resolve().parents[6] / "contracts/harness/vectors/quoted-selection.json").read_text(encoding="utf-8")
+)
 SECRET = "R-7731: the merger closes on 12 March"
 
 
@@ -221,6 +227,26 @@ async def test_s2_7_a_passed_turn_reaches_bob_as_its_question_and_answer_only() 
     assert not any(isinstance(m, ToolMessage) for m in messages)
     assert '\\"record\\"' not in _all_text(messages)
     assert "read_record" not in _all_text(messages)
+
+
+@pytest.mark.parametrize("case", QUOTES["cases"], ids=lambda c: c["name"])
+async def test_a_passed_question_reaches_bob_without_what_it_quotes_and_alice_whole(case: dict[str, str]) -> None:
+    world = World()
+    asked = case["text"] or "hello"
+    own_words = case["question"].strip() if case["text"] else "hello"
+    _admit(world, "run-a", ALICE, asked)
+    _, port_a = scripted(reply("alice's answer"))
+    assert (await world.run(world.kernel(port_a), "run-a")).status == "completed"
+    _admit(world, "run-b", BOB, "and then?", role="collaborator")
+    _, port_b = scripted(reply("done"))
+    assert (await world.run(world.kernel(port_b, audience=_bob_seeing("run-a")), "run-b")).status == "completed"
+    assert _texts(port_b.calls[0].messages) == [own_words or FOREIGN_TURN_STUB, "alice's answer", "and then?"]
+
+    _admit(world, "run-c", ALICE, "again", role="owner")
+    _, port_c = scripted(reply("done"))
+    alice = HistoryAudience(principal=ALICE, owner=ALICE, own_runs=frozenset({"run-a"}))
+    assert (await world.run(world.kernel(port_c, audience=alice), "run-c")).status == "completed"
+    assert _texts(port_c.calls[0].messages)[0] == asked
 
 
 async def test_s2_7_a_turn_that_did_not_pass_stays_a_stub() -> None:

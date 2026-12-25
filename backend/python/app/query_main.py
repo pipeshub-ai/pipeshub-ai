@@ -20,6 +20,7 @@ from app.api.middlewares.request_log import (
 from app.api.middlewares.turn_gate import TurnGate
 from app.api.middlewares.websocket_auth import AuthenticateWebSockets
 from app.api.routes.chatbot import warm_up_entity_vector_store
+from app.api.routes.citation_verification import router as citation_verification_router
 from app.api.routes.code_graph import router as code_graph_router
 from app.api.routes.control_plane_drivers import router as control_plane_drivers_router
 from app.api.routes.data_explorer import router as data_explorer_router
@@ -33,6 +34,7 @@ from app.api.routes.knowledge_publications import (
 from app.api.routes.knowledge_search import router as knowledge_search_router
 from app.api.routes.openai_models import router as openai_models_router
 from app.api.routes.record_access import router as record_access_router
+from app.api.routes.record_rows import router as record_rows_router
 from app.api.routes.records import router as records_router
 from app.api.routes.skills import router as skills_router
 from app.api.routes.speech import router as speech_router
@@ -498,10 +500,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.sandbox_warmup_task = spawn_detached(_warmup_coding_sandbox())
 
     # The code-execution tools leave each run's files in a temp folder for the artifact upload; this removes them
-    # once they are older than ARTIFACT_TEMP_TTL_HOURS (CLEANUP-2).
+    # once they are older than ARTIFACT_TEMP_TTL_HOURS (CLEANUP-2), and repairs an artifact whose version bump was
+    # stored but not recorded (PENDING_RECONCILE).
+    from app.modules.transformers.blob_storage import BlobStorage
     from app.sandbox.artifact_cleanup import start_cleanup_task, stop_cleanup_task
 
-    start_cleanup_task()
+    start_cleanup_task(graph_provider, BlobStorage(logger, app_container.config_service(), graph_provider))
 
     # Sandboxes and conversions a killed worker left behind; a live sibling worker's are kept by their owner marker.
     try:
@@ -557,6 +561,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.containers.connector import kh_warm_before_serving
 
     await kh_warm_before_serving(graph_provider, logger)
+    # Record rows' reads planned and cached, at start and after a store restart, so a first answer does not run past its
+    # deadline; start-up waits a bounded time for the first run.
+    from app.modules.record_rows.warm import start_rows_warmup
+
+    app.state.rows_warmup_task = await start_rows_warmup(graph_provider, app_container.config_service(), logger)
     # Each answer allocates and drops many short-lived objects; a gen-0 threshold
     # of 10,000 (default 700) makes young collections rarer while generations 1
     # and 2 keep their default ratios.
@@ -598,7 +607,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Cancel background warmup tasks if still running.
     for _warmup_attr in (
-        "embedding_warmup_task", "knn_warmup_task", "sandbox_warmup_task",
+        "embedding_warmup_task", "knn_warmup_task", "sandbox_warmup_task", "rows_warmup_task",
         "lexical_reconcile_task", "entity_store_warmup_task", "skills_seed_task",
         "sandbox_alert_task", "orphan_view_sweep_task",
     ):
@@ -832,6 +841,7 @@ app.include_router(search_router, prefix="/api/v1")
 app.include_router(knowledge_search_router, prefix="/api/v1")
 app.include_router(entity_tools_router, prefix="/api/v1")
 app.include_router(records_router, prefix="/api/v1")
+app.include_router(record_rows_router, prefix="/api/v1")
 app.include_router(chatbot_router, prefix="/api/v1")
 app.include_router(speech_router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1/agent")
@@ -846,6 +856,8 @@ app.include_router(health_router, prefix="/api/v1", dependencies=[Depends(requir
 # The in-process claimer of durable runs exists only with the agent harness switched on (ADR-OPS-06).
 if env_flag(AGENT_HARNESS_WORKER_ENABLED):
     app.include_router(harness_router, prefix="/api/v1/harness")
+    # Node's citation checks (MEM-V2-CIT-3b) run only for harness orgs: switched off, the route does not exist.
+    app.include_router(citation_verification_router, prefix="/api/v1")
 app.include_router(record_access_router, prefix="/api/v1")
 app.include_router(control_plane_drivers_router, prefix="/api/v1/control-plane/drivers")
 app.include_router(knowledge_publications_router, prefix="/api/v1")

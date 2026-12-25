@@ -8,6 +8,7 @@
  */
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
+import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
@@ -78,14 +79,28 @@ export interface ForkedMessage {
   passed?: boolean;
 }
 
-const stubPair = (): ForkedMessage[] =>
-  (['user_query', 'bot_response'] as const).map((messageType) => ({
-    messageType,
-    content: FOREIGN_TURN_STUB,
-    citations: [],
-    fields: {},
-    foreignTurn: true,
-  }));
+/**
+ * The pair standing for a run of someone else's messages, at the times of the run's first and last: copies keep their
+ * original times and a conversation is read in time order, so a stub at the fork's time would move after them.
+ */
+const stubPair = (
+  run: ReadonlyArray<{ message: ForkSourceMessage }>,
+): ForkedMessage[] => {
+  const at = [
+    run[0]?.message.fields.createdAt,
+    run.at(-1)?.message.fields.createdAt,
+  ];
+  return (['user_query', 'bot_response'] as const).map((messageType, i) => {
+    const createdAt = at[i];
+    return {
+      messageType,
+      content: FOREIGN_TURN_STUB,
+      citations: [],
+      fields: createdAt === undefined ? {} : { createdAt },
+      foreignTurn: true,
+    };
+  });
+};
 
 /**
  * A copied message's fields. The people filter the asker chose (ids and names) stay only with the asker's own
@@ -155,7 +170,11 @@ export function forkTranscript(
     ({ message, answer }) => own(message) || passing.has(String(answer)),
     ({ message }) => ({
       messageType: message.messageType as ForkMessageType,
-      content: message.content,
+      // Another person's question goes without the excerpt it quotes: only its author reads that.
+      content:
+        own(message) || message.messageType !== 'user_query'
+          ? message.content
+          : splitQuotedSelection(message.content).question,
       citations: message.citations,
       fields: own(message)
         ? withPeopleOfSenderOnly(message, forkerId, ownerId)

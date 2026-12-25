@@ -82,13 +82,18 @@ export interface CredentialRepository {
     hashedPassword: string,
     ipAddress?: string,
   ): Promise<void>;
-  /** Creates a credential with a starting password. */
+  /**
+   * Stores a starting password for an account just saved. `'created'`: this password is now the account's, in a
+   * new credential or in one that held no password (a sign-in code requested for the address). `'existing'`: the
+   * account already has a password, nothing is written and it is never replaced. A throw means it is not known
+   * whether anything was written: the caller must then discard nothing.
+   */
   createWithPassword(input: {
     userId: string;
     orgId: string;
     hashedPassword: string;
     ipAddress: string | undefined;
-  }): Promise<void>;
+  }): Promise<'created' | 'existing'>;
   /** Records the sign-in on refresh, creating the credential if missing. */
   touchOnRefresh(
     userId: string,
@@ -106,6 +111,10 @@ export interface CredentialRepository {
   clearPassword(userId: string, email: string): Promise<void>;
   /** The removed account's credential is dropped too (sample accounts). */
   deleteForUser(userId: string, email: string): Promise<void>;
-  /** Undoes the one credential written for an account whose creation did not finish (remove the account first). */
+  /**
+   * Undoes the credential `createWithPassword` reported `'created'` for an account whose creation did not finish
+   * (remove the account first: the row, a sign-in code it held included, then belongs to no account). Never called
+   * for an `'existing'` one.
+   */
   discardForUser(userId: string, email: string): Promise<void>;
 }

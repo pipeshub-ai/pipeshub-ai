@@ -30,6 +30,9 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.modules.retrieval import search_trace
 from tests.unit.modules.retrieval import test_narrow_access_fallback as fx
 
+# These tests describe the container path, which a deployment turns on.
+pytestmark = pytest.mark.usefixtures("container_filter_on")
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 

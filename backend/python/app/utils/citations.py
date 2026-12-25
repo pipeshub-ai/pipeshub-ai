@@ -7,14 +7,18 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app.models.blocks import BlockType, GroupType
+from app.models.entities import answered_link
 from app.utils.chat_helpers import (
+    IMAGE_PLACEHOLDER_TEXT,
     as_blob_record,
     generate_text_fragment_url,
     get_enhanced_metadata,
     group_child_results,
+    image_block_text,
     is_base64_image,
     valid_group_labels,
 )
+from app.utils.citation_fields import ASSEMBLED_TEXT, QuoteMemo, finish_answer_citations
 from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 from app.utils.logging_fields import log_event
@@ -1215,6 +1219,17 @@ def _safe_stringify_content(value: Any) -> str:
         return ""
 
 
+def _shown_content(content: str, doc: dict[str, Any]) -> str:
+    """A search result's content as a citation shows it: an image's pixels as the words read off it, if any."""
+    if not is_base64_image(content):
+        return content
+    metadata = doc.get("metadata") or {}
+    for text in (doc.get("image_description"), metadata.get("blockText")):
+        if isinstance(text, str) and text.strip() and text != IMAGE_PLACEHOLDER_TEXT:
+            return text
+    return "Image"
+
+
 def _resolve_fragment_content(
     blocks: list[dict[str, Any]], container_index: int
 ) -> tuple[str, str]:
@@ -1232,7 +1247,7 @@ def _resolve_fragment_content(
     text_parts: list[str] = []
     for child in _fragment_children(blocks, container_index):
         if child.get("type") == BlockType.IMAGE.value:
-            display_parts.append("Image")
+            display_parts.append(image_block_text(child) or "Image")
         elif _contributes_fragment_text(child):
             text = child["data"].strip()
             display_parts.append(text)
@@ -1240,7 +1255,8 @@ def _resolve_fragment_content(
     if not display_parts:
         return "", ""
     if not text_parts:
-        return "Image", ""
+        read = [p for p in display_parts if p != "Image"]
+        return " ".join(read) or "Image", ""
     return " ".join(display_parts), " ".join(text_parts)
 
 
@@ -1279,13 +1295,18 @@ def _enrich_metadata_from_fragment(
     if metadata.get("blockText"):
         return
     metadata["blockText"] = display_content
+    # Joined from the children, with a placeholder per image: shown, but not the source's words to quote.
+    metadata[ASSEMBLED_TEXT] = True
     if not fragment_text or metadata.get("hideWeburl"):
         return
     origin = metadata.get("origin") or record.get("origin") or ""
     record_type = metadata.get("recordType") or record.get("record_type") or ""
     if origin == "UPLOAD" or record_type == "MAIL":
         return
-    base_url = record.get("weburl") or ""
+    base_url = answered_link(
+        record.get("weburl"), False, metadata.get("connector") or record.get("connector_name"), None,
+        connector_id=metadata.get("connectorId") or record.get("connector_id"),
+    )
     if not base_url:
         return
     metadata["webUrl"] = generate_text_fragment_url(base_url, fragment_text, source_format)
@@ -1363,6 +1384,7 @@ def normalize_citations_and_chunks(
     ref_to_url: dict[str, str] | None = None,
     virtual_record_id_to_result: dict[str, dict[str, Any]] | None = None,
     web_records: list[dict[str, Any]] | None = None,
+    quote_memo: QuoteMemo | None = None,
     *,
     report_unresolved: bool = False,
     dropped_before: int = 0,
@@ -1372,6 +1394,7 @@ def normalize_citations_and_chunks(
     and create corresponding citation chunks with correct mapping.
 
     Supports tiny refs (ref1, ref2), legacy full URL citations, and web citations (#wcite=).
+    A caller that resolves one answer again as it streams passes the same `quote_memo` each time.
     """
 
     if records is None:
@@ -1387,12 +1410,13 @@ def normalize_citations_and_chunks(
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
 
     if md_matches:
-        return _normalize_markdown_link_citations(
+        answer_text, citations = _normalize_markdown_link_citations(
             answer_text, md_matches, final_results, records,
             ref_to_url=ref_to_url,
             virtual_record_id_to_result=virtual_record_id_to_result,
             web_records=web_records,
         )
+        return answer_text, finish_answer_citations(citations, quote_memo)
 
     return _strip_unresolved_ref_citations(answer_text), []
 
@@ -1483,7 +1507,7 @@ def _normalize_markdown_link_citations(
         if block_type == BlockType.TABLE_ROW.value:
             data = data.get("row_natural_language_text", "")
         elif block_type == BlockType.IMAGE.value:
-            data = data.get("uri", "")
+            data = image_block_text(block) or data.get("uri", "")
 
         if not data:
             display, fragment_text = _resolve_fragment_content(blocks, block_index)
@@ -1539,7 +1563,7 @@ def _normalize_markdown_link_citations(
                 continue
 
             new_citations.append({
-                "content": "Image" if is_base64_image(content) else content,
+                "content": _shown_content(content, doc),
                 "chunkIndex": new_citation_num,
                 "metadata": doc.get("metadata", {}),
                 "citationType": "vectordb|document",
@@ -1616,6 +1640,7 @@ def normalize_citations_and_chunks_for_agent(
     records: list[dict[str, Any]] | None = None,
     ref_to_url: dict[str, str] | None = None,
     web_records: list[dict[str, Any]] | None = None,
+    quote_memo: QuoteMemo | None = None,
     *,
     report_unresolved: bool = False,
     dropped_before: int = 0,
@@ -1639,10 +1664,11 @@ def normalize_citations_and_chunks_for_agent(
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
 
     if md_matches:
-        return _normalize_markdown_link_citations_for_agent(
+        answer_text, citations = _normalize_markdown_link_citations_for_agent(
             answer_text, md_matches, final_results, virtual_record_id_to_result, records,
             ref_to_url=ref_to_url, web_records=web_records,
         )
+        return answer_text, finish_answer_citations(citations, quote_memo)
 
     return _strip_unresolved_ref_citations(answer_text), []
 
@@ -1754,7 +1780,7 @@ def _normalize_markdown_link_citations_for_agent(
                 continue
 
             new_citations.append({
-                "content": "Image" if is_base64_image(content) else content,
+                "content": _shown_content(content, doc),
                 "chunkIndex": new_citation_num,
                 "metadata": metadata,
                 "citationType": "vectordb|document",
@@ -1799,7 +1825,7 @@ def _normalize_markdown_link_citations_for_agent(
                             if bt == BlockType.TABLE_ROW.value:
                                 data = data.get("row_natural_language_text", "")
                             elif bt == BlockType.IMAGE.value:
-                                data = data.get("uri", "")
+                                data = image_block_text(block) or data.get("uri", "")
                             if not data:
                                 display, fragment_text = _resolve_fragment_content(
                                     blocks, block_index
@@ -1848,7 +1874,7 @@ def _normalize_markdown_link_citations_for_agent(
                                 if bt == BlockType.TABLE_ROW.value:
                                     data = data.get("row_natural_language_text", "")
                                 elif bt == BlockType.IMAGE.value:
-                                    data = data.get("uri", "")
+                                    data = image_block_text(block) or data.get("uri", "")
                                 if not data:
                                     display, fragment_text = _resolve_fragment_content(
                                         blocks, block_index

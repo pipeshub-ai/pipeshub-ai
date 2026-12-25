@@ -23,11 +23,18 @@ _INVALID_CHARS_RE = re.compile(r"[^a-z0-9_]")
 class CollectionType(Enum):
     """Logical collection types.
 
-    RECORDS   – indexed document chunks (current, only type in use)
-    ENTITIES  – future: entity vectors from knowledge graph extraction
+    RECORDS   – indexed document chunks
+    ENTITIES  – entity vectors from knowledge graph extraction
+    MEMORY    – the memory index: a projection of memory's own rows, one collection per deployment whatever the records
+                strategy (``CollectionStrategy.fixed_collection_name``), isolated by ``metadata.orgId`` and the partition key
     """
     RECORDS = "records"
     ENTITIES = "entities"
+    MEMORY = "memory"
+
+
+# Types named by the type alone, never by a strategy's record axes: memory has no connector or record to name it by.
+FIXED_NAME_TYPES = frozenset({CollectionType.MEMORY})
 
 
 def sanitize_collection_name(name: str) -> str:

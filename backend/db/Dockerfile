@@ -12,6 +12,8 @@ RUN pip install --no-cache-dir --require-hashes --no-deps -r /tmp/requirements.l
 COPY backend/db /app/db
 # The extra-migration-locations list is read from here by file path (see db/locations.py).
 COPY backend/python/app/edition.py /app/python/app/edition.py
+# The TLS note for PG_MIGRATE_URL and PG_ADMIN_URL is read from here by file path (see db/tls.py).
+COPY backend/python/app/core/db/tls.py /app/python/app/core/db/tls.py
 
 RUN useradd --uid 1000 --no-create-home migrate
 USER 1000

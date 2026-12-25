@@ -16,7 +16,7 @@ SCRIPT = pathlib.Path(__file__).resolve().parents[5] / "deployment" / "process_m
 def _functions() -> str:
     text = SCRIPT.read_text()
     parts = []
-    for name in ("log", "check_startup_limits", "cpu_ticks", "wait_ready", "await_services"):
+    for name in ("log", "check_startup_limits", "process_tree", "cpu_ticks", "wait_ready", "await_services"):
         m = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.S | re.M)
         assert m, f"{name} not found in process_monitor.sh"
         parts.append(m.group(0))

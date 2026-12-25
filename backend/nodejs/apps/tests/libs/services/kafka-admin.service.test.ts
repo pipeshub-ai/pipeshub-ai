@@ -45,6 +45,11 @@ describe('KafkaAdminService', () => {
       expect(topicNames).to.include('health-check');
     });
 
+    it('creates the memory projector wake-up topic Python consumes (Topic.MEMORY_INDEX_EVENTS)', () => {
+      const topicNames = REQUIRED_KAFKA_TOPICS.map((t) => t.topic);
+      expect(topicNames).to.include('memory-index-events');
+    });
+
     it('should have partition and replication config', () => {
       for (const topic of REQUIRED_KAFKA_TOPICS) {
         expect(topic.numPartitions).to.equal(
