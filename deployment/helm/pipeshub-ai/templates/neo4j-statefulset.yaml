@@ -9,7 +9,10 @@ pod would exit before Neo4j starts. Unset, the user is the image's, root. */ -}}
 {{- if $readOnlyRoot -}}
 {{- $uid := (.Values.neo4j.securityContext | default dict).runAsUser -}}
 {{- if kindIs "invalid" $uid -}}{{- $uid = (.Values.neo4j.podSecurityContext | default dict).runAsUser -}}{{- end -}}
-{{- if or (kindIs "invalid" $uid) (eq (int64 $uid) 0) -}}
+{{- /* OpenShift assigns the uid at admission when the ids are left out (global.compatibility.openshift), and the pod's
+runAsNonRoot keeps it off root. */ -}}
+{{- $platformUid := and (eq ((((.Values.global).compatibility).openshift).adaptSecurityContext | default "" | toString) "force") (.Values.neo4j.podSecurityContext | default dict).runAsNonRoot -}}
+{{- if or (and (kindIs "invalid" $uid) (not $platformUid)) (and (not (kindIs "invalid" $uid)) (eq (int64 $uid) 0)) -}}
 {{- fail "neo4j has a read-only root filesystem (storeSecurity.readOnlyRootFilesystem, on with hardened=true) and would start as root: its entrypoint then changes the ownership of /var/lib/neo4j and exits. Set neo4j.podSecurityContext.runAsUser (or neo4j.securityContext.runAsUser) to a non-root uid, 1000 by default, or neo4j.securityContext.readOnlyRootFilesystem=false" -}}
 {{- end -}}
 {{- end -}}
@@ -99,6 +102,9 @@ spec:
         {{- include "pipeshub-ai.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: neo4j
     spec:
+      {{- with include "pipeshub-ai.imagePullSecrets" $ }}
+      {{- . | nindent 6 }}
+      {{- end }}
       # Store pods never call the Kubernetes API: no service-account token to steal (SEC-D-10).
       automountServiceAccountToken: false
       securityContext:

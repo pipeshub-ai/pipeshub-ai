@@ -63,7 +63,9 @@ from app.core.db.errors import (
     WritesRefused,
 )
 from app.core.db.pool import connect_failure, create_pool, lost_state, went_silent
+from app.services.graph_db import attr_rev
 from app.utils import db_query_log, error_class, graph_call_metrics
+from app.utils.store_deadline import store_timeout
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -130,10 +132,48 @@ BACKOFF_BASE_S = 0.01
 JOBS_ROLE = "pipeshub_jobs"
 ABORT_TIMEOUT_S = 5.0
 
+# The deployment-profile epoch this process started at, per database, pinned by the first pool it opens there: a pool opened later, on
+# any loop or thread, writes at this epoch, so a process that started before a profile switch cannot write after it however late it opens
+# a pool. Keyed by the database (its cluster's system identifier and its name: the same through a pooler or a direct connection), since a
+# second database (a separately configured vector store) has a profile and an epoch of its own.
+_boot_epoch: dict[tuple[str, int | None], int] = {}
+_boot_epoch_lock = threading.Lock()
+
+
+async def database_key(tx: Tx) -> tuple[str, int | None]:
+    """The key of the database ``tx`` runs on: its name and its cluster's system identifier, the same through a pooler as directly.
+
+    Every role may read the identifier by default; where an administrator took that away, the cluster is ``None`` (unknown), and
+    ``pin_profile_epoch`` holds the key to every pin of that name. Two statements: a function the login may not run fails the whole
+    statement, even under a CASE that would not call it.
+    """
+    row = await tx.fetchrow("/* pipeshub:kernel.database_key */ SELECT current_database() AS name, "
+                            "has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') AS may")
+    if not row["may"]:
+        return row["name"], None
+    cluster = await tx.fetchval("/* pipeshub:kernel.database_key */ SELECT system_identifier FROM pg_catalog.pg_control_system()")
+    return row["name"], cluster
+
+
+def pin_profile_epoch(database: tuple[str, int | None], epoch: int) -> int:
+    """Pin ``epoch`` as this process's boot epoch for ``database`` and return it, or raise ``ProfileEpochMismatch`` when another one
+    is pinned for a key that may be the same database: the same name and cluster, or the same name where either cluster is unknown
+    (a grant or revoke of the identifier between two starts must not give one database a second pin)."""
+    name, cluster = database
+    with _boot_epoch_lock:
+        for (pinned_name, pinned_cluster), pinned in _boot_epoch.items():
+            same = pinned_cluster == cluster or pinned_cluster is None or cluster is None
+            if pinned_name == name and same and pinned != epoch:
+                raise ProfileEpochMismatch(f"the deployment profile moved from epoch {pinned} to {epoch} after this process started: restart it")
+        _boot_epoch[database] = epoch
+    return epoch
+
 # One round trip. ``pre`` is read before the role switch; the LATERAL subquery is correlated so it runs after it.
 # A role other than 'none' here is a session-level SET ROLE left behind by an earlier client.
 # The statement is parsed as the LOGIN, which holds no privileges until the switch, so only write UoWs (which call the
 # fence function) reference ``kernel``; the login needs USAGE on that schema and EXECUTE on the fence for them.
+# pipeshub.attr_rev_write is the release switch attr_rev.ATTR_REV_WRITE, set in every unit so the graph triggers that write attrRev,
+# changedAt and the deletion log (graph_0046, graph_0047) follow the code that reads them, never a database default (see ``_check_release_settings``).
 # JIT is off in every unit: its statements read rows by key, and the planner's estimate for a list of keys (or a plan with nodes disabled) passes
 # jit_above_cost at a few thousand keys, where compiling costs 100-400 ms for a read of a few ms. Set here, it holds on any server (a managed one's configuration and roles are not ours to change).
 _PROLOGUE = """
@@ -142,7 +182,7 @@ SELECT pre.r, now() AS started{fence_out} FROM pre, LATERAL (
   SELECT set_config('role', $1, true), set_config('app.request_id', $3, true),
          set_config('statement_timeout', $4, true), set_config('lock_timeout', $5, true),
          set_config('plan_cache_mode', $6, true), set_config('jit', 'off', true),
-         CASE WHEN $7 <> '' THEN set_config('work_mem', $7, true) END{fence}
+         CASE WHEN $7 <> '' THEN set_config('work_mem', $7, true) END, set_config('pipeshub.attr_rev_write', $8, true){fence}
   WHERE pre.r IS NOT NULL AND pre.org IS NOT NULL) s
 """
 PROLOGUE_READ = _PROLOGUE.format(fence="", fence_out="")
@@ -150,7 +190,37 @@ PROLOGUE_READ = _PROLOGUE.format(fence="", fence_out="")
 # output column is also referenced by the outer SELECT, so the call stays whatever the planner does with an unused column. It reads
 # the unit's org from app.org_id, which ``pre`` sets: ``s`` reads pre.org, so it runs after the materialized ``pre`` (an order given
 # by that dependency, not by the order of the expressions in one select list, which PostgreSQL does not define).
-PROLOGUE_WRITE = _PROLOGUE.format(fence=",\n         kernel.assert_profile_epoch($8) AS fence", fence_out=", s.fence")
+PROLOGUE_WRITE = _PROLOGUE.format(fence=",\n         kernel.assert_profile_epoch($9) AS fence", fence_out=", s.fence")
+
+
+ATTR_REV_WRITE_SETTING = "pipeshub.attr_rev_write"
+# The defaults a session of this app starts with: the database's, and those of the login it connects as (in this database or all).
+RELEASE_SETTINGS_SQL = """/* pipeshub:kernel.release_settings */ SELECT current_setting('pipeshub.attr_rev_write', true) AS here,
+  (SELECT array_agg(c) FROM pg_db_role_setting s, unnest(s.setconfig) AS c
+   WHERE s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()))
+     AND s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = session_user))
+     AND c LIKE 'pipeshub.attr\\_rev\\_write=%') AS defaults"""
+
+
+def attr_rev_write_setting() -> str:
+    """The value every unit gives ``pipeshub.attr_rev_write``: the release switch, read at call time."""
+    return "on" if attr_rev.ATTR_REV_WRITE else "off"
+
+
+async def _check_release_settings(tx: Tx) -> None:
+    """With the release switch on, refuse to start when the unit's prologue did not carry it, or when the database's default or
+    the app login's disagrees: a session of that login outside a unit would then write records without bumping them. Off, every
+    unit sets 'off' itself and a stale default changes nothing the app writes, so nothing is checked; another role's default is
+    that role's business (an operator may pin a restore role off)."""
+    if not attr_rev.ATTR_REV_WRITE:
+        return
+    want = attr_rev_write_setting()
+    row = await tx.fetchrow(RELEASE_SETTINGS_SQL)
+    here = row["here"] if row else None
+    stale = sorted({c.partition("=")[2] for c in (row["defaults"] or [])} - {want}) if row else []
+    if here != want or stale:
+        raise DbConfigError(f"{ATTR_REV_WRITE_SETTING} is {here!r} in a unit and {stale or 'unset'} as a database or login default; "
+                            f"the code's release switch says {want!r}")
 
 # A read unit sends BEGIN and its prologue as one simple query: one round trip fewer per unit (a turn opens ~80 units). Its values are
 # inlined, so every one must match _READ_LITERAL (role names, a hex org id, safe_request_id's alphabet, "<n>ms", plan modes, "<n>kB");
@@ -177,7 +247,8 @@ def read_begin_sql(isolation: str, args: Sequence[str], settings: Mapping[str, s
             f"SELECT set_config('app.org_id', {org}, true); "
             f"SELECT set_config('role', {role}, true), set_config('app.request_id', {rid}, true), "
             f"set_config('statement_timeout', {stmt}, true), set_config('lock_timeout', {lock}, true), "
-            f"set_config('plan_cache_mode', {mode}, true), set_config('jit', 'off', true)"
+            f"set_config('plan_cache_mode', {mode}, true), set_config('jit', 'off', true), "
+            f"set_config('{ATTR_REV_WRITE_SETTING}', '{attr_rev_write_setting()}', true)"
             + (f", set_config('work_mem', {work}, true)" if args[6] else "")
             + "".join(f", set_config('{k}', '{v}', true)" for k, v in (settings or {}).items()))
 
@@ -214,6 +285,10 @@ OrgLimitsHook = Callable[[str], Awaitable[OrgLimits | None]]
 
 
 _UNDO = "/* pipeshub:kernel.savepoint_undo */ "      # marks the rollback a discarded savepoint block owes (Tx.savepoint)
+_DEADLINE_SQL = "/* pipeshub:kernel.deadline */ SELECT set_config('statement_timeout', $1, true)"
+# Inside a store deadline a statement gets the time left as its limit once that is this much below the limit already set: a statement
+# that follows a slow one is held to the deadline, while one that follows a quick one costs no extra round trip.
+_DEADLINE_SLACK_MS = 25
 
 
 class Tx:
@@ -247,6 +322,7 @@ class Tx:
         self.access_known: Any = None  # the node info the check running in this unit has read (access._known), while it runs
         self.settings: Mapping[str, str] | None = None  # the ``settings`` the unit started under, until the read they are for ends (kg.reader.seeks)
         self.owed: tuple[str, tuple[object, ...]] | None = None  # puts planner settings back: sent before the next statement, never when the unit ends first
+        self.statement_limit_ms: int | None = None  # the statement_timeout in force; None when unknown (a savepoint rollback may have restored another)
         self._open = True
 
     @staticmethod
@@ -270,8 +346,11 @@ class Tx:
         if self.owed is not None:
             (back, values), self.owed = self.owed, None
             await self._run("execute", back, *values, internal=True)
-        if not internal and (hook := self._db.graph_write_hook) is not None and text.graph_dml:
-            hook(self, sql)  # may refuse (strict mode): before the statement runs
+        if not internal:
+            await self._hold_to_deadline()
+        # the hook may refuse (strict mode): before the statement runs. False: a writer the kg does not project, whose unit is
+        # projected only when the capture trigger marked it (kg.wrote)
+        if not internal and (hook := self._db.graph_write_hook) is not None and text.graph_dml and hook(self, sql) is not False:
             self.kg_dirty = True
         catalog.record(sql, args)
         site = text.site
@@ -308,6 +387,18 @@ class Tx:
         if not internal:
             self.completed += 1
         return result
+
+    async def _hold_to_deadline(self) -> None:
+        """Inside a store deadline, lower the statement_timeout to the time left before the next statement: the unit's limit was set
+        when it began, and a statement after a slow one would otherwise keep that whole limit."""
+        left = store_timeout(None)
+        if left is None:
+            return
+        left_ms = max(1, int(left * 1000))
+        if self.statement_limit_ms is not None and left_ms + _DEADLINE_SLACK_MS >= self.statement_limit_ms:
+            return
+        await self._run("execute", _DEADLINE_SQL, str(left_ms), internal=True)
+        self.statement_limit_ms = left_ms
 
     def _verify_in_transaction(self) -> None:
         """Protocol-level check behind the text guard: the server must still report an open transaction.
@@ -401,6 +492,7 @@ class Tx:
                 # settings the block changed are undone by this rollback; a nested block's own rollback goes first
                 nested = self._owed_rollback().removeprefix(_UNDO)
                 self.owed = (f"{_UNDO}{nested}ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name}", ())
+                self.statement_limit_ms = None  # the rollback undoes a limit set inside the block
                 del self.before_commit[mark:]
             else:
                 await self._roll_back_to(name, mark)      # a swallowed error included: the rollback recovers the unit
@@ -419,6 +511,7 @@ class Tx:
             self._record("rollback_to", "kernel.savepoint", t0, mapped, getattr(e, "sqlstate", None))
             raise mapped from e
         self.owed = None  # the settings it would put back are the savepoint's, which are gone
+        self.statement_limit_ms = None  # and a limit set inside the block is undone
         del self.before_commit[mark:]  # what the rolled-back block registered (an event of its write) is rolled back with it
         self.failed = False
 
@@ -587,7 +680,7 @@ class KernelDB:
         self.login: login_check.LoginCheck | None = None
         self.profile_epoch: int | None = None
         # set by app.services.graph_db.postgres.kg.flush.install: asked before a statement that writes the graph, and awaited before COMMIT of every write unit
-        self.graph_write_hook: Callable[[Tx, str], None] | None = None
+        self.graph_write_hook: Callable[[Tx, str], bool | None] | None = None
         self.pre_commit_hook: Callable[[Tx], Awaitable[None]] | None = None
 
     # ---- lifecycle ---------------------------------------------------------------------------------------------
@@ -620,10 +713,12 @@ class KernelDB:
                 sql, names = caps_mod.probe_sql(table)
                 row = await tx.fetchrow(sql, names)
                 self.capabilities = caps_mod.evaluate(row, table, strict=cfg.strict, want=cfg.want_extensions)
+                await _check_release_settings(tx)
                 if cfg.fence:
-                    self.profile_epoch = await tx.fetchval("/* pipeshub:kernel.profile_epoch */ SELECT kernel.profile_epoch()")
-                    if self.profile_epoch is None:
+                    epoch = await tx.fetchval("/* pipeshub:kernel.profile_epoch */ SELECT kernel.profile_epoch()")
+                    if epoch is None:
                         raise DbConfigError("the deployment profile has no row")
+                    self.profile_epoch = pin_profile_epoch(await database_key(tx), epoch)
             logger.info("database ready service=%s %s %s epoch=%s", cfg.service, self.capabilities.summary(), self.login.summary(),
                         self.profile_epoch)
         except BaseException:
@@ -702,6 +797,9 @@ class KernelDB:
                       idempotent: bool, jobs: bool, generic_plan: bool = False, pool_wait_ms: int | None = None,
                       settings: Mapping[str, str] | None = None) -> AsyncIterator[Tx]:
         _refuse_a_write(write=write)
+        left = store_timeout(None)
+        if left is not None and (not timeout_ms or left * 1000 < timeout_ms):  # only ever lowers the class's limit (``_open``)
+            timeout_ms = max(1, int(left * 1000))
         try:
             if jobs:
                 ctx = org_context.current_or_system()
@@ -848,6 +946,7 @@ class KernelDB:
             statement_ms = max(1, statement_ms - int(waited * 1000))
         tx = Tx(con, self, klass=klass, idempotent=idempotent, request_id=request_id)
         tx.org_id, tx.role = org_id, role
+        tx.statement_limit_ms = statement_ms
         tx.snapshot = isolation != "read_committed"
         tx.read_only = not write
         txn: asyncpg.transaction.Transaction | _SqlTxn = con.transaction(isolation=isolation, readonly=not write)
@@ -955,7 +1054,8 @@ class KernelDB:
 
     async def _prologue(self, con: asyncpg.Connection, tx: Tx, role: str, org_id: str, request_id: str, statement_ms: int,
                         lock_ms: int, work_kb: int | None, *, write: bool, custom_plan: bool, generic_plan: bool = False) -> None:
-        args = _prologue_args(role, org_id, request_id, statement_ms, lock_ms, work_kb, custom_plan=custom_plan, generic_plan=generic_plan)
+        args = [*_prologue_args(role, org_id, request_id, statement_ms, lock_ms, work_kb, custom_plan=custom_plan, generic_plan=generic_plan),
+                attr_rev_write_setting()]
         fenced = write and self.profile_epoch is not None
         t0 = time.perf_counter()
         try:

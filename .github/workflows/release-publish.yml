@@ -48,11 +48,14 @@ concurrency:
 
 env:
   IMAGE: pipeshubai/pipeshub-ai
-  BASE_IMAGE: pipeshubai/pipeshub-ai-base
   # The code-execution sandbox the app pulls at install time, tagged in step
   # with the app image (docker-compose.yml, sandbox-image). It was pushed by
   # hand for every release before this workflow built it.
   SANDBOX_IMAGE: pipeshubai/pipeshub-sandbox
+  # The opt-in PostgreSQL stack's images (docker-compose.yml, profiles postgres and postgres-migrate). The migrate
+  # image is tagged like the app; PostgreSQL by major and PG_IMAGE_REV (deployment/docker-compose/postgres/image-rev.txt).
+  MIGRATE_IMAGE: pipeshubai/pipeshub-migrate
+  POSTGRES_IMAGE: pipeshubai/postgres
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -80,7 +83,8 @@ jobs:
           fi
           # A tag must look like a version. Refuse anything else rather than
           # publishing an image called ":oops".
-          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+          semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+          if ! [[ "$version" =~ $semver ]]; then
             echo "::error::'$version' is not a semver version (expected 1.2.3 or 1.2.3-beta.1)"
             exit 1
           fi
@@ -113,9 +117,111 @@ jobs:
           fi
 
   # ---------------------------------------------------------------------------
+  # Stops before any build a stable release that could not be signed, or a signing run nobody would have to approve.
+  # GitHub creates a missing environment with no protection on first use, so its reviewer is checked, not assumed.
+  preflight:
+    name: Release preflight
+    needs: resolve
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    outputs:
+      pg_rev: ${{ steps.pg.outputs.rev }}
+      pg_source: ${{ steps.pg.outputs.source }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Release signing is ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PROMOTE: ${{ needs.resolve.outputs.promote }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SIGNING: ${{ vars.RELEASE_SIGNING }}
+          ENVIRONMENT_JSON: ${{ runner.temp }}/release-signing.json
+          TAG_RULESETS_JSON: ${{ runner.temp }}/tag-rulesets.json
+        run: |
+          set -euo pipefail
+          # Unreadable or absent leaves a file the check refuses.
+          gh api "repos/$GITHUB_REPOSITORY/environments/release-signing" > "$ENVIRONMENT_JSON" || true
+          # A public repository's rulesets are readable with this token, all but who may bypass them.
+          : > "$TAG_RULESETS_JSON"
+          ids="$(gh api "repos/$GITHUB_REPOSITORY/rulesets?includes_parents=true&per_page=100" \
+            --jq '.[] | select(.target == "tag" and .enforcement == "active") | .id')" || ids=""
+          for id in $ids; do
+            gh api "repos/$GITHUB_REPOSITORY/rulesets/$id" >> "$TAG_RULESETS_JSON" || true
+          done
+          python3 -I scripts/release_artifacts.py preflight
+
+      - name: The release notes name the deployment changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PROMOTE: ${{ needs.resolve.outputs.promote }}
+        run: |
+          set -euo pipefail
+          # No release, or one that cannot be read, leaves no notes.
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/notes.md" || true
+          python3 -I scripts/release_artifacts.py release-notes --version "$VERSION" --promote "$PROMOTE" --notes "$RUNNER_TEMP/notes.md"
+
+      - name: Set up Helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v3.16.4
+
+      - name: Install crane
+        uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7
+
+      - name: Log in to GHCR
+        if: github.ref_type == 'tag'
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Everything that can be known before the images exist: the package, its files, the other images it names,
+      # and whether this version was already published with other content.
+      - name: The chart can be published
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          SIGNING: ${{ vars.RELEASE_SIGNING }}
+          REF_TYPE: ${{ github.ref_type }}
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          args=(--version "$VERSION" --out "$RUNNER_TEMP/chart" --unreleased)
+          if [ "$REF_TYPE" = tag ] && { [ "$SIGNING" = keyless ] || [ "$SIGNING" = key ]; }; then
+            printf '%s' "$GH_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
+            args+=(--published ghcr.io/pipeshub-ai/charts)
+          fi
+          python3 -I scripts/release_artifacts.py chart-check "${args[@]}"
+
+      - name: The offline bundle's images can be read
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: python3 -I scripts/release_artifacts.py bundle-check --version "$VERSION"
+
+      - id: pg
+        name: The PostgreSQL image revision matches its sources
+        run: |
+          set -euo pipefail
+          bash deployment/docker-compose/tests/pg_image_rev_test.sh
+          read -r rev source < <(grep -v '^#' deployment/docker-compose/postgres/image-rev.txt)
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+
+  # ---------------------------------------------------------------------------
   build:
     name: Build ${{ matrix.variant }}
-    needs: resolve
+    needs: [resolve, preflight]
     runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb
     strategy:
       fail-fast: false
@@ -142,36 +248,29 @@ jobs:
 
       # The base images are rebuilt deliberately, not on every release (see the
       # header of Dockerfile.base), and are built from by digest: a base tag
-      # re-pushed on Docker Hub cannot reach a release unless a reviewed change
-      # moves contracts/supply-chain/release-bases.json (SEC-D-04).
+      # re-pushed on a registry cannot reach a release unless a reviewed change
+      # moves contracts/supply-chain/release-bases.json (SEC-D-04). The same file
+      # decides what CI builds on (.github/workflows/base-images.yml).
       - name: Pull base images by digest
         id: bases
         env:
           PYTHON_DEPS_TAG: ${{ matrix.python_deps }}
         run: |
           set -euo pipefail
+          repository="$(jq -er .repository contracts/supply-chain/release-bases.json)"
           for tag in "$PYTHON_DEPS_TAG" runtime; do
             digest="$(jq -er --arg t "$tag" '.digests[$t]' contracts/supply-chain/release-bases.json)"
-            ref="${BASE_IMAGE}@${digest}"
+            ref="${repository}@${digest}"
             if ! docker pull "$ref"; then
-              echo "::error::${BASE_IMAGE}:${tag} at ${digest} is not on Docker Hub. Publish the base (Dockerfile.base) and record its digest in contracts/supply-chain/release-bases.json."
+              echo "::error::${repository}:${tag} at ${digest} cannot be pulled. Run the Base images workflow (mode=build) and merge the pull request it opens."
               exit 1
             fi
             echo "${tag//-/_}=${ref}" >> "$GITHUB_OUTPUT"
           done
-          # The base is published by hand, so it can lag the Node the backend is built with and needs.
-          # Read from the image's build history, so the arm64 image needs no emulation here.
-          for platform in linux/amd64 linux/arm64; do
-            node_major=$(docker buildx imagetools inspect "${BASE_IMAGE}:runtime" --format "{{json (index .Image \"${platform}\")}}" | grep -o 'setup_[0-9]*' | tail -n 1 | tr -dc '0-9' || true)
-            if [ "${node_major:-0}" -lt 22 ]; then
-              echo "::error::${BASE_IMAGE}:runtime for ${platform} has Node ${node_major:-of an unknown version}, below the backend's minimum of 22. Build and publish it from Dockerfile.base first (see its header)."
-              exit 1
-            fi
-          done
 
       # The licence public keys the image trusts (PEM blocks; several while a key is rotated), from the repository
       # variable. A build argument holds one line, so the PEM lines are joined with spaces. When this is empty the
-      # build fails once the licence is enforced (LICENSE_ENFORCED), and until then builds as before with a warning.
+      # build fails.
       - name: Licence public keys
         id: licence
         env:
@@ -179,6 +278,7 @@ jobs:
         run: echo "keys=$(printf '%s' "$KEYS" | tr '\r\n' '  ')" >> "$GITHUB_OUTPUT"
 
       - name: Build and push candidate
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -200,6 +300,25 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.variant }}
           cache-to: type=gha,scope=${{ matrix.variant }},mode=max
 
+      # Every later job takes the image by this digest, never by the candidate tag, which can move.
+      - name: Record the candidate's digest
+        env:
+          NAME: app${{ matrix.variant == 'slim' && '-slim' || '' }}
+          REPOSITORY: ${{ env.IMAGE }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the build of ${NAME} reported no digest"; exit 1; }
+          printf '%s@%s\n' "$REPOSITORY" "$DIGEST" > "$RUNNER_TEMP/$NAME.ref"
+
+      - name: Keep the candidate's digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-app${{ matrix.variant == 'slim' && '-slim' || '' }}
+          path: ${{ runner.temp }}/*.ref
+          if-no-files-found: error
+          overwrite: true
+
   # ---------------------------------------------------------------------------
   # install.sh pulls pipeshubai/pipeshub-sandbox:${IMAGE_TAG}, so the candidate
   # needs a sandbox image under both its tags (slim installs use the -slim
@@ -207,7 +326,7 @@ jobs:
   # standalone install does not have, and every verify job fails.
   build-sandbox:
     name: Build sandbox
-    needs: resolve
+    needs: [resolve, preflight]
     runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb
     steps:
       - name: Checkout
@@ -225,6 +344,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push the sandbox candidate
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: deployment/sandbox
@@ -238,6 +358,181 @@ jobs:
             ${{ env.SANDBOX_IMAGE }}:${{ needs.resolve.outputs.candidate }}-slim
           cache-from: type=gha,scope=sandbox
           cache-to: type=gha,scope=sandbox,mode=max
+
+      # Every later job takes the image by this digest, never by the candidate tag, which can move.
+      - name: Record the candidate's digest
+        env:
+          NAME: sandbox
+          REPOSITORY: ${{ env.SANDBOX_IMAGE }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the build of ${NAME} reported no digest"; exit 1; }
+          printf '%s@%s\n' "$REPOSITORY" "$DIGEST" > "$RUNNER_TEMP/$NAME.ref"
+
+      - name: Keep the candidate's digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-sandbox
+          path: ${{ runner.temp }}/*.ref
+          if-no-files-found: error
+          overwrite: true
+
+  # ---------------------------------------------------------------------------
+  # A PostgreSQL tag (<major>-<revision>) is published once and never moved: Compose rebuilds nothing while the tag
+  # it names exists. An already published revision of the same sources is verified, scanned and signed as it is.
+  build-stores:
+    name: Build ${{ matrix.image }}
+    needs: [resolve, preflight]
+    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: migrate
+          - image: postgres-18
+            pg_major: '18'
+          - image: postgres-17
+            pg_major: '17'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Install crane
+        uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7
+
+      - name: Is this PostgreSQL revision already published
+        id: published
+        if: matrix.pg_major
+        env:
+          REF: ${{ env.POSTGRES_IMAGE }}:${{ matrix.pg_major }}-${{ needs.preflight.outputs.pg_rev }}
+          SOURCE_HASH: ${{ needs.preflight.outputs.pg_source }}
+        run: |
+          set -euo pipefail
+          if digest="$(crane digest "$REF" 2>"$RUNNER_TEMP/digest.err")"; then
+            found="$(crane config "${POSTGRES_IMAGE}@${digest}" | jq -r '.config.Labels["ai.pipeshub.source"] // ""')"
+            if [ "$found" != "$SOURCE_HASH" ]; then
+              echo "::error::${REF} is published from other sources. Bump PG_IMAGE_REV and record the new hash in deployment/docker-compose/postgres/image-rev.txt."
+              exit 1
+            fi
+            # The label only says which sources to expect. Who built it is checked by the sign job.
+            { echo "exists=true"; echo "digest=${digest}"; } >> "$GITHUB_OUTPUT"
+          elif grep -v 'falling back on GET' "$RUNNER_TEMP/digest.err" | tail -n 1 | grep -Eq 'MANIFEST_UNKNOWN|NAME_UNKNOWN'; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::could not tell whether ${REF} exists: $(tail -n 1 "$RUNNER_TEMP/digest.err"). Re-run once Docker Hub answers."
+            exit 1
+          fi
+
+      - name: Build and push the migrate candidate
+        id: migrate
+        if: matrix.image == 'migrate'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: backend/db/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: true
+          sbom: true
+          labels: |
+            org.opencontainers.image.version=${{ needs.resolve.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          tags: |
+            ${{ env.MIGRATE_IMAGE }}:${{ needs.resolve.outputs.candidate }}
+
+      - name: Build and push the PostgreSQL candidate
+        id: postgres
+        if: matrix.pg_major && steps.published.outputs.exists == 'false'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: deployment/docker-compose/postgres
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: true
+          sbom: true
+          build-args: |
+            PG_MAJOR=${{ matrix.pg_major }}
+          labels: |
+            ai.pipeshub.source=${{ needs.preflight.outputs.pg_source }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          tags: |
+            ${{ env.POSTGRES_IMAGE }}:${{ matrix.pg_major }}-${{ needs.resolve.outputs.candidate }}
+
+      # Every later job takes the image by this digest, never by the candidate tag, which can move.
+      - name: Record the candidate's digest
+        env:
+          NAME: ${{ matrix.image }}
+          REPOSITORY: ${{ matrix.pg_major && env.POSTGRES_IMAGE || env.MIGRATE_IMAGE }}
+          DIGEST: ${{ steps.migrate.outputs.digest || steps.postgres.outputs.digest || steps.published.outputs.digest }}
+          REUSED: ${{ steps.published.outputs.exists }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the build of ${NAME} reported no digest"; exit 1; }
+          printf '%s@%s\n' "$REPOSITORY" "$DIGEST" > "$RUNNER_TEMP/$NAME.ref"
+          [ "$REUSED" != true ] || touch "$RUNNER_TEMP/$NAME.reused"
+
+      - name: Keep the candidate's digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ matrix.image }}
+          path: |
+            ${{ runner.temp }}/*.ref
+            ${{ runner.temp }}/*.reused
+          if-no-files-found: error
+          overwrite: true
+
+  verify-stores:
+    name: Verify PostgreSQL ${{ matrix.pg_major }} and migrate (${{ matrix.arch }})
+    needs: [resolve, build-stores]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pg_major: '18', arch: amd64, runner: ubuntu-24.04 }
+          - { pg_major: '17', arch: amd64, runner: ubuntu-24.04 }
+          - { pg_major: '18', arch: arm64, runner: ubuntu-24.04-arm }
+          - { pg_major: '17', arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Collect the candidate digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: candidate-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidates
+
+      - name: Start PostgreSQL and migrate an empty database
+        env:
+          PG_MAJOR: ${{ matrix.pg_major }}
+        run: |
+          set -euo pipefail
+          PG_CANDIDATE="$(cat "$RUNNER_TEMP/candidates/postgres-${PG_MAJOR}.ref")"
+          MIGRATE_CANDIDATE="$(cat "$RUNNER_TEMP/candidates/migrate.ref")"
+          export PG_CANDIDATE MIGRATE_CANDIDATE
+          bash deployment/docker-compose/tests/store_images_smoke.sh
 
   # ---------------------------------------------------------------------------
   # The gate. These images are on Docker Hub but no published tag points at them
@@ -309,15 +604,49 @@ jobs:
             exit 1
           }
 
+      - name: Collect the candidate digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: candidate-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidates
+
+      - name: The candidates under test
+        env:
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          { echo "APP_CANDIDATE=$(cat "$RUNNER_TEMP/candidates/app${SUFFIX}.ref")"
+            echo "SANDBOX_CANDIDATE=$(cat "$RUNNER_TEMP/candidates/sandbox.ref")"; } >> "$GITHUB_ENV"
+
+      # Run, not read from build history: the backend needs Node 22 or newer, on each architecture natively.
+      - name: Node.js in the candidate image
+        run: |
+          set -euo pipefail
+          CANDIDATE_IMAGE="$APP_CANDIDATE"
+          version="$(docker run --rm --pull always --entrypoint node "$CANDIDATE_IMAGE" --version)"
+          major="${version#v}"; major="${major%%.*}"
+          if ! [[ "$major" =~ ^[0-9]+$ ]] || (( major < 22 )); then
+            echo "::error::${CANDIDATE_IMAGE} has Node '${version}', below the backend's minimum of 22."
+            exit 1
+          fi
+
+      # An image without these installs, but offers no update notice and breaks the chart's defaults.
+      - name: The candidate says its release and what it can run
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          labels="$(docker image inspect --format '{{json .Config.Labels}}' "$APP_CANDIDATE")"
+          python3 -I scripts/release_artifacts.py image-labels --version "$VERSION" --labels "$labels"
+
       # The candidate carries Docling's PDF models: every pinned file is present and read-only, and a PDF parses with no
       # network at all. Before the smoke, so an image without them is never installed.
       - name: Docling PDF models in the candidate image
-        env:
-          CANDIDATE_IMAGE: ${{ env.IMAGE }}:${{ needs.resolve.outputs.candidate }}${{ matrix.suffix }}
         run: |
           set -euo pipefail
-          docker pull "$CANDIDATE_IMAGE"
-          bash deployment/docker-compose/tests/docling_offline_first_parse.sh "$CANDIDATE_IMAGE" image_files offline
+          docker pull "$APP_CANDIDATE"
+          bash deployment/docker-compose/tests/docling_offline_first_parse.sh "$APP_CANDIDATE" image_files offline
 
       - name: First-run smoke against the candidate image
         env:
@@ -329,6 +658,19 @@ jobs:
           PUBLISHED_HUB_SMOKE_DIAG: ${{ runner.temp }}/diag
         run: bash deployment/docker-compose/tests/published_hub_smoke.sh
 
+      # The installer pulls by tag. What it left under each tag must be the recorded digest.
+      - name: The first-run smoke ran the candidate digests
+        env:
+          TAG: ${{ needs.resolve.outputs.candidate }}${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          for pair in "$IMAGE=$APP_CANDIDATE" "$SANDBOX_IMAGE=$SANDBOX_CANDIDATE"; do
+            # Read first: grep -q in a pipe can close it early, which pipefail reports as a mismatch.
+            digests="$(docker image inspect --format '{{join .RepoDigests "\n"}}' "${pair%%=*}:${TAG}")"
+            grep -qxF "${pair#*=}" <<< "$digests" \
+              || { echo "::error::the smoke test ran another image than ${pair#*=} under ${pair%%=*}:${TAG}"; exit 1; }
+          done
+
       - name: Upgrade from the previous release
         env:
           PIPESHUB_TARGET_VERSION: ${{ needs.resolve.outputs.candidate }}${{ matrix.suffix }}
@@ -337,11 +679,24 @@ jobs:
           PIPESHUB_UPGRADE_DIAG: ${{ runner.temp }}/diag
         run: bash deployment/docker-compose/tests/upgrade_smoke.sh
 
+      # The installer pulls by tag. What it left under each tag must be the recorded digest.
+      - name: The upgrade ran the candidate digests
+        env:
+          TAG: ${{ needs.resolve.outputs.candidate }}${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          for pair in "$IMAGE=$APP_CANDIDATE" "$SANDBOX_IMAGE=$SANDBOX_CANDIDATE"; do
+            # Read first: grep -q in a pipe can close it early, which pipefail reports as a mismatch.
+            digests="$(docker image inspect --format '{{join .RepoDigests "\n"}}' "${pair%%=*}:${TAG}")"
+            grep -qxF "${pair#*=}" <<< "$digests" \
+              || { echo "::error::the smoke test ran another image than ${pair#*=} under ${pair%%=*}:${TAG}"; exit 1; }
+          done
+
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-verify-${{ matrix.deploy }}-${{ matrix.arch }}${{ matrix.graph && format('-{0}', matrix.graph) || '' }}
+          name: release-verify-${{ matrix.deploy }}-${{ matrix.arch }}${{ matrix.graph && format('-{0}', matrix.graph) || '' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/diag
           if-no-files-found: ignore
 
@@ -355,31 +710,36 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # SEC-D-11: no candidate with a known, fixable CRITICAL vulnerability is
-  # promoted. Trivy runs from a digest-pinned image, never a moving action tag.
+  # promoted, on either architecture. Trivy runs from a digest-pinned image, never
+  # a moving action tag.
   scan:
-    name: Scan ${{ matrix.ref }}
-    needs: [resolve, build, build-sandbox]
+    name: Scan ${{ matrix.ref }} (${{ matrix.arch }})
+    needs: [resolve, build, build-sandbox, build-stores]
     runs-on: ubuntu-latest
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        ref: [app, app-slim, sandbox]
+        ref: [app, app-slim, sandbox, migrate, postgres-18, postgres-17]
+        arch: [amd64, arm64]
     steps:
+      - name: Collect the candidate digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: candidate-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidates
+
       - name: Trivy (CRITICAL, fixable)
         env:
-          CANDIDATE: ${{ needs.resolve.outputs.candidate }}
           WHICH: ${{ matrix.ref }}
+          ARCH: ${{ matrix.arch }}
           TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
         run: |
           set -euo pipefail
-          case "$WHICH" in
-            app) ref="${IMAGE}:${CANDIDATE}" ;;
-            app-slim) ref="${IMAGE}:${CANDIDATE}-slim" ;;
-            sandbox) ref="${SANDBOX_IMAGE}:${CANDIDATE}" ;;
-          esac
-          docker run --rm "$TRIVY_IMAGE" image --no-progress --exit-code 1 \
+          ref="$(cat "$RUNNER_TEMP/candidates/${WHICH}.ref")"
+          docker run --rm "$TRIVY_IMAGE" image --no-progress --exit-code 1 --platform "linux/${ARCH}" \
             --severity CRITICAL --ignore-unfixed --scanners vuln "$ref"
 
   # ---------------------------------------------------------------------------
@@ -389,16 +749,18 @@ jobs:
   # anything. Keyless: a Sigstore certificate naming this workflow at the
   # release tag, recorded in Rekor; no key exists to steal. It signs only for a
   # tag push once the owner has turned it on (repository variable
-  # RELEASE_SIGNING: keyless, or key for the vault-held key in the
-  # RELEASE_COSIGN_KEY secret), and waits for the release-signing environment's
+  # RELEASE_SIGNING: keyless; elsewhere also key, for the RELEASE_COSIGN_KEY
+  # secret, which the preflight refuses for this repository), and waits for the release-signing environment's
   # reviewers: that approval is the owner's go-ahead for each release. Off, its
   # steps are no-ops and promotion goes ahead with unsigned images, as before.
   sign:
     name: Sign ${{ matrix.image }}
-    needs: [resolve, verify, security, scan]
+    needs: [resolve, preflight, verify, verify-stores, security, scan]
     # No job-level `if`: promote needs this job to succeed, and a skipped job must never stand in for a gate.
     runs-on: ubuntu-latest
-    environment: release-signing
+    # A tag run signs, behind the reviewers. A branch rehearsal signs nothing, so it must not need the environment,
+    # which only release tags may use.
+    environment: ${{ github.ref_type == 'tag' && 'release-signing' || 'release-rehearsal' }}
     permissions:
       contents: read
       id-token: write
@@ -408,26 +770,50 @@ jobs:
       matrix:
         include:
           - image: app
+            candidate: app
             repo: pipeshubai/pipeshub-ai
             suffix: ''
           - image: app-slim
+            candidate: app-slim
             repo: pipeshubai/pipeshub-ai
             suffix: '-slim'
           - image: sandbox
+            candidate: sandbox
             repo: pipeshubai/pipeshub-sandbox
             suffix: ''
           - image: sandbox-slim
+            candidate: sandbox
             repo: pipeshubai/pipeshub-sandbox
             suffix: '-slim'
+          - image: migrate
+            candidate: migrate
+            repo: pipeshubai/pipeshub-migrate
+            suffix: ''
+          # PostgreSQL tags carry the major before the candidate and are published by revision, not version.
+          - image: postgres-18
+            candidate: postgres-18
+            repo: pipeshubai/postgres
+            prefix: '18-'
+            suffix: ''
+          - image: postgres-17
+            candidate: postgres-17
+            repo: pipeshubai/postgres
+            prefix: '17-'
+            suffix: ''
     steps:
       - name: Is signing on for this run
         id: plan
         env:
           MODE: ${{ vars.RELEASE_SIGNING }}
           REF_TYPE: ${{ github.ref_type }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PROMOTE: ${{ needs.resolve.outputs.promote }}
         run: |
           if [ "$REF_TYPE" = tag ] && { [ "$MODE" = keyless ] || [ "$MODE" = key ]; }; then
             echo "on=true" >> "$GITHUB_OUTPUT"
+          elif [ "$PROMOTE" = true ] && [[ "$VERSION" != *-* ]]; then
+            echo "::error::${VERSION} is a stable release and signing is off (RELEASE_SIGNING='${MODE}', ref type ${REF_TYPE}). Nothing is published unsigned."
+            exit 1
           else
             echo "on=false" >> "$GITHUB_OUTPUT"
             echo "::warning::Release images are not signed (RELEASE_SIGNING='${MODE}', ref type ${REF_TYPE}). install.sh pins their digests but cannot verify them."
@@ -450,25 +836,64 @@ jobs:
         with:
           cosign-release: 'v2.4.1'
 
-      - name: Resolve the candidate's digest
+      - name: Collect the candidate digests
+        if: steps.plan.outputs.on == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: candidate-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidates
+
+      - name: The candidate's digest
         if: steps.plan.outputs.on == 'true'
         id: digest
         env:
-          REF: ${{ matrix.repo }}:${{ needs.resolve.outputs.candidate }}${{ matrix.suffix }}
+          CANDIDATE: ${{ matrix.candidate }}
+          REPOSITORY: ${{ matrix.repo }}
         run: |
           set -euo pipefail
-          digest="$(crane digest "$REF")"
-          printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'
-          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          ref="$(cat "$RUNNER_TEMP/candidates/${CANDIDATE}.ref")"
+          [ "${ref%@*}" = "$REPOSITORY" ] || { echo "::error::${CANDIDATE} is recorded as ${ref}"; exit 1; }
+          echo "digest=${ref#*@}" >> "$GITHUB_OUTPUT"
+          if [ -f "$RUNNER_TEMP/candidates/${CANDIDATE}.reused" ]; then
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # An image this run did not build is taken only with the signature and the provenance this repository's release
+      # workflow gave it at a release tag. It is never signed or attested again.
+      - name: A reused image was signed and attested by this workflow
+        if: steps.plan.outputs.on == 'true' && steps.digest.outputs.reused == 'true'
+        env:
+          REPOSITORY: ${{ matrix.repo }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+          MODE: ${{ vars.RELEASE_SIGNING }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.RELEASE_COSIGN_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          identity='^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]'
+          if [ "$MODE" = keyless ]; then
+            signer=(--certificate-identity-regexp "$identity" --certificate-oidc-issuer https://token.actions.githubusercontent.com)
+          else
+            cosign public-key --key env://COSIGN_PRIVATE_KEY > "$RUNNER_TEMP/cosign.pub"
+            signer=(--key "$RUNNER_TEMP/cosign.pub")
+          fi
+          if ! cosign verify "${REPOSITORY}@${DIGEST}" "${signer[@]}" > /dev/null \
+            || ! gh attestation verify "oci://index.docker.io/${REPOSITORY}@${DIGEST}" --repo "$GITHUB_REPOSITORY" \
+              --cert-identity-regex "$identity" --deny-self-hosted-runners; then
+            echo "::error::${REPOSITORY}@${DIGEST} is already published without this workflow's signature and provenance. It is not released. Find out who pushed it; then bump PG_IMAGE_REV."
+            exit 1
+          fi
 
       - name: Sign (keyless)
-        if: steps.plan.outputs.on == 'true' && vars.RELEASE_SIGNING == 'keyless'
+        if: steps.plan.outputs.on == 'true' && steps.digest.outputs.reused != 'true' && vars.RELEASE_SIGNING == 'keyless'
         env:
           REF: ${{ matrix.repo }}@${{ steps.digest.outputs.digest }}
         run: cosign sign --yes "$REF"
 
       - name: Sign (vault-held key)
-        if: steps.plan.outputs.on == 'true' && vars.RELEASE_SIGNING == 'key'
+        if: steps.plan.outputs.on == 'true' && steps.digest.outputs.reused != 'true' && vars.RELEASE_SIGNING == 'key'
         env:
           REF: ${{ matrix.repo }}@${{ steps.digest.outputs.digest }}
           COSIGN_PRIVATE_KEY: ${{ secrets.RELEASE_COSIGN_KEY }}
@@ -478,7 +903,7 @@ jobs:
       # Signed SLSA provenance, pushed beside the image. The SBOM BuildKit
       # attached is inside the image index the signature covers.
       - name: Attest build provenance
-        if: steps.plan.outputs.on == 'true'
+        if: steps.plan.outputs.on == 'true' && steps.digest.outputs.reused != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: index.docker.io/${{ matrix.repo }}
@@ -497,7 +922,7 @@ jobs:
       - name: Record the digest
         if: steps.plan.outputs.on == 'true'
         env:
-          PINNED: ${{ matrix.repo }}:${{ needs.resolve.outputs.version }}${{ matrix.suffix }}@${{ steps.digest.outputs.digest }}
+          PINNED: ${{ matrix.repo }}:${{ matrix.prefix }}${{ matrix.prefix && needs.preflight.outputs.pg_rev || needs.resolve.outputs.version }}${{ matrix.suffix }}@${{ steps.digest.outputs.digest }}
         run: printf '%s\n' "$PINNED" > "$RUNNER_TEMP/digest.txt"
 
       - name: Keep the digest for the release notes
@@ -507,6 +932,7 @@ jobs:
           name: image-digest-${{ matrix.image }}
           path: ${{ runner.temp }}/digest.txt
           if-no-files-found: error
+          overwrite: true
 
   # ---------------------------------------------------------------------------
   # With promote=true the version tags are written (overwriting if present)
@@ -516,10 +942,14 @@ jobs:
   # overwrites, so an existing tag is never replaced without promote.
   promote:
     name: Publish release tags
-    needs: [resolve, verify, security, scan, sign]
+    needs: [resolve, preflight, verify, verify-stores, security, scan, sign]
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      # 'true' only when every release tag holds the digest this run signed. What publishes anything about those
+      # digests needs it: a promote that succeeded may have left an earlier run's tags as they were.
+      published: ${{ steps.published.outputs.published }}
     # Every publisher of the shared tags queues here, across versions and
     # triggers, so two runs cannot interleave their copies of :latest/:slim
     # or undo each other's moves.
@@ -541,14 +971,50 @@ jobs:
         # promotes images to the tags users pull.
         uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7
 
+      - name: Collect the candidate digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: candidate-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidates
+
+      - name: Collect the signed digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-digest-*
+          path: ${{ runner.temp }}/digests
+
+      # :latest and :slim move only onto what the sign jobs of this run signed.
+      - name: Every image of a stable release was signed
+        if: needs.resolve.outputs.promote == 'true' && !contains(needs.resolve.outputs.version, '-')
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PG_REV: ${{ needs.preflight.outputs.pg_rev }}
+        run: |
+          set -euo pipefail
+          signed="$RUNNER_TEMP/signed.txt"
+          find "$RUNNER_TEMP/digests" -name digest.txt -exec cat {} + > "$signed"
+          check() { # args: candidate published-repo published-tag
+            local ref
+            ref="$(cat "$RUNNER_TEMP/candidates/$1.ref")"
+            grep -qxF "$2:$3@${ref#*@}" "$signed" \
+              || { echo "::error::$1 (${ref}) was not signed by this run; nothing was published."; exit 1; }
+          }
+          for suffix in "" "-slim"; do
+            check "app${suffix}" "$IMAGE" "${VERSION}${suffix}"
+            check sandbox "$SANDBOX_IMAGE" "${VERSION}${suffix}"
+          done
+          check migrate "$MIGRATE_IMAGE" "$VERSION"
+          for major in 17 18; do check "postgres-${major}" "$POSTGRES_IMAGE" "${major}-${PG_REV}"; done
+
       # Copy by digest rather than rebuilding, so the tag a user pulls is
       # byte-identical to the image the smoke and upgrade tests just passed.
       # The sandbox moves with the app: install.sh pulls both under one tag.
       - name: Point release tags at the verified images
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
-          CANDIDATE: ${{ needs.resolve.outputs.candidate }}
           PROMOTE: ${{ needs.resolve.outputs.promote }}
+          PG_REV: ${{ needs.preflight.outputs.pg_rev }}
           HUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
@@ -590,8 +1056,37 @@ jobs:
             curl -sS -o /dev/null -w "delete $1:$2 -> HTTP %{http_code}\n" -X DELETE \
               -H "Authorization: JWT ${jwt}" "https://hub.docker.com/v2/repositories/$1/tags/$2/"
           }
-          # install.sh pulls the app and the sandbox under one tag, so the four
-          # version tags are published as a set. Without promote: all absent
+          candidate() { cat "$RUNNER_TEMP/candidates/$1.ref"; }
+          app="$(candidate app)"; app_slim="$(candidate app-slim)"
+          sandbox="$(candidate sandbox)"; migrate="$(candidate migrate)"
+          # PostgreSQL first: the release's Compose files name <major>-<revision>. A revision tag is permanent, so only
+          # a signed image gets one, and a published one is never moved: it must be the very image this run signed.
+          # Both majors are checked before either is copied.
+          find "$RUNNER_TEMP/digests" -name digest.txt -exec cat {} + > "$RUNNER_TEMP/signed.txt" 2>/dev/null || true
+          pending=()
+          for major in 17 18; do
+            ref="${POSTGRES_IMAGE}:${major}-${PG_REV}"
+            source="$(candidate "postgres-${major}")"
+            if ! grep -q "^${ref}@" "$RUNNER_TEMP/signed.txt"; then
+              echo "::warning::${ref} is not published: this run signed nothing for it."
+              continue
+            fi
+            grep -qxF "${ref}@${source#*@}" "$RUNNER_TEMP/signed.txt" \
+              || { echo "::error::${source} is not what this run signed for ${ref}; nothing was published."; exit 1; }
+            state="$(tag_state "$ref")"
+            case "$state" in
+              "present ${source#*@}") echo "${ref} is already published, left as it is" ;;
+              present*) echo "::error::${ref} holds ${state#present }, not the ${source#*@} this run signed. Nothing was published; re-run all jobs to verify and reuse the published one."; exit 1 ;;
+              absent) pending+=("$source $ref") ;;
+              *) echo "::error::could not tell whether ${ref} exists (${state#unknown }). Re-run once Docker Hub answers."; exit 1 ;;
+            esac
+          done
+          for pair in ${pending[@]+"${pending[@]}"}; do
+            crane copy "${pair% *}" "${pair#* }"
+            echo "published ${pair#* }"
+          done
+          # install.sh pulls the app and the sandbox under one tag, so the six
+          # version tags (with the migrate image's) are published as a set. Without promote: all absent
           # means copy them all, all present means leave them, a confirmed mix
           # means an earlier run stopped halfway (never papered over with
           # images that were not verified together), and a lookup that fails
@@ -599,7 +1094,7 @@ jobs:
           # copy, since "absent" must never be a guess.
           if [ "$PROMOTE" != "true" ]; then
             present=0; absent=0
-            for repo in "$IMAGE" "$SANDBOX_IMAGE"; do
+            for repo in "$IMAGE" "$SANDBOX_IMAGE" "$MIGRATE_IMAGE"; do
               for suffix in "" "-slim"; do
                 ref="${repo}:${VERSION}${suffix}"
                 state="$(tag_state "$ref")"
@@ -610,11 +1105,11 @@ jobs:
                 esac
               done
             done
-            if [ "$present" -eq 4 ]; then
-              echo "${VERSION}: all four tags already exist, left as they are (promote is off)"
-              exit 0
-            elif [ "$absent" -ne 4 ]; then
-              echo "::error::${VERSION}: ${present} of the 4 version tags exist. A previous run stopped partway; delete the partial set on Docker Hub or re-run with promote=true."
+            if [ "$present" -eq 6 ]; then
+              echo "${VERSION}: all six tags already exist, left as they are (promote is off)"
+              retained=true
+            elif [ "$absent" -ne 6 ]; then
+              echo "::error::${VERSION}: ${present} of the 6 version tags exist. A previous run stopped partway; delete the partial set on Docker Hub or re-run with promote=true."
               exit 1
             fi
             clobber=(--no-clobber)
@@ -641,7 +1136,7 @@ jobs:
             done
             for pair in "$@"; do
               src="${pair% *}"; dst="${pair#* }"
-              if ! crane copy "${clobber[@]}" "$src" "$dst"; then
+              if ! crane copy ${clobber[@]+"${clobber[@]}"} "$src" "$dst"; then
                 echo "::error::copy of ${dst} failed; putting back the ${#written[@]} tag(s) this step had already moved"
                 for j in "${!written[@]}"; do
                   if [ -n "${prevw[$j]}" ]; then
@@ -656,11 +1151,15 @@ jobs:
               echo "published ${dst}"
             done
           }
-          publish_set \
-            "${IMAGE}:${CANDIDATE} ${IMAGE}:${VERSION}" \
-            "${IMAGE}:${CANDIDATE}-slim ${IMAGE}:${VERSION}-slim" \
-            "${SANDBOX_IMAGE}:${CANDIDATE} ${SANDBOX_IMAGE}:${VERSION}" \
-            "${SANDBOX_IMAGE}:${CANDIDATE}-slim ${SANDBOX_IMAGE}:${VERSION}-slim"
+          if [ "${retained:-}" != true ]; then
+            publish_set \
+              "${app} ${IMAGE}:${VERSION}" \
+              "${app_slim} ${IMAGE}:${VERSION}-slim" \
+              "${sandbox} ${SANDBOX_IMAGE}:${VERSION}" \
+              "${sandbox} ${SANDBOX_IMAGE}:${VERSION}-slim" \
+              "${migrate} ${MIGRATE_IMAGE}:${VERSION}" \
+              "${migrate} ${MIGRATE_IMAGE}:${VERSION}-slim"
+          fi
           if [ "$prerelease" = "true" ]; then
             echo "prerelease ${VERSION}: leaving :latest and :slim untouched"
           elif [ "$PROMOTE" != "true" ]; then
@@ -668,12 +1167,54 @@ jobs:
           else
             clobber=()
             publish_set \
-              "${IMAGE}:${CANDIDATE} ${IMAGE}:latest" \
-              "${IMAGE}:${CANDIDATE}-slim ${IMAGE}:slim" \
-              "${SANDBOX_IMAGE}:${CANDIDATE} ${SANDBOX_IMAGE}:latest" \
-              "${SANDBOX_IMAGE}:${CANDIDATE}-slim ${SANDBOX_IMAGE}:slim"
+              "${app} ${IMAGE}:latest" \
+              "${app_slim} ${IMAGE}:slim" \
+              "${sandbox} ${SANDBOX_IMAGE}:latest" \
+              "${sandbox} ${SANDBOX_IMAGE}:slim" \
+              "${migrate} ${MIGRATE_IMAGE}:latest" \
+              "${migrate} ${MIGRATE_IMAGE}:slim"
             echo "moved :latest and :slim to ${VERSION}"
           fi
+
+      # The one answer the later jobs act on, read back from the registry after the copies.
+      - name: Are the release tags the images this run signed
+        id: published
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PROMOTE: ${{ needs.resolve.outputs.promote }}
+          PG_REV: ${{ needs.preflight.outputs.pg_rev }}
+        run: |
+          set -euo pipefail
+          if [ "$PROMOTE" != true ] && [[ "$VERSION" != *-* ]]; then
+            exit 0
+          fi
+          find "$RUNNER_TEMP/digests" -name digest.txt -exec cat {} + > "$RUNNER_TEMP/signed.txt" 2>/dev/null || true
+          published=true
+          holds() { # args: candidate signed-ref published-ref
+            local ref digest found
+            ref="$(cat "$RUNNER_TEMP/candidates/$1.ref")"
+            digest="${ref#*@}"
+            if ! grep -qxF "$2@${digest}" "$RUNNER_TEMP/signed.txt"; then
+              echo "$3: this run signed nothing for it"
+              published=false
+              return
+            fi
+            found="$(crane digest "$3")" \
+              || { echo "::error::could not read $3. Re-run this job once Docker Hub answers."; exit 1; }
+            [ "$found" = "$digest" ] || { echo "$3 holds ${found}, not the ${digest} this run signed"; published=false; }
+          }
+          for suffix in "" "-slim"; do
+            holds "app${suffix}" "$IMAGE:${VERSION}${suffix}" "$IMAGE:${VERSION}${suffix}"
+            holds sandbox "$SANDBOX_IMAGE:${VERSION}${suffix}" "$SANDBOX_IMAGE:${VERSION}${suffix}"
+            holds migrate "$MIGRATE_IMAGE:${VERSION}" "$MIGRATE_IMAGE:${VERSION}${suffix}"
+          done
+          for major in 17 18; do
+            holds "postgres-${major}" "$POSTGRES_IMAGE:${major}-${PG_REV}" "$POSTGRES_IMAGE:${major}-${PG_REV}"
+          done
+          if [ "$published" != true ]; then
+            echo "::warning::The release tags of ${VERSION} do not all hold images this run signed, so no GHCR copy, chart, digest list or offline bundle is published from it. To publish a build over existing tags, run with promote, from the tag v${VERSION}."
+          fi
+          echo "published=${published}" >> "$GITHUB_OUTPUT"
 
       # Docker Hub deletes a manifest only by digest, so `crane delete` of a tag
       # fails there and the candidate tags used to linger. Its own API removes
@@ -689,8 +1230,8 @@ jobs:
           jwt="$(curl -fsS -H 'Content-Type: application/json' \
             -d "$(jq -cn --arg u "$HUB_USERNAME" --arg p "$HUB_TOKEN" '{username:$u,password:$p}')" \
             https://hub.docker.com/v2/users/login | jq -r .token)"
-          for repo in "$IMAGE" "$SANDBOX_IMAGE"; do
-            for tag in "${CANDIDATE}" "${CANDIDATE}-slim"; do
+          for repo in "$IMAGE" "$SANDBOX_IMAGE" "$MIGRATE_IMAGE" "$POSTGRES_IMAGE"; do
+            for tag in "${CANDIDATE}" "${CANDIDATE}-slim" "17-${CANDIDATE}" "18-${CANDIDATE}"; do
               code="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
                 -H "Authorization: JWT ${jwt}" \
                 "https://hub.docker.com/v2/repositories/${repo}/tags/${tag}/")"
@@ -699,13 +1240,209 @@ jobs:
           done
 
   # ---------------------------------------------------------------------------
+  # The same digests, with their signatures, on GHCR for hosts that hit Docker Hub's anonymous pull limit.
+  mirror-ghcr:
+    name: Mirror to GHCR
+    needs: [resolve, preflight, sign, promote]
+    # Shares promote's lock, so no release can move a Docker Hub tag between the check below and the GHCR copy.
+    concurrency:
+      group: release-publish-tags
+      queue: max
+      cancel-in-progress: false
+    if: >-
+      github.repository == 'pipeshub-ai/pipeshub-ai' && github.ref_type == 'tag' &&
+      needs.promote.outputs.published == 'true' &&
+      (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
+      (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to Docker Hub
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to GHCR
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install crane
+        uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        with:
+          cosign-release: 'v2.4.1'
+
+      - name: Collect the signed digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-digest-*
+          path: ${{ runner.temp }}/digests
+
+      - name: Copy the published tags by digest
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PG_REV: ${{ needs.preflight.outputs.pg_rev }}
+          MODE: ${{ vars.RELEASE_SIGNING }}
+        run: |
+          set -euo pipefail
+          find "$RUNNER_TEMP/digests" -name digest.txt -exec cat {} + > "$RUNNER_TEMP/signed.txt"
+          identity='^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]'
+          # args: hub-repo ghcr-name signed-tag published-tag. Everything is checked before the copy.
+          mirror() {
+            local digest sig
+            digest="$(grep "^$1:$3@" "$RUNNER_TEMP/signed.txt" | sed 's/.*@//')" \
+              || { echo "::error::this run signed no $1:$3; it is not mirrored."; exit 1; }
+            [ "$(crane digest "$1:$4")" = "$digest" ] \
+              || { echo "::error::$1:$4 is not the ${digest} this run signed; it is not mirrored."; exit 1; }
+            [ "$MODE" != keyless ] || cosign verify "$1@${digest}" --certificate-identity-regexp "$identity" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+            sig="${digest/:/-}.sig"
+            crane copy "$1:${sig}" "ghcr.io/pipeshub-ai/$2:${sig}"
+            crane copy "$1@${digest}" "ghcr.io/pipeshub-ai/$2:$4"
+          }
+          for suffix in "" "-slim"; do
+            mirror "$IMAGE" pipeshub-ai "${VERSION}${suffix}" "${VERSION}${suffix}"
+            mirror "$SANDBOX_IMAGE" pipeshub-sandbox "${VERSION}${suffix}" "${VERSION}${suffix}"
+            mirror "$MIGRATE_IMAGE" pipeshub-migrate "$VERSION" "${VERSION}${suffix}"
+          done
+          # A newer release may have taken latest and slim since this run promoted (this job waited its turn, or is
+          # being re-run). Its own mirror copies them; failing here would leave this release's other copies undone.
+          rolling() { # args: hub-repo ghcr-name signed-tag rolling-tag
+            local now version_digest
+            now="$(crane digest "$1:$4")" || { echo "::error::could not read $1:$4."; exit 1; }
+            version_digest="$(crane digest "$1:$3")" || { echo "::error::could not read $1:$3."; exit 1; }
+            if [ "$now" != "$version_digest" ]; then
+              echo "::warning::$1:$4 has moved on from $3; ghcr.io/pipeshub-ai/$2:$4 is left to the release that moved it."
+              return
+            fi
+            mirror "$@"
+          }
+          if [[ "$VERSION" != *-* ]]; then
+            rolling "$IMAGE" pipeshub-ai "$VERSION" latest
+            rolling "$IMAGE" pipeshub-ai "${VERSION}-slim" slim
+            rolling "$SANDBOX_IMAGE" pipeshub-sandbox "$VERSION" latest
+            rolling "$SANDBOX_IMAGE" pipeshub-sandbox "${VERSION}-slim" slim
+            rolling "$MIGRATE_IMAGE" pipeshub-migrate "$VERSION" latest
+            rolling "$MIGRATE_IMAGE" pipeshub-migrate "$VERSION" slim
+          fi
+          for major in 17 18; do mirror "$POSTGRES_IMAGE" postgres "${major}-${PG_REV}" "${major}-${PG_REV}"; done
+
+  # ---------------------------------------------------------------------------
+  # The Helm chart at this release's version, signed like the images. A published version is never replaced: a chart
+  # change ships as a new release.
+  chart:
+    name: Publish the Helm chart
+    needs: [resolve, sign, promote]
+    if: >-
+      github.repository == 'pipeshub-ai/pipeshub-ai' && github.ref_type == 'tag' &&
+      needs.promote.outputs.published == 'true' &&
+      (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
+      (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Set up Helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v3.16.4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install crane
+        uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        with:
+          cosign-release: 'v2.4.1'
+
+      - name: Package and push the chart
+        id: push
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          CHARTS: ghcr.io/pipeshub-ai/charts
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
+          # A chart that names an image nobody can pull installs nothing, and a published version is never replaced.
+          result="$(python3 -I scripts/release_artifacts.py chart-check --version "$VERSION" --out "$RUNNER_TEMP/chart" --published "$CHARTS")"
+          package="$(sed -n 's/^package=//p' <<< "$result")"
+          ref="${CHARTS}/pipeshub-ai:${VERSION}"
+          # The digest to sign: the one the content was compared under, or the one the push reports. A tag can move.
+          if grep -qx 'published=true' <<< "$result"; then
+            digest="$(sed -n 's/^digest=//p' <<< "$result")"
+          else
+            pushed="$(helm push "$package" "oci://${CHARTS}" 2>&1)" || { printf '%s\n' "$pushed"; exit 1; }
+            printf '%s\n' "$pushed"
+            digest="$(sed -n 's/^Digest: *//p' <<< "$pushed")"
+          fi
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::no digest for ${ref}, so there is nothing to sign"
+            exit 1
+          fi
+          echo "ref=${CHARTS}/pipeshub-ai@${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Sign the chart (keyless)
+        if: vars.RELEASE_SIGNING == 'keyless'
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "$REF"
+          cosign verify "$REF" \
+            --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+
+      - name: Sign the chart (vault-held key)
+        if: vars.RELEASE_SIGNING == 'key'
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.RELEASE_COSIGN_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+        run: cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$REF"
+
+  # ---------------------------------------------------------------------------
   # The digests users pin (install.sh writes them to .env; Helm takes
   # image.digest), attached to the GitHub release when it exists, and always to
   # this run's summary.
   publish-digests:
     name: Publish image digests
     needs: [resolve, sign, promote]
-    if: github.ref_type == 'tag' && (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
+    # A run that publishes nothing never replaces the assets of the tag's release.
+    if: >-
+      github.ref_type == 'tag' && needs.promote.outputs.published == 'true' &&
+      (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
+      (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -731,16 +1468,21 @@ jobs:
           fi
 
   # ---------------------------------------------------------------------------
-  # The air-gapped install's bundle (R41SUPPLY-FU-7, ADR-SEC-06 D2): the signed
-  # app and sandbox images for one CPU architecture, saved and split under the
-  # 2 GiB asset limit, with a manifest naming each part by SHA-256 and the image
+  # The air-gapped install's bundle (R41SUPPLY-FU-7, ADR-SEC-06 D2): every image
+  # of a default install for one CPU architecture (the signed app and sandbox
+  # digests), saved and split under the 2 GiB asset limit, the Compose files and
+  # installer, checksums, and a manifest naming each file by SHA-256 and the image
   # tags the archive holds. The manifest is signed keyless like the images; its Sigstore bundle
   # carries the transparency-log proof, so install.sh --offline-bundle checks it
   # with no network against the trusted root it pins, before docker load.
   offline-bundle:
     name: Offline bundle (${{ matrix.arch }})
     needs: [resolve, sign, promote]
-    if: github.ref_type == 'tag' && (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
+    # A run that publishes nothing never replaces the assets of the tag's release.
+    if: >-
+      github.ref_type == 'tag' && needs.promote.outputs.published == 'true' &&
+      (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
+      (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
     environment: release-signing
     permissions:
@@ -767,33 +1509,25 @@ jobs:
         with:
           cosign-release: 'v2.4.1'
 
+      - name: Log in to Docker Hub
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Save, split and describe the images
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/bundle"; mkdir -p "$out"
-          name="pipeshub-offline-${VERSION}-${ARCH}"
-          refs=()
-          for image in app sandbox; do
-            pinned="$(cat "$RUNNER_TEMP/digests/image-digest-${image}/digest.txt")"
-            repo="${pinned%%:*}"
-            ref="${repo}:${VERSION}"
-            docker pull --platform "linux/${ARCH}" "${repo}@${pinned##*@}"
-            docker tag "${repo}@${pinned##*@}" "$ref"
-            refs+=("$ref")
-          done
-          docker save "${refs[@]}" | gzip -1 | split -b 1900m -d -a 2 - "$out/${name}.tar.gz."
-          {
-            echo "pipeshub-offline-bundle 1"
-            echo "version ${VERSION}"
-            echo "arch ${ARCH}"
-            for ref in "${refs[@]}"; do echo "image ${ref}"; done
-            for part in "$out/${name}.tar.gz."*; do echo "part $(basename "$part") $(sha256sum "$part" | cut -d' ' -f1)"; done
-          } > "$out/${name}.manifest"
-          cp deployment/docker-compose/sigstore-trusted-root.json "$out/"
-          cat "$out/${name}.manifest"
+          pinned() { # args: name -> repo@digest, as the sign job recorded it
+            local line repo
+            line="$(cat "$RUNNER_TEMP/digests/image-digest-$1/digest.txt")"
+            repo="${line%%:*}"
+            printf '%s@%s\n' "$repo" "${line##*@}"
+          }
+          bash scripts/release_offline_bundle.sh "$VERSION" "$ARCH" "$(pinned app)" "$(pinned sandbox)" "$RUNNER_TEMP/bundle"
 
       - name: Sign the manifest (keyless)
         if: vars.RELEASE_SIGNING == 'keyless'

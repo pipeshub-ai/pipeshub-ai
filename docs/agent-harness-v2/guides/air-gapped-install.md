@@ -39,8 +39,37 @@ PIPESHUB_SANDBOX_IMAGE=registry.internal:5000/pipeshubai/pipeshub-sandbox:<tag> 
 
 **From the release's offline bundle (recommended).** Each signed release attaches, per CPU architecture,
 `pipeshub-offline-<version>-<arch>.manifest`, its signature `….manifest.sigstore.json`, the archive parts it names
-(`….tar.gz.00`, `.01`, …: the app and sandbox images) and `sigstore-trusted-root.json`. Copy them into one folder
-on the host, put `cosign` (v2.4 or newer, checked against its published checksum) on the `PATH`, and run:
+(`….tar.gz.00`, `.01`, …: every image of a default install),
+`pipeshub-offline-<version>-<arch>-deploy.tar.gz` (the Compose files and `install.sh`), `….SHA256SUMS` and
+`sigstore-trusted-root.json`. Copy them into one folder on the host.
+
+Check them **before unpacking the deploy archive**: the installer is inside it. The signature is checked against
+`sigstore-trusted-root.json`, which travels in the same folder, so whoever can replace the folder can replace it too.
+Compare it first with the SHA-256 below, taken from a source that did not travel with the bundle: open this page on
+github.com from a connected machine, at the tag of the release you are installing.
+
+| File | SHA-256 |
+|---|---|
+| `sigstore-trusted-root.json` | `6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66` |
+
+Then run this in the folder, with the root SHA-256, version and architecture filled in. It needs `cosign` (v2.4 or
+newer, checked against its published checksum) on the `PATH`, and stops at the first check that fails:
+
+```bash
+root_sha256=<the SHA-256 above, from github.com>
+m=pipeshub-offline-<version>-<arch>.manifest
+deploy=pipeshub-offline-<version>-<arch>-deploy.tar.gz
+echo "$root_sha256  sigstore-trusted-root.json" | sha256sum -c - \
+  && cosign verify-blob --offline --new-bundle-format --bundle "$m.sigstore.json" --trusted-root sigstore-trusted-root.json \
+    --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$m" \
+  && grep -q "^file $deploy " "$m" \
+  && awk -v f="$deploy" '$1 == "file" && $2 == f { print $3 "  " $2 }' "$m" | sha256sum -c - \
+  && tar -xzf "$deploy"
+```
+
+`….SHA256SUMS` checks that every file was copied whole; it is not signed, so it proves nothing about their origin.
+Then `cd deployment/docker-compose` and run:
 
 ```sh
 ./install.sh --offline-bundle /media/pipeshub/pipeshub-offline-<version>-amd64.manifest
@@ -52,8 +81,8 @@ checked against the Sigstore trusted root the installer pins by SHA-256. Then ea
 signed manifest, then `docker load`, then that every image the manifest names is present. Any failure stops the
 install with what to do; nothing is loaded or started. `--offline-bundle` implies `--no-pull` and takes the version
 from the manifest. `PIPESHUB_IMAGE_VERIFY=warn` does not skip the signature here (the release signs every bundle it
-publishes); `off` skips it and still checks the checksums. A bundle you built and signed yourself is checked with
-`PIPESHUB_IMAGE_PUBKEY`.
+publishes); `off` skips it and still checks the checksums. PipesHub's releases are signed
+keyless; `PIPESHUB_IMAGE_PUBKEY` is only for a bundle or mirror you signed with your own key.
 
 With `--no-pull` (or `PIPESHUB_NO_PULL=1`) the installer uses the images already on the host instead of refreshing
 them, and an upgrade keeps the sandbox image you set. Docker still pulls an image the install names and the host
@@ -83,8 +112,8 @@ a connected host):
 | `web-readers-gateway` | `nginx:1.27.5-alpine` |
 | `searxng` | `searxng/searxng:2026.9.30-a9d990033` |
 | `crawl4ai` | `unclecode/crawl4ai:0.9.4` |
-| `postgres` | `pipeshubai/postgres:18-8` (`PG_IMAGE`, `PG_MAJOR` and `PG_IMAGE_REV` set it; built from `deployment/docker-compose/postgres`) |
-| `pgbouncer` | `pipeshubai/postgres:18-8` (the same image) |
+| `postgres` | `pipeshubai/postgres:18-9` (`PG_IMAGE`, `PG_MAJOR` and `PG_IMAGE_REV` set it; built from `deployment/docker-compose/postgres`) |
+| `pgbouncer` | `pipeshubai/postgres:18-9` (the same image) |
 | `pipeshub-migrate` | `pipeshubai/pipeshub-migrate:latest` (`PIPESHUB_MIGRATE_IMAGE` and `IMAGE_TAG` set it; built from `backend/db/Dockerfile`) |
 | `postgres-exporter` | `quay.io/prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e` (`postgres-metrics` profile, on by default with PostgreSQL) |
 | `pgbouncer-exporter` | `quay.io/prometheuscommunity/pgbouncer-exporter:v0.12.1@sha256:30f31b6c2efdad3647f8182cc7c1a3a19e42bae5d17387694989f969371c230d` (`postgres-metrics` profile, on by default with PostgreSQL) |

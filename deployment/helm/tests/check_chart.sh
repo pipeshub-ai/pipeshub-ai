@@ -70,8 +70,8 @@ VARIANTS=(
   "local-postgres-exporter|${LOCAL[*]} --set postgresExporter.enabled=true --set postgresExporter.dataSource=pg.example:5432/pipeshub?sslmode=require --set postgresExporter.passwordSecret.name=pg-monitor"
   "local-metrics-bind|${LOCAL[*]} --set metrics.bind=0.0.0.0"
   "local-extras|${LOCAL[*]} --set networkPolicy.enabled=true ${INGRESS[*]}"
-  "local-external-secrets|${LOCAL[*]} --set secretManagement.externalSecrets.enabled=true --set secretManagement.externalSecrets.secretStoreRef.name=vault --set secretManagement.externalSecrets.remoteRefs.secretKey=pipeshub/secret-key --set secretManagement.externalSecrets.remoteRefs.mongodbPassword=pipeshub/mongo --set secretManagement.externalSecrets.remoteRefs.redisPassword=pipeshub/redis --set secretManagement.externalSecrets.remoteRefs.neo4jPassword=pipeshub/neo4j"
-  "local-existing-secrets|${LOCAL[*]} --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-app"
+  "local-external-secrets|${LOCAL[*]} --set secretManagement.externalSecrets.enabled=true --set secretManagement.externalSecrets.secretStoreRef.name=vault --set secretManagement.externalSecrets.remoteRefs.secretKey=pipeshub/secret-key --set secretManagement.externalSecrets.remoteRefs.mongodbPassword=pipeshub/mongo --set secretManagement.externalSecrets.remoteRefs.redisPassword=pipeshub/redis --set secretManagement.externalSecrets.remoteRefs.neo4jPassword=pipeshub/neo4j --set secretManagement.externalSecrets.remoteRefs.mongodbReplicaSetKey=pipeshub/mongo-rs-key --set mongodb.auth.existingSecret=ci-pipeshub-ai-secrets --set redis.auth.existingSecret=ci-pipeshub-ai-secrets"
+  "local-existing-secrets|${LOCAL[*]} --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-app --set mongodb.auth.existingSecret=pipeshub-app --set redis.auth.existingSecret=pipeshub-app"
   "defaults-dind|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
   "hardened-dind|--set hardened=true --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set messageBroker.type=kafka --set mongodb.enabled=false --set mongodb.builtin.enabled=true"
   "compat-kafka-builtin-mongo|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set messageBroker.type=kafka --set mongodb.enabled=false --set mongodb.builtin.enabled=true"
@@ -84,6 +84,8 @@ VARIANTS=(
   "dind-run-cap|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set config.sandboxMaxRunTimeoutS=900"
   "dind-live-off|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.enabled=false"
   "dind-live-tuned|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.memHigh=0.85 --set sandbox.dind.liveLimit.cpuThrottle=0.3 --set sandbox.capacity.memoryOvercommit=2"
+  "openshift|-f values-openshift.yaml ${INGRESS[*]} --set ingress.enabled=true --set persistence.accessModes={ReadWriteMany}"
+  "k3s|-f values-k3s.yaml ${INGRESS[*]} --set ingress.enabled=true"
   "cloud|--set hardened=true -f values-cloud.yaml --set config.sandboxMode=e2b ${INGRESS[*]}"
   "cloud-kafka|--set hardened=true -f values-cloud.yaml --set config.sandboxMode=e2b --set messageBroker.type=kafka ${INGRESS[*]}"
   "external-daemon-2-pods|${EXTERNAL[*]} --set replicaCount=2"
@@ -103,6 +105,12 @@ VARIANTS=(
   "eks-parsing|-f values-eks.yaml --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]}"
   "eks-single-az-parsing|-f values-eks.yaml -f values-eks-single-az.yaml --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]} --set redis.builtin.enabled=false --set redis.external.enabled=true --set redis.external.host=redis.example.internal --set redis.clientTls.enabled=true"
   "hardened-parsing|--set hardened=true --set parsing.enabled=true --set config.internalRoutesTrustedCidrs=10.244.0.0/16 --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
+  "gke|-f values-gke.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "gke-hardened|--set hardened=true -f values-gke.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "gke-released-image|--set hardened=true --set image.capabilities=none -f values-gke.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "aks|-f values-aks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "aks-hardened|--set hardened=true -f values-aks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "aks-released-image|--set hardened=true --set image.capabilities=none -f values-aks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
   "old-image-local|-f values-local.yaml --set hardened=false --set image.capabilities=none"
   "old-image-hardened-dind|--set hardened=true --set image.capabilities=none --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
 )
@@ -118,6 +126,7 @@ if ! python3 -m unittest discover -s ../tests -p 'test_*.py' >"$OUT/unittest.log
   cat "$OUT/unittest.log"; failed=1
 fi
 python3 ../tests/check_values_refs.py . || failed=1
+bash ../tests/kind_setup_data_test.sh || failed=1
 
 for entry in "${VARIANTS[@]}"; do
   name="${entry%%|*}"
@@ -193,8 +202,9 @@ if [[ -f "$OUT/old-image-local.yaml" ]]; then
   expect old-image-hardened-dind 'value: "docker"' present 'name: SANDBOX_MODE'
   expect old-image-hardened-dind 'name: ci-pipeshub-ai-sandbox-broker' absent
   expect old-image-hardened-dind 'name: SECRET_KEY_FILE' absent
-  # This release's image (the default): the file form, the broker when hardened, the harness on.
-  expect local-neo4j 'name: SECRET_KEY_FILE' present
+  # image.capabilities=auto: the broker when hardened, the harness on. values-local.yaml runs a moving tag, which says
+  # nothing about the image, so SECRET_KEY is a variable (test_secret_safety.py covers the file form).
+  expect local-neo4j 'name: SECRET_KEY_FILE' absent
   expect local-neo4j 'value: "true"' present 'name: AGENT_HARNESS_WORKER_ENABLED'
   expect hardened-dind 'name: ci-pipeshub-ai-sandbox-broker' present
 fi
@@ -399,7 +409,7 @@ fi
 
 # MongoDB topology per preset: data-bearing members, arbiters, and the
 # connection string the app gets. Local is a single-node replica set; the
-# harness preset (cloud) and EKS are three data members with no arbiter, and
+# harness preset (cloud), EKS and OpenShift are three data members with no arbiter, and
 # only arbiter-free sets get w=majority. The chart default keeps its PSA set.
 mongo_topology() { # variant, members, arbiters, "majority" | "no-majority"
   local doc="$OUT/$1.yaml" got
@@ -437,6 +447,7 @@ mongo_topology local-neo4j 1 0 majority
 mongo_topology local-arangodb 1 0 majority
 mongo_topology cloud 3 0 majority
 mongo_topology eks 3 0 majority
+mongo_topology openshift 3 0 majority
 mongo_topology defaults-dind 2 1 no-majority
 
 # D1: the Docker daemon (privileged DinD) lives in the sandbox-broker pod, never
@@ -776,8 +787,8 @@ fi
 
 # Secrets sourced outside the chart must not need qdrant.apiKey in values.
 for entry in \
-  "existing secrets without qdrant.apiKey|${LOCAL[*]} --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-app" \
-  "external secrets without qdrant.apiKey|${LOCAL[*]} --set secretManagement.externalSecrets.enabled=true --set secretManagement.externalSecrets.secretStoreRef.name=vault --set secretManagement.externalSecrets.remoteRefs.secretKey=pipeshub/secret-key"; do
+  "existing secrets without qdrant.apiKey|${LOCAL[*]} --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-app --set mongodb.auth.existingSecret=pipeshub-app --set redis.auth.existingSecret=pipeshub-app" \
+  "external secrets without qdrant.apiKey|${LOCAL[*]} --set secretManagement.externalSecrets.enabled=true --set secretManagement.externalSecrets.secretStoreRef.name=vault --set secretManagement.externalSecrets.remoteRefs.secretKey=pipeshub/secret-key --set secretManagement.externalSecrets.remoteRefs.mongodbPassword=pipeshub/mongo --set secretManagement.externalSecrets.remoteRefs.mongodbReplicaSetKey=pipeshub/mongo-rs-key --set mongodb.auth.existingSecret=ci-pipeshub-ai-secrets --set redis.auth.existingSecret=ci-pipeshub-ai-secrets"; do
   name="${entry%%|*}"
   read -r -a args <<<"${entry#*|}"
   if helm template ci . "${args[@]}" >/dev/null 2>"$OUT/accepted.err"; then
