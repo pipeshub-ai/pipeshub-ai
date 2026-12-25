@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import random
+import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -56,6 +57,9 @@ if TYPE_CHECKING:
 
 MAX_ENUMERATED_ORDERS = 50_000
 SAMPLED_ORDERS = 5_000
+# The first orders of an exploration run under the coverage tracer, the rest without it: they run the same code, and the
+# tracer more than doubles their time.
+TRACED_ORDERS = 500
 
 ORG = "org-links-l1"
 READ_COMMITTED = "read_committed"
@@ -210,12 +214,22 @@ async def explore(make_world: Callable[[list[int]], Awaitable[Any]], *, seed: in
     """Run ``make_world`` for every order, depth first, up to ``MAX_ENUMERATED_ORDERS``; past it, a seeded sample of
     ``SAMPLED_ORDERS``. ``make_world(choices)`` returns the scheduler trace after asserting the world. Returns the
     number of orders run and the seed when sampled."""
+    tracer = sys.gettrace()
+    try:
+        return await _explore(make_world, seed)
+    finally:
+        sys.settrace(tracer)
+
+
+async def _explore(make_world: Callable[[list[int]], Awaitable[Any]], seed: int) -> tuple[int, int | None]:
     stack: list[list[int]] = [[]]
     runs = 0
     while stack:
         prefix = stack.pop()
         trace = await make_world(prefix)
         runs += 1
+        if runs == TRACED_ORDERS:
+            sys.settrace(None)
         for depth in range(len(trace) - 1, len(prefix) - 1, -1):
             pick, options = trace[depth]
             stack.extend([p for p, _ in trace[:depth]] + [alternative] for alternative in range(pick + 1, options))
@@ -791,8 +805,19 @@ class Spec:
         )
 
 
+_PRESENT: dict[str, set[tuple[str, str, str]]] = {}
+
+
 def all_present(specs: dict[str, Spec], deleted: set[str]) -> set[tuple[str, str, str]]:
-    """The links the final records give, computed from the specs alone: the theorem's right-hand side."""
+    """The links the final records give, computed from the specs alone: the theorem's right-hand side. A world's orders
+    end in few different specs, so the answer is computed once for each."""
+    given = repr((specs, sorted(deleted)))
+    if given not in _PRESENT:
+        _PRESENT[given] = _links_given(specs, deleted)
+    return _PRESENT[given]
+
+
+def _links_given(specs: dict[str, Spec], deleted: set[str]) -> set[tuple[str, str, str]]:
     live = {rid: s for rid, s in specs.items() if rid not in deleted}
     at: dict[str, list[tuple[bool, str, str | None]]] = {}
     for rid, spec in live.items():
