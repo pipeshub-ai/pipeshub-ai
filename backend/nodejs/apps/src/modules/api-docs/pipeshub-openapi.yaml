@@ -88776,8 +88776,13 @@ paths:
           saved: the storage service creates it on first use;
         - any other answer that is not a success (a wrong key, any other `404`, any other status), or
           a connection string no client can be built from, is refused with `400`;
-        - a check that gets no answer at all (the host cannot be reached, or it times out) is `503`.
+        - a check that gets no answer (the host cannot be reached, or it times out), or one that only says to
+          try again (`408`, `429`, `5xx`, also from the server's identity endpoint), is `503`.
         A refused or unanswered check saves nothing.
+
+        A Google Cloud Storage save is checked by writing, signing a link to and deleting one small object.
+        A refusal, a key that cannot be used or a missing identity is `400`; no answer, or a temporary
+        failure (`408`, `429`, `5xx`), is `503`.
 
         Signing in without a key is always an explicit choice (`azureAuthMethod: identity`,
         `gcsAuthMethod: applicationDefault`): a missing or refused key never falls back to the
@@ -89196,9 +89201,11 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            Nothing was saved. Either the Azure Blob check got no answer (the host cannot be reached, or it
-            timed out), so the settings could not be checked: code `HTTP_SERVICE_UNAVAILABLE`, message
-            "Azure Blob Storage could not be reached to check these settings. Nothing was saved; try again.";
+            Nothing was saved. Either the Azure Blob or Google Cloud Storage check got no answer (the host cannot
+            be reached, or it timed out) or a temporary failure (`408`, `429`, `5xx`), so the settings could not
+            be checked: code `HTTP_SERVICE_UNAVAILABLE`, message
+            "Azure Blob Storage could not be reached to check these settings. Nothing was saved; try again."
+            (or the same naming Google Cloud Storage);
             or the stored settings could not be read or written just now: code `CONFIG_STORE_UNAVAILABLE`,
             `CONFIG_UNREADABLE` or `SECRET_KEY_MISMATCH`, as described for the shared `ConfigUnavailable` answer.
           headers:

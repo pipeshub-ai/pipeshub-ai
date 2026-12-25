@@ -176,6 +176,22 @@ def test_a_deployment_that_withholds_its_identity_refuses(monkeypatch: pytest.Mo
         get_generator_model("vertexAI", _vertex_config(authMethod="applicationDefault"))
 
 
+def test_the_identity_policy_is_given_the_whole_stored_decision_entry(
+    azure: FakeCredential, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[dict] = []
+    monkeypatch.setattr(
+        "app.services.ai_models.decision.factory._ambient_cloud_credentials_allowed",
+        lambda config: asked.append(config) or False,
+    )
+    entry = {**_azure_config(authMethod="entraId"), "modelKey": "d-1"}
+
+    with pytest.raises(CredentialsRequiredError):
+        get_decision_model("azureOpenAI", entry)
+
+    assert asked == [{**entry, "provider": "azureOpenAI"}]
+
+
 def test_keyless_vertex_uses_application_default_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     credentials = AnonymousCredentials()
     default = MagicMock(return_value=(credentials, "other-project"))

@@ -556,12 +556,13 @@ describe('ai model discover, batch, and rotate', () => {
       const store = memoryStore(initial);
       execute.resolves({ statusCode: 200, data: {} });
       const { res } = sseResponse();
+      const next = sinon.stub();
       await rotateConnectionCredentials(store as any, appConfig)(
         { params: { connectionId: 'conn-1' }, body: { configuration: { apiKey: 'sk-new' } }, headers: {} } as any,
         res as any,
-        () => undefined,
+        next,
       );
-      expect(res.statusCode).to.equal(400);
+      expect(next.firstCall?.args[0]).to.include({ statusCode: 400 });
       expect(execute.called).to.equal(false);
       expect((store.snapshot()?.llm ?? []).every((entry) => entry.configuration.apiKey === 'sk-stored')).to.equal(true);
     });

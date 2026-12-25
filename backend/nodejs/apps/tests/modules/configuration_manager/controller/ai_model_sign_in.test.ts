@@ -62,6 +62,12 @@ const jsonResponse = () => {
   return res
 }
 
+// What the caller is answered: a refusal goes through the error middleware, which answers its status and message.
+const answered = (res: any, next: sinon.SinonStub): { statusCode: number; body: any; refused?: boolean } => {
+  const error = next.firstCall?.args[0]
+  return error ? { statusCode: error.statusCode, body: { message: error.message }, refused: true } : res
+}
+
 const AZURE = CASES[0]!
 const VERTEX = CASES[3]!
 const KEY_FILE = '{"type":"service_account"}'
@@ -113,8 +119,7 @@ describe('AI models: signing in with the server\'s identity', () => {
     const res = jsonResponse()
     const next = sinon.stub()
     await addAIModelProvider(store as any, events, appConfig)(request(body), res, next)
-    expect(next.called, String(next.firstCall?.args[0])).to.equal(false)
-    return res
+    return answered(res, next)
   }
 
   const update = async (store: ReturnType<typeof memoryStore>, provider: string, configuration: Record<string, unknown>) => {
@@ -124,8 +129,7 @@ describe('AI models: signing in with the server\'s identity', () => {
     const res = jsonResponse()
     const next = sinon.stub()
     await updateAIModelProvider(store as any, events, appConfig)(request(body, params), res, next)
-    expect(next.called, String(next.firstCall?.args[0])).to.equal(false)
-    return res
+    return answered(res, next)
   }
 
   for (const model of CASES) {
@@ -150,7 +154,7 @@ describe('AI models: signing in with the server\'s identity', () => {
 
       const res = await add(store, { ...model, configuration: { ...model.configuration, [secret]: value } })
 
-      expect(res.statusCode).to.equal(400)
+      expect([res.refused, res.statusCode]).to.deep.equal([true, 400])
       expect(res.body.message).to.contain('a key would not be used')
       expect(execute.called).to.equal(false)
       expect(store.snapshot().llm).to.deep.equal([])
@@ -161,7 +165,7 @@ describe('AI models: signing in with the server\'s identity', () => {
 
       const res = await update(store, model.provider, { model: model.configuration.model, [secret]: value })
 
-      expect(res.statusCode).to.equal(400)
+      expect([res.refused, res.statusCode]).to.deep.equal([true, 400])
       expect(execute.called).to.equal(false)
       expect(store.snapshot().llm[0].configuration).to.deep.equal(model.configuration)
     })
@@ -235,7 +239,7 @@ describe('AI models: signing in with the server\'s identity', () => {
       next,
     )
 
-    expect(res.statusCode).to.equal(400)
+    expect(next.firstCall?.args[0]).to.include({ statusCode: 400 })
     expect(execute.called).to.equal(false)
   })
 
@@ -262,8 +266,7 @@ describe('AI models: signing in with the server\'s identity', () => {
       res,
       next,
     )
-    expect(next.called, String(next.firstCall?.args[0])).to.equal(false)
-    return res
+    return answered(res, next)
   }
 
   for (const [how, before, meanwhile] of [
@@ -320,7 +323,7 @@ describe('AI models: signing in with the server\'s identity', () => {
       next,
     )
 
-    expect(res.statusCode).to.equal(400)
+    expect(next.firstCall?.args[0]).to.include({ statusCode: 400 })
     expect(execute.called).to.equal(false)
     expect(store.snapshot().llm).to.have.length(2)
   })
@@ -380,7 +383,7 @@ describe('AI models: signing in with the server\'s identity', () => {
 
     const res = await rotate(store)
 
-    expect(res.statusCode, JSON.stringify(res.body)).to.equal(400)
+    expect([res.refused, res.statusCode]).to.deep.equal([true, 400])
     expect(store.snapshot()).to.deep.equal(meanwhile)
   })
 })

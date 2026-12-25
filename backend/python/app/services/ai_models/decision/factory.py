@@ -44,8 +44,6 @@ def _azure_openai(configuration: Mapping[str, Any], model_name: str) -> Decision
     # Azure addresses the deployment, which may be named differently from the model.
     deployment = (configuration.get("deploymentName") or "").strip() or model_name
     if uses_server_identity("azureOpenAI", configuration):
-        if not _ambient_cloud_credentials_allowed({"provider": "azureOpenAI", "configuration": dict(configuration)}):
-            raise CredentialsRequiredError("This model cannot use the server's identity. Save a key for it.")
         return AzureOpenAIDecisionModel(
             deployment, api_key="", endpoint=endpoint, token_provider=azure_async_token_provider(endpoint),
         )
@@ -98,6 +96,11 @@ def get_decision_model(provider: str, config: dict, model_name: str | None = Non
     builder = _DECISION_BUILDERS.get(provider)
     if builder is None:
         raise ValueError(f"Unsupported decision model provider: {provider}")
+    # The whole entry, as the chat and embedding factories pass it: the policy may read more than the settings.
+    if uses_server_identity(provider, configuration) and not _ambient_cloud_credentials_allowed(
+        {**config, "provider": provider}
+    ):
+        raise CredentialsRequiredError("This model cannot use the server's identity. Save a key for it.")
     model = builder(configuration, model_name)
     model.ai_mode_entry = ("decision", provider, config)
     return model

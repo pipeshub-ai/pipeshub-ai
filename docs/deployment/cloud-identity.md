@@ -83,6 +83,14 @@ credentials a link lasts at most 12 hours, because Google only guarantees its si
 If the server had no identity yet when PipesHub first looked (for example the metadata service was not reachable while
 it started), restart PipesHub after fixing it.
 
+Changing the storage of an existing installation does not move or copy files: those stored before cannot be opened or
+downloaded until you switch back.
+
+To roll PipesHub back to a release without Google Cloud Storage once files are stored there, first switch back to the
+earlier storage in Workspace > Storage, and do not downgrade the database schema: a downgrade deletes the records of
+those files (the objects stay in the bucket). The older release cannot open them. After upgrading again, choose the same
+bucket to read them.
+
 Browsers that upload or download directly from the bucket need a CORS rule on it that allows your PipesHub address,
 as for S3.
 
@@ -95,6 +103,8 @@ request (and, with application default credentials, a `signBlob` call) to file c
 Assign **Cognitive Services OpenAI User** on the Azure OpenAI (or Foundry) resource. The endpoint must be an Azure
 one (`*.openai.azure.com`, `*.cognitiveservices.azure.com`, `*.services.ai.azure.com`, or their US government and
 China equivalents): a token is not sent to a custom domain or an API gateway. Use an API key for those.
+
+Agents that run through the model gateway cannot use a model without a key. Keep a model with an API key for them.
 
 ## Vertex AI
 

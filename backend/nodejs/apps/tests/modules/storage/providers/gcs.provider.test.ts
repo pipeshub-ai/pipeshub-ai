@@ -7,6 +7,7 @@ import { inspect } from 'util'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import nock from 'nock'
+import axios from 'axios'
 import { File, Storage } from '@google-cloud/storage'
 import { GoogleAuth, PassThroughClient } from 'google-auth-library'
 import GoogleCloudStorageAdapter from '../../../../src/modules/storage/providers/gcs.provider'
@@ -511,9 +512,9 @@ describe('GoogleCloudStorageAdapter with a customer-managed key', () => {
 
   // Under such a key a signed GET reports an ETag that is not the MD5.
   const metadata = { md5Hash: md5Base64, generation: '7', size: '3', kmsKeyName: 'projects/p/locations/l/keyRings/r/cryptoKeys/k' }
-  const xml = (generation = '7') =>
-    sinon.stub(globalThis, 'fetch').callsFake(async () =>
-      new Response('a', { status: 206, headers: { etag: '"opaque-etag"', 'x-goog-generation': generation } }))
+  const xml = (generation = '7', status = 206) =>
+    sinon.stub(axios, 'get').callsFake(async () =>
+      ({ status, headers: { etag: '"opaque-etag"', 'x-goog-generation': generation }, data: Readable.from([Buffer.from('a')]) }))
   const file = () => ({
     getMetadata: sinon.stub().resolves([metadata]),
     getSignedUrl: sinon.stub().resolves(['https://signed']),
@@ -527,6 +528,7 @@ describe('GoogleCloudStorageAdapter with a customer-managed key', () => {
     const stat = await adapter.statObject(documentAt(STORED))
 
     expect(stat?.etag).to.equal('opaque-etag')
+    expect(fetched.firstCall.args[0]).to.equal('https://signed')
     expect(fetched.firstCall.args[1]?.headers).to.deep.equal({ Range: 'bytes=0-0' })
   })
 
@@ -535,6 +537,15 @@ describe('GoogleCloudStorageAdapter with a customer-managed key', () => {
     const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient(file()).client)
 
     expect(await rejection(adapter.statObject(documentAt(STORED)))).to.be.instanceOf(StorageDownloadError)
+  })
+
+  it('reports a refused read with its status', async () => {
+    xml('7', 403)
+    const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient(file()).client)
+
+    const failure = (await rejection(adapter.statObject(documentAt(STORED)))) as StorageDownloadError
+
+    expect(failure.metadata).to.include({ statusCode: 403 })
   })
 
   it('lists and deletes by that same ETag', async () => {
@@ -565,7 +576,7 @@ describe('GoogleCloudStorageAdapter with a customer-managed key', () => {
   })
 
   it('asks for nothing more when the MD5 is the ETag', async () => {
-    const fetched = sinon.stub(globalThis, 'fetch')
+    const fetched = sinon.stub(axios, 'get')
     const getMetadata = sinon.stub().resolves([{ md5Hash: md5Base64, generation: '7', size: '3' }])
     const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient({ getMetadata }).client)
 

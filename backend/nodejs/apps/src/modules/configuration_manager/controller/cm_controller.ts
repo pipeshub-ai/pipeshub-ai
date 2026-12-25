@@ -4255,10 +4255,7 @@ export const addAIModelProvider =
 
       assertLocalityDeclarable(locality, modelType, provider, configuration);
       if (sendsUnusedSecret(configuration as Record<string, unknown>)) {
-        res
-          .status(400)
-          .json({ status: 'error', message: KEYLESS_TAKES_NO_KEY });
-        return;
+        throw new BadRequestError(KEYLESS_TAKES_NO_KEY);
       }
 
       const healthCheckPayload: Record<string, unknown> = {
@@ -4521,10 +4518,7 @@ export const updateAIModelProvider =
       }
 
       if (sendsUnusedSecret(incoming, stored)) {
-        res
-          .status(400)
-          .json({ status: 'error', message: KEYLESS_TAKES_NO_KEY });
-        return;
+        throw new BadRequestError(KEYLESS_TAKES_NO_KEY);
       }
       // A switch to the server's identity drops the stored secret: nothing would send it again.
       const authMethod = incoming.authMethod ?? stored?.authMethod;

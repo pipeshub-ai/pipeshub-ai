@@ -4,6 +4,8 @@ import type {
   FileMetadata,
   Storage,
 } from '@google-cloud/storage';
+import { Readable } from 'stream';
+import axios from 'axios';
 import { injectable } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
 import {
@@ -156,21 +158,25 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
     const md5 = md5EtagOf(metadata);
     if (md5 !== null) return md5;
     const url = await this.sign(key, { action: 'read', lifetimeMs: 60_000 });
-    const response = await fetch(url, {
+    // axios, so that the call is logged like every other (never its URL, which carries the signature).
+    const response = await axios.get<Readable>(url, {
       // A range of an empty object cannot be satisfied.
       headers: Number(metadata.size) > 0 ? { Range: 'bytes=0-0' } : {},
       signal: AbortSignal.timeout(this.callDeadlineMs),
+      responseType: 'stream',
+      validateStatus: () => true,
     });
-    await response.body?.cancel();
-    if (!response.ok) {
+    // Only the headers are wanted.
+    response.data.destroy();
+    if (response.status < 200 || response.status >= 300) {
       throw new StorageDownloadError(
         'Failed to read the ETag of an object in Google Cloud Storage',
         { statusCode: response.status },
       );
     }
-    const generation = response.headers.get('x-goog-generation');
-    return generation === String(metadata.generation)
-      ? normalizeEtag(response.headers.get('etag') ?? '')
+    const headers = response.headers as Record<string, string | undefined>;
+    return headers['x-goog-generation'] === String(metadata.generation)
+      ? normalizeEtag(headers.etag ?? '')
       : '';
   }
 

@@ -29,6 +29,7 @@ import {
 } from '../services/aiModelsConfig.repository';
 import { AIModelConfiguration, AIModelsConfig } from '../types/ai-models.types';
 import { handleBackendError } from '../../../libs/errors/backend-error';
+import { BadRequestError } from '../../../libs/errors/http.errors';
 import {
   AI_PUBLIC_CONFIG_KEYS,
   mergeAiModelCredentials,
@@ -203,10 +204,7 @@ export function batchAddAIModels(
         locality?: 'local';
       };
       if (sendsUnusedSecret(configuration)) {
-        res
-          .status(400)
-          .json({ status: 'error', message: KEYLESS_TAKES_NO_KEY });
-        return;
+        throw new BadRequestError(KEYLESS_TAKES_NO_KEY);
       }
       if (!isAIModelType(modelType)) {
         res.status(400).json({
@@ -274,12 +272,9 @@ export function batchAddAIModels(
           return;
         }
         if (joinsOtherSignIn(members)) {
-          res.status(400).json({
-            status: 'error',
-            message:
-              'This connection uses a different authentication method. Add these models as a new connection.',
-          });
-          return;
+          throw new BadRequestError(
+            'This connection uses a different authentication method. Add these models as a new connection.',
+          );
         }
       }
 
@@ -546,10 +541,7 @@ export function rotateConnectionCredentials(
           ),
         )
       ) {
-        res
-          .status(400)
-          .json({ status: 'error', message: KEYLESS_ROTATION_REFUSED });
-        return;
+        throw new BadRequestError(KEYLESS_ROTATION_REFUSED);
       }
       // One key for every member, checked against one endpoint: refuse before it is sent anywhere.
       const spansEndpoints = connectionEndpointsDifferBody(members);
@@ -596,13 +588,16 @@ export function rotateConnectionCredentials(
             }
           }
           // A member moved, or switched to the server's identity, between the read and this write.
-          refusal = current.some(({ entry }) =>
-            signsInWithServerIdentity(
-              entry.configuration as Record<string, unknown>,
-            ),
-          )
-            ? { status: 'error', message: KEYLESS_ROTATION_REFUSED }
-            : connectionEndpointsDifferBody(current);
+          if (
+            current.some(({ entry }) =>
+              signsInWithServerIdentity(
+                entry.configuration as Record<string, unknown>,
+              ),
+            )
+          ) {
+            throw new BadRequestError(KEYLESS_ROTATION_REFUSED);
+          }
+          refusal = connectionEndpointsDifferBody(current);
           if (refusal) throw new AiModelsWriteAborted();
           for (const { entry } of current.slice(1)) {
             entry.configuration = mergeAiModelCredentials(incoming, entry.configuration);
