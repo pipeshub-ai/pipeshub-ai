@@ -43,10 +43,8 @@ async def _drop(arango: Any, coll: str, key: str) -> None:  # noqa: ANN401
 @pytest.mark.parametrize("write", ["add", "replace"])
 async def test_a_writer_that_began_before_the_last_holders_commit_is_refused(arango: Any, write: str, app: str) -> None:  # noqa: ANN401
     """With no app document for the record's connector (a connector removed while its records stay), the org's document is the lock."""
-    w = await gw.seed(arango, 2, 1)
+    w = await gw.seed(arango, 2, 1, app_document=app == "with-app")
     rec, first, second = w.shared, gw._grant(w.users[0], w.shared), gw._grant(w.users[0 if write == "add" else 1], w.shared)
-    if app == "no-app-document":
-        await _drop(arango, "apps", w.conn)
     try:
         with for_org(w.org, job="grant-writers"):
             late = await arango.begin_transaction([R, P], WRITE)

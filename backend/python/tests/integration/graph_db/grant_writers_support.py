@@ -63,11 +63,22 @@ def _holders(w: World, k: int, i: int) -> list[str]:
     return [w.users[start], w.users[(start + 1) % len(w.users)]]
 
 
-async def seed(provider: Any, writers: int, records_each: int) -> World:  # noqa: ANN401
+async def seed(provider: Any, writers: int, records_each: int, *, app_document: bool = True) -> World:  # noqa: ANN401
+    """A fresh world. ``app_document=False`` (ArangoDB only) then removes the connector's app document and leaves its grants: a
+    connector removed while its records stay. A step that fails removes what was seeded, so no caller has a world it cannot clean up."""
     tag = uuid.uuid4().hex[:10]
     w = World(org=uuid.uuid4().hex[:24], conn=f"gw-app-{tag}", users=[f"gw-u{n}-{tag}" for n in range(USERS_PER_WORLD)], shared=f"gw-shared-{tag}",
               replaced=f"gw-replaced-{tag}", writers=writers, records_each=records_each)
     w.records = [r for k in range(writers) for r in _records_of(w, k)] + [w.shared, w.replaced]
+    try:
+        await _seed(provider, w, app_document=app_document)
+    except BaseException:
+        await remove(provider, w)
+        raise
+    return w
+
+
+async def _seed(provider: Any, w: World, *, app_document: bool) -> None:  # noqa: ANN401
     with for_org(w.org, job="grant-writers"):
         await provider.batch_upsert_nodes([{"_key": w.org, "id": w.org, "name": "gw", "accountType": "individual", "isActive": True,
                                             "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], CollectionNames.ORGS.value)
@@ -78,7 +89,9 @@ async def seed(provider: Any, writers: int, records_each: int) -> World:  # noqa
         await provider.batch_create_edges([{"from_id": u, "from_collection": U, "to_id": w.conn, "to_collection": A, "type": "USER",
                                             "role": "READER", "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for u in w.users], P)
         await provider.batch_upsert_nodes([_record(w.shared, 0, w), _record(w.replaced, 1, w)], R)
-    return w
+    if not app_document:
+        # raw AQL: the provider's delete_nodes would take the app's grants with it
+        await provider.http_client.execute_aql(f"FOR d IN {A} FILTER d._key == @k REMOVE d IN {A}", {"k": w.conn})
 
 
 async def write_batch(store: GraphDataStore, w: World, k: int) -> None:
@@ -122,21 +135,21 @@ async def final_grants(provider: Any, w: World) -> dict[str, list[str]]:  # noqa
 async def run(provider: Any, writers: int, records_each: int, *, concurrent: bool) -> Outcome:  # noqa: ANN401
     """Seeds a fresh world and runs its writers all at once (``concurrent``) or one after the other."""
     w = await seed(provider, writers, records_each)
-    store = GraphDataStore(logging.getLogger("grant-writers"), provider)
-    t = time.perf_counter()
-    if concurrent:
-        done = await asyncio.gather(*(write_batch(store, w, k) for k in range(writers)), return_exceptions=True)
-    else:
-        done = []
-        for k in range(writers):
-            try:
-                await write_batch(store, w, k)
-                done.append(None)
-            except Exception as e:      # recorded, as a concurrent failure is
-                done.append(e)
-    seconds = time.perf_counter() - t
-    failures = [f"{type(d).__name__}: {str(d)[:160]}" for d in done if isinstance(d, BaseException)]
     try:
+        store = GraphDataStore(logging.getLogger("grant-writers"), provider)
+        t = time.perf_counter()
+        if concurrent:
+            done = await asyncio.gather(*(write_batch(store, w, k) for k in range(writers)), return_exceptions=True)
+        else:
+            done = []
+            for k in range(writers):
+                try:
+                    await write_batch(store, w, k)
+                    done.append(None)
+                except Exception as e:      # recorded, as a concurrent failure is
+                    done.append(e)
+        seconds = time.perf_counter() - t
+        failures = [f"{type(d).__name__}: {str(d)[:160]}" for d in done if isinstance(d, BaseException)]
         return Outcome(w, failures, seconds, await final_grants(provider, w))
     finally:
         await remove(provider, w)

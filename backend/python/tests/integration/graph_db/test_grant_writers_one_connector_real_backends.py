@@ -11,6 +11,7 @@ Runs in backend-matrix on both graph jobs. Environment: NEO4J_IT_URI, NEO4J_IT_P
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -139,13 +140,7 @@ async def test_writers_of_a_connector_with_no_app_document_leave_the_serial_gran
         pytest.skip("not applicable on neo4j: a relationship write locks its nodes there")
     # structure tracking writes the app's document, so with tracking on a batch of a connector with none is refused anyway
     monkeypatch.setattr(graph_data_store, "scope_fields_enabled", lambda: False)
-    seed = gw.seed
-
-    async def seed_without_app(provider: Any, writers: int, records_each: int) -> gw.World:  # noqa: ANN401
-        w = await seed(provider, writers, records_each)
-        await provider.http_client.execute_aql("FOR d IN apps FILTER d._key == @k REMOVE d IN apps", {"k": w.conn})
-        return w
-    monkeypatch.setattr(gw, "seed", seed_without_app)
+    monkeypatch.setattr(gw, "seed", functools.partial(gw.seed, app_document=False))
     serial = await gw.run(graph, WRITERS, 10, concurrent=False)
     together = await gw.run(graph, WRITERS, 10, concurrent=True)
     assert serial.failures == [] and together.failures == [], together.failures[:2]
