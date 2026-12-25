@@ -1,3 +1,4 @@
+{{- if not (or (include "pipeshub-ai.external.qdrant" .) (include "pipeshub-ai.external.postgres" .)) }}
 {{- /* Refuses, on helm upgrade, a Qdrant image its running release cannot step to (README "Upgrading Qdrant"). */}}
 {{- include "pipeshub-ai.qdrantUpgradeCheck" . }}
 {{- $tls := include "pipeshub-ai.qdrantTls" . }}
@@ -338,3 +339,4 @@ spec:
     matchLabels:
       {{- include "pipeshub-ai.selectorLabels" . | nindent 6 }}
       app.kubernetes.io/component: qdrant
+{{- end }}

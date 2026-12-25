@@ -107,8 +107,11 @@ class LocalPresetUsesRedisStreams(unittest.TestCase):
                 self.assertNotEqual(done.returncode, 0, "rendered:\n" + done.stdout[-200:])
                 self.assertIn('use "redis" (Redis Streams, the default), "kafka" or "postgres"', done.stderr)
         self.assertEqual(render(*LOCAL, "--set-string", "messageBroker.type=kafka").returncode, 0)
-        for value in ("redis", "postgres", "Redis", "POSTGRES"):  # postgres: the app's PostgreSQL runtime, which the chart passes through
+        for value in ("redis", "Redis"):
             self.assertEqual(render(*LOCAL, "--set-string", f"messageBroker.type={value}").returncode, 0, value)
+        for value in ("postgres", "POSTGRES"):  # accepted only with a PostgreSQL to run it on (test_external_stores.py)
+            done = render(*LOCAL, "--set-string", f"messageBroker.type={value}")
+            self.assertIn("postgresql.external.enabled=true", done.stderr, value)
 
 
 @unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")

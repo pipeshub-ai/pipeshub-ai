@@ -75,7 +75,7 @@ def bootstrap(conn: psycopg.Connection, vetted_schemas: Iterable[str] = (), pass
     """Apply the layout on an autocommit admin connection; returns what it created.
 
     ``extensions`` are installed into schema ``ext`` (created here when missing, owned by the owner role): an extension such as
-    pgvector needs a superuser, so it is the administrator's step, never a migration's.
+    pgvector needs a superuser, or a managed service's administrator, so it is the administrator's step, never a migration's.
 
     ``allow_no_password=False`` (what the command line passes unless waived) refuses to create a password-less login."""
     passwords = passwords or {}
@@ -125,10 +125,28 @@ def bootstrap(conn: psycopg.Connection, vetted_schemas: Iterable[str] = (), pass
     if extensions := list(extensions):
         if bad := [e for e in extensions if not _SCHEMA.match(e)]:
             raise ValueError(f"not an extension name: {bad}")
+        _install_extensions(conn, extensions)
+    return made
+
+
+def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None:
+    """Schema ``ext``, owned by the owner role, and the extensions in it; nothing when all of them are there.
+
+    An administrator that is not a superuser holds only ADMIN on the role it created (PostgreSQL 16+), while creating a schema
+    for that role takes SET and creating in it takes INHERIT. It grants itself both for this one transaction, so no committed
+    state has the membership the catalog check refuses (37)."""
+    present = {r[0] for r in conn.execute("SELECT extname FROM pg_extension")}
+    if set(extensions) <= present and conn.execute("SELECT to_regnamespace('ext') IS NOT NULL").fetchone()[0]:
+        return
+    with conn.transaction():
+        borrow = not conn.execute("SELECT pg_has_role('pipeshub_owner', 'SET')").fetchone()[0]
+        if borrow:
+            conn.execute("GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE")
         conn.execute("CREATE SCHEMA IF NOT EXISTS ext AUTHORIZATION pipeshub_owner")
         for ext in extensions:
             conn.execute(sql.SQL("CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA ext").format(sql.Identifier(ext)))
-    return made
+        if borrow:     # only the grant made above: PostgreSQL's own ADMIN grant to the creator stays
+            conn.execute("REVOKE pipeshub_owner FROM CURRENT_USER GRANTED BY CURRENT_USER")
 
 
 def main(argv: list[str]) -> int:

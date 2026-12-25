@@ -1,0 +1,191 @@
+{{- include "pipeshub-ai.external.validate" . }}
+{{- if include "pipeshub-ai.external.postgres" . }}
+{{- $fullname := include "pipeshub-ai.fullname" . }}
+{{- $pg := .Values.postgresql }}
+{{- $p := $pg.external }}
+{{- $image := include "pipeshub-ai.image" (dict "image" (dict "repository" $pg.migrate.image.repository "tag" (required "postgresql.migrate.image.tag is required" ($pg.migrate.image.tag | default .Values.image.tag))) "global" .Values.global) }}
+{{- $hook := dict "helm.sh/hook" "pre-install,pre-upgrade" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{- if include "pipeshub-ai.networkPolicyEnabled" . }}
+# The migration job runs before the release's other objects and under a default-deny an earlier revision left.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-pg-migrate
+  labels:
+    {{- include "pipeshub-ai.labels" . | nindent 4 }}
+  annotations:
+    {{- toYaml (merge (dict "helm.sh/hook-weight" "-5") $hook) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pipeshub-ai.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: pg-migrate
+  policyTypes: [Ingress, Egress]
+  egress:
+    {{- include "pipeshub-ai.np.dnsEgress" . | nindent 4 }}
+    - ports:
+        - protocol: TCP
+          port: {{ $p.port | default 5432 }}
+---
+{{- end }}
+# Creates the roles (bootstrap) and applies the schema before the app is installed or upgraded. Idempotent.
+# Argo CD runs pre-install/pre-upgrade hooks as PreSync; Flux runs them as Helm does.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname }}-pg-migrate
+  labels:
+    {{- include "pipeshub-ai.labels" . | nindent 4 }}
+  annotations:
+    {{- toYaml (merge (dict "helm.sh/hook-weight" "0") $hook) | nindent 4 }}
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: {{ $pg.migrate.activeDeadlineSeconds | default 3600 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pipeshub-ai.labels" . | nindent 8 }}
+        app.kubernetes.io/component: pg-migrate
+    spec:
+      restartPolicy: Never
+      {{- include "pipeshub-ai.external.podPlacement" . | nindent 6 }}
+      # The release's ServiceAccount does not exist yet on a first install.
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if $pg.bootstrap.enabled }}
+      initContainers:
+        - name: bootstrap-roles
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy | default .Values.global.imagePullPolicy }}
+          command: ["python", "-m", "db.bootstrap_roles"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            {{- include "pipeshub-ai.external.secretEnv" (dict "name" "PG_ADMIN_PASSWORD" "secret" $pg.bootstrap.existingSecret "key" "admin-password") | nindent 12 }}
+            - name: PG_ADMIN_URL
+              value: {{ include "pipeshub-ai.external.pgUrl" (dict "root" . "user" $pg.bootstrap.adminUsername "var" "PG_ADMIN_PASSWORD") | quote }}
+            {{- range $role := list "node" "connectors" "indexing" "query" "kv" "jobs" "migrate" "backup" }}
+            {{- include "pipeshub-ai.external.secretEnv" (dict "name" (printf "PG_%s_PASSWORD" (upper $role)) "secret" $p.existingSecret "key" (printf "%s-password" $role)) | nindent 12 }}
+            {{- end }}
+            - name: PG_BOOTSTRAP_EXTENSIONS
+              value: "vector,pg_trgm,btree_gin"
+          volumeMounts:
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy | default .Values.global.imagePullPolicy }}
+          command: ["python", "-m", "db.migrate"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            {{- include "pipeshub-ai.external.secretEnv" (dict "name" "PG_MIGRATE_PASSWORD" "secret" $p.existingSecret "key" "migrate-password") | nindent 12 }}
+            - name: PG_MIGRATE_URL
+              value: {{ include "pipeshub-ai.external.pgUrl" (dict "root" . "scheme" "postgresql+psycopg" "user" "pipeshub_migrate" "var" "PG_MIGRATE_PASSWORD") | quote }}
+          resources:
+            {{- toYaml $pg.migrate.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
+      volumes:
+        {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
+{{- /* The maintenance processes Compose runs beside the app: vector partitions, count folding, purges. */}}
+{{- range $worker := list "placement" "fold" "upkeep" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-pg-{{ $worker }}
+  labels:
+    {{- include "pipeshub-ai.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: pg-{{ $worker }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "pipeshub-ai.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: pg-{{ $worker }}
+  template:
+    metadata:
+      labels:
+        {{- include "pipeshub-ai.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: pg-{{ $worker }}
+    spec:
+      automountServiceAccountToken: false
+      {{- include "pipeshub-ai.external.podPlacement" $ | nindent 6 }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ $worker }}
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy | default $.Values.global.imagePullPolicy }}
+          command: ["python", "-m", "db.maintain", {{ $worker | quote }}, "--watch"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            {{- if ne $worker "fold" }}
+            {{- include "pipeshub-ai.external.secretEnv" (dict "name" "PG_MIGRATE_PASSWORD" "secret" $p.existingSecret "key" "migrate-password") | nindent 12 }}
+            - name: PG_MIGRATE_URL
+              value: {{ include "pipeshub-ai.external.pgUrl" (dict "root" $ "scheme" "postgresql+psycopg" "user" "pipeshub_migrate" "var" "PG_MIGRATE_PASSWORD") | quote }}
+            {{- end }}
+            {{- include "pipeshub-ai.external.secretEnv" (dict "name" "PG_JOBS_PASSWORD" "secret" $p.existingSecret "key" "jobs-password") | nindent 12 }}
+            - name: PG_JOBS_URL
+              value: {{ include "pipeshub-ai.external.pgUrl" (dict "root" $ "user" "pipeshub_jobs" "var" "PG_JOBS_PASSWORD") | quote }}
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              memory: 64Mi
+          volumeMounts:
+            {{- include "pipeshub-ai.storeTlsMount" $ | nindent 12 }}
+      volumes:
+        {{- include "pipeshub-ai.storeTlsVolume" $ | nindent 8 }}
+{{- end }}
+{{- if include "pipeshub-ai.networkPolicyEnabled" . }}
+{{- range $component := list "main" "pg-placement" "pg-fold" "pg-upkeep" "parsing" }}
+{{- if or (ne $component "parsing") $.Values.parsing.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-{{ $component }}-to-postgres
+  labels:
+    {{- include "pipeshub-ai.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    {{- include "pipeshub-ai.np.component" (dict "root" $ "component" $component) | nindent 4 }}
+  policyTypes: [Egress]
+  egress:
+    {{- include "pipeshub-ai.np.dnsEgress" $ | nindent 4 }}
+    - ports:
+        - protocol: TCP
+          port: {{ $p.port | default 5432 }}
+        {{- if ($p.pooler).host }}
+        - protocol: TCP
+          port: {{ $p.pooler.port | default 6432 }}
+        {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

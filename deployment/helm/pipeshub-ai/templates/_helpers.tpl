@@ -265,7 +265,9 @@ Get the name of the secret containing MongoDB credentials
 Get the name of the secret containing Redis credentials
 */}}
 {{- define "pipeshub-ai.redisSecretName" -}}
-{{- if .Values.secretManagement.existingSecrets.enabled }}
+{{- if include "pipeshub-ai.external.redisSecret" . }}
+{{- include "pipeshub-ai.external.redisSecret" . }}
+{{- else if .Values.secretManagement.existingSecrets.enabled }}
 {{- .Values.secretManagement.existingSecrets.redisSecretName | default (include "pipeshub-ai.secretName" .) }}
 {{- else }}
 {{- printf "%s-secrets" (include "pipeshub-ai.fullname" .) }}
@@ -344,12 +346,12 @@ This helper is called during template rendering to fail fast with clear error me
     {{- end }}
     
     {{- /* Validate MongoDB credentials */ -}}
-    {{- if and .Values.mongodb.auth.enabled (not .Values.mongodb.auth.rootPassword) }}
+    {{- if and .Values.mongodb.auth.enabled (not .Values.mongodb.auth.rootPassword) (not (include "pipeshub-ai.external.mongodb" .)) (not (include "pipeshub-ai.external.postgres" .)) }}
       {{- fail "mongodb.auth.rootPassword is required when MongoDB auth is enabled. Set via --set mongodb.auth.rootPassword=<password>" }}
     {{- end }}
     
     {{- /* Validate Redis credentials */ -}}
-    {{- if and .Values.redis.auth.enabled (not .Values.redis.auth.password) }}
+    {{- if and .Values.redis.auth.enabled (not .Values.redis.auth.password) (not (include "pipeshub-ai.external.redisSecret" .)) (not (include "pipeshub-ai.external.postgres" .)) }}
       {{- fail "redis.auth.password is required when Redis auth is enabled. Set via --set redis.auth.password=<password>" }}
     {{- end }}
     
@@ -374,12 +376,14 @@ This helper is called during template rendering to fail fast with clear error me
     {{- end }}
 
     {{- /* Validate Qdrant API key */ -}}
+    {{- if not (or (include "pipeshub-ai.external.qdrant" .) (include "pipeshub-ai.external.postgres" .)) }}
     {{- $qdrantApiKey := include "pipeshub-ai.qdrantApiKey" . }}
     {{- if not $qdrantApiKey }}
       {{- fail "qdrant.apiKey is required. Set via --set qdrant.apiKey=\"$(openssl rand -hex 32)\" and keep it for later upgrades." }}
     {{- end }}
     {{- if has $qdrantApiKey (list "api_key" "your_qdrant_api_key" "your_qdrant_secret_api_key" "qdrant") }}
       {{- fail (printf "qdrant.apiKey must not use default placeholder '%s'. Set a secure key via --set qdrant.apiKey=\"$(openssl rand -hex 32)\"; see \"Qdrant API key\" in the chart README." $qdrantApiKey) }}
+    {{- end }}
     {{- end }}
   {{- end }}
 {{- else }}
@@ -768,6 +772,7 @@ pairing host with a cluster mode, used to render REDIS_HOST empty while
 REDIS_MODE=standalone, and the client then connected to localhost.
 */}}
 {{- define "pipeshub-ai.validateRedis" -}}
+{{- if not (include "pipeshub-ai.external.postgres" .) -}}
 {{- if and .Values.redis.builtin.enabled .Values.redis.external.enabled -}}
   {{- fail "redis.builtin.enabled and redis.external.enabled cannot both be true." -}}
 {{- end -}}
@@ -807,6 +812,7 @@ REDIS_MODE=standalone, and the client then connected to localhost.
     external endpoint.
   */ -}}
   {{- fail (printf "redis.mode=%s requires redis.external.enabled=true with redis.external.clusterEndpoints. The bundled Redis subchart is a replication deployment, not a Redis Cluster, so a cluster-mode client cannot connect to it. Use redis.mode=standalone with the bundled chart." (.Values.redis.mode | default "standalone")) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -1018,7 +1024,7 @@ mapping likewise renders, and the pod then waits forever on a key that the
 synced Secret never gets.
 */}}
 {{- define "pipeshub-ai.validateStores" -}}
-{{- if and (not .Values.neo4j.enabled) (not .Values.arango.enabled) -}}
+{{- if and (not .Values.neo4j.enabled) (not .Values.arango.enabled) (not (include "pipeshub-ai.external.neo4j" .)) (not (include "pipeshub-ai.external.postgres" .)) -}}
   {{- fail "No graph database is enabled. Set neo4j.enabled=true (default) or arango.enabled=true." -}}
 {{- end -}}
 {{- if and (eq (.Values.config.kvStoreType | default "redis") "etcd") (not .Values.etcd.enabled) -}}
@@ -1030,7 +1036,7 @@ synced Secret never gets.
 {{- if and .Values.mongodb.enabled .Values.mongodb.builtin.enabled -}}
   {{- fail "mongodb.enabled and mongodb.builtin.enabled cannot both be true. Use mongodb.enabled=true for the Bitnami subchart (existing installs) or mongodb.enabled=false and mongodb.builtin.enabled=true for the chart-owned replica set (new installs)." -}}
 {{- end -}}
-{{- if and (not .Values.mongodb.enabled) (not .Values.mongodb.builtin.enabled) -}}
+{{- if and (not .Values.mongodb.enabled) (not .Values.mongodb.builtin.enabled) (not (include "pipeshub-ai.external.mongodb" .)) (not (include "pipeshub-ai.external.postgres" .)) -}}
   {{- fail "MongoDB is not deployed. Set mongodb.enabled=true (Bitnami subchart) or mongodb.builtin.enabled=true (chart-owned replica set)." -}}
 {{- end -}}
 {{- /* The subchart's standalone PVC is dropped from the manifest once
@@ -1266,7 +1272,7 @@ component derives its own Redis ACL login from its key.
   valueFrom:
     secretKeyRef:
       name: {{ include "pipeshub-ai.redisSecretName" $root }}
-      key: redis-password
+      key: {{ if include "pipeshub-ai.external.redisSecret" $root }}{{ $ext.passwordKey | default "redis-password" }}{{ else }}redis-password{{ end }}
 - name: REDIS_URL
   value: "{{ get $redis "scheme" }}://:$(REDIS_PASSWORD)@{{ get $redis "target" }}"
 {{- else }}
@@ -2740,7 +2746,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: STALE_INDEXING_RECOVERY_INTERVAL_SECONDS
               value: {{ .Values.config.staleIndexingRecoveryIntervalSeconds | quote }}
             - name: KV_STORE_TYPE
-              value: {{ .Values.config.kvStoreType | quote }}
+              value: {{ ternary "postgres" .Values.config.kvStoreType (eq (include "pipeshub-ai.external.postgres" .) "true") | quote }}
             - name: ALLOWED_ORIGINS
               value: {{ .Values.config.allowedOrigins | quote }}
             - name: PIPESHUB_BLOCK_PRIVATE_ADDRESSES
@@ -2870,10 +2876,17 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: "true"
             {{- end }}
             {{- end }}
+            {{- if include "pipeshub-ai.external.neo4j" . }}
+            {{- include "pipeshub-ai.external.neo4jEnv" . | nindent 12 }}
+            {{- end }}
             
             # Message broker config
+            {{- if include "pipeshub-ai.external.postgres" . }}
+            {{- include "pipeshub-ai.external.postgresEnv" . | nindent 12 }}
+            {{- else }}
             - name: MESSAGE_BROKER
               value: {{ include "pipeshub-ai.brokerType" . | quote }}
+            {{- end }}
             - name: REDIS_STREAMS_MAXLEN
               value: {{ .Values.messageBroker.redisStreamsMaxLen | default "500000" | quote }}
             - name: REDIS_STREAMS_RETENTION_MODE
@@ -2883,7 +2896,9 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: FAIR_SCHEDULING_LANE_ASSIGNMENT
               value: {{ .Values.messageBroker.laneAssignment | default "assigned" | quote }}
 
-            {{- if eq (include "pipeshub-ai.brokerType" .) "kafka" }}
+            {{- if include "pipeshub-ai.external.kafka" . }}
+            {{- include "pipeshub-ai.external.kafkaEnv" . | nindent 12 }}
+            {{- else if eq (include "pipeshub-ai.brokerType" .) "kafka" }}
             - name: KAFKA_BROKERS
               value: "{{ include "pipeshub-ai.fullname" . }}-kafka:9092"
             {{- if include "pipeshub-ai.kafkaAuthEnabled" . }}
@@ -2903,7 +2918,9 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             {{- end }}
             {{- end }}
             
+            {{- if not (include "pipeshub-ai.external.postgres" .) }}
             {{- include "pipeshub-ai.redisEnv" . | nindent 12 }}
+            {{- end }}
             # Celery has no Redis Cluster transport; required when redis.mode
             # is not "standalone" (fails fast at startup otherwise).
             - name: CELERY_BROKER_URL
@@ -2912,6 +2929,9 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.celery.resultBackend | default "" | quote }}
             
             # MongoDB config
+            {{- if include "pipeshub-ai.external.mongodb" . }}
+            {{- include "pipeshub-ai.external.mongodbEnv" . | nindent 12 }}
+            {{- else if not (include "pipeshub-ai.external.postgres" .) }}
             {{- $isReplicaSet := eq (.Values.mongodb.architecture | default "standalone") "replicaset" }}
             {{- $mongoHost := ternary (printf "%s-mongodb-headless" .Release.Name) (printf "%s-mongodb" .Release.Name) $isReplicaSet }}
             {{- $mongoRsParam := ternary (printf "&replicaSet=%s" (.Values.mongodb.replicaSetName | default "rs0")) "" $isReplicaSet }}
@@ -2951,8 +2971,12 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             # REPLICA_SET_AVAILABLE=true and crash the API at first transaction.
             - name: REPLICA_SET_AVAILABLE
               value: {{ ternary "true" "false" $isReplicaSet | quote }}
+            {{- end }}
             
             # Qdrant config
+            {{- if include "pipeshub-ai.external.qdrant" . }}
+            {{- include "pipeshub-ai.external.qdrantEnv" . | nindent 12 }}
+            {{- else if not (include "pipeshub-ai.external.postgres" .) }}
             - name: QDRANT_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -2975,6 +2999,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             # index's size with it (docs/deployment/vector-db-sizing.md).
             - name: QDRANT_MEMORY_LIMIT
               value: {{ . | quote }}
+            {{- end }}
             {{- end }}
 
             # Vector DB collection layout. Only read on the first startup that

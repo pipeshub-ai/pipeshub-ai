@@ -340,7 +340,7 @@ kubectl exec <pod> -- sh -c 'grep "open files" /proc/1/limits'
 ## Message broker: Redis Streams or Kafka
 
 `messageBroker.type` is `redis` (Redis Streams on the Redis store, the default) or `kafka` (a Kafka StatefulSet and
-ZooKeeper), or `postgres` for the app's PostgreSQL runtime (nothing is deployed for it by this value); any other value is refused. The local preset (`values-local.yaml`, what
+ZooKeeper), or `postgres` for the app's PostgreSQL runtime (needs `postgresql.external`, see "External stores"); any other value is refused. The local preset (`values-local.yaml`, what
 `deployment/helm/local-setup-kind-cluster.sh` installs) uses Redis, so a local install runs no Kafka or ZooKeeper
 pods. To run Kafka there: `--set messageBroker.type=kafka` (the `kafka` and `zookeeper` sections of the preset then
 apply, and the kind script waits for them as well).
@@ -731,6 +731,116 @@ not rewritten, and keep the datatype they were created with. Set `vectorDb.autot
 autotuner never overrides it); `docs/deployment/upgrading-vector-storage.md` has the details. Size `qdrant.resources.limits.memory`
 from `docs/deployment/vector-db-sizing.md`; the chart passes it to the app as `QDRANT_MEMORY_LIMIT`, which the
 memory report and the layout autotuner (`docs/deployment/vector-storage-autotune.md`) compare the index with.
+
+## External stores
+
+Each store is bundled by default. To use one you run, turn the bundled one off, set its `external` block and give
+the chart a Secret you created; the chart renders no password for it.
+
+| Store | Set | Secret keys |
+| --- | --- | --- |
+| MongoDB | `mongodb.enabled=false`, `mongodb.builtin.enabled=false`, `mongodb.external.{enabled,existingSecret}` | `mongodb-uri` (the whole URI) |
+| Redis | `redis.enabled=false`, `redis.external.{enabled,host,existingSecret}`, `redis.auth.password=""` | `redis-password` |
+| Neo4j | `neo4j.enabled=false`, `neo4j.external.{enabled,uri,existingSecret}` | `neo4j-password` |
+| Qdrant | `qdrant.external.{enabled,host,existingSecret}` | `qdrant-api-key` |
+| Kafka | `messageBroker.type=kafka`, `kafka.external.{enabled,brokers,existingSecret}` | `username`, `password` |
+
+TLS: a private CA goes in `storeTls.ca` (one bundle, so put every private CA in it) with
+`neo4j.external.tls.enabled`, `qdrant.external.tls.enabled`, `redis.clientTls.enabled`, or, for MongoDB,
+`tls=true&tlsCAFile=/etc/pipeshub/store-tls/ca.crt` in the URI. External Kafka trusts the public CAs only.
+
+`neo4j.external.tls` and `qdrant.external.tls` need an application image newer than release 1.3.0, which reads the
+settings: set `image.tag` to such a build and add `external-store-tls` to `image.capabilities`. No release up to
+1.3.0 has it, and the chart refuses those. With an older image, a `neo4j+s://` URI still encrypts Neo4j with a
+public CA; there is no equivalent for Qdrant.
+
+With `networkPolicy.enabled`, a store whose address is inside `networkPolicy.clusterCidrs` needs a
+`networkPolicy.extraEgress` rule. The same is needed for any external store when
+`networkPolicy.appExternalEgress` is off or narrowed.
+
+Nothing copies data. Point a new install at external stores; for an existing release, move the data yourself
+first. Bundled StatefulSet volumes are kept when a store is turned off. A standalone subchart MongoDB claim is
+not, so the upgrade is refused until it is annotated `helm.sh/resource-policy=keep` (GitOps renderers cannot
+check this: annotate it before you sync). Moving a release from the chart's Kafka to an external one is refused.
+Redis, Neo4j and Qdrant are not refused: the new server starts empty, and Redis holds the stored configuration and
+queued events, so move those first.
+The app keeps the Kafka broker list it first stored, so changing `kafka.external.brokers` later has no effect.
+
+### Redis databases and Redis Cluster
+
+PipesHub keeps everything it puts in Redis in one logical database, 0 unless `REDIS_DB` says otherwise; the chart
+does not set it. `REDIS_DB` is deprecated, works only with `redis.mode=standalone` (another mode refuses to start),
+and the Redis vector store accepts only database 0. Use `redis.keyNamespace` to separate releases, with the limit
+in the Redis table below.
+
+Redis Cluster works with `redis.mode=cluster` and `redis.external.clusterEndpoints`, with two exceptions: Celery has
+no cluster transport, so `celery.brokerUrl` must name a non-cluster Redis (set `celery.resultBackend` to it too),
+and `VECTOR_DB_TYPE=redis` needs a standalone Redis. The project's cluster tests cover the Python services; the Node API is not tested against a live
+cluster by them.
+
+### PostgreSQL as the only store
+
+For a new install, on an application image newer than release 1.3.0. **No release up to 1.3.0 can run this way**, and
+the chart refuses them: build the application image and the migration image from the same checkout, push both, set
+`image.tag` to that build and add `postgres-only` to `image.capabilities`.
+
+The migration image is not published. Build it from the checkout `image.tag` was built from, and give it the same tag
+(`postgresql.migrate.image.tag` defaults to `image.tag`): a schema from another version can stop the app starting.
+
+The server is PostgreSQL 17 or 18 with the `vector`, `pg_trgm` and `btree_gin` extensions available.
+
+```bash
+docker build -t <registry>/pipeshub-ai:<tag> .
+docker build -f backend/db/Dockerfile -t <registry>/pipeshub-migrate:<tag> .
+# on the server: CREATE DATABASE pipeshub;
+kubectl create secret generic pg-roles $(for r in node connectors indexing query kv jobs migrate backup; do
+  printf -- '--from-literal=%s-password=%s ' "$r" "$(openssl rand -hex 24)"; done)
+kubectl create secret generic pg-admin --from-literal=admin-password=<administrator password>
+kubectl create secret generic pg-ca --from-file=ca.crt=<the server's CA bundle>
+```
+
+```yaml
+image:
+  repository: <registry>/pipeshub-ai
+  tag: <tag>
+  capabilities: "sandbox-broker,secret-key-file,agent-harness,postgres-only"
+messageBroker: {type: postgres}
+mongodb: {enabled: false}
+redis: {enabled: false}
+neo4j: {enabled: false}
+config: {sandboxMode: docker}   # or e2b, off; not broker
+postgresql:
+  external: {enabled: true, host: db.example.com, existingSecret: pg-roles}
+  bootstrap: {adminUsername: postgres, existingSecret: pg-admin}
+  migrate: {image: {repository: <registry>/pipeshub-migrate}}
+storeTls: {ca: {secretName: pg-ca}}
+```
+
+Connections are always TLS with the certificate and host name verified, so `storeTls.ca` is required, also for a
+public CA, and the server's certificate must name `postgresql.external.host`. A service whose certificate does not
+name the address you connect to (some name no IP address) cannot be used by that address.
+
+#### Database rights
+
+| Who | Needs |
+| --- | --- |
+| Administrator (`postgresql.bootstrap`) | A superuser, or `CREATEROLE`, `CREATEDB` and ownership of the `pipeshub` database, without `BYPASSRLS` or `REPLICATION`, plus the right to create the three extensions. Create the database as this user. |
+| Migration login (`pipeshub_migrate`, created by the bootstrap) | No superuser and no `CREATEROLE`. A member of `pipeshub_owner`, which gets `CREATE` on the database and `ADMIN` on the function-owner roles (`pipeshub_vetted_*`). |
+
+The bootstrap installs `vector`, `pg_trgm` and `btree_gin` into schema `ext` as the administrator; if your service
+has an extension allow-list, put all three on it. The migrations create the other schemas. With
+`bootstrap.enabled=false`, run `python -m db.bootstrap_roles` as the administrator with
+`PG_BOOTSTRAP_EXTENSIONS=vector,pg_trgm,btree_gin` before installing. The administrator case is tested against a
+local PostgreSQL with such a role, not against a managed service.
+
+The bootstrap creates a login with its password and never changes it afterwards: to rotate one, run `ALTER ROLE ...
+PASSWORD` on the server, update the Secret and restart the pods.
+
+A `pre-install,pre-upgrade` hook Job creates the roles and applies the schema before the app changes (Argo CD runs
+it as PreSync). Helm waits 5 minutes for hooks unless told otherwise, and the Job may take up to
+`postgresql.migrate.activeDeadlineSeconds`: pass `--timeout 60m` on an upgrade of a large database. The placement,
+fold and upkeep workers run as Deployments. Set `postgresql.external.pooler.host` to a PgBouncer in transaction mode
+for more connections. Backups are your server's.
 
 ## Secret Management Modes
 

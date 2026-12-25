@@ -181,28 +181,40 @@ policies are inert.
 
 ⚠️  Default passwords are in use! Please set secure passwords:
 
+  {{- if not (or (include "pipeshub-ai.external.mongodb" .) (include "pipeshub-ai.external.postgres" .)) }}
   MongoDB: --set mongodb.auth.rootPassword=<secure-password>
+  {{- end }}
+  {{- if not (or (include "pipeshub-ai.external.redisSecret" .) (include "pipeshub-ai.external.postgres" .)) }}
   Redis: --set redis.auth.password=<secure-password>
+  {{- end }}
   {{- if .Values.neo4j.enabled }}
   Neo4j: --set neo4j.auth.password=<secure-password>
   {{- end }}
   {{- if .Values.arango.enabled }}
   ArangoDB: --set arango.auth.rootPassword=<secure-password>
   {{- end }}
+  {{- if not (or (include "pipeshub-ai.external.qdrant" .) (include "pipeshub-ai.external.postgres" .)) }}
   Qdrant: --set qdrant.apiKey=$(openssl rand -hex 32)
+  {{- end }}
   App Secret: --set secretKey=$(openssl rand -hex 32)
 
 {{- end }}
 {{- end }}
 
+{{- if or (not (or (include "pipeshub-ai.external.postgres" .) (include "pipeshub-ai.external.mongodb" .))) (not (or (include "pipeshub-ai.external.postgres" .) (include "pipeshub-ai.external.redisSecret" .))) .Values.neo4j.enabled }}
 == DEFAULT CREDENTIALS ==
+
+{{- if not (or (include "pipeshub-ai.external.mongodb" .) (include "pipeshub-ai.external.postgres" .)) }}
 
 MongoDB:
   Username: {{ .Values.mongodb.auth.rootUser | default "root" }}
   Password: *** (set via --set mongodb.auth.rootPassword)
+{{- end }}
+{{- if not (or (include "pipeshub-ai.external.redisSecret" .) (include "pipeshub-ai.external.postgres" .)) }}
 
 Redis:
   Password: *** (set via --set redis.auth.password)
+{{- end }}
 
 {{- if .Values.neo4j.enabled }}
 
@@ -213,6 +225,7 @@ Neo4j:
             ({{ dig "limits" "memory" "unset" (.Values.neo4j.resources | default dict) }}) when the pod starts. The limit is required and must be
             at least 3977Mi; a smaller one stops the pod with the reason, and a release with no limit is refused.
 
+{{- end }}
 {{- end }}
 
 == NEXT STEPS ==

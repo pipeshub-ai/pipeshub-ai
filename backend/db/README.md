@@ -372,8 +372,9 @@ On a managed platform that cannot revoke the large-object functions, set `{"mana
 function rows become warnings (`kernel.rls_warnings`) and that one snapshot line is not compared.
 
 **An administrator that is not a superuser** (a managed service's master user: `LOGIN CREATEROLE CREATEDB`, no SUPERUSER,
-BYPASSRLS or REPLICATION) can run `db.bootstrap_roles` when it owns the database and the platform installs the extensions (`vector`,
-`pg_trgm`) into schema `ext` owned by `pipeshub_owner`. `kernel.bootstrap_admin()` names it: the database owner when it is such a role
+BYPASSRLS or REPLICATION) can run `db.bootstrap_roles` when it owns the database. With `PG_BOOTSTRAP_EXTENSIONS` it also installs those the
+service lets it create, holding `SET` and `INHERIT` on `pipeshub_owner` for that one transaction; otherwise the platform installs
+them (`vector`, `pg_trgm`) into schema `ext` owned by `pipeshub_owner`. `kernel.bootstrap_admin()` names it: the database owner when it is such a role
 (all of `LOGIN`, `CREATEROLE` and `CREATEDB`; none of SUPERUSER, BYPASSRLS and REPLICATION) and not one of ours or a predefined one
 (prefixes compared literally). Any other owner is not it and stays an actor: check 22 reports its BYPASSRLS, and check 41 reports
 the CREATEROLE, CREATEDB or REPLICATION it holds (for example an owner with CREATEROLE but no CREATEDB, or one that cannot log in). The checks treat the administrator as they treat the bootstrap superuser:

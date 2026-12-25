@@ -1,4 +1,4 @@
-{{- if eq (include "pipeshub-ai.brokerType" .) "kafka" }}
+{{- if and (eq (include "pipeshub-ai.brokerType" .) "kafka") (not (include "pipeshub-ai.external.kafka" .)) }}
 apiVersion: v1
 kind: Service
 metadata:
