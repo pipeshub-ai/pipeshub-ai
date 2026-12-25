@@ -60,8 +60,8 @@ __all__ = ["NotImplementedInPostgres", "PostgresGraphProvider", "unimplemented"]
 _MIXINS = (CodeGraphMixin, RecordsMixin, PropertySweepMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, PeopleMixin, OrganizationsMixin, IdentityMixin, PermissionsMixin, KbMixin, KbListingsMixin, KhBrowseMixin, KhListingMixin, SyncStateMixin, EntityMixin, EntityReadsMixin, EntityAccessMixin, TaxonomyMixin, LegacyMigrationMixin, ExplorerMixin, RecordFilterMixin, RecordIndexFeedMixin, ConnectorDeclarationsMixin, GraphImportMixin, CoreMixin)
 for _m in _MIXINS:
     instrument_org_methods(_m)  # the interface does it for methods a subclass defines itself, not for inherited ones
-    instrument_writers(_m)  # the kg registry's guard names the provider method that writes the graph
     stamp_generic_record_group_writes(_m)  # a generic write that sets a record's recordGroupId stamps the group's repoKey
+    instrument_writers(_m)  # the kg registry's guard names the provider method that writes the graph: outside the stamp, whose own write is that method's too
 
 
 class PostgresGraphProvider(*_MIXINS, PgBase, IGraphDBProvider):

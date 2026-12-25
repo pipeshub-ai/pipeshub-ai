@@ -2633,7 +2633,7 @@
     {
       "name": "DOCKER_PROXY_LOG_DRIVER",
       "kind": "env",
-      "reason": "address from main (#8809): the log driver the Docker policy proxy gives a sandbox container that asks for none (local; json-file in the Podman Compose file)"
+      "reason": "address from main (#8809): the log driver the Docker policy proxy's broker policy gives a sandbox container that asks for none (local; json-file in the Podman Compose file); its legacy policy always uses json-file"
     },
     {
       "name": "DOCKER_PROXY_TOKEN",
