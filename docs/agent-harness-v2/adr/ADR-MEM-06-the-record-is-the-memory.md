@@ -982,12 +982,28 @@ E3 and E8's change feed (the memory index's marks, which tell the projector what
   after (`changedContents`). A move or a link changes no content and is not marked. A person's erasure resets their
   partition even when nothing was left to erase, so a retry still resets.
 - **Every registry that writes parts takes the marks** (`createPartRegistry(marks)` in the parts binder, the
-  conversation erasure step and the person's erasure). The org's erasure deletes the feed's rows beside the registry's
+  conversation erasure step and the person's erasure). The argument is required: the org's erasure, which changes no
+  holder, passes `null`. The org's erasure deletes the feed's rows beside the registry's
   (`withMemoryParts`), as before.
 - Tested in the shared contract (`tests/stores/contract/memory-parts.contract.ts`, "durable index marks") on a MongoDB
   replica set and on PostgreSQL: a mark or a wake-up that is written and then fails leaves the registry, the feed and
   the outbox as they were, for a sync, a deleted conversation, a conversation erasure, memory-off and a person's
   erasure, and the retry marks it.
+  The same contract writes one person's conversations in parallel and checks that every write commits its own mark,
+  and checks that a person with nothing left to erase is still reset.
+- **Contention.** Every write that changes a person's contents now writes that person's feed row in its own
+  transaction, and a sync runs up to 100 conversations' writes in parallel. On a MongoDB replica set (mongo 7.0, one
+  member, one Node process, a loaded host) the review measured N parallel writes to one person's N conversations:
+
+  | N | put / memory-off / remove, no marks | with marks | failed |
+  | --- | --- | --- | --- |
+  | 10 | 82 / 25 / 44 ms | 259 / 166 / 162 ms | 0 |
+  | 50 | 154 / 74 / 106 ms | 1553 / 850 / 2189 ms | 0 |
+  | 100 | 157 / 61 / 122 ms | 3176 / 2013 / 2787 ms | 0 |
+
+  Every write committed, and the sequence ended at exactly 3N: conflicting writes retry, none is lost or doubled. A
+  burst of 100 delays its marks by seconds, against the day a lost mark used to wait. **Before B1 serves from the
+  index**, measure the same on PostgreSQL (where the writes queue on the row lock) and with two Node processes.
 
 ## Deviations
 

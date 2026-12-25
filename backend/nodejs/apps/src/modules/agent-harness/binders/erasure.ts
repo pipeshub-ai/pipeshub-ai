@@ -249,7 +249,7 @@ export function orgPrincipalErasers(deps: {
     },
     {
       store: 'agentMemoryParts',
-      eraseOrg: (orgId) => createPartRegistry().eraseOrg(orgId),
+      eraseOrg: (orgId) => createPartRegistry(null).eraseOrg(orgId),
     },
     {
       store: 'agentMemoryIndexFeed',

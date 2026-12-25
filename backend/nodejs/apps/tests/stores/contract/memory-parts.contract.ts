@@ -561,6 +561,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
           const seq = await feed.seq(w.org, partitionOf(w));
           await failed(failing.removeHolders(w.org, s));
           expect(await keysOf(w, s)).to.deep.equal(keys);
+          expect(await feed.seq(w.org, partitionOf(w))).to.equal(seq);
           expect(await marking.removeHolders(w.org, s)).to.equal(2);
           expect((await feed.since(w.org, partitionOf(w), seq, 10))?.contentKeys).to.deep.equal(keys);
         });
@@ -580,6 +581,32 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
           await syncWith(marking, w, s);
           expect((await registry.holdersOfSession(w.org, s)).map((h) => h.suspended)).to.deep.equal([true, true]);
           expect((await feed.since(w.org, partitionOf(w), seq, 10))?.contentKeys).to.deep.equal(keys);
+        });
+      });
+
+      it("a person's erasure resets their partition even when nothing of theirs is left to erase", async () => {
+        const w = world();
+        await w.as(async () => {
+          // An earlier erasure took the rows and its reset was lost: the retry finds nothing and must still reset.
+          expect(await marking.eraseAuthor(w.org, w.user)).to.equal(0);
+          expect(await feed.since(w.org, partitionOf(w), 0, 10)).to.equal(null);
+        });
+      });
+
+      it("parallel writes to one person's conversations each commit their own mark, and the feed names every content", async () => {
+        const w = world();
+        const n = 8;
+        await w.as(async () => {
+          const sessions: string[] = [];
+          for (let i = 0; i < n; i += 1) sessions.push(await open(w, {}, [[`question ${i}`, `answer ${i}`]]));
+          await Promise.all(sessions.map((s) => syncWith(marking, w, s)));
+          const keys = (await Promise.all(sessions.map((s) => keysOf(w, s)))).flat().sort();
+          expect(keys).to.have.length(2 * n);
+          expect(await feed.seq(w.org, partitionOf(w))).to.equal(n);
+          expect((await feed.since(w.org, partitionOf(w), 0, 100))?.contentKeys).to.deep.equal(keys);
+          expect(await Promise.all(sessions.map((s) => marking.removeHolders(w.org, s)))).to.deep.equal(sessions.map(() => 2));
+          expect(await feed.seq(w.org, partitionOf(w))).to.equal(2 * n);
+          expect((await feed.since(w.org, partitionOf(w), n, 100))?.contentKeys).to.deep.equal(keys);
         });
       });
 
