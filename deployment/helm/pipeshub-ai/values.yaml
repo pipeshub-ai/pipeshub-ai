@@ -1195,6 +1195,8 @@ storeTls:
 mongodb:
   # The subchart's own setting; read to recognise its workloads.
   nameOverride: ""
+  # Not supported (see allowRename above); read so that a claim it named is still protected.
+  fullnameOverride: ""
   # A MongoDB you run (chart README, "External stores"). Also set
   # mongodb.enabled=false and mongodb.builtin.enabled=false.
   external:

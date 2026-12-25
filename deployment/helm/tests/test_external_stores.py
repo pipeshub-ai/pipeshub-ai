@@ -446,7 +446,7 @@ class RefusalConditionsTest(SwitchingBase):
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn(value, refused.stderr)
                 self.assertNotIn("hunter2", refused.stderr + refused.stdout)
-        routing = helm(*NEO4J, "--set", "neo4j.external.uri=neo4j://g.example.com:7687?region=eu", chart=self.chart)
+        routing = helm(*NEO4J, "--set", "neo4j.external.uri=neo4j://g.example.com:7687?region=eu", *NEWER, chart=self.chart)
         self.assertEqual(routing.returncode, 0, routing.stderr)
 
     def test_a_number_for_a_secret_name_gets_a_plain_answer(self) -> None:
@@ -486,7 +486,7 @@ class RefusalConditionsTest(SwitchingBase):
         owned = ["--set", "probeClaim.metadata.annotations.meta\\.helm\\.sh/release-name=ci"]
         for setting, name in (("mongodb.nameOverride=docs", "ci-docs"), ("mongodb.fullnameOverride=olddb", "olddb")):
             with self.subTest(setting=setting):
-                claims = [d["metadata"]["name"] for d in render("--set", setting)
+                claims = [d["metadata"]["name"] for d in render("--set", setting, "--set", "mongodb.architecture=standalone")
                           if d["kind"] == "PersistentVolumeClaim" and d["metadata"]["name"] != "ci-pipeshub-ai"]
                 self.assertEqual(claims, [name])  # what the subchart itself names it
                 refused = self.upgrade(*MONGO, *owned, "--set", setting, "--set", f"probeClaim.metadata.name={name}")

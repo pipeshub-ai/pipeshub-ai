@@ -892,7 +892,7 @@ With `networkPolicy.enabled`, a store whose address is inside `networkPolicy.clu
 Nothing copies data. Point a new install at external stores; for an existing release, move the data yourself first,
 with nothing writing while you take the final copy:
 
-1. Scale the app's Deployments to 0 (`kubectl -n <namespace> scale deployment/<release>-pipeshub-ai --replicas=0`, and
+1. Scale the app's Deployments to 0 (`kubectl -n <namespace> scale "deployment/<release fullname>" --replicas=0`, and
    the same for parsing and any other worker Deployments you run), and pause any autoscaler on them. Leave the stores
    running.
 2. Copy each store you are moving.

@@ -32,11 +32,11 @@ a password or API key is never sent in the clear by omission. A neo4j+s:// URI b
 
 {{/* The name the MongoDB subchart gives its objects, the standalone claim included (its common.names.fullname). */}}
 {{- define "pipeshub-ai.mongodbName" -}}
-{{- $m := .Values.mongodb -}}
-{{- if $m.fullnameOverride -}}
-{{- $m.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- $bundled := .Values.mongodb -}}
+{{- if $bundled.fullnameOverride -}}
+{{- $bundled.fullnameOverride | trunc 63 | trimSuffix "-" -}}
 {{- else -}}
-{{- $name := default "mongodb" $m.nameOverride -}}
+{{- $name := default "mongodb" $bundled.nameOverride -}}
 {{- $release := regexReplaceAll "(-?[^a-z\\d\\-])+-?" (lower .Release.Name) "-" -}}
 {{- if contains $name $release -}}
 {{- $release | trunc 63 | trimSuffix "-" -}}
