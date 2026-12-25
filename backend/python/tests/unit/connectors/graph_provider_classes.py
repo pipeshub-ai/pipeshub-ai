@@ -16,6 +16,7 @@ A method added to the interface fails `test_every_provider_method_is_classified`
 """
 
 READS = frozenset("""
+    read_deletion_log get_records_changed_since get_connector_record_keys read_resolved_values
     count_version_time_pending get_version_time_pending_page page_records_for_version_time
     explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
     kh_pages_read_grants kh_refresh_plans kh_warm_classes kh_warm_flat_reads
@@ -25,6 +26,7 @@ READS = frozenset("""
     count_org_nodes
     sample_record_ids_in_group
     check_access check_agent_permission check_api_toolset_in_use check_collection_has_document check_connector_in_use
+    count_connector_records_by_status count_records_indexed_since
     check_connector_name_exists check_connector_name_uniqueness check_edge_exists check_mcp_instance_in_use
     check_record_access_with_details check_toolset_instance_in_use count_active_apps_by_type count_connector_instances_by_scope count_records_by_indexing_status
     count_kb_owners count_legacy_kb_record_groups count_nodes_by_filters filter_accessible_record_ids
@@ -56,7 +58,7 @@ READS = frozenset("""
     get_knowledge_hub_warm_samples get_legacy_kb_record_groups get_linked_records get_message_id_header_by_key
     get_named_entities_by_ids get_named_entities_for_record get_named_entity_date_spans get_named_entity_mentions_from_records
     get_named_entity_mentions_in_records get_named_entity_values_in_records get_neighbors_by_relationship_types
-    get_neighbors_for_nodes_by_relationship_types get_node_depths_batch get_node_relations_batch get_nodes_by_field_in
+    get_neighbors_for_nodes_by_relationship_types get_node_depths_batch get_node_relations_batch get_nodes_by_field_in get_nodes_to_compare_and_set
     get_nodes_by_field_prefix get_nodes_by_filters get_nodes_updated_since get_org_apps get_organization_record_reach get_organization_users get_page_token_db
     get_parent_record_ids_by_relation_type get_people_by_emails get_permitted_entity_records get_person_by_email get_person_by_source_key get_purgeable_trashed_records
     get_record_by_conversation_index get_record_by_external_id get_record_by_external_revision_id get_record_by_id
@@ -82,7 +84,7 @@ READS = frozenset("""
     get_extraction_waiting_page owed_copies_due owed_copies_for_revision stage_states_followers_due
     deterministic_edge_key transaction_memory_cap transaction_timeout_seconds
     get_record_group_organization get_record_organizations get_record_people get_records_people_summary
-    get_person_nodes get_record_query_candidates get_recent_record_keys get_record_query_rows get_role_carriers serves
+    get_person_nodes get_record_query_candidates get_recent_record_keys get_record_query_rows get_role_carriers get_connector_declarations serves
     list_sync_points list_trashed_records list_user_knowledge_bases max_edge_generation opens_explicit_transaction page_record_ids_by_type query_named_entities
     resolve_named_entity_redirects search_nodes_by_field_terms stage_state_org_for_virtual_record validate_folder_exists_in_kb validate_folder_for_upload
     validate_folder_in_kb
@@ -92,11 +94,13 @@ READS = frozenset("""
 
 HARMLESS = frozenset("""
     ensure_record_group_walk_index drop_record_group_walk_index
+    log_scope_deletion trim_deletion_log purge_deletion_log
+    write_resolved_values
     stamp_external_org_parents
     stamp_external_org_parents delete_unlinked_taxonomy_nodes relink_classified_departments
     delete_agent delete_agent_template update_agent update_agent_template
     add_named_entity_aliases add_taxonomy_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids
-    backfill_block_name_folded backfill_code_path_scope backfill_indexed_copy_flags backfill_role_carriers batch_create_entity_relations batch_create_user_app_edges
+    backfill_block_name_folded backfill_code_path_scope backfill_indexed_copy_flags backfill_role_carriers set_connector_declaration batch_create_entity_relations batch_create_user_app_edges
     batch_update_connector_status batch_update_team_member_roles batch_upsert_app_roles batch_upsert_app_users batch_upsert_orgs
     batch_upsert_people batch_upsert_user_groups begin_transaction bulk_get_entity_ids_by_email claim_push_record
     clear_named_entity_persist_retry clear_orphan_named_entity_marks clone_agent_template commit_transaction
@@ -144,6 +148,7 @@ STRUCTURAL = frozenset("""
 
 PATCH = frozenset("""
     batch_update_nodes batch_upsert_nodes compare_and_set_record_fields update_node update_node_fields_if update_nodes_if
+    compare_and_set_nodes
     update_node_fields_if_match update_node_if_match update_nodes_fields_if_match
     remove_nodes_by_field
 """.split())

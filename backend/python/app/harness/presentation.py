@@ -611,18 +611,25 @@ class PipesHubPresenter:
         if clarifying is not None:
             intent, questions, card = clarifying
             return await self._clarify(intent, questions, label=label, integrity=integrity, card=card)
+        stopped = ending.outcome == "stopped"
+        if (
+            # A model call failed: legacy had opened its (empty) text part, which the error answer then replaces.
+            (ending.outcome == "error" and ending.error_type != MAX_TURNS_EXCEEDED)
+            # Stopped mid-call: legacy writes the streamed text into the message that
+            # was streaming, so the turns the user saw complete keep theirs (UX3).
+            or (stopped and ending.answer is not None)
+            # The last text is an answer the person went on from: what the run ends with comes after it, unless it is
+            # that answer given again. (A stop with no text of its own overwrites none.)
+            or (
+                ending.outcome == "answered"
+                and _message_followed_answer(ending)
+                and final_text.strip() != ending.texts[-1].strip()
+            )
+        ):
+            collector.parts.append({"type": "text", "content": "", "runId": run_id})  # type: ignore[arg-type]
         if ending.outcome == "error":
-            if ending.error_type != MAX_TURNS_EXCEEDED:
-                # A model call failed: legacy had opened its (empty) text part,
-                # which the error answer then replaces.
-                collector.parts.append({"type": "text", "content": "", "runId": run_id})  # type: ignore[arg-type]
             completion = _error_answer(collector, ending.error_type)
         else:
-            stopped = ending.outcome == "stopped"
-            if stopped and ending.answer is not None:
-                # Stopped mid-call: legacy writes the streamed text into the message that
-                # was streaming, so the turns the user saw complete keep theirs (UX3).
-                collector.parts.append({"type": "text", "content": "", "runId": run_id})  # type: ignore[arg-type]
             finalizer = AnswerFinalizer(context, CitationCollector(context))
             completion = await finalizer.run(
                 agent_success=True,
@@ -813,6 +820,19 @@ def _joined_texts(ending: RunEnding) -> list[str]:
             joined.append(text)
         continues = truncated and not tools
     return joined
+
+
+def _message_followed_answer(ending: RunEnding) -> bool:
+    """Whether the run's last text is an answer (no tool call beside it) and the run took a message after it."""
+    if not ending.texts or not ending.texts[-1].strip():
+        return False
+    took = False
+    for event in reversed(ending.events):
+        if event.type == "input.consumed":
+            took = True
+        elif event.type == "model.response":
+            return took and not event.data.get("toolCalls")
+    return False
 
 
 def question_asked(call_id: str, status: str, tool_data: Any) -> dict[str, Any]:  # noqa: ANN401 - the card's payload

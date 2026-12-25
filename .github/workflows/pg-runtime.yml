@@ -38,12 +38,23 @@ on:
       - 'backend/python/tests/support/repurge_window.py'
       - 'backend/python/tests/support/plan_gate.py'
       - 'backend/python/app/services/redis/**'
+      # The token refresh switch-off and the scan that finishes it, and their twins on PostgreSQL
+      # (graph_db/postgres/test_connector_off_twin.py and the scan's own tests).
+      - 'backend/python/app/**/token_service/**'
+      - 'backend/python/tests/integration/graph_db/connector_off_twin_support.py'
+      - 'backend/python/**/*token_refresh_scan_support.py'
       - 'backend/python/app/services/cache/**'
       - 'backend/python/app/config/**'
       - 'backend/python/tests/integration/db/**'
       - 'backend/python/tests/integration/pg_runtime/**'
       - 'backend/python/tests/integration/pg_fault/**'
       - 'backend/python/app/services/graph_db/postgres/**'
+      # The capture feed the graph copy reads (graph_db/postgres/test_capture_feed_pg.py).
+      - 'backend/python/app/services/graph_db/capture/**'
+      # Memory's chat nodes in its own graph collection (tests/integration/graph_db/*memory_chat_nodes*).
+      - 'backend/python/app/harness/memory_graph.py'
+      - 'backend/python/app/services/graph_db/memory_collections.py'
+      - 'backend/python/tests/integration/graph_db/memory_chat_nodes_contract.py'
       # The statement runner and the graph call metrics it reports to (graph_db/postgres/test_graph_call_metrics_pg.py).
       - 'backend/python/app/core/db/**'
       - 'backend/python/app/utils/graph_call_metrics.py'
@@ -88,6 +99,8 @@ on:
       - 'backend/python/tests/integration/graph_db/app_level_reach_support.py'
       - 'backend/python/tests/support/vrid_release_world.py'
       - 'backend/python/app/modules/indexing/taxonomy_cleanup.py'
+      # The read-time connector-off filter runs against the PostgreSQL graph in graph_db/postgres/test_connector_off_filter_pg.py.
+      - 'backend/python/app/modules/indexing/connector_off_events.py'
       - 'backend/python/app/modules/transformers/graphdb.py'
       - 'backend/python/tests/support/unindex_world.py'
       - 'backend/python/app/models/entities.py'
@@ -113,6 +126,13 @@ on:
       - 'backend/python/tests/integration/graph_db/agent_people_support.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # postgres/test_record_parent_twins_pg.py and test_record_depth_twins_pg.py: what a reader is told of a file under folders they cannot read
+      - 'backend/python/tests/integration/graph_permissions/connectors/record_parent_twins.py'
+      - 'backend/python/tests/integration/graph_permissions/connectors/record_depth_twins.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/location.py'
+      - 'backend/python/app/api/record_parents.py'
+      - 'backend/python/app/connectors/api/router.py'
+      - 'backend/python/app/api/routes/search.py'
       # postgres/test_records_matching.py: get_record_ids_matching held to the reference model
       - 'backend/python/tests/integration/graph_db/records_matching_support.py'
       # postgres/test_search_under_filters.py: the search scope's golden parity and search, grep and titles end to end
@@ -170,6 +190,10 @@ on:
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_accessible_containers_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
+      # The deletion log and claim write suites on PostgreSQL (shard 4), and the attribute code the claim writes go through.
+      - 'backend/python/tests/integration/graph_db/test_deletion_log_real_backends.py'
+      - 'backend/python/tests/integration/graph_db/test_claim_writes_real_backends.py'
+      - 'backend/python/app/modules/attributes/**'
       # postgres/test_drupal_wiki_access.py drives the connector through drupal_wiki_world.py.
       - 'backend/python/tests/integration/graph_db/drupal_wiki_world.py'
       - 'backend/python/app/connectors/sources/drupal_wiki/**'
@@ -271,12 +295,12 @@ jobs:
         # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 5 and nowhere else, whatever the durations say, and shard-times
         # expects exactly these legs (expected_legs); scripts/test_pg_runtime_shards.py holds the three together. The failures seen on 17 alone were in
         # those gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12}]' || '[]') }}
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12},{"pg":"17","shard":13}]' || '[]') }}
         pg: ['17', '18']
         # Every shard runs the same command with its own number. scripts/pg_runtime_shards.py (a pytest plugin, --pg-shard) splits
         # tests/integration/graph_db/postgres by the per-test seconds in scripts/pg_runtime_shard_durations.json, so no file or test is
         # named here and a new test needs no entry. SHARDS there is this list's length (scripts/test_pg_runtime_shards.py checks).
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
@@ -432,6 +456,19 @@ jobs:
           python -m pytest "${lic[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/licence-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/licence-junit.xml" --collected "$RUNNER_TEMP/licence.collected"
 
+      # The deletion log and claim write suites run once on each graph store: backend-matrix.yml runs their Neo4j and ArangoDB cases,
+      # this their PostgreSQL ones. About two minutes, counted in SHARD_EXTRA_SECONDS (scripts/pg_runtime_shards.py).
+      - name: PostgreSQL deletion log and claim write suites
+        if: ${{ matrix.shard == 4 }}
+        working-directory: backend/python
+        run: |
+          PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
+          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_claims)"
+          sel=(tests/integration/graph_db/test_deletion_log_real_backends.py tests/integration/graph_db/test_claim_writes_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/claims.collected" "${sel[@]}"
+          python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/claims-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/claims-junit.xml" --collected "$RUNNER_TEMP/claims.collected"
+
       # Per-test times of this shard: the input of the shard plan (scripts/pg_runtime_shards.py report).
       - name: Upload test timings
         if: ${{ !cancelled() }}
@@ -462,7 +499,8 @@ jobs:
             reports+=("$RUNNER_TEMP/py-db-junit.xml" "$RUNNER_TEMP/py-runtime-junit.xml")
             collected+=(--collected "$RUNNER_TEMP/py-db.collected" --collected "$RUNNER_TEMP/py-runtime.collected")
           fi
-          python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}"
+          # The Knowledge Hub placement gap is a strict xfail that raises only PlacementMismatch: it ran, so it passes; a skip there still fails.
+          python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}" --allow-xfail 'test_record_parent_twins_pg::'
 
   # Every graph case runs in exactly one shard. It collects the folder and every shard (a few minutes), so it is a job of its own:
   # in a shard's job it ran after the tests and the job timeout cut it off (python (17, 4) was cancelled after all its tests passed).

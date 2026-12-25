@@ -38,7 +38,7 @@ from app.core.db import (
 )
 from app.core.db import capabilities as caps
 from app.core.db.pool import PooledConnection
-from app.core.db.uow import OrgLimits, Tx
+from app.core.db.uow import OrgLimits, Tx, database_key, pin_profile_epoch
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -129,7 +129,7 @@ def test_write_prologue_references_the_fence_output_in_the_outer_select() -> Non
     from app.core.db import uow
 
     outer = uow.PROLOGUE_WRITE.split("FROM pre")[0]
-    assert "s.fence" in outer and "kernel.assert_profile_epoch($8) AS fence" in uow.PROLOGUE_WRITE
+    assert "s.fence" in outer and "kernel.assert_profile_epoch($9) AS fence" in uow.PROLOGUE_WRITE
     # the org is set in the materialized pre, which the fence's subquery reads, so it is set before the fence runs
     pre = uow.PROLOGUE_WRITE.split("SELECT pre.r")[0]
     assert "MATERIALIZED" in pre and "set_config('app.org_id', $2, true) AS org" in pre
@@ -141,6 +141,71 @@ def test_every_prologue_turns_jit_off_for_its_unit() -> None:
     from app.core.db import uow
 
     assert all("set_config('jit', 'off', true)" in p for p in (uow.PROLOGUE_READ, uow.PROLOGUE_WRITE))
+
+
+def test_every_prologue_sets_the_attr_rev_switch_for_its_unit() -> None:
+    from app.core.db import uow
+
+    assert all("set_config('pipeshub.attr_rev_write', $8, true)" in p for p in (uow.PROLOGUE_READ, uow.PROLOGUE_WRITE))
+
+
+@pytest.mark.parametrize(("switch", "value"), [(False, "off"), (True, "on")])
+async def test_the_prologue_gives_the_unit_the_code_switch(monkeypatch: pytest.MonkeyPatch, switch: bool, value: str) -> None:
+    from app.core.db import uow
+    from app.services.graph_db import attr_rev
+
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", switch)
+    sent: list[tuple] = []
+
+    class Con:
+        async def fetchrow(self, sql: str, *args: object) -> dict:
+            sent.append((sql, args))
+            return {"r": "none", "started": None}
+
+    db = _db()
+    db.profile_epoch = 7
+    await db._prologue(Con(), _tx(), "pipeshub_query", "org", "r", 1000, 100, None, write=True, custom_plan=False)  # type: ignore[arg-type]
+    sql, args = sent[0]
+    assert sql == uow.PROLOGUE_WRITE and args[7] == value and args[8] == 7
+
+
+class _ReleaseTx:
+    def __init__(self, here: str | None, defaults: list[str] | None) -> None:
+        self.row = {"here": here, "defaults": defaults}
+
+    async def fetchrow(self, sql: str, *args: object) -> dict:
+        assert "pipeshub:kernel.release_settings" in sql
+        return self.row
+
+
+@pytest.mark.parametrize(("switch", "here", "defaults", "refused"), [
+    (False, "off", None, False),
+    (True, "on", None, False),
+    (True, "on", ["pipeshub.attr_rev_write=on"], False),
+    (False, "on", None, False),                                 # off: nothing is checked, every unit sets 'off' itself
+    (False, "off", ["pipeshub.attr_rev_write=on"], False),
+    (True, "on", ["pipeshub.attr_rev_write=off"], True),        # the database's or the login's default says otherwise
+    (True, "off", None, True),                                  # the unit did not get the switch
+    (True, None, None, True),
+])
+async def test_start_refuses_a_database_whose_attr_rev_setting_disagrees_with_the_code(
+        monkeypatch: pytest.MonkeyPatch, switch: bool, here: str | None, defaults: list[str] | None, refused: bool) -> None:
+    from app.core.db import uow
+    from app.services.graph_db import attr_rev
+
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", switch)
+    check = uow._check_release_settings(_ReleaseTx(here, defaults))  # type: ignore[arg-type]
+    if refused:
+        with pytest.raises(DbConfigError, match="attr_rev_write"):
+            await check
+    else:
+        await check
+
+
+def test_the_startup_check_reads_only_the_database_and_login_defaults() -> None:
+    from app.core.db import uow
+
+    assert "s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = session_user))" in uow.RELEASE_SETTINGS_SQL
 
 
 def test_request_id_is_sanitised() -> None:
@@ -856,7 +921,7 @@ def _side_db(monkeypatch: pytest.MonkeyPatch) -> tuple[KernelDB, list[_FakePool]
 
 
 class _StopAtFirstUnit(_FakePool):
-    async def acquire(self, **_k: object) -> object:
+    def acquire(self, **_k: object) -> object:
         raise _Stop
 
 
@@ -1142,10 +1207,13 @@ async def test_a_unit_cancelled_during_the_ping_drops_that_connection() -> None:
 
 async def test_the_idle_ping_and_its_replacement_stay_within_the_wait_for_a_connection() -> None:
     """``pool_wait_ms`` bounds getting a connection, ping and replacement included: past it the held one is dropped (PoolTimeout)."""
+    waits: list[float] = []
+
     class _SlowPing(_Idle):
         async def fetchval(self, sql: str, *args: object, timeout: float | None = None) -> object:
             if timeout is not None:
                 self.pinged += 1
+                waits.append(timeout)
                 await asyncio.sleep(timeout)  # no reply: asyncpg gives up after the timeout it was given
                 raise TimeoutError
             return await super().fetchval(sql, *args)
@@ -1154,11 +1222,11 @@ async def test_the_idle_ping_and_its_replacement_stay_within_the_wait_for_a_conn
     db._home_loop = asyncio.get_running_loop()
     old, fresh = _SlowPing(181, answers=False), _Idle(0, answers=True)
     db._pool = _TwoConnections(old, fresh)
-    t0 = time.monotonic()
     with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(PoolTimeout):
         async with db.uow(pool_wait_ms=100) as tx:
             await tx.fetchval("SELECT 2")
-    assert time.monotonic() - t0 < 0.5 and (old.pinged, old.terminated) == (1, 1) and fresh.ran == []
+    assert len(waits) == 1 and waits[0] <= 0.1               # the ping got no more than what was left of pool_wait_ms
+    assert (old.pinged, old.terminated) == (1, 1) and fresh.ran == []
 
 
 class _LateReply(_Idle):
@@ -1676,3 +1744,55 @@ def test_the_reserved_lane_reaches_the_named_database_as_the_same_login(monkeypa
     monkeypatch.setenv("PG_CORE_URL", dsn)
     monkeypatch.setenv("PG_RESERVED_DATABASE", database)
     assert DbConfig.from_env("query").reserved_dsn == want
+
+
+def test_a_process_pins_each_databases_profile_epoch_and_refuses_another() -> None:
+    """A database opened after a profile switch, on any loop or thread, must not write at the new epoch: the process restarts."""
+    assert pin_profile_epoch(("core", 1), 7) == 7
+    assert pin_profile_epoch(("core", 1), 7) == 7
+    with pytest.raises(ProfileEpochMismatch, match="moved from epoch 7 to 8 after this process started: restart it"):
+        pin_profile_epoch(("core", 1), 8)
+    assert pin_profile_epoch(("vectors", 1), 3) == 3          # another database has an epoch of its own
+    with pytest.raises(ProfileEpochMismatch):
+        pin_profile_epoch(("vectors", 1), 4)
+
+
+@pytest.mark.parametrize(("may", "key", "statements"), [(True, ("pipeshub", 7722), 2), (False, ("pipeshub", None), 1)])
+async def test_the_database_key_is_the_name_and_cluster_and_the_name_alone_where_the_cluster_is_not_readable(may, key, statements) -> None:
+    # pg_control_system() taken away from the login must not fail the start: the statement that runs it is not sent
+    from unittest.mock import AsyncMock
+    tx = SimpleNamespace(fetchrow=AsyncMock(return_value={"name": "pipeshub", "may": may}), fetchval=AsyncMock(return_value=7722))
+    assert await database_key(tx) == key
+    assert tx.fetchrow.await_count + tx.fetchval.await_count == statements
+
+
+def _login_on(name: str, cluster: int, *, may: bool) -> SimpleNamespace:
+    """A transaction on database ``name`` of cluster ``cluster`` whose role may (or may not) read the cluster's identifier."""
+    from unittest.mock import AsyncMock
+    return SimpleNamespace(fetchrow=AsyncMock(return_value={"name": name, "may": may}), fetchval=AsyncMock(return_value=cluster))
+
+
+@pytest.mark.parametrize("first_may", [True, False])
+async def test_a_grant_or_revoke_between_two_starts_does_not_give_one_database_a_second_pin(first_may) -> None:
+    # EXECUTE on pg_control_system() changes between two starts: the second start must still be held to the first one's epoch
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=first_may)), 1) == 1
+    with pytest.raises(ProfileEpochMismatch, match="moved from epoch 1 to 2"):
+        pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=not first_may)), 2)
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=not first_may)), 1) == 1   # nothing moved: it starts
+
+
+async def test_databases_of_one_name_on_two_known_clusters_keep_their_own_epochs() -> None:
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 1, may=True)), 2) == 2
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 5) == 5
+    with pytest.raises(ProfileEpochMismatch):
+        pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 6)
+
+
+async def test_a_database_whose_cluster_is_unknown_is_held_to_every_pin_of_its_name() -> None:
+    # it may be either database of that name: refused unless it matches both, never admitted on a guess
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 1, may=True)), 2) == 2
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 5) == 5
+    for epoch in (2, 5):
+        with pytest.raises(ProfileEpochMismatch):
+            pin_profile_epoch(await database_key(_login_on("pipeshub", 3, may=False)), epoch)
+    assert pin_profile_epoch(await database_key(_login_on("other", 3, may=False)), 9) == 9         # another name is another database

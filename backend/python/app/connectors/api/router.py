@@ -83,6 +83,7 @@ from app.api.middlewares.request_log import (
     mark_request_failure,
 )
 from app.api.middlewares.token_policy import has_service_scope
+from app.api.record_parents import hide_record_parents_from_reader
 from app.api.request_body import read_json_object, text_field
 from app.config import file_types
 from app.config.configuration_service import (
@@ -122,6 +123,7 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
     action_items_json,
     dispose_connector,
+    init_connector,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
@@ -188,6 +190,7 @@ from app.connectors.core.registry.folder_scope import (
 from app.connectors.core.registry.sync_field_validation import (
     sync_custom_field_problems,
 )
+from app.connectors.core.sync.progress_view import build_progress_view
 from app.connectors.core.sync.sync_coordinator import (
     connector_processes,
     get_coordinator,
@@ -227,6 +230,7 @@ from app.connectors.services.vector_store_rebuild import (
 from app.connectors.sources.atlassian.core.auth_fields import (
     apply_confluence_jira_scope,
 )
+from app.core import org_context
 from app.core.org_context import bound_org_id, current_org_id, system
 from app.core.org_jobs import for_each_org, of_org
 from app.core.signed_url import SIGNED_URL_PURPOSE, SignedUrlHandler
@@ -264,8 +268,9 @@ from app.models.entities import (
     LifecycleStatus,
     Record,
     RecordType,
+    answered_link,
     deserialize_artifact_versions,
-    shown_weburl,
+    learn_app_types,
 )
 from app.modules.authz.chat_content_access import (
     SERVED_VERSION,
@@ -299,7 +304,7 @@ from app.services.graph_db.common.app_visibility import (
     RECORDS_WHEN_OFF_VALUES,
     records_when_off,
 )
-from app.services.graph_db.common.utils import api_record, org_id_from_app_edge
+from app.services.graph_db.common.utils import org_id_from_app_edge, shown_api_record
 from app.services.graph_db.conditions import EQ, IS_TRUE, NOT_TRUE, Cond
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -346,7 +351,7 @@ from app.utils.egress_ips import get_egress_ips
 from app.utils.email_domain import domain_from_email
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
-from app.utils.fetch_full_record import _fetch_multiple_records_impl, storage_failed
+from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.filename_utils import upload_extension
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
@@ -389,6 +394,7 @@ from app.utils.user_lookup import (
     get_user_or_503,
     raise_if_unavailable,
     read_or_503,
+    refuse_failed_record_read,
 )
 from app.utils.user_messages import (
     DATABASE_UNREACHABLE,
@@ -1354,12 +1360,12 @@ async def _publication_raw_read(
         raise denied
 
 
-def _published_record_details(record_id: str, doc: dict | None) -> dict:
+async def _published_record_details(record_id: str, doc: dict | None) -> dict:
     """The details answer for a record a live ``full`` publication discloses to a reader without access of their
     own (H2): the record, read-only through the publication; the KB, folder and metadata are its owners' view."""
     if not doc:
         raise HTTPException(status_code=404, detail="You do not have access to this record")
-    record = {key: value for key, value in api_record(doc).items() if key not in ("_key", "_id", "_rev")}
+    record = {key: value for key, value in (await shown_api_record(doc)).items() if key not in ("_key", "_id", "_rev")}
     record["id"] = doc.get("_key") or doc.get("id") or record_id
     return {
         "record": {
@@ -3006,7 +3012,13 @@ async def get_record_by_id(
             # still owed is read first by its connector's next run.
             await note_version_time_demand([doc])
         if not has_access:
-            return _published_record_details(record_id, doc)
+            published = await _published_record_details(record_id, doc)
+            await hide_record_parents_from_reader(graph_provider, org_id, user_id, published)
+            return published
+        # The reader's own answer first: the limit then narrows it, and never sees a parent it did not judge.
+        await hide_record_parents_from_reader(
+            graph_provider, org_id, user_id, has_access, containers=("knowledgeBase", "folder"),
+        )
         await hide_record_parents_outside_connection(
             request, graph_provider, org_id, user_id, has_access, containers=("knowledgeBase", "folder"),
         )
@@ -3015,7 +3027,7 @@ async def get_record_by_id(
         if isinstance(record, dict):
             if isinstance(served, int):
                 record = await _record_as_of(graph_provider, record, served)
-            has_access["record"] = {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **api_record(record)}
+            has_access["record"] = {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **(await shown_api_record(record))}
         has_access["stageStates"] = await _stage_states_of(graph_provider, record)
         return has_access
     except HTTPException:
@@ -3100,8 +3112,7 @@ async def get_record_content(
             preparing = unindexed.get("preparing")
             body = {"content": f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=preparing, waited=unindexed.get('waited'))}"}
             return {**body, "preparing": True} if preparing == "waiting" else body
-        if storage_failed(result, record_id):
-            raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to fetch record content")
+        refuse_failed_record_read(result, record_id)
         return {"content": "No record found"}
 
     try:
@@ -3343,6 +3354,7 @@ async def _named_root_view(
     root, every record of the apps wholly inside the limit, leaves out the
     folders and files it names."""
     named = await named_inside_connection(request, graph_provider, org_id, user_id)
+    await learn_app_types(graph_provider, [node.doc.get("connectorId") for node in named])
     rows = [
         NodeRow(
             id=node.id,
@@ -3353,7 +3365,10 @@ async def _named_root_view(
             is_record=node.node_type in ("record", "folder"),
             has_children=node.node_type != "record",
             detail=None,
-            web_url=shown_weburl(node.doc),
+            web_url=answered_link(
+                node.doc.get("webUrl"), node.doc.get("hideWeburl"), node.doc.get("connectorName"), node.id,
+                connector_id=node.doc.get("connectorId"), is_record=node.node_type in ("record", "folder"),
+            ),
             indexing_status=node.doc.get("indexingStatus"),
             source_created_at=node.created_at,
             source_modified_at=node.updated_at,
@@ -4002,6 +4017,32 @@ async def get_connector_stats_endpoint(
         logger.error(f"Error getting connector stats: {str(e)}")
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("load connector activity")) from e
 
+@router.get("/api/v1/progress", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
+async def get_connector_progress_endpoint(
+    request: Request,
+    connector_id: str,
+    detail: Literal["summary", "full"] = "summary",
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+) -> dict[str, Any]:
+    """What a connector or collection is doing: the running sync, its last runs, and indexing."""
+    logger = request.app.container.logger()
+    try:
+        org_id = org_context.current_org_id()
+        await authorize_connector_stats(
+            request, graph_provider, request.app.state.connector_registry, connector_id, org_id
+        )
+        view = await build_progress_view(graph_provider, org_id, connector_id, detail=detail)
+        if view is None:
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=f"Connector {connector_id} not found")
+        return {"success": True, "data": view}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting connector progress: {str(e)}")
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("load connector progress")
+        ) from e
+
 @router.post(
     "/api/v1/record-groups/{record_group_id}/reindex",
     dependencies=[
@@ -4330,14 +4371,9 @@ async def reindex_connector(
             if app_doc and app_doc.get("type") == Connectors.KNOWLEDGE_BASE.value:
                 # This is a KB collection, check KB permissions
                 user = await get_user_or_503(graph_provider, user_id)
-                if not user:
-                    raise HTTPException(
-                        status_code=404,
-                        detail=f"User not found for user_id: {user_id}",
-                    )
-                user_key = user.get("_key")
-                
-                user_role = await graph_provider.get_user_kb_permission(connector_id, user_key, org_id=org_id)
+                user_role = user and await graph_provider.get_user_kb_permission(
+                    connector_id, user.get("_key"), org_id=org_id
+                )
                 if user_role in ("OWNER", "WRITER", "READER"):
                     # Build minimal instance dict from app doc to continue
                     instance = {
@@ -4345,10 +4381,10 @@ async def reindex_connector(
                         "isActive": app_doc.get("isActive", False),
                         "name": app_doc.get("name", connector_id),
                     }
-                else:
+                elif user_role:
                     raise HTTPException(
                         status_code=403,
-                        detail=f"Insufficient KB permissions for connector {connector_id}. Required: OWNER, WRITER, or READER",
+                        detail="Insufficient KB permissions. Required: OWNER, WRITER, or READER",
                     )
         
         if not instance:
@@ -8936,7 +8972,9 @@ async def handle_oauth_callback(
             updates=updates,
             user_id=user_id,
             org_id=org_id,
-            is_admin=is_admin
+            is_admin=is_admin,
+            # A notice still owed for the revoked sign-in this replaces would tell its owner it is off after they signed in.
+            unset=(ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT,),
         ):
             raise OAuthStoreUnavailableError("The connector's sign-in could not be recorded")
         await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
@@ -10011,7 +10049,7 @@ async def _build_and_store_connector(
         # Initialize connector
         logger.info(f"Calling init() for connector {connector_id}")
         try:
-            is_initialized = await connector.init()
+            is_initialized = await init_connector(connector)
         except Exception as init_error:
             # A half-initialised connector can own open clients (e.g. an HTTP session).
             with contextlib.suppress(Exception):
@@ -10076,6 +10114,7 @@ async def _build_and_store_connector(
                 org_id=org_id,
                 is_admin=is_admin,
                 raise_on_error=True,
+                unset=(ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT,),  # as the OAuth sign-in: no late notice of the old one
             )
         except Exception:
             with contextlib.suppress(Exception):
@@ -10368,6 +10407,14 @@ async def toggle_connector_instance(
                 "message": f"Connector instance {connector_id} {toggle_type} was already "
                 f"{'enabled' if target_status else 'disabled'}",
             }
+        if toggle_type == "sync" and target_status and stored.get(CREDENTIALS_REVOKED_AT) is not None \
+                and stored.get(ConnectorStateKeys.IS_AUTHENTICATED) is False:
+            # Switched off because the source stopped accepting its sign-in: only a new sign-in clears that (and the mark), so
+            # turning it on without one would run a sync on a revoked credential. Read as stored, before any cached instance.
+            logger.info("connector.update.refused connector_id=%s op=toggle reason=sign_in_revoked", connector_id)
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value, detail="Sign in again to turn this connector back on.",
+            )
         # Checked here rather than as a route dependency, so a retried request that
         # changes nothing still succeeds while a sync it started holds the lock.
         _check_connector_not_locked(instance)

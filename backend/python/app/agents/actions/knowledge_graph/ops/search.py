@@ -25,6 +25,7 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
     RECORD_SCOPED_ENTITY_CACHE_KEY,
     load_entity_access_context,
     merge_filter_groups,
+    remember_trail_groups,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     resolve_entity_virtual_ids,
@@ -50,6 +51,7 @@ from app.agents.actions.knowledge_graph.ops.people_args import with_people_claus
 from app.agents.actions.knowledge_graph.ops.results import (
     compose_result_tail,
     dedupe_append_final_results,
+    dedupe_append_tool_records,
     tool_output,
 )
 from app.agents.actions.knowledge_graph.ops.scope import (
@@ -65,12 +67,14 @@ from app.agents.actions.knowledge_graph.ops.search_budget import (
 from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
 from app.agents.agent_loop.protocol.run_usage import grep_generation_usage_reporter
 from app.config.configuration_service import STORE_FAILURES
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.core.org_context import spawn_in_request
 from app.harness.knowledge.caller import caller_user_id_of
 from app.modules.agents.qna.chat_state import (
     remember_record_ids,
     remember_shown_results,
 )
+from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.allowed_scope import ScopeFlights
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.ordering import relevance_ordered_context
@@ -1324,6 +1328,9 @@ async def _execute_search(
             max_units=None if per_source_fan_out else adjusted_limit,
             evidence=evidence_plan,
         )
+        if knowledge.storage_incomplete and not search_incomplete:
+            # A record of the page could not be read for the answer: the model is told, as for a partial page.
+            search_incomplete = degraded_notice.STORAGE_INCOMPLETE_MESSAGE
         ranked = code_first(knowledge.ranked, virtual_to_record_map)
         reaches_repository = ranked is not knowledge.ranked
         knowledge.ranked = ranked
@@ -1394,6 +1401,11 @@ async def _execute_search(
             )
             knowledge.ranked = passage_cap.units
 
+        # A grep-only record's header is rendered from its graph document, in the hint below.
+        await prepare_shown_fields(
+            record for entry in pm_record_entries
+            if isinstance(record := virtual_record_id_to_result.get(entry.get("virtual_record_id", "")), dict)
+        )
         has_semantic_blocks = bool(knowledge.ranked)
         grep_only_full, grep_only_brief, grep_only_unlisted = pm_record_entries, [], 0
         # With no passages to make room for, every grep-only record keeps its metadata.
@@ -1544,19 +1556,13 @@ async def _execute_search(
         if not isinstance(live_virtual_map, dict):
             live_virtual_map = state["virtual_record_id_to_result"] = {}
         merge_into_records_map(live_virtual_map, shown_records)
-        existing_tool_records = state.get("tool_records")
-        if not isinstance(existing_tool_records, list):
-            existing_tool_records = []
-        existing_ids = {r.get("_id") for r in existing_tool_records if isinstance(r, dict)}
-        state["tool_records"] = existing_tool_records + [
-            r for r in shown_records.values()
-            if not (isinstance(r, dict) and r.get("_id") in existing_ids)
-        ]
+        state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(shown_records.values()))
         state["fetch_coverage"] = result_frame.coverage
         state["fetch_plan"] = result_frame.plan
 
         _note_provenance(state, final_results, shown_records, raw_pattern_records)
         remember_shown_results(state, [*final_results, *pm_shown], shown_records)
+        remember_trail_groups(state, [*final_results, *pm_shown], shown_records)
         if targeted:
             remember_shown(state, final_results)
         text = (

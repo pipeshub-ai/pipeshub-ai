@@ -12,6 +12,7 @@ import {
   createAuditChainStore,
   type HarnessAuditChain,
 } from '../../libs/repositories/agent-harness/audit';
+import type { ChatNodes } from './ports/chat-nodes';
 import type { OperatorStops, OrgStopReader } from './ports/operator-stops';
 import { bindOperatorControls } from './binders/operator-controls';
 import { bindRunLists } from './binders/run-lists';
@@ -40,6 +41,7 @@ import { AuditChainStore } from './ports/audit';
 import {
   MemoryEraser,
   MemoryStore,
+  PersonalAgentMemoryOptIns,
   PersonalMemoryChoice,
 } from './ports/memory-store';
 import type { RunFeedbackService } from './application/run-feedback';
@@ -688,6 +690,8 @@ export interface AgentHarnessDependencies {
     consumer: (index: number) => IMessageConsumer;
     /** Consumers per process; absent: 32. */
     concurrency?: number;
+    /** Memory's chat nodes in the graph (CHAT-3), kept by the reconciler; absent: none are kept. */
+    chatNodes?: ChatNodes;
   };
   directory?: {
     events: () => IMessageConsumer;
@@ -711,6 +715,8 @@ export interface AgentHarnessDependencies {
     store?: MemoryStore & MemoryEraser;
     /** Each person's own memory switch; absent: nobody can turn their memory off. */
     choices?: PersonalMemoryChoice;
+    /** The agents each person let read their memory; absent: no serve gate is bound. */
+    optIns?: PersonalAgentMemoryOptIns;
   };
   erasure?: {
     /** Also read before every erasure step: a live conversation is never erased (E7B). */

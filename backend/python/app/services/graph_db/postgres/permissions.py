@@ -26,7 +26,6 @@ from app.services.graph_db.interface.graph_db_provider import (
 )
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     PgBase,
     _arango,
     _doc,
@@ -544,7 +543,7 @@ class PermissionsMixin(PgBase):
             return []
         org = current_org_id()
         for role in set(last.values()):
-            _VALIDATOR.validate_edge_update("permission", {"role": role, "updatedAtTimestamp": timestamp})
+            self._validator.validate_edge_update("permission", {"role": role, "updatedAtTimestamp": timestamp})
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.batch_update_team_member_roles */ UPDATE graph.edges e
             SET doc = jsonb_strip_nulls(e.doc || jsonb_build_object('role', x.role, 'updatedAtTimestamp', $4::bigint))
             FROM jsonb_to_recordset($3::jsonb) AS x("userId" text, role text)
@@ -559,17 +558,19 @@ class PermissionsMixin(PgBase):
             AND to_coll = 'teams' AND to_id = $2""", current_org_id(), team_id), transaction, write=True)
 
     async def get_team_permissions_and_owner_count(self, team_id: str, user_ids: list[str], transaction: str | None = None) -> dict[str, Any]:
-        """The team (None when absent), the given users' roles on it, and how many owners it has."""
+        """The team (None when absent), the given users' roles on it, how many active owners it has, and which given owners are not active."""
         org = current_org_id()
 
         async def go(tx: Tx) -> dict[str, Any]:
             team = await tx.fetchrow("/* pipeshub:graph.team_for_permissions */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'teams' AND id = $2", org, team_id)
-            perms = await tx.fetch("""/* pipeshub:graph.team_member_roles */ SELECT p.from_id, p.doc->>'role' AS role FROM graph.edges p JOIN graph.nodes u
+            # One statement: at READ COMMITTED a second one could see an account's change that the first did not.
+            rows = await tx.fetch("""/* pipeshub:graph.team_member_roles */ SELECT p.from_id, p.doc->>'role' AS role, (u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true') AS active FROM graph.edges p JOIN graph.nodes u
                 ON u.org_id = p.org_id AND u.coll = 'users' AND u.id = p.from_id WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users'
-                AND p.to_coll = 'teams' AND p.to_id = $2 AND p.from_id = ANY($3::text[])""", org, team_id, list(user_ids))
-            owners = await tx.fetchval("""/* pipeshub:graph.team_owner_count */ SELECT count(*) FROM graph.edges p WHERE p.org_id = $1 AND p.coll = 'permission'
-                AND p.to_coll = 'teams' AND p.to_id = $2 AND p.doc->>'role' = 'OWNER'""", org, team_id)
-            return {"team": _arango(_doc(team["doc"]), "teams") if team else None, "permissions": {r["from_id"]: r["role"] for r in perms}, "owner_count": owners or 0}
+                AND p.to_coll = 'teams' AND p.to_id = $2 AND (p.from_id = ANY($3::text[]) OR p.doc->>'role' = 'OWNER')""", org, team_id, list(user_ids))
+            perms = [r for r in rows if r["from_id"] in user_ids]
+            owners = {r["from_id"] for r in rows if r["role"] == "OWNER" and r["active"]}
+            return {"team": _arango(_doc(team["doc"]), "teams") if team else None, "permissions": {r["from_id"]: r["role"] for r in perms}, "owner_count": len(owners),
+                    "inactive_owners": [r["from_id"] for r in perms if r["role"] == "OWNER" and not r["active"]]}
         return await self._q(go, transaction)
 
     # ---- agents, apps and the knowledge hub ----------------------------------------------------------------------
@@ -704,14 +705,16 @@ class PermissionsMixin(PgBase):
             d, coll = _doc(row["doc"]), row["coll"]
             if coll == "records":
                 out = {"id": node_id, "name": d.get("recordName"), "nodeType": "folder" if d.get("mimeType") in folder_mime_types else "record", "subType": d.get("recordType"),
-                       "connector": d.get("connectorName"), "webUrl": shown_weburl(d), "recordType": d.get("recordType"), "indexingStatus": d.get("indexingStatus")}
+                       "connector": d.get("connectorName"), "connectorId": d.get("connectorId"), "webUrl": shown_weburl(d), "hideWeburl": d.get("hideWeburl"),
+                       "recordType": d.get("recordType"), "indexingStatus": d.get("indexingStatus")}
             elif coll == "recordGroups":
                 out = {"id": node_id, "name": d.get("groupName"), "nodeType": "recordGroup",
                        "subType": "COLLECTION" if d.get("connectorName") == "KB" else d.get("groupType") or d.get("connectorName"),
-                       "connector": d.get("connectorName"), "webUrl": shown_weburl(d), "recordType": None, "indexingStatus": None}
-            else:
-                out = {"id": node_id, "name": d.get("name"), "nodeType": "app", "subType": d.get("type"), "connector": d.get("type"), "webUrl": d.get("webUrl"),
+                       "connector": d.get("connectorName"), "connectorId": d.get("connectorId"), "webUrl": shown_weburl(d), "hideWeburl": d.get("hideWeburl"),
                        "recordType": None, "indexingStatus": None}
+            else:
+                out = {"id": node_id, "name": d.get("name"), "nodeType": "app", "subType": d.get("type"), "connector": d.get("type"), "connectorId": node_id, "webUrl": d.get("webUrl"),
+                       "hideWeburl": None, "recordType": None, "indexingStatus": None}
             out["isPlaceholder"] = node_id in checked.placeholder_ids
             out["userRole"] = await self.get_user_kb_permission(row["kb_id"], user_key, transaction=transaction) if row["kb_id"] else None
             return out

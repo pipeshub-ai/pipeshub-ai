@@ -654,6 +654,21 @@ class TestBackfill:
             await svc.query_nearest_points("col", [HybridSearchRequest(dense_query=None, text_query="x", filter=self._summary_filter(), limit=5)])
         assert not server.searched()
 
+    async def test_a_memory_search_by_period_is_refused_until_the_said_time_is_filled(self) -> None:
+        """``saidAt`` was added to an index that already held memory points: a range sees only those the scan has reached."""
+        from app.services.vector_db.models import HybridSearchRequest
+
+        server = _Server("metadata_orgId")
+        svc = server.store()
+        await svc.create_index("col", "metadata.saidAt", {"type": "integer"})
+        period = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=ORG), FieldCondition(key="metadata.saidAt", gte=1, lt=9)])
+        with pytest.raises(IndexBackfilling):
+            await svc.query_nearest_points("col", [HybridSearchRequest(dense_query=[0.1, 0.2], filter=period, limit=5)])
+        assert not server.searched()
+        server.finish_scan()
+        assert await svc.count_points("col", period) == 0
+        assert server.searched()
+
     async def test_the_summary_scope_is_answered_once_the_scan_has_ended(self) -> None:
         server, svc = await self._server_filling_unit_kind()
         server.finish_scan()
