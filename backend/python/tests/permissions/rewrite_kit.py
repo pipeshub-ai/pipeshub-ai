@@ -210,9 +210,10 @@ class Env:
         """local record id -> prefixed virtual record id (fixed at load)."""
         return {r: PREFIX + v for r, v in vrids_for(self.w0, self.share).items()}
 
-    async def change(self, muts: tuple[Mutation, ...], *, whole: bool = False) -> tuple[dict[str, set[str]], set[str]]:
+    async def change(self, muts: tuple[Mutation, ...], *, whole: bool = False, untracked: bool = False) -> tuple[dict[str, set[str]], set[str]]:
         """The graph now says the world after `muts` (the sync transaction committed); the stored points are untouched. With `whole` the change is
-        registered as one of the whole connector (nothing listed): only a full pass covers it."""
+        registered as one of the whole connector (nothing listed): only a full pass covers it. With `untracked` nothing is registered: a writer of a
+        release that tracks no structure (beside a new one during a rolling upgrade) committed it."""
         before, after = self.world, mutations.apply_all(self.world, muts)
         old = await expected(self.loaded)
         self.graph.add(after, PREFIX, vrids_for(self.w0, self.share))
@@ -222,8 +223,10 @@ class Env:
         if whole:
             whole_set |= {after.node(m.node).connector for m in muts if after.node(m.node).connector}
             roots = {}
-        flat = {r for rs in roots.values() for r in rs}
         self.changed |= {v for v in old if old[v] != new.get(v)}
+        if untracked:
+            return {}, set()
+        flat = {r for rs in roots.values() for r in rs}
         self.subtree |= descendants(before, flat) | descendants(after, flat)
         for c, rs in roots.items():
             await register_pending_roots(self.graph, PREFIX + c, [PREFIX + r for r in rs])      # the generation and the roots, as the sync writes them
