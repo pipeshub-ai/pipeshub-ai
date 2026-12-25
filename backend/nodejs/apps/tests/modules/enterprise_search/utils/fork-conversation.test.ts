@@ -37,6 +37,7 @@ import { memoryClosureStore, type Row } from '../services/conversation/privacy/c
 import { conversationExtensions, useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import type { ChatSessionDto } from '../../../../src/libs/repositories/conversation/types'
+import type { TurnSession } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { asRequestUser } from '../../../helpers/request-org-context'
 
 // As the fork route runs them: in the org of the request, which is the org each is given (the copy's, the source's).
@@ -514,7 +515,7 @@ describe('copySessionUpToMessage', () => {
           new Map([[String(source._id), { ownerId: String(owner), handedOver: [{ from: String(other), seq: (last as { seq: number }).seq }] }]]),
         )
       const result = await copySessionUpToMessage(
-        source as unknown as ChatSessionDto,
+        source as unknown as TurnSession,
         String(last._id),
         String(forker === 'owner' ? owner : other),
         String(orgId),
@@ -906,7 +907,7 @@ describe('copySessionUpToMessage', () => {
     it('nothing is copied into a branch', async () => {
       const { source, answer, owner, orgId } = chat()
       const append = sinon.spy(getConversationRepository(), 'appendMessages')
-      expect(await refused(copySessionUpToMessage(source, String(answer._id), owner, orgId, { sessionType: 'chat' }))).to.be.instanceOf(InternalServerError)
+      expect(await refused(copySessionUpToMessage(source as unknown as TurnSession, String(answer._id), owner, orgId, { sessionType: 'chat' }))).to.be.instanceOf(InternalServerError)
       expect(append.args.flatMap(([, , rows]) => rows)).to.deep.equal([])
     })
 
@@ -964,7 +965,7 @@ describe('copySessionUpToMessage', () => {
 
     it("a branch: the owner's own row keeps them with what its run read, another person's keeps only that it failed", async () => {
       const { store, source, question, owner, orgId } = chat()
-      const { conversation } = await copySessionUpToMessage(source, question._id, owner, orgId, { sessionType: 'chat' })
+      const { conversation } = await copySessionUpToMessage(source as unknown as TurnSession, question._id, owner, orgId, { sessionType: 'chat' })
       const [theirs, own, ...more] = failuresIn(store, String(conversation._id))
       expect(more).to.deep.equal([])
       expect(theirs?.parts).to.deep.equal([{ type: 'text', content: FAILED, isFinal: true }])
