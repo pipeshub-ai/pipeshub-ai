@@ -113,6 +113,7 @@ A test that needs longer than the shard's 60 s carries `@pytest.mark.timeout(N)`
 ### Removing a test, helper or marker
 
 - [ ] Check no workflow selects it by path or `-m`, and that coverage stays above the floor.
+- [ ] Check it is not in `docs/test-plan/good-tests.txt`, the tests that have caught a real mistake.
 
 ## Tests
 

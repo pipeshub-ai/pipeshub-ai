@@ -1,0 +1,729 @@
+# Good tests: each failed on a pull request, or in a local agent session, and passed again only after the code changed
+# (24 Nov to 24 Dec 2026). They have caught a mistake at least once, so look twice before removing one.
+# A failure that went away on a retry of the same commit does not count, nor does a job where over 50 tests failed at once.
+# A line with no test name means the log named only the file.
+# <where it was caught>	<file>::<test>
+CI	backend/db/tests/test_kv_access_map.py::test_every_reachable_key_is_classified_as_read_or_not_read
+CI	backend/db/tests/test_kv_access_map.py::test_the_scan_finds_the_keys_it_must
+CI	backend/nodejs/apps/ee/tests/modules/auth/routes/saml.gate.test.ts::ee/auth SAML licence gate > sign-in > answers every SAML route with "not available" without a key or past grace, and serves them with one
+CI	backend/nodejs/apps/tests/app.slack-proxy-cut.test.ts::Slack events proxy when the slack-bot answer fails > answers 502 and logs once when the slack-bot is not there
+CI	backend/nodejs/apps/tests/architecture/telemetry-is-a-plugin.test.ts::architecture: telemetry is a plug-in > a build without the telemetry plug-in > says "telemetry" nowhere except the documented API reference lines
+CI	backend/nodejs/apps/tests/cohesion/c16-flag-matrix.test.ts::C-16 flag matrix (Node) > FM-9 configuration reads in the harness module go only through the audited readers
+local	backend/nodejs/apps/tests/cohesion/c32-config-writes-audited.test.ts::QA4-8 lists every non-GET route of the admin routers in exactly one place
+CI	backend/nodejs/apps/tests/cohesion/c35-one-digest-scheme.test.ts::C-35 one digest scheme (Node) > every allowed entry still hashes JSON text
+CI	backend/nodejs/apps/tests/cohesion/c35-one-digest-scheme.test.ts::C-35 one digest scheme (Node) > nothing hashes JSON text outside the canonical helper
+local	backend/nodejs/apps/tests/contract/mcp-tool-scopes.test.ts::MCP tools and the scopes discovery lists
+local	backend/nodejs/apps/tests/contract/mcp-tools-list.test.ts::MCP tools/list snapshot
+CI	backend/nodejs/apps/tests/contract/no-bare-jwt-verify.test.ts::contract: no jsonwebtoken verify outside the allowlist > names a JWT library only in files on the allowlists, whatever the spelling of the call
+CI	backend/nodejs/apps/tests/contract/no-bare-jwt-verify.test.ts::contract: no jsonwebtoken verify outside the allowlist > verifies a JWT only in the allowlisted files, with the allowlisted keys
+local	backend/nodejs/apps/tests/contract/schema-callback-throw.test.ts::Schema callbacks: no mounted schema throws on caller input
+local	backend/nodejs/apps/tests/contract/validation-contract.test.ts::has a recorded case for every route that validates
+local	backend/nodejs/apps/tests/contract/validation-contract.test.ts::validation contract snapshot
+CI	backend/nodejs/apps/tests/contract/validation-contract.test.ts::validation contract snapshot > has a recorded case for every route that validates
+CI	backend/nodejs/apps/tests/contract/validation-contract.test.ts::validation contract snapshot > replays every recorded payload with the recorded result (or a listed intentional difference)
+CI	backend/nodejs/apps/tests/libs/commands/command.interface.test.ts::command.interface > fetchWithRetry > should use default values of 3 retries and 300ms backoff
+local	backend/nodejs/apps/tests/libs/context/org-context-guards.test.ts::org context CI ratchets
+CI	backend/nodejs/apps/tests/libs/middlewares/rate-limit.middleware.test.ts::Rate Limit Middleware > createKeyedRateLimiter with a shared store > the sign-in and other strict limiters count across replicas > so do the per-address and sign-in page limits, and OAuth client and skill import writes
+CI	backend/nodejs/apps/tests/libs/middlewares/rate-limit.middleware.test.ts::Rate Limit Middleware > createKeyedRateLimiter with a shared store > the sign-in and other strict limiters count across replicas > ten wrong sign-ins for one account over two replicas, then the eleventh is refused
+local	backend/nodejs/apps/tests/libs/middlewares/route-validation-coverage.test.ts::Every write route validates its input
+CI	backend/nodejs/apps/tests/libs/repositories/fence.test.ts::Mongo store fence > consumers pause while the store is moved (F3) > a pause holds through a failed fence read and ends only on active
+local	backend/nodejs/apps/tests/libs/repositories/mongo-seam-ratchet.test.ts::repository seam ratchet: Mongoose use outside the Mongo repositories
+CI	backend/nodejs/apps/tests/libs/repositories/mongo-seam-ratchet.test.ts::repository seam ratchet: Mongoose use outside the Mongo repositories > scans the whole source tree and exempts the seam
+CI	backend/nodejs/apps/tests/libs/repositories/pg-lints.test.ts::unit-of-work source lints > the source tree > uses no Mongo write path that the store fence does not wrap
+CI	backend/nodejs/apps/tests/libs/services/janitor/ttl-sweep-task.test.ts::janitor registry > on PostgreSQL without the jobs role, only the tasks that need no cross-organisation reads run
+CI	backend/nodejs/apps/tests/libs/utils/session-end-replay.test.ts::session-end records rewritten at start-up > does nothing and reports an unfinished pass while the store is not connected
+CI	backend/nodejs/apps/tests/libs/utils/session-end-replay.test.ts::session-end records rewritten at start-up > holds records the store refuses and writes them once it is back
+CI	backend/nodejs/apps/tests/libs/utils/session-end-replay.test.ts::session-end records rewritten at start-up > the state the Python services read before they reuse Node answers > compare rules > a running does not replace a later running, and does replace a done
+CI	backend/nodejs/apps/tests/libs/utils/session-end-replay.test.ts::session-end records rewritten at start-up > the state the Python services read before they reuse Node answers > does not write done while a held record is being retried and not yet stored
+CI	backend/nodejs/apps/tests/libs/utils/session-end-replay.test.ts::session-end records rewritten at start-up > the state the Python services read before they reuse Node answers > does not write done while a record is held, and writes it once the held record is written
+CI	backend/nodejs/apps/tests/libs/utils/session-end-replay.test.ts::session-end records rewritten at start-up > the state the Python services read before they reuse Node answers > leaves no timer of the replay once it is stopped, whether it waits for the store or for held records
+CI	backend/nodejs/apps/tests/libs/utils/session-ended-marker.test.ts::the session end the Python services read > a store that fails for a moment > counts a held record as unsettled for the whole retry, and keeps a later time held meanwhile
+CI	backend/nodejs/apps/tests/libs/utils/session-ended-marker.test.ts::the session end the Python services read > a store that fails for a moment > counts a write that is under way as unsettled until it has finished
+CI	backend/nodejs/apps/tests/libs/utils/session-ended-marker.test.ts::the session end the Python services read > a store that fails for a moment > keeps a later time held while the earlier one is being written by a retry
+CI	backend/nodejs/apps/tests/libs/utils/session-ended-marker.test.ts::the session end the Python services read > a store that fails for a moment > keeps a record that failed every try and writes it once the store is back
+CI	backend/nodejs/apps/tests/libs/utils/session-ended-marker.test.ts::the session end the Python services read > the user model, whichever call ended the membership > looks up who an update removes in the update's own session and order
+CI	backend/nodejs/apps/tests/libs/utils/user-session.utils.test.ts::user-session.utils > the organisation liveness cache > by default reads the organisation record: a removed one is not live
+CI	backend/nodejs/apps/tests/modules/agent-harness/boot-validation.test.ts::agent-harness boot validation (CPD-0) > CPD0-40 the process exits before the application starts on a bad offering
+CI	backend/nodejs/apps/tests/modules/agent-harness/conversation-writer-shape.mongo.itest.ts::PERFE2: the lean conversation writer stores what the legacy writer stored > PERFE2-6: the same session, messages, citations and ledger (MongoDB before 8)
+CI	backend/nodejs/apps/tests/modules/agent-harness/conversation-writer-shape.mongo.itest.ts::PERFE2: the lean conversation writer stores what the legacy writer stored > PERFE2-6: the same session, messages, citations and ledger (inserts batched)
+CI	backend/nodejs/apps/tests/modules/agent-harness/conversation-writer-shape.mongo.itest.ts::PERFE2: the lean conversation writer stores what the legacy writer stored > PERFE2-8: an answer is one read and one write of the session; the write, its messages and citations go with the batch (PERF-E3)
+CI	backend/nodejs/apps/tests/modules/agent-harness/harness-migrations.mongo.itest.ts::D2 harness index migrations on a MongoDB replica set > through Mongoose with the platform connection options > MG-5: up finds the indexes the base release built (default names) and builds none
+CI	backend/nodejs/apps/tests/modules/agent-harness/projection/fu2-failed-call-retraction.test.ts::FU2-4: a durable model call that fails after partial output is retracted as legacy retracts it > a call that failed before any output is retracted with the frames legacy sends (chat_llm_rejected)
+CI	backend/nodejs/apps/tests/modules/agent-harness/qa21-admission-races.mongo.itest.ts::QA-21 races and failures at admission (MongoDB replica set) > QA21-4 an idempotent resend racing the original on the chat route (LAT1 Idempotency-Key) > both responses stream the one run (release together)
+local	backend/nodejs/apps/tests/modules/agent-harness/schedule-approvals.test.ts::the inbox link of a scheduled run (UX3 SE-3)
+CI	backend/nodejs/apps/tests/modules/agent-harness/schedule-budget.test.ts::P8a budgets per firing (BG) > BG-1: the fired run pins runKind scheduled, via trigger and the firing budget; run.admitted says scheduled
+CI	backend/nodejs/apps/tests/modules/agent-harness/schedule-firer.test.ts::P8a schedule firer (SF) > SF-1: a due slot admits one run as the actor, with its own credential and the firing pinned
+CI	backend/nodejs/apps/tests/modules/agent-harness/schedule-service.test.ts::P8a schedule service (SV) > SV-7: the per-actor limit
+CI	backend/nodejs/apps/tests/modules/agent-harness/secaz07-idor-sweep.mongo.itest.ts::SEC-AZ-07 IDOR sweep: every run, snapshot and schedule fetch is not found to anyone else (C6.23)
+CI	backend/nodejs/apps/tests/modules/agent-harness/secret-key-rotation.mongo.itest.ts::ADR-KEY-01: rotate-secret-key on the replica set and Redis > KI-2: rotate moves every item to the new key, keeps the lease's expiry, and verify and retire pass
+CI	backend/nodejs/apps/tests/modules/agent-harness/session-import.mongo.itest.ts::P1b T3 session import and rollback on a MongoDB replica set > rollback and back (MG-3, MG-4, MG-5) > MG-3d: a run suspended at rollback reads as in progress; the legacy turn meanwhile reaches the next durable run
+CI	backend/nodejs/apps/tests/modules/agent-harness/session-import.mongo.itest.ts::P1b T3 session import and rollback on a MongoDB replica set > rollback and back (MG-3, MG-4, MG-5) > MG-5: legacy → durable → legacy → durable reads the same at every step; each run is given the conversation once
+CI	backend/nodejs/apps/tests/modules/agent-harness/session-import.mongo.itest.ts::P1b T3 session import and rollback on a MongoDB replica set > rollback and back (MG-3, MG-4, MG-5) > QA6-F5-3: a conversation that stored a mode no route accepts reads in the default mode; the document keeps its own
+CI	backend/nodejs/apps/tests/modules/api-docs/docs.object-fields.test.ts::published spec objects > every nullable schema names its type
+CI	backend/nodejs/apps/tests/modules/api-docs/docs.rate-limit-responses.test.ts::The OpenAPI file documents the rate limiters' 429 as they send it > every documented 429 a limiter can answer accepts the limiter body
+local	backend/nodejs/apps/tests/modules/api-docs/docs.update-defaults.test.ts::PUT and PATCH request bodies
+local	backend/nodejs/apps/tests/modules/auth/logout.revocation.test.ts::a sign-out, or any other ending of a session, revokes it at once
+CI	backend/nodejs/apps/tests/modules/auth/routes/orgAuthConfig.routes.test.ts::POST /updateAuthMethod policy validation > accepts a two-step policy of methods that stay
+local	backend/nodejs/apps/tests/modules/auth/sign-in-audit.http.test.ts::auth audit lines (HTTP)
+CI	backend/nodejs/apps/tests/modules/auth/utils/sign-in-audit.test.ts::sign-in audit: reason lists and the sites a request cannot reach > T12 a UPN corrected to the mail address is one auth.email.change line, without either address
+CI	backend/nodejs/apps/tests/modules/auth/utils/sign-in-audit.test.ts::sign-in audit: reason lists and the sites a request cannot reach > T13 a correction that clashes with another account is one warning with the user id, without either address
+CI	backend/nodejs/apps/tests/modules/auth/utils/sign-in-audit.test.ts::sign-in audit: reason lists and the sites a request cannot reach > T21 account setup is a success line; setup on a locked account writes none
+CI	backend/nodejs/apps/tests/modules/auth/utils/sign-in-audit.test.ts::sign-in audit: reason lists and the sites a request cannot reach > T24 an admin unblock is auth.account.unlock with the admin as actor and the account as target
+local	backend/nodejs/apps/tests/modules/configuration_manager/config-audit.test.ts::Configuration audit events
+CI	backend/nodejs/apps/tests/modules/configuration_manager/controller/cm_controller.health-check-relay.test.ts::Configuration manager: a health check the AI service refused at sign-in is relayed as its 503 > delete model: the embedding model taking over: 503 with the sign-in sentence and Retry-After, nothing answered or saved
+CI	backend/nodejs/apps/tests/modules/configuration_manager/controller/cm_controller.health-check-relay.test.ts::Configuration manager: a health check the AI service refused at sign-in is relayed as its 503 > update model: the embedding model taking over: 503 with the sign-in sentence and Retry-After, nothing answered or saved
+CI	backend/nodejs/apps/tests/modules/control-plane/boot-indexes.mongo.itest.ts::CPD-7 control-plane indexes at boot > a fresh database has every control-plane index after boot
+CI	backend/nodejs/apps/tests/modules/control-plane/config-audit-tx.mongo.itest.ts::QA-4 config writes and their audit on a MongoDB replica set
+local	backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.delete-conversation.test.ts::es_controller deleteConversationById on a replica set
+local	backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.delete-transaction.test.ts::es_controller.deleteConversationById on a replica set
+local	backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.non-streaming.test.ts::es_controller non-streaming chat routes
+local	backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.non-streaming.test.ts::nonStreamingRunDeadlineMs
+CI	backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.stream-end.test.ts::N3: chat stream end line > addMessageStream > a refusal before the first byte (500) has one report (the call line) and an end line with no frames
+local	backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.transactions.test.ts::es_controller on a replica set: a failed answer is saved, not rolled back
+CI	backend/nodejs/apps/tests/modules/enterprise_search/utils/compare-branch-people.test.ts::a Compare branch copies only the caller own people filter > drops Bob's people, keeps the place chips, and keeps Dana's own
+CI	backend/nodejs/apps/tests/modules/enterprise_search/utils/final-frame.test.ts::final stream frame > a 30,000-row chat > frame=turn carries one turn
+CI	backend/nodejs/apps/tests/modules/enterprise_search/utils/fork-conversation.test.ts::copySessionUpToMessage > copies a thread longer than one batch in order and stops at the fork point
+CI	backend/nodejs/apps/tests/modules/enterprise_search/utils/label-storage.mongo.test.ts::answer labels on a real MongoDB > a regenerated answer archives the label of the version it replaced, whole
+CI	backend/nodejs/apps/tests/modules/enterprise_search/utils/label-storage.mongo.test.ts::answer labels on a real MongoDB > stores the label on the answer, bound to its version and text, and an ordinary read gets none of it
+CI	backend/nodejs/apps/tests/modules/enterprise_search/utils/viewer-redaction.deadline.test.ts::the viewer access check of one read > a read asks within its own deadline, whatever a call would allow, and asks nothing once it has passed
+CI	backend/nodejs/apps/tests/modules/enterprise_search/utils/viewer-redaction.deadline.test.ts::the viewer access check of one read > after five reads that time out, the next fails closed without asking the query service
+CI	backend/nodejs/apps/tests/modules/enterprise_search/validators/es_validators.test.ts::enterprise_search/validators/es_validators > createAgentSchema > knowledge source filters > keeps a limit and the names saved beside it
+CI	backend/nodejs/apps/tests/modules/enterprise_search/validators/es_validators.test.ts::enterprise_search/validators/es_validators > createAgentSchema > knowledge source filters > reads a limit sent as JSON text
+CI	backend/nodejs/apps/tests/modules/enterprise_search/validators/es_validators.test.ts::enterprise_search/validators/es_validators > createAgentSchema > knowledge source filters > reads every older spelling of "no filters" as a whole source
+CI	backend/nodejs/apps/tests/modules/enterprise_search/validators/es_validators.test.ts::enterprise_search/validators/es_validators > createAgentSchema > knowledge source filters > refuses a limit of more than 200 ids across both lists
+CI	backend/nodejs/apps/tests/modules/enterprise_search/validators/es_validators.test.ts::enterprise_search/validators/es_validators > createAgentSchema > should accept optional toolsets, knowledge, and webSearch
+CI	backend/nodejs/apps/tests/modules/enterprise_search/validators/es_validators.test.ts::enterprise_search/validators/es_validators > createAgentSchema > should strip unknown fields from create-agent payload objects
+CI	backend/nodejs/apps/tests/modules/handler-refusal-status.http.test.ts::a handler behind authenticate answers 401 only for the caller's own bearer > Slack identity links: this edition serves one org > a deployment with several orgs is 403 with the edition sentence, logged as forbidden
+CI	backend/nodejs/apps/tests/modules/handler-refusal-status.http.test.ts::a handler behind authenticate answers 401 only for the caller's own bearer > Slack identity links: this edition serves one org > no org at all stays 404 "Organization not found"
+CI	backend/nodejs/apps/tests/modules/handler-refusal-status.http.test.ts::a handler behind authenticate answers 401 only for the caller's own bearer > Slack identity links: this edition serves one org > one org lists the links
+CI	backend/nodejs/apps/tests/modules/handler-refusal-status.http.test.ts::a handler behind authenticate answers 401 only for the caller's own bearer > change password (signed in) > wrong current passwords still count toward the per-account auth limiter
+CI	backend/nodejs/apps/tests/modules/handler-refusal-status.http.test.ts::a handler behind authenticate answers 401 only for the caller's own bearer > resend invite > a pending user is re-invited
+CI	backend/nodejs/apps/tests/modules/knowledge_base/controllers/kb_controllers.test.ts::Knowledge Base Controller > updateRecord (deep happy paths) > should handle file with no extension in filename
+CI	backend/nodejs/apps/tests/modules/knowledge_base/controllers/kb_controllers.test.ts::Knowledge Base Controller > updateRecord (deep happy paths) > should update record with file upload
+CI	backend/nodejs/apps/tests/modules/knowledge_base/controllers/kb_deleting.test.ts::replacing the file of a pushed record > does not refuse an ordinary record (the control)
+CI	backend/nodejs/apps/tests/modules/knowledge_base/stream-record-client-leaves.test.ts::the record stream proxy when the client leaves > 100 clients leave before the answer at once: every upstream request closes before it is answered
+CI	backend/nodejs/apps/tests/modules/knowledge_base/stream-record-release.test.ts::getRecordBuffer releases the upstream read on every way out > a client that reads to the end gets every byte and the upstream ends normally
+CI	backend/nodejs/apps/tests/modules/knowledge_base/utils/utils.functions.test.ts::knowledge_base/utils - functional tests > uploadNextVersionToStorage > a document stored without versions > the in-place size limit > refuses with a 413 when the new file is over the limit
+local	backend/nodejs/apps/tests/modules/oauth_provider/middlewares/oauth.auth.middleware.test.ts::accepts a token bound to /mcp that carries openid, as ChatGPT sends to read who signed in
+local	backend/nodejs/apps/tests/modules/oauth_provider/middlewares/oauth.auth.middleware.test.ts::leaves an ordinary token alone, with no extra reads
+local	backend/nodejs/apps/tests/modules/oauth_provider/middlewares/oauth.auth.middleware.test.ts::lets a delegated token through while the allow-list row is there
+local	backend/nodejs/apps/tests/modules/oauth_provider/middlewares/oauth.auth.middleware.test.ts::puts the token org and user on the log context
+local	backend/nodejs/apps/tests/modules/oauth_provider/middlewares/oauth.auth.middleware.test.ts::runs the handlers after it in the token organisation
+local	backend/nodejs/apps/tests/modules/oauth_provider/middlewares/oauth.auth.middleware.test.ts::should attach oauth data and call next for valid token
+CI	backend/nodejs/apps/tests/modules/user_management/controller/org.controller.test.ts::OrgController > deleteOrganization > ER-2: erases the org model accounts before the org is marked deleted
+CI	backend/nodejs/apps/tests/modules/user_management/controller/org.controller.test.ts::OrgController > deleteOrganization > QA15-10: every principal store listed for deleteOrganization is erased before the org is marked deleted
+CI	backend/nodejs/apps/tests/modules/user_management/controller/org.controller.test.ts::OrgController > deleteOrganization > the query service's data > is erased page by page after the harness stores and before the org is marked deleted
+CI	backend/nodejs/apps/tests/modules/user_management/controller/org.controller.test.ts::OrgController > deleteOrganization > the typed name > the immediate delete answers the deleted org and nothing about a later erasure
+CI	backend/nodejs/apps/tests/modules/user_management/controller/org.controller.test.ts::OrgController > getOrganizationById > R51-COMPAT item 10: the compatibility profile with the harness off (ADR-OPS-07) > CLEANUP-G1: with the harness on, the org's erasure job is requested before the org is marked deleted, so its sessions, journals, keys and audit chain are erased too
+CI	backend/nodejs/apps/tests/modules/user_management/controller/org.controller.test.ts::OrgController > getOrganizationById > R51-COMPAT item 10: the compatibility profile with the harness off (ADR-OPS-07) > deletes without confirmName, as before ORGDEL: a soft delete and the event, nothing erased
+CI	backend/nodejs/apps/tests/modules/user_management/controller/org.controller.test.ts::OrgController > getOrganizationById > R51-COMPAT item 10: the compatibility profile with the harness off (ADR-OPS-07) > erases as before with the harness switched on
+CI	backend/nodejs/apps/tests/modules/user_management/controller/org.controller.test.ts::OrgController > getOrganizationById > R51-COMPAT item 10: the compatibility profile with the harness off (ADR-OPS-07) > with the harness off on the compatibility profile, no erasure job is requested
+CI	backend/nodejs/apps/tests/security/secretWrites.ratchet.test.ts::writes of secret-bearing keys go through updateConfig > matches its baseline: no new write, and no listed site that is gone
+CI	backend/nodejs/apps/tests/support/harness/cpu-ledger.test.ts::PERF-D: CpuLedger > PERFD-1: a callback is charged to the request whose async context it ran in, though requests overlap
+CI	backend/python/tests/cohesion/test_ai_mode_contract.py::test_deploy_parity_the_deployment_floor_is_set_only_by_the_installer
+CI	backend/python/tests/cohesion/test_backend_matrix_graph_discovery.py::test_each_graph_job_sets_every_endpoint_its_suites_read
+CI	backend/python/tests/cohesion/test_backend_matrix_graph_discovery.py::test_the_graph_suites_are_found_where_the_jobs_look
+CI	backend/python/tests/cohesion/test_c16_flag_matrix.py::test_fd2_install_sh_writes_no_harness_flag_but_the_sandbox_mode
+CI	backend/python/tests/cohesion/test_c23_durable_parity_inventory.py::test_c23_every_middleware_legacy_wires_is_listed
+CI	backend/python/tests/cohesion/test_c23_durable_parity_inventory.py::test_c23_every_not_ported_hook_is_listed_with_its_reason
+CI	backend/python/tests/cohesion/test_c23_durable_parity_inventory.py::test_c23_every_registration_the_factory_makes_is_listed
+CI	backend/python/tests/cohesion/test_c23_durable_parity_inventory.py::test_c23_the_durable_registry_runs_what_legacy_registers_or_lists_why
+CI	backend/python/tests/cohesion/test_c24_durable_wire_parity.py::test_c24_harness_case_sends_the_same_requests
+CI	backend/python/tests/cohesion/test_c24_durable_wire_parity.py::test_dur3_a1_a_full_record_read_on_the_assistants_route_is_answered_the_same_on_both
+CI	backend/python/tests/cohesion/test_c24_selection_parity.py::test_c24_a_selection_turn_sends_the_same_requests
+CI	backend/python/tests/cohesion/test_c24_selection_parity.py::test_c24_the_assistant_refuses_an_unreadable_selection_the_same_way_before_the_model_runs
+CI	backend/python/tests/cohesion/test_c27_one_record_access_fake.py::test_no_test_fakes_record_access_by_hand
+CI	backend/python/tests/cohesion/test_c29_catalog_matches_registries.py::test_c29_a_changed_toolset_is_named_as_removed_and_added
+CI	backend/python/tests/cohesion/test_c29_catalog_matches_registries.py::test_c29_a_toolset_added_without_regenerating_is_named
+CI	backend/python/tests/cohesion/test_c29_catalog_matches_registries.py::test_c29_committed_catalog_equals_a_fresh_dump
+CI	backend/python/tests/cohesion/test_c2_port_contracts.py::test_every_port_is_registered_or_exempt
+CI	backend/python/tests/cohesion/test_c2_port_contracts.py::test_every_production_adapter_runs_its_ports_contract
+CI	backend/python/tests/cohesion/test_c35_one_digest_scheme.py::test_c35_no_new_digest_over_json_text
+CI	backend/python/tests/cohesion/test_c37_one_usage_convention.py::test_c37_node_and_the_frontend_carry_usage_and_never_compute_with_it
+CI	backend/python/tests/cohesion/test_docstore_migrate_shard_suites.py::test_every_migrate_suite_the_shard_runs_has_a_pin
+CI	backend/python/tests/cohesion/test_it_backends_no_default_endpoint.py::test_no_test_dials_a_default_backend_endpoint
+CI	backend/python/tests/cohesion/test_no_conftest_imports.py::test_no_module_imports_the_root_conftest
+CI	backend/python/tests/cohesion/test_ops1_stateful_file_limits.py::test_ops1_3_8_every_table_entry_is_used
+CI	backend/python/tests/cohesion/test_qa20_contract_collection.py::test_every_subclass_only_contract_class_collects_cases
+CI	backend/python/tests/cohesion/test_v2_spec_trackers.py::test_status_table_rows_cite_real_tests
+CI	backend/python/tests/cohesion/test_wallclock_1_no_host_clock_bounds.py::test_wallclock_1_node_unit_tests_bound_no_host_clock
+CI	backend/python/tests/cohesion/test_wallclock_1_no_host_clock_bounds.py::test_wallclock_1_python_unit_tests_bound_no_host_clock
+CI	backend/python/tests/cohesion/test_wp87_operator_docs.py::test_wp87_doc_1_every_name_an_operator_doc_cites_exists
+CI	backend/python/tests/contracts/test_compiler_information_parity.py::test_pi10_the_replay_corpus_carries_what_the_shaper_sent
+CI	backend/python/tests/contracts/test_compiler_information_parity.py::test_pi2_react_quick_and_chat_requests_carry_what_the_shaper_sent
+CI	backend/python/tests/contracts/test_durable_chat_crash.py::test_pc4_a_plain_chat_run_resumes_to_the_uncrashed_answer
+CI	backend/python/tests/contracts/test_durable_goldens.py::test_d5_durable_journal_matches_the_legacy_golden
+CI	backend/python/tests/contracts/test_durable_goldens.py::test_hk4_every_model_request_is_the_legacy_request
+CI	backend/python/tests/contracts/test_durable_goldens.py::test_mg1b_with_an_imported_history_every_request_is_the_legacy_request
+CI	backend/python/tests/contracts/test_durable_goldens.py::test_mg3f_a_legacy_attachment_reaches_the_durable_model_as_legacy_resolves_it
+CI	backend/python/tests/contracts/test_durable_goldens.py::test_pc1_a_rate_limited_chat_retries_where_legacy_shows_the_error
+CI	backend/python/tests/contracts/test_durable_journals.py::test_the_golden_journal_is_what_a_durable_run_journals
+CI	backend/python/tests/contracts/test_sse_golden.py::test_stream_matches_golden
+CI	backend/python/tests/harness_replay/test_rig_config.py::test_dur2_c1_every_platform_flag_is_declared
+CI	backend/python/tests/integration/chaos/test_sandbox_chaos.py::test_capacity_invariants_hold_under_chaos
+CI	backend/python/tests/integration/graph_db/test_graph_user_keys_org_required_real_backends.py::test_lookup_is_bound_to_the_org
+CI	backend/python/tests/integration/graph_db/test_graph_user_keys_org_required_real_backends.py::test_missing_org_is_refused_not_unscoped
+CI	backend/python/tests/integration/graph_db/test_graph_user_keys_org_required_real_backends.py::test_system_scope_lookup_refuses_unless_the_scope_is_system
+CI	backend/python/tests/integration/graph_db/test_graph_user_keys_org_required_real_backends.py::test_system_scope_lookup_resolves_users_of_every_org_in_one_batch
+CI	backend/python/tests/integration/graph_db/test_skill_candidate_org_scope_real_backends.py::test_a_store_without_an_org_removes_and_lists_nothing
+CI	backend/python/tests/integration/graph_db/test_skill_candidate_org_scope_real_backends.py::test_concurrent_foreign_rejects_never_remove_it
+CI	backend/python/tests/integration/graph_db/test_skill_candidate_org_scope_real_backends.py::test_org_a_cannot_approve_org_b_candidate
+CI	backend/python/tests/integration/graph_db/test_skill_candidate_org_scope_real_backends.py::test_org_a_cannot_reject_org_b_candidate
+CI	backend/python/tests/integration/graph_db/test_skill_candidate_org_scope_real_backends.py::test_own_org_rejects_its_candidate
+CI	backend/python/tests/integration/graph_db/test_skill_candidate_org_scope_real_backends.py::test_queue_with_another_orgs_candidate_id_does_not_overwrite_it
+CI	backend/python/tests/integration/graph_db/test_skill_candidate_org_scope_real_backends.py::test_store_remove_is_scoped_to_the_store_org
+CI	backend/python/tests/integration/graph_db/test_workspace_admin_link_startup_real_backends.py::test_neo4j_a_moved_link_of_a_listed_creator_goes_at_startup
+CI	backend/python/tests/integration/graph_db/test_workspace_admin_link_store_real_backends.py::test_arango_the_link_collection_has_an_index_on_the_connector_id
+CI	backend/python/tests/integration/graph_db/test_workspace_admin_link_store_real_backends.py::test_neo4j_a_link_moved_by_a_verified_email_change_is_still_removed
+CI	backend/python/tests/integration/graph_db/test_workspace_admin_link_store_real_backends.py::test_neo4j_the_link_relationship_has_an_index_on_the_connector_id
+CI	backend/python/tests/integration/kv/test_kv_cross_language.py::test_both_stored_forms_are_read_by_both_languages_and_by_the_earlier_read_paths
+CI	backend/python/tests/integration/kv/test_kv_cross_language.py::test_each_language_reads_and_compare_and_sets_what_the_other_wrote
+CI	backend/python/tests/integration/local_fs/test_local_fs_sync_e2e.py::TestRunSync::test_delete_event_removes_the_record
+CI	backend/python/tests/integration/local_fs/test_local_fs_sync_e2e.py::TestRunSync::test_deleting_a_push_flow_record_deletes_its_stored_copy
+CI	backend/python/tests/integration/local_fs/test_local_fs_sync_e2e.py::TestRunSync::test_full_run_prunes_records_a_new_sync_filter_excludes
+CI	backend/python/tests/integration/local_fs/test_local_fs_sync_e2e.py::TestRunSync::test_full_run_prunes_records_the_desktop_no_longer_reports
+CI	backend/python/tests/integration/local_fs/test_local_full_sync_unlink_e2e.py::test_a_local_fs_full_sync_keeps_a_file_sent_without_a_hash_and_unlinks_what_is_gone
+CI	backend/python/tests/integration/redis_cluster/test_kv_store_cluster_it.py::TestKvStoreOnARealCluster::test_concurrent_compare_and_set_has_exactly_one_winner
+CI	backend/python/tests/integration/redis_cluster/test_rate_bucket_cluster_it.py::test_negative_untagged_keys_are_crossslot
+CI	backend/python/tests/integration/test_large_record_storage_e2e.py::TestLocalStorageUploadLimit::test_a_record_that_does_not_compress_is_still_refused
+CI	backend/python/tests/integration/test_retrieval_context_stream_e2e.py::TestRetrievalContextOnTheStream::test_a_fault_in_the_trace_still_delivers_the_answer
+CI	backend/python/tests/integration/test_retrieval_context_stream_e2e.py::TestRetrievalContextOnTheStream::test_frames_change_nothing_else_on_the_stream
+CI	backend/python/tests/integration/test_retrieval_context_stream_e2e.py::TestRetrievalContextOnTheStream::test_no_frames_unless_asked_for
+CI	backend/python/tests/integration/test_retrieval_context_stream_e2e.py::TestRunUsageOnEveryExit::test_a_clarifying_question_still_reports_the_turn
+CI	backend/python/tests/integration/test_retrieval_context_stream_e2e.py::TestRunUsageOnEveryExit::test_a_failure_after_the_frame_sends_no_second_one
+CI	backend/python/tests/integration/test_sandbox_live_limit_processes.py::test_sidecar_workers_read_the_proxy_once_per_step
+CI	backend/python/tests/integration/vector_db/test_pgvector_bind_size.py::test_the_bind_size_function_matches_the_bytes_asyncpg_sends
+CI	backend/python/tests/integration/vector_db/test_pgvector_flush_wire.py::test_the_take_covers_what_asyncpg_sends_for_both_statements_with_the_cache_off
+CI	backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_logging_middleware.py::test_no_arguments_results_or_answers
+CI	backend/python/tests/unit/agent_loop_lib/sandbox/qa_cov/test_cov_manager_stop_paths.py::test_query_shutdown_survives_a_failing_live_limit_and_ledger
+CI	backend/python/tests/unit/agent_loop_lib/sandbox/test_docker_client_provider.py::TestDockerClientProvider::test_client_is_singleton
+CI	backend/python/tests/unit/agent_loop_lib/sandbox/test_docker_client_provider.py::TestDockerClientProvider::test_lazy_client_creation
+CI	backend/python/tests/unit/agent_loop_lib/sandbox/test_process_group_kill.py::test_the_background_child_is_killed_after_its_leader_exited
+CI	backend/python/tests/unit/agent_loop_lib/sandbox/test_sandbox_disk_watch_fail_closed.py::TestTheWatchFailsClosed::test_the_failure_count_is_configurable
+CI	backend/python/tests/unit/agents/actions/knowledge_graph/test_person_roles_contract.py::test_the_openapi_contract_takes_every_role_in_order
+CI	backend/python/tests/unit/agents/actions/test_knowledge_hub_list_files.py::TestPagination::test_a_page_number_reaches_that_page
+CI	backend/python/tests/unit/agents/adapter/test_knowledge_graph_modes.py::TestToolsPerMode::test_taxonomy_keeps_the_entity_tools_without_people_or_companies
+CI	backend/python/tests/unit/agents/adapter/test_openapi_tool_loader.py::test_an_oauth_outage_tells_the_model_to_retry_not_to_reconnect
+CI	backend/python/tests/unit/agents/adapter/test_openapi_tool_loader.py::test_an_oauth_refusal_still_asks_to_sign_in_again
+CI	backend/python/tests/unit/agents/agent_loop/prompt_cache/test_prefix_stability.py::TestAnswerRulesKeepThePrefixStable::test_sections_match_the_reviewed_snapshot
+CI	backend/python/tests/unit/agents/agent_loop/test_s1r_retired.py::test_sr_6_no_product_source_names_a_stage_1_piece
+CI	backend/python/tests/unit/agents/agent_loop/test_sch03_managing_schedules.py::test_sch03_classic_an_approved_change_patches_with_the_revision_and_this_chat
+CI	backend/python/tests/unit/agents/chat_modes/test_turn_filters.py::test_assistant_turn_people_reach_search
+CI	backend/python/tests/unit/agents/chat_modes/test_turn_filters.py::test_assistant_turn_people_reach_the_tools_that_open_records_by_id
+CI	backend/python/tests/unit/agents/chat_modes/test_turn_filters.py::test_assistant_turn_without_dates_has_no_turn_range
+CI	backend/python/tests/unit/agents/chat_modes/test_turn_filters.py::test_the_prefetch_holds_the_turns_people_and_no_dates
+CI	backend/python/tests/unit/agents/mcp/test_catalog_search.py::TestEveryEntryCanBeFound::test_every_entry_in_use_has_a_category_and_what_it_does
+CI	backend/python/tests/unit/api/middlewares/test_admin_gate_outage.py::test_token_node_refuses_after_the_cached_sign_in_check_is_not_a_503
+CI	backend/python/tests/unit/api/middlewares/test_auth_outage_http.py::test_a_warm_secret_cache_keeps_answering_during_a_store_outage
+CI	backend/python/tests/unit/api/middlewares/test_auth_outage_http.py::test_node_unreachable_is_not_cached
+CI	backend/python/tests/unit/api/routes/test_agent.py::TestCreateAgentWithToolsetsAndKnowledge::test_with_toolsets_and_knowledge
+CI	backend/python/tests/unit/api/routes/test_agent.py::TestUpdateAgent::test_update_with_knowledge
+CI	backend/python/tests/unit/api/routes/test_agent_chat_route.py::TestChatStreamKnowledge::test_a_service_account_agent_whose_sources_were_all_left_out_reads_no_records_through_the_storage_tools
+CI	backend/python/tests/unit/api/routes/test_agent_create_update_characterization.py::test_route_behaviour_is_unchanged
+CI	backend/python/tests/unit/api/routes/test_agent_crud_route_logging.py::test_a_knowledge_limit_that_cannot_be_sized_does_not_block_the_create
+CI	backend/python/tests/unit/api/routes/test_agent_route_access.py::TestCreateAgent::test_a_failed_mcp_server_leaves_the_agent_created_with_a_warning
+CI	backend/python/tests/unit/api/routes/test_agent_route_access.py::TestCreateAgent::test_failure_mid_create_rolls_everything_back
+CI	backend/python/tests/unit/api/routes/test_agent_route_access.py::TestCreateAgent::test_full_payload_creates_every_attachment_in_one_transaction
+CI	backend/python/tests/unit/api/routes/test_agent_route_access.py::TestUpdateAttachments::test_failed_knowledge_save_keeps_the_old_knowledge
+CI	backend/python/tests/unit/api/routes/test_agent_route_access.py::TestUpdateAttachments::test_failed_removal_of_old_knowledge_leaves_exactly_the_old_knowledge
+CI	backend/python/tests/unit/api/routes/test_agent_route_access.py::TestUpdateAttachments::test_failure_between_old_link_removals_finishes_on_the_new_set
+CI	backend/python/tests/unit/api/routes/test_agent_route_access.py::TestUpdateAttachments::test_failure_removing_old_nodes_after_their_links_keeps_the_new_set
+CI	backend/python/tests/unit/api/routes/test_agent_route_access.py::TestUpdateAttachments::test_knowledge_is_replaced
+CI	backend/python/tests/unit/api/routes/test_agent_route_access.py::TestUpdateAttachments::test_new_knowledge_that_could_not_be_linked_is_not_left_behind
+CI	backend/python/tests/unit/api/routes/test_api_toolset_save_order.py::test_a_blank_secret_does_not_keep_a_secret_a_half_finished_save_left_for_other_settings
+CI	backend/python/tests/unit/api/routes/test_api_toolset_save_order.py::test_a_call_that_began_before_a_move_does_not_renew_a_newer_sign_in_with_the_old_app
+CI	backend/python/tests/unit/api/routes/test_api_toolset_save_order.py::test_a_call_that_began_before_a_move_does_not_store_its_renewal_over_a_new_sign_in_with_the_same_tokens
+CI	backend/python/tests/unit/api/routes/test_api_toolset_save_order.py::test_a_call_that_began_before_a_move_does_not_take_a_new_sign_in_with_the_same_tokens
+CI	backend/python/tests/unit/api/routes/test_api_toolset_save_order.py::test_a_call_that_began_before_a_move_does_not_use_a_newer_unexpired_sign_in
+CI	backend/python/tests/unit/api/routes/test_api_toolset_save_order.py::test_a_save_that_stopped_half_way_sends_no_secret_to_the_old_endpoint
+CI	backend/python/tests/unit/api/routes/test_api_toolset_save_order.py::test_a_save_whose_oauth_app_write_failed_sends_no_old_secret_to_the_new_endpoint
+CI	backend/python/tests/unit/api/routes/test_api_toolset_save_order.py::test_a_sign_in_finished_between_the_two_writes_of_a_token_path_edit_sends_no_new_secret_to_the_old_path
+CI	backend/python/tests/unit/api/routes/test_api_toolset_save_order.py::test_a_sign_in_kept_from_before_a_move_is_not_used_after_it
+CI	backend/python/tests/unit/api/routes/test_api_toolset_save_order.py::test_a_sign_in_stored_before_sign_ins_kept_their_settings_is_not_used_after_a_token_host_change
+CI	backend/python/tests/unit/api/routes/test_api_toolset_save_order.py::test_a_token_renewal_reading_the_settings_while_they_are_saved_sends_no_secret_to_the_old_endpoint
+CI	backend/python/tests/unit/api/routes/test_api_toolset_save_order.py::test_saving_a_half_finished_save_again_with_a_blank_secret_keeps_its_new_secret
+CI	backend/python/tests/unit/api/routes/test_api_toolset_save_order.py::test_signing_in_after_a_save_that_stopped_half_way_asks_for_the_settings_to_be_saved
+CI	backend/python/tests/unit/api/routes/test_api_toolsets.py::TestInstances::test_credentials_stored_for_the_old_host_after_a_move_are_not_sent_to_the_new_one
+CI	backend/python/tests/unit/api/routes/test_chat_attachment_upload_cancel.py::test_an_upload_cancelled_while_its_images_are_described_takes_its_records_back_out
+CI	backend/python/tests/unit/api/routes/test_chatbot_document_attachments.py::test_describing_images_never_runs_past_the_upload_budget
+CI	backend/python/tests/unit/api/routes/test_chatbot_docx_worker.py::test_a_document_still_waiting_for_capacity_near_the_deadline_is_told_the_service_is_busy
+CI	backend/python/tests/unit/api/routes/test_chatbot_presentation_attachments.py::test_a_deck_still_waiting_for_capacity_near_the_deadline_is_told_the_service_is_busy
+CI	backend/python/tests/unit/api/routes/test_entity.py::TestCreateTeam::test_a_conflict_on_the_edge_write_is_retried_into_one_team
+CI	backend/python/tests/unit/api/routes/test_entity_tools.py::test_each_body_and_answer_has_exactly_the_published_fields
+CI	backend/python/tests/unit/api/routes/test_entity_tools.py::test_every_route_is_published_with_its_method_and_the_search_scopes
+CI	backend/python/tests/unit/api/routes/test_knowledge_search.py::test_the_neighbors_answer_matches_the_published_schema_and_dates_a_record_like_the_search_does
+CI	backend/python/tests/unit/api/routes/test_knowledge_search.py::test_the_search_answer_is_exactly_what_the_published_schema_documents
+CI	backend/python/tests/unit/api/routes/test_local_repos.py::test_a_repository_of_a_newer_release_is_a_503_to_retry_not_a_409_to_delete
+CI	backend/python/tests/unit/api/routes/test_local_repos.py::test_the_spec_declares_the_503_of_a_newer_release_on_register
+CI	backend/python/tests/unit/api/routes/test_ma1_agent_role_models.py::TestBothGraphBackends::test_qa37_u10_arango_get_agent_reads_the_map_back
+CI	backend/python/tests/unit/api/routes/test_ma1_agent_role_models.py::TestBothGraphBackends::test_qa37_u10_both_providers_write_the_map_as_text_and_null_to_clear
+CI	backend/python/tests/unit/api/routes/test_ma1_agent_role_models.py::TestBothGraphBackends::test_qa37_u10_neo4j_get_agent_reads_the_map_back
+CI	backend/python/tests/unit/api/routes/test_parsing_routes_page_ocr.py::test_a_provider_outage_during_page_ocr_answers_424
+CI	backend/python/tests/unit/api/routes/test_parsing_routes_page_ocr.py::test_the_parse_route_reads_outlined_pages
+CI	backend/python/tests/unit/api/routes/test_wp100_agent_environment.py::TestBothGraphBackends::test_wp100_env_12_both_providers_write_it_as_text_and_null_to_clear
+CI	backend/python/tests/unit/api/routes/test_wp51_agent_gates.py::TestBothGraphBackends::test_wp51_arango_get_agent_reads_the_gates_back
+CI	backend/python/tests/unit/api/routes/test_wp51_agent_gates.py::TestBothGraphBackends::test_wp51_both_providers_write_the_gates_as_text_and_null_to_clear
+CI	backend/python/tests/unit/api/test_connection_limit_route_walk.py::test_each_exemption_names_a_real_route_that_still_needs_it
+CI	backend/python/tests/unit/api/test_record_internal_fields_in_responses.py::test_the_node_api_strips_the_same_names
+CI	backend/python/tests/unit/api/test_record_internal_fields_in_responses.py::test_the_update_response_keeps_exactly_the_internal_names_the_spec_documents
+CI	backend/python/tests/unit/api/test_validation_errors.py::test_the_connectors_service_answers_a_bad_query_parameter_without_it
+CI	backend/python/tests/unit/config/ai_models/test_fallback_embedder.py::test_the_prefetch_covers_the_fallback
+CI	backend/python/tests/unit/config/constants/test_neo4j.py::TestEdgeCollectionToRelationshipMapping::test_mapping_size
+CI	backend/python/tests/unit/config/constants/test_neo4j.py::TestNeo4jRelationshipType::test_total_member_count
+CI	backend/python/tests/unit/config/file_types/test_chat_attachment_types.py::test_both_upload_operations_in_the_spec_list_every_registry_chat_type
+CI	backend/python/tests/unit/config/file_types/test_pinned_decisions.py::test_the_lists_offered_and_matched_are_unchanged
+CI	backend/python/tests/unit/config/file_types/test_registry_invariants.py::test_every_libreoffice_input_has_a_probe_sample
+CI	backend/python/tests/unit/config/file_types/test_single_source.py::test_no_new_hand_kept_list_of_file_types
+CI	backend/python/tests/unit/connectors/api/test_personal_oauth_app_addresses.py::TestSavingAnAddress::test_an_org_app_keeps_the_deployment_s_rule
+CI	backend/python/tests/unit/connectors/api/test_record_details_reads.py::test_dm2_own_access_answers_the_details_the_access_check_gave
+CI	backend/python/tests/unit/connectors/api/test_router_coverage_gaps.py::TestGetRecordByIdGaps::test_has_access_returns_data
+CI	backend/python/tests/unit/connectors/api/test_router_delete_record_shapes.py::test_assert_hard_delete_record_org_is_removed_everywhere
+CI	backend/python/tests/unit/connectors/api/test_router_full_coverage.py::TestValidateOAuthAppBeforeCreation::test_update_with_name_change
+CI	backend/python/tests/unit/connectors/api/test_router_gaps.py::TestGetRecordByIdGaps::test_has_access_returns_data
+CI	backend/python/tests/unit/connectors/api/test_router_gaps.py::TestGetRecordByIdGapsCoverage::test_has_access_returns_data
+CI	backend/python/tests/unit/connectors/api/test_router_update_config.py::TestDownloadFileErrorPaths::test_connector_instance_no_type_raises_404
+CI	backend/python/tests/unit/connectors/api/test_router_update_config.py::TestDownloadFileErrorPaths::test_google_drive_passes_user_id
+CI	backend/python/tests/unit/connectors/api/test_router_update_config.py::TestDownloadFileErrorPaths::test_google_mail_passes_user_id
+CI	backend/python/tests/unit/connectors/api/test_router_update_config.py::TestDownloadFileErrorPaths::test_inner_http_exception_re_raised
+CI	backend/python/tests/unit/connectors/api/test_router_update_config.py::TestDownloadFileErrorPaths::test_non_google_no_user_id
+CI	backend/python/tests/unit/connectors/api/test_router_update_config.py::TestDownloadFileErrorPaths::test_outer_exception_from_validate_token
+CI	backend/python/tests/unit/connectors/api/test_router_update_config.py::TestDownloadFileErrorPaths::test_stream_record_inner_exception_raises_500
+CI	backend/python/tests/unit/connectors/api/test_router_update_config.py::TestStreamRecordInternalGoogleDrivePaths::test_generic_exception_raises_500
+CI	backend/python/tests/unit/connectors/api/test_router_update_config.py::TestStreamRecordInternalGoogleDrivePaths::test_google_drive_workspace_passes_user_id
+CI	backend/python/tests/unit/connectors/api/test_router_update_config.py::TestStreamRecordInternalGoogleDrivePaths::test_google_mail_workspace_passes_user_id
+CI	backend/python/tests/unit/connectors/api/test_router_update_config.py::TestStreamRecordInternalGoogleDrivePaths::test_non_google_connector_no_user_id
+CI	backend/python/tests/unit/connectors/api/test_router_update_config.py::TestStreamRecordInternalGoogleDrivePaths::test_record_org_mismatch_raises_404
+CI	backend/python/tests/unit/connectors/core/content_cache/test_git_content_edge_files.py::test_the_traps_bite_a_checkout_of_the_same_repository_gives_other_bytes
+CI	backend/python/tests/unit/connectors/core/content_cache/test_git_spawn.py::test_a_daemon_holding_the_pipes_does_not_hold_run_git_and_the_transport_is_closed
+CI	backend/python/tests/unit/connectors/core/content_cache/test_owner_lifecycle.py::test_spawn_owned_records_the_group_and_limits
+CI	backend/python/tests/unit/connectors/core/registry/test_folder_scope_reference.py::test_patterns_decide_as_the_reference
+CI	backend/python/tests/unit/connectors/core/test_process_record_golden.py::test_process_record_reproduces_the_golden_table
+CI	backend/python/tests/unit/connectors/core/test_record_events_with_commit.py::test_a_committed_slice_publishes_only_what_its_transaction_did_not
+CI	backend/python/tests/unit/connectors/core/test_save_would_publish.py::test_it_matches_the_refactored_processor_on_random_pairs
+CI	backend/python/tests/unit/connectors/core/test_shared_content_handover.py::TestConnectorDelete::test_a_failed_handover_skips_the_delete_and_a_retry_completes_it
+CI	backend/python/tests/unit/connectors/core/test_shared_content_handover.py::TestConnectorDelete::test_a_redelivered_delete_keeps_the_release_its_first_attempt_owes
+CI	backend/python/tests/unit/connectors/core/test_shared_content_handover.py::TestConnectorDelete::test_an_older_node_without_the_handover_routes_keeps_everything
+CI	backend/python/tests/unit/connectors/core/test_shared_content_handover.py::TestConnectorDelete::test_credentials_that_could_not_be_deleted_keep_the_release_pending
+CI	backend/python/tests/unit/connectors/core/test_shared_content_handover.py::TestConnectorDelete::test_the_connector_credentials_go_with_its_storage
+CI	backend/python/tests/unit/connectors/core/test_shared_content_handover.py::TestConnectorDelete::test_the_survivor_keeps_its_content_and_nothing_is_reindexed
+CI	backend/python/tests/unit/connectors/core/test_shared_content_handover.py::TestKnowledgeBaseDelete::test_kb_delete_hands_shared_content_over_the_same_way
+CI	backend/python/tests/unit/connectors/core/test_token_refresh_connector_gone.py::TestGuardedPersist::test_persist_compensates_when_deleted_during_write
+CI	backend/python/tests/unit/connectors/core/test_token_refresh_connector_gone.py::TestGuardedPersist::test_persist_keeps_the_config_of_a_connector_still_deleting
+CI	backend/python/tests/unit/connectors/core/test_token_refresh_connector_gone.py::TestGuardedPersist::test_persist_refuses_when_app_deleting_or_gone
+CI	backend/python/tests/unit/connectors/core/test_token_refresh_connector_gone.py::TestGuardedPersist::test_persist_refuses_when_config_missing
+CI	backend/python/tests/unit/connectors/core/test_token_refresh_connector_gone.py::TestGuardedPersist::test_persist_saves_into_a_live_connector
+CI	backend/python/tests/unit/connectors/core/test_token_refresh_connector_gone.py::TestGuardedPersist::test_unreadable_config_is_retried_not_treated_as_gone
+CI	backend/python/tests/unit/connectors/core/test_token_refresh_connector_gone.py::TestGuardedPersist::test_unreadable_graph_is_retried_not_treated_as_gone
+CI	backend/python/tests/unit/connectors/core/test_token_refresh_connector_gone.py::TestRefreshWritesOnlyThroughTheGuard::test_refresh_calls_provider_with_persist_false
+CI	backend/python/tests/unit/connectors/services/test_paid_results_cleanup.py::test_a_redis_failure_stops_the_forgetting_not_the_listing
+CI	backend/python/tests/unit/connectors/services/test_paid_results_cleanup.py::test_no_redis_still_lists
+CI	backend/python/tests/unit/connectors/sources/atlassian/behaviour/test_confluence_dc_team_sync_behaviour.py::TestPlaceholderSweep::test_a_filled_in_parent_that_did_not_change_keeps_its_grants
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_orphan_sweep.py::test_a_failing_kb_raises_until_its_attempts_run_out_then_is_skipped
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_orphan_sweep.py::test_a_refused_publish_fails_the_batch_so_it_is_retried
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_orphan_sweep.py::test_a_second_run_with_nothing_left_deletes_nothing
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_orphan_sweep.py::test_dry_run_counts_and_logs_but_publishes_nothing
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_orphan_sweep.py::test_keeps_a_document_its_record_names_even_when_the_record_is_trashed
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_orphan_sweep.py::test_keeps_a_document_the_storage_reread_no_longer_shows_as_ours
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_orphan_sweep.py::test_keeps_documents_without_both_push_tags_or_a_creation_time
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_orphan_sweep.py::test_keeps_documents_younger_than_the_window_and_honours_the_test_override
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_orphan_sweep.py::test_removes_a_document_whose_record_is_missing_or_names_another
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_orphan_sweep.py::test_resumes_from_a_cursor_whose_org_or_kb_is_gone
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_orphan_sweep.py::test_walks_every_page_of_every_kb_of_every_org_then_finishes
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_orphan_sweep.py::test_without_a_producer_the_batch_fails_rather_than_counting_a_delete
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_ref_access.py::TestGraphAccess::test_a_user_with_1000_grants_costs_one_call_with_the_single_connector_probe
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_ref_access.py::TestGraphAccess::test_forged_link_never_grants
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_ref_access.py::TestGraphAccess::test_linked_but_unreadable_is_linked_not_readable
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_ref_access.py::TestGraphAccess::test_linking_record_caps_and_one_check_access_call
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_ref_access.py::TestGraphAccess::test_own_upload_uses_user_id_graph_uses_user_key
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_ref_access.py::TestGraphAccess::test_placeholder_record_does_not_grant
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_ref_access.py::TestGraphAccess::test_readable_linking_record_grants
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_ref_access.py::TestGraphAccess::test_two_connectors_skip_the_probe
+CI	backend/python/tests/unit/connectors/sources/localKB/push/test_ref_access.py::TestGraphAccess::test_unlinked_is_neither
+CI	backend/python/tests/unit/connectors/sources/localKB/test_kb_deleting.py::test_a_new_public_coroutine_fails_until_classified
+CI	backend/python/tests/unit/connectors/sources/localKB/test_kb_deleting.py::test_every_public_coroutine_is_classified
+CI	backend/python/tests/unit/connectors/sources/localKB/test_kb_deleting.py::test_the_classification_check_catches_a_missing_entry
+CI	backend/python/tests/unit/connectors/sources/localKB/test_kb_list_matches_spec.py::test_the_list_item_schema_has_every_field_of_a_knowledge_base
+CI	backend/python/tests/unit/connectors/sources/localKB/test_kb_list_matches_spec.py::test_the_status_enum_lists_every_status_a_knowledge_base_can_hold
+CI	backend/python/tests/unit/connectors/sources/localKB/test_kb_service.py::TestDeleteKnowledgeBase::test_the_late_write_intent_keeps_the_kbs_record_group
+CI	backend/python/tests/unit/connectors/sources/localKB/test_kb_service.py::TestRecordEditContext::test_only_owners_and_writers_may_edit
+CI	backend/python/tests/unit/connectors/sources/localKB/test_knowledge_hub_sort_matches_spec.py::test_the_sort_by_enum_is_the_api_sort_field_enum
+CI	backend/python/tests/unit/connectors/sources/local_folder/test_ignore_conformance.py::test_the_fast_path_equals_the_matcher_for_the_shipped_rules
+CI	backend/python/tests/unit/connectors/sources/microsoft/behaviour/test_outlook_sync_behaviour.py::TestMailDelta::test_first_sync_reads_every_page_saves_mail_with_recipients_and_keeps_the_delta_link
+CI	backend/python/tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_behaviour.py::TestPlacement::test_a_large_change_reads_each_folder_known_nowhere_once
+CI	backend/python/tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_behaviour.py::TestPlacement::test_a_new_folder_costs_what_is_in_it_not_the_library
+CI	backend/python/tests/unit/connectors/sources/test_deep_sync_localkb.py::TestGetKnowledgeBase::test_kb_not_found
+CI	backend/python/tests/unit/connectors/sources/test_deep_sync_localkb.py::TestGetKnowledgeBase::test_no_permission
+CI	backend/python/tests/unit/connectors/sources/test_deep_sync_localkb.py::TestGetKnowledgeBase::test_successful_get
+CI	backend/python/tests/unit/connectors/sources/test_deep_sync_localkb.py::TestGetKnowledgeBase::test_user_not_found
+CI	backend/python/tests/unit/connectors/sources/test_github_teams/test_git_hostile_host.py::test_a_chunk_killed_at_its_deadline_reports_the_kill_with_what_it_received
+CI	backend/python/tests/unit/connectors/sources/test_github_teams/test_git_hostile_host.py::test_a_listing_killed_at_its_deadline_reports_the_kill_with_what_it_received
+CI	backend/python/tests/unit/connectors/sources/test_github_teams/test_git_sync_cases.py::test_a_renamed_repository_refreshes_its_lookup_and_retries_under_the_new_name
+CI	backend/python/tests/unit/connectors/sources/test_github_teams/test_git_sync_cases.py::test_the_listing_is_fetched_before_any_content_and_the_counters_equal_the_sources_counts
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestCreateKbPermissions::test_non_owner_gets_operation_specific_message
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestGetKnowledgeBase::test_404_vs_403_distinction_preserved
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestGetKnowledgeBase::test_kb_not_found_returns_404
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestGetKnowledgeBase::test_no_permission_returns_404
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestGetKnowledgeBase::test_provider_returns_none_gives_404
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestGetKnowledgeBase::test_success_returns_kb_data
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestGetKnowledgeBase::test_user_not_found_returns_404
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestResolveUserAndKbAccess::test_db_error_in_permission_check_propagates
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestResolveUserAndKbAccess::test_happy_path_kb_exists_not_called
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestResolveUserAndKbAccess::test_malformed_user_record_returns_500_not_403
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestResolveUserAndKbAccess::test_no_role_kb_not_found_returns_404
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestResolveUserAndKbAccess::test_no_role_returns_404_to_prevent_enumeration
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestResolveUserAndKbAccess::test_required_roles_not_satisfied_generic_reason_no_list_repr
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestResolveUserAndKbAccess::test_required_roles_not_satisfied_uses_custom_reason
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestResolveUserAndKbAccess::test_required_roles_satisfied
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestResolveUserAndKbAccess::test_user_key_fallback_to_underscore_key
+CI	backend/python/tests/unit/connectors/sources/test_kb_service_access_control.py::TestResolveUserAndKbAccess::test_user_not_found_returns_404
+CI	backend/python/tests/unit/connectors/sources/test_mariadb_sync.py::TestFullSyncUnlink::test_a_new_table_the_catalog_read_does_not_show_needs_no_lookup_result
+CI	backend/python/tests/unit/connectors/sources/test_mariadb_sync.py::TestFullSyncUnlink::test_the_table_whose_write_failed_is_written_next_sync
+CI	backend/python/tests/unit/connectors/sources/test_microsoft_withdraw_deleted.py::test_sharepoint_a_run_that_reads_no_group_cannot_grant_from_an_earlier_runs_site_groups
+CI	backend/python/tests/unit/connectors/sources/test_microsoft_withdraw_deleted.py::test_sharepoint_a_run_that_withheld_a_direct_grant_has_every_item_read_again_next_run
+CI	backend/python/tests/unit/connectors/sources/test_microsoft_withdraw_deleted.py::test_sharepoint_every_item_is_marked_for_reading_again_before_any_site_is_read_while_the_disabled_set_is_unknown
+CI	backend/python/tests/unit/connectors/sources/test_microsoft_withdraw_deleted.py::test_sharepoint_run_reads_no_group_while_the_disabled_set_is_unknown
+CI	backend/python/tests/unit/connectors/sources/test_rejected_sign_in.py::test_jira_dc_dead_token_sends_one_reconnect_notice
+CI	backend/python/tests/unit/connectors/sources/test_zoom_rejected_sign_in.py::test_zoom_refusing_the_user_list_names_the_missing_scope
+CI	backend/python/tests/unit/connectors/sources/test_zoom_rejected_sign_in.py::test_zoom_renews_an_expired_token_and_carries_on
+CI	backend/python/tests/unit/connectors/sources/test_zoom_rejected_sign_in.py::test_zoom_signed_out_part_way_stops_at_that_user
+CI	backend/python/tests/unit/connectors/sources/test_zoom_rejected_sign_in.py::test_zoom_with_no_refresh_token_stops_instead_of_reporting_success
+CI	backend/python/tests/unit/connectors/test_oauth_config_read_outage.py::test_refresh_saves_the_token_into_the_record
+CI	backend/python/tests/unit/connectors/test_refresh_across_processes.py::TestApiToolsetToken::test_one_provider_call_and_the_other_process_takes_the_new_token
+CI	backend/python/tests/unit/connectors/test_refresh_across_processes.py::TestConnectorToken::test_one_provider_call_and_the_other_process_takes_the_new_token
+CI	backend/python/tests/unit/connectors/test_refresh_across_processes.py::TestNotionConnection::test_one_provider_call_and_the_other_process_takes_the_new_token
+CI	backend/python/tests/unit/connectors/test_refresh_across_processes.py::TestStalledTokenRequest::test_a_stalled_request_fails_cleanly_and_the_next_one_starts_after_it
+CI	backend/python/tests/unit/connectors/test_refresh_persist_guards.py::TestAFailedReadIsNotARemoval::test_connector_a_failed_read_while_storing_retries_and_keeps_a_newer_sign_in
+CI	backend/python/tests/unit/connectors/test_refresh_persist_guards.py::TestASignInWithoutARefreshToken::test_connector
+CI	backend/python/tests/unit/connectors/test_refresh_persist_guards.py::TestConnector::test_a_sign_in_stored_while_refreshing_is_kept
+CI	backend/python/tests/unit/connectors/test_structural_writers.py::test_every_listed_caller_still_exists
+CI	backend/python/tests/unit/connectors/test_structural_writers.py::test_every_provider_method_is_classified
+CI	backend/python/tests/unit/connectors/test_structural_writers.py::test_no_structural_provider_write_outside_the_store_is_unlisted
+CI	backend/python/tests/unit/connectors/test_token_refresh_service.py::TestRefreshTokenInvalidThreshold::test_successful_refresh_resets_failure_count
+CI	backend/python/tests/unit/connectors/test_token_refresh_service.py::TestRotatingRefreshTokenSafety::test_a_failed_save_is_retried_so_the_new_refresh_token_is_kept
+CI	backend/python/tests/unit/connectors/test_token_refresh_service.py::TestRotatingRefreshTokenSafety::test_a_refresh_that_could_not_be_saved_fails_and_leaves_the_cache_alone
+CI	backend/python/tests/unit/connectors/test_token_refresh_service.py::TestRotatingRefreshTokenSafety::test_overlapping_refreshes_send_rotating_token_once
+CI	backend/python/tests/unit/connectors/test_token_refresh_service.py::TestRotatingRefreshTokenSafety::test_persist_reloads_config_so_stale_snapshot_cannot_clobber
+CI	backend/python/tests/unit/core/db/test_query_log_unit.py::TestTxnCaller::test_commit_names_the_method_that_committed
+CI	backend/python/tests/unit/core/db/test_query_log_unit.py::TestTxnCaller::test_consecutive_calls_on_one_transaction_name_their_own_method
+CI	backend/python/tests/unit/core/db/test_query_log_unit.py::TestTxnCaller::test_in_transaction_statement_names_the_provider_method
+CI	backend/python/tests/unit/core/db/test_query_log_unit.py::TestTxnCaller::test_outside_a_transaction_the_walk_skips_the_plumbing
+CI	backend/python/tests/unit/core/db/test_query_log_unit.py::TestTxnCaller::test_positive_control_storing_the_immediate_frame_loses_the_caller
+CI	backend/python/tests/unit/core/db/test_runtime_unit.py::test_no_caller_of_the_runtime_breaks_the_rules
+CI	backend/python/tests/unit/core/test_indexing_log_once.py::test_failures_are_not_logged_and_reraised
+CI	backend/python/tests/unit/core/test_org_context_guards.py::test_no_new_bare_task_creation
+CI	backend/python/tests/unit/core/test_org_context_guards.py::test_no_new_direct_org_id_reads
+CI	backend/python/tests/unit/deployment/test_process_monitor_pg_login.py::test_each_python_service_start_line_uses_it
+CI	backend/python/tests/unit/deployment/test_process_monitor_stop.py::test_a_stop_in_the_monitoring_loop_drains_the_worker_at_once_then_stops_node
+CI	backend/python/tests/unit/deployment/test_process_monitor_stop.py::test_indexing_drains_before_the_connector_and_node_it_calls_are_signalled
+CI	backend/python/tests/unit/deployment/test_qdrant_storage_guard.py::test_every_compose_qdrant_on_a_named_volume_runs_the_guard
+CI	backend/python/tests/unit/deployment/test_qdrant_storage_guard.py::test_the_store_lane_accepts_the_image_the_integration_compose_pins
+CI	backend/python/tests/unit/ee/permission_sync/test_collab_gate.py::test_licensed_outlook_grants_the_group_its_mailbox
+CI	backend/python/tests/unit/ee/permission_sync/test_collab_gate.py::test_licensed_slack_public_channel_grants_the_workspace_role
+CI	backend/python/tests/unit/ee/permission_sync/test_zoom_gate.py::test_licensed_meeting_grants_are_unchanged
+CI	backend/python/tests/unit/events/test_dedup_empty_content.py::test_two_pages_with_the_same_content_still_share_one_virtual_record
+CI	backend/python/tests/unit/events/test_hash_off_loop.py::test_hashing_a_spooled_record_does_not_block_the_loop
+CI	backend/python/tests/unit/events/test_process_blocks_properties.py::test_a_superseded_run_writes_no_properties_json
+CI	backend/python/tests/unit/events/test_process_blocks_properties.py::test_malformed_member_writes_no_properties_json
+CI	backend/python/tests/unit/events/test_process_blocks_properties.py::test_no_properties_member_writes_no_properties_json
+CI	backend/python/tests/unit/events/test_process_blocks_properties.py::test_pushed_properties_reach_properties_json
+CI	backend/python/tests/unit/events/test_process_blocks_properties.py::test_writer_off_indexes_normally
+CI	backend/python/tests/unit/events/test_repository_source_text_identity.py::test_a_repository_file_takes_only_a_twin_copy_built_as_its_lines
+CI	backend/python/tests/unit/harness/assembly/test_chat.py::test_pc2_a_pin_without_knowledge_never_searches_it
+CI	backend/python/tests/unit/harness/assembly/test_chat.py::test_pc2_a_pin_without_the_web_grant_never_offers_web_search
+CI	backend/python/tests/unit/harness/assembly/test_chat.py::test_pc2_the_assistant_gets_the_tools_legacy_chat_gives_it
+CI	backend/python/tests/unit/harness/assembly/test_chat.py::test_pc2_the_chat_decisions_are_logged_with_the_run_ids_and_no_content
+CI	backend/python/tests/unit/harness/assembly/test_chat.py::test_pc2_the_prefetch_runs_in_the_goal_step_once_and_journals_its_sources
+CI	backend/python/tests/unit/harness/assembly/test_chat.py::test_pc2_web_search_not_set_up_answers_without_it_and_says_so_as_legacy_does
+CI	backend/python/tests/unit/harness/assembly/test_chat_environment_user.py::test_the_run_reads_the_users_record_in_the_runs_organization
+CI	backend/python/tests/unit/harness/assembly/test_qa3_skills.py::test_skp1_a_pin_no_stored_version_matches_is_capability_lost
+CI	backend/python/tests/unit/harness/assembly/test_r49plan_default_chat_plan.py::test_r49plan_2_the_built_in_assistants_search_modes_are_unchanged
+CI	backend/python/tests/unit/harness/mcp_hub/test_mx08_server_breaker.py::test_mx08_an_open_circuit_skips_discovery_and_a_cached_list_still_loads
+CI	backend/python/tests/unit/harness/scope/test_durable_scope.py::test_1_a_fetch_by_id_outside_the_selection_is_a_typed_refusal_naming_the_id
+CI	backend/python/tests/unit/harness/scope/test_durable_scope.py::test_1_a_selection_the_user_cannot_read_refuses_the_run_with_mains_code
+CI	backend/python/tests/unit/harness/scope/test_durable_scope.py::test_1_the_assistant_searches_and_reads_only_inside_the_selection
+CI	backend/python/tests/unit/harness/scope/test_durable_scope.py::test_5_a_resumed_attempt_drops_a_revoked_record_and_fails_an_emptied_selection
+CI	backend/python/tests/unit/harness/scope/test_durable_scope.py::test_6_a_forged_attachment_record_id_is_replaced_and_an_unreadable_one_dropped
+CI	backend/python/tests/unit/harness/scope/test_publications_scope.py::test_s9_a_scoped_search_still_returns_a_published_record_inside_the_scope
+CI	backend/python/tests/unit/harness/scope/test_publications_scope.py::test_s9_an_unscoped_search_still_returns_what_is_published_to_the_reader
+CI	backend/python/tests/unit/harness/security/test_container_baseline.py::test_every_compose_file_is_classified
+CI	backend/python/tests/unit/harness/security/test_container_baseline.py::test_every_limited_neo4j_sizes_its_memory_within_the_limit
+CI	backend/python/tests/unit/harness/security/test_container_baseline.py::test_every_same_image_service_keeps_the_baseline
+CI	backend/python/tests/unit/harness/security/test_container_baseline.py::test_every_subdirectory_compose_file_is_classified
+CI	backend/python/tests/unit/harness/security/test_container_baseline.py::test_no_compose_file_opens_a_hole
+CI	backend/python/tests/unit/harness/security/test_container_baseline.py::test_no_subdirectory_compose_file_opens_a_hole
+CI	backend/python/tests/unit/harness/security/test_sec_d_component_keys.py::test_no_compose_file_gives_the_sandbox_plane_the_root_key_or_the_shared_redis_login
+CI	backend/python/tests/unit/harness/security/test_sec_d_component_keys.py::test_the_socket_proxy_and_each_caller_share_a_generated_token
+CI	backend/python/tests/unit/harness/security/test_sec_d_store_auth.py::test_no_product_file_publishes_a_port_on_every_interface
+CI	backend/python/tests/unit/harness/security/test_sec_d_store_auth.py::test_redis_always_requires_its_password_and_signs_in_its_own_checks
+CI	backend/python/tests/unit/harness/security/test_sec_d_store_auth.py::test_the_app_refuses_an_open_store_by_default
+CI	backend/python/tests/unit/harness/test_r25ops_fu1_import_graph.py::test_fu1_ig1_the_broker_loads_neither_the_gateway_nor_the_journal_client_nor_any_heavy_stack
+CI	backend/python/tests/unit/harness/test_r25ops_fu1_import_graph.py::test_fu1_ig4_the_workers_module_loads_no_graph_driver_until_its_warm_up_names_the_store
+CI	backend/python/tests/unit/harness/test_r35_attachment_limits_every_path.py::test_a_chat_mode_run_names_the_attachment_that_came_back_without_content
+CI	backend/python/tests/unit/harness/test_r35_attachment_limits_every_path.py::test_a_chat_mode_run_names_the_attachment_the_person_may_not_access
+CI	backend/python/tests/unit/harness/test_r35_attachment_limits_every_path.py::test_a_chat_mode_run_that_read_its_attachment_says_nothing_more
+CI	backend/python/tests/unit/harness/test_r35_attachment_limits_every_path.py::test_a_steered_attachment_the_sender_may_not_access_is_named_in_the_final_answer
+CI	backend/python/tests/unit/harness/test_r47polish_fu1_unread_count.py::test_a_chat_turn_with_two_unnamed_refused_files_says_how_many
+CI	backend/python/tests/unit/harness/test_sch01_schedule_from_chat.py::test_sch01_the_model_sees_the_contracts_schema
+CI	backend/python/tests/unit/harness/test_turn_labels.py::test_lb3_a_chat_answer_from_retrieval_is_labelled_with_its_records
+CI	backend/python/tests/unit/harness/test_wp110_phgit.py::test_phgit6_no_mirror_or_hand_off_carries_a_safe_directory
+CI	backend/python/tests/unit/harness/test_wp49_meter_all.py::test_bu05_the_tool_state_the_run_builds_holds_the_runs_model
+CI	backend/python/tests/unit/harness/test_wp97_approval_explain.py::test_wp97_3_every_approval_policy_in_the_product_explains_its_ask
+CI	backend/python/tests/unit/harness_core/tools/test_wp91_read_cache.py::test_wp91_fu1_both_executors_count_their_lookups_on_the_process_metrics
+CI	backend/python/tests/unit/harness_engines/test_licence_scan.py::test_ls17_the_tools_layer_manifest_passes_and_an_upgrade_does_not
+CI	backend/python/tests/unit/harness_engines/test_licence_scan.py::test_ls18_a_shared_approval_holds_in_every_engines_scan_and_an_engines_own_entry_wins
+CI	backend/python/tests/unit/models/test_record_matches_the_api_spec.py::test_the_fields_the_record_endpoint_leaves_out_are_stored_and_undocumented
+CI	backend/python/tests/unit/models/test_record_matches_the_api_spec.py::test_the_rename_this_test_allows_is_still_real
+CI	backend/python/tests/unit/models/test_record_matches_the_api_spec.py::test_the_spec_knows_every_field_a_record_carries
+CI	backend/python/tests/unit/models/test_record_matches_the_api_spec.py::test_the_spec_knows_every_field_the_records_collection_stores
+CI	backend/python/tests/unit/models/test_record_matches_the_api_spec.py::test_the_undocumented_list_holds_only_real_gaps
+CI	backend/python/tests/unit/models/test_work_period_records.py::test_the_api_spec_lists_them
+CI	backend/python/tests/unit/modules/agents/service/test_access_validator.py::TestAudit::test_ui_create_is_audited_without_provenance
+CI	backend/python/tests/unit/modules/agents/service/test_access_validator.py::TestChatOriginIsEnforced::test_reachable_connector_and_collection_with_a_role_pass
+CI	backend/python/tests/unit/modules/code_graph/test_bounded_build_dispatch.py::test_a_fallback_gives_the_in_process_builds_memory_back_before_the_bounded_build_starts
+CI	backend/python/tests/unit/modules/demo_data/test_enforcement.py::test_the_file_stream_hides_a_switched_off_demo_record
+CI	backend/python/tests/unit/modules/entity_resolution/test_alias_matching.py::TestMergeWritesBothAliasForms::test_graph_receives_display_and_normalized_pairs
+CI	backend/python/tests/unit/modules/entity_resolution/test_fake_entity_graph.py::test_the_record_write_marks_the_record_completed
+CI	backend/python/tests/unit/modules/entity_resolution/test_graph_write_read_failures.py::test_a_failed_department_lookup_fails_the_write_and_keeps_the_link
+CI	backend/python/tests/unit/modules/entity_resolution/test_graph_write_read_failures.py::test_a_failed_edge_read_fails_the_write_and_changes_no_link
+CI	backend/python/tests/unit/modules/entity_resolution/test_graph_write_read_failures.py::test_a_write_conflict_in_the_department_lookup_is_retried
+CI	backend/python/tests/unit/modules/entity_resolution/test_label_scope.py::TestLabelsShownToAUserComeOnlyFromRecordsTheyCanOpen::test_entity_filters_still_reach_the_canonical_node
+CI	backend/python/tests/unit/modules/entity_resolution/test_label_scope.py::TestLabelsShownToAUserComeOnlyFromRecordsTheyCanOpen::test_entity_points_keep_every_spelling_for_the_merge_model
+CI	backend/python/tests/unit/modules/entity_resolution/test_label_scope.py::TestLabelsShownToAUserComeOnlyFromRecordsTheyCanOpen::test_record_metadata_and_rendered_text
+CI	backend/python/tests/unit/modules/entity_resolution/test_label_scope.py::TestLabelsShownToAUserComeOnlyFromRecordsTheyCanOpen::test_search_entities_and_the_records_it_lists
+CI	backend/python/tests/unit/modules/entity_resolution/test_record_labels.py::TestARecordKeepsItsOwnExtractedLabels::test_a_merged_name_keeps_the_records_spelling_and_links_the_winner
+CI	backend/python/tests/unit/modules/entity_resolution/test_record_labels.py::TestARecordKeepsItsOwnExtractedLabels::test_the_graph_links_each_own_name_to_its_canonical_node
+CI	backend/python/tests/unit/modules/entity_resolution/test_record_labels.py::TestAReindexWritesTheSpellingOntoAnExistingEdge::test_an_edge_without_a_spelling_gets_the_records_spelling
+CI	backend/python/tests/unit/modules/entity_resolution/test_record_labels.py::TestEverySpellingOfOneNodeIsKept::test_two_spellings_of_one_node_are_both_on_the_edge
+CI	backend/python/tests/unit/modules/entity_resolution/test_resolver_organizations.py::test_a_re_extraction_replaces_only_its_own_links
+CI	backend/python/tests/unit/modules/entity_resolution/test_resolver_organizations.py::test_a_rejected_organisation_write_keeps_the_rest_of_the_record
+CI	backend/python/tests/unit/modules/entity_resolution/test_resolver_organizations.py::test_an_account_a_connector_knows_is_searchable_from_the_first_mention
+CI	backend/python/tests/unit/modules/entity_resolution/test_resolver_organizations.py::test_an_extracted_organisation_is_searchable_once_two_records_name_it
+CI	backend/python/tests/unit/modules/entity_resolution/test_resolver_organizations.py::test_the_point_made_when_the_threshold_is_crossed_has_every_records_reach
+CI	backend/python/tests/unit/modules/entity_resolution/test_resolver_organizations.py::test_the_record_links_to_each_organisation_it_names
+CI	backend/python/tests/unit/modules/entity_resolution/test_resolver_organizations.py::test_the_threshold_check_stops_counting_at_the_threshold
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestFailures::test_bad_target_is_rejected
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestFailures::test_model_down_makes_names_new
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestFailures::test_vector_store_down_defers_without_minting_and_the_retry_merges
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestFailures::test_winner_check_down_defers_without_minting
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestR10LanguagesAndDepartments::test_iso_mapping_and_unchanged_department_matching
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestR11InRecordDuplicatesInEmptyOrg::test_model_groups_siblings_into_one_node
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestR1FirstRecord::test_everything_is_new_and_siblings_are_checked_once
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestR2ExactAndWinnerMerges::test_casing_hits_tier0_and_variants_merge_through_model
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestR3SimilarButDistinct::test_model_says_new_and_kinds_never_cross
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestR4Reordering::test_word_order_variant_merges_and_keeps_alias
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestR5ModelDisplayForm::test_new_node_keyed_on_display_form_and_reachable_by_tier0_later
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestR5bQuotedNames::test_quoted_name_with_trailing_punctuation_lands_on_its_per_org_node
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestR6LevelsNeverCross::test_same_name_at_two_levels_is_two_nodes
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestR7InRecordCollisionWithExisting::test_two_spellings_resolve_to_one_existing_node
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestR8PerOrgIsolation::test_other_org_gets_its_own_node_and_point
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestR9Reindex::test_edges_reconciled_and_orphan_left_in_place
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestShadowAndIdempotency::test_concurrent_records_with_the_same_new_name_converge
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestShadowAndIdempotency::test_rerunning_the_same_record_changes_nothing
+CI	backend/python/tests/unit/modules/entity_resolution/test_scenarios.py::TestShadowAndIdempotency::test_shadow_mode_leaves_legacy_write_path_untouched
+CI	backend/python/tests/unit/modules/indexing/test_dedup_delete_races.py::test_a_copy_is_not_promoted_onto_a_twin_trashed_under_the_promotion
+CI	backend/python/tests/unit/modules/indexing/test_owed_markers_leave_with_the_revision.py::test_every_writer_that_names_a_vrid_is_classified
+CI	backend/python/tests/unit/modules/indexing/test_page_count_single_source.py::test_every_writer_of_coverage_pages_calls_open_pdf
+CI	backend/python/tests/unit/modules/indexing/test_parked_flag.py::test_every_reference_to_the_turn_off_reason_is_accounted_for_by_function_and_count
+CI	backend/python/tests/unit/modules/indexing/test_record_diagnostics.py::TestTheCountRuleOfEveryRevisionWriter::test_every_write_site_of_the_revision_in_app_is_classified_and_the_writers_use_the_rule
+CI	backend/python/tests/unit/modules/indexing/test_record_progress.py::TestWhenACutIsNotCounted::test_the_ceiling_uses_the_value_on_the_node_plus_this_attempt
+CI	backend/python/tests/unit/modules/indexing/test_status_writer_sites.py::test_every_site_classified
+CI	backend/python/tests/unit/modules/indexing/test_unindex_covers_delete_path.py::test_every_awaited_call_of_the_delete_branch_is_mapped
+CI	backend/python/tests/unit/modules/parsers/real_files/test_chat_ppt.py::test_a_damaged_ppt_is_refused_with_what_to_do_and_starts_no_probe
+CI	backend/python/tests/unit/modules/parsers/real_files/test_realfile_preview_package.py::test_a_deck_that_cannot_be_rebuilt_is_a_422
+CI	backend/python/tests/unit/modules/parsers/real_files/test_realfile_preview_package.py::test_a_deck_with_a_package_defect_is_previewed
+CI	backend/python/tests/unit/modules/parsers/test_block_id_determinism.py::test_every_parser_module_is_covered_or_deferred_with_a_reason
+CI	backend/python/tests/unit/modules/parsers/test_encryption.py::TestPdfiumErrorCodesAreReadInOnePlace::test_no_other_module_reads_pdfiums_error_code
+CI	backend/python/tests/unit/modules/parsers/test_excel_worker_load_round4.py::test_llm_row_texts_are_charged_as_each_batch_arrives
+CI	backend/python/tests/unit/modules/parsers/test_html_to_blocks_utilities.py::TestHtmlToBlocksConverterEdgeCases::test_data_uri_from_srcset
+CI	backend/python/tests/unit/modules/parsers/test_page_ocr_parity.py::test_both_paths_read_the_same_pages_with_the_pdfplumber_provider
+CI	backend/python/tests/unit/modules/parsers/test_parse_pool_dedicated.py::test_a_deck_past_its_memory_limit_fails_alone_on_a_fresh_worker
+CI	backend/python/tests/unit/modules/parsers/test_parse_pool_off_pin.py::test_off_pin_covers_whole_module_except_allowlist
+CI	backend/python/tests/unit/modules/parsers/test_remote_fetch_call_sites.py::test_only_reviewed_modules_import_a_network_client
+CI	backend/python/tests/unit/modules/pipeline/test_ai_mode_zero_llm_calls.py::test_the_long_pdf_alone_reaches_the_funnel_under_cloud
+CI	backend/python/tests/unit/modules/retrieval/test_access_read_failure_logs.py::test_a_failed_check_of_the_hits_answers_unavailable_with_one_line
+CI	backend/python/tests/unit/modules/retrieval/test_access_read_failure_logs.py::test_a_failed_record_id_retry_keeps_the_admitted_page_with_one_line
+CI	backend/python/tests/unit/modules/retrieval/test_access_read_failure_logs.py::test_a_failed_record_list_with_nothing_admitted_answers_unavailable_with_one_line
+CI	backend/python/tests/unit/modules/retrieval/test_access_read_failure_logs.py::test_an_unreadable_access_scope_answers_unavailable_with_one_text_free_line
+CI	backend/python/tests/unit/modules/retrieval/test_extension_hooks_parity.py::test_turn_filters_match_the_code_without_the_hooks
+CI	backend/python/tests/unit/modules/retrieval/test_filter_schema.py::test_keys_match_openapi_filters_schema
+CI	backend/python/tests/unit/modules/retrieval/test_publication_scope.py::test_rs2_an_audience_member_is_answered_from_published_records
+CI	backend/python/tests/unit/modules/retrieval/test_publication_scope.py::test_rs3_own_access_wins_over_a_publication
+CI	backend/python/tests/unit/modules/retrieval/test_publication_scope.py::test_rs4_the_grant_narrows_publications
+CI	backend/python/tests/unit/modules/retrieval/test_publication_scope.py::test_rs5_expiry_and_revocation_act_at_the_next_search
+CI	backend/python/tests/unit/modules/retrieval/test_publication_scope.py::test_rs6_an_agent_retrieving_as_its_creator_answers_the_caller_only
+CI	backend/python/tests/unit/modules/retrieval/test_publication_scope.py::test_rs8_a_publication_takes_the_record_id_path
+CI	backend/python/tests/unit/modules/retrieval/test_search_trace_publications.py::test_hits_a_publication_admits_are_noted_as_such
+CI	backend/python/tests/unit/modules/transformers/test_embedding_gate.py::TestBudgetPause::test_one_wait_longer_than_the_whole_budget_does_not_cut_a_record_that_is_only_queued
+CI	backend/python/tests/unit/modules/transformers/test_embedding_gate.py::TestQueueingIsNotTimingOut::test_24_batches_reach_the_server_no_wider_than_the_limit
+CI	backend/python/tests/unit/modules/transformers/test_embedding_gate.py::TestReconciliationEmbedIsPlanned::test_a_gate_wait_longer_than_the_budget_does_not_cancel_a_reconciliation
+CI	backend/python/tests/unit/modules/transformers/test_fence_writers.py::test_every_record_point_carries_the_epoch_it_was_written_under
+CI	backend/python/tests/unit/modules/transformers/test_flip_through_duplicate_sync.py::test_the_dedup_decision_hands_a_flip_back_instead_of_logging_it
+CI	backend/python/tests/unit/modules/transformers/test_graphdb.py::TestDepartmentLookupIsOrgAware::test_the_right_department_is_linked
+CI	backend/python/tests/unit/modules/transformers/test_graphdb.py::TestRecordWriteRetriesConflicts::test_a_conflict_reruns_the_write_without_duplicating_entities
+CI	backend/python/tests/unit/modules/transformers/test_graphdb.py::TestSaveMetadataToDb::test_a_record_deleted_meanwhile_fails_the_write_after_its_edges
+CI	backend/python/tests/unit/modules/transformers/test_graphdb.py::TestTaxonomyNodeWithoutKey::test_a_keyed_node_of_the_same_name_is_linked
+CI	backend/python/tests/unit/modules/transformers/test_graphdb.py::TestTaxonomyNodeWithoutKey::test_no_edge_or_entity_for_a_node_without_a_key
+CI	backend/python/tests/unit/modules/transformers/test_graphdb_entity_resolution.py::TestCanonicalNodesBeforeTheTransaction::test_nodes_are_written_before_the_transaction_opens
+CI	backend/python/tests/unit/modules/transformers/test_graphdb_entity_resolution.py::TestPartlyLandedAttemptIsRerun::test_the_rerun_leaves_one_edge_per_target
+CI	backend/python/tests/unit/modules/transformers/test_graphdb_entity_resolution.py::TestWithResolution::test_subcategory_entity_carries_level_and_hierarchy_edge
+CI	backend/python/tests/unit/modules/transformers/test_vectorstore_deep.py::TestBlockIdInPayload::test_blockid_present_in_upserted_payload
+CI	backend/python/tests/unit/modules/transformers/test_vrid_mapping_lookup.py::TestFallbackFieldIsIndexed::test_arango
+CI	backend/python/tests/unit/parsers/test_markdown_linear_wiring.py::test_segment_splitting_is_linear_in_the_input
+CI	backend/python/tests/unit/perf_tools/test_indexing_throughput_harness.py::test_embedding_config_hash_is_byte_identical
+CI	backend/python/tests/unit/plugins/test_architecture.py::test_no_module_outside_the_plugin_imports_telemetry_or_the_prometheus_client
+CI	backend/python/tests/unit/sandbox/qa/test_docker_proxy_escapes.py::TestConcurrency::test_many_clients_and_a_stalled_one_do_not_block_each_other
+CI	backend/python/tests/unit/schema/test_record_diagnostics_schema.py::test_only_the_listed_files_write_the_fields
+CI	backend/python/tests/unit/schema/test_record_schema_generation.py::test_the_apps_rule_hash_is_pinned_to_its_generation
+CI	backend/python/tests/unit/schema/test_record_schema_generation.py::test_the_record_groups_rule_hash_is_pinned_to_its_generation
+CI	backend/python/tests/unit/schema/test_record_schema_generation.py::test_the_rule_hash_is_pinned_to_its_generation
+CI	backend/python/tests/unit/schema/test_status_enum_parity.py::test_openapi_record_indexing_status_matches
+CI	backend/python/tests/unit/schema/test_validation_perf.py::test_10k_records_validate_within_a_generous_budget_that_only_a_per_call_recompile_would_break
+CI	backend/python/tests/unit/schema/test_writer_payload_audit.py::test_every_cypher_writer_of_the_neo4j_provider_has_been_audited
+CI	backend/python/tests/unit/services/graph_db/test_accessible_record_copies.py::test_the_copies_walk_applies_exactly_the_one_record_walks_gates
+CI	backend/python/tests/unit/services/graph_db/test_check_access.py::TestNeo4jDecidesSiblingsByParent::test_one_node_is_asked_of_the_full_statement_alone
+CI	backend/python/tests/unit/services/graph_db/test_check_access.py::TestNeo4jDecidesSiblingsByParent::test_only_the_nodes_no_parent_admits_are_asked_of_the_full_statement
+CI	backend/python/tests/unit/services/graph_db/test_check_access.py::TestNeo4jDecidesSiblingsByParent::test_the_by_parent_statement_walks_at_most_49_hops_from_the_parent
+CI	backend/python/tests/unit/services/graph_db/test_check_access.py::TestNeo4jDecidesSiblingsByParent::test_the_full_statement_is_skipped_when_every_node_is_admitted_and_no_vrid_is_asked
+CI	backend/python/tests/unit/services/graph_db/test_check_access.py::TestNeo4jWalksStartWhereTheyAreBound::test_every_walk_starts_where_it_is_bound_and_none_enumerates_routes
+CI	backend/python/tests/unit/services/graph_db/test_gate_index_predicate.py::test_the_index_predicate_holds_the_mark
+CI	backend/python/tests/unit/services/graph_db/test_kg_copied_columns.py::test_every_statement_composed_at_run_time_is_rendered_here
+CI	backend/python/tests/unit/services/graph_db/test_kg_copied_columns.py::test_no_reader_takes_a_copied_column_of_kg_records_from_kg
+CI	backend/python/tests/unit/services/graph_db/test_kg_copied_columns.py::test_the_scan_finds_the_sources_and_statements_it_must_read
+CI	backend/python/tests/unit/services/graph_db/test_kh_deadline.py::test_the_planners_own_request_is_answered_at_its_deadline_and_the_plan_is_still_made
+CI	backend/python/tests/unit/services/graph_db/test_kh_planner_caller_limit.py::test_a_check_inside_a_transaction_keeps_its_limit
+CI	backend/python/tests/unit/services/graph_db/test_kh_planner_caller_limit.py::test_a_check_plans_a_cold_statement_under_its_own_limit
+CI	backend/python/tests/unit/services/graph_db/test_kh_planner_caller_limit.py::test_a_check_waits_for_another_requests_plan_no_longer_than_its_limit
+CI	backend/python/tests/unit/services/graph_db/test_kh_top_grants.py::test_a_viewer_linked_to_a_source_account_hands_the_walk_every_grant
+CI	backend/python/tests/unit/services/graph_db/test_neo4j_children_order_writers.py::test_every_cypher_writer_keeps_the_children_order_or_cannot_change_it
+CI	backend/python/tests/unit/services/graph_db/test_neo4j_create_transactions.py::TestCreatePaths::test_a_failure_on_the_last_statement_lands_nothing
+CI	backend/python/tests/unit/services/graph_db/test_neo4j_create_transactions.py::TestCreatePaths::test_it_sends_its_statements_in_one_committed_transaction
+CI	backend/python/tests/unit/services/graph_db/test_neo4j_create_transactions.py::TestCreatePaths::test_with_the_kill_switch_off_the_earlier_statements_land_as_before
+CI	backend/python/tests/unit/services/graph_db/test_neo4j_create_transactions.py::test_a_write_reported_as_failed_rolls_the_create_back
+CI	backend/python/tests/unit/services/graph_db/test_neo4j_hinted_queries.py::test_every_index_hint_is_a_named_constant
+CI	backend/python/tests/unit/services/graph_db/test_neo4j_query_log.py::TestExecuteQuery::test_lost_connection_retried_on_the_pool_is_a_retry_not_a_failure
+CI	backend/python/tests/unit/services/graph_db/test_postgres_bounded_walk_down.py::test_a_capped_walk_down_reads_at_most_twice_what_its_cap_leaves
+CI	backend/python/tests/unit/services/graph_db/test_postgres_bounded_walk_down.py::test_an_uncapped_walk_down_has_no_limit
+CI	backend/python/tests/unit/services/graph_db/test_postgres_org_predicates.py::test_every_statement_binds_the_org_in_its_own_scope
+CI	backend/python/tests/unit/services/graph_db/test_postgres_org_predicates.py::test_no_statement_of_the_provider_is_built_by_formatting
+CI	backend/python/tests/unit/services/graph_db/test_provider_failure_logs_no_driver_text.py::test_no_provider_handler_logs_but_through_a_text_free_log_failure
+CI	backend/python/tests/unit/services/graph_db/test_user_lookup_org_scoping.py::TestEveryCallerWithTheOrgPassesIt::test_no_caller_that_scopes_its_lookup_today_stops_doing_so
+CI	backend/python/tests/unit/services/graph_db/test_user_lookup_org_scoping.py::TestEveryCallerWithTheOrgPassesIt::test_no_lookup_with_the_org_in_scope_is_left_unscoped
+CI	backend/python/tests/unit/services/llm_gateway/test_no_raw_llm_calls.py::test_no_raw_paid_calls
+CI	backend/python/tests/unit/services/llm_gateway/test_rate_bucket_processes_redis.py::test_four_processes_share_one_bucket
+CI	backend/python/tests/unit/services/llm_gateway/test_rate_bucket_script.py::test_lua_matches_reference
+CI	backend/python/tests/unit/services/llm_gateway/test_rate_bucket_script.py::test_minimum_indexing_share
+CI	backend/python/tests/unit/services/llm_gateway/test_trial_outlives_cancel.py::test_a_cut_off_trial_the_provider_fails_does_not_report_the_breaker_closed
+CI	backend/python/tests/unit/services/llm_gateway/test_trial_outlives_cancel.py::test_a_trial_cut_off_by_a_refused_sibling_closes_the_breaker_when_the_provider_answers
+CI	backend/python/tests/unit/services/messaging/test_delete_guard_scenarios.py::test_scenario_on_an_in_memory_graph
+CI	backend/python/tests/unit/services/messaging/test_download_spool.py::test_a_write_still_running_after_release_gives_its_reservation_back_once
+CI	backend/python/tests/unit/services/messaging/test_entity_events_delivery.py::TestPartialFailure::test_a_brief_graph_failure_while_creating_the_private_kb_is_reported_for_retry
+CI	backend/python/tests/unit/services/messaging/test_entity_handler.py::TestDefaultKbCreateConverges::test_a_failed_repair_rolls_back_the_edges_it_had_added
+CI	backend/python/tests/unit/services/messaging/test_entity_handler.py::TestDefaultKbCreateConverges::test_a_failure_partway_leaves_nothing_unless_the_kill_switch_is_off
+CI	backend/python/tests/unit/services/messaging/test_kafka_watermark_committer.py::test_a_failed_commit_fails_each_of_its_waiters_and_the_next_ask_sends_afresh
+CI	backend/python/tests/unit/services/messaging/test_paid_results_erasure.py::test_a_delete_with_no_org_in_the_event_or_the_record_uses_the_bound_org
+CI	backend/python/tests/unit/services/messaging/test_paid_results_erasure.py::test_a_record_delete_without_an_org_takes_it_from_the_record
+CI	backend/python/tests/unit/services/messaging/test_paid_results_erasure.py::test_a_record_with_nothing_stored_deletes_cleanly
+CI	backend/python/tests/unit/services/messaging/test_paid_results_erasure.py::test_a_storage_failure_raises_so_the_broker_redelivers_until_it_succeeds
+CI	backend/python/tests/unit/services/messaging/test_paid_results_erasure.py::test_record_and_org_purge
+CI	backend/python/tests/unit/services/messaging/test_paid_results_erasure.py::test_the_purge_happens_even_with_the_cache_switched_off
+CI	backend/python/tests/unit/services/messaging/test_paid_results_repurge.py::test_a_delete_whose_repurge_cannot_be_published_is_redelivered
+CI	backend/python/tests/unit/services/messaging/test_paid_results_repurge.py::test_a_deleted_record_takes_no_later_write_through_the_handler
+CI	backend/python/tests/unit/services/messaging/test_paid_results_repurge.py::test_a_late_write_after_redis_loses_the_fence_is_removed_by_the_repurge
+CI	backend/python/tests/unit/services/messaging/test_paid_results_repurge.py::test_the_delete_handler_publishes_a_delayed_repurge_after_purging
+CI	backend/python/tests/unit/services/messaging/test_paid_results_repurge_chain.py::test_a_hop_older_than_the_window_is_still_rejected
+CI	backend/python/tests/unit/services/messaging/test_paid_results_repurge_chain.py::test_an_orphaned_parse_paying_for_2400_s_after_a_delete_with_redis_flushed_leaves_nothing
+CI	backend/python/tests/unit/services/messaging/test_paid_results_repurge_chain.py::test_every_hop_verifies_within_the_signature_window
+CI	backend/python/tests/unit/services/messaging/test_paid_results_stage_bound.py::test_a_stage_that_starts_late_under_a_raised_budget_leaves_nothing
+CI	backend/python/tests/unit/services/messaging/test_paid_results_stage_bound.py::test_an_orphan_that_keeps_paying_leaves_nothing_once_the_chain_ends
+CI	backend/python/tests/unit/services/messaging/test_paid_results_stage_bound.py::test_producer_loop_a_delete_and_both_hop_kinds_publish_on_the_producer_loop
+CI	backend/python/tests/unit/services/messaging/test_paid_results_stage_bound.py::test_producer_loop_b_a_publish_failure_on_the_producer_loop_fails_the_delete_and_the_redelivery_completes
+CI	backend/python/tests/unit/services/messaging/test_paid_results_stage_bound.py::test_producer_loop_c_a_stopped_producer_loop_raises_promptly_and_leaks_no_coroutine
+CI	backend/python/tests/unit/services/messaging/test_precision_cleanup_end_to_end.py::test_the_cleanup_releases_the_pins_of_what_it_dropped_and_refreshes_the_verdict_before_it_reports_ready
+CI	backend/python/tests/unit/services/messaging/test_precision_switch_converges.py::test_a_pin_that_cannot_be_released_publishes_the_failed_phase
+CI	backend/python/tests/unit/services/messaging/test_precision_switch_converges.py::test_after_the_cleanup_records_and_entity_writes_both_succeed_at_the_new_precision
+CI	backend/python/tests/unit/services/messaging/test_precision_switch_converges.py::test_the_pin_of_a_collection_that_is_still_there_is_kept_and_an_orphans_is_released
+CI	backend/python/tests/unit/services/messaging/test_precision_switch_converges.py::test_without_an_entity_store_the_entity_pin_stays_with_its_vectors
+CI	backend/python/tests/unit/services/messaging/test_record_budget_consumers.py::test_on_the_postgres_worker_loop_too
+CI	backend/python/tests/unit/services/messaging/test_record_delete_guard.py::test_connector_recreate_keeps_delete
+CI	backend/python/tests/unit/services/messaging/test_record_delete_guard.py::test_delete_branch_today
+CI	backend/python/tests/unit/services/messaging/test_record_delete_guard.py::test_lagging_read_confirmed_twice
+CI	backend/python/tests/unit/services/messaging/test_record_delete_guard.py::test_no_org_and_no_row_fails_closed_as_today
+CI	backend/python/tests/unit/services/messaging/test_record_delete_guard.py::test_plain_delete_unchanged
+CI	backend/python/tests/unit/services/messaging/test_record_delete_guard.py::test_replayed_delete_after_repush
+CI	backend/python/tests/unit/services/messaging/test_record_delete_guard.py::test_the_guard_reads_a_gone_row_once
+CI	backend/python/tests/unit/services/messaging/test_record_delete_guard.py::test_trashed_row_does_not_supersede
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordEvent::test_delete_record_also_deletes_record_entity
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordEvent::test_delete_record_entity_falls_back_to_record_org_id
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordEvent::test_delete_record_no_virtual_record_id
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordEvent::test_delete_record_success
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordEvent::test_delete_record_without_an_org_takes_it_from_the_record_before_the_embeddings_go
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordEvent::test_delete_record_without_entity_vector_store_still_completes
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordSharedCopyHandover::test_a_failed_handover_raises_so_the_delete_is_retried
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordSharedCopyHandover::test_nothing_is_handed_over_without_the_ids_it_needs
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordSharedCopyHandover::test_the_delete_hands_the_copy_over
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordTaxonomyCleanup::test_a_delete_without_refs_cleans_only_the_record_point
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordTaxonomyCleanup::test_a_failed_cleanup_raises_so_the_consumer_retries
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordTaxonomyCleanup::test_a_failed_record_point_delete_raises_so_the_event_is_redelivered
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordTaxonomyCleanup::test_named_entities_are_checked_against_the_graph_and_the_unreached_deleted
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordTaxonomyCleanup::test_runs_after_the_record_vectors_and_point_are_gone
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordTaxonomyCleanup::test_the_org_falls_back_to_the_record
+CI	backend/python/tests/unit/services/messaging/test_record_handler.py::TestDeleteRecordTaxonomyCleanup::test_without_an_org_nothing_is_deleted
+CI	backend/python/tests/unit/services/messaging/test_redis_fair_finish_wakes_loop.py::TestTheWaitStaysBounded::test_an_idle_consumer_still_waits_in_one_long_block_and_wakes_on_a_record
+CI	backend/python/tests/unit/services/messaging/test_redis_reclaim_while_reading.py::TestReclaimWhileReading::test_a_look_that_finds_nothing_waits_before_the_next
+CI	backend/python/tests/unit/services/model_identity/test_groups.py::test_many_waiters_share_one_lookup
+CI	backend/python/tests/unit/services/parsing/providers/test_pdfplumber_page_ocr.py::test_outlined_pages_are_read_by_ocr_on_the_service
+CI	backend/python/tests/unit/services/parsing/test_parse_text_fallback_limits.py::test_a_64_mb_fallback_in_the_real_parse_pool_leaves_the_event_loop_free
+CI	backend/python/tests/unit/services/parsing/test_registry.py::test_supported_code_file_extensions_normalize
+CI	backend/python/tests/unit/services/permissions/test_permission_writers_bump.py::test_every_permission_edge_delete_outside_the_providers_bumps_or_is_listed_with_a_reason
+CI	backend/python/tests/unit/services/principal_lifecycle/test_org_purge.py::test_clear_for_org_keeps_other_orgs
+CI	backend/python/tests/unit/services/principal_lifecycle/test_org_purge.py::test_every_key_written_under_an_org_is_erased_with_it
+CI	backend/python/tests/unit/services/principal_lifecycle/test_org_purge.py::test_intents_of_org_cleared_others_kept
+CI	backend/python/tests/unit/services/resource_governor/qa/test_state_dir_fallback.py::test_two_processes_pick_the_same_place_and_share_the_slots
+CI	backend/python/tests/unit/services/resource_governor/test_lane_child_helper.py::test_what_a_child_said_after_it_printed_is_shown_when_it_is_reaped
+CI	backend/python/tests/unit/services/resource_governor/test_policy_off_pin.py::test_off_pin_covers_whole_module_except_allowlist
+CI	backend/python/tests/unit/services/spend_guard/test_retry_layer_vs_fleet_breaker.py::test_a_half_open_trial_is_not_repeated
+CI	backend/python/tests/unit/services/vector_db/test_collection_pin_postgres_kv.py::test_a_process_that_missed_the_notification_sees_the_release_on_an_uncached_read
+CI	backend/python/tests/unit/services/vector_db/test_fence_scans_and_costs.py::test_no_module_but_the_guard_and_the_pin_store_creates_a_pin
+CI	backend/python/tests/unit/services/vector_db/test_precision_invariant_generated.py::test_no_index_ever_holds_two_precisions
+CI	backend/python/tests/unit/telemetry/test_db_metrics.py::test_factories_instrument_when_telemetry_on
+CI	backend/python/tests/unit/telemetry/test_events_to_metrics.py::test_no_handler_raises_on_its_events_own_fields
+CI	backend/python/tests/unit/telemetry/test_events_to_metrics.py::test_the_metric_names_types_labels_and_buckets_are_the_ones_shipped_before_the_move
+CI	backend/python/tests/unit/telemetry/test_ops_exporter.py::test_the_full_closed_label_product_fits_the_budget_for_one_service
+CI	backend/python/tests/unit/test_indexing_main.py::TestLifespan::test_an_unsafe_cells_directory_is_not_retried_and_logs_one_warning_naming_the_cause
+CI	backend/python/tests/unit/test_integration_tests_manifest.py::test_integration_tests_do_not_pin_a_backend_dependency_again
+CI	backend/python/tests/unit/test_kh_total_capped.py::test_the_models_default_to_exact_and_the_spec_documents_the_new_fields
+CI	backend/python/tests/unit/test_main_redis_eviction_check.py::test_every_service_entry_point_is_classified
+CI	backend/python/tests/unit/test_query_main.py::TestLifespan::test_sandbox_alert_loop_starts_and_is_cancelled_on_shutdown
+CI	backend/python/tests/unit/test_recovery_jobs_page_by_key.py::test_no_job_of_the_recovery_pass_pages_by_offset_beyond_the_reviewed_list
+CI	backend/python/tests/unit/test_recovery_jobs_page_by_key.py::test_the_reviewed_list_only_names_jobs_that_still_page_by_offset
+CI	backend/python/tests/unit/test_stranded_sweep_lost_handoff.py::test_a_copy_with_a_stale_deferral_flag_only_waits
+CI	backend/python/tests/unit/test_stranded_sweep_lost_handoff.py::test_a_record_that_cannot_be_checked_does_not_end_the_walk
+CI	backend/python/tests/unit/test_stranded_sweep_lost_handoff.py::test_a_twin_deferred_to_first_use_is_recovered_too
+CI	backend/python/tests/unit/test_stranded_sweep_lost_handoff.py::test_an_indexed_record_whose_handoff_was_lost_is_sent_again_with_no_copy_needed
+CI	backend/python/tests/unit/test_stranded_sweep_lost_handoff.py::test_concurrent_sweeps_send_a_lost_handoff_once
+CI	backend/python/tests/unit/test_stranded_sweep_lost_handoff.py::test_the_resend_count_restarts_when_the_record_is_indexed_again
+CI	backend/python/tests/unit/test_stranded_sweep_lost_handoff.py::test_the_wait_doubles_with_no_cap_on_the_count_and_a_send_is_never_refused_for_having_made_many
+CI	backend/python/tests/unit/test_wait_reason_writers.py::test_inventory
+CI	backend/python/tests/unit/test_waiting_status_writers_stamp_the_clock.py::test_every_writer_of_a_waiting_status_sets_the_clock_or_is_listed_with_its_reason
+CI	backend/python/tests/unit/utils/test_embedding_response_parity.py::test_cancelling_during_the_thread_decode_leaves_the_client_working
+CI	backend/python/tests/unit/utils/test_http_client_events.py::TestSessionsOpenedOutsideTheWrappers::test_the_modules_that_open_a_session_of_their_own_pass_it
+CI	backend/python/tests/unit/utils/test_log_redaction.py::test_every_service_installs_redaction_at_startup
+CI	backend/python/tests/unit/utils/test_loop_share.py::TestOnARealLoop::test_it_waits_while_other_work_is_ready_and_not_otherwise
+CI	backend/python/tests/unit/utils/test_no_path_values_in_api_errors.py::test_route_details_do_not_quote_new_path_values
+CI	backend/python/tests/unit/utils/test_pattern_match_index_path.py::TestLargeStore::test_a_hit_the_scan_cannot_reach_in_its_budget_is_found_through_the_index
+CI	backend/python/tests/unit/utils/test_pattern_match_scoping.py::TestMergeAdjudication::test_container_lookup_failure_means_full_adjudication
+CI	backend/python/tests/unit/utils/test_pattern_match_scoping.py::TestMergeAdjudication::test_ranks_by_distinct_terms_before_repetition
+CI	backend/python/tests/unit/utils/test_pattern_match_scoping.py::TestMergeAdjudication::test_shared_vrid_resolves_to_the_readable_record
+CI	backend/python/tests/unit/utils/test_pattern_match_scoping.py::TestMergeAdjudication::test_unscoped_request_passes_no_scope
+CI	backend/python/tests/unit/utils/test_pattern_match_scoping.py::TestMergeAdjudication::test_uses_trusted_containers_and_request_scope
+CI	backend/python/tests/unit/utils/test_pattern_match_scoping.py::TestMergeMatchesFetchRules::test_hidden_demo_and_unindexed_records_are_dropped
+CI	backend/python/tests/unit/utils/test_pattern_match_scoping.py::TestMergeMatchesFetchRules::test_no_config_service_skips_demo_check_only
+CI	backend/python/tests/unit/utils/test_pattern_match_scoping.py::TestMergeMatchesFetchRules::test_unreadable_demo_setting_excludes_nothing
+CI	backend/python/tests/unit/utils/test_record_access.py::TestChatAttachmentWithoutAnAclPath::test_is_denied_by_default
+CI	backend/python/tests/unit/utils/test_record_access.py::TestGraphGrantsOnChatContent::test_other_records_keep_their_graph_grant
+CI	backend/python/tests/unit/utils/test_record_access.py::TestGraphGrantsOnChatContent::test_otherwise_the_access_decides_chat_content
+CI	backend/python/tests/unit/utils/test_record_access.py::TestGraphGrantsOnChatContent::test_resolve_read_access_keeps_the_details_when_the_access_allows
+CI	backend/python/tests/unit/utils/test_record_access.py::TestGraphGrantsOnChatContent::test_with_the_default_access_a_grant_on_an_attachment_counts
+CI	backend/python/tests/unit/utils/test_sql_function_resolution.py::test_a_connector_with_no_limits_runs_exactly_as_before
+CI	backend/python/tests/unit/utils/test_user_errors_retry_reason.py::test_single_helper
+CI	backend/python/tests/unit/utils/test_user_lookup_scope.py::TestEachLookupIsThePlainCall::test_the_names_a_person_may_open

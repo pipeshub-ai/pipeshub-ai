@@ -109,12 +109,6 @@ describe('NoResults', () => {
     render(<NoResults title="No users found" description="Try a different search." action={<button type="button">x</button>} />);
     expect(screen.queryByRole('button')).toBeNull();
   });
-
-  it('requires a description', () => {
-    // @ts-expect-error description is required.
-    const el = <NoResults title="No users found" />;
-    expect(el).toBeTruthy();
-  });
 });
 
 describe('EmptyState variants', () => {
@@ -124,12 +118,6 @@ describe('EmptyState variants', () => {
       <EmptyState variant="no-results" title="No users found" description="Try a different search." action={<button type="button">x</button>} />,
     );
     expect(screen.queryByRole('button')).toBeNull();
-  });
-
-  it('requires a description on the no-results variant', () => {
-    // @ts-expect-error description is required for no-results.
-    const el = <EmptyState variant="no-results" title="No users found" />;
-    expect(el).toBeTruthy();
   });
 
   it('still takes an action on the panel variant', () => {

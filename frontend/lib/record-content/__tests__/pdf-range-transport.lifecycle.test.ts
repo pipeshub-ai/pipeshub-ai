@@ -178,7 +178,8 @@ describe('the transport request lifecycle', () => {
       for (const h of handed) expect(asked.has(`${h.begin}@${h.gen}`), `world ${world}: ${h.begin} handed to viewer ${h.gen}, which never asked for it`).toBe(true);
       expect(fallback.mock.calls.length).toBeLessThanOrEqual(1);
     }
-  });
+    // 2,400 turns of the event loop: close to the default 5 s on a busy machine, with nothing wrong.
+  }, 30_000);
 
   it.each([
     ['500', () => Promise.reject(Object.assign(new Error('Request failed with status code 500'), { response: { status: 500 } }))],
