@@ -51,6 +51,9 @@ export const seedConversation = (store: InMemoryChatStore, agent: boolean): { se
   return { session, botId: String(bot._id) }
 }
 
+/** The seeded answers are the chat loop's: the harness has no run of theirs. */
+const chatLoopRuns = () => ({ hasRun: async () => false })
+
 export const flows: Flow[] = [
   {
     name: 'streamChat',
@@ -73,7 +76,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'regenerateAnswers',
-    handler: (c) => behindGuard(realGuards(), 'regenerate', c.regenerateAnswers(appConfig, turnDeps()) as StreamHandler) as StreamHandler,
+    handler: (c) => behindGuard(realGuards(), 'regenerate', c.regenerateAnswers(appConfig, turnDeps({ runJournal: chatLoopRuns })) as StreamHandler) as StreamHandler,
     prepare: (store) => {
       const { session, botId } = seedConversation(store, false)
       return { params: { conversationId: String(session._id), messageId: botId }, body: {}, existing: session, replacedMessageId: botId }
@@ -103,7 +106,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'regenerateAgentAnswers',
-    handler: (c) => c.regenerateAgentAnswers(appConfig, turnDeps()) as StreamHandler,
+    handler: (c) => c.regenerateAgentAnswers(appConfig, turnDeps({ runJournal: chatLoopRuns })) as StreamHandler,
     prepare: (store) => {
       const { session, botId } = seedConversation(store, true)
       return {
