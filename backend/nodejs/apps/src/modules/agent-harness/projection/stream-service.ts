@@ -48,7 +48,8 @@ import {
 import { ChildInteractions, StateFrame } from './child-interactions';
 import { OwnerRecords, ownerSources, RunReads } from './owner-records';
 import { planReplay, ReplayOptions } from './replay';
-import { RunProjector } from './run-projector';
+import { RunProjector, TELEMETRY_RECORDED } from './run-projector';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { type AnswerAccess, AUDIENCE_VIEWS } from './audiences';
 import { conversationLink } from '../domain/run-end-notice';
 import {
@@ -263,6 +264,8 @@ class RunStream implements StreamHandle {
    * owner): null while the run is still going, whose tools just read it with the owner's permission.
    */
   private owner: OwnerRecords | null = null;
+  /** Whether this stream's reader may see the run's measurement frames; null until a journal read carries one. */
+  private measurementFrames: boolean | null = null;
   /** What the run's calls read, and the sources the owner's access was decided on. */
   private readonly ownerReads = new RunReads();
   private readonly ownerSources = new Map<string, CheckedSource>();
@@ -397,6 +400,7 @@ class RunStream implements StreamHandle {
     await this.decideOwnerRecords(events);
     await this.decideCitations(events);
     await this.decideArtifacts(events);
+    await this.decideMeasurementFrames(events);
     return events;
   }
 
@@ -431,6 +435,28 @@ class RunStream implements StreamHandle {
       this.endJudged = over;
     }
     return this.answerHidden;
+  }
+
+  /**
+   * The run's measurement frames go to a reader who may see them now, by their stored record, whoever admitted the
+   * run: asked once, when a read first brings one. Another audience never reads them (`audiences.ts`).
+   */
+  private async decideMeasurementFrames(
+    events: readonly JournalEvent[],
+  ): Promise<void> {
+    const run = this.request.run;
+    if (this.measurementFrames !== null || this.request.audience !== 'owner')
+      return;
+    if (
+      !events.some(
+        (e) => e.runId === run.runId && e.type === TELEMETRY_RECORDED,
+      )
+    )
+      return;
+    this.measurementFrames = await mayReceiveMeasurementFrames({
+      userId: this.request.viewerId ?? run.actorId,
+      orgId: run.orgId,
+    });
   }
 
   /**
@@ -789,6 +815,7 @@ class RunStream implements StreamHandle {
         owner: () => this.owner,
         artifacts: () => this.artifacts,
         answer: () => this.answer,
+        measurementFrames: () => this.measurementFrames === true,
       },
       resumeAfter,
       {

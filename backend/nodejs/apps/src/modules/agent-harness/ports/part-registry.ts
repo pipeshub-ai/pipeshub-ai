@@ -63,6 +63,22 @@ export interface PartRegistry {
     after: string | null,
     limit: number,
   ): Promise<string[]>;
+  /**
+   * One partition's content keys after `after`, in key order: the memory index's listing of what it must hold. Every
+   * content counts, a suspended one included (the caller decides what is live).
+   */
+  contentKeysOf(
+    orgId: string,
+    partitionKey: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]>;
+  /** The partitions the org holds contents of, after `after` in order (the memory index's reconcile round). */
+  partitionsAfter(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]>;
   /** A cheap read of the store, for the consumer's health probe: throws while the store is unreachable. */
   ping(): Promise<void>;
   /** Every org the registry holds rows of: the reconciler removes those of orgs that no longer exist. */

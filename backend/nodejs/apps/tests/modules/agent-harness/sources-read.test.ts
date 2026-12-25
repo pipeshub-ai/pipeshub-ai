@@ -8,7 +8,7 @@ import { expect } from 'chai';
 import { setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { ExecutionService } from '../../../src/modules/agent-harness/application/execution-service';
 import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
-import { HarnessRun, RunTransition } from '../../../src/modules/agent-harness/domain/execution';
+import { HarnessRun, journalStreamId, RunTransition } from '../../../src/modules/agent-harness/domain/execution';
 import { JournalEvent, JournalEventInput } from '../../../src/modules/agent-harness/domain/journal';
 import {
   MAX_SOURCES_READ,
@@ -333,9 +333,17 @@ describe('sourcesRead: what a durable run read', () => {
 
     /**
      * The recorded scenario's worker events in one commit that ends the run, after `extra`. Its answer's label is whole
-     * unless `named` is false, as the scenario has it.
+     * unless `named` is false, as the scenario has it. `child`: a child run's events. `failed`: these events and a
+     * failure in place of the scenario's.
      */
-    async function ending(extra: JournalEventInput[], child?: JournalEventInput[], named = true): Promise<RunTranscript> {
+    async function ending(
+      extra: JournalEventInput[],
+      child?: JournalEventInput[],
+      named = true,
+      failed?: JournalEventInput[],
+      errorType = 'kernel_error',
+      recorded = 'agent_quick_tool_call',
+    ): Promise<RunTranscript> {
       const clock = contractClock();
       const backend = inMemoryBackend(clock);
       const h = createContractHarness(backend, clock);
@@ -356,7 +364,7 @@ describe('sourcesRead: what a durable run read', () => {
         journals: new JournalService(backend.payloads, testCipher()),
         capabilities: DURABLE_CAPABILITIES,
       });
-      const scenario = readJournal('agent_quick_tool_call');
+      const scenario = readJournal(recorded);
       const admitted = await h.admit(
         { input: { query: scenario.query, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } } },
         RUN_ID,
@@ -374,14 +382,24 @@ describe('sourcesRead: what a durable run read', () => {
         .map((event) =>
           named && event.type === 'x.pipeshub.answer.finalized' ? { ...event, data: { ...event.data, label: { complete: true, sources: [] } } } : event,
         );
-      const transition: RunTransition = { status: 'completed', outcome: 'answer' };
+      const transition: RunTransition =
+        failed === undefined
+          ? { status: 'completed', outcome: 'answer' }
+          : { status: 'failed', errorType };
+      const journals = new JournalService(backend.payloads, testCipher());
+      const queued = (failed ?? []).filter((event) => event.type === 'input.queued');
+      if (queued.length > 0)
+        await backend.journal.append(
+          await journals.prepare({ orgId: run.orgId, sessionId: run.sessionId, streamId: journalStreamId(run), runId: RUN_ID, writer: 'node', events: queued }),
+          undefined as never,
+        );
       await service.commit({
           commandId: 'commit-0',
           orgId: run.orgId,
           runId: RUN_ID,
           ...WORKER,
           fence: run.fence,
-          events: [...extra, ...worker],
+          events: [...extra, ...(failed?.filter((event) => !queued.includes(event)) ?? worker)],
           legacyEvents: [],
           outbox: [],
           transition,
@@ -532,6 +550,68 @@ describe('sourcesRead: what a durable run read', () => {
         if (transcript.kind !== 'answer') throw new Error('expected an answer');
         expect(parseSourcesRead(transcript.completion.sourcesRead)?.memories).to.equal(said);
       }
+    });
+
+    describe('a run that failed', () => {
+      const read: JournalEventInput = {
+        type: 'x.pipeshub.citations.recorded',
+        schemaVersion: 1,
+        critical: false,
+        visibility: 'owner',
+        data: { callId: 'call-search', records: { v1: { id: PRIVATE, record_name: 'plan.md' } } },
+      };
+      /** A recorded run that answered, took an added message and answered again, up to that message. */
+      const steered = readJournal('agent_steered_after_answer').events;
+      const upTo = (type: string) =>
+        steered.slice(0, steered.findIndex((event) => event.type === type) + 1).filter((event) => event.writer === 'worker' || event.type === 'input.queued').map(asInput);
+
+      it('carries it when it keeps an answer it gave before an added message', async () => {
+        const transcript = await ending([read], undefined, true, upTo('input.consumed'));
+        if (transcript.kind !== 'failure') throw new Error('expected a failure');
+        expect(transcript.parts?.map((part) => part['type'])).to.deep.equal(['text', 'user_input', 'text']);
+        expect(transcript.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true });
+      });
+
+      it('keeps no earlier answer when what it read is not known in full', async () => {
+        const unknown = { ...read, data: { callId: 'call-search', finalResults: [{ content: 'text' }] } };
+        const transcript = await ending([unknown], undefined, true, upTo('input.consumed'));
+        if (transcript.kind !== 'failure') throw new Error('expected a failure');
+        expect(transcript.sourcesRead?.complete).to.equal(false);
+        expect(transcript.parts?.map((part) => part['type'])).to.deep.equal(['user_input', 'text']);
+        expect(transcript.parts?.some((part) => part['keptAnswer'] === true)).to.equal(false);
+      });
+
+      it('at its deadline too keeps an earlier answer only when what it read is known in full', async () => {
+        const kept = async (event: JournalEventInput): Promise<unknown[]> => {
+          const transcript = await ending([event], undefined, true, upTo('input.consumed'), 'deadline_exceeded');
+          if (transcript.kind !== 'answer') throw new Error('expected the deadline answer');
+          const { parts } = transcript.completion;
+          if (!Array.isArray(parts)) throw new Error('expected parts on the deadline answer');
+          return parts.filter((part: Record<string, unknown>) => part['keptAnswer'] === true);
+        };
+        expect(await kept(read)).to.have.length(1);
+        expect(await kept({ ...read, data: { callId: 'call-search', finalResults: [{ content: 'text' }] } })).to.deep.equal([]);
+      });
+
+      it('carries it when it keeps no answer too', async () => {
+        const transcript = await ending([read], undefined, true, upTo('model.response'));
+        if (transcript.kind !== 'failure') throw new Error('expected a failure');
+        expect(transcript.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true });
+      });
+    });
+
+    it('a question asked before the run, which has no parts, carries it too', async () => {
+      const files: JournalEventInput = {
+        type: 'x.pipeshub.citations.recorded',
+        schemaVersion: 1,
+        critical: false,
+        visibility: 'owner',
+        data: { records: { v1: { id: PRIVATE, record_name: 'plan.md' } } },
+      };
+      const transcript = await ending([files], undefined, true, undefined, undefined, 'agent_pre_run_clarification');
+      if (transcript.kind !== 'answer') throw new Error('expected an answer');
+      expect(transcript.completion).to.not.have.property('parts');
+      expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true, callsCounted: true });
     });
 
     it('a run whose call recorded nothing, and whose label is not whole, carries none', async () => {

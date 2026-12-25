@@ -1,9 +1,9 @@
 # PipesHub-AI — CLOUD HA preset
 #
-# Generic high-availability preset for managed Kubernetes (GKE / AKS / Rancher /
-# on-prem). It does not fit OpenShift, whose restricted-v2 SCC refuses the fixed
-# user ids it sets: use values-openshift.yaml. For a single k3s server use
-# values-k3s.yaml. The chart's own defaults already encode HA
+# Generic high-availability preset for Kubernetes (Rancher, on-prem and other
+# clusters without a preset of their own). It does not fit OpenShift, whose
+# restricted-v2 SCC refuses the fixed user ids it sets: use values-openshift.yaml.
+# For a single k3s server use values-k3s.yaml. The chart's own defaults already encode HA
 # topology (2 app replicas + 3-node Mongo replicaset + Redis master and replica as
 # the message broker + 3 Qdrant); this file pins them explicitly and adds the storage + ingress
 # placeholders you MUST fill in for your environment.
@@ -15,30 +15,10 @@
 #   - ingress.className + ingress.hosts    -> the public DNS names
 #   - secretKey + db passwords + qdrant.apiKey -> via --set or external secrets
 #
-# Usage (use release name "pipeshub-ai" so the rendered Service is also
-# "pipeshub-ai" — otherwise the chart fullname becomes "<release>-pipeshub-ai"
-# and the ingress backend points at a non-existent Service):
-#   helm dependency build ./deployment/helm/pipeshub-ai
-#   helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
-#     -n pipeshub --create-namespace \
-#     -f ./deployment/helm/pipeshub-ai/values-cloud.yaml \
-#     --set global.storageClass=gp3 \
-#     --set persistence.storageClass=efs-sc \
-#     --set 'persistence.accessModes={ReadWriteMany}' \
-#     --set ingress.className=alb \
-#     --set 'ingress.hosts[0].host=pipeshub.example.com' \
-#     --set 'ingress.hosts[0].paths[0].path=/' \
-#     --set 'ingress.hosts[0].paths[0].pathType=Prefix' \
-#     --set config.frontendPublicUrl=https://pipeshub.example.com \
-#     --set config.allowedOrigins=https://pipeshub.example.com \
-#     --set secretKey="$(openssl rand -hex 32)" \
-#     --set mongodb.auth.rootPassword="..." \
-#     --set redis.auth.password="..." \
-#     --set neo4j.auth.password="..." \
-#     --set qdrant.apiKey="$(openssl rand -hex 32)" \
-#     --set "mongodb.auth.usernames[0]=pipeshub" \
-#     --set "mongodb.auth.passwords[0]=..." \
-#     --set "mongodb.auth.databases[0]=pipeshub"
+# Usage: the full command is in this chart's README.md, "2b. Cloud (HA)". Use release name "pipeshub-ai" so the
+# rendered Service is also "pipeshub-ai" (otherwise the chart fullname becomes "<release>-pipeshub-ai" and the
+# ingress backend points at a non-existent Service). Released images also need image.capabilities=none and, under
+# `hardened`, securityContext.readOnlyRootFilesystem=false: releases up to 1.3.0 write a log file under /app at start.
 #
 # Ingress paths default to serviceName=<chart fullname> and port=3001, so
 # only override them when pointing at a different Service or when adding a
@@ -55,14 +35,13 @@
 #
 # Provider-specific storage class hints:
 #   - EKS:  use values-eks.yaml (gp3 only, no NFS). Do not use this file on EKS.
-#   - GKE:  global.storageClass=standard-rwo       persistence.storageClass=filestore-csi (Filestore CSI)
-#   - AKS:  global.storageClass=managed-csi        persistence.storageClass=azurefile-csi (Azure Files CSI)
+#   - GKE:  use values-gke.yaml (docs/deployment/gke.md)
+#   - AKS:  use values-aks.yaml (docs/deployment/aks.md)
 #   - On-prem: any block class (Longhorn/Ceph)     persistence.storageClass=<rwx class>
 #
 # Provider-specific ingress hints:
 #   - EKS:  ingress.className=alb, annotations for ALB + ACM cert ARN
-#   - GKE:  ingress.className=gce, annotations for GCE LB + managed cert
-#   - AKS:  ingress.className=nginx (recommended) or webapprouting.kubernetes.azure.com
+#   - GKE and AKS: the presets above route with the Gateway API
 #   - Other: ingress.className=nginx with cert-manager-issued TLS
 
 # ----- App image -----
