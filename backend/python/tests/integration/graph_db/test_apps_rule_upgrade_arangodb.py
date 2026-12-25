@@ -17,6 +17,7 @@ from tests.support.require_service import missing_when_required
 
 LOG = logging.getLogger("apps_rule_upgrade")
 APPS = CollectionNames.APPS.value
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(600)]
 
 
 @pytest.fixture(autouse=True)
