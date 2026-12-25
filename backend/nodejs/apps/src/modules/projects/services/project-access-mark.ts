@@ -40,7 +40,10 @@ const POLL_MS = 200;
 /** A project marked this recently is left alone: the save that marked it is probably still at work, and closes it itself. */
 const STILL_SAVED_MS = 60_000;
 
-/** The first wait for an owner who could not be given the files; each further one is twice as long, up to a day. */
+/**
+ * The first wait for an owner who could not be given the files. Each further one is twice as long, up to a day, but not
+ * while somebody the project doesn't name as its owner still holds the role.
+ */
 const FIRST_WAIT_MS = 2 * 60_000;
 const LONGEST_WAIT_MS = 24 * 60 * 60_000;
 
@@ -236,7 +239,8 @@ export async function checkOwnedSoon(
       });
       total = page.total;
       for (const { _id: id, linkedKnowledgeBaseId } of page.rows) {
-        const mark = linkedKnowledgeBaseId && (await projects.accessMark(id));
+        // A check still at work may be about to store a wait.
+        const mark = linkedKnowledgeBaseId && (await whenNotChecked(id));
         const before = mark && WAIT.exec(mark)?.[2];
         if (before) await projects.moveAccessMark(id, mark, before);
       }
@@ -282,6 +286,7 @@ export async function checkFileAccess(
   let taken = limited.found ? limited.closed + limited.lowered : 0;
   let note = checking;
   let given = false;
+  let othersLeft = limited.found ? limited.ownersLeft : 0;
   if (limited.found && limited.owned === false) {
     // Noted first, as every grant: should this process end here, it is checked as long as any other.
     const now = String(Date.now());
@@ -300,6 +305,7 @@ export async function checkFileAccess(
         ownerGone: true,
       });
       if (rest.found) taken += rest.closed + rest.lowered;
+      othersLeft = rest.found ? rest.ownersLeft : 0;
     }
   }
   let next = before;
@@ -307,10 +313,11 @@ export async function checkFileAccess(
   else if (began - timeOf(before) > LONGEST_GRANT_MS) {
     const owned =
       !limited.found || (limited.ownersLeft === 0 && limited.owned !== false);
-    const wait = Math.min(FIRST_WAIT_MS * 2 ** Number(checks), LONGEST_WAIT_MS);
+    const waited = othersLeft > 0 ? 0 : Number(checks);
+    const wait = Math.min(FIRST_WAIT_MS * 2 ** waited, LONGEST_WAIT_MS);
     next = owned
       ? ''
-      : `wait:${String(Date.now() + wait)}:${String(Number(checks) + 1)}:${before}`;
+      : `wait:${String(Date.now() + wait)}:${String(othersLeft > 0 ? 0 : waited + 1)}:${before}`;
   }
   await projects.moveAccessMark(projectId, note, next);
   return taken;
