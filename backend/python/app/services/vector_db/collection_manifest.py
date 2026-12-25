@@ -34,7 +34,11 @@ import asyncio
 import time
 from dataclasses import asdict, dataclass
 
-from app.config.configuration_service import NO_CHANGE, delete_config_or_raise
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigConflict,
+    delete_config_or_raise,
+)
 from app.core.org_context import spawn_in_request
 
 # The whole-map value of earlier releases: read, never written.
@@ -221,13 +225,19 @@ class CollectionManifestStore:
         ):
             await delete_config_or_raise(self._config_service, MANIFEST_CONFIG_KEY)
         for name, observed in seen.malformed.items():
+            # Each change is conditional on the value still being the malformed one: a writer that recorded the
+            # collection since (with its model) must not be deleted or tombstoned, or adoption then adds it without one.
             key = MANIFEST_ENTRY_PREFIX + name
-            if await read(key, use_cache=False, raise_on_error=True) != observed:
+            snapshot = await self._config_service.read_config_for_update(key)
+            if snapshot.value != observed:
                 continue
             if name in seen.legacy_names:
-                await self._put(key, dict(_FORGOTTEN))
-            else:
-                await delete_config_or_raise(self._config_service, key)
+                await self._put(key, dict(_FORGOTTEN), only_if=observed)
+                continue
+            try:
+                await self._config_service.delete_config_if_unchanged(key, snapshot)
+            except ConfigConflict:
+                continue
 
     def _remember(self, name: str, entry: ManagedCollection | None) -> None:
         if self._cache is None:

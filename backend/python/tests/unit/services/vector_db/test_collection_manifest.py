@@ -697,3 +697,35 @@ class TestAddingOnlyIfAbsent:
 
         assert added is False
         assert kv.data[MANIFEST_ENTRY_PREFIX + "a"] == writer
+
+
+class TestRepairNeverDropsAWriterMeanwhile:
+    """The repair of a malformed own entry runs before adoption writes. A writer that recorded the collection, with its
+    model, after the repair read the malformed value must keep its entry: deleting or tombstoning it let adoption add
+    the collection again with no model."""
+
+    MODEL = "BAAI/bge-m3"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("legacy", [False, True], ids=["own-key-only", "also-in-whole-map-value"])
+    async def test_a_model_recorded_after_the_repair_read_is_kept(self, legacy) -> None:
+        kv = FakeKV()
+        key = MANIFEST_ENTRY_PREFIX + "a"
+        if legacy:
+            kv.data[MANIFEST_CONFIG_KEY] = {"a": asdict(_entry("a"))}
+        kv.data[key] = {"unexpected_field": True}
+        writer = asdict(ManagedCollection("a", "records", 1024, "single", self.MODEL))
+        adopter = kv.as_config_service()
+        read_for_update = adopter.read_config_for_update
+
+        async def writer_lands_after_the_read(k, *args, **kwargs):  # noqa: ANN202
+            snapshot = await read_for_update(k, *args, **kwargs)
+            if k == key and kv.data.get(k) == {"unexpected_field": True}:
+                kv.data[k] = writer  # another process records the collection with its model
+            return snapshot
+
+        adopter.read_config_for_update = writer_lands_after_the_read
+        added = await CollectionManifestStore(adopter, MagicMock()).record(_entry("a"), only_if_absent=True)
+
+        assert added is False
+        assert kv.data[key] == writer
