@@ -1086,9 +1086,9 @@ class EntityEventService(BaseEventService):
 
     async def _relink_source_accounts(self, org_id: str, email: str, user_key: str | None = None) -> None:
         """Link the user with this address to the source accounts that hold it, in every connector that keeps its accounts in the graph
-        (the same rule as a user sync: one live account per connector, or none). With ``user_key`` (an address change), the connectors
-        the user is linked in now are relinked too, so a link made for its old address goes. A connector with the setting off is not
-        touched."""
+        (the same rule as a user sync: one live account per connector, or none). With ``user_key`` that user is the one linked, whoever
+        else still holds the address, and the connectors it is linked in now are relinked too, so a link made for its old address goes.
+        A connector with the setting off is not touched."""
         from app.connectors.core.base.data_processor.source_accounts import (
             SourceAccountGraph,
             graph_mode_key,
@@ -1110,7 +1110,7 @@ class EntityEventService(BaseEventService):
             if not (isinstance(mode, dict) and mode.get("enabled") is True):
                 continue
             async with self.graph_data_store.transaction() as tx_store:
-                await SourceAccountGraph(connector_id, org_id, self.logger).relink(tx_store, [address])
+                await SourceAccountGraph(connector_id, org_id, self.logger).relink(tx_store, [address], user_key=user_key)
 
     async def _after_user_deactivated(self, payload: dict, user_key: str) -> None:
         """What a delete or a suspend adds to the deactivation (``reason``; an event without one, from an older sender,
