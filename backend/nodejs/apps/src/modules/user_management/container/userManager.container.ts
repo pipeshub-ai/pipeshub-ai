@@ -209,10 +209,11 @@ export class UserManagerContainer {
         .toConstantValue(schedules);
       // And their governed memories (P7.3): deleteMany on a missing collection is a no-op.
       // ...with the parts layer's rows of their words (MEM-V2 V1.1).
+      const marks = createMemoryIndexMarks();
       const memories = withMemoryParts(
         createMemoryStore(),
-        createPartRegistry(),
-        createMemoryIndexMarks(),
+        createPartRegistry(marks),
+        marks,
       );
       container.bind<MemoryEraser>(MEMORY_ERASER).toConstantValue(memories);
       // Stores this build does not know of, if a binding before this container's adds one; none here.

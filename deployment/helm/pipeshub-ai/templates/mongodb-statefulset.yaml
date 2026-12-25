@@ -4,6 +4,11 @@
 {{- $keyName := printf "%s-keyfile" $name }}
 {{- $tls := include "pipeshub-ai.mongodbBuiltinTls" . }}
 {{- $readOnlyRoot := include "pipeshub-ai.storeReadOnlyRoot" (dict "root" .) }}
+{{- $supplied := .Values.mongodb.builtin.existingKeyfileSecret }}
+{{- if eq ($supplied | default "") $keyName }}
+{{- fail (printf "mongodb.builtin.existingKeyfileSecret=%s is the Secret this chart writes, which the upgrade would delete. Copy the keyfile into a Secret with another name." $keyName) }}
+{{- end }}
+{{- if not $supplied }}
 {{- $existing := lookup "v1" "Secret" .Release.Namespace $keyName }}
 {{- $key := "" }}
 {{- if $existing }}
@@ -21,6 +26,7 @@ metadata:
 type: Opaque
 data:
   keyfile: {{ $key | quote }}
+{{- end }}
 
 ---
 apiVersion: v1
@@ -81,6 +87,9 @@ spec:
         {{- include "pipeshub-ai.labels" . | nindent 8 }}
         app.kubernetes.io/component: mongodb
     spec:
+      {{- with include "pipeshub-ai.imagePullSecrets" $ }}
+      {{- . | nindent 6 }}
+      {{- end }}
       # Store pods never call the Kubernetes API: no service-account token to steal (SEC-D-10).
       automountServiceAccountToken: false
       securityContext:
@@ -221,7 +230,7 @@ spec:
       volumes:
         - name: keyfile-secret
           secret:
-            secretName: {{ $keyName }}
+            secretName: {{ .Values.mongodb.builtin.existingKeyfileSecret | default $keyName | toString | quote }}
             defaultMode: 0400
         - name: keyfile
           emptyDir: {}
@@ -288,6 +297,9 @@ spec:
         app.kubernetes.io/component: mongodb-initiate
     spec:
       restartPolicy: OnFailure
+      {{- with include "pipeshub-ai.imagePullSecrets" $ }}
+      {{- . | nindent 6 }}
+      {{- end }}
       # Store pods never call the Kubernetes API: no service-account token to steal (SEC-D-10).
       automountServiceAccountToken: false
       securityContext:

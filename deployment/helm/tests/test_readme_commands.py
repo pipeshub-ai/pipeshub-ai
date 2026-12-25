@@ -21,7 +21,7 @@ CHART = REPO / "deployment" / "helm" / "pipeshub-ai"
 README = (CHART / "README.md").read_text(encoding="utf-8")
 EKS = (REPO / "docs" / "deployment" / "aws-eks.md").read_text(encoding="utf-8")
 SHELLS = [s for s in ("bash", "zsh") if shutil.which(s)]
-UNINSTALL = re.findall(r"```bash\n(.*?)```", README.split("\n## Uninstalling\n")[1].split("\n## ")[0], re.S)
+UNINSTALL = re.findall(r"```bash\n(.*?)```", README.split("\n## Uninstall and reinstall\n")[1].split("\n## ")[0], re.S)
 
 
 def block(text: str, heading: str) -> str:
@@ -149,6 +149,13 @@ class UninstallCommand(unittest.TestCase):
                  "date() { echo 1; }\n")
         done = run(shell, stubs + code, tmp)
         return calls.exists(), done.stdout
+
+    def test_one_section_says_what_uninstall_keeps_and_deletes(self) -> None:
+        self.assertNotIn("\n## Uninstalling\n", README)
+        section = " ".join(README.split("\n## Uninstall and reinstall\n")[1].split("\n## ")[0].split())
+        for said in ("leaves the Secret the chart wrote", "`<release name>-mongodb`", "goes with its `ExternalSecret`",
+                     "Secrets you created stay", "back up the app volume", "reclaim policy"):
+            self.assertIn(said, section)
 
     def test_nothing_is_uninstalled_unless_the_key_was_saved(self) -> None:
         cases = {"the read fails": f"printf '{self.SAVED}'; return 1", "nothing is found": ":",

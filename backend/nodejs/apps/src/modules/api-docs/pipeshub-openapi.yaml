@@ -19135,11 +19135,8 @@ components:
             be searched, so this search may have missed documents.`, or `Some sources
             couldn't be read just now, so these results are incomplete.` when storage could
             not read some matching documents (they are left out of `searchResults` and
-            `records`, and `message` says the same). When storage could read none of them,
-            the search answers `503` instead, except for a search run in parts (a filter
-            naming more records than one query takes): there a part whose matches storage
-            could not read beside parts that found nothing gives an empty, incomplete answer
-            rather than a `503`, so read this field even when `searchResults` is empty.
+            `records`, and `message` says the same). When storage lost some and
+            nothing is left to show, the search answers `503` instead.
     AccessNotices:
       type: array
       description: |
@@ -19311,7 +19308,8 @@ components:
       additionalProperties: false
       description: |
         Immediate POST `/search` response: persisted search id plus the raw retrieval payload.
-        `searchId` is absent when the request set `saveHistory` to `false`.
+        `searchId` is absent when the request set `saveHistory` to `false`, and when the answer has no
+        `searchResults` and `storageIncomplete` is `true` (records matched by name only): that answer is not saved.
         SDK-oriented modeling: named fields only at this level; dynamic-key maps inside `searchResponse` use
         `additionalProperties` with a `$ref` (e.g. `virtual_to_record_map`) rather than boolean `additionalProperties: true`,
         so generated clients retain typed values where possible.
@@ -19321,7 +19319,7 @@ components:
         searchId:
           type: string
           format: objectId
-          description: The saved search, for `GET /search/{searchId}`. Absent when `saveHistory` is `false`.
+          description: The saved search, for `GET /search/{searchId}`. Absent when `saveHistory` is `false`, and when the answer has no `searchResults` and `storageIncomplete` is `true` (it is not saved, so it is never read back later as a search that matched nothing).
         searchResponse:
           $ref: '#/components/schemas/SemanticSearchAiResponse'
     PersistedSemanticSearchBoundingBox:
@@ -64988,10 +64986,10 @@ paths:
             storage could not read any of the matching documents ("The matching
             documents couldn't be read from storage just now, so no results are
             shown. ..."): an outage, not "nothing matched". A search run in parts
-            (a filter naming more records than one query takes) answers this only
-            when storage could read nothing in every part; when the other parts
-            found nothing, the answer is a `200` with no `chunks`,
-            `incomplete: true`, and a `message` that says it is incomplete.
+            (a filter naming more records than one query takes) also answers this
+            when storage could read nothing in one part and the other parts found
+            nothing. When any part has a readable match, the answer is a `200` with
+            those `chunks`, `incomplete: true`, and a `message` that says why.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -65037,7 +65035,11 @@ paths:
         with ranked matches, each carrying a relevance score and the
         source document's metadata. Past searches can be retrieved via
         `GET /search`. With `saveHistory: false` nothing is saved and
-        there is no `searchId`.
+        there is no `searchId`. Nothing is saved either when the answer has
+        no `searchResults` and `storageIncomplete` is `true` (records matched
+        by name only, in `unindexedMatches`): a saved search keeps neither the
+        flag nor those matches, so it would read back later as a search that
+        matched nothing.
 
         **Scopes:** an OAuth token needs `semantic:read` or `semantic:write`; either one is enough, so
         the requirement below names the smaller one.
@@ -65207,11 +65209,11 @@ paths:
             Also returned when storage could not read any of the matching documents (an outage, not
             "nothing matched"). When it could read some, the answer is a `200` whose `searchIncomplete`
             and `message` say the results are incomplete. A search run in parts (a filter naming more
-            records than one query takes) answers this only when storage could read nothing in every
-            part; when the other parts found nothing, the answer is empty and its `searchIncomplete` and
-            `message` say it is incomplete.
-            When records matched by name, the answer is also a `200` that says it is incomplete, with
-            those records.
+            records than one query takes, or the periods of a timeline) also answers this when storage
+            could read nothing in one part and the other parts found nothing.
+            When records matched by name, the answer is instead a `200` that says it is incomplete, with
+            those records: an indexed record storage could read passages of is in `searchResults` and
+            `records`, and a record whose content is not indexed yet is in `unindexedMatches`.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
