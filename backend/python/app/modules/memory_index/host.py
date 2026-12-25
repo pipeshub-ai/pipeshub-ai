@@ -19,6 +19,7 @@ from app.config.constants.service import config_node_constants
 from app.core.org_context import for_org
 from app.modules.memory_index.index import MemoryIndex
 from app.modules.memory_index.projector import MemoryProjector, PassResult
+from app.modules.memory_index.search import MemorySearch
 from app.modules.memory_index.wakeup import MemoryWakeUpHandler
 from app.modules.memory_index.watermarks import ProjectionWatermarks
 from app.services.featureflag.platform_settings import is_agent_harness_on
@@ -73,7 +74,7 @@ class MemoryIndexHost:
         self._authority = authority
         self._logger = logger
         self._sparse = sparse
-        self._built: tuple[ConfiguredMemoryEmbedder, MemoryProjector] | None = None
+        self._built: tuple[ConfiguredMemoryEmbedder, MemoryProjector, MemorySearch] | None = None
         self._lock = asyncio.Lock()
 
     async def _model(self) -> str:
@@ -83,6 +84,13 @@ class MemoryIndexHost:
         return embedding_identity(chosen) or "default"
 
     async def _projector(self) -> MemoryProjector:
+        return (await self._build())[1]
+
+    async def searcher(self) -> MemorySearch:
+        """The search over the index the projector writes, with its embedder and BM25 (memory v2 B1's pre-run packet)."""
+        return (await self._build())[2]
+
+    async def _build(self) -> tuple[ConfiguredMemoryEmbedder, MemoryProjector, MemorySearch]:
         retrieval = await self._retrieval()
         # The retrieval service's client follows the configuration (a new key or endpoint builds a new one), so it is asked
         # for every time. The model it serves is read before and after: a default changed in between is read again, so a
@@ -99,7 +107,7 @@ class MemoryIndexHost:
         async with self._lock:
             if self._built is not None and self._built[0].model == model:
                 self._built[0].client = embeddings  # same model, maybe new credentials: same vectors, current client
-                return self._built[1]
+                return self._built
             [probe] = await embeddings.aembed_documents(["dimension probe"])
             index = MemoryIndex(
                 retrieval.vector_db_service,
@@ -112,8 +120,8 @@ class MemoryIndexHost:
             projector = MemoryProjector(
                 index, self._authority, embedder, ProjectionWatermarks(self._config), self._logger, sparse=sparse,
             )
-            self._built = (embedder, projector)
-            return projector
+            self._built = (embedder, projector, MemorySearch(index, embedder, self._logger, sparse))
+            return self._built
 
     async def _on(self, org_id: str) -> bool:
         with for_org(org_id, job="memory_projection"):

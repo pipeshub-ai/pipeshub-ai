@@ -5,6 +5,10 @@ import {
   AGENT_HARNESS_AUTHORITY,
   AGENT_HARNESS_EXECUTION_SERVICE,
 } from '../../../src/modules/agent-harness/composition';
+import {
+  AGENT_HARNESS_MEMORIES,
+  AGENT_HARNESS_MEMORY_PACKET,
+} from '../../../src/modules/agent-harness/binders/tokens';
 import { createAgentHarnessInternalRouter } from '../../../src/modules/agent-harness/transport/internal-routes';
 
 const routeAuth = async (
@@ -96,5 +100,21 @@ describe('agent harness internal routes', () => {
       undefined,
       'phw_x',
     ]);
+  });
+
+  it('mounts the memory packet route only while the packet gate is bound (memory v2 B1)', () => {
+    const paths = (packet: boolean): string[] => {
+      const container = new Container();
+      container.bind(AGENT_HARNESS_AUTHORITY).toConstantValue({});
+      container.bind(AGENT_HARNESS_EXECUTION_SERVICE).toConstantValue({});
+      container.bind(AGENT_HARNESS_MEMORIES).toConstantValue({});
+      if (packet) container.bind(AGENT_HARNESS_MEMORY_PACKET).toConstantValue({});
+      return createAgentHarnessInternalRouter(container)
+        .stack.filter((layer: any) => layer.route)
+        .map((layer: any) => layer.route.path);
+    };
+    expect(paths(false)).to.include('/runs/:runId/memories/search');
+    expect(paths(false)).to.not.include('/runs/:runId/memories/packet');
+    expect(paths(true)).to.include('/runs/:runId/memories/packet');
   });
 });
