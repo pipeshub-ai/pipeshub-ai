@@ -199,4 +199,9 @@ jobs:
         if: ${{ always() }}
         working-directory: .
         # the leak test must have run (3 cases per topology); the whole contract is not counted here, a skip or failure fails the step
-        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/mongo-junit.xml" --expect-suite "MongoDocumentRepository against a real MongoDB document store contract (state hidden)=3" --expect-suite "MongoDocumentRepository against a real MongoDB document store contract (fingerprint)=15"
+        env:
+          TOPOLOGY: ${{ matrix.topology }}
+        run: |
+          # This case rolls a transaction back, and a single server has none: it skips itself there. The replica-set job runs it.
+          if [ "$TOPOLOGY" = single-server ]; then set -- --allow "MongoSemanticSearchRepository against a real MongoDB delete::QA-CIT3b-4: delete drops the rows in the caller's unit: a unit that fails keeps the hits and their rows"; fi
+          python3 scripts/assert_no_skips.py "$RUNNER_TEMP/mongo-junit.xml" --expect-suite "MongoDocumentRepository against a real MongoDB document store contract (state hidden)=3" --expect-suite "MongoDocumentRepository against a real MongoDB document store contract (fingerprint)=15" "$@"
