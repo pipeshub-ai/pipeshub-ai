@@ -564,9 +564,6 @@ config:
   # While on, an admin can reveal them from a signed-in session and API tokens never can.
   # Off, every caller allowed to read the config gets the stored values, API tokens included.
   hideSecretConfig: true
-  # Hide members' emails from other users (HIDE_EMAIL): "true" hides them in the API and in agent answers.
-  # Empty leaves them shown.
-  hideEmail: ""
   # NOTE: with the Kafka broker, per-partition ordering means only one
   # message per partition is processed at a time — actual concurrency is
   # also capped by the record-events topic's partition count, regardless
@@ -586,7 +583,7 @@ config:
   queryUvicornWorkers: ""
   # The five settings below are empty by default, which leaves the variable unset and the app's default in force.
   # An extraEnv entry of the same name wins.
-  # "true" leaves other people's email addresses out of user lists and profiles (HIDE_EMAIL).
+  # "true" leaves other people's email addresses out of user lists, profiles and agent answers (HIDE_EMAIL).
   hideEmail: ""
   # Data of deleted organizations (JANITOR_ORG_PURGE_DRY_RUN): "false" erases it after the waiting period,
   # "true" only logs what would be erased. Unset leaves it to the setting stored in the app, which logs only unless
