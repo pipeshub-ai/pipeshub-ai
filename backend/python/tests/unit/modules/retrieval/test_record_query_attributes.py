@@ -613,6 +613,18 @@ async def test_a_scan_that_admits_past_the_cap_and_keeps_fewer_rows_has_not_chec
     assert result.checked_all is False
 
 
+def test_a_claim_map_is_written_in_nfc_so_the_prune_keeps_what_the_reader_matches() -> None:
+    # KELVIN SIGN is "K" in NFC: the reader matches it for "K", so the stored text the stores prune by must hold "k".
+    assert encode_map({SEVERITY: "\u212a", TEAMS: ["\u212a", {"x": "e\u0301"}]}) == (
+        '{"%s":"K","%s":["K",{"x":"\u00e9"}]}' % (SEVERITY, TEAMS))
+    row = _row(1, None)
+    row["sourceAttributes"] = encode_map({SEVERITY: "\u212a"})
+    cond = FieldCondition.model_validate({"field": SEVERITY, "in": ["K"]})
+    [entry] = pushdown(q(where=[{"field": SEVERITY, "in": ["K"]}]), _binding(SEVERITY))["attributes"]
+    assert FakeProvider([row])._kept(row, entry)
+    assert evaluate(cond, attr.resolve_row(row, _binding(SEVERITY))).value is True
+
+
 def test_a_boolean_value_is_summarized_and_grouped_in_the_form_a_filter_matches() -> None:
     flag = f"{JIRA}/customfield_88"
     rows = [{attr.VALUES: {flag: True}}, {attr.VALUES: {flag: [False, True]}}, {attr.VALUES: {flag: " Web "}}]
