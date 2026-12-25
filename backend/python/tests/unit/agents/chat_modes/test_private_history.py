@@ -244,6 +244,13 @@ class TestOnlyCitationsChange:
         assert replayable_answer(f"See [the guide]({target}) for the cap.") == "See the guide for the cap."
         assert replayable_answer(f"They closed [527]({target}) tickets.") == "They closed 527 tickets."
 
+    def test_a_badge_numbered_over_99_goes_and_a_figure_stays(self) -> None:
+        for page in ("https://example.com/page", "https://app.test/record/r-1/preview"):
+            badges = " ".join(f"[{n}]({page}?{n})" for n in range(1, 102))
+            assert replayable_answer(f"Sources {badges}.") == "Sources."
+            kept = replayable_answer(f"They closed [527]({page}) tickets [1]({page}).")
+            assert "527" in kept and "[1]" not in kept
+
     def test_an_unclosed_fence_keeps_the_rest_as_code(self) -> None:
         answer = f"Text [1]({_LINK}).\n```\ncode [1]({_LINK})"
         assert replayable_answer(answer) == f"Text.\n```\ncode [1]({_LINK})"

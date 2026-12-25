@@ -2589,6 +2589,13 @@ class TestDescriptiveLinkTextIsKept:
         assert self._normalize(normalizer, f"The team closed [{figure}](ref9) tickets.") == f"The team closed {figure} tickets."
 
     @pytest.mark.parametrize("normalizer", NORMALIZERS)
+    def test_beside_a_name_for_the_same_source_a_figure_goes(self, normalizer) -> None:
+        for links in ("[527](ref1) [Pricing review](ref1)", "[Pricing review](ref1) [527](ref1)"):
+            assert self._normalize(normalizer, f"See {links}.") == f"See Pricing review [1]({self.U1})."
+        text, _ = normalizer("See [124](ref124) [the policy](ref124).", self.DOCS, records=[], ref_to_url={"ref124": self.U1})
+        assert text == f"See the policy [1]({self.U1})."
+
+    @pytest.mark.parametrize("normalizer", NORMALIZERS)
     def test_a_long_number_that_is_the_sources_own_is_a_label(self, normalizer) -> None:
         text, _ = normalizer("The cap is 15% [124](ref124).", self.DOCS, records=[], ref_to_url={"ref124": self.U1})
         assert text == f"The cap is 15% [1]({self.U1})."

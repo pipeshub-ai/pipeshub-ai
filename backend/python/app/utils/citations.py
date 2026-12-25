@@ -556,7 +556,8 @@ def _clean_duplicate_citation_links(
                 disposable = _is_label_or_id
             else:
                 disposable = _is_citation_label
-            if disposable(first_label) and not disposable(second_label):
+            # Beside a name, a figure is only a number: each label's own digits count as its source's here.
+            if disposable(first_label, (first_label.strip(),)) and not disposable(second_label, (second_label.strip(),)):
                 return second_link
             return first_link
 

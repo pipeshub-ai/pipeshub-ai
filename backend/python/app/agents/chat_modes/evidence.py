@@ -367,7 +367,16 @@ def _inline_code(text: str, start: int, end: int) -> list[tuple[int, int]]:
     return spans
 
 
-def _citation_edits(prose: str, offset: int) -> list[tuple[int, int, str]]:
+def _badge_numbers(text: str) -> frozenset[str]:
+    """The numbers of a stored answer's badges: they count from 1, so a number that follows on is one, a figure is not."""
+    numbers = {m.group(3).strip(_AROUND_A_NUMBER) for m in _LINK_RE.finditer(text)}
+    last = 0
+    while str(last + 1) in numbers:
+        last += 1
+    return frozenset(str(n) for n in range(1, last + 1))
+
+
+def _citation_edits(prose: str, offset: int, badges: frozenset[str] = frozenset()) -> list[tuple[int, int, str]]:
     """The citations in a stretch of prose, as (start, end, replacement) in the answer's positions: a link keeps its
     words unless they are only a label or a number; an id goes. A run of citations goes with the blanks and the
     separators between them and the blanks before it (after it, when it opens a line)."""
@@ -375,7 +384,7 @@ def _citation_edits(prose: str, offset: int) -> list[tuple[int, int, str]]:
     for m in _LINK_RE.finditer(prose):
         _space, bang, words, target = m.groups()
         target = target[1:-1].strip() if target.startswith("<") else target
-        label = is_citation_label(words.strip(_AROUND_A_NUMBER), (ref_number(target),))
+        label = is_citation_label(words.strip(_AROUND_A_NUMBER), (ref_number(target), *badges))
         if bang or not (label or _RECORD_LINK_RE.search(target)):
             continue
         found.append((m.start(2), m.end(), "" if label else words))
@@ -424,11 +433,12 @@ def replayable_answer(text: str) -> str:
         pos = end
     text = "".join([*parts, canonicalize_loose_ref_links(text[pos:])])
     edits: list[tuple[int, int, str]] = []
+    badges = _badge_numbers(text)
     pos = 0
     for start, end in sorted(_code_spans(text)):
-        edits += _citation_edits(text[pos:start], pos)
+        edits += _citation_edits(text[pos:start], pos, badges)
         pos = end
-    edits += _citation_edits(text[pos:], pos)
+    edits += _citation_edits(text[pos:], pos, badges)
     out, last = [], 0
     for start, end, words in edits:
         out += [text[last:start], words]
