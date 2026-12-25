@@ -33,17 +33,22 @@ from tests.support.record_rows_world import RowsGraph, answer_view, with_crowd
 
 _FRESH = int(os.environ.get("RECORD_ROWS_SEED") or os.environ.get("GITHUB_RUN_ID") or datetime.datetime.now(tz=datetime.UTC).strftime("%Y%m%d"))
 SEEDS = [0, 1, 2, _FRESH]
+FRESH_TRIES = 20      # about one seed in five draws a world where nobody can read an indexed record
 
 
 @pytest.mark.parametrize("seed", SEEDS)
 async def test_rows_total_and_groups_equal_the_oracle(seed: int) -> None:
-    world = random_world(random.Random(seed))
-    graph = RowsGraph(world)
-    checked = 0
-    for user in world.users():
-        for body in bodies(graph):
-            checked += await assert_matches_oracle(graph, user, body)
-    assert checked > 0, f"seed {seed}: hollow world, nothing readable"
+    tries = FRESH_TRIES if seed == _FRESH else 1
+    for drawn in range(seed, seed + tries):      # the fresh seed goes on to the next one after a hollow world, a fixed one does not
+        world = random_world(random.Random(drawn))
+        graph = RowsGraph(world)
+        checked = 0
+        for user in world.users():
+            for body in bodies(graph):
+                checked += await assert_matches_oracle(graph, user, body)
+        if checked:
+            return
+    pytest.fail(f"seed {seed}: {tries} hollow world(s) in a row, nothing readable")
 
 
 @pytest.mark.parametrize("size", [100, 1_000])
