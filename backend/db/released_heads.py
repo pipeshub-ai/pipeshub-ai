@@ -87,11 +87,14 @@ def tag_release(tag: str, db_dir: Path = locations.DB_DIR) -> tuple[dict[str, in
     with tempfile.TemporaryDirectory() as tmp:
         for d in dirs:   # the heads read only each branch's top-level revision files; a tree entry name holds no '/'
             (out := Path(tmp, d)).mkdir(parents=True)
-            for name in _ls(top, f"{tag}:{d}"):
-                if _REVISION_FILE.fullmatch(name):
-                    (out / name).write_bytes(blob := _git(top, "show", f"{tag}:{d}/{name}"))
-                    if not (mine := top / d / name).is_file() or mine.read_bytes() != blob:
-                        edited.add(f"{PurePosixPath(d).name}_{name[:4]}")
+            shipped = [name for name in _ls(top, f"{tag}:{d}") if _REVISION_FILE.fullmatch(name)]
+            for name in shipped:
+                (out / name).write_bytes(blob := _git(top, "show", f"{tag}:{d}/{name}"))
+                if not (mine := top / d / name).is_file() or mine.read_bytes() != blob:
+                    edited.add(f"{PurePosixPath(d).name}_{name[:4]}")
+            epochs = {name[:4] for name in shipped}   # a file added beside a shipped revision (its .sql) edits it; a new epoch is a new revision
+            mine = [p.name for p in (top / d).iterdir() if _REVISION_FILE.fullmatch(p.name)] if (top / d).is_dir() else []
+            edited |= {f"{PurePosixPath(d).name}_{name[:4]}" for name in set(mine) - set(shipped) if name[:4] in epochs}
         heads, _ = epoch_lint.expected_heads([Path(tmp, d) for d in dirs])
     return {branch: epoch for branch, (epoch, _) in sorted(heads.items())}, edited
 

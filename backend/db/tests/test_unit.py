@@ -218,6 +218,7 @@ def test_check_release_holds_the_edited_list_to_the_revisions_that_differ_from_t
     git, db = _repo(tmp_path)
     a = db / "versions" / "a"
     one = _write_rev(a, "a", 1)
+    shipped = one.read_text()
     two = _write_rev(a, "a", 2)
     (sql := a / "0002_x.sql").write_text("SELECT 1;\n")
     git("add", ".")
@@ -231,6 +232,12 @@ def test_check_release_holds_the_edited_list_to_the_revisions_that_differ_from_t
     sql.write_text("SELECT 2;\n")
     assert "a_0002" in _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0001"])              # a .sql counts as its revision
     assert _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0001", "a_0002"]) == ""
+    one.write_text(shipped)
+    assert "a_0001" in _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0001", "a_0002"])    # back to the release's copy: stale again
+    (a / "0001_x.sql").write_text("SELECT 3;\n")
+    assert "a_0001" in _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0002"])              # a .sql added beside a shipped revision
+    _write_rev(a, "a", 3)
+    assert _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0001", "a_0002"]) == ""          # a new revision is not an edit
     assert two.is_file()
 
 
