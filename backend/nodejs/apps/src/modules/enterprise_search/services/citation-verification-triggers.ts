@@ -627,9 +627,17 @@ export class RecordIndexedSubscriber {
   async start(): Promise<void> {
     if (this.consumer !== null) return;
     const consumer = this.createConsumer();
-    await consumer.connect();
-    await consumer.subscribe([ENTITY_EVENTS_TOPIC], false);
-    await consumer.consume((message) => this.handle(message));
+    try {
+      await consumer.connect();
+      await consumer.subscribe([ENTITY_EVENTS_TOPIC], false);
+      await consumer.consume((message) => this.handle(message));
+    } catch (error) {
+      // Each attempt makes a consumer of its own, so one that failed part way must not stay connected. The start's
+      // own error is the one reported.
+      if (consumer.isConnected())
+        await consumer.disconnect().catch(() => undefined);
+      throw error;
+    }
     // A stop that came while this started found no consumer to disconnect.
     if (this.stopped()) {
       if (consumer.isConnected()) await consumer.disconnect();

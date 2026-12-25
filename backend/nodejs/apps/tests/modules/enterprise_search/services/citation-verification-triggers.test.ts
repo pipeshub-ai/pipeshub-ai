@@ -546,6 +546,29 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       expect(connected).to.equal(false);
     });
 
+    it('a start that fails after connecting disconnects that consumer before the next attempt', async () => {
+      sinon.stub(Logger.prototype, 'warn');
+      const made: Array<{ connected: boolean; disconnect: sinon.SinonStub }> = [];
+      const subscriber = new RecordIndexedSubscriber(() => {
+        const consumer = {
+          connected: false,
+          connect: async () => { consumer.connected = true; },
+          subscribe: async () => { if (made.length === 1) throw new Error('subscribe refused'); },
+          consume: async () => undefined,
+          isConnected: () => consumer.connected,
+          disconnect: sinon.stub().callsFake(async () => { consumer.connected = false; }),
+        };
+        made.push(consumer);
+        return consumer as never;
+      }, timing());
+      await subscriber.startWithRetry();
+      expect(made).to.have.length(2);
+      expect(made[0]!.disconnect.calledOnce, 'the failed start keeps no connection').to.equal(true);
+      expect(made[0]!.connected).to.equal(false);
+      expect(made[1]!.disconnect.called, 'the started consumer is kept').to.equal(false);
+      await subscriber.stop();
+    });
+
     it('a start that fails after a stop reports nothing and is not tried again', async () => {
       const warn = sinon.stub(Logger.prototype, 'warn');
       let tries = 0;
