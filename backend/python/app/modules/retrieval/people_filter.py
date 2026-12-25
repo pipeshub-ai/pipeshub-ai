@@ -74,6 +74,7 @@ async def readable_people_named(
     query: str,
     edge_types: list[str],
     accessible: Mapping[str, str],
+    match_email: bool = True,
 ) -> list[dict[str, Any]]:
     """The user and person nodes ``query`` names that are linked by ``edge_types`` to a record of ``accessible`` (the
     reader-checked map, see the module docstring), as ``{"id", "collection", "fullName", "email"}``.
@@ -84,7 +85,8 @@ async def readable_people_named(
     name or a word of it starting with it, and by email only when ``query`` is one whole address. They are applied only
     to nodes linked to a readable record (``find_people_linked_to_records``), never before: so "equal" or "starts with",
     and who matches at all, never depend on a node known only through records the reader cannot read, and there is no
-    cap. Ordered by collection, then id.
+    cap. With ``match_email`` False (the install hides emails) a user's email is no match key, as in ``find_users``;
+    a person's whole address still is. Ordered by collection, then id.
 
     Raises:
         ValueError: ``org_id`` is empty (before any read).
@@ -110,7 +112,7 @@ async def readable_people_named(
     rows = await linked(fragment)
     users = [r for r in rows if r.get("collection") == _USERS]
     people = [r for r in rows if r.get("collection") == _PEOPLE]
-    named = _named_users(users, wanted)
+    named = _named_users(users, wanted, match_email=match_email)
     # Every readable user of a matched email, also one whose name and email lack the fragment (one more read each).
     others = sorted({e for e in map(_email, named) if e and fragment not in e})
     if others:
@@ -138,18 +140,19 @@ def _exact_or_prefix(rows: list[dict[str, Any]], exact: Any, prefix: Any) -> lis
     return hits or [r for r in rows if prefix(r)]
 
 
-def _named_users(rows: list[dict[str, Any]], wanted: str) -> list[dict[str, Any]]:
+def _named_users(rows: list[dict[str, Any]], wanted: str, *, match_email: bool = True) -> list[dict[str, Any]]:
     if "@" in wanted:
-        return [r for r in rows if _email(r) == wanted]
+        return [r for r in rows if match_email and _email(r) == wanted]
 
     def exact(r: dict[str, Any]) -> bool:
-        return wanted in (_email(r), _words(r.get("fullName")), _words(f"{r.get('firstName') or ''} {r.get('lastName') or ''}"))
+        names = (_words(r.get("fullName")), _words(f"{r.get('firstName') or ''} {r.get('lastName') or ''}"))
+        return wanted in ((_email(r), *names) if match_email else names)
 
     def prefix(r: dict[str, Any]) -> bool:
         name = _words(r.get("fullName"))
         return len(wanted) >= 3 and (
             name.startswith(wanted) or any(w.startswith(wanted) for w in name.split(" "))
-            or _email(r).split("@")[0].startswith(wanted)
+            or (match_email and _email(r).split("@")[0].startswith(wanted))
         )
 
     hits = _exact_or_prefix(rows, exact, prefix)

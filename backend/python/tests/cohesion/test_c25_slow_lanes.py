@@ -49,6 +49,9 @@ GATE_RUNS: dict[str, str] = {
     "tests/integration/graph_db/test_replace_edges_to_memory_real_neo4j.py": (
         "main's Neo4j memory-preset run, by hand against a neo4j at NEO4J_IT_PRESET=small (backend-matrix.yml skips it)"
     ),
+    "tests/integration/vector_db/test_exact_search_real_backends.py": (
+        "backend-matrix.yml vector shards run the small-corpus gate; the at-cap rows by hand, one store at a time (EXACT_AT_CAP_GATE=1)"
+    ),
     # The people filter's generated worlds: every run of the store jobs, PEOPLE_WORLD_SEEDS worlds (3 per pull request, 200 nightly).
     "tests/integration/graph_db/test_people_filter_real_backends.py": "backend-matrix.yml graph shards (no marker filter; nightly 200 worlds)",
     "tests/integration/graph_db/postgres/test_people_filter.py": "pg-runtime.yml graph shard 5 (no marker filter; nightly 200 worlds)",
