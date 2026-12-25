@@ -12,7 +12,8 @@ shell in the container reports nothing either. Redis has no usage reporting.
 A one-shot job that only runs the store image's client shell (mongosh, cypher-shell or arangosh) against another
 service, such as the installer's *-users jobs, starts no store, so the server settings above do nothing there.
 
-Every *.yml / *.yaml with a top-level `services:` outside .github and node_modules is checked, `extends` resolved.
+Every *.yml / *.yaml with a top-level `services:` outside .github and node_modules is checked, `extends` resolved,
+except the release bundle's image lock, which no one starts.
 """
 
 import functools
@@ -26,6 +27,8 @@ import yaml
 REPO = Path(__file__).resolve().parents[3]
 INSTALLER = REPO / "deployment" / "docker-compose" / "docker-compose.yml"
 SKIP = {".git", ".github", "node_modules", "vendor", ".venv", "venv"}
+# The release bundle's image lock: scripts/release_artifacts.py reads only its image digests, and nothing starts it.
+NOT_A_STACK = {REPO / "deployment" / "release-bundle" / "docker-compose.yml"}
 
 
 class ComposeLoader(yaml.SafeLoader):
@@ -54,7 +57,7 @@ def compose_files() -> list[Path]:
             doc = yaml.load(path.read_text(encoding="utf-8"), Loader=ComposeLoader)
         except (yaml.YAMLError, UnicodeDecodeError):
             continue
-        if isinstance(doc, dict) and isinstance(doc.get("services"), dict):
+        if isinstance(doc, dict) and isinstance(doc.get("services"), dict) and path not in NOT_A_STACK:
             found.append(path)
     return found
 
