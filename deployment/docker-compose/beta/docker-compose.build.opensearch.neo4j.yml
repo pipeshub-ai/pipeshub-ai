@@ -80,6 +80,8 @@ services:
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # Security settings - allow override with custom secret
+      # What creating the first organisation asks for. Blank: the app generates one and logs it once.
+      - PIPESHUB_SETUP_TOKEN=${PIPESHUB_SETUP_TOKEN:-}
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key, e.g. the output of openssl rand -base64 32 (install.sh generates one)}
 
       # Public endpoints
@@ -128,7 +130,8 @@ services:
       - PIPESHUB_STORES_CHANGE=${PIPESHUB_STORES_CHANGE:-}
       # Stores are named so that a new default in the application never moves this stack.
       - DOC_STORE=mongo
-      - REDIS_MODE=standalone
+      # Set only when .env sets it. Unset, the app uses postgres if the key-value store and broker both are, else standalone
+      - REDIS_MODE
 
       # Graph Database config
       - DATA_STORE=neo4j

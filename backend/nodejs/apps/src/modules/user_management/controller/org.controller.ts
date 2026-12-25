@@ -51,11 +51,13 @@ import {
   PRINCIPAL_DELETION,
   type PrincipalDeletionService,
 } from '../services/principal-deletion.service';
+import type { SetupTokenService } from '../services/setup-token.service';
 import { getBrandConfig } from '../../../libs/branding';
 import { passwordValidator } from '../../auth/utils/passwordValidator';
 import { SALT_ROUNDS } from '../../auth/controller/userAccount.controller';
 import {
   BadRequestError,
+  ForbiddenError,
   InternalServerError,
   NotFoundError,
   ServiceUnavailableError,
@@ -240,6 +242,11 @@ export class OrgController {
       if (count > 0) {
         throw new BadRequestError('There is already an organization');
       }
+      const setupTokens = container.get<SetupTokenService>('SetupTokenService');
+      // The token only proves who may create the organisation; it is not part of it.
+      const { setupToken, ...orgFields } = req.body as Record<string, unknown>;
+      await setupTokens.verify(setupToken);
+
       const domain = this.getDomainFromEmail(contactEmail);
       if (!domain) {
         throw new BadRequestError(
@@ -271,7 +278,7 @@ export class OrgController {
                 {
                   ids,
                   org: {
-                    ...req.body,
+                    ...(orgFields as typeof req.body),
                     domain,
                     onBoardingStatus: 'notConfigured', // Set default onboarding status when org is created
                     signupChannel: source.channel,
@@ -359,7 +366,11 @@ export class OrgController {
 
       res.status(200).json(org);
     } catch (error) {
-      if (error instanceof BadRequestError || error instanceof NotFoundError) {
+      if (
+        error instanceof BadRequestError ||
+        error instanceof ForbiddenError ||
+        error instanceof NotFoundError
+      ) {
         throw error;
       }
       throw markClientSafe(

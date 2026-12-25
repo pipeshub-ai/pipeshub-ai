@@ -6,12 +6,14 @@ The list is ``contracts/deployment/store-settings.json``. The Helm chart's half,
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.services.redis.connection_provider_factory import default_redis_mode
 from tests.cohesion.compose_files import (
     COMPOSE_DIR,
     compose_services,
@@ -25,6 +27,8 @@ if TYPE_CHECKING:
 
 LIST = json.loads((REPO_ROOT / "contracts" / "deployment" / "store-settings.json").read_text(encoding="utf-8"))
 STATED: dict[str, Any] = LIST["stated"]
+# REDIS_MODE: left unstated, the services derive it from the key-value store and the broker.
+DERIVED: dict[str, Any] = STATED["REDIS_MODE"]["unstatedFollows"]
 PLATFORMS = REPO_ROOT / "deployment" / "platforms"
 NATIVE = REPO_ROOT / "deployment" / "native" / "launcher" / "src" / "config.ts"
 # The application service's name in the Compose files and in the platform templates.
@@ -72,6 +76,14 @@ def _standalone() -> list[Path]:
     return [p for p in _compose_files() if (app := _app(p)) is not None and not is_fragment(app)]
 
 
+def _derives_redis_mode(path: Path) -> bool:
+    return path.relative_to(REPO_ROOT / "deployment").as_posix() not in DERIVED["alwaysStated"]
+
+
+def _to_state(path: Path) -> list[str]:
+    return [n for n in STATED if not (n == "REDIS_MODE" and _derives_redis_mode(path))]
+
+
 def _effective(stated: dict[str, str], defaults: dict[str, str]) -> dict[str, str]:
     """What the services run on: the value the deployment states, else the code default."""
     return {name: render_defaults(stated.get(name, "")).strip() or defaults[name] for name in STATED}
@@ -107,7 +119,7 @@ def test_the_application_files_are_found() -> None:
 @pytest.mark.parametrize("path", _standalone(), ids=lambda p: p.relative_to(REPO_ROOT / "deployment").as_posix())
 def test_a_compose_file_states_every_store(path: Path) -> None:
     env = _environment(_app(path) or {})
-    missing = [n for n in STATED if not render_defaults(env.get(n, "")).strip()]
+    missing = [n for n in _to_state(path) if not render_defaults(env.get(n, "")).strip()]
     assert not missing, f"{path.name} leaves these to a code default: {missing}"
 
 
@@ -116,7 +128,62 @@ def test_a_new_code_default_changes_no_compose_deployment(path: Path) -> None:
     before, after = _code_defaults(), _code_defaults(changed=True)
     assert all(before[n] != after[n] for n in STATED)
     env = _environment(_app(path) or {})
-    assert _effective(env, before) == _effective(env, after)
+    assert {n: _effective(env, before)[n] for n in _to_state(path)} == {n: _effective(env, after)[n] for n in _to_state(path)}
+
+
+def _container(env: dict[str, str], dotenv: dict[str, str]) -> dict[str, str]:
+    """What Compose puts in the container for the three settings that decide the Redis mode, given ``.env``."""
+    found: dict[str, str] = {}
+    for name in ("KV_STORE_TYPE", "MESSAGE_BROKER", "REDIS_MODE"):
+        if name not in env:
+            continue
+        if env[name] == "":  # passed through by name: set only when .env sets it
+            if name in dotenv:
+                found[name] = dotenv[name]
+            continue
+        found[name] = re.sub(r"\$\{(\w+)(?::?-([^}]*))?\}", lambda m: dotenv.get(m[1]) or m[2] or "", env[name])
+    return found
+
+
+DOTENVS = [
+    {n: v for n, v in zip(("KV_STORE_TYPE", "MESSAGE_BROKER", "REDIS_MODE"), values) if v}
+    for values in itertools.product(
+        (None, "redis", "etcd", "postgres"), (None, "redis", "kafka", "postgres"), (None, "standalone", "cluster", "postgres")
+    )
+]
+
+
+def _mode(container: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> str:
+    for name in ("KV_STORE_TYPE", "MESSAGE_BROKER", "REDIS_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in container.items():
+        monkeypatch.setenv(name, value)
+    return default_redis_mode()
+
+
+@pytest.mark.parametrize("path", _standalone(), ids=lambda p: p.relative_to(REPO_ROOT / "deployment").as_posix())
+def test_the_redis_mode_is_the_one_the_settings_give(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _environment(_app(path) or {})
+    forwards = "$" in env["KV_STORE_TYPE"]  # .env reaches the store choices, so its REDIS_MODE must reach the app too
+    wrong = []
+    for dotenv in DOTENVS:
+        container = _container(env, dotenv)
+        derived = _mode({n: v for n, v in container.items() if n != "REDIS_MODE"}, monkeypatch)
+        if not _derives_redis_mode(path):
+            want = dotenv.get("REDIS_MODE", "standalone")  # as these files have always had it
+        else:
+            want = (forwards and dotenv.get("REDIS_MODE")) or derived
+        got = _mode(container, monkeypatch)
+        if got != want:
+            wrong.append((dotenv, got, want))
+    assert not wrong, f"{len(wrong)} of {len(DOTENVS)}, first: {wrong[0]}"
+
+
+@pytest.mark.parametrize("path", _standalone(), ids=lambda p: p.relative_to(REPO_ROOT / "deployment").as_posix())
+def test_an_override_that_puts_both_on_postgresql_gives_the_postgres_mode(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _environment(_app(path) or {}) | {"KV_STORE_TYPE": "postgres", "MESSAGE_BROKER": "postgres"}
+    want = "postgres" if _derives_redis_mode(path) else "standalone"
+    assert _mode(_container(env, {}), monkeypatch) == want
 
 
 @pytest.mark.parametrize(
