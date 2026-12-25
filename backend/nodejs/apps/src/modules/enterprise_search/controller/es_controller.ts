@@ -3388,7 +3388,7 @@ async function regenerateAnswersInternal(
     const askedBy = String(existingConversation.userId);
     const authorOf = (row: IMessage): string | null =>
       row.metadata?.partAuthorId ??
-      saidByOf(row as unknown as Parameters<typeof saidByOf>[0], askedBy) ??
+      saidByOf(row, askedBy) ??
       null;
     const saveEditedQuestion = async (): Promise<void> => {
       if (!existingConversation) return;
