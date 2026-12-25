@@ -94,7 +94,15 @@ def effective_service(path: Path, name: str) -> dict[str, Any]:
     if isinstance(extended, dict):
         parent = (path.parent / extended["file"]).resolve() if "file" in extended else path
         return {**effective_service(parent, extended["service"]), **service}
-    overlay = path != BASE and _is_overlay_file(services)
-    if overlay and name in compose_services(BASE):
-        return {**effective_service(BASE, name), **service}
+    if path != BASE and _is_overlay_file(services):
+        under = next((file for file in (BASE, _changed_overlay(path)) if file and name in compose_services(file)), None)
+        if under:
+            return {**effective_service(under, name), **service}
     return service
+
+
+def _changed_overlay(path: Path) -> Path | None:
+    """``docker-compose.<a>.<b>.yml`` is ``<a>``'s change to what ``docker-compose.<b>.yml`` adds: that file, if any."""
+    parts = path.name.split(".")
+    changed = path.with_name(f"docker-compose.{parts[-2]}.yml")
+    return changed if len(parts) == 4 and changed.is_file() else None
