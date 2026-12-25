@@ -31580,7 +31580,7 @@ components:
             reason:
               type: string
               description: Why it is unavailable, as a code (for example `arbiter` or `standalone`).
-              enum: [standalone, arbiter, majority_unavailable, probe_failed, preparation_failed]
+              enum: [standalone, arbiter, passive_member, majority_unavailable, probe_failed, preparation_failed]
             detail:
               type: string
               description: The same, in plain words for the operator.

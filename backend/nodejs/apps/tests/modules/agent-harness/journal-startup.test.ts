@@ -34,8 +34,25 @@ const logger = () => ({
   error: sinon.stub(),
 });
 
-const fakeDb = (hello: Record<string, unknown>, updateOne = sinon.stub()) => ({
-  admin: () => ({ command: sinon.stub().resolves(hello) }),
+const unauthorized = () => new MongoServerError({ code: 13, codeName: 'Unauthorized', errmsg: 'not authorized' });
+
+/**
+ * A database that answers `hello`; `replSetGetConfig` answers `config` when given, else Unauthorized,
+ * as it does for an app login with readWrite on one database.
+ */
+const fakeDb = (
+  hello: Record<string, unknown>,
+  updateOne = sinon.stub(),
+  config?: { members: Array<{ votes?: number; priority?: number; arbiterOnly?: boolean }> } | Error,
+) => ({
+  admin: () => ({
+    command: sinon.stub().callsFake(async (cmd: Record<string, unknown>) => {
+      if (!('replSetGetConfig' in cmd)) return hello;
+      if (config instanceof Error) throw config;
+      if (config === undefined) throw unauthorized();
+      return 'members' in config ? { config } : {};
+    }),
+  }),
   collection: sinon.stub().returns({ updateOne }),
 });
 
@@ -57,7 +74,7 @@ describe('agent harness store preparation', () => {
 
   const migrated = { droppedIndexes: [], createdIndexes: [], orphanedDispatchRows: 0 } as never;
   /** A capability service whose journal probe answers `reasons` in turn, then durable. */
-  const probing = (...reasons: Array<'probe_failed' | 'majority_unavailable' | 'standalone' | 'arbiter'>) => {
+  const probing = (...reasons: Array<'probe_failed' | 'majority_unavailable' | 'standalone' | 'arbiter' | 'passive_member'>) => {
     let refreshes = 0;
     return {
       refreshes: () => refreshes,
@@ -169,7 +186,7 @@ describe('agent harness store preparation', () => {
     expect(log.warn.callCount, 'one warning for the outage, not one per try').to.equal(1);
   });
 
-  for (const reason of ['standalone', 'arbiter', 'majority_unavailable', 'probe_failed'] as const) {
+  for (const reason of ['standalone', 'arbiter', 'passive_member', 'majority_unavailable', 'probe_failed'] as const) {
     it(`OPS1-2-3: a journal that answers ${reason} leaves Node serving with the harness unavailable for that reason`, async () => {
       sinon.stub(journalStartup, 'migrateHarnessStore').resolves(migrated);
       sinon.stub(journalStartup, 'writablePrimary').resolves(true);
@@ -183,7 +200,7 @@ describe('agent harness store preparation', () => {
   }
 
   it('OP-11: every reason the harness is off for says why in plain words, never the code', () => {
-    const reasons = ['standalone', 'arbiter', 'majority_unavailable', 'probe_failed', 'preparation_failed'] as const;
+    const reasons = ['standalone', 'arbiter', 'passive_member', 'majority_unavailable', 'probe_failed', 'preparation_failed'] as const;
     for (const reason of reasons) {
       const health = agentHarnessHealth(ready, { durable: false, reason });
       if (health.status !== 'unavailable') throw new Error(reason);
@@ -287,6 +304,96 @@ describe('agent harness store preparation', () => {
         durable: false,
         reason: 'arbiter',
       });
+    });
+
+    describe('a data member without a vote and fewer than three voters', () => {
+      const write = () => sinon.stub().resolves({ acknowledged: true });
+      const twoPlusOne = { setName: 'rs0', hosts: ['m0:27017', 'm1:27017'], passives: ['m2:27017'] };
+
+      it('from replSetGetConfig: two voters and a member with votes 0 is not durable, before any write', async () => {
+        const updateOne = write();
+        const config = { members: [{ votes: 1, priority: 1 }, { votes: 1, priority: 1 }, { votes: 0, priority: 0 }] };
+        expect(await probeJournalDurability(fakeDb(twoPlusOne, updateOne, config) as never)).to.deep.equal({
+          durable: false,
+          reason: 'passive_member',
+        });
+        expect(updateOne.called).to.equal(false);
+      });
+
+      it('from replSetGetConfig: a priority-0 member that votes gives three voters, so it stays durable', async () => {
+        // Two electable members and a voting disaster-recovery member: hello alone cannot tell this from the above.
+        const config = { members: [{ votes: 1, priority: 1 }, { votes: 1, priority: 1 }, { votes: 1, priority: 0 }] };
+        expect(await probeJournalDurability(fakeDb(twoPlusOne, write(), config) as never)).to.deep.equal({
+          durable: true,
+          reason: 'majority',
+        });
+      });
+
+      it('from replSetGetConfig: three voters and a member with votes 0 stay durable', async () => {
+        const config = {
+          members: [{ votes: 1 }, { votes: 1 }, { votes: 1 }, { votes: 0, priority: 0 }],
+        };
+        const hello = { setName: 'rs0', hosts: ['m0', 'm1', 'm2'], passives: ['m3'] };
+        expect(await probeJournalDurability(fakeDb(hello, write(), config) as never)).to.deep.equal({
+          durable: true,
+          reason: 'majority',
+        });
+      });
+
+      it('from replSetGetConfig: a hidden member with votes 0 beside two voters is not durable', async () => {
+        // hello lists no hidden member; the config does.
+        const config = { members: [{ votes: 1 }, { votes: 1 }, { votes: 0, priority: 0 }] };
+        const hello = { setName: 'rs0', hosts: ['m0', 'm1'], passives: [] };
+        expect(await probeJournalDurability(fakeDb(hello, write(), config) as never)).to.deep.equal({
+          durable: false,
+          reason: 'passive_member',
+        });
+      });
+
+      it('without the privilege (Unauthorized), hello decides: two electable members and a passive are not durable', async () => {
+        const updateOne = write();
+        expect(await probeJournalDurability(fakeDb(twoPlusOne, updateOne) as never)).to.deep.equal({
+          durable: false,
+          reason: 'passive_member',
+        });
+        expect(updateOne.called).to.equal(false);
+      });
+
+      it('without the privilege, three electable members and a passive stay durable: three hosts prove three voters', async () => {
+        const hello = { setName: 'rs0', hosts: ['m0', 'm1', 'm2'], passives: ['m3'] };
+        expect(await probeJournalDurability(fakeDb(hello, write()) as never)).to.deep.equal({
+          durable: true,
+          reason: 'majority',
+        });
+      });
+
+      it('a server that refuses replSetGetConfig otherwise, or answers without members, leaves hello to decide', async () => {
+        // A MongoDB-compatible service may not offer the command at all.
+        const notFound = new MongoServerError({ code: 59, codeName: 'CommandNotFound', errmsg: 'no such command' });
+        for (const config of [notFound, {} as { members: [] }]) {
+          const hello = { setName: 'rs0', hosts: ['m0', 'm1', 'm2'], passives: ['m3'] };
+          expect(await probeJournalDurability(fakeDb(hello, write(), config) as never)).to.deep.equal({
+            durable: true,
+            reason: 'majority',
+          });
+          expect(await probeJournalDurability(fakeDb(twoPlusOne, write(), config) as never)).to.deep.equal({
+            durable: false,
+            reason: 'passive_member',
+          });
+        }
+      });
+
+      it('a network error from replSetGetConfig is not read as either answer: the probe fails', async () => {
+        const db = fakeDb(twoPlusOne, write(), new MongoNetworkError('closed'));
+        let thrown: unknown;
+        await probeJournalDurability(db as never).catch((error: unknown) => (thrown = error));
+        expect(thrown).to.be.instanceOf(MongoNetworkError);
+      });
+    });
+
+    it('reports a set whose data members can all be elected as durable', async () => {
+      const db = fakeDb({ setName: 'rs0', hosts: ['m0:27017', 'm1:27017', 'm2:27017'], passives: [] });
+      expect(await probeJournalDurability(db as never)).to.deep.equal({ durable: true, reason: 'majority' });
     });
 
     it('requires a majority-acknowledged probe write', async () => {
