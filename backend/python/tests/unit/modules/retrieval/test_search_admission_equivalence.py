@@ -289,8 +289,11 @@ def _install(service: Any, world: World, req: Req, seen: list[Any]) -> None:  # 
 
     graph.check_access = AsyncMock(side_effect=check_access)
     graph.get_accessible_virtual_record_ids = AsyncMock(side_effect=enumerate_)
+    # No world here gates a connector, so the notice reads none.
+    graph.get_knowledge_hub_access_v3 = AsyncMock(return_value={"gated_app_ids": []})
     graph.get_user_by_user_id = AsyncMock(side_effect=lambda user_id, **_: {"_key": user_id, "id": user_id})
-    graph.get_records_by_record_ids = AsyncMock(side_effect=lambda ids, org_id: [
+    # The search reads its records with ``raise_on_error=True``: a failed read is an outage, not records gone.
+    graph.get_records_by_record_ids = AsyncMock(side_effect=lambda ids, org_id, *, raise_on_error=False: [
         {"_key": rid, "virtualRecordId": next(r.vrid for r in world.records if r.rid == rid), "origin": "CONNECTOR",
          "recordName": rid, "mimeType": "text/plain", "connectorName": "C", "webUrl": "http://x/" + rid}
         for rid in ids
@@ -342,6 +345,11 @@ def _install(service: Any, world: World, req: Req, seen: list[Any]) -> None:  # 
     places = patch("app.harness.knowledge.scope_overlay.within_scopes_by_place", by_place)
     places.start()
     service._patches = [places]
+    # A container world models the container path, which runs only when the deployment turns it on; every other world runs the
+    # record-scoped path, the default.
+    container_path = patch.object(mod, "SEARCH_CONTAINER_FILTER", req.containers)
+    container_path.start()
+    service._patches.append(container_path)
     from app import edition_services
 
     if hasattr(edition_services, "review_search"):
@@ -582,11 +590,11 @@ async def _with_review(
         expected = reference(world, req)
         real = service.graph_provider.get_records_by_record_ids.side_effect
 
-        async def slow_records(ids: Any, org_id: Any) -> Any:  # noqa: ANN401
+        async def slow_records(ids: Any, org_id: Any, **kw: Any) -> Any:  # noqa: ANN401
             await asyncio.sleep(records_take)
             if records_wait is not None:
                 await records_wait()
-            return real(ids, org_id)
+            return real(ids, org_id, **kw)
 
         service.graph_provider.get_records_by_record_ids = AsyncMock(side_effect=slow_records)
         review = _Review(behave)

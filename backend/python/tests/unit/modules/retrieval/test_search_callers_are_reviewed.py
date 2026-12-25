@@ -23,7 +23,8 @@ REVIEWED = {
 #: file -> (call sites, why none of what it finds is shown to the model unreviewed).
 EXEMPT = {
     "api/routes/search.py": (
-        2, "the public search and retrieve routes: a person's own API call, whose response bytes are the contract",
+        3, "the public search and retrieve routes, and the search's passages of the records named as its query: a "
+           "person's own API call, whose response bytes are the contract",
     ),
     "api/routes/entity_tools.py": (
         1, "the public entity-tools route: a person's own API call, not an agent's tool result",
@@ -35,8 +36,9 @@ EXEMPT = {
         1, "reads the passages of a record the caller already holds, to cut it to the blocks asked for",
     ),
     "agents/actions/knowledge_graph/ops/record_query.py": (
-        1, "the recall check of an exact record query: its hits only name records the query may have missed; what is "
-           "shown is the query's own rows after their access check, and the passages go to the match judge alone",
+        2, "the recall check and the text step of an exact record query: the recall check's hits only name records the "
+           "query may have missed, and the text step's only rank records; what is shown is the query's own rows after "
+           "their access check, and the passages go to the match judge alone",
     ),
     "agents/agent_loop/pre_run_questions.py": (
         1, "the check before a turn runs: its hits only decide whether to ask, a question may offer only records "
