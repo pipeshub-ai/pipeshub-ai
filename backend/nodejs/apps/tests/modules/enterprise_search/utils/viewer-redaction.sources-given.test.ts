@@ -1104,7 +1104,9 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       expect(await page(new Error('down'), open())).to.deep.equal(UNCONFIRMED)
       expect(await page(all, settled('rec-1'))).to.deep.equal(LOST)
       // A row the store has no place for: nobody can tell what came before it.
-      const { seq: _seq, sessionId: _chat, ...unplaced } = all.at(-1)!
+      const unplaced: Partial<Row> = { ...all.at(-1)! }
+      delete unplaced.seq
+      delete unplaced.sessionId
       for (const _id of [undefined, 'f00000000000000000000009']) {
         const [seen] = await redactMessagesFor(appConfig, viewerOf(CAROL, ORG), [{ ...unplaced, _id } as Row], ownerOf, { known: open(), placesOf: async () => new Map() })
         expect((seen as { answerHidden?: unknown }).answerHidden).to.deep.equal(UNCONFIRMED)

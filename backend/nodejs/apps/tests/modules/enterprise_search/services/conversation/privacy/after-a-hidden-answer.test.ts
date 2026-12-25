@@ -130,7 +130,8 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
       const backend = new FakeAIBackend();
       backend.install();
       backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body, headers }) => {
-        const token = String((headers as Fields).authorization ?? (headers as Fields).Authorization ?? '');
+        const sent = headers as Record<string, string | undefined>;
+        const token = sent.authorization ?? sent.Authorization ?? '';
         const claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString() || '{}') as { userId?: string };
         const asked = body.recordIds as string[];
         if (asked.some((id) => silent.includes(id))) return { status: 503, body: {} };

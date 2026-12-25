@@ -121,7 +121,8 @@ describe('P7.3 governed memory: rules (DM)', () => {
 
     it('one whose label may leave a read out, or that does not say, is never given; it is still found', () => {
       const said = memoryFixture({ unnamedReads: true });
-      const { unnamedReads: _said, ...silent } = memoryFixture();
+      const silent = memoryFixture();
+      delete silent.unnamedReads;
       const sure = memoryFixture();
       const all = [said, silent, sure];
       expect(recallCandidates(all, subject, USER_AUTO).map((m) => m.memoryId)).to.deep.equal([sure.memoryId]);
