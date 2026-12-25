@@ -324,3 +324,27 @@ async def test_a_match_that_is_not_searchable_is_never_counted_by_its_old_points
     out = await run_text_step(TextPart(about="timeout", phrases=["timeout"]), matches, fake, limit=10)
     assert (out.contains[0].count, out.contains[0].complete) == (1, True)
     assert out.ranked == ["r-done"]
+
+
+async def test_a_failed_part_lookup_ends_its_sibling_lookups_before_the_step_returns() -> None:
+    """A lookup that fails while another part's lookup is pending must not leave that one running unowned after the step."""
+    left_running: list[str] = []
+
+    class Split(Fake):
+        async def lexical(self, word: str, vrids: list[str] | None) -> LexicalSearchResult:
+            if vrids == ["a"]:
+                raise RuntimeError("down")
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                raise
+            finally:
+                left_running.append("ended")
+            raise AssertionError("unreachable")
+
+    fake = Split(chunks={"a": ["gateway"], "b": ["gateway"]}, cap=1, points=2)
+    out = await run_text_step(TextPart.model_validate({"phrases": ["gateway"]}), _matches("a", "b"), fake, limit=10,
+                              deadline_seconds=0.2)
+    assert left_running == ["ended"]
+    [phrase] = out.contains
+    assert not phrase.complete

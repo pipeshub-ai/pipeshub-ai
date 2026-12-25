@@ -166,7 +166,11 @@ async def _phrase_inside(state: _Phrase, word: str, vrids: list[str], searcher: 
             return
         batch, pending = pending[:allowed], pending[allowed:]
         state.lookups += len(batch)
-        results = await asyncio.gather(*(searcher.lexical(word, part) for part in batch))
+        # Every part settles before a failure is raised: gather does not cancel the others when one raises, so they would
+        # run on after the phrase gave up, past its deadline and its cleanup.
+        results = await asyncio.gather(*(searcher.lexical(word, part) for part in batch), return_exceptions=True)
+        if (failure := next((r for r in results if isinstance(r, BaseException)), None)) is not None:
+            raise failure
         for part, result in zip(batch, results):
             if (why := _incomplete(result)) is not None:
                 state.reason = state.reason or why
