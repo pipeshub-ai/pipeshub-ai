@@ -13,7 +13,7 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.sync import resume_claim as rc
-from tests.support.require_service import missing
+from tests.support.require_service import missing_when_required
 
 LOG = logging.getLogger("apps_rule_upgrade")
 APPS = CollectionNames.APPS.value
@@ -22,7 +22,7 @@ APPS = CollectionNames.APPS.value
 @pytest.fixture(autouse=True)
 def _needs_arangodb() -> None:
     if not os.getenv("ARANGO_IT_URL"):
-        missing("ARANGO_IT_URL is not set")  # a skip on a laptop, a failure where CI or REQUIRE_SERVICES is set
+        missing_when_required("ARANGO_IT_URL is not set")  # a skip, a failure where the job sets REQUIRE_SERVICES=1
 
 
 def _app_doc(key: str) -> dict:

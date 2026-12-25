@@ -26,7 +26,7 @@ from app.connectors.services.event_service import EventService
 from app.services.messaging.config import RedisConfig
 from tests.integration.graph_db.postgres.conftest import *  # noqa: F403
 from tests.integration.graph_db.postgres.test_conditional_writes import _app_doc, org  # noqa: F401
-from tests.support.require_service import missing
+from tests.support.require_service import missing_when_required
 
 pytestmark = pytest.mark.integration
 LOG = logging.getLogger("resume_catch_up_consumer")
@@ -35,16 +35,16 @@ LOG = logging.getLogger("resume_catch_up_consumer")
 async def _redis_store(monkeypatch):
     url = os.environ.get("REDIS_RUNTIME_TEST_URL", "")
     if not url:
-        missing("REDIS_RUNTIME_TEST_URL is not set (a disposable Redis for the claim store)")
+        missing_when_required("REDIS_RUNTIME_TEST_URL is not set (a disposable Redis for the claim store)")
     monkeypatch.delenv("REDIS_MODE", raising=False)
     monkeypatch.setenv("MESSAGE_BROKER", "redis")
     host, _, port = url.rpartition(":")
     try:
         store = await rc.ResumeClaimStore.open(LOG, RedisConfig(host=host, port=int(port)))
     except Exception as exc:
-        missing(f"Redis at {url} does not answer: {exc}")
+        missing_when_required(f"Redis at {url} does not answer: {exc}")
     if store is None:
-        missing(f"Redis at {url} could not be opened")
+        missing_when_required(f"Redis at {url} could not be opened")
     rc.set_active_store(store)
     return store
 

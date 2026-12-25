@@ -38,7 +38,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
-from tests.support.require_service import missing
+from tests.support.require_service import missing_when_required
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -68,7 +68,7 @@ async def graph(
 ) -> AsyncIterator[tuple[IGraphDBProvider, str]]:
     variable = "NEO4J_IT_URI" if request.param == "neo4j" else "ARANGO_IT_URL"
     if not os.environ.get(variable):
-        missing(f"{variable} is not set")  # a skip on a laptop, a failure where CI or REQUIRE_SERVICES is set
+        missing_when_required(f"{variable} is not set")  # a skip, a failure where the job sets REQUIRE_SERVICES=1
     async with contextlib.AsyncExitStack() as cleanup:
         try:
             provider = await (
