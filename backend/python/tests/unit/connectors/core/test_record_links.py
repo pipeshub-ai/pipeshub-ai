@@ -492,15 +492,19 @@ class TestMarkdownProse:
     def test_definitions_references_and_bare_urls_cost_linear_time(self, unit: str) -> None:
         def cost(chars: int) -> float:
             body = (unit * (chars // len(unit) + 1))[:chars] + "\n\n[b]: /x"
-            runs = []
-            for _ in range(3):
-                started = time.process_time()
-                markdown_prose(body)
-                runs.append(time.process_time() - started)
-            return min(runs)
+            started = time.process_time()
+            markdown_prose(body)
+            return time.process_time() - started
 
-        quarter = cost(MAX_MARKDOWN_CHARS // 4)
-        assert cost(MAX_MARKDOWN_CHARS) < 10 * quarter + 0.05
+        # Linear time grows four-fold, quadratic sixteen-fold. The two sizes take turns, so a runner that slows down
+        # part-way slows both; a busy round is measured again, and quadratic work fails every round.
+        quarter = whole = float("inf")
+        for _ in range(8):
+            quarter = min(quarter, cost(MAX_MARKDOWN_CHARS // 4))
+            whole = min(whole, cost(MAX_MARKDOWN_CHARS))
+            if whole < 10 * quarter + 0.05:
+                return
+        pytest.fail(f"{whole:.3f} s for the whole limit, {quarter:.3f} s for a quarter of it")
 
     @pytest.mark.parametrize("unit", ["[a]\n\n", "[a][a]\n\n", "[b] [a]\n\n"])
     def test_a_reference_repeated_in_many_paragraphs_costs_linear_time(self, unit: str) -> None:
