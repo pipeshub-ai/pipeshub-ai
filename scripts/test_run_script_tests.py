@@ -50,6 +50,7 @@ class RunScriptTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("boom", out)
         self.assertEqual(self.run_files({name: "import no_such_module\n"})[0], 1)
+        self.assertEqual(self.run_files({name: "import unittest\nraise unittest.SkipTest('no')\n"})[0], 0)
 
     def test_skipped_tests_and_subtests_pass(self):
         subtests = PASSING.replace("def test_b(self): pass", "def test_b(self):\n        for n in (1, 2):\n            with self.subTest(n=n):\n                if n == 1: self.skipTest('no')")

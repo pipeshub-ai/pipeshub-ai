@@ -47,7 +47,7 @@ def units(path: Path) -> list[tuple[Path, str | None]]:
     listed = subprocess.run([sys.executable, "-c", _LIST, str(path.parent), path.name],
                             capture_output=True, text=True, check=False, cwd=path.parent.parent)
     tests = [line.removeprefix("TEST ") for line in listed.stdout.splitlines() if line.startswith("TEST ")]
-    if listed.returncode or not tests or any("_FailedTest" in test for test in tests):
+    if listed.returncode or not tests or any("_FailedTest" in test or "ModuleSkipped" in test for test in tests):
         return [(path, None)]
     return [(path, test) for test in tests]
 
