@@ -45,7 +45,8 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
                                                              "citation_verifications")}  # conversation_0021
         retrieval = {f"retrieval.{t}": "org" for t in ("org_spaces", "points", "point_text", "point_groups", "group_members", "point_tombstones", "placement_requests",
                                                        "postings", "lexical_df_delta", "collection_stats", "member_stats", "space_checks",
-                                                       "lexical_df", "lexical_term_delta", "lexical_df_pending", "lexical_bound_pending")}
+                                                       "lexical_df", "lexical_term_delta", "lexical_df_pending", "lexical_bound_pending",
+                                                       "record_index_v2")}      # retrieval_0015
         retrieval |= {"retrieval.embedding_spaces": "global", "retrieval.collections": "global"}
         stored = {f"graph.{t}": "org" for t in ("nodes", "edges")}      # partitioned: the leaves are not registry rows
         stored |= {f"graph.{t}": "org" for t in ("stats_changes", "stats_records", "stats_counts", "stats_apps")}      # graph_0021, plain tables
