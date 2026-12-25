@@ -86,12 +86,15 @@ class World:
         self.store = seq.membership_seq()
         self.outcomes = RecordingCounter()
         monkeypatch.setattr(seq, "membership_resync", self.outcomes)
+        # scope fields are on: the graph projects one trusted stamp for this record, the one a first-index run binds
+        self.scope = ScopeFields.container()
+        monkeypatch.setattr(membership_mod, "scope_fields_for_state", AsyncMock(return_value=self.scope))
 
     async def opened(self, **over: Any) -> BoundMembership:
-        """What a first-index run holds after the mint: the mark seeded and read, the token opened, the arrays bound."""
+        """What a first-index run holds after the mint: the mark seeded and read, the token opened, the arrays and the stamp bound."""
         mark = await seq.write_refused_mark()
         token = await self.store.open_token(VRID)
-        return await _bound(self.gp, token=token, mark=mark, **over)
+        return await _bound(self.gp, token=token, mark=mark, **{"scope": self.scope, **over})
 
     async def sync(self, expected: BoundMembership | None, written: str | None = COLL) -> None:
         await sync_vector_membership(self.vdb, self.locator, self.gp, VRID, MagicMock(), expected=expected, written_collection=written)
@@ -158,6 +161,7 @@ async def test_any_difference_writes_after_one_bump(world: World, monkeypatch: p
     elif difference == "other_vrid":
         over["vrid"] = "vr-2"
     elif difference == "scope_on_but_not_bound":
+        over["scope"] = None
         monkeypatch.setattr(membership_mod, "scope_fields_enabled", lambda: True)
         monkeypatch.setattr(membership_mod, "scope_org_id", lambda: ORG)
         monkeypatch.setattr(membership_mod, "scope_fields_for_state", AsyncMock(return_value=ScopeFields.container()))

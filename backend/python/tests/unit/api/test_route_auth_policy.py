@@ -47,6 +47,7 @@ _ROUTERS = {
     "artifacts": ("app.connectors.api.artifacts_router", "artifacts_router"),
     "parsing": ("app.api.routes.parsing", "router"),
     "extraction": ("app.api.routes.extraction", "router"),
+    "citation_verification": ("app.api.routes.citation_verification", "router"),
 }
 
 # Every route that admits a service token, with the scopes it admits.
@@ -55,6 +56,9 @@ _SERVICE_TOKEN_ROUTES = {
     ("agent", "GET", "/{agent_id}/internal/deletion"): {"agent:erase"},
     # WP-51: the usage report and budget notices name agents by key, for the token's org only.
     ("agent", "POST", "/internal/names"): {"agent:names"},
+    # MEM-V2-CIT-3b: Node's citation checks, for the token's org only.
+    ("citation_verification", "POST", "/citations/internal/verify"): {"citation:verify"},
+    ("citation_verification", "POST", "/citations/internal/locate-blocks"): {"citation:verify"},
     # Node's control plane (CPD-7): one org's legacy capability facts for its migration and sync.
     ("control_plane_drivers", "GET", "/legacy/capabilities"): {"capabilities:read"},
     ("control_plane_drivers", "GET", "/directory/users/{userId}/teams"): {"directory:read"},
@@ -104,6 +108,9 @@ _SERVICE_TOKEN_ROUTES = {
     # Node user and org deletion (C-14): a deleted principal's personal toolset and MCP instances.
     ("entity", "POST", "/api/v1/entity/internal/personal-instances/erase"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
+    # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes in memory's own graph collection.
+    ("entity", "GET", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},
+    ("entity", "POST", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},
     ("extraction", "POST", "/api/v1/extract/entities"): {"document:classify"},
 }
 # The knowledge hub's two browse routes admit the edition's browse scopes; none here (app/edition.py).

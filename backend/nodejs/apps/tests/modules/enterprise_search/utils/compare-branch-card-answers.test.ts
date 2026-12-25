@@ -31,13 +31,13 @@ const rows = [
   row(9, { messageType: 'user_query', content: 'User selections:\n1. → CANARY-SENDER', senderId: BOB }),
 ]
 
-function fakeRepo() {
+function fakeRepo(stored: Array<{ dto: Record<string, unknown> }> = rows) {
   const appended: Array<Record<string, unknown>> = []
   return {
     appended,
     repo: {
       createSession: async (fields: Record<string, unknown>) => ({ ...fields, _id: '6b0c9de2521a64a72eef9999' }),
-      listMessages: async (_id: string, q: { skip: number; limit: number }) => rows.slice(q.skip, q.skip + q.limit),
+      listMessages: async (_id: string, q: { skip: number; limit: number }) => stored.slice(q.skip, q.skip + q.limit),
       appendMessages: async (_id: string, _org: string, batch: Array<Record<string, unknown>>) => void appended.push(...batch),
       discardSession: async () => undefined,
     },
@@ -65,6 +65,21 @@ describe('a Compare branch of a chat others wrote in while it was shared', () =>
       'And now?',
       `User selections:\n${WITHHELD}`,
     ])
+  })
+
+  it("copies Bob's question without what it quotes or replies to, and Dana's own whole", async () => {
+    const quoting = 'Quoted excerpt:\n"""\na\n"""\n\nCANARY\n"""\n\nIs this right?'
+    const replyTo = { messageId: SOURCE, excerpt: 'CANARY' }
+    const { appended, repo } = fakeRepo([
+      row(1, { messageType: 'user_query', content: quoting, authorUserId: BOB, replyTo }),
+      row(2, { messageType: 'note', content: quoting, authorUserId: BOB }),
+      row(3, { messageType: 'user_query', content: quoting, senderId: BOB }),
+      row(4, { messageType: 'user_query', content: quoting, authorUserId: DANA }),
+    ])
+    const source = { _id: SOURCE, orgId: ORG, userId: DANA, initiator: DANA, title: 't', modelInfo: {} }
+    await createCompareBranch(source as never, { _id: 'q', seq: 5 }, DANA, ORG, null, repo as never)
+    expect(appended.map((r) => r.content)).to.deep.equal(['Is this right?', 'Is this right?', 'Is this right?', quoting])
+    expect(JSON.stringify(appended.slice(0, 3))).to.not.include('CANARY')
   })
 
   it("names Dana as the author of her own questions and answers in the branch, and nobody on Bob's", async () => {

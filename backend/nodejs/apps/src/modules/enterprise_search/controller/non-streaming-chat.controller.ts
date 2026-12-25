@@ -23,6 +23,7 @@ import { refuseIfDraining } from '../../../libs/repositories/drain';
 import { refuseRunWhileShuttingDown } from '../utils/active-runs';
 import { StoredId, TurnSession } from '../types/conversation.interfaces';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import {
   ClientLeftError,
   completeTurn,
@@ -263,6 +264,11 @@ const nonStreamingTurn =
             },
             project,
             guestAgent: responder.respondingAgentKey !== undefined,
+            measurementFrames:
+              body.includeRetrievalContext === true &&
+              (await mayReceiveMeasurementFrames(
+                'user' in req ? req.user : undefined,
+              )),
           },
         ),
         headers: await resolvedProxyHeaders(req, {
