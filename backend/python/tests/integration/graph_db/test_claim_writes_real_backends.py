@@ -432,13 +432,14 @@ async def test_a_claim_writer_reading_while_another_write_holds_the_record_loses
         assert await provider.update_node(
             key, RECORDS, {claims.SOURCE_ATTRIBUTES: encode_map({f"{org}/held": 1})}, transaction=held)
         read = asyncio.create_task(provider.get_nodes_to_compare_and_set(RECORDS, [key]))
-        writer = asyncio.create_task(_until_written(provider, key, _adding(f"{org}/after", 2), "w"))
         if isinstance(provider, Neo4jProvider):
             # Seen waiting on the held record's lock, not just slow to start: only then does the commit below meet it mid-read.
+            # The claim writer's own read runs the same query, so it starts only after this: the probe cannot match its wait
+            # while the read under test has not reached the lock yet.
             await _until_blocked_on_lock(provider, "matchLock")
             assert not read.done()
-        else:
-            await asyncio.sleep(0)
+        writer = asyncio.create_task(_until_written(provider, key, _adding(f"{org}/after", 2), "w"))
+        await asyncio.sleep(0)
     except BaseException:
         await provider.rollback_transaction(held)
         raise

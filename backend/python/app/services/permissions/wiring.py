@@ -55,10 +55,12 @@ async def register_permission_epochs(config_service: ConfigurationService, logge
 _generation_follower: dict[str, asyncio.Task | None] = {"task": None}  # held so the task is not collected while it sleeps
 
 
-async def register_scope_generation(config_service: ConfigurationService, logger: logging.Logger) -> None:
-    """Move the scope generation when the scope fields were switched on after being off (see `generation`), and, with the fields on and the
-    generation read, follow later moves for as long as the process runs (`generation.follow_scope_generation`). With the fields off and never
-    enabled this reads one config key and writes nothing."""
+async def register_scope_generation(config_service: ConfigurationService, logger: logging.Logger, *, serving_switch: bool = True) -> None:
+    """Move the scope generation when the scope fields were switched on after being off (see `generation`), and, for a service with the
+    fields on and the generation read, follow later moves for as long as the process runs (`generation.follow_scope_generation`). With the
+    fields off and never enabled this reads one config key and writes nothing. A maintenance command passes ``serving_switch=False``
+    (`generation.init_scope_generation`) and starts no follower: it never calls `stop_scope_generation_follower`, and a pass keeps the
+    generation it began with anyway."""
     from app.core.org_context import spawn_detached
 
     from .generation import follow_scope_generation, init_scope_generation
@@ -67,8 +69,8 @@ async def register_scope_generation(config_service: ConfigurationService, logger
 
     if scope_fields_enabled():
         require_filter_terms()  # raises: a service must not start registering roots that no filter can hide
-    generation = await init_scope_generation(config_service, logger)
-    if generation is None or generation < 0:
+    generation = await init_scope_generation(config_service, logger, serving_switch=serving_switch)
+    if not serving_switch or generation is None or generation < 0:
         return
     previous = _generation_follower["task"]
     if previous is not None and not previous.done():
