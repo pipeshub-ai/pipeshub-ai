@@ -89,8 +89,12 @@ class _Loader(yaml.SafeLoader):
 
 
 _Loader.add_constructor("!reset", lambda loader, node: _Reset())
+class _OverrideList(list):
+    """A sequence written ``!override``: it replaces what it extends instead of merging with it."""
+
+
 _Loader.add_constructor("!override", lambda loader, node: (
-    loader.construct_sequence(node) if isinstance(node, yaml.SequenceNode)
+    _OverrideList(loader.construct_sequence(node)) if isinstance(node, yaml.SequenceNode)
     else loader.construct_mapping(node) if isinstance(node, yaml.MappingNode) else loader.construct_scalar(node)))
 
 
@@ -247,7 +251,10 @@ def test_a_service_that_extends_one_in_its_own_file_is_held_to_what_it_gets(
 
     assert gaps(hardened) == []
     assert "cap_drop is not [ALL]" in gaps("")
-    assert "cap_drop is not [ALL]" in gaps(hardened, "    cap_drop: []\n")
+    # Compose merges sequences: an empty list keeps the inherited capabilities, `!override` and `!reset` remove them
+    assert gaps(hardened, "    cap_drop: []\n") == []
+    assert "cap_drop narrowed" in gaps(hardened, "    cap_drop: !override [CHOWN]\n")
+    assert "cap_drop is not [ALL]" in gaps(hardened, "    cap_drop: !override []\n")
     assert any("privileged" in g for g in gaps(hardened, "    privileged: true\n"))
     # a `!reset` on the extending service takes the key away from what it extends
     assert "user reset" in gaps(hardened, "    user: !reset \"\"\n")
@@ -588,6 +595,12 @@ def _resolved(path: Path, svc: dict[str, Any]) -> dict[str, Any]:
     src = path.parent / ext["file"] if ext.get("file") else path
     base = _resolved(src, _services(src)[ext["service"]])
     merged = {**base, **svc}
+    # Compose merges these sequences with the extended service's (unique items, the extended ones first); only `!override` or
+    # `!reset` replaces them, so `cap_drop: []` keeps the inherited [ALL]
+    for key in ("cap_drop", "cap_add", "security_opt"):
+        mine, theirs = svc.get(key), base.get(key)
+        if isinstance(mine, list) and not isinstance(mine, _OverrideList) and isinstance(theirs, list):
+            merged[key] = [*theirs, *(item for item in mine if item not in theirs)]
     # a `!reset` the extending service writes stays: holes() reports `user reset` and the like, which Compose honours
     return {k: v for k, v in merged.items() if k != "extends"}
 

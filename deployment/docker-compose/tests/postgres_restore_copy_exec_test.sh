@@ -78,11 +78,14 @@ check "its pgbackrest command line sees the stack's data path" \
   "/var/lib/postgresql/data ${sched:0:12}"
 
 # the scheduler holds its lock; clear-gap-hold, as pg-backup.sh prints it, must wait for it and keep the hold
-bk sh -c 'exec 9>/tmp/pg-backup.lock; flock 9; sleep 40' & holder=$!
-sleep 2
+# the holder says so once it has the lock, and lets go when told to (not after a fixed time)
+bk sh -c 'rm -f /tmp/lock.held /tmp/lock.release; exec 9>/tmp/pg-backup.lock; flock 9; : > /tmp/lock.held; for _ in $(seq 300); do [ -f /tmp/lock.release ] && exit 0; sleep 1; done' & holder=$!
+for _ in $(seq 60); do bk test -f /tmp/lock.held && break; sleep 1; done
+check "the scheduler holds its lock" "$(bk test -f /tmp/lock.held && echo held || echo not)" held
 rc=0; out="$(pc exec -T -e PG_BACKUP_LOCK_WAIT_SECS=3 pg-backup pg-backup.sh clear-gap-hold 2>&1)" || rc=$?
 check "clear-gap-hold waits for the scheduler's lock and gives up" "$rc $(grep -c 'a backup is running' <<<"$out") $(grep -c 'expiring by retention' <<<"$out")" "1 1 0"
 check "and the hold is still there" "$(bk ls -A $hold)" 000000010000000000000099
+bk touch /tmp/lock.release
 wait "$holder" 2>/dev/null || true
 
 # An override of pg-backup in a Compose file of the operator's does not reach pg-restore-copy (Compose resolves `extends` inside its own
@@ -91,6 +94,9 @@ wait "$holder" 2>/dev/null || true
 secret=s3cr3t-$$
 printf 'services:\n  pg-backup:\n    environment:\n      - PGBACKREST_REPO1_PATH=/var/lib/pgbackrest/moved-%s\n    volumes:\n      - %s:/extra:ro\n' "$secret" "$work" > "$work/operator.yml"
 ovr="${copy}-ovr"
+# the restore went past the comparison: it says it is restoring (it then fails or not, there is no backup here), and the comparison
+# neither refused nor failed to run
+went_on() { echo "$(grep -c 'differ in\|could not run\|rejected the project' "$work/r.log") $(grep -c '^pg-restore: restoring' "$work/r.log")"; }
 restore() { local rc=0; "$@" scripts/pg-restore.sh latest --into "$ovr" > "$work/r.log" 2>&1 || rc=$?; echo "$rc"; }
 rc="$(COMPOSE_FILE="$COMPOSE_FILE:$work/operator.yml" restore env)"
 check "an override of pg-backup alone makes pg-restore.sh refuse, exit 2" "$rc" 2
@@ -99,10 +105,10 @@ check "naming the repository path and the mount, not their values" \
 check "and nothing was created" "$($DOCKER volume ls -q --filter "name=^$ovr\$" | wc -l | tr -d ' ')" 0
 printf 'services:\n  pg-backup:\n    environment:\n      - PGBACKREST_REPO1_PATH=/var/lib/pgbackrest/moved\n  pg-restore-copy:\n    environment:\n      - PGBACKREST_REPO1_PATH=/var/lib/pgbackrest/moved\n' > "$work/mirrored.yml"
 rc="$(COMPOSE_FILE="$COMPOSE_FILE:$work/mirrored.yml" restore env)"
-check "the same override on both services is not refused (it goes on to the restore)" "$(grep -c 'differ in\|rejected the project' "$work/r.log") $([ "$rc" != 2 ] && echo went-on)" "0 went-on"
+check "the same override on both services is not refused (it goes on to the restore)" "$(went_on)" "0 1"
 $DOCKER volume rm "$ovr" >/dev/null 2>&1 || true
 check "without an override pg-restore.sh is not refused for a difference either" \
-  "$(restore env >/dev/null; grep -c 'differ in\|rejected the project' "$work/r.log")" 0
+  "$(restore env >/dev/null; went_on)" "0 1"
 $DOCKER volume rm "$ovr" >/dev/null 2>&1 || true
 
 # the whole mount counts, not only its source and target: a repository moved with volume.subpath is another repository
@@ -113,7 +119,7 @@ check "a repository moved with volume.subpath on pg-backup alone is refused" "$r
 printf 'services:\n  pg-backup:\n    cap_add: [CHOWN]\n    environment:\n      - PG_BACKUP_FULL_DAYS=3\n      - PG_BACKUP_INCR_HOURS=2\n      - PGBACKREST_LOG_LEVEL_CONSOLE=warn\n' > "$work/tuning.yml"
 rc="$(COMPOSE_FILE="$COMPOSE_FILE:$work/tuning.yml" restore env)"
 check "the scheduler's own tuning (PG_BACKUP_*, console log level, cap_add) does not block a restore" \
-  "$(grep -c 'differ in\|could not run' "$work/r.log") $([ "$rc" != 2 ] && echo went-on)" "0 went-on"
+  "$(went_on)" "0 1"
 $DOCKER volume rm "$ovr" >/dev/null 2>&1 || true
 printf 'services:\n  pg-backup:\n    environment:\n      - TZ=Asia/Tokyo\n' > "$work/tz.yml"
 rc="$(COMPOSE_FILE="$COMPOSE_FILE:$work/tz.yml" restore env)"
@@ -135,16 +141,30 @@ rc="$(COMPOSE_FILE="$COMPOSE_FILE:$work/net.yml" restore env)"
 check "pg-backup alone on another network is refused" "$rc $(grep -c 'differ in: .*network repo2' "$work/r.log")" "2 1"
 printf 'services:\n  pg-backup:\n    networks:\n      pipeshub:\n        priority: 5\n' > "$work/netopt.yml"
 rc="$(COMPOSE_FILE="$COMPOSE_FILE:$work/netopt.yml" restore env)"
-check "a priority on a network they share is not" "$(grep -c 'differ in\|could not run' "$work/r.log") $([ "$rc" != 2 ] && echo went-on)" "0 went-on"
+check "a priority on a network they share is not" "$(went_on)" "0 1"
 $DOCKER volume rm "$ovr" >/dev/null 2>&1 || true
 # what is about the scheduler's own running is not
 for case in "a memory limit|    deploy:\n      resources:\n        limits:\n          memory: 2G\n" "labels|    labels:\n      a: b\n" \
   "a logging driver|    logging:\n      driver: json-file\n      options:\n        max-size: 5m\n" "a restart policy|    restart: unless-stopped\n"; do
   printf 'services:\n  pg-backup:\n%b' "${case#*|}" > "$work/k.yml"
   rc="$(COMPOSE_FILE="$COMPOSE_FILE:$work/k.yml" restore env)"
-  check "pg-backup alone with ${case%%|*} is not refused" "$(grep -c 'differ in\|could not run' "$work/r.log") $([ "$rc" != 2 ] && echo went-on)" "0 went-on"
+  check "pg-backup alone with ${case%%|*} is not refused" "$(went_on)" "0 1"
   $DOCKER volume rm "$ovr" >/dev/null 2>&1 || true
 done
+
+# a list whose order matters (the resolver searches dns_search in the order given) is compared in order
+printf 'services:\n  pg-backup:\n    dns_search: [a.example, b.example]\n  pg-restore-copy:\n    dns_search: [b.example, a.example]\n' > "$work/order.yml"
+rc="$(COMPOSE_FILE="$COMPOSE_FILE:$work/order.yml" restore env)"
+check "the same dns_search names in another order are refused" "$rc $(grep -c 'differ in: .*dns_search' "$work/r.log")" "2 1"
+printf 'services:\n  pg-backup:\n    dns_search: [a.example, b.example]\n  pg-restore-copy:\n    dns_search: [a.example, b.example]\n' > "$work/order.yml"
+rc="$(COMPOSE_FILE="$COMPOSE_FILE:$work/order.yml" restore env)"
+check "the same dns_search names in the same order are not" "$(went_on)" "0 1"
+$DOCKER volume rm "$ovr" >/dev/null 2>&1 || true
+# a comparison program that is missing must not pass as a comparison that found nothing
+mkdir "$work/tree" && cp -r . "$work/tree/dc" && rm "$work/tree/dc/scripts/pg-restore-compare.pl"
+rc=0; "$work/tree/dc/scripts/pg-restore.sh" latest --into "$ovr" > "$work/r.log" 2>&1 || rc=$?
+check "a missing comparison program exits 5 before anything is restored" \
+  "$rc $(grep -c 'configuration check could not run' "$work/r.log") $(grep -c '^pg-restore: restoring' "$work/r.log") $($DOCKER volume ls -q --filter "name=^$ovr\$" | wc -l | tr -d ' ')" "5 1 0 0"
 
 # a check that cannot run says so, with its own exit code, and restores nothing
 printf 'services:\n  pg-restore-copy:\n    environment:\n      - PERL5OPT=-MNo::Such::Module\n' > "$work/noperl.yml"

@@ -62,8 +62,11 @@ grep -qx pg-backup <<<"$services" \
 # here, before anything is touched (exit 2), naming what differs (scripts/pg-restore-compare.pl). Needs only Docker: it runs in the image.
 pair="$(compose config --format json pg-backup pg-restore-copy)" || {
   echo "pg-restore: Compose cannot resolve the pg-backup and pg-restore-copy services (above); use the compose files of docker-compose.postgres-backup.yml" >&2; exit 2; }
+# the program is read first: a missing or empty file must not become `perl -e ''`, which succeeds without comparing anything
+compare_pl="$(cat scripts/pg-restore-compare.pl)" && [ -n "$compare_pl" ] || {
+  echo "pg-restore: the configuration check could not run (scripts/pg-restore-compare.pl is missing or empty); nothing was restored" >&2; exit 5; }
 rc=0
-compose run --rm --no-deps -T --entrypoint perl pg-restore-copy -e "$(cat scripts/pg-restore-compare.pl)" <<<"$pair" || rc=$?
+compose run --rm --no-deps -T --entrypoint perl pg-restore-copy -e "$compare_pl" <<<"$pair" || rc=$?
 case "$rc" in
   0) ;;
   10) exit 2 ;;

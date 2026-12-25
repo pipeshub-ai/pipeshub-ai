@@ -31,6 +31,10 @@ my %scheduler_only = map { $_ => 1 } qw(PG_BACKUP_FULL_DAYS PG_BACKUP_INCR_HOURS
   PG_BACKUP_LOCK PG_BACKUP_LOCK_WAIT_SECS PG_BACKUP_METRICS_FILE PG_BACKUP_METRICS_PORT PG_BACKUP_OK_FILE PG_BACKUP_STATE_DIR
   PG_BACKUP_VOLUME_DIR PGBACKREST_LOG_LEVEL_CONSOLE);
 
+# Lists compared as sets. Every other list is compared in order, so a key nobody listed is still strict: dns and dns_search are searched in
+# the order given, so the same names in another order can select another host for an unqualified repository name.
+my %unordered = map { $_ => 1 } qw(cap_drop security_opt tmpfs extra_hosts devices group_add secrets configs);
+
 sub canon { return JSON::PP->new->canonical->allow_nonref->encode($_[0]) }
 sub mount { my $m = shift; return join "|", map { defined $_ ? $_ : "" } @$m{qw(type source target)}, canon($m) }
 sub netaliases { my $n = shift || {}; return { map { $_ => join(",", sort @{ ($n->{$_} || {})->{aliases} || [] }) } keys %$n } }
@@ -63,8 +67,8 @@ for my $k (sort keys %keys) {
     # only what is not the replica count or the resource limits (ignored above for the top-level spellings)
     my ($dx, $dy) = map { my %d = %{ $_ || {} }; delete @d{qw(replicas resources)}; \%d } ($x, $y);
     push @diff, "deploy" unless same($dx, $dy);
-  } elsif (ref $x eq 'ARRAY' && ref $y eq 'ARRAY') {
-    # a list in no particular order (cap_drop, security_opt, tmpfs, dns, secrets, ...)
+  } elsif (ref $x eq 'ARRAY' && ref $y eq 'ARRAY' && $unordered{$k}) {
+    # a list whose order has no effect (the items are a set)
     my %sx = map { canon($_) => 1 } @$x; my %sy = map { canon($_) => 1 } @$y;
     push @diff, $k unless join("\0", sort keys %sx) eq join("\0", sort keys %sy);
   } else {
