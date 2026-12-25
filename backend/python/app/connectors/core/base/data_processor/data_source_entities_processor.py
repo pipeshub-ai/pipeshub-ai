@@ -9378,23 +9378,41 @@ class DataSourceEntitiesProcessor:
 
     async def drop_indexed_copies(self, records: list[Record], connector_id: str) -> None:
         """Take records out of search until they are indexed again, then queue that: their stored copy holds
-        content that must no longer be served (search serves a record while it has an indexed copy)."""
-        live = [r for r in records if r.id]
-        for start in range(0, len(live), 500):
-            chunk = live[start:start + 500]
+        content that must no longer be served (search serves a record while it has an indexed copy).
+
+        Raises when a record that still exists was not queued: nothing else would index it again, so the
+        caller must run this once more."""
+        ids = [r.id for r in records if r.id]
+        for start in range(0, len(ids), 500):
             async with self.data_store_provider.transaction() as tx_store:
                 now = get_epoch_timestamp_in_ms()
                 updates = []
-                for r in chunk:
-                    stored = await tx_store.get_record_by_key(r.id, raise_on_error=True)
+                for record_id in ids[start:start + 500]:
+                    stored = await tx_store.get_record_by_key(record_id, raise_on_error=True)
                     # A stored parse-now copy is served by id too: it waits for the new copy like search does.
                     fields = {"indexingStatus": ProgressStatus.QUEUED.value, "queuedAtTimestamp": now,
                               HAS_INDEXED_COPY: False, PARSE_NOW_STATUS: ProgressStatus.QUEUED.value}
-                    updates.append({"id": r.id, **fields, **run_reference(stored, WriteKind.QUEUE, now)})
+                    updates.append({"id": record_id, **fields, **run_reference(stored, WriteKind.QUEUE, now)})
                 await tx_store.batch_update_nodes(updates, CollectionNames.RECORDS.value)
-        if live:
-            await self._access_changed([connector_id])
-            await self.reindex_existing_records(live)
+        if not ids:
+            return
+        await self._access_changed([connector_id])
+        not_queued: list[str] = []
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            # A read by type returns plain ``Record``s, which carry no reindex event.
+            typed = await self.get_typed_records_by_ids(batch, raise_on_error=True)
+            queued = set(await self.reindex_existing_records(list(typed.values())))
+            left = [i for i in batch if i not in queued and not (
+                i in typed and (typed[i].is_internal or typed[i].is_placeholder))]
+            if left:
+                existing = await self.data_store_provider.get_existing_record_keys(left)
+                not_queued += [i for i in left if i in existing]
+        if not_queued:
+            raise RuntimeError(
+                f"{len(not_queued)} records of connector {connector_id} left search but were not queued for "
+                f"indexing, {not_queued[0]} among them"
+            )
 
     async def resume_inheriting_permissions(
         self, record_id: str, connector_id: str, *, parent_record_id: str | None = None,

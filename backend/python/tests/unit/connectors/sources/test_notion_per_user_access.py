@@ -33,8 +33,9 @@ from app.connectors.sources.notion.per_user import (
     parse_identity,
 )
 from app.ee.permission_sync.notion_per_user import with_user_grant
-from app.models.entities import RecordGroup, RecordType
+from app.models.entities import Record, RecordGroup, RecordType
 from app.models.permission import EntityType, PermissionType
+from app.services.graph_db.common.typed_record import typed_record
 from tests.support.config_double import bridge_cas
 
 _MOD = "app.connectors.sources.notion.connector"
@@ -832,6 +833,47 @@ class TestRemoveUserGrants:
         processor.data_store_provider.transaction.assert_not_called()
 
 
+def _stored(record_id: str, record_type: str, **kw) -> dict:
+    return {"id": record_id, "_key": record_id, "orgId": "org-1", "recordName": record_id, "externalRecordId": f"x-{record_id}",
+            "recordType": record_type, "origin": "CONNECTOR", "connectorName": "NOTION", "connectorId": "c1", "version": 0,
+            "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "indexingStatus": "COMPLETED", "lastIndexTimestamp": 1, **kw}
+
+
+def _plain(tx) -> list:
+    """The records as a graph store's read by type returns them: plain ``Record``s."""
+    return [Record.from_arango_base_record(doc) for doc in tx.docs.values()]
+
+
+def _dropping_processor(cls, docs: dict[str, dict]):
+    """A processor over ``docs`` whose reindex events are real and end in the returned list."""
+    processor = cls.__new__(cls)
+    lost: dict[str, set[str]] = {"unreadable": set(), "refused": set()}
+    tx = MagicMock(docs=docs, lost=lost)
+    tx.batch_update_nodes = AsyncMock()
+    tx.get_record_by_key = AsyncMock(side_effect=lambda key, **_: docs.get(key))
+    tx.__aenter__ = AsyncMock(return_value=tx)
+    tx.__aexit__ = AsyncMock(return_value=None)
+    store = MagicMock()
+    store.transaction.return_value = tx
+    store.get_existing_record_keys = AsyncMock(side_effect=lambda ids: set(ids) & set(docs))
+    store.graph_provider.get_typed_records_batch = AsyncMock(
+        side_effect=lambda ids, **_: {i: typed_record(docs[i], {"_key": i, "id": i, "orgId": "org-1", "name": i})
+                                for i in ids if i in docs and i not in lost["unreadable"]})
+    processor.data_store_provider, processor.logger, processor.org_id = store, MagicMock(), "org-1"
+    processor._access_changed = AsyncMock()
+    published: list[dict] = []
+    processor.messaging_producer = MagicMock()
+
+    async def send_many(_topic, events) -> list[bool]:
+        sent = [key not in lost["refused"] for key, _event in events]
+        published.extend(event for (_key, event), ok in zip(events, sent, strict=True) if ok)
+        return sent
+
+    processor._mark_queued_after_publish = AsyncMock()
+    processor.messaging_producer.send_messages = send_many
+    return processor, tx, published
+
+
 class TestDropIndexedCopies:
     async def test_records_leave_search_until_indexed_again(self) -> None:
         from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -842,28 +884,52 @@ class TestDropIndexedCopies:
             is_searchable_record,
         )
 
-        processor = DataSourceEntitiesProcessor.__new__(DataSourceEntitiesProcessor)
-        tx = MagicMock()
-        tx.batch_update_nodes = AsyncMock()
-        # Indexed long ago: queuing it starts a new indexing run.
-        tx.get_record_by_key = AsyncMock(return_value={"indexingStatus": "COMPLETED", "lastIndexTimestamp": 1})
-        tx.__aenter__ = AsyncMock(return_value=tx)
-        tx.__aexit__ = AsyncMock(return_value=None)
-        processor.data_store_provider = MagicMock()
-        processor.data_store_provider.transaction.return_value = tx
-        processor._access_changed = AsyncMock()
-        processor.reindex_existing_records = AsyncMock()
-        records = [_record("d1", record_type=RecordType.DATASOURCE), _record("p1")]
-        await processor.drop_indexed_copies(records, "c1")
+        processor, tx, published = _dropping_processor(
+            DataSourceEntitiesProcessor,
+            # Indexed long ago: queuing it starts a new indexing run.
+            {"d1": _stored("d1", "DATASOURCE"), "p1": _stored("p1", "WEBPAGE")},
+        )
+        await processor.drop_indexed_copies(_plain(tx), "c1")
         updates, collection = tx.batch_update_nodes.await_args.args
-        assert collection == "records" and [u["id"] for u in updates] == ["r-d1", "r-p1"]
+        assert collection == "records" and [u["id"] for u in updates] == ["d1", "p1"]
         assert not any(is_searchable_record(u) for u in updates)
         assert all(u["indexingAttempts"] == 0 and u["firstQueuedAt"] > 1 for u in updates)
         # Nor readable by id from a parse-now copy stored for the current revision.
         stored = {"parseNowStatus": "STORED", "parseNowRev": "v1", "contentRev": "v1"}
         assert is_readable_record(stored)
         assert not any(is_readable_record({**stored, **u}) for u in updates)
-        processor.reindex_existing_records.assert_awaited_once_with(records)
+        # The records came from a read by type, so as plain records: each is still queued for indexing.
+        assert [(e["eventType"], e["payload"]["recordId"]) for e in published] == [
+            ("reindexRecord", "d1"), ("reindexRecord", "p1")]
+
+    @pytest.mark.parametrize("lost", ["unreadable", "refused"])
+    async def test_a_record_that_was_not_queued_fails_the_run_and_the_next_run_queues_it(self, lost) -> None:
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+
+        processor, tx, published = _dropping_processor(
+            DataSourceEntitiesProcessor, {"a": _stored("a", "WEBPAGE"), "b": _stored("b", "WEBPAGE")})
+        tx.lost[lost] = {"b"}
+        with pytest.raises(RuntimeError, match="1 records of connector c1 .* b among them"):
+            await processor.drop_indexed_copies(_plain(tx), "c1")
+        tx.lost[lost] = set()
+        published.clear()
+        await processor.drop_indexed_copies(_plain(tx), "c1")
+        assert [e["payload"]["recordId"] for e in published] == ["a", "b"]
+
+    async def test_a_deleted_record_and_a_placeholder_do_not_fail_the_run(self) -> None:
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+
+        docs = {"a": _stored("a", "WEBPAGE"), "gone": _stored("gone", "WEBPAGE"),
+                "stand-in": _stored("stand-in", "WEBPAGE", isPlaceholder=True)}
+        processor, tx, published = _dropping_processor(DataSourceEntitiesProcessor, docs)
+        records = _plain(tx)
+        del docs["gone"]
+        await processor.drop_indexed_copies(records, "c1")
+        assert [e["payload"]["recordId"] for e in published] == ["a"]
 
 
 class TestListRoute:
