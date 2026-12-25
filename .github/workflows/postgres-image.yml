@@ -143,7 +143,6 @@ jobs:
       - name: Backup and point-in-time restore drill
         run: bash deployment/docker-compose/tests/postgres_backup_restore_test.sh
 
-
   store-logins:
     name: The app's own MongoDB, ArangoDB and Neo4j logins (upgrade, fresh install, write fence)
     if: >-
