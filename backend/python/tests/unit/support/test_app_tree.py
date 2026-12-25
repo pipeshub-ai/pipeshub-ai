@@ -1,9 +1,12 @@
 """The shared whole-tree read the source guards scan with."""
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from tests.support.app_tree import sources
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_a_pycache_folder_above_the_root_does_not_hide_the_tree(tmp_path: Path) -> None:

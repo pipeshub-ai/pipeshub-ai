@@ -36,7 +36,6 @@ def _callers(root: Path) -> list[str]:
     found = []
     for path, text in sources(root):
         rel = path.relative_to(root).as_posix()
-        # The rule looks at an attribute name only, so a file that cannot spell it is not parsed.
         if rel.startswith(ALLOWED) or not may_contain_name(text, "import_nodes"):
             continue
         found += [f"{rel}:{n.lineno}" for n in ast.walk(ast.parse(text))

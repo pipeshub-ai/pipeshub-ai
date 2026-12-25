@@ -14,8 +14,8 @@ that only shrinks. A new reference anywhere in the closure fails until it moves 
 from __future__ import annotations
 
 import ast
+import functools
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 
 from tests.support.app_tree import may_contain_name
@@ -93,7 +93,7 @@ def closure(entries: tuple[str, ...] = ENTRY_MODULES) -> dict[str, Path]:
         if path is None:
             continue
         seen[module] = path
-        stack.extend(_facts(path.read_text(), module, path.name == "__init__.py").imports)
+        stack.extend(_facts(path, module).imports)
         parts = module.split(".")
         stack.extend(".".join(parts[:k]) for k in range(1, len(parts)))
     return seen
@@ -201,13 +201,9 @@ class _Facts:
     references: tuple[Reference, ...]
 
 
-@lru_cache(maxsize=None)
-def _facts(source: str, module: str, is_package: bool = False, paid_names: frozenset[str] = PAID_NAMES) -> _Facts:
-    """A module's imports and references, from one parse and one walk, kept per process; the tree is not kept.
-
-    The closure has thousands of modules: parsing each twice and walking it three times took about a minute, past the
-    unit shards' limit. An alias is only ever another name for a paid name, which is an identifier, so a module that
-    cannot contain one is not walked for aliases."""
+def _read(source: str, module: str, paid_names: frozenset[str], *, is_package: bool = False) -> _Facts:
+    """A module's imports and references, from one parse and one walk. An alias is only ever another name for a paid name,
+    which is an identifier, so a module that cannot contain one is not walked for aliases."""
     tree = ast.parse(source)
     aliases = _aliases(tree, paid_names) if may_contain_name(source, *paid_names) else {}
     scan = _Scan(module, paid_names, aliases, is_package=is_package)
@@ -216,11 +212,18 @@ def _facts(source: str, module: str, is_package: bool = False, paid_names: froze
 
 
 def references(source: str, module: str, paid_names: frozenset[str] = PAID_NAMES) -> list[Reference]:
-    return list(_facts(source, module, paid_names=paid_names).references)
+    return list(_read(source, module, paid_names).references)
+
+
+@functools.cache
+def _facts(path: Path, module: str) -> _Facts:
+    """``_read`` of a module's file, kept per process: the closure is about 2,800 modules and 55 MiB, and the closure and the
+    scan of it would otherwise read each twice. Neither the text nor the tree is kept (tests/support/app_tree.py)."""
+    return _read(path.read_text(), module, PAID_NAMES, is_package=path.name == "__init__.py")
 
 
 def scan_closure(entries: tuple[str, ...] = ENTRY_MODULES) -> list[Reference]:
     found: list[Reference] = []
     for module, path in sorted(closure(entries).items()):
-        found.extend(_facts(path.read_text(), module, path.name == "__init__.py").references)
+        found.extend(_facts(path, module).references)
     return found

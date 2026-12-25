@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import json
-from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,7 @@ from app.services.graph_db.common.utils import (
     api_record,
     api_records,
 )
-from tests.support.app_tree import sources as app_sources
+from tests.support.app_tree import sources
 
 APP = Path(__file__).resolve().parents[4] / "app"
 
@@ -152,30 +152,31 @@ _CLAIM_READERS = {
 }
 
 
-_CLAIM_FIELDS = ("sourceAttributes", "extractedAttributes")
+_CLAIM_MAPS = ("sourceAttributes", "extractedAttributes")
 
 
-@cache
-def _claim_field_namers() -> dict[str, list[str]]:
-    """Every module outside ``_CLAIM_READERS`` that holds a string naming a claim field, per field, from one parse of
-    ``app/``. The rule reads string values, which can be split or escaped, so no file is skipped on its text."""
-    found: dict[str, list[str]] = {name: [] for name in _CLAIM_FIELDS}
-    for path, text in app_sources(APP):
+@functools.cache
+def _claim_map_readers() -> dict[str, tuple[str, ...]]:
+    """For each claim map, the modules outside ``_CLAIM_READERS`` that hold its name as a string, from one parse of
+    ``app/``. A string can be spelled with escapes or split across adjacent pieces, so no file is skipped by its text."""
+    found: dict[str, list[str]] = {name: [] for name in _CLAIM_MAPS}
+    for path, text in sources():
         rel = path.relative_to(APP).as_posix()
         if rel in _CLAIM_READERS:
             continue
-        named = {n.value for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Constant) and n.value in _CLAIM_FIELDS}
+        named = {n.value for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Constant) and n.value in found}
         for name in named:
             found[name].append(rel)
-    return found
+    return {name: tuple(rels) for name, rels in found.items()}
 
 
-@pytest.mark.timeout(180)  # parses every module under app/
-@pytest.mark.parametrize("name", _CLAIM_FIELDS)
+# parses every module under app/ once, for both maps: over a minute on a loaded runner under coverage
+@pytest.mark.timeout(240)
+@pytest.mark.parametrize("name", _CLAIM_MAPS)
 def test_no_other_module_reads_a_claim_map(name: str) -> None:
     """A route or tool that reads a claim map by name would send it past ``strip_claims``: a new reader is added
     here only with the reason it is safe."""
-    assert _claim_field_namers()[name] == []
+    assert _claim_map_readers()[name] == ()
 
 
 def test_a_pass_pages_through_the_source_one_call_a_page_and_writes_each_page() -> None:

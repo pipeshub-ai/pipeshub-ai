@@ -48,6 +48,7 @@ from app.models.source_dates import (
 )
 from app.models.stamps import StampedOnce
 from app.models.work_state import StateCategory, state_category_of
+from app.modules.attributes.claims import encode_map
 from app.modules.indexing.record_diagnostics import STORED_RUN_FIELDS
 from app.services.graph_db import attr_rev
 from app.utils.jinja_templates import one_line
@@ -943,7 +944,8 @@ class Record(StampedOnce):
                 # replace the keys of every other chunk. The upsert records the version its fields were read at.
                 base["sourceVersion"] = self.source_version if self.source_version is not None else self.source_updated_at
             else:
-                base["sourceAttributes"] = json.dumps(self.source_attributes, sort_keys=True) if self.source_attributes else None
+                # The claim writer's encoding: the stores' attribute prune reads this text as the reader compares it.
+                base["sourceAttributes"] = encode_map(self.source_attributes)
         return base
 
     @staticmethod
