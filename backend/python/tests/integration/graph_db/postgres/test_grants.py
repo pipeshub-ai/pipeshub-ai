@@ -516,9 +516,9 @@ async def test_the_team_the_roles_and_the_owner_count(w: World) -> None:
     await team(w)
     got = await w.p.get_team_permissions_and_owner_count("t1", ["boss", "m1", "outsider"])
     assert got["team"]["name"] == "T1" and got["permissions"] == {"boss": "OWNER", "m1": "READER"} and got["owner_count"] == 1
-    assert await w.p.get_team_permissions_and_owner_count("t1", []) == {"team": got["team"], "permissions": {}, "owner_count": 1}
+    assert await w.p.get_team_permissions_and_owner_count("t1", []) == {"team": got["team"], "permissions": {}, "owner_count": 1, "inactive_owners": []}
     gone = await w.p.get_team_permissions_and_owner_count("nope", ["boss"])
-    assert gone == {"team": None, "permissions": {}, "owner_count": 0}
+    assert gone == {"team": None, "permissions": {}, "owner_count": 0, "inactive_owners": []}
     with in_org(_org()):
         assert (await w.p.get_team_permissions_and_owner_count("t1", ["boss"]))["team"] is None
 

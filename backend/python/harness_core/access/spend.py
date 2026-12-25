@@ -84,7 +84,10 @@ def usage_spend(usage: TokenUsage, model: str, *, charges_usd: bool) -> Amount:
     if not charges_usd:
         return Amount(0, tokens)
     pricing = get_pricing(model, prompt_tokens=usage.input_tokens)
-    cost = pricing.cost_usd(usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens)
+    cost = pricing.cost_usd(
+        usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens,
+        cache_write_1h_tokens=usage.cache_write_1h_tokens,
+    )
     return Amount(_micros(cost), tokens)
 
 
