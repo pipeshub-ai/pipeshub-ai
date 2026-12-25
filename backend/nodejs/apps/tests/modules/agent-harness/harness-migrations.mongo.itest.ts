@@ -31,6 +31,7 @@ import * as scheduleModels from '../../../src/libs/repositories/agent-harness/sc
 import * as memoryModels from '../../../src/libs/repositories/agent-harness/memory/schema/memory.schema';
 import * as memoryTombstoneModels from '../../../src/libs/repositories/agent-harness/memory/schema/memory-tombstone.schema';
 import * as memoryPartModels from '../../../src/libs/repositories/agent-harness/memory-parts/schema/memory-parts.schema';
+import * as memoryIndexFeedModels from '../../../src/libs/repositories/agent-harness/memory-index-feed/schema/memory-index-feed.schema';
 import * as backfillModels from '../../../src/libs/repositories/agent-harness/erasure-backfill/schema/erasure-backfill.schema';
 import * as sandboxSnapshotModels from '../../../src/libs/repositories/agent-harness/sandbox-snapshots/schema/sandbox-snapshots.schema';
 import * as inboxModels from '../../../src/libs/repositories/agent-harness/inbox/schema/inbox.schema';
@@ -56,6 +57,7 @@ const harnessModels = (): Array<Model<unknown>> =>
     memoryModels,
     memoryTombstoneModels,
     memoryPartModels,
+    memoryIndexFeedModels,
     backfillModels,
     sandboxSnapshotModels,
     inboxModels,
