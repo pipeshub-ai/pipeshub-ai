@@ -296,17 +296,21 @@ function withPartAuthor(
 
 /**
  * Who said a row that is copied on, for `withPartAuthor`; undefined: not known. A row that names nobody is the owner's,
- * unless it is a copy itself: one made before copies kept who said them does not say whose words it holds.
+ * unless it is a copy itself: one made before copies kept who said them does not say whose words it holds. A copied
+ * question's own author can be whoever copied it, so only its note (`metadata.partAuthorId`, which callers read first)
+ * says it.
  */
 export const saidByOf = (
   row: ReaderRow,
   ownerId: string | undefined,
-): string | undefined =>
-  rowAuthorOf(
+): string | undefined => {
+  const copied = (row as { copied?: unknown }).copied === true;
+  if (copied && row.messageType === 'user_query') return undefined;
+  return rowAuthorOf(
     row,
-    idOfValue(row.senderId) ??
-      ((row as { copied?: unknown }).copied === true ? undefined : ownerId),
+    idOfValue(row.senderId) ?? (copied ? undefined : ownerId),
   );
+};
 
 /** The forker's own row: theirs by its author or asker, and, for a turn named only by `senderId`, by its sender. */
 const isForkersOwn = (

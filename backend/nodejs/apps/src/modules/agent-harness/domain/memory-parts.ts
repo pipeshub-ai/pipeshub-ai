@@ -250,11 +250,13 @@ export function registrationOf(
   const saidAt = timeOf(message.createdAt);
   if (saidAt === null) return null;
   const speaker: PartSpeaker = kind === 'user' ? 'user' : 'assistant';
+  // A copied question's own fields can name who copied it (a card's answer does), so only its note says who spoke.
   const byFields =
-    message.senderId ??
-    (kind === 'user' ? message.authorUserId : message.requestedBy);
-  // The note says it first: a copy's other fields can name who copied it (a card's answer does), an edited question's
-  // name who asked it before the edit.
+    kind === 'user' && message.copied === true
+      ? undefined
+      : (message.senderId ??
+        (kind === 'user' ? message.authorUserId : message.requestedBy));
+  // The note says it first: an edited question's other fields name who asked it before the edit.
   const named = notedAuthorOf(message) ?? byFields;
   // Whose words it holds is not known, and a wrong author is worse than none: also what it was registered with goes.
   if (named === undefined && message.copied === true) return null;

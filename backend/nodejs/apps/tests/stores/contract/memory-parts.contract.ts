@@ -340,6 +340,23 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
         });
       });
 
+      it('a copied card answer that says nobody stays so in a fork of the fork, and still answers its card', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w, {}, [['mine', 'ok']]);
+          const picks = 'User selections:\n1. "Which region?" → EU';
+          await repo.appendMessages(s, w.org, [{ ...q(picks), copied: true } as NewMessage]);
+          const fork = await forkOf(w, s, w.user);
+          const again = await forkOf(w, fork, w.user);
+          for (const copy of [fork, again]) {
+            await sync(w, copy);
+            const row = (await messagesOf(w, copy)).find((m) => m.content === picks)!;
+            expect([row.authorUserId, row.metadata?.partAuthorId]).to.deep.equal([w.user, undefined]);
+            expect((await registry.holdersOfSession(w.org, copy)).map((h) => h.messageId)).to.not.include(row._id);
+          }
+        });
+      });
+
       it("an edited question is its editor's words; put back, it is its first author's again", async () => {
         const w = world();
         const former = fx.newId();
@@ -406,7 +423,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
           await repo.appendMessages(old._id, w.org, [
             { ...q('where do I live?'), createdAt: question!.createdAt, copied: true } as NewMessage,
             { ...a('In Pune.'), createdAt: answer!.createdAt, copied: true } as NewMessage,
-            { ...q('my own words'), authorUserId: w.user, copied: true } as NewMessage,
+            { ...q('my own words'), authorUserId: w.user, copied: true, metadata: { partAuthorId: w.user } } as NewMessage,
           ]);
           const [first] = await messagesOf(w, old._id);
           // As the version before registered it: under the owner of the copy.
