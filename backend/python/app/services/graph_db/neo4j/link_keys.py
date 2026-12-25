@@ -103,6 +103,62 @@ def note_marked(rows: list[dict] | None, column: str = "linkTokened") -> None:
         note_tokened_keys(org_id, keys)
 
 
+# A backfill or catch-up page, each row of ``r`` from its holder when it is a ``LINK`` record. Statements are literal
+# text (no formatting, no joins), so the two pages repeat the row: test_link_page_statements pins that they agree.
+_BACKFILL_PAGE = """
+            MATCH (r:Record) WHERE r.orgId = $org_id AND ($after IS NULL OR r.id > $after)
+            WITH r ORDER BY r.id LIMIT $limit
+            OPTIONAL CALL (r) {
+                WITH r WHERE r.recordType = 'LINK'
+                MATCH (h:Record)-[p:NODE_RELATION]->(r)
+                WHERE p.relationshipType = 'PARENT_CHILD' AND h.orgId = $org_id
+                WITH h ORDER BY h.id LIMIT 1
+                RETURN h.id AS holderId, h.linkRefsDigest AS holderRefsDigest,
+                       CASE WHEN h.linkRefsDigest IS NULL THEN COLLECT {
+                           MATCH (h)-[c:NODE_RELATION]->(l:Record)
+                           WHERE c.relationshipType = 'PARENT_CHILD' AND l.recordType = 'LINK' AND l.orgId = $org_id
+                             AND l.webUrl IS NOT NULL
+                             AND (coalesce(l.isDeleted, false) <> true
+                                  OR (h.isDeleted = true AND l.deleteBatchId IS NOT NULL
+                                      AND l.deleteBatchId = h.deleteBatchId))
+                           RETURN l.webUrl ORDER BY l.id LIMIT $holder_urls
+                       } ELSE [] END AS holderUrls
+            }
+            RETURN r.id AS id, r.webUrl AS webUrl, r.recordType AS recordType,
+                   r.isDependentNode AS isDependentNode, r.isPlaceholder AS isPlaceholder, r.isDeleted AS isDeleted,
+                   r.linkKeysDigest AS linkKeysDigest, r.linkRefsDigest AS linkRefsDigest,
+                   holderId, holderRefsDigest, holderUrls
+            ORDER BY r.id
+"""
+_CATCH_UP_PAGE = """
+            MATCH (r:Record)
+            WHERE r.connectorId = $connector_id AND r.updatedAtTimestamp >= $since
+              AND (r.updatedAtTimestamp > $since OR r.id > $after_id) AND r.orgId = $org_id
+            WITH r ORDER BY r.updatedAtTimestamp, r.id LIMIT $limit
+            OPTIONAL CALL (r) {
+                WITH r WHERE r.recordType = 'LINK'
+                MATCH (h:Record)-[p:NODE_RELATION]->(r)
+                WHERE p.relationshipType = 'PARENT_CHILD' AND h.orgId = $org_id
+                WITH h ORDER BY h.id LIMIT 1
+                RETURN h.id AS holderId, h.linkRefsDigest AS holderRefsDigest,
+                       CASE WHEN h.linkRefsDigest IS NULL THEN COLLECT {
+                           MATCH (h)-[c:NODE_RELATION]->(l:Record)
+                           WHERE c.relationshipType = 'PARENT_CHILD' AND l.recordType = 'LINK' AND l.orgId = $org_id
+                             AND l.webUrl IS NOT NULL
+                             AND (coalesce(l.isDeleted, false) <> true
+                                  OR (h.isDeleted = true AND l.deleteBatchId IS NOT NULL
+                                      AND l.deleteBatchId = h.deleteBatchId))
+                           RETURN l.webUrl ORDER BY l.id LIMIT $holder_urls
+                       } ELSE [] END AS holderUrls
+            }
+            RETURN r.id AS id, r.webUrl AS webUrl, r.recordType AS recordType,
+                   r.isDependentNode AS isDependentNode, r.isPlaceholder AS isPlaceholder, r.isDeleted AS isDeleted,
+                   r.linkKeysDigest AS linkKeysDigest, r.linkRefsDigest AS linkRefsDigest,
+                   holderId, holderRefsDigest, holderUrls, r.updatedAtTimestamp AS updatedAtTimestamp
+            ORDER BY r.updatedAtTimestamp, r.id
+"""
+
+
 class Neo4jLinkKeysMixin:
     client: Any
 
@@ -406,32 +462,18 @@ class Neo4jLinkKeysMixin:
 
     async def link_backfill_page(self, org_id: str, after: str | None, limit: int) -> list[dict]:
         result = await self.client.execute_query(
-            """
-            MATCH (r:Record) WHERE r.orgId = $org_id AND ($after IS NULL OR r.id > $after)
-            WITH r ORDER BY r.id LIMIT $limit
-            OPTIONAL CALL (r) {
-                WITH r WHERE r.recordType = 'LINK'
-                MATCH (h:Record)-[p:NODE_RELATION]->(r)
-                WHERE p.relationshipType = 'PARENT_CHILD' AND h.orgId = $org_id
-                WITH h ORDER BY h.id LIMIT 1
-                RETURN h.id AS holderId, h.linkRefsDigest AS holderRefsDigest,
-                       CASE WHEN h.linkRefsDigest IS NULL THEN COLLECT {
-                           MATCH (h)-[c:NODE_RELATION]->(l:Record)
-                           WHERE c.relationshipType = 'PARENT_CHILD' AND l.recordType = 'LINK' AND l.orgId = $org_id
-                             AND l.webUrl IS NOT NULL
-                             AND (coalesce(l.isDeleted, false) <> true
-                                  OR (h.isDeleted = true AND l.deleteBatchId IS NOT NULL
-                                      AND l.deleteBatchId = h.deleteBatchId))
-                           RETURN l.webUrl ORDER BY l.id LIMIT $holder_urls
-                       } ELSE [] END AS holderUrls
-            }
-            RETURN r.id AS id, r.webUrl AS webUrl, r.recordType AS recordType,
-                   r.isDependentNode AS isDependentNode, r.isPlaceholder AS isPlaceholder, r.isDeleted AS isDeleted,
-                   r.linkKeysDigest AS linkKeysDigest, r.linkRefsDigest AS linkRefsDigest,
-                   holderId, holderRefsDigest, holderUrls
-            ORDER BY r.id
-            """,
+            _BACKFILL_PAGE,
             parameters={"org_id": org_id, "after": after, "limit": limit, "holder_urls": LINK_BACKFILL_HOLDER_URLS},
+            plain=True,
+        )
+        return list(result or [])
+
+    async def link_catchup_page(self, org_id: str, connector_id: str, since: int | float, after_id: str,
+                                limit: int) -> list[dict]:
+        result = await self.client.execute_query(
+            _CATCH_UP_PAGE,
+            parameters={"org_id": org_id, "connector_id": connector_id, "since": since, "after_id": after_id,
+                        "limit": limit, "holder_urls": LINK_BACKFILL_HOLDER_URLS},
             plain=True,
         )
         return list(result or [])

@@ -40,6 +40,12 @@ COOLIFY_NAMES = {
     for name, length in SECRETS.items()
 }
 
+# Coolify gives every service ``env_file: .env``, so a value set in its UI reached the app before compose.yaml named
+# these, and ``environment`` would now win over it. As ${NAME:-value}, the UI value still does. Dokploy and
+# Portainer use their variables only to fill in ${...}, so there a literal keeps them out, as before.
+# https://github.com/coollabsio/coolify/blob/v4.x/bootstrap/helpers/parsers.php (read 2026-12-25).
+COOLIFY_UI_SETTINGS = ("DOC_STORE", "VECTOR_DB_TYPE", "REDIS_DB", "REDIS_KV_PREFIX")
+
 NOTE = "# GENERATED from ../compose.yaml by ../generate.py. Do not edit.\n"
 WARNING = (
     "# Community template, not yet tested on a live platform. The pinned release, {version}, does not check the\n"
@@ -97,6 +103,9 @@ def release(compose):
 def coolify(compose, warning):
     data = _walk(copy.deepcopy(compose), lambda s: _REQUIRED.sub(lambda m: "${%s}" % COOLIFY_NAMES[m.group(1)], s))
     data.pop("x-logging", None)
+    environment = data["services"][APP]["environment"]
+    for name in COOLIFY_UI_SETTINGS:
+        environment[name] = "${%s:-%s}" % (name, environment[name])
     header = (
         NOTE
         + warning
