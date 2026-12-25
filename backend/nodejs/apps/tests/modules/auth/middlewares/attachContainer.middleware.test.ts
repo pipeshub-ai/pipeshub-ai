@@ -9,12 +9,6 @@ describe('attachContainerMiddleware', () => {
     sinon.restore();
   });
 
-  it('should return a middleware function', () => {
-    const container = new Container();
-    const middleware = attachContainerMiddleware(container);
-    expect(middleware).to.be.a('function');
-  });
-
   it('should attach the container to the request object', () => {
     const container = new Container();
     const middleware = attachContainerMiddleware(container);

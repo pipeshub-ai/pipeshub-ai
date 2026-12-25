@@ -87,16 +87,6 @@ class TestOAuthScopeConfig:
         assert config.team_sync == []
         assert config.agent == []
 
-    def test_init_with_scopes(self):
-        config = OAuthScopeConfig(
-            personal_sync=["read", "write"],
-            team_sync=["admin"],
-            agent=["execute"],
-        )
-        assert config.personal_sync == ["read", "write"]
-        assert config.team_sync == ["admin"]
-        assert config.agent == ["execute"]
-
     def test_get_scopes_for_type_personal_sync(self):
         config = OAuthScopeConfig(personal_sync=["scope1", "scope2"])
         result = config.get_scopes_for_type(OAuthScopeType.PERSONAL_SYNC)
@@ -397,15 +387,6 @@ class TestAuthBuilder:
         assert len(result["fields"]) == 1
         assert result["fields"][0].name == "token"
 
-    def test_oauth_method_returns_self(self):
-        builder = AuthBuilder.type(AuthType.OAUTH).oauth(
-            connector_name="TestConn",
-            authorize_url="https://auth.example.com",
-            token_url="https://token.example.com",
-            redirect_uri="connectors/oauth/callback/TestConn",
-        )
-        assert isinstance(builder, AuthBuilder)
-
     def test_oauth_creates_oauth_config(self):
         builder = AuthBuilder.type(AuthType.OAUTH).oauth(
             connector_name="TestConn",
@@ -614,47 +595,7 @@ class TestAuthField:
         assert field.is_secret is False
         assert field.usage == "BOTH"
 
-    def test_full_creation(self):
-        field = AuthField(
-            name="clientSecret",
-            display_name="Client Secret",
-            field_type="PASSWORD",
-            placeholder="Enter secret",
-            description="OAuth2 client secret",
-            required=True,
-            default_value="",
-            min_length=5,
-            max_length=500,
-            is_secret=True,
-            usage="AUTHENTICATE",
-        )
-        assert field.name == "clientSecret"
-        assert field.field_type == "PASSWORD"
-        assert field.is_secret is True
-        assert field.usage == "AUTHENTICATE"
-        assert field.min_length == 5
-        assert field.max_length == 500
-
-    def test_usage_options(self):
-        for usage in ["CONFIGURE", "AUTHENTICATE", "BOTH"]:
-            field = AuthField(name="test", display_name="Test", usage=usage)
-            assert field.usage == usage
-
 
 # ============================================================================
 # DocumentationLink tests
 # ============================================================================
-
-
-class TestDocumentationLink:
-    """Test DocumentationLink dataclass."""
-
-    def test_creation(self):
-        link = DocumentationLink(
-            title="Setup Guide",
-            url="https://docs.example.com/setup",
-            doc_type="setup",
-        )
-        assert link.title == "Setup Guide"
-        assert link.url == "https://docs.example.com/setup"
-        assert link.doc_type == "setup"

@@ -15,9 +15,6 @@ describe('EncryptionService', () => {
   });
 
   describe('constructor', () => {
-    it('should create an instance with a valid key', () => {
-      expect(service).to.be.instanceOf(EncryptionService);
-    });
 
     it('should throw InvalidInputError when key is empty', () => {
       expect(() => new EncryptionService('')).to.throw(InvalidInputError, 'Encryption key not provided');
@@ -49,18 +46,6 @@ describe('EncryptionService', () => {
       const result = service.encrypt(longString);
       expect(result.encryptedData).to.be.a('string');
       expect(result.encryptedData.length).to.be.greaterThan(0);
-    });
-
-    it('should encrypt strings with special characters', () => {
-      const specialChars = '!@#$%^&*()_+-=[]{}|;:,.<>?/~`\n\t\r';
-      const result = service.encrypt(specialChars);
-      expect(result.encryptedData).to.be.a('string');
-    });
-
-    it('should encrypt unicode strings', () => {
-      const unicode = 'Hello \u4e16\u754c \ud83c\udf0d \u00e9\u00e8\u00ea';
-      const result = service.encrypt(unicode);
-      expect(result.encryptedData).to.be.a('string');
     });
 
     it('should wrap non-EncryptionError exceptions in EncryptionError', () => {

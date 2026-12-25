@@ -1554,22 +1554,6 @@ class TestSlackConnectorFilterOptionsAndLifecycle:
         c.logger.warning.assert_called()
 
 
-class TestSlackConnectorCreateConnector:
-    @pytest.mark.asyncio
-    async def test_create_connector_calls_initialize(self):
-        from app.connectors.sources.slack.team.connector import SlackConnector
-
-        processor = MagicMock()
-        processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
-        processor.org_id = "org-1"
-        with patch.object(SlackConnector, "__init__", lambda self, *a, **kw: None):
-            obj = await SlackConnector.create_connector(
-                MagicMock(), MagicMock(), MagicMock(), "cid-1", "team", "user-1",
-                data_entities_processor=processor,
-            )
-        assert isinstance(obj, SlackConnector)
-
-
 # ===========================================================================
 # 21. _detect_bursts — system subtype as first message in burst window
 # ===========================================================================

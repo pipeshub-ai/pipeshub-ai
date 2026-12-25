@@ -3,10 +3,6 @@
 
 
 class TestArtifactType:
-    def test_import(self):
-        from app.models.entities import ArtifactType
-        assert ArtifactType is not None
-
     def test_values(self):
         from app.models.entities import ArtifactType
         assert ArtifactType.CODE_OUTPUT == "CODE_OUTPUT"

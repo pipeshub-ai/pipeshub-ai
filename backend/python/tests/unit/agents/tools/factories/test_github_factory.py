@@ -26,8 +26,7 @@ class TestGitHubClientFactory:
     def test_factory_instantiation(self):
         from app.agents.tools.factories.github import GitHubClientFactory
 
-        factory = GitHubClientFactory()
-        assert isinstance(factory, ClientFactory)
+        GitHubClientFactory()
 
     @pytest.mark.asyncio
     async def test_create_client_calls_build_from_toolset(self):

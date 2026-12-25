@@ -42,15 +42,6 @@ def mock_config_service():
 
 
 class TestGitLabResponse:
-    def test_success_response(self):
-        resp = GitLabResponse(success=True, data={"projects": []})
-        assert resp.success is True
-        assert resp.data == {"projects": []}
-
-    def test_error_response(self):
-        resp = GitLabResponse(success=False, error="not found")
-        assert resp.error == "not found"
-
     def test_default_nones(self):
         resp = GitLabResponse(success=True)
         assert resp.data is None

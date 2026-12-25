@@ -34,16 +34,7 @@ describe('ConfigurationManagerService', () => {
     });
   });
 
-  describe('constructor', () => {
-    it('should create an instance', () => {
-      expect(cmService).to.be.instanceOf(ConfigurationManagerService);
-    });
-  });
-
   describe('getConfig', () => {
-    it('should be a function on the service', () => {
-      expect(cmService.getConfig).to.be.a('function');
-    });
 
     it('should accept four parameters', () => {
       // cmBackendUrl, configUrlPath, user, scopedJwtSecret
@@ -64,19 +55,6 @@ describe('ConfigurationManagerService - additional coverage', () => {
   })
 
   describe('getConfig - error handling', () => {
-    it('should attempt the real HTTP call and handle connection failure', async () => {
-      try {
-        await cmService.getConfig(
-          'http://localhost:9999',
-          'api/v1/test',
-          { orgId: 'org1', userId: 'user1', email: 'test@test.com' },
-          'test-secret',
-        )
-      } catch (error) {
-        // Expected to fail with connection error
-        expect(error).to.exist
-      }
-    })
 
     it('should throw AxiosError when backend returns axios error', () => {
       const axiosErr = new AxiosError(
@@ -143,27 +121,6 @@ describe('ConfigurationManagerService - additional coverage', () => {
         expect(error).to.be.instanceOf(InternalServerError)
         expect((error as InternalServerError).message).to.equal('Unexpected error occurred')
       }
-    })
-  })
-
-  describe('getConfig - success path simulation', () => {
-    it('should return statusCode 200 and data on success', () => {
-      const response = { data: { clientId: 'cid', clientSecret: 'cs' } }
-      const result = { statusCode: 200, data: response.data }
-      expect(result.statusCode).to.equal(200)
-      expect(result.data.clientId).to.equal('cid')
-    })
-
-    it('should construct correct URL from backend URL and config path', () => {
-      const cmBackendUrl = 'http://cm:3000'
-      const configUrlPath = 'api/v1/configurationManager/internal/authConfig/google'
-      const fullUrl = `${cmBackendUrl}/${configUrlPath}`
-      expect(fullUrl).to.equal('http://cm:3000/api/v1/configurationManager/internal/authConfig/google')
-    })
-
-    it('should use GET method', () => {
-      const method = 'get' as const
-      expect(method).to.equal('get')
     })
   })
 })

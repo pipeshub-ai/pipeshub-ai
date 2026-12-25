@@ -328,13 +328,6 @@ async def test_recs2_opencode_refuses_a_write_outside_the_workspace_with_its_own
     assert not offered & {"webfetch", "websearch"}, "opencode offers no network tool: '*': 'deny' covers them"
 
 
-def test_recs2_opencode_confines_shell_network_calls_by_itself() -> None:
-    pytest.skip(
-        "opencode 1.18.34 has no OS sandbox: its permission rules gate its own tools, not what a shell command does. "
-        "A shell's network call is confined by the outer layer only (egress none behind the proxy)."
-    )
-
-
 async def test_recs2_a_broker_without_an_egress_proxy_says_engines_have_no_sandbox(broker: DockerSandboxBroker) -> None:
     """recs2 item 5: Helm's broker has no egress proxy (``deployment/helm/tests/sandbox_topology.py`` pins it), so
     its health says engines have no sandbox, and Node disables every engine with ``ENGINE_SANDBOX_MISSING``."""

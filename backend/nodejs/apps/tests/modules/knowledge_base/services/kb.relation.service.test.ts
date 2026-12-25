@@ -29,13 +29,6 @@ describe('RecordRelationService', () => {
   })
 
   describe('constructor', () => {
-    it('should create an instance and initialize producers', () => {
-      const service = new RecordRelationService(
-        mockSyncEventProducer,
-        mockDefaultConfig,
-      )
-      expect(service).to.exist
-    })
 
     it('should start the sync event producer', async () => {
       new RecordRelationService(

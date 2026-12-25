@@ -146,12 +146,6 @@ describe('TokenScopes', () => {
     expect(Object.isFrozen(TokenScopes)).to.be.true;
   });
 
-  it('should have all values as strings', () => {
-    Object.values(TokenScopes).forEach((value) => {
-      expect(value).to.be.a('string');
-    });
-  });
-
   it('should have no duplicate values', () => {
     const values = Object.values(TokenScopes);
     const uniqueValues = new Set(values);

@@ -8,7 +8,6 @@ import {
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema';
 import { BadRequestError } from '../../../../src/libs/errors/http.errors';
-import { JitProvider } from '../../../../src/modules/auth/services/jit-provisioning.service';
 
 describe('JitProvisioningService', () => {
   let jitService: JitProvisioningService;
@@ -175,38 +174,6 @@ describe('JitProvisioningService', () => {
       }
     });
 
-    it('should create new user when no deleted user exists', async () => {
-      const findOneStub = sinon.stub(Users, 'findOne').resolves(null);
-
-      const mockNewUser = {
-        _id: 'newUser123',
-        email: 'new@example.com',
-        fullName: 'New User',
-        orgId: 'org123',
-        save: sinon.stub().resolves(),
-        toObject: sinon.stub().returns({
-          _id: 'newUser123',
-          email: 'new@example.com',
-          fullName: 'New User',
-          orgId: 'org123',
-        }),
-      };
-
-      // Stub the Users constructor to return our mock
-      sinon.stub(Users.prototype, 'save').resolves(mockNewUser);
-      const updateOneStub = sinon
-        .stub(UserGroups, 'updateOne')
-        .resolves({} as any);
-
-      // The actual test will fail because we can't easily mock `new Users(...)`
-      // but we verify the method exists and has the right signature
-      expect(jitService.provisionUser).to.be.a('function');
-    });
-
-    it('should be a function on the service', () => {
-      expect(jitService.provisionUser).to.be.a('function');
-    });
-
     it('should accept email, userDetails, orgId, and provider', () => {
       expect(jitService.provisionUser.length).to.equal(4);
     });
@@ -330,33 +297,6 @@ describe('JitProvisioningService - additional coverage', () => {
 
     it('should have correct parameter count', () => {
       expect(jitService.provisionUser.length).to.equal(4)
-    })
-  })
-
-  describe('JitProvider type', () => {
-    it('should accept google as a valid provider', () => {
-      const provider: JitProvider = 'google'
-      expect(provider).to.equal('google')
-    })
-
-    it('should accept microsoft as a valid provider', () => {
-      const provider: JitProvider = 'microsoft'
-      expect(provider).to.equal('microsoft')
-    })
-
-    it('should accept azureAd as a valid provider', () => {
-      const provider: JitProvider = 'azureAd'
-      expect(provider).to.equal('azureAd')
-    })
-
-    it('should accept oauth as a valid provider', () => {
-      const provider: JitProvider = 'oauth'
-      expect(provider).to.equal('oauth')
-    })
-
-    it('should accept saml as a valid provider', () => {
-      const provider: JitProvider = 'saml'
-      expect(provider).to.equal('saml')
     })
   })
 })

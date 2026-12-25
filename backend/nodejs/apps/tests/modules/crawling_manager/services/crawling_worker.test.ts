@@ -26,13 +26,6 @@ describe('CrawlingWorkerService', () => {
   // class structure
   // -------------------------------------------------------------------------
   describe('class structure', () => {
-    it('should be a class with injectable decorator', () => {
-      expect(CrawlingWorkerService).to.be.a('function')
-    })
-
-    it('should have a close method', () => {
-      expect(CrawlingWorkerService.prototype.close).to.be.a('function')
-    })
 
     it('should have close as async method on prototype', () => {
       expect(typeof CrawlingWorkerService.prototype.close).to.equal('function')
@@ -40,21 +33,11 @@ describe('CrawlingWorkerService', () => {
   })
 
   // -------------------------------------------------------------------------
-  // constructor
-  // -------------------------------------------------------------------------
-  describe('constructor', () => {
-    it('should require redisConfig and taskService parameters', () => {
-      expect(CrawlingWorkerService).to.be.a('function')
-    })
-  })
 
   // -------------------------------------------------------------------------
   // processJob (private) - tested via prototype access
   // -------------------------------------------------------------------------
   describe('processJob (private)', () => {
-    it('should be defined on prototype', () => {
-      expect((CrawlingWorkerService.prototype as any).processJob).to.be.a('function')
-    })
 
     it('should call taskService.crawl and update progress', async () => {
       const mockTaskService = {
@@ -203,11 +186,4 @@ describe('CrawlingWorkerService', () => {
   })
 
   // -------------------------------------------------------------------------
-  // setupWorkerListeners (private)
-  // -------------------------------------------------------------------------
-  describe('setupWorkerListeners (private)', () => {
-    it('should be defined on prototype', () => {
-      expect((CrawlingWorkerService.prototype as any).setupWorkerListeners).to.be.a('function')
-    })
-  })
 })

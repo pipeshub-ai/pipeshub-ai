@@ -158,20 +158,6 @@ class TestBuildWithConnectionStringConfigExceptions:
 # ---------------------------------------------------------------------------
 
 
-class TestImportErrorBranch:
-    def test_import_error_message(self):
-        """Verify the ImportError message when azure-storage-blob is missing.
-
-        We cannot truly reload the module with the import missing in this process,
-        but we verify the except branch logic is sound by testing the import guard
-        indirectly. Since the module is already loaded, we just verify the
-        ImportError class is raisable with the expected message."""
-        err = ImportError(
-            "azure-storage-blob is not installed. Please install it with `pip install azure-storage-blob`"
-        )
-        assert "azure-storage-blob" in str(err)
-
-
 # ---------------------------------------------------------------------------
 # build_from_services – auth config missing keys branch
 # ---------------------------------------------------------------------------

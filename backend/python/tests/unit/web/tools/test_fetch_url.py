@@ -39,9 +39,6 @@ PAGE = WebPage(url="https://example.com/final", title="Final page", blocks=(Text
 
 
 class TestArgs:
-    def test_valid(self) -> None:
-        assert FetchUrlArgs(url="https://example.com").url == "https://example.com"
-
     def test_missing(self) -> None:
         with pytest.raises(ValidationError):
             FetchUrlArgs()

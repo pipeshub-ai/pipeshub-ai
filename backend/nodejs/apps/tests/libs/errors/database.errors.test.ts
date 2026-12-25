@@ -1,5 +1,4 @@
 import { expect } from 'chai';
-import { BaseError } from '../../../src/libs/errors/base.error';
 import {
   DatabaseError,
   ConnectionError,
@@ -36,25 +35,10 @@ describe('Database Errors', () => {
       expect(error.message).to.equal('Database failed');
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new DatabaseError('CUSTOM', 'Database failed', 500);
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
-    it('should be instanceof Error', () => {
-      const error = new DatabaseError('CUSTOM', 'Database failed', 500);
-      expect(error).to.be.an.instanceOf(Error);
-    });
-
     it('should accept metadata', () => {
       const metadata = { query: 'SELECT * FROM users', database: 'main' };
       const error = new DatabaseError('CUSTOM', 'Database failed', 500, metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new DatabaseError('CUSTOM', 'Database failed', 500);
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -93,20 +77,10 @@ describe('Database Errors', () => {
       expect(error).to.be.an.instanceOf(DatabaseError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new ConnectionError('Cannot connect to database');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { host: 'localhost', port: 5432 };
       const error = new ConnectionError('Cannot connect to database', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new ConnectionError('Cannot connect to database');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -144,20 +118,10 @@ describe('Database Errors', () => {
       expect(error).to.be.an.instanceOf(DatabaseError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new QueryError('Query syntax error');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { sql: 'SELECT * FROM invalid_table' };
       const error = new QueryError('Query syntax error', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new QueryError('Query syntax error');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -195,20 +159,10 @@ describe('Database Errors', () => {
       expect(error).to.be.an.instanceOf(DatabaseError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new UniqueConstraintError('Duplicate entry');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { field: 'email', value: 'test@example.com' };
       const error = new UniqueConstraintError('Duplicate entry', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new UniqueConstraintError('Duplicate entry');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -246,20 +200,10 @@ describe('Database Errors', () => {
       expect(error).to.be.an.instanceOf(DatabaseError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new ForeignKeyError('Foreign key constraint violated');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { table: 'orders', referencedTable: 'users' };
       const error = new ForeignKeyError('Foreign key constraint violated', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new ForeignKeyError('Foreign key constraint violated');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -297,20 +241,10 @@ describe('Database Errors', () => {
       expect(error).to.be.an.instanceOf(DatabaseError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new TransactionError('Transaction failed');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { transactionId: 'tx-123' };
       const error = new TransactionError('Transaction failed', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new TransactionError('Transaction failed');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {

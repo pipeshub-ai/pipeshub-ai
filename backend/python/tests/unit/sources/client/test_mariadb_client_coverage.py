@@ -144,10 +144,6 @@ class TestMariaDBResponse:
         assert d["success"] is True
         assert "error" not in d  # excluded when None
 
-    def test_error(self):
-        resp = MariaDBResponse(success=False, error="Something failed")
-        assert resp.error == "Something failed"
-
     def test_to_json(self):
         resp = MariaDBResponse(success=True, message="OK")
         j = resp.to_json()

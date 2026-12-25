@@ -38,29 +38,6 @@ def log():
 # ============================================================================
 # FetchResponse
 # ============================================================================
-class TestFetchResponse:
-    def test_creation(self):
-        resp = FetchResponse(
-            status_code=200,
-            content_bytes=b"hello",
-            headers={"Content-Type": "text/html"},
-            final_url="http://example.com",
-            strategy="aiohttp",
-        )
-        assert resp.status_code == 200
-        assert resp.content_bytes == b"hello"
-        assert resp.strategy == "aiohttp"
-
-    def test_all_fields_stored(self):
-        resp = FetchResponse(
-            status_code=403,
-            content_bytes=b"blocked",
-            headers={"X-Custom": "val"},
-            final_url="http://example.com/redirected",
-            strategy="cloudscraper",
-        )
-        assert resp.headers == {"X-Custom": "val"}
-        assert resp.final_url == "http://example.com/redirected"
 
 
 # ============================================================================

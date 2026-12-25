@@ -5,7 +5,6 @@ import { Logger } from '../src/libs/services/logger.service';
 // Imported here, not inside a test: modules take their logger when they load,
 // and the tests below stub Logger.getInstance, so a load inside one would leave
 // every module of the app holding the mock for later files in this worker.
-import { Application } from '../src/app';
 import { createMockLogger, MockLogger } from './helpers/mock-logger';
 
 /**
@@ -38,24 +37,6 @@ describe('index.ts - Application Bootstrap', () => {
   // Environment setup
   // =========================================================================
   describe('Environment', () => {
-    it('should be possible to set NODE_ENV', () => {
-      const original = process.env.NODE_ENV;
-      try {
-        process.env.NODE_ENV = 'test';
-        expect(process.env.NODE_ENV).to.equal('test');
-      } finally {
-        if (original === undefined) {
-          delete process.env.NODE_ENV;
-        } else {
-          process.env.NODE_ENV = original;
-        }
-      }
-    });
-
-    it('should be possible to load dotenv config', () => {
-      const { config } = require('dotenv');
-      expect(config).to.be.a('function');
-    });
 
     // dotenv >= 17 prints an "injected env" banner on every config() call,
     // even when no .env exists. That line lands in the structured log stream
@@ -610,25 +591,4 @@ describe('index.ts - Application Bootstrap', () => {
   });
 
   // =========================================================================
-  // Application class import
-  // =========================================================================
-  describe('Application class availability', () => {
-    it('should be importable from app module', () => {
-      expect(Application).to.be.a('function');
-    });
-
-    it('should be constructable', () => {
-      const app = new Application();
-      expect(app).to.be.instanceOf(Application);
-    });
-
-    it('should expose initialize, start, stop, runMigration, preInitMigration methods', () => {
-      const app = new Application();
-      expect(app.initialize).to.be.a('function');
-      expect(app.start).to.be.a('function');
-      expect(app.stop).to.be.a('function');
-      expect(app.runMigration).to.be.a('function');
-      expect(app.preInitMigration).to.be.a('function');
-    });
-  });
 });

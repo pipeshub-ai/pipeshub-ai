@@ -1,7 +1,6 @@
 """Unit tests for app.modules.parsers.yaml.template_dialect."""
 
 import pytest
-import yaml
 
 from app.modules.parsers.yaml.template_dialect import (
     DIALECTS,
@@ -84,17 +83,6 @@ class TestDoesNotFireOnValidYAML:
     )
     def test_none(self, text):
         assert detect_template_dialect(text) is None
-
-    @pytest.mark.parametrize(
-        "text",
-        [
-            "run: echo ${{ github.sha }}\n",
-            'value: "{{ .Release.Name }}-redis"\n',
-            "image: repo/{{ .Values.tag }}\n",
-        ],
-    )
-    def test_negative_cases_really_are_valid_yaml(self, text):
-        assert yaml.safe_load(text) is not None
 
 
 class TestControlClassification:

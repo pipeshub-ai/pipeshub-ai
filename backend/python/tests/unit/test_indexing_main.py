@@ -2700,18 +2700,6 @@ class TestModuleLevelCode:
         classes = [m.cls for m in app.user_middleware]
         assert classes.index(RequestContextMiddleware) + 1 == classes.index(RequestLogMiddleware)
 
-    def test_app_is_fastapi_instance(self):
-        """The module-level app is a FastAPI instance."""
-        from fastapi import FastAPI
-
-        from app.indexing_main import app
-        assert isinstance(app, FastAPI)
-
-    def test_container_lock_is_asyncio_lock(self):
-        """The module-level container_lock is an asyncio.Lock."""
-        from app.indexing_main import container_lock
-        assert isinstance(container_lock, asyncio.Lock)
-
 
 # ---------------------------------------------------------------------------
 # Additional tests to cover missing branches

@@ -1279,16 +1279,6 @@ describe('LocalStorageAdapter - branch coverage', () => {
       }
     })
 
-    it('should use url fallback when localPath is not set for current', async () => {
-      const adapter = createAdapter()
-      try {
-        await adapter.getBufferFromStorageService({
-          local: { url: 'file:///fallback/file.pdf' },
-        } as any)
-      } catch {
-        // testing branch selection
-      }
-    })
 
     it('should throw StorageNotFoundError when URL format is invalid', async () => {
       const adapter = createAdapter()

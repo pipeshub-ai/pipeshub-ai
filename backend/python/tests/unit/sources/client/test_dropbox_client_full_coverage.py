@@ -278,15 +278,6 @@ class TestDropboxRESTClientWithAppKeySecretInit:
 # ---------------------------------------------------------------------------
 
 
-class TestImportErrorBranch:
-    def test_import_error_message(self):
-        """Verify the ImportError message content."""
-        err = ImportError(
-            "dropbox is not installed. Please install it with `pip install dropbox`"
-        )
-        assert "pip install dropbox" in str(err)
-
-
 # ---------------------------------------------------------------------------
 # build_from_services – OAUTH missing token (empty accessToken)
 # ---------------------------------------------------------------------------

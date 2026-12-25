@@ -37,14 +37,6 @@ CUSTOM_BASE_URL = "https://hn.example.com/v0"
 
 
 class TestHackerNewsResponse:
-    def test_success(self):
-        resp = HackerNewsResponse(success=True, data={"id": 1, "title": "Hello"})
-        assert resp.success is True
-
-    def test_error(self):
-        resp = HackerNewsResponse(success=False, error="oops")
-        assert resp.error == "oops"
-
     def test_to_dict(self):
         resp = HackerNewsResponse(success=True, data=[1, 2, 3])
         d = resp.to_dict()

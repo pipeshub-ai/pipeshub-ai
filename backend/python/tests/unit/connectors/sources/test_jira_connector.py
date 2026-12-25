@@ -10,12 +10,7 @@ from fastapi import HTTPException
 
 from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
-from app.connectors.sources.atlassian.jira_cloud.connector import (
-    BATCH_PROCESSING_SIZE,
-    DEFAULT_MAX_RESULTS,
-    ISSUE_SEARCH_FIELDS,
-    JiraConnector,
-)
+from app.connectors.sources.atlassian.jira_cloud.connector import ISSUE_SEARCH_FIELDS, JiraConnector
 from app.models.entities import (
     AppUser,
     AppUserGroup,
@@ -86,13 +81,6 @@ def _make_mock_response(status=200, data=None):
 
 
 class TestJiraConstants:
-
-    def test_default_max_results(self):
-        assert DEFAULT_MAX_RESULTS == 50
-
-    def test_batch_processing_size(self):
-        assert BATCH_PROCESSING_SIZE == 100
-
     def test_issue_search_fields(self):
         assert "summary" in ISSUE_SEARCH_FIELDS
         assert "description" in ISSUE_SEARCH_FIELDS

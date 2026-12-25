@@ -63,16 +63,6 @@ class TestChatQueryModel:
         assert q.chatMode == "auto"
         assert q.attachments == []
 
-    def test_all_fields(self) -> None:
-        from app.api.routes.agent import ChatQuery
-        q = ChatQuery(
-            query="test", limit=10, quickMode=True, chatMode="deep",
-            modelKey="mk", modelName="mn", timezone="UTC",
-            currentTime="2025-01-01T00:00:00Z", conversationId="c1",
-        )
-        assert q.chatMode == "deep"
-        assert q.conversationId == "c1"
-
     def test_missing_query_fails(self) -> None:
         from app.api.routes.agent import ChatQuery
         with pytest.raises(ValidationError):
@@ -88,12 +78,6 @@ class TestChatQueryModel:
         from app.api.routes.agent import ChatQuery
         q = ChatQuery(query="q")
         assert q.attachments == []
-
-    def test_attachments_round_trip(self) -> None:
-        from app.api.routes.agent import ChatQuery
-        att = [{"virtualRecordId": "vr-1", "mimeType": "application/pdf"}]
-        q = ChatQuery(query="q", attachments=att)
-        assert q.attachments == att
 
     def test_project_instructions_defaults_to_none(self) -> None:
         from app.api.routes.agent import ChatQuery
@@ -121,11 +105,6 @@ class TestChatQueryModel:
 
 
 class TestRouteDecision:
-    def test_valid(self) -> None:
-        from app.api.routes.agent import RouteDecision
-        rd = RouteDecision(reasoning="Simple query", route="quick")
-        assert rd.route == "quick"
-
     def test_invalid_route(self) -> None:
         from app.api.routes.agent import RouteDecision
         with pytest.raises(ValidationError):

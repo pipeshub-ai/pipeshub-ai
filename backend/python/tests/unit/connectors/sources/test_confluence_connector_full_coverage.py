@@ -740,13 +740,6 @@ class TestCleanup:
         await c.cleanup()
 
 
-class TestHandleWebhookNotification:
-    @pytest.mark.asyncio
-    async def test_does_nothing(self):
-        c = _c()
-        await c.handle_webhook_notification({"type": "test"})
-
-
 class TestGetFilterOptions:
     @pytest.mark.asyncio
     async def test_space_keys(self):

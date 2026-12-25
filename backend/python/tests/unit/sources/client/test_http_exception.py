@@ -65,10 +65,6 @@ class TestHTTPException:
         assert exc.status_code == 401
         assert exc.detail == "auth"
 
-    def test_is_exception(self):
-        exc = HTTPException(status_code=500, message="fail")
-        assert isinstance(exc, Exception)
-
 
 # ---------------------------------------------------------------------------
 # BadRequestError (400)
@@ -83,9 +79,6 @@ class TestBadRequestError:
         exc = BadRequestError("Missing field 'name'")
         assert exc.status_code == 400
         assert exc.detail == "Missing field 'name'"
-
-    def test_is_http_exception(self):
-        assert isinstance(BadRequestError(), HTTPException)
 
 
 # ---------------------------------------------------------------------------
@@ -102,9 +95,6 @@ class TestUnauthorizedError:
         assert exc.status_code == 401
         assert exc.detail == "Token expired"
 
-    def test_is_http_exception(self):
-        assert isinstance(UnauthorizedError(), HTTPException)
-
 
 # ---------------------------------------------------------------------------
 # ForbiddenError (403)
@@ -119,9 +109,6 @@ class TestForbiddenError:
         exc = ForbiddenError("Access denied")
         assert exc.status_code == 403
         assert exc.detail == "Access denied"
-
-    def test_is_http_exception(self):
-        assert isinstance(ForbiddenError(), HTTPException)
 
 
 # ---------------------------------------------------------------------------
@@ -138,9 +125,6 @@ class TestNotFoundError:
         assert exc.status_code == 404
         assert exc.detail == "User 42 not found"
 
-    def test_is_http_exception(self):
-        assert isinstance(NotFoundError(), HTTPException)
-
 
 # ---------------------------------------------------------------------------
 # MethodNotAllowedError (405)
@@ -155,9 +139,6 @@ class TestMethodNotAllowedError:
         exc = MethodNotAllowedError("PATCH not supported")
         assert exc.status_code == 405
         assert exc.detail == "PATCH not supported"
-
-    def test_is_http_exception(self):
-        assert isinstance(MethodNotAllowedError(), HTTPException)
 
 
 # ---------------------------------------------------------------------------
@@ -174,9 +155,6 @@ class TestConflictError:
         assert exc.status_code == 409
         assert exc.detail == "Duplicate entry"
 
-    def test_is_http_exception(self):
-        assert isinstance(ConflictError(), HTTPException)
-
 
 # ---------------------------------------------------------------------------
 # UnprocessableEntityError (422)
@@ -191,9 +169,6 @@ class TestUnprocessableEntityError:
         exc = UnprocessableEntityError("Invalid JSON schema")
         assert exc.status_code == 422
         assert exc.detail == "Invalid JSON schema"
-
-    def test_is_http_exception(self):
-        assert isinstance(UnprocessableEntityError(), HTTPException)
 
 
 # ---------------------------------------------------------------------------
@@ -210,9 +185,6 @@ class TestTooManyRequestsError:
         assert exc.status_code == 429
         assert exc.detail == "Rate limit exceeded"
 
-    def test_is_http_exception(self):
-        assert isinstance(TooManyRequestsError(), HTTPException)
-
 
 # ---------------------------------------------------------------------------
 # InternalServerError (500)
@@ -227,9 +199,6 @@ class TestInternalServerError:
         exc = InternalServerError("Database connection lost")
         assert exc.status_code == 500
         assert exc.detail == "Database connection lost"
-
-    def test_is_http_exception(self):
-        assert isinstance(InternalServerError(), HTTPException)
 
 
 # ---------------------------------------------------------------------------
@@ -246,9 +215,6 @@ class TestBadGatewayError:
         assert exc.status_code == 502
         assert exc.detail == "Upstream timeout"
 
-    def test_is_http_exception(self):
-        assert isinstance(BadGatewayError(), HTTPException)
-
 
 # ---------------------------------------------------------------------------
 # ServiceUnavailableError (503)
@@ -264,18 +230,11 @@ class TestServiceUnavailableError:
         assert exc.status_code == 503
         assert exc.detail == "Under maintenance"
 
-    def test_is_http_exception(self):
-        assert isinstance(ServiceUnavailableError(), HTTPException)
-
 
 # ---------------------------------------------------------------------------
 # VectorDBEmptyError
 # ---------------------------------------------------------------------------
 class TestVectorDBEmptyError:
-    def test_is_value_error(self):
-        exc = VectorDBEmptyError()
-        assert isinstance(exc, ValueError)
-
     def test_with_message(self):
         exc = VectorDBEmptyError("Collection is empty")
         assert str(exc) == "Collection is empty"

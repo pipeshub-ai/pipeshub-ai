@@ -7,7 +7,6 @@ this pins the surface they present.
 """
 import inspect
 
-import pytest
 
 from app.containers.utils.utils import ContainerUtils
 
@@ -44,12 +43,6 @@ def test_every_factory_keeps_its_name_and_parameters() -> None:
         method = getattr(ContainerUtils, name)
         assert tuple(inspect.signature(method).parameters) == params, name
         assert inspect.iscoroutinefunction(method), name
-
-
-@pytest.mark.parametrize("name", sorted(SIGNATURES))
-def test_a_bound_factory_can_be_taken_per_container(name: str) -> None:
-    # The containers do exactly this at class definition: ``container_utils.create_x``.
-    assert callable(getattr(ContainerUtils(), name))
 
 
 def test_the_record_converter_is_one_function_under_both_names() -> None:

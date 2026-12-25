@@ -45,14 +45,6 @@ def rest_client():
 
 
 class TestS3Response:
-    def test_success(self):
-        resp = S3Response(success=True, data={"key": "val"})
-        assert resp.success is True
-
-    def test_error(self):
-        resp = S3Response(success=False, error="oops")
-        assert resp.error == "oops"
-
     def test_to_dict(self):
         resp = S3Response(success=True, data={"k": "v"}, message="ok")
         d = resp.to_dict()

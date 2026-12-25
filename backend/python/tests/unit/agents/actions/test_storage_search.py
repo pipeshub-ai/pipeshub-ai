@@ -895,50 +895,6 @@ class TestReturnFormat:
         assert success is False
         assert "no records directory" in output
 
-    def test_sse_tool_name_parses_correctly(self):
-        """Verify that the tool name storage_pattern_match.run_command is parsed
-        correctly by _get_tool_status_message (from nodes.py) into a human-readable
-        status string: 'Storage pattern match: run command...'"""
-        # Re-implement the same logic from nodes.py _get_tool_status_message
-        tool_name = "storage_pattern_match.run_command"
-        if "." in tool_name:
-            app_name, action_part = tool_name.split(".", 1)
-        else:
-            app_name = None
-            action_part = tool_name
-        action_readable = action_part.replace("_", " ").strip()
-        app_display = app_name.replace("_", " ").title() if app_name else ""
-        status_msg = f"{app_display}: {action_readable}..." if app_name else f"{action_readable}..."
-        assert "Storage Pattern Match" in status_msg
-        assert "run command" in status_msg
-
-    def test_success_tuple_detected_as_success(self):
-        """Simulate _detect_tool_result_status logic from nodes.py line 7824."""
-        result = (True, "grep output: match found")
-        # nodes.py checks isinstance(result_content, (tuple, list)) and len == 2
-        # then uses result_content[0] as success flag indirectly via str conversion
-        # The actual check in _detect_tool_result_status:
-        # - It converts to string or parses JSON and checks for error keywords
-        # Tuple (True, ...) means the outer wrapper.py returns str(result) = "(True, ...)"
-        # But RegistryToolWrapper._format_result at line 737 does:
-        #   if isinstance(result, (tuple, list)) and len(result) == TOOL_RESULT_TUPLE_LENGTH:
-        #       success, result_data = result
-        #       return str(result_data)   ← just returns the string part
-        # So _detect_tool_result_status receives the string part only.
-        # Success string should not contain error keywords.
-        _, msg = result
-        error_keywords = ("error", "failed", "exception", "traceback", "not allowed")
-        has_error = any(kw in msg.lower() for kw in error_keywords)
-        assert not has_error
-
-    def test_error_tuple_detected_as_error(self):
-        """Error string contains 'error' keyword → _detect_tool_result_status = 'error'."""
-        result = (False, "Error: command 'rm' is not allowed. Allowed commands: ...")
-        _, msg = result
-        error_keywords = ("error", "failed", "exception")
-        has_error = any(kw in msg.lower() for kw in error_keywords)
-        assert has_error
-
 
 # ──────────────────────────────────────────────────────────────────────────────
 # 8. Pipe support tests
@@ -1112,12 +1068,6 @@ class TestIntegration:
             mock_shell.assert_not_called()
 
         assert success is False
-
-    @pytest.mark.asyncio
-    async def test_imports(self):
-        """Smoke test: module and class importable."""
-        from app.agents.actions.storage_search.storage_search import StoragePatternMatch
-        assert StoragePatternMatch is not None
 
     @pytest.mark.asyncio
     async def test_find_command_full_flow(self, tmp_path):

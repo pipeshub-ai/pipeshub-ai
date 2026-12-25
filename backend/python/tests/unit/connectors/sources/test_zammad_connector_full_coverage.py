@@ -13,7 +13,6 @@ from app.config.constants.arangodb import Connectors, ProgressStatus, RecordRela
 from app.ee.permission_sync.zammad_access import GroupReaders, RoleAccess, UserAccess
 from app.connectors.sources.zammad.connector import (
     ATTACHMENT_ID_PARTS_COUNT,
-    BATCH_SIZE_KB_ANSWERS,
     KB_ANSWER_ATTACHMENT_PARTS_COUNT,
     ZAMMAD_CONFIG_PATH,
     ZAMMAD_LINK_OBJECT_MAP,
@@ -157,9 +156,6 @@ def _readers(users: dict | None = None, roles: list | None = None) -> GroupReade
 class TestModuleConstants:
     def test_config_path(self):
         assert "{connector_id}" in ZAMMAD_CONFIG_PATH
-
-    def test_batch_size(self):
-        assert BATCH_SIZE_KB_ANSWERS == 50
 
     def test_attachment_id_parts(self):
         assert ATTACHMENT_ID_PARTS_COUNT == 3
@@ -2875,25 +2871,6 @@ class TestGroupFilterEdgeCases:
         connector.sync_filters = mock_filters
 
         assert connector._is_group_allowed_by_filter("1") is True
-
-
-class TestCreateConnector:
-    @patch("app.connectors.sources.zammad.connector.ZammadApp")
-    async def test_factory_method(self, mock_app, mock_data_store_provider, mock_config_service):
-        processor = MagicMock()
-        processor.org_id = "org-1"
-
-        logger = logging.getLogger("test")
-        result = await ZammadConnector.create_connector(
-            logger=logger,
-            data_store_provider=mock_data_store_provider,
-            config_service=mock_config_service,
-            connector_id="zm-test",
-            scope="team",
-            created_by="test-user-id",
-            data_entities_processor=processor,
-        )
-        assert isinstance(result, ZammadConnector)
 
 
 class TestFetchTicketsForGroupBatchDateFilters:

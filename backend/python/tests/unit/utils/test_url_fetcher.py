@@ -58,19 +58,6 @@ def _stub_public_dns_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestFetchResult:
-    def test_basic_construction(self) -> None:
-        result = FetchResult(
-            status_code=200,
-            text="hello",
-            content=b"hello",
-            headers={"Content-Type": "text/html"},
-            url="https://example.com",
-            strategy="requests",
-        )
-        assert result.status_code == 200
-        assert result.text == "hello"
-        assert result.strategy == "requests"
-
     def test_empty_fields(self) -> None:
         result = FetchResult(
             status_code=404,

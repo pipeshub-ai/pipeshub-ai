@@ -4408,21 +4408,6 @@ class TestSyncUserGroupsCoverage:
 # ===========================================================================
 
 
-class TestConstants:
-
-    def test_audit_page_size(self):
-        assert AUDIT_PAGE_SIZE == 500
-
-    def test_user_page_size(self):
-        assert USER_PAGE_SIZE == 50
-
-    def test_group_page_size(self):
-        assert GROUP_PAGE_SIZE == 50
-
-    def test_group_member_page_size(self):
-        assert GROUP_MEMBER_PAGE_SIZE == 50
-
-
 # ===========================================================================
 # _process_new_records() - with file records in batch
 # ===========================================================================

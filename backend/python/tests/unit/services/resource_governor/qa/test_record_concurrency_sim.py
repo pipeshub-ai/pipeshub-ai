@@ -236,7 +236,12 @@ def test_t1e_negative_control(seeds) -> None:
 CHOSEN_THRESHOLD = ControllerConfig().zero_wait_threshold
 
 
-@pytest.mark.parametrize("threshold", [0.05, 0.10, 0.15, 0.20])
+# A pull request runs the threshold production uses; the nightly run of unit-test.yml (UNIT_FULL=1) runs the whole band, about
+# six minutes of simulation that only a change of the default needs.
+SWEPT_THRESHOLDS = [0.05, 0.10, 0.15, 0.20] if os.environ.get("UNIT_FULL") == "1" else [CHOSEN_THRESHOLD]
+
+
+@pytest.mark.parametrize("threshold", SWEPT_THRESHOLDS)
 def test_zero_wait_threshold_sweep(threshold, seeds) -> None:
     adapter = adapter_with(zero_wait_threshold=threshold)
     worlds = {**SINGLE_WORLDS, **RECOVERY_WORLDS}

@@ -30,10 +30,6 @@ def _writable_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestGetTimestamp:
-    def test_returns_float(self):
-        ts = get_timestamp()
-        assert isinstance(ts, float)
-
     def test_close_to_current_time(self):
         before = time.time()
         ts = get_timestamp()

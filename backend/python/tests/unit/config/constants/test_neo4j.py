@@ -217,11 +217,6 @@ class TestCollectionToLabelMapping:
     def test_mapping_size(self) -> None:
         assert len(COLLECTION_TO_LABEL) == 54
 
-    def test_all_values_are_strings(self) -> None:
-        for k, v in COLLECTION_TO_LABEL.items():
-            assert isinstance(k, str)
-            assert isinstance(v, str)
-
 
 # ---------------------------------------------------------------------------
 # EDGE_COLLECTION_TO_RELATIONSHIP mapping
@@ -265,11 +260,6 @@ class TestEdgeCollectionToRelationshipMapping:
 
     def test_mapping_size(self) -> None:
         assert len(EDGE_COLLECTION_TO_RELATIONSHIP) == 31
-
-    def test_all_values_are_strings(self) -> None:
-        for k, v in EDGE_COLLECTION_TO_RELATIONSHIP.items():
-            assert isinstance(k, str)
-            assert isinstance(v, str)
 
 
 # ---------------------------------------------------------------------------

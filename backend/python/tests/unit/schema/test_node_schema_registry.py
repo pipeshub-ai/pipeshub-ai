@@ -92,9 +92,6 @@ class TestAdaptSchema:
 class TestNodeSchemaRegistry:
     """Tests for NODE_SCHEMA_REGISTRY mapping."""
 
-    def test_registry_is_dict(self):
-        assert isinstance(NODE_SCHEMA_REGISTRY, dict)
-
     def test_records_has_schema(self):
         schema = NODE_SCHEMA_REGISTRY.get(CollectionNames.RECORDS.value)
         assert schema is not None

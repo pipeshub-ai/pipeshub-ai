@@ -273,7 +273,7 @@ run node "node backend tests (mocha)" \
   'exists backend/nodejs/apps/node_modules && have npm' \
   bash -c "cd backend/nodejs/apps && npm run --silent test"
 
-# CI's gate (nodejs-unit-tests: npm run test:coverage-gate): the unit run, the MongoDB and Redis itests, then the global
+# CI's gate (nodejs-unit, nodejs-store-itests and nodejs-unit-tests, here one after the other): the unit run, the MongoDB and Redis itests, then the global
 # floor and the harness and control-plane floor (coverage:harness), which count both runs. The unit run's own
 # coverage:logic passing says nothing about those (SYNC-F: harness lines at 96.53% under 96.7% went unseen locally).
 has_redis_it() { [[ -n "${REDIS_IT_URL:-}" ]] || { echo "set REDIS_IT_URL (a local Redis, e.g. redis://127.0.0.1:6379)"; return 1; }; }

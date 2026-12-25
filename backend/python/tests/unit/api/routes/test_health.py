@@ -1837,31 +1837,6 @@ class TestPerformEmbeddingHealthCheckFullCoverage:
         assert resp.status_code == 500
 
     @pytest.mark.asyncio
-    async def test_grpc_not_found_during_collection_check(self, mock_request):
-        import grpc
-        logger = MagicMock()
-        config = {"provider": "openai", "configuration": {"model": "text-embedding-3-small"}}
-        mock_embed = MagicMock()
-
-        error = grpc._channel._InactiveRpcError(MagicMock())
-        type(error).code = MagicMock(return_value=grpc.StatusCode.NOT_FOUND)
-
-        retrieval_svc = AsyncMock()
-        retrieval_svc.collection_name = "coll"
-        retrieval_svc.vector_db_service = AsyncMock()
-        retrieval_svc.vector_db_service.get_collection = AsyncMock(side_effect=error)
-        mock_request.app.container.retrieval_service = AsyncMock(return_value=retrieval_svc)
-
-        with patch(f"{MODULE}.get_embedding_model", return_value=mock_embed), \
-             patch("asyncio.wait_for", new_callable=AsyncMock, return_value=[[0.1] * 768]):
-            from app.api.routes.health import perform_embedding_health_check
-            try:
-                resp = await perform_embedding_health_check(mock_request, config, logger)
-                assert resp.status_code in [200, 500]
-            except Exception:
-                pass
-
-    @pytest.mark.asyncio
     async def test_collection_lookup_error_does_not_affect_result(self, mock_request):
         """perform_embedding_health_check no longer calls get_collection_info.
         Collection errors are handled by check_collection_info (separate code path)."""

@@ -1,10 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import {
-  ConnectorServiceCommand,
-  ConnectorServiceCommandOptions,
-} from '../../../../src/libs/commands/connector_service/connector.service.command'
+import { ConnectorServiceCommand } from '../../../../src/libs/commands/connector_service/connector.service.command'
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 
@@ -49,28 +46,6 @@ describe('ConnectorServiceCommand', () => {
     }).execute()
     const sent = new Headers(fetchStub.firstCall.args[1].headers as Record<string, string>)
     expect(sent.get('x-record-content-open')).to.equal('1')
-  })
-
-  describe('constructor', () => {
-    it('should set method, body, and sanitized headers', () => {
-      const options: ConnectorServiceCommandOptions = {
-        uri: 'http://connector.local/api',
-        method: HttpMethod.POST,
-        headers: { authorization: 'Bearer token' },
-        body: { key: 'value' },
-      }
-      const cmd = new ConnectorServiceCommand(options)
-      // The command should be constructable without error
-      expect(cmd).to.be.instanceOf(ConnectorServiceCommand)
-    })
-
-    it('should default headers to empty object when not provided', () => {
-      const cmd = new ConnectorServiceCommand({
-        uri: 'http://connector.local/api',
-        method: HttpMethod.GET,
-      })
-      expect(cmd).to.be.instanceOf(ConnectorServiceCommand)
-    })
   })
 
   describe('execute', () => {

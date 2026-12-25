@@ -1,12 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import {
-  OAuthAuthMiddleware,
-  buildWwwAuthenticateHeader,
-  createOAuthMiddleware,
-  scopeCheck,
-} from '../../../../src/modules/oauth_provider/middlewares/oauth.auth.middleware'
+import { OAuthAuthMiddleware, buildWwwAuthenticateHeader, scopeCheck } from '../../../../src/modules/oauth_provider/middlewares/oauth.auth.middleware'
 import {
   InvalidTokenError,
   ExpiredTokenError,
@@ -497,14 +492,6 @@ describe('buildWwwAuthenticateHeader', () => {
   it('should use custom realm', () => {
     const header = buildWwwAuthenticateHeader(undefined, undefined, undefined, 'custom')
     expect(header).to.include('realm="custom"')
-  })
-})
-
-describe('createOAuthMiddleware', () => {
-  it('should create middleware instance', () => {
-    const mockLogger = { info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub() } as any
-    const result = createOAuthMiddleware({} as any, {} as any, mockLogger)
-    expect(result).to.be.instanceOf(OAuthAuthMiddleware)
   })
 })
 

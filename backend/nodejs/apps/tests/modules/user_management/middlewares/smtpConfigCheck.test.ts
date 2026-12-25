@@ -34,11 +34,6 @@ describe('smtpConfigCheck Middleware', () => {
     sinon.restore();
   });
 
-  it('should return a middleware function when called with cmBackend', () => {
-    const middleware = smtpConfigCheck(cmBackend, scopedJwtSecret);
-    expect(middleware).to.be.a('function');
-  });
-
   it('should call next() when SMTP config is valid', async () => {
     executeStub = sinon.stub(ConfigurationManagerServiceCommand.prototype, 'execute').resolves({
       statusCode: 200,

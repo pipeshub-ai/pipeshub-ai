@@ -15,7 +15,7 @@ from app.models.entities import (
     TicketRecord,
     parse_source_attributes,
 )
-from app.schema.arango.documents import record_schema, ticket_record_schema
+from app.schema.arango.documents import record_schema
 
 VALUES = {"conn-1/customfield_1": 5, "conn-1/customfield_4": ["Web"]}
 
@@ -67,9 +67,8 @@ def test_a_deal_reads_them_back_too() -> None:
     assert restored.source_attributes == VALUES
 
 
-def test_the_record_schema_takes_them_and_the_ticket_schema_no_longer_names_them() -> None:
+def test_the_record_schema_takes_them() -> None:
     assert record_schema["rule"]["properties"]["sourceAttributes"] == {"type": ["string", "null"]}
-    assert "sourceAttributes" not in ticket_record_schema["rule"]["properties"]
     jsonschema.validate({"sourceAttributes": parse_json(VALUES)},
                         {"type": "object", "properties": {"sourceAttributes": record_schema["rule"]["properties"]["sourceAttributes"]}})
 

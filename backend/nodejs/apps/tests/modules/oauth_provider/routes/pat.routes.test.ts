@@ -10,9 +10,6 @@ describe('Personal Access Token Routes', () => {
   afterEach(() => { sinon.restore() })
 
   describe('createPatRouter', () => {
-    it('should be a function', () => {
-      expect(createPatRouter).to.be.a('function')
-    })
 
     it('should create a router when given a valid container', () => {
       const mockContainer = {

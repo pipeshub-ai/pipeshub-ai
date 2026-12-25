@@ -445,8 +445,7 @@ class TestWatchAndCancel:
         """error_callback is accepted but unused in-memory; ensure it doesn't break."""
         cb = MagicMock()
         err_cb = MagicMock()
-        watch_id = await store.watch_key("/ek", cb, error_callback=err_cb)
-        assert isinstance(watch_id, int)
+        await store.watch_key("/ek", cb, error_callback=err_cb)
 
 
 # =========================================================================

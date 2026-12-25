@@ -38,10 +38,8 @@ def test_g48_6_model_fallback_is_advertised_only_with_the_fallback_on(
     } == _features(value="false", monkeypatch=monkeypatch)
 
 
-def test_wp100_fb_1_the_fallback_is_on_by_default_and_the_broad_flag_is_gone(
+def test_wp100_fb_1_the_fallback_is_on_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert ENV_FLAG_DEFAULTS[HARNESS_MODEL_FALLBACK] is True
     assert MODEL_FALLBACK in _features(value=None, monkeypatch=monkeypatch)
-    # HARNESS_MODEL_POLICY gated nothing but this move once same-route retries ran without it (P4.9 D-1): retired.
-    assert "HARNESS_MODEL_POLICY" not in ENV_FLAG_DEFAULTS

@@ -154,22 +154,6 @@ class TestConversationalBurst:
         assert b2.aggregated_text == "a\n\nb"
 
 
-class TestProcessingContextDataclass:
-    def test_fields(self):
-        from app.connectors.sources.slack.individual.connector import ProcessingContext, RateLimiter
-
-        rl = RateLimiter()
-        ctx = ProcessingContext(
-            channel_id="C1",
-            channel_groups_map={"C1": "rg1"},
-            user_id_to_email={"U1": "a@b.com"},
-            user_id_to_name={"U1": "Alice"},
-            channel_id_to_name={"C1": "general"},
-            rate_limiter=rl,
-        )
-        assert ctx.channel_id == "C1"
-
-
 class TestDeferredThread:
     def test_construct(self):
         from app.connectors.sources.slack.individual.connector import (
@@ -2657,22 +2641,6 @@ class TestIsEdited:
         c = _make_connector()
         assert c._is_edited({"edited": {}}) is True
         assert c._is_edited({}) is False
-
-
-class TestCreateConnector:
-    @pytest.mark.asyncio
-    async def test_create_connector(self):
-        from app.connectors.sources.slack.individual.connector import SlackIndividualConnector
-
-        with _patch_base_connector_init():
-            processor = MagicMock()
-            processor.org_id = "org-1"
-            conn = await SlackIndividualConnector.create_connector(
-                MagicMock(), MagicMock(), MagicMock(), "cid2",
-                "personal", "user-1",
-                data_entities_processor=processor,
-            )
-        assert isinstance(conn, SlackIndividualConnector)
 
 
 class TestSlackIndividualCoverageBoost:

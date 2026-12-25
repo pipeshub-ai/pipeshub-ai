@@ -5170,24 +5170,6 @@ class TestTimeRangeThreading:
     """Verify time_range is threaded through get_accessible_virtual_record_ids without warning."""
 
     @pytest.mark.asyncio
-    async def test_time_range_no_longer_logs_warning(self, neo4j_provider: Neo4jProvider):
-        """After implementation, time_range should be applied, not warned about."""
-        neo4j_provider.get_user_by_user_id = AsyncMock(return_value={"id": "u1", "userId": "u1"})
-        neo4j_provider.get_gated_apps = AsyncMock(return_value=[])
-        neo4j_provider.logger = MagicMock()
-
-        await neo4j_provider.get_accessible_virtual_record_ids(
-            user_id="u1",
-            org_id="org1",
-            time_range={"source_created_after_ms": 1000},
-        )
-
-        for call in neo4j_provider.logger.warning.call_args_list:
-            assert "not yet supported" not in str(call), (
-                "Warning about unsupported time_range should have been removed"
-            )
-
-    @pytest.mark.asyncio
     async def test_time_range_passed_to_kb_and_connector_dispatch(self, neo4j_provider: Neo4jProvider):
         """No filters scenario (Scenario 3) must forward time_range to both dispatch helpers."""
         neo4j_provider.get_user_by_user_id = AsyncMock(

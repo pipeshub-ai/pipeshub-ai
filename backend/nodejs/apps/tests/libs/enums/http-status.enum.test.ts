@@ -151,12 +151,6 @@ describe('HTTP_STATUS', () => {
       expect(Object.keys(HTTP_STATUS)).to.have.members(expectedKeys);
     });
 
-    it('should have all values as numbers', () => {
-      Object.values(HTTP_STATUS).forEach((value) => {
-        expect(value).to.be.a('number');
-      });
-    });
-
     it('should have no duplicate values', () => {
       const values = Object.values(HTTP_STATUS);
       const uniqueValues = new Set(values);

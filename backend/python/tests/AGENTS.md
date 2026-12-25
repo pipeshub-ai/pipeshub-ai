@@ -73,7 +73,7 @@ flowchart LR
 
 | Marker | Runs where |
 | --- | --- |
-| none | Unit shards on every pull request, under `--timeout=60` |
+| none | Unit shards on every pull request, under `--timeout=60`, except the paths in `RUNS_ELSEWHERE` (README, "What no shard runs") |
 | `integration` | Needs services, skips without them; `backend-matrix.yml` runs `-m integration` on real servers and fails on a skip |
 | `docker` | The `sandbox-live` job in `unit-test.yml` (`pytest -m docker`); skips elsewhere |
 | `stress` | Skipped unless `-m stress` or `RUN_STRESS_TESTS=1` (`conftest.py`); `stress-nightly.yml` |

@@ -252,11 +252,6 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
 
   for (const { name, factory, expectedPath, expectedMethod, params, hasBody } of handlers) {
     describe(name, () => {
-      it('should return a handler function', () => {
-        const handler = inRequestOrg(factory(createMockAppConfig(), testControlPlane()))
-        expect(handler).to.be.a('function')
-      })
-
       it('should call next with UnauthorizedError when userId is missing', async () => {
         const handler = inRequestOrg(factory(createMockAppConfig(), testControlPlane()))
         const req = createMockRequest({ user: {}, params })

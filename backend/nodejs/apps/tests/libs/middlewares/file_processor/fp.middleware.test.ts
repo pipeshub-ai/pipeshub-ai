@@ -54,66 +54,15 @@ describe('FileUploadMiddleware', () => {
   })
 
   // -----------------------------------------------------------------------
-  // Constructor
-  // -----------------------------------------------------------------------
-  describe('Constructor', () => {
-    it('should create instance with default options merged with provided options', () => {
-      const middleware = new FileUploadMiddleware({
-        allowedMimeTypes: ['application/pdf'],
-      })
-      expect(middleware).to.be.instanceOf(FileUploadMiddleware)
-    })
-
-    it('should create instance with custom options', () => {
-      const middleware = new FileUploadMiddleware({
-        allowedMimeTypes: ['image/png', 'image/jpeg'],
-        maxFileSize: 1024 * 1024 * 10,
-        maxFiles: 5,
-        fileFieldName: 'images',
-        validateFileContent: true,
-      })
-      expect(middleware).to.be.instanceOf(FileUploadMiddleware)
-    })
-  })
 
   // -----------------------------------------------------------------------
-  // singleFileUpload
-  // -----------------------------------------------------------------------
-  describe('singleFileUpload', () => {
-    it('should return a middleware function', () => {
-      const middleware = new FileUploadMiddleware({
-        allowedMimeTypes: ['application/json'],
-      })
-      const handler = middleware.singleFileUpload()
-      expect(handler).to.be.a('function')
-    })
-  })
 
   // -----------------------------------------------------------------------
-  // multipleFileUpload
-  // -----------------------------------------------------------------------
-  describe('multipleFileUpload', () => {
-    it('should return a middleware function', () => {
-      const middleware = new FileUploadMiddleware({
-        allowedMimeTypes: ['application/json'],
-        maxFiles: 3,
-      })
-      const handler = middleware.multipleFileUpload()
-      expect(handler).to.be.a('function')
-    })
-  })
 
   // -----------------------------------------------------------------------
   // validateJSONContent
   // -----------------------------------------------------------------------
   describe('validateJSONContent', () => {
-    it('should return a middleware function', () => {
-      const middleware = new FileUploadMiddleware({
-        allowedMimeTypes: ['application/json'],
-      })
-      const handler = middleware.validateJSONContent()
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next() when no files are present', () => {
       const middleware = new FileUploadMiddleware({

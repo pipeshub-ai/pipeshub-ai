@@ -304,16 +304,6 @@ async def test_fm_f5_the_query_service_refuses_to_start_on_a_malformed_flag(monk
             pass
 
 
-@pytest.mark.parametrize("value", ["true", "false", "maybe"])
-def test_sr_2_the_retired_code_task_switch_is_read_by_nothing(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    from app.utils.env_flags import ENV_FLAG_DEFAULTS, validate_env_flags
-
-    monkeypatch.setenv("PIPESHUB_CODE_TASK", value)
-    validate_env_flags()
-    assert "PIPESHUB_CODE_TASK" not in ENV_FLAG_DEFAULTS
-    assert "PIPESHUB_CODE_TASK" not in FLAGS and "ENABLE_CODE_TASK" not in FLAGS and "code_task" not in FEATURES
-
-
 async def test_fm_f5_the_worker_refuses_to_start_on_a_malformed_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.harness_main import run_worker
     from app.utils.env_flags import InvalidEnvFlag

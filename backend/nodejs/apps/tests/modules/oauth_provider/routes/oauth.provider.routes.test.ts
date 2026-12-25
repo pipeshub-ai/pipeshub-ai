@@ -33,9 +33,6 @@ describe('OAuth Provider Routes', () => {
   afterEach(() => { sinon.restore() })
 
   describe('createOAuthProviderRouter', () => {
-    it('should be a function', () => {
-      expect(createOAuthProviderRouter).to.be.a('function')
-    })
 
     it('should create a router when given a valid container', () => {
       const router = createOAuthProviderRouter(buildContainer() as any)

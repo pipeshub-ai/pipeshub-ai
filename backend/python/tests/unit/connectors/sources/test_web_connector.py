@@ -140,15 +140,6 @@ class TestFetchStrategy:
         headers = build_stealth_headers("https://example.com", extra={"X-Custom": "value"})
         assert headers["X-Custom"] == "value"
 
-    def test_fetch_response_dataclass(self):
-        resp = FetchResponse(
-            status_code=200, content_bytes=b"<html>test</html>",
-            headers={"Content-Type": "text/html"},
-            final_url="https://example.com", strategy="aiohttp",
-        )
-        assert resp.status_code == 200
-        assert resp.strategy == "aiohttp"
-
 
 # ===================================================================
 # Configuration
@@ -865,18 +856,6 @@ class TestWebConnectorConstants:
         assert 429 in RETRYABLE_STATUS_CODES
         assert 403 in RETRYABLE_STATUS_CODES
         assert 503 in RETRYABLE_STATUS_CODES
-
-    def test_max_retries(self):
-        assert MAX_RETRIES == 2
-
-    def test_retry_url_dataclass(self):
-        retry = RetryUrl(
-            url="https://example.com/page", status=Status.PENDING,
-            status_code=429, retries=1, last_attempted=1000, depth=2,
-            referer="https://example.com",
-        )
-        assert retry.retries == 1
-        assert retry.depth == 2
 
     def test_record_update_dataclass(self):
         update = RecordUpdate(
@@ -2319,11 +2298,6 @@ class TestNormalizeUrlFullCoverage:
         result = connector._normalize_url("https://example.com/page?a=1")
         assert "?a=1" in result
 
-    def test_handles_invalid_url(self):
-        connector = _make_connector_fullcov()
-        result = connector._normalize_url("")
-        assert isinstance(result, str)
-
 
 class TestEnsureTrailingSlashFullCoverage:
     def test_with_query_params_unchanged(self):
@@ -3042,21 +3016,6 @@ class TestRunSyncSitemap:
         connector.process_retry_urls = AsyncMock()
         await connector.run_sync()
         connector.process_retry_urls.assert_awaited_once()
-
-
-class TestCreateConnectorFactory:
-    @pytest.mark.asyncio
-    async def test_create_connector(self):
-        processor = MagicMock()
-        processor.org_id = "org-1"
-        logger = MagicMock()
-        dsp = MagicMock()
-        cs = AsyncMock()
-        conn = await WebConnector.create_connector(
-            logger, dsp, cs, "wc-factory", "team", "test-user-id",
-            data_entities_processor=processor,
-        )
-        assert isinstance(conn, WebConnector)
 
 
 # ---------------------------------------------------------------------------

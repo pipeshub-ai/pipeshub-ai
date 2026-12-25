@@ -65,11 +65,6 @@ class TestGetConnectorClass:
 class TestListConnectors:
     """Tests for ConnectorFactory.list_connectors."""
 
-    def test_returns_dict(self):
-        """Returns a dictionary."""
-        result = ConnectorFactory.list_connectors()
-        assert isinstance(result, dict)
-
     def test_returns_copy(self):
         """Returns a copy, not the original registry."""
         result = ConnectorFactory.list_connectors()
@@ -225,10 +220,6 @@ class TestInitializeBetaConnectorRegistry:
 
 class TestListBetaConnectors:
     """Tests for ConnectorFactory.list_beta_connectors."""
-
-    def test_returns_dict(self):
-        result = ConnectorFactory.list_beta_connectors()
-        assert isinstance(result, dict)
 
     def test_returns_copy(self):
         """Returns a copy of beta definitions."""

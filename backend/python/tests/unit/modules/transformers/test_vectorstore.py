@@ -2502,13 +2502,6 @@ class TestProcessDocumentChunksRemoteFailure:
 # spaCy component
 # ===================================================================
 
-class TestSplitIntoSentencesExists:
-    """split_into_sentences is defined and importable from text_splitting."""
-
-    def test_function_exists(self):
-        from app.modules.parsers.text_splitting import split_into_sentences
-        assert callable(split_into_sentences)
-
 
 # ===================================================================
 # get_embedding_model_instance — model_name fallback to unknown (lines 372-373)

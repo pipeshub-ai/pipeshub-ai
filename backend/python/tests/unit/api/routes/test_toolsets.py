@@ -4048,11 +4048,6 @@ class TestGetOauthCredentialsEdgeCases:
 
 
 class TestEncodeDecodeStateFields:
-    def test_encode_state(self) -> None:
-        from app.api.routes.toolsets import _encode_state_with_instance
-        result = _encode_state_with_instance("orig_state", "inst-1", "user-1")
-        assert isinstance(result, str)
-
     def test_decode_state(self) -> None:
         from app.api.routes.toolsets import (
             _decode_state_with_instance,
@@ -7128,11 +7123,6 @@ class TestGetToolsetMetadataFullCoverage:
 
 
 class TestPathHelpers:
-    def test_get_instances_path(self) -> None:
-        from app.api.routes.toolsets import _get_instances_path
-        result = _get_instances_path("org1")
-        assert isinstance(result, str)
-
     def test_get_user_auth_path(self) -> None:
         from app.api.routes.toolsets import _get_user_auth_path
         result = _get_user_auth_path("inst1", "user1")

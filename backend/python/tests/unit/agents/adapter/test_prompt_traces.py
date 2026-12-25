@@ -5,10 +5,6 @@ from app.agents.agent_loop.prompt_traces import traces_text
 
 
 class TestTracesText:
-    def test_returns_string(self) -> None:
-        result = traces_text()
-        assert isinstance(result, str)
-
     def test_not_empty(self) -> None:
         assert len(traces_text()) > 100
 

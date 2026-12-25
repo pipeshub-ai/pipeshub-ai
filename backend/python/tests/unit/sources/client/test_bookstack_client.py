@@ -37,14 +37,6 @@ BASE_URL = "https://bookstack.example.com"
 
 
 class TestBookStackResponse:
-    def test_success(self):
-        resp = BookStackResponse(success=True, data={"key": "val"})
-        assert resp.success is True
-
-    def test_error(self):
-        resp = BookStackResponse(success=False, error="oops")
-        assert resp.error == "oops"
-
     def test_to_dict(self):
         resp = BookStackResponse(success=True, data={"k": "v"})
         d = resp.to_dict()

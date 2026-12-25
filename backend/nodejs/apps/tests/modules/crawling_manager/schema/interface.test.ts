@@ -87,15 +87,4 @@ describe('crawling_manager/schema/interface', () => {
       expect(isOnceCrawlingSchedule(schedule)).to.be.false
     })
   })
-
-  describe('module exports', () => {
-    it('should export all type guard functions', () => {
-      expect(isCustomCrawlingSchedule).to.be.a('function')
-      expect(isWeeklyCrawlingSchedule).to.be.a('function')
-      expect(isDailyCrawlingSchedule).to.be.a('function')
-      expect(isHourlyCrawlingSchedule).to.be.a('function')
-      expect(isMonthlyCrawlingSchedule).to.be.a('function')
-      expect(isOnceCrawlingSchedule).to.be.a('function')
-    })
-  })
 })

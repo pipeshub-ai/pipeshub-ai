@@ -533,10 +533,6 @@ describe('Enterprise Search Controller', () => {
   // -----------------------------------------------------------------------
 
   describe('createConversation', () => {
-    it('should return a handler function', () => {
-      const handler = createConversation(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should pass BadRequestError to next when user is missing and body has no query', async () => {
       const handler = createConversation(createMockAppConfig(), turnDeps())
@@ -758,10 +754,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('streamChat', () => {
-    it('should return a handler function', () => {
-      const handler = streamChat(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when query is missing', async () => {
       const handler = streamChat(createMockAppConfig(), turnDeps())
@@ -1054,10 +1046,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('streamChatInternal', () => {
-    it('should return a handler function', () => {
-      const handler = streamChatInternal(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next with error when hydration fails (no email)', async () => {
       const handler = streamChatInternal(createMockAppConfig(), turnDeps())
@@ -1078,10 +1066,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('addMessage', () => {
-    it('should return a handler function', () => {
-      const handler = addMessage(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next with error when conversationId is missing', async () => {
       const handler = addMessage(createMockAppConfig(), turnDeps())
@@ -1218,10 +1202,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('addMessageStream', () => {
-    it('should return a handler function', () => {
-      const handler = addMessageStream(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when query is missing', async () => {
       const handler = addMessageStream(createMockAppConfig(), turnDeps())
@@ -1377,10 +1357,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('addMessageStreamInternal', () => {
-    it('should return a handler function', () => {
-      const handler = addMessageStreamInternal(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when hydration fails', async () => {
       const handler = addMessageStreamInternal(createMockAppConfig(), turnDeps())
@@ -2067,11 +2043,6 @@ describe('Enterprise Search Controller', () => {
       sinon.stub(Notifications, 'create').resolves({ toObject: () => ({}) } as any)
     })
 
-    it('should return a handler function', () => {
-      const handler = shareConversationById(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
-
     it('should call next with BadRequestError when userIds is missing', async () => {
       const handler = shareConversationById(createMockAppConfig())
       const req = createMockRequest({
@@ -2280,11 +2251,6 @@ describe('Enterprise Search Controller', () => {
       })
       expect(next.called).to.be.false
       expect(res.status.calledWith(200)).to.be.true
-    })
-
-    it('should return a handler function', () => {
-      const handler = shareConversationById(createMockAppConfig())
-      expect(handler).to.be.a('function')
     })
 
     it('should call next with BadRequestError when userIds is missing', async () => {
@@ -3053,10 +3019,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('regenerateAnswers', () => {
-    it('should return a handler function', () => {
-      const handler = regenerateAnswers(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should set SSE headers and handle stream', async () => {
       const handler = regenerateAnswers(createMockAppConfig(), turnDeps())
@@ -3100,10 +3062,6 @@ describe('Enterprise Search Controller', () => {
   // Search
   // -----------------------------------------------------------------------
   describe('search', () => {
-    it('should return a handler function', () => {
-      const handler = search(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should perform search and return 200 on happy path', async () => {
       const handler = search(createMockAppConfig())
@@ -3810,10 +3768,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('shareSearch', () => {
-    it('should return a handler function', () => {
-      const handler = shareSearch(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next for invalid access level', async () => {
       const handler = shareSearch(createMockAppConfig())
@@ -3877,10 +3831,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('unshareSearch', () => {
-    it('should return a handler function', () => {
-      const handler = unshareSearch(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should unshare search successfully', async () => {
       const handler = unshareSearch(createMockAppConfig())
@@ -4193,10 +4143,6 @@ describe('Enterprise Search Controller', () => {
   // Agents
   // -----------------------------------------------------------------------
   describe('createAgent', () => {
-    it('should return a handler function', () => {
-      const handler = createAgent(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should create agent successfully', async () => {
       const handler = createAgent(createMockAppConfig())
@@ -4286,10 +4232,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('getAgent', () => {
-    it('should return a handler function', () => {
-      const handler = getAgent(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should get agent successfully', async () => {
       const handler = getAgent(createMockAppConfig())
@@ -4334,10 +4276,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('listAgents', () => {
-    it('should return a handler function', () => {
-      const handler = listAgents(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should list agents successfully', async () => {
       const handler = listAgents(createMockAppConfig())
@@ -4468,10 +4406,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('updateAgent', () => {
-    it('should return a handler function', () => {
-      const handler = updateAgent(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should update agent successfully', async () => {
       const handler = updateAgent(createMockAppConfig())
@@ -4541,10 +4475,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('deleteAgent', () => {
-    it('should return a handler function', () => {
-      const handler = deleteAgent(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should delete agent successfully', async () => {
       const handler = deleteAgent(createMockAppConfig())
@@ -4595,10 +4525,6 @@ describe('Enterprise Search Controller', () => {
   // Agent Conversations
   // -----------------------------------------------------------------------
   describe('createAgentConversation', () => {
-    it('should return a handler function', () => {
-      const handler = createAgentConversation(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should pass BadRequestError to next when query is missing', async () => {
       const handler = createAgentConversation(createMockAppConfig(), turnDeps())
@@ -4706,10 +4632,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('streamAgentConversationInternal', () => {
-    it('should return a handler function', () => {
-      const handler = streamAgentConversationInternal(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when hydration fails', async () => {
       const handler = streamAgentConversationInternal(createMockAppConfig(), turnDeps())
@@ -4732,10 +4654,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('addMessageStreamToAgentConversation', () => {
-    it('should return a handler function', () => {
-      const handler = addMessageStreamToAgentConversation(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when query is missing', async () => {
       const handler = addMessageStreamToAgentConversation(createMockAppConfig(), turnDeps())
@@ -4832,10 +4750,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('addMessageStreamToAgentConversationInternal', () => {
-    it('should return a handler function', () => {
-      const handler = addMessageStreamToAgentConversationInternal(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when hydration fails', async () => {
       const handler = addMessageStreamToAgentConversationInternal(createMockAppConfig(), turnDeps())
@@ -4858,10 +4772,6 @@ describe('Enterprise Search Controller', () => {
   })
 
   describe('regenerateAgentAnswers', () => {
-    it('should return a handler function', () => {
-      const handler = regenerateAgentAnswers(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should set SSE headers and handle stream', async () => {
       const handler = regenerateAgentAnswers(createMockAppConfig(), turnDeps())
@@ -7529,10 +7439,6 @@ describe('Enterprise Search Controller', () => {
   // streamAgentConversation (previously untested)
   // -----------------------------------------------------------------------
   describe('streamAgentConversation', () => {
-    it('should return a handler function', () => {
-      const handler = streamAgentConversation(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when query is missing', async () => {
       const handler = streamAgentConversation(createMockAppConfig(), turnDeps())
@@ -7987,10 +7893,6 @@ describe('Enterprise Search Controller', () => {
   // addMessageToAgentConversation (previously untested)
   // -----------------------------------------------------------------------
   describe('addMessageToAgentConversation', () => {
-    it('should return a handler function', () => {
-      const handler = addMessageToAgentConversation(createMockAppConfig(), turnDeps())
-      expect(handler).to.be.a('function')
-    })
 
     it('should pass BadRequestError to next when query is missing', async () => {
       const handler = addMessageToAgentConversation(createMockAppConfig(), turnDeps())

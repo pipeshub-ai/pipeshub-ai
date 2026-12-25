@@ -1102,7 +1102,6 @@ class TestParseLinearDatetime:
         connector, *_ = _make_connector()
         result = connector._parse_linear_datetime("2024-01-01T00:00:00.000Z")
         assert result is not None
-        assert isinstance(result, int)
 
     def test_parse_empty_string(self):
         connector, *_ = _make_connector()

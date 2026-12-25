@@ -37,28 +37,6 @@ describe('ConfigurationManagerServiceCommand', () => {
     } as unknown as Response
   }
 
-  describe('constructor', () => {
-    it('should create an instance with all options', () => {
-      const cmd = new ConfigurationManagerServiceCommand({
-        uri: 'http://cm.local/config',
-        method: HttpMethod.GET,
-        headers: { authorization: 'Bearer tok' },
-        queryParams: { key: 'val' },
-        body: { setting: 'value' },
-      })
-      expect(cmd).to.be.instanceOf(ConfigurationManagerServiceCommand)
-    })
-
-    it('should create an instance with minimal options', () => {
-      const cmd = new ConfigurationManagerServiceCommand({
-        uri: 'http://cm.local/config',
-        method: HttpMethod.GET,
-        headers: {},
-      })
-      expect(cmd).to.be.instanceOf(ConfigurationManagerServiceCommand)
-    })
-  })
-
   describe('execute', () => {
     it('should return structured response with statusCode, data, and msg on success', async () => {
       const responseData = { config: { key: 'value' } }

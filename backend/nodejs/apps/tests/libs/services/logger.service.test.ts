@@ -73,28 +73,15 @@ describe('Logger', () => {
   });
 
   describe('constructor', () => {
-    it('should create a new Logger instance', () => {
-      const logger = new Logger({ service: 'test-service' });
-      expect(logger).to.be.instanceOf(Logger);
-    });
 
     it('returns one logger per service name', () => {
       const logger1 = new Logger({ service: 'service1' });
       expect(new Logger({ service: 'service1' })).to.equal(logger1);
       expect(new Logger({ service: 'service2' })).to.not.equal(logger1);
     });
-
-    it('should use default service name when not provided', () => {
-      const logger = new Logger();
-      expect(logger).to.be.instanceOf(Logger);
-    });
   });
 
   describe('getInstance', () => {
-    it('should create instance if none exists', () => {
-      const logger = Logger.getInstance({ service: 'test' });
-      expect(logger).to.be.instanceOf(Logger);
-    });
 
     it('should return existing instance', () => {
       const logger1 = Logger.getInstance({ service: 'test' });

@@ -5,7 +5,6 @@ import { CrawlingManagerContainer } from '../../../../src/modules/crawling_manag
 import { Container } from 'inversify'
 import { setupCrawlingDependencies } from '../../../../src/modules/crawling_manager/container/cm_container';
 import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
-import { SyncEventProducer } from '../../../../src/modules/knowledge_base/services/sync_events.service'
 import { CrawlingWorkerService } from '../../../../src/modules/crawling_manager/services/crawling_worker'
 import { CrawlingSchedulerService } from '../../../../src/modules/crawling_manager/services/crawling_service'
 import { ConnectorsCrawlingService } from '../../../../src/modules/crawling_manager/services/connectors/connectors'
@@ -15,24 +14,6 @@ import * as messageBrokerFactory from '../../../../src/libs/services/message-bro
 describe('CrawlingManagerContainer', () => {
   afterEach(() => {
     sinon.restore()
-  })
-
-  it('should be importable', () => {
-    expect(CrawlingManagerContainer).to.be.a('function')
-  })
-
-  describe('static methods', () => {
-    it('should have initialize static method', () => {
-      expect(CrawlingManagerContainer.initialize).to.be.a('function')
-    })
-
-    it('should have getInstance static method', () => {
-      expect(CrawlingManagerContainer.getInstance).to.be.a('function')
-    })
-
-    it('should have dispose static method', () => {
-      expect(CrawlingManagerContainer.dispose).to.be.a('function')
-    })
   })
 
   describe('getInstance', () => {
@@ -219,50 +200,6 @@ describe('CrawlingManagerContainer - coverage', () => {
   })
 
   describe('initialize', () => {
-    it('should create container with all bindings when services initialize successfully', async () => {
-      const mockKvStore = {
-        connect: sinon.stub().resolves(),
-        disconnect: sinon.stub().resolves(),
-        isConnected: sinon.stub().returns(true),
-      }
-      sinon.stub(KeyValueStoreService, 'getInstance').returns(mockKvStore as any)
-
-      const mockSyncProducer = {
-        start: sinon.stub().resolves(),
-        stop: sinon.stub().resolves(),
-        isConnected: sinon.stub().returns(true),
-        disconnect: sinon.stub().resolves(),
-      }
-      sinon.stub(SyncEventProducer.prototype, 'start').callsFake(async function (this: any) {
-        // no-op
-      })
-
-      const cmConfig = {
-        host: 'localhost',
-        port: 2379,
-        storeType: 'etcd' as const,
-        algorithm: 'aes-256-cbc',
-        secretKey: 'test-secret-key-32-chars-long!!',
-      }
-
-      const appConfig = {
-        redis: { host: 'localhost', port: 6379, username: '', password: '', db: 0 },
-        jwtSecret: 'test-jwt-secret',
-        scopedJwtSecret: 'test-scoped-jwt-secret',
-        kafka: { brokers: ['localhost:9092'], clientId: 'test' },
-      } as any
-
-      // We need to stub the CrawlingWorkerService so the container.get works
-      // The container.get<CrawlingWorkerService> will fail if inversify can't resolve it,
-      // so we test that the container creation + bindings work
-      try {
-        await CrawlingManagerContainer.initialize(cmConfig as any, appConfig)
-      } catch (error: any) {
-        // Expected - CrawlingWorkerService has dependencies that can't resolve in test
-        // But we verify that the method attempts initialization
-        expect(error).to.exist
-      }
-    })
 
     it('should propagate errors from initializeServices', async () => {
       const mockKvStore = {

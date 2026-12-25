@@ -55,10 +55,6 @@ class TestClickUpAuthType:
 
 
 class TestClickUpResponse:
-    def test_success(self):
-        resp = ClickUpResponse(success=True, data={"key": "val"})
-        assert resp.success is True
-
     def test_to_dict(self):
         resp = ClickUpResponse(success=True, data={"key": "val"})
         d = resp.to_dict()
@@ -80,10 +76,6 @@ class TestClickUpResponse:
         j = resp.to_json()
         parsed = json.loads(j)
         assert parsed["data"] == base64.b64encode(b"binary").decode("utf-8")
-
-    def test_error_response(self):
-        resp = ClickUpResponse(success=False, error="oops")
-        assert resp.error == "oops"
 
     def test_defaults(self):
         resp = ClickUpResponse(success=True)

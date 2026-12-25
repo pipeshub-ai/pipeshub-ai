@@ -147,11 +147,6 @@ class TestGetMimetypeEnumForBoxExtended:
         result = get_mimetype_enum_for_box("file")
         assert result == MimeTypes.BIN
 
-    def test_docx_file(self):
-        result = get_mimetype_enum_for_box("file", "document.docx")
-        # docx maps to application/vnd.openxmlformats-officedocument.wordprocessingml.document
-        assert result is not None
-
 
 # ===========================================================================
 # _parse_box_timestamp

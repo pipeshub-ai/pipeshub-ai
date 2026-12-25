@@ -23,13 +23,6 @@ class TestMDXParserInit:
         assert "AccordionGroup" in parser.allowed_tags
         assert "Accordion" in parser.allowed_tags
 
-    def test_patterns_are_strings(self, parser):
-        assert isinstance(parser.jsx_block_pattern, str)
-        assert isinstance(parser.self_closing_pattern, str)
-        assert isinstance(parser.orphan_closing_tag_pattern, str)
-        assert isinstance(parser.extra_newlines_pattern, str)
-        assert isinstance(parser.accordion_tag_with_title_pattern, str)
-
 
 # ---------------------------------------------------------------------------
 # Accordion handling
@@ -261,7 +254,3 @@ class TestUTF8Encoding:
         text = result.decode("utf-8")
         assert "\u00e9\u00e8\u00ea" in text
         assert "\u4e16\u754c" in text
-
-    def test_output_is_bytes(self, parser):
-        result = parser.convert_mdx_to_md(b"some text")
-        assert isinstance(result, bytes)

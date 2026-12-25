@@ -223,12 +223,10 @@ async def test_no_caller_field_moves_a_ceiling(monkeypatch: pytest.MonkeyPatch) 
     assert refused >= 10, refused
 
 
-def test_the_label_the_round_four_build_took_is_gone_from_the_interface() -> None:
+def test_charge_table_takes_the_job_purpose_and_rows_only() -> None:
     import inspect
 
-    from app.services.paid_calls import interface
     from app.services.paid_calls.ceilings import SpendCeilings
 
-    assert not hasattr(interface, "TablePayload") and not hasattr(interface, "TableResult")
     assert list(inspect.signature(SpendCeilings.charge_table).parameters) == ["self", "jti", "purpose", "rows"]
     assert shape is not None

@@ -84,7 +84,8 @@ def test_workers_start_after_the_connector_is_healthy_and_node_is_pointed_at_the
     code, lines, out = _run(tmp_path, "2")
     assert code == -1, out
     assert _kh_read_starts(lines) == ["2|kh_read|||6"]
-    assert lines[0] == "start node KH_READ_BACKEND=http://localhost:8089"
+    # Anywhere in the log: Node writes its line from a process of its own, so a health check's line can come first.
+    assert "start node KH_READ_BACKEND=http://localhost:8089" in lines
     connector_healthy = next(i for i, ln in enumerate(lines) if ln.startswith("healthy") and "8088/health" in ln)
     kh_read = next(i for i, ln in enumerate(lines) if ln.startswith("start kh_read"))
     assert kh_read > connector_healthy

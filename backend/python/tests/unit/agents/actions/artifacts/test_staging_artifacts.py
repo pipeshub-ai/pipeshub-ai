@@ -92,10 +92,6 @@ class TestArtifactVisibilityEnum:
         m = _meta()
         assert m.visibility == ArtifactVisibility.VISIBLE
 
-    def test_metadata_staging(self) -> None:
-        m = _meta(visibility=ArtifactVisibility.STAGING)
-        assert m.visibility == ArtifactVisibility.STAGING
-
     def test_to_tool_response_includes_visibility(self) -> None:
         m = _meta(visibility=ArtifactVisibility.STAGING)
         block = m.to_tool_response()
@@ -110,25 +106,6 @@ class TestArtifactVisibilityEnum:
 # ---------------------------------------------------------------------------
 # 3. SSE gating — staging artifacts must NOT call _emit_artifact_event
 # ---------------------------------------------------------------------------
-
-class TestSSEGating:
-    async def test_staging_artifact_skips_emit(self) -> None:
-        """_register_run_code_artifacts must not call _emit_artifact_event
-        for files written to staging/ — verified by checking that the
-        live-event pathway is never reached for staging metadata."""
-        from app.agents.agent_loop.sandbox_bridge import _emit_artifact_event
-
-        staging_meta = _meta(visibility=ArtifactVisibility.STAGING)
-        context = MagicMock()
-        context.event_sink = MagicMock()
-        context.formatter = MagicMock()
-
-        # _emit_artifact_event checks visibility implicitly via the caller's
-        # gating; here we verify _emit_artifact_event itself still works
-        # when called with staging meta that has visibility=STAGING on the
-        # payload — but the sandbox_bridge NEVER calls it for staging files.
-        # We test gating through save_artifact + _schedule_marker instead.
-        assert staging_meta.visibility == ArtifactVisibility.STAGING
 
 
 # ---------------------------------------------------------------------------

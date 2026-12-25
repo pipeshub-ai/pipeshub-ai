@@ -98,10 +98,6 @@ describe('Rate Limit Middleware', () => {
   // createGlobalRateLimiter
   // -----------------------------------------------------------------------
   describe('createGlobalRateLimiter', () => {
-    it('should return a function (RequestHandler)', () => {
-      const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 100)
-      expect(limiter).to.be.a('function')
-    })
 
     it('should allow requests within the rate limit', (done) => {
       const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 100)
@@ -159,10 +155,6 @@ describe('Rate Limit Middleware', () => {
   // createOAuthClientRateLimiter
   // -----------------------------------------------------------------------
   describe('createOAuthClientRateLimiter', () => {
-    it('should return a function (RequestHandler)', () => {
-      const limiter = createOAuthClientRateLimiter(loggerStub as unknown as Logger, 10)
-      expect(limiter).to.be.a('function')
-    })
 
     it('should allow requests within the rate limit', (done) => {
       const limiter = createOAuthClientRateLimiter(loggerStub as unknown as Logger, 10)

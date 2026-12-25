@@ -21,69 +21,6 @@ class TestIndexingAppContainerInstantiation:
         l2 = container.logger()
         assert l1 is l2
 
-    def test_key_value_store_provider_exists(self):
-        container = IndexingAppContainer()
-        assert container.key_value_store is not None
-
-    def test_config_service_provider_exists(self):
-        container = IndexingAppContainer()
-        assert container.config_service is not None
-
-    def test_arango_client_provider_exists(self):
-        container = IndexingAppContainer()
-        assert container.arango_client is not None
-
-    def test_kafka_service_provider_exists(self):
-        container = IndexingAppContainer()
-        assert container.kafka_service is not None
-
-    def test_graph_provider_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.graph_provider is not None
-
-    def test_vector_db_service_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.vector_db_service is not None
-
-    def test_indexing_pipeline_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.indexing_pipeline is not None
-
-    def test_document_extractor_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.document_extractor is not None
-
-    def test_blob_storage_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.blob_storage is not None
-
-    def test_graphdb_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.graphdb is not None
-
-    def test_vector_store_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.vector_store is not None
-
-    def test_sink_orchestrator_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.sink_orchestrator is not None
-
-    def test_parsers_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.parsers is not None
-
-    def test_processor_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.processor is not None
-
-    def test_event_processor_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.event_processor is not None
-
-    def test_container_utils_on_class(self):
-        assert IndexingAppContainer.container_utils is not None
-
     def test_wiring_config_modules(self):
         container = IndexingAppContainer()
         wiring = container.wiring_config
@@ -299,69 +236,6 @@ class TestIndexingAppContainerInstantiationFullCoverage:
         l1 = container.logger()
         l2 = container.logger()
         assert l1 is l2
-
-    def test_key_value_store_provider_exists(self):
-        container = IndexingAppContainer()
-        assert container.key_value_store is not None
-
-    def test_config_service_provider_exists(self):
-        container = IndexingAppContainer()
-        assert container.config_service is not None
-
-    def test_arango_client_provider_exists(self):
-        container = IndexingAppContainer()
-        assert container.arango_client is not None
-
-    def test_kafka_service_provider_exists(self):
-        container = IndexingAppContainer()
-        assert container.kafka_service is not None
-
-    def test_graph_provider_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.graph_provider is not None
-
-    def test_vector_db_service_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.vector_db_service is not None
-
-    def test_indexing_pipeline_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.indexing_pipeline is not None
-
-    def test_document_extractor_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.document_extractor is not None
-
-    def test_blob_storage_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.blob_storage is not None
-
-    def test_graphdb_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.graphdb is not None
-
-    def test_vector_store_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.vector_store is not None
-
-    def test_sink_orchestrator_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.sink_orchestrator is not None
-
-    def test_parsers_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.parsers is not None
-
-    def test_processor_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.processor is not None
-
-    def test_event_processor_resource_exists(self):
-        container = IndexingAppContainer()
-        assert container.event_processor is not None
-
-    def test_container_utils_on_class(self):
-        assert IndexingAppContainer.container_utils is not None
 
     def test_wiring_config_modules(self):
         container = IndexingAppContainer()

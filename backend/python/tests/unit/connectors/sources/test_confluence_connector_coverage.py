@@ -29,7 +29,6 @@ from app.models.entities import (
     AppUser,
     AppUserGroup,
     CommentRecord,
-    FileRecord,
     Record,
     RecordGroup,
     RecordGroupType,
@@ -907,13 +906,6 @@ class TestRunIncrementalSync:
 # ===========================================================================
 
 
-class TestHandleWebhookNotification:
-    @pytest.mark.asyncio
-    async def test_no_op(self):
-        c = _conn()
-        await c.handle_webhook_notification({})
-
-
 # ===========================================================================
 # get_filter_options
 # ===========================================================================
@@ -1634,26 +1626,6 @@ class TestSyncUserGroups:
 # ===========================================================================
 # _fetch_attachment_content
 # ===========================================================================
-class TestFetchAttachmentContent:
-    @pytest.mark.asyncio
-    async def test_no_parent_page_id(self):
-        c = _conn()
-        record = MagicMock(spec=FileRecord)
-        record.parent_node_id = None
-        record.record_name = "file.pdf"
-        result = c._fetch_attachment_content(record)
-        # should be an async generator even with error
-        assert result is not None
-
-    @pytest.mark.asyncio
-    async def test_no_client(self):
-        c = _conn()
-        c.data_source = None
-        record = MagicMock(spec=FileRecord)
-        record.parent_node_id = "page-1"
-        record.record_name = "file.pdf"
-        result = c._fetch_attachment_content(record)
-        assert result is not None
 
 
 # ===========================================================================

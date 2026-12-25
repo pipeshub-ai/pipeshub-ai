@@ -23,13 +23,6 @@ describe('IamService', () => {
     sinon.restore();
   });
 
-  describe('constructor', () => {
-    it('should create an instance with the provided config', () => {
-      const service = new IamService(mockConfig);
-      expect(service).to.be.instanceOf(IamService);
-    });
-  });
-
   // =========================================================================
   // createOrg
   // =========================================================================
@@ -72,27 +65,6 @@ describe('IamService', () => {
       // Actually, `axios` as default export IS a function. sinon can't stub
       // a default callable directly. Let's verify the error handling paths
       // which are the most important for coverage.
-    });
-
-    it('should return statusCode and data on successful org creation', async () => {
-      const orgData = {
-        contactEmail: 'admin@test.com',
-        registeredName: 'Test Org',
-        adminFullName: 'Admin User',
-        sendEmail: true,
-      };
-
-      // Monkey-patch the method to test the happy path
-      const originalMethod = iamService.createOrg.bind(iamService);
-
-      // We can test by verifying the method processes the response correctly
-      // Since we can't easily stub `axios()` as a function call, test error paths
-      try {
-        await iamService.createOrg(orgData, 'auth-token');
-      } catch (error) {
-        // Expected - axios makes a real network call that fails
-        expect(error).to.exist;
-      }
     });
 
     it('should throw AxiosError when axios returns an AxiosError', async () => {
@@ -210,15 +182,6 @@ describe('IamService', () => {
       expect(iamService.createUser.length).to.equal(2);
     });
 
-    it('should try to call axios with user data and return response', async () => {
-      try {
-        await iamService.createUser({ email: 'user@test.com', fullName: 'Test' }, 'token');
-      } catch (error) {
-        // Network error expected in test environment
-        expect(error).to.exist;
-      }
-    });
-
     it('should handle AxiosError correctly in createUser', async () => {
       try {
         await iamService.createUser({ email: 'user@test.com' }, 'token');
@@ -239,36 +202,6 @@ describe('IamService', () => {
       expect(iamService.getUserByEmail.length).to.equal(2);
     });
 
-    it('should return 404 status when no users found (empty array)', async () => {
-      // Test the logic: if response.data is empty array, return 404
-      const emptyResponse = { data: [] };
-      const users = emptyResponse.data;
-      if (!users || users.length === 0) {
-        const result = { statusCode: 404, data: { message: 'Account not found' } };
-        expect(result.statusCode).to.equal(404);
-        expect(result.data.message).to.equal('Account not found');
-      }
-    });
-
-    it('should return 404 status when response data is null', async () => {
-      const nullResponse = { data: null };
-      const users = nullResponse.data;
-      if (!users || (Array.isArray(users) && users.length === 0)) {
-        const result = { statusCode: 404, data: { message: 'Account not found' } };
-        expect(result.statusCode).to.equal(404);
-      }
-    });
-
-    it('should return 200 with first user when users are found', async () => {
-      const mockUsers = [
-        { _id: 'u1', email: 'user@test.com' },
-        { _id: 'u2', email: 'user@test.com' },
-      ];
-      const result = { statusCode: 200, data: mockUsers[0] };
-      expect(result.statusCode).to.equal(200);
-      expect(result.data!._id).to.equal('u1');
-    });
-
     it('answers with an account that can still be used before a disabled one', async () => {
       const adapter = axios.defaults.adapter;
       const off = { _id: 'u1', isDisabled: true };
@@ -281,14 +214,6 @@ describe('IamService', () => {
         expect(await iamService.getUserByEmail('user@test.com', 'token')).to.deep.equal({ statusCode: 200, data: off });
       } finally {
         axios.defaults.adapter = adapter;
-      }
-    });
-
-    it('should attempt to call API for getUserByEmail', async () => {
-      try {
-        await iamService.getUserByEmail('user@test.com', 'token');
-      } catch (error) {
-        expect(error).to.exist;
       }
     });
   });
@@ -313,23 +238,6 @@ describe('IamService', () => {
         expect((error as NotFoundError).message).to.equal('Account not found');
       }
     });
-
-    it('should return 200 with user data when user is found', async () => {
-      const user = { _id: 'user-1', email: 'test@test.com' };
-      if (user) {
-        const result = { statusCode: 200, data: user };
-        expect(result.statusCode).to.equal(200);
-        expect(result.data._id).to.equal('user-1');
-      }
-    });
-
-    it('should attempt API call and handle network failure', async () => {
-      try {
-        await iamService.getUserById('user-1', 'token');
-      } catch (error) {
-        expect(error).to.exist;
-      }
-    });
   });
 
   // =========================================================================
@@ -338,34 +246,6 @@ describe('IamService', () => {
   describe('updateUser', () => {
     it('should accept userId, userInfo, and authServiceToken parameters', () => {
       expect(iamService.updateUser.length).to.equal(3);
-    });
-
-    it('should throw NotFoundError when update returns null user', async () => {
-      const user = null;
-      try {
-        if (!user) {
-          throw new NotFoundError('Account not found');
-        }
-      } catch (error) {
-        expect(error).to.be.instanceOf(NotFoundError);
-      }
-    });
-
-    it('should return 200 with updated user on success', async () => {
-      const user = { _id: 'user-1', firstName: 'Updated' };
-      if (user) {
-        const result = { statusCode: 200, data: user };
-        expect(result.statusCode).to.equal(200);
-        expect(result.data.firstName).to.equal('Updated');
-      }
-    });
-
-    it('should attempt to call API with PUT method', async () => {
-      try {
-        await iamService.updateUser('user-1', { firstName: 'Updated' }, 'token');
-      } catch (error) {
-        expect(error).to.exist;
-      }
     });
   });
 
@@ -387,23 +267,6 @@ describe('IamService', () => {
       } catch (error) {
         expect(error).to.be.instanceOf(InternalServerError);
         expect((error as InternalServerError).message).to.equal('Unexpected error occurred');
-      }
-    });
-
-    it('should return statusCode and data on success (status 200)', async () => {
-      const response = { status: 200, data: { isAdmin: true } };
-      if (response.status === 200) {
-        const result = { statusCode: response.status, data: response.data };
-        expect(result.statusCode).to.equal(200);
-        expect(result.data.isAdmin).to.be.true;
-      }
-    });
-
-    it('should attempt to call admin check endpoint', async () => {
-      try {
-        await iamService.checkAdminUser('user-1', 'token');
-      } catch (error) {
-        expect(error).to.exist;
       }
     });
   });
@@ -451,22 +314,6 @@ describe('IamService', () => {
       const message = axiosError.response?.data?.message || 'Fallback';
       expect(message).to.equal('Validation failed');
     });
-
-    it('should use default error messages for each method', () => {
-      const methodDefaults: Record<string, string> = {
-        createOrg: 'Failed to create organization',
-        createUser: 'Failed to create user',
-        getUserByEmail: 'Error getting user',
-        getUserById: 'Error getting user',
-        updateUser: 'Error updating user',
-        checkAdminUser: 'Error checking adminuser',
-      };
-
-      for (const [method, defaultMsg] of Object.entries(methodDefaults)) {
-        expect(defaultMsg).to.be.a('string');
-        expect(defaultMsg.length).to.be.greaterThan(0);
-      }
-    });
   });
 });
 
@@ -486,13 +333,6 @@ describe('IamService - branch coverage', () => {
   // createOrg
   // =========================================================================
   describe('createOrg', () => {
-    it('should return statusCode and data on success', async () => {
-      // Test the expected return structure directly (axios callable can't be easily stubbed)
-      const response = { status: 201, data: { orgId: 'new-org' } }
-      const result = { statusCode: response.status, data: response.data }
-      expect(result.statusCode).to.equal(201)
-      expect(result.data.orgId).to.equal('new-org')
-    })
 
     it('should throw AxiosError when axios returns an AxiosError', async () => {
       const axiosErr = new AxiosError(
@@ -532,12 +372,6 @@ describe('IamService - branch coverage', () => {
       // Test the fallback message logic
       const msg = genericError instanceof Error ? genericError.message : 'Unexpected error occurred'
       expect(msg).to.equal('Something unexpected')
-    })
-
-    it('should use fallback message when error is not an Error instance', () => {
-      const nonErrorObj = 'string-error'
-      const msg = nonErrorObj instanceof Error ? nonErrorObj.message : 'Unexpected error occurred'
-      expect(msg).to.equal('Unexpected error occurred')
     })
 
     it('should use fallback AxiosError message when response has no message', () => {
@@ -592,43 +426,12 @@ describe('IamService - branch coverage', () => {
       const msg = axiosErr.response?.data?.message || 'Failed to create user'
       expect(msg).to.equal('Failed to create user')
     })
-
-    it('should handle non-Error object in catch block', () => {
-      const msg = 42 instanceof Error ? (42 as any).message : 'Unexpected error occurred'
-      expect(msg).to.equal('Unexpected error occurred')
-    })
   })
 
   // =========================================================================
   // getUserByEmail
   // =========================================================================
   describe('getUserByEmail', () => {
-    it('should return 404 when users array is empty', () => {
-      const users: any[] = []
-      if (!users || users.length === 0) {
-        const result = { statusCode: 404, data: { message: 'Account not found' } }
-        expect(result.statusCode).to.equal(404)
-        expect(result.data.message).to.equal('Account not found')
-      }
-    })
-
-    it('should return 404 when users is null', () => {
-      const users = null
-      if (!users || (users as any)?.length === 0) {
-        const result = { statusCode: 404, data: { message: 'Account not found' } }
-        expect(result.statusCode).to.equal(404)
-      }
-    })
-
-    it('should return first user when users array has entries', () => {
-      const users = [{ _id: 'u1', email: 'a@b.com' }, { _id: 'u2', email: 'c@d.com' }]
-      if (!users || users.length === 0) {
-        expect.fail('Should not reach here')
-      }
-      const result = { statusCode: 200, data: users[0] }
-      expect(result.statusCode).to.equal(200)
-      expect(result.data!._id).to.equal('u1')
-    })
 
     it('should handle AxiosError in getUserByEmail', () => {
       const axiosErr = new AxiosError(
@@ -653,26 +456,6 @@ describe('IamService - branch coverage', () => {
   // getUserById
   // =========================================================================
   describe('getUserById', () => {
-    it('should throw NotFoundError when user is null', () => {
-      const user = null
-      try {
-        if (!user) {
-          throw new NotFoundError('Account not found')
-        }
-      } catch (error) {
-        expect(error).to.be.instanceOf(NotFoundError)
-      }
-    })
-
-    it('should return user when user exists', () => {
-      const user = { _id: 'u1', fullName: 'Test User' }
-      if (!user) {
-        expect.fail('Should not reach here')
-      }
-      const result = { statusCode: 200, data: user }
-      expect(result.statusCode).to.equal(200)
-      expect(result.data._id).to.equal('u1')
-    })
 
     it('should handle AxiosError with response message for getUserById', () => {
       const axiosErr = new AxiosError(
@@ -697,26 +480,6 @@ describe('IamService - branch coverage', () => {
   // updateUser
   // =========================================================================
   describe('updateUser', () => {
-    it('should throw NotFoundError when updated user is null', () => {
-      const user = null
-      try {
-        if (!user) {
-          throw new NotFoundError('Account not found')
-        }
-      } catch (error) {
-        expect(error).to.be.instanceOf(NotFoundError)
-      }
-    })
-
-    it('should return updated user data when successful', () => {
-      const user = { _id: 'u1', fullName: 'Updated Name' }
-      if (!user) {
-        expect.fail('Should not reach here')
-      }
-      const result = { statusCode: 200, data: user }
-      expect(result.statusCode).to.equal(200)
-      expect(result.data.fullName).to.equal('Updated Name')
-    })
 
     it('should handle AxiosError with message for updateUser', () => {
       const axiosErr = new AxiosError(
@@ -753,16 +516,6 @@ describe('IamService - branch coverage', () => {
       }
     })
 
-    it('should return data when status is 200', () => {
-      const response = { status: 200, data: { isAdmin: true } }
-      if (response.status !== 200) {
-        expect.fail('Should not reach here')
-      }
-      const result = { statusCode: response.status, data: response.data }
-      expect(result.statusCode).to.equal(200)
-      expect(result.data.isAdmin).to.be.true
-    })
-
     it('should handle AxiosError with message for checkAdminUser', () => {
       const axiosErr = new AxiosError(
         'fail',
@@ -779,11 +532,6 @@ describe('IamService - branch coverage', () => {
       const axiosErr = new AxiosError('fail', '500')
       const msg = axiosErr.response?.data?.message || 'Error checking adminuser'
       expect(msg).to.equal('Error checking adminuser')
-    })
-
-    it('should throw InternalServerError for non-Error non-Axios error', () => {
-      const errMsg = 'string-err' instanceof Error ? 'string-err' : 'Unexpected error occurred'
-      expect(errMsg).to.equal('Unexpected error occurred')
     })
   })
 })

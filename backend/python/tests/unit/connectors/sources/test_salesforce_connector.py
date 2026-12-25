@@ -447,38 +447,6 @@ class TestRecordUpdate:
         assert ru.new_permissions is None
         assert ru.external_record_id is None
 
-    def test_with_all_fields(self):
-        mock_record = MagicMock()
-        ru = RecordUpdate(
-            record=mock_record,
-            is_new=False,
-            is_updated=True,
-            is_deleted=False,
-            metadata_changed=True,
-            content_changed=True,
-            permissions_changed=True,
-            old_permissions=[],
-            new_permissions=[],
-            external_record_id="ext-sf-1",
-        )
-        assert ru.external_record_id == "ext-sf-1"
-        assert ru.record is mock_record
-        assert ru.is_updated is True
-
-    def test_deleted_record_only_needs_external_id(self):
-        ru = RecordUpdate(
-            record=None,
-            is_new=False,
-            is_updated=False,
-            is_deleted=True,
-            metadata_changed=False,
-            content_changed=False,
-            permissions_changed=False,
-            external_record_id="ext-deleted-1",
-        )
-        assert ru.is_deleted is True
-        assert ru.external_record_id == "ext-deleted-1"
-
 
 # ===========================================================================
 # SalesforceConnector.__init__

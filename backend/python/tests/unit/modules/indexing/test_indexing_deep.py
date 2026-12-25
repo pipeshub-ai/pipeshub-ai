@@ -46,12 +46,6 @@ def _make_pipeline():
 # ===================================================================
 
 class TestIndexingPipelineInit:
-    @pytest.mark.skip(reason="IndexingPipeline does not initialize sparse_embeddings in __init__")
-    def test_sparse_embeddings_initialized(self):
-        """Sparse embeddings should be initialized with BM25."""
-        pipeline = _make_pipeline()
-        assert pipeline.sparse_embeddings is not None
-
     def test_locator_is_built_from_the_registry(self):
         """VRID-scoped work resolves through the locator, not a fixed name."""
         pipeline = _make_pipeline()
@@ -317,16 +311,6 @@ class TestProcessMetadataDeep:
         meta = {"blockType": ["code"]}
         result = pipeline._process_metadata(meta)
         assert result["blockType"] == "code"
-
-    def test_block_type_empty_list_defaults(self):
-        """When blockType is an empty list, defaults to 'text'."""
-        pipeline = _make_pipeline()
-        meta = {"blockType": []}
-        try:
-            result = pipeline._process_metadata(meta)
-            # If empty list, blockType[0] raises IndexError
-        except (IndexError, Exception):
-            pass  # Expected behavior - empty list causes error
 
     def test_all_optional_fields_present(self):
         """All optional fields (bounding_box, sheetName, sheetNum, pageNum) included."""

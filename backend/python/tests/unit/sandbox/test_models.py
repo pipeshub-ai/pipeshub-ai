@@ -32,20 +32,6 @@ class TestSandboxMode:
         assert SandboxMode.DOCKER == "docker"
 
 
-class TestArtifactOutput:
-    def test_construction(self):
-        a = ArtifactOutput(
-            file_name="chart.png",
-            file_path="/tmp/out/chart.png",
-            mime_type="image/png",
-            size_bytes=4096,
-        )
-        assert a.file_name == "chart.png"
-        assert a.file_path == "/tmp/out/chart.png"
-        assert a.mime_type == "image/png"
-        assert a.size_bytes == 4096
-
-
 class TestExecutionResult:
     def test_defaults(self):
         r = ExecutionResult(success=True)
@@ -73,16 +59,6 @@ class TestExecutionResult:
         )
         assert len(r.artifacts) == 1
         assert r.artifacts[0].file_name == "out.csv"
-
-    def test_failure(self):
-        r = ExecutionResult(
-            success=False,
-            stderr="Traceback ...",
-            exit_code=1,
-            error="Script failed",
-        )
-        assert r.success is False
-        assert r.error == "Script failed"
 
 
 class TestDetectMimeType:

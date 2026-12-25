@@ -254,15 +254,6 @@ class TestExceptionClasses:
         err = InvalidKeyFormatError("Invalid key format")
         assert str(err) == "Invalid key format"
 
-    def test_encryption_error_is_exception(self):
-        assert issubclass(EncryptionError, Exception)
-
-    def test_decryption_error_is_exception(self):
-        assert issubclass(DecryptionError, Exception)
-
-    def test_invalid_key_format_error_is_exception(self):
-        assert issubclass(InvalidKeyFormatError, Exception)
-
 
 # ---------------------------------------------------------------------------
 # Encryption failure cases

@@ -38,13 +38,6 @@ describe('StorageService', () => {
     sinon.restore()
   })
 
-  describe('constructor', () => {
-    it('should create an instance', () => {
-      const service = new StorageService(mockKvs, mockConfig, mockDefaultConfig)
-      expect(service).to.exist
-    })
-  })
-
   describe('isConnected', () => {
     it('should return false before initialization', () => {
       const service = new StorageService(mockKvs, mockConfig, mockDefaultConfig)

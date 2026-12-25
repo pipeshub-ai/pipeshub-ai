@@ -43,15 +43,6 @@ def mock_config_service():
 
 
 class TestBoxResponse:
-    def test_success(self):
-        resp = BoxResponse(success=True, data={"key": "val"})
-        assert resp.success is True
-        assert resp.data == {"key": "val"}
-
-    def test_error(self):
-        resp = BoxResponse(success=False, error="oops")
-        assert resp.error == "oops"
-
     def test_to_dict(self):
         resp = BoxResponse(success=True, data={"k": "v"})
         d = resp.to_dict()

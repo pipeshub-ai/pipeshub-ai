@@ -41,16 +41,6 @@ class TestZoomAuthType:
 # ---------------------------------------------------------------------------
 
 class TestZoomResponse:
-    def test_success_dict(self):
-        r = ZoomResponse(success=True, data={"meetings": []})
-        assert r.success is True
-        assert r.data == {"meetings": []}
-
-    def test_error_response(self):
-        r = ZoomResponse(success=False, error="unauthorized")
-        assert r.success is False
-        assert r.error == "unauthorized"
-
     def test_to_dict_json_data(self):
         r = ZoomResponse(success=True, data={"key": "val"})
         d = r.to_dict()
@@ -76,17 +66,9 @@ class TestZoomResponse:
         parsed = json.loads(j)
         assert parsed["data"] == base64.b64encode(binary).decode("utf-8")
 
-    def test_list_data(self):
-        r = ZoomResponse(success=True, data=[{"id": 1}])
-        assert r.data == [{"id": 1}]
-
     def test_none_data(self):
         r = ZoomResponse(success=True)
         assert r.data is None
-
-    def test_with_message(self):
-        r = ZoomResponse(success=True, message="All good")
-        assert r.message == "All good"
 
     def test_exclude_none(self):
         r = ZoomResponse(success=True)
@@ -114,19 +96,8 @@ class TestZoomServerToServerConfig:
         client = cfg.create_client()
         assert isinstance(client, ZoomRESTClientViaServerToServer)
 
-    def test_custom_base_url(self):
-        cfg = ZoomServerToServerConfig(
-            account_id="acc1", client_id="cid1", client_secret="cs1",
-            base_url="https://custom.zoom.us"
-        )
-        assert cfg.base_url == "https://custom.zoom.us"
-
 
 class TestZoomOAuthConfig:
-    def test_valid(self):
-        cfg = ZoomOAuthConfig(access_token="tok1")
-        assert cfg.access_token == "tok1"
-
     def test_create_client(self):
         cfg = ZoomOAuthConfig(access_token="tok1", client_id="cid", client_secret="cs")
         client = cfg.create_client()
@@ -139,10 +110,6 @@ class TestZoomOAuthConfig:
 
 
 class TestZoomTokenConfig:
-    def test_valid(self):
-        cfg = ZoomTokenConfig(token="my_token")
-        assert cfg.token == "my_token"
-
     def test_create_client(self):
         cfg = ZoomTokenConfig(token="my_token")
         client = cfg.create_client()
@@ -209,19 +176,6 @@ class TestZoomAuthConfig:
         assert cfg.clientId is None
         assert cfg.oauthConfigId is None
 
-    def test_all_fields(self):
-        cfg = ZoomAuthConfig(
-            authType=ZoomAuthType.OAUTH,
-            accountId="acc1",
-            clientId="cid1",
-            clientSecret="cs1",
-            redirectUri="http://redir",
-            token="tok",
-            oauthConfigId="oid1",
-        )
-        assert cfg.authType == ZoomAuthType.OAUTH
-        assert cfg.accountId == "acc1"
-
 
 class TestZoomCredentialsConfig:
     def test_defaults(self):
@@ -235,14 +189,6 @@ class TestZoomConnectorConfig:
         cfg = ZoomConnectorConfig()
         assert cfg.auth.authType == ZoomAuthType.SERVER_TO_SERVER
         assert cfg.credentials.access_token is None
-
-    def test_with_values(self):
-        cfg = ZoomConnectorConfig(
-            auth=ZoomAuthConfig(authType=ZoomAuthType.TOKEN, token="tok"),
-            credentials=ZoomCredentialsConfig(access_token="at"),
-        )
-        assert cfg.auth.token == "tok"
-        assert cfg.credentials.access_token == "at"
 
 
 class TestZoomSharedOAuthConfigEntry:

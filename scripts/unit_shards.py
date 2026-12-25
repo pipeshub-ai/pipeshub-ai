@@ -91,7 +91,13 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/modules/retrieval",
     ),
     # The code graph's edge builder, bounded build and their equivalence suites: about 9 measured minutes (8.9 with the smaller equivalence worlds, about 14 with the full ones), which took connectors-b past its share.
-    "code-graph": ("tests/unit/modules/code_graph",),
+    # And the source clients, out of core, the event processor's suites, out of services, and the code parser's, out of modules.
+    "code-graph": (
+        "tests/unit/events",
+        "tests/unit/modules/parsers/code_parser",
+        "tests/unit/modules/code_graph",
+        "tests/unit/sources",
+    ),
     # google, and the connector tests outside sources/.
     "connectors-c": (
         "tests/unit/connectors",
@@ -103,6 +109,8 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources/test_github_teams",
         "tests/unit/connectors/sources/test_gitlab",
         "tests/unit/connectors/sources/gitlab_behaviour",
+        # Out of modules, the longest shard.
+        "tests/unit/modules/ocr",
     ),
     # The record consumer's replay and sweep suites, the connector core, the deployment checks and the parsing service.
     "messaging": (
@@ -116,17 +124,16 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
         "tests/unit/schema",
     ),
-    # agents, the agent loop library, the result cache, and box.
+    # agents, the agent loop library and the result cache.
     "agents": (
-        "tests/unit/connectors/sources/box",
         "tests/unit/agents",
         "tests/unit/agent_loop_lib",
         "tests/unit/services/paid_cache",
     ),
-    # modules/pipeline and modules/transformers. Out of agents, which they took past the bound (the pipeline's
-    # followers-model suite alone is about 13 min). And the index admission's world simulations (about 15 min), which
+    # Box, modules/pipeline and modules/transformers. Out of agents, which they took past the bound. And the index admission's world simulations (about 15 min), which
     # took governor past the bound (#7973).
     "pipeline": (
+        "tests/unit/connectors/sources/box",
         "tests/unit/modules/pipeline",
         "tests/unit/modules/transformers",
         "tests/unit/services/resource_governor/test_committed_memory_worlds.py",
@@ -136,7 +143,6 @@ SHARDS: dict[str, tuple[str, ...]] = {
     # Keeps tests/unit/services/vector_db: unit-test.yml runs the pgvector suites again in this shard.
     "services": (
         "tests/unit/services",
-        "tests/unit/events",
         "tests/unit/sandbox",
         "tests/unit/containers",
         "tests/unit/config",
@@ -155,21 +161,38 @@ SHARDS: dict[str, tuple[str, ...]] = {
     # the largest shard, under the bound.
     "modules": (
         "tests/unit/modules",
+        # Its Hindi case draws with the fonts unit-test.yml installs for this shard, and skips without them.
+        "tests/unit/modules/ocr/test_render.py",
         "tests/unit/telemetry",
     ),
-    # The agent harness: its service tests and its kernel.
+    # The agent harness's service tests.
     "harness": (
         "tests/unit/harness",
-        "tests/unit/harness_core",
     ),
-    # The harness engines, its generated contracts (the generative suite alone is about 27 min) and the control plane.
+    # The harness's kernel and engines, its generated contracts and the control plane.
     "harness-contracts": (
+        "tests/unit/harness_core",
         "tests/unit/harness_engines",
         "tests/unit/contracts_harness",
         "tests/unit/control_plane",
     ),
     # Top-level test files, sources, models and the rest.
     "core": (UNIT_ROOT,),
+}
+
+# Test files and directories no shard runs, because the named workflow runs them in full: a shard only repeated part of the
+# same work. scripts/test_unit_shards.py fails when a workflow here stops naming the path (or a directory above it).
+RUNS_ELSEWHERE: dict[str, str] = {
+    # The shards have no Node, so here the suite generated every instance, checked the pydantic half and then skipped.
+    "tests/unit/contracts_harness/test_c4_generative.py": "contracts-codegen.yml",
+    # On a real Redis and at full size, in the python-spend-redis job of the same run.
+    "tests/unit/services/llm_gateway/test_rate_bucket_script.py": "unit-test.yml",
+    "tests/unit/modules/pipeline/test_pause_budget_simulation.py": "unit-test.yml",
+    # With the real OCR engines installed, in the python-ocr-tools job of the same run, which fails on a skip.
+    "tests/unit/modules/ocr/real_tools": "unit-test.yml",
+    # A model of the follower protocol that imports nothing from app/: no change to our code can turn it red. The nightly
+    # runs every schedule of it.
+    "tests/unit/modules/pipeline/test_followers_model.py": "harness-properties-nightly.yml",
 }
 
 # A marker expression a shard adds. The harness's `slow` modules are gate runs (quiet-host benchmarks, crash and
@@ -222,6 +245,10 @@ def _is_collectable(path: Path) -> bool:
     return path.name.startswith("test_") and path.suffix == ".py"
 
 
+def runs_elsewhere(path: str) -> bool:
+    return any(_contains(entry, path) for entry in RUNS_ELSEWHERE)
+
+
 def pytest_args(shard: str, root: Path = PYTHON_ROOT) -> list[str]:
     """Paths to collect plus --ignore for what other shards own inside them.
 
@@ -260,6 +287,10 @@ def pytest_args(shard: str, root: Path = PYTHON_ROOT) -> list[str]:
                 visit(rel, owners.get(rel, owner))
 
     visit(UNIT_ROOT, owners[UNIT_ROOT])
+    # pytest collects a file named on the command line even under --ignore, so one a glob expanded to is dropped here.
+    positional = [p for p in positional if not runs_elsewhere(p)]
+    ignores.extend(f"--ignore={f}" for f in RUNS_ELSEWHERE
+                   if (root / f).exists() and any(_contains(p, f) for p in positional))
     marker = ["-m", SHARD_MARKERS[shard]] if shard in SHARD_MARKERS else []
     return positional + sorted(ignores) + marker
 
@@ -268,16 +299,18 @@ def shard_owns(shard: str, test_file: str, root: Path = PYTHON_ROOT) -> bool:
     """Whether `shard` runs `test_file` (a path relative to backend/python)."""
     if shard not in SHARDS:
         raise KeyError(f"unknown shard {shard!r}; known: {', '.join(SHARDS)}")
+    if runs_elsewhere(test_file):
+        return False
     owners = owned_paths(root)
     return owners[nearest_owner(test_file, owners)] == shard
 
 
 def test_files(root: Path = PYTHON_ROOT) -> list[str]:
-    """Every file pytest collects under tests/unit (pytest.ini: python_files = test_*.py)."""
+    """Every file the shards run under tests/unit (pytest.ini: python_files = test_*.py), without RUNS_ELSEWHERE."""
     return sorted(
         p.relative_to(root).as_posix()
         for p in (root / UNIT_ROOT).rglob("test_*.py")
-        if "__pycache__" not in p.parts
+        if "__pycache__" not in p.parts and not runs_elsewhere(p.relative_to(root).as_posix())
     )
 
 

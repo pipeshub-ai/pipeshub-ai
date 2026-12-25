@@ -9,13 +9,13 @@ Repo-wide rules are in the root [AGENTS.md](../../../../AGENTS.md). Setup, the n
 ```mermaid
 flowchart LR
   Rc[".mocharc.yaml<br/>require: global mocks and hooks<br/>spec: tests/**/*.test.ts"] --> Unit["npm test<br/>c8 + mocha, 4 parallel workers"]
-  Unit --> UT["unit-test.yml<br/>nodejs-unit-tests (Node 22, 24): test:coverage-gate<br/>redis-cluster job: whole suite, serial"]
+  Unit --> UT["unit-test.yml<br/>nodejs-unit, nodejs-store-itests (Node 22, 24)<br/>nodejs-unit-tests: coverage of both<br/>redis-cluster job: whole suite, serial"]
   Itest["*.itest.ts<br/>real MongoDB, PostgreSQL, MinIO, Azurite"] -->|"mocha --no-config, npm run test:pg*"| WF["storage-backends.yml, pg-stores.yml,<br/>pg-runtime.yml, node-pg-runtime.yml,<br/>docstore-migrate.yml"]
   WF --> Skip["scripts/assert_no_skips.py<br/>a skip fails each of these jobs"]
 ```
 
-- `.mocharc.yaml` loads the global mocks and root hooks before any test file, runs `tests/**/*.test.ts` in 4 parallel workers, with a 10 s timeout per test.
-- `*.itest.ts` files do not match that glob. Each workflow runs them with `--no-config` and names the files (or a glob) itself. `test:itest` (`tests/modules/**/*.mongo.itest.ts` and `*.redis.itest.ts`) runs in `nodejs-unit-tests` and counts toward its coverage gate; it exits without `MONGO_IT_URI` and `REDIS_IT_URL` (`helpers/require-itest-stores.ts`).
+- `.mocharc.yaml` loads the global mocks and root hooks before any test file, runs `tests/**/*.test.ts` in 4 parallel workers, with a 10 s timeout per test. It ignores `architecture/telemetry-is-a-plugin.test.ts`, which compiles a copy of the tree: `telemetry-plugin-boundary.yml` runs that on every pull request touching this app and nightly on main.
+- `*.itest.ts` files do not match that glob. Each workflow runs them with `--no-config` and names the files (or a glob) itself. `test:itest` (`tests/modules/**/*.mongo.itest.ts` and `*.redis.itest.ts`) runs in `nodejs-store-itests` and counts toward the coverage gate in `nodejs-unit-tests`; it exits without `MONGO_IT_URI` and `REDIS_IT_URL` (`helpers/require-itest-stores.ts`).
 
 ## Files
 
@@ -61,7 +61,7 @@ flowchart LR
 
 **A repository change is tested through its shared contract.** A method on a repository with a `mongo.ts` and a `pg.ts` gets its cases in `stores/contract/<name>.contract.ts`, which both stores' itest files call, not in one store's file (root [AGENTS.md](../../../../AGENTS.md), "Storage is pluggable").
 
-**Coverage gates: 89% lines, 90% functions, 80% branches, 89% statements.** They are written in `.c8rc.json` only, and `coverage:check` (run by `test:coverage-gate`, which `test:ci` and the `nodejs-unit-tests` job run) applies them to the unit tests and `test:itest` together. Two more gates are in `package.json`: `coverage:logic` (`src/modules/*/domain/` and `application/`, run by `npm test`) and `coverage:harness` (agent harness and control plane, run by `coverage:check`). `src/libs/repositories/**/pg.ts` is excluded from coverage because the PostgreSQL itests cover it.
+**Coverage gates: 89% lines, 90% functions, 80% branches, 89% statements.** They are written in `.c8rc.json` only, and `coverage:check` (run by the `nodejs-unit-tests` job, and by `test:coverage-gate`, which `test:ci` runs) applies them to the unit tests and `test:itest` together. Two more gates are in `package.json`: `coverage:logic` (`src/modules/*/domain/` and `application/`, run by `npm test`) and `coverage:harness` (agent harness and control plane, run by `coverage:check`). `src/libs/repositories/**/pg.ts` is excluded from coverage because the PostgreSQL itests cover it.
 
 ## Decisions
 

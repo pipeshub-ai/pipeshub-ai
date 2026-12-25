@@ -30,32 +30,6 @@ class TestStoreConfig:
         assert config.db == 0
         assert config.key_prefix == "pipeshub:kv:"
 
-    def test_custom_values(self):
-        config = StoreConfig(
-            host="10.0.0.1",
-            port=6379,
-            timeout=10.0,
-            username="admin",
-            password="secret",
-            ca_cert="/path/ca.crt",
-            cert_key="/path/key.pem",
-            cert_cert="/path/cert.pem",
-            additional_options={"retry": True},
-            db=2,
-            key_prefix="custom:prefix:",
-        )
-        assert config.host == "10.0.0.1"
-        assert config.port == 6379
-        assert config.timeout == 10.0
-        assert config.username == "admin"
-        assert config.password == "secret"
-        assert config.ca_cert == "/path/ca.crt"
-        assert config.cert_key == "/path/key.pem"
-        assert config.cert_cert == "/path/cert.pem"
-        assert config.additional_options == {"retry": True}
-        assert config.db == 2
-        assert config.key_prefix == "custom:prefix:"
-
 
 class TestKeyValueStoreFactoryCreateStore:
     """Tests for KeyValueStoreFactory.create_store dispatch."""

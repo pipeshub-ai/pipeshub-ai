@@ -21,10 +21,6 @@ describe('AuthServiceContainer', () => {
       expect(AuthServiceContainer).to.have.property('getInstance');
       expect(AuthServiceContainer).to.have.property('dispose');
     });
-
-    it('should be a function (class)', () => {
-      expect(AuthServiceContainer).to.be.a('function');
-    });
   });
 
   describe('getInstance', () => {
@@ -56,9 +52,6 @@ describe('AuthServiceContainer', () => {
   });
 
   describe('initialize', () => {
-    it('should be a static method', () => {
-      expect(AuthServiceContainer.initialize).to.be.a('function');
-    });
 
     it('should accept configurationManagerConfig and appConfig parameters', () => {
       expect(AuthServiceContainer.initialize.length).to.equal(2);
@@ -66,9 +59,6 @@ describe('AuthServiceContainer', () => {
   });
 
   describe('dispose', () => {
-    it('should be a static method', () => {
-      expect(AuthServiceContainer.dispose).to.be.a('function');
-    });
 
     it('should not throw when instance is null', async () => {
       const originalInstance = (AuthServiceContainer as any).instance;

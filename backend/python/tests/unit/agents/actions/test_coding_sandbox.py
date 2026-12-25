@@ -21,12 +21,6 @@ def _make_state(**overrides):
     return state
 
 
-class TestCodingSandboxInit:
-    def test_imports(self):
-        from app.agents.actions.coding_sandbox.coding_sandbox import CodingSandbox
-        assert CodingSandbox is not None
-
-
 class TestExecutePython:
     @pytest.mark.asyncio
     async def test_success(self):

@@ -4,21 +4,6 @@ import sinon from 'sinon'
 import { MailServiceContainer } from '../../../../src/modules/mail/container/mailService.container'
 import * as messageBrokerFactory from '../../../../src/libs/services/message-broker.factory'
 
-describe('mail/container/mailService.container', () => {
-  afterEach(() => {
-    sinon.restore()
-  })
-
-  it('should be importable', async () => {
-    try {
-      const mod = await import('../../../../src/modules/mail/container/mailService.container')
-      expect(mod).to.be.an('object')
-    } catch (error: any) {
-      expect(error).to.exist
-    }
-  })
-})
-
 describe('MailServiceContainer - coverage', () => {
   let originalInstance: any
 

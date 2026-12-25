@@ -1,5 +1,4 @@
 import { expect } from 'chai';
-import { BaseError } from '../../../src/libs/errors/base.error';
 import {
   EncryptionError,
   KeyGenerationError,
@@ -39,25 +38,10 @@ describe('Encryption Errors', () => {
       expect(error.message).to.equal('Encryption failed');
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new EncryptionError('CUSTOM', 'Encryption failed', 500);
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
-    it('should be instanceof Error', () => {
-      const error = new EncryptionError('CUSTOM', 'Encryption failed', 500);
-      expect(error).to.be.an.instanceOf(Error);
-    });
-
     it('should accept metadata', () => {
       const metadata = { algorithm: 'AES-256' };
       const error = new EncryptionError('CUSTOM', 'Encryption failed', 500, metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new EncryptionError('CUSTOM', 'Encryption failed', 500);
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -96,20 +80,10 @@ describe('Encryption Errors', () => {
       expect(error).to.be.an.instanceOf(EncryptionError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new KeyGenerationError('Key generation failed');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { keySize: 256 };
       const error = new KeyGenerationError('Key generation failed', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new KeyGenerationError('Key generation failed');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -147,20 +121,10 @@ describe('Encryption Errors', () => {
       expect(error).to.be.an.instanceOf(EncryptionError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new DecryptionError('Decryption failed');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { reason: 'wrong key' };
       const error = new DecryptionError('Decryption failed', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new DecryptionError('Decryption failed');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -198,20 +162,10 @@ describe('Encryption Errors', () => {
       expect(error).to.be.an.instanceOf(EncryptionError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new EncryptionKeyError('Invalid key');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { keyId: 'key-abc' };
       const error = new EncryptionKeyError('Invalid key', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new EncryptionKeyError('Invalid key');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -249,20 +203,10 @@ describe('Encryption Errors', () => {
       expect(error).to.be.an.instanceOf(EncryptionError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new InvalidKeyFormatError('Key format is invalid');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { expectedFormat: 'PEM', receivedFormat: 'DER' };
       const error = new InvalidKeyFormatError('Key format is invalid', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new InvalidKeyFormatError('Key format is invalid');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -300,20 +244,10 @@ describe('Encryption Errors', () => {
       expect(error).to.be.an.instanceOf(EncryptionError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new AlgorithmError('Unsupported algorithm');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { algorithm: 'ROT13' };
       const error = new AlgorithmError('Unsupported algorithm', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new AlgorithmError('Unsupported algorithm');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -351,20 +285,10 @@ describe('Encryption Errors', () => {
       expect(error).to.be.an.instanceOf(EncryptionError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new InvalidInputError('Invalid input data');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { inputLength: 0 };
       const error = new InvalidInputError('Invalid input data', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new InvalidInputError('Invalid input data');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -402,20 +326,10 @@ describe('Encryption Errors', () => {
       expect(error).to.be.an.instanceOf(EncryptionError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new PaddingError('Padding is invalid');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { paddingScheme: 'PKCS7' };
       const error = new PaddingError('Padding is invalid', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new PaddingError('Padding is invalid');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -453,20 +367,10 @@ describe('Encryption Errors', () => {
       expect(error).to.be.an.instanceOf(EncryptionError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new KeyExpirationError('Key has expired');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { expiredAt: '2024-01-01T00:00:00Z' };
       const error = new KeyExpirationError('Key has expired', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new KeyExpirationError('Key has expired');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {

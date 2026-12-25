@@ -80,11 +80,6 @@ describe('Connector Routes', () => {
     sinon.restore()
   })
 
-  it('should create a router successfully', () => {
-    const router = createConnectorRouter(container, mockCrawlingContainer)
-    expect(router).to.be.a('function')
-  })
-
   it('should have route handlers registered', () => {
     const router = createConnectorRouter(container, mockCrawlingContainer)
     const routes = (router as any).stack || []

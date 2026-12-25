@@ -28,7 +28,6 @@ from app.connectors.core.registry.filters import (
 )
 from app.models.entities import User
 import base64
-from unittest.mock import PropertyMock
 from app.config.constants.arangodb import Connectors, OriginTypes, ProgressStatus
 from app.models.entities import RecordGroupType
 
@@ -273,24 +272,6 @@ class TestAzureFilesDataSourceEntitiesProcessor:
         assert proc._extract_path_from_external_id("share/path/to/dir") == "path/to/dir"
         assert proc._extract_path_from_external_id("share") is None
 
-    def test_create_placeholder_parent_record(self, mock_logger, mock_data_store_provider, mock_config_service):
-        proc = AzureFilesDataSourceEntitiesProcessor(
-            logger=mock_logger, data_store_provider=mock_data_store_provider,
-            config_service=mock_config_service, account_name="acc",
-        )
-        # Create a record to pass as the child
-        child_record = MagicMock()
-        child_record.connector_name = "azure_files"
-        child_record.connector_id = "conn-1"
-        child_record.org_id = "org-1"
-        child_record.external_record_group_id = "share1"
-        child_record.record_group_type = "FILE_SHARE"
-        # Note: _create_placeholder_parent_record calls super()
-        # Just verify it doesn't crash
-        try:
-            proc._create_placeholder_parent_record("share/folder", RecordType.FILE, child_record)
-        except Exception:
-            pass  # Super method may fail due to mocking, that's fine
 
 # =============================================================================
 # Merged from test_azure_files_connector_coverage.py
@@ -1807,18 +1788,6 @@ class TestCreatePermissions:
         perms = await conn._create_azure_files_permissions("share", "path")
         assert perms == []
 
-    @pytest.mark.asyncio
-    async def test_exception_returns_org_permission(self, conn):
-        conn.scope = ConnectorScope.TEAM.value
-        type(conn).data_entities_processor = PropertyMock(side_effect=Exception("fail"))
-        try:
-            perms = await conn._create_azure_files_permissions("share", "path")
-        except Exception:
-            pass
-        finally:
-            if "data_entities_processor" in type(conn).__dict__:
-                delattr(type(conn), "data_entities_processor")
-
 
 # ===========================================================================
 # test_connection_and_access
@@ -2049,7 +2018,7 @@ class TestCleanup:
         conn.data_source = MagicMock()
         conn.data_source.close_async_client = AsyncMock()
         await conn.cleanup()
-        conn.data_source is None
+        assert conn.data_source is None
 
     @pytest.mark.asyncio
     async def test_cleanup_without_data_source(self, conn):
@@ -2135,7 +2104,6 @@ class TestGetFilterOptions:
         conn.data_source.list_shares_page = AsyncMock(side_effect=Exception("fail"))
         with pytest.raises(Exception, match="fail"):
             await conn.get_filter_options("shares")
-
 
 
 # ===========================================================================

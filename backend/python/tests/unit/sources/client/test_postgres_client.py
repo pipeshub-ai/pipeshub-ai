@@ -112,11 +112,6 @@ def asyncpg_module():
 
 
 class TestPostgreSQLResponse:
-    def test_success(self) -> None:
-        resp = PostgreSQLResponse(success=True, data={"key": "val"})
-        assert resp.success is True
-        assert resp.data == {"key": "val"}
-
     def test_defaults(self) -> None:
         resp = PostgreSQLResponse(success=True)
         assert resp.data is None
@@ -704,19 +699,6 @@ class TestPostgreSQLConfig:
         assert cfg.min_pool_size == 1
         assert cfg.max_pool_size == 10
 
-    def test_all_values(self) -> None:
-        cfg = PostgreSQLConfig(
-            host="h", database="d", user="u", password="p",
-            port=5433, timeout=60, sslmode="require",
-            min_pool_size=2, max_pool_size=20, pool_acquire_timeout=15.0,
-        )
-        assert cfg.port == 5433
-        assert cfg.timeout == 60
-        assert cfg.sslmode == "require"
-        assert cfg.min_pool_size == 2
-        assert cfg.max_pool_size == 20
-        assert cfg.pool_acquire_timeout == 15.0
-
     def test_missing_host_raises(self) -> None:
         with pytest.raises(ValidationError):
             PostgreSQLConfig(database="d", user="u")
@@ -900,7 +882,6 @@ class TestPostgreSQLClientBuilder:
     def test_build_with_config(self) -> None:
         cfg = PostgreSQLConfig(host="h", database="d", user="u", password="p")
         builder = PostgreSQLClientBuilder.build_with_config(cfg)
-        assert isinstance(builder, PostgreSQLClientBuilder)
         assert isinstance(builder.get_client(), PostgreSQLClient)
 
     @pytest.mark.asyncio

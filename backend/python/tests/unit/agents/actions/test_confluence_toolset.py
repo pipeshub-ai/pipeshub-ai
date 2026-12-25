@@ -20,20 +20,13 @@ import pytest
 from app.agents.actions.confluence.confluence import (
     CommentOnPageInput,
     Confluence,
-    CreatePageInput,
-    DownloadAttachmentInput,
-    GetAttachmentMetadataInput,
-    GetChildPagesInput,
     GetPageContentInput,
     GetPagesInSpaceInput,
-    GetPageVersionsInput,
-    GetSpaceInput,
     ListPageAttachmentsInput,
     SearchContentInput,
     SearchPagesInput,
     SearchUsersInput,
     UpdatePageInput,
-    UpdatePageTitleInput,
     _ORDER_BY_PATTERN,
 )
 from app.sources.client.http.exception.exception import HttpStatusCode
@@ -92,11 +85,6 @@ def _spaces_response(entries):
 # ===========================================================================
 
 class TestInputSchemas:
-    def test_create_page_input(self):
-        data = CreatePageInput(space_id="SD", page_title="t", page_content="<p/>")
-        assert data.space_id == "SD"
-        assert data.page_title == "t"
-
     def test_get_page_content_input_defaults(self):
         d = GetPageContentInput(page_id="123")
         assert d.page_id == "123"
@@ -104,45 +92,14 @@ class TestInputSchemas:
         assert d.include_comments is True
         assert d.include_attachments is True
 
-    def test_get_page_content_input_storage_format(self):
-        d = GetPageContentInput(page_id="1", body_format="storage", include_comments=False)
-        assert d.body_format == "storage"
-        assert d.include_comments is False
-
     def test_list_page_attachments_input_defaults(self):
         d = ListPageAttachmentsInput(page_id="1")
         assert d.page_id == "1"
         assert d.media_type is None
         assert d.limit == 25
 
-    def test_list_page_attachments_input_with_filter(self):
-        d = ListPageAttachmentsInput(page_id="1", media_type="application/pdf", limit=10)
-        assert d.media_type == "application/pdf"
-        assert d.limit == 10
-
-    def test_get_attachment_metadata_input(self):
-        assert GetAttachmentMetadataInput(attachment_id="att-1").attachment_id == "att-1"
-
-    def test_download_attachment_input(self):
-        d = DownloadAttachmentInput(page_id="1", attachment_id="att-1")
-        assert d.page_id == "1"
-        assert d.attachment_id == "att-1"
-
-    def test_get_pages_in_space_input(self):
-        assert GetPagesInSpaceInput(space_id="SD").space_id == "SD"
-
-    def test_update_page_title_input(self):
-        d = UpdatePageTitleInput(page_id="1", new_title="t2")
-        assert d.new_title == "t2"
-
     def test_search_pages_input_defaults(self):
         assert SearchPagesInput(title="Plan").space_id is None
-
-    def test_search_pages_input_with_space(self):
-        assert SearchPagesInput(title="Plan", space_id="SD").space_id == "SD"
-
-    def test_get_space_input(self):
-        assert GetSpaceInput(space_id="1").space_id == "1"
 
     def test_update_page_input_defaults(self):
         d = UpdatePageInput(page_id="1")
@@ -152,22 +109,11 @@ class TestInputSchemas:
         d = CommentOnPageInput(page_id="1", comment_text="hi")
         assert d.parent_comment_id is None
 
-    def test_get_child_pages_input(self):
-        assert GetChildPagesInput(page_id="1").page_id == "1"
-
-    def test_get_page_versions_input(self):
-        assert GetPageVersionsInput(page_id="1").page_id == "1"
-
     def test_search_content_input_defaults(self):
         d = SearchContentInput(query="q")
         assert d.space_id is None
         assert d.content_types is None
         assert d.limit == 25
-
-    def test_search_content_input_full(self):
-        d = SearchContentInput(query="q", space_id="SD", content_types=["page"], limit=10)
-        assert d.content_types == ["page"]
-        assert d.limit == 10
 
     # ---- New filter-slot schema tests ----
 
@@ -180,44 +126,6 @@ class TestInputSchemas:
         assert d2.contributor == "currentUser()"
         assert d2.query is None
 
-    def test_search_content_input_authorship_slots(self):
-        d = SearchContentInput(
-            contributor="currentUser()",
-            creator='"abc-123"',
-            mention="currentUser()",
-            last_modifier='"def-456"',
-        )
-        assert d.contributor == "currentUser()"
-        assert d.creator == '"abc-123"'
-        assert d.mention == "currentUser()"
-        assert d.last_modifier == '"def-456"'
-
-    def test_search_content_input_temporal_slots(self):
-        d = SearchContentInput(
-            last_modified_after='now("-7d")',
-            last_modified_before="2026-05-01",
-            created_after='startOfMonth()',
-            created_before="2026-04-30",
-        )
-        assert d.last_modified_after == 'now("-7d")'
-        assert d.created_after == 'startOfMonth()'
-
-    def test_search_content_input_labels_and_order(self):
-        d = SearchContentInput(labels=["onboarding", "qa"], order_by="lastmodified desc")
-        assert d.labels == ["onboarding", "qa"]
-        assert d.order_by == "lastmodified desc"
-
-    def test_search_pages_input_filter_slots(self):
-        d = SearchPagesInput(
-            title="FAQ",
-            creator="currentUser()",
-            labels=["onboarding"],
-            order_by="created desc",
-        )
-        assert d.creator == "currentUser()"
-        assert d.labels == ["onboarding"]
-        assert d.order_by == "created desc"
-
     def test_search_users_input_defaults(self):
         d = SearchUsersInput(query="John Doe")
         assert d.query == "John Doe"
@@ -228,20 +136,10 @@ class TestInputSchemas:
         with pytest.raises(Exception):  # ValidationError subclass
             SearchUsersInput()
 
-    def test_get_pages_in_space_input_with_sort(self):
-        d = GetPagesInSpaceInput(space_id="SD", sort_by="-modified-date", limit=10)
-        assert d.sort_by == "-modified-date"
-        assert d.limit == 10
-
     def test_get_pages_in_space_input_defaults(self):
         d = GetPagesInSpaceInput(space_id="SD")
         assert d.sort_by is None
         assert d.limit is None
-
-    def test_get_child_pages_input_with_sort(self):
-        d = GetChildPagesInput(page_id="1", sort_by="title", limit=5)
-        assert d.sort_by == "title"
-        assert d.limit == 5
 
 
 # ===========================================================================

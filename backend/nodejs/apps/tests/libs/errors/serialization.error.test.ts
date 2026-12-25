@@ -51,11 +51,6 @@ describe('Serialization Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new SerializationError('CUSTOM', 'Serialization failed', 400);
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new SerializationError('CUSTOM', 'Serialization failed', 400);
       const json = error.toJSON();
@@ -101,11 +96,6 @@ describe('Serialization Errors', () => {
       const metadata = { objectType: 'User' };
       const error = new SerializationFailedError('Failed to serialize', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new SerializationFailedError('Failed to serialize');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -154,11 +144,6 @@ describe('Serialization Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new DeserializationFailedError('Failed to deserialize');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new DeserializationFailedError('Failed to deserialize');
       const json = error.toJSON();
@@ -205,11 +190,6 @@ describe('Serialization Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new InvalidDataFormatError('Invalid data format');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new InvalidDataFormatError('Invalid data format');
       const json = error.toJSON();
@@ -254,11 +234,6 @@ describe('Serialization Errors', () => {
       const metadata = { schema: 'user-v2', validationErrors: ['missing name'] };
       const error = new SchemaValidationFailedError('Schema validation failed', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new SchemaValidationFailedError('Schema validation failed');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {

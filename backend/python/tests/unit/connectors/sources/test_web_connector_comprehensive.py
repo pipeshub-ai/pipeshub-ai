@@ -132,34 +132,11 @@ class TestRecordUpdateComprehensive:
         assert ru.html_bytes is None
         assert ru.external_record_id is None
 
-    def test_with_html_bytes(self):
-        ru = RecordUpdate(
-            record=MagicMock(), is_new=True, is_updated=False,
-            is_deleted=False, metadata_changed=False,
-            content_changed=False, permissions_changed=False,
-            html_bytes=b"<html>test</html>",
-        )
-        assert ru.html_bytes == b"<html>test</html>"
-
 
 # ===========================================================================
 # RetryUrl
 # ===========================================================================
 class TestRetryUrl:
-    def test_construction(self):
-        ru = RetryUrl(
-            url="https://example.com",
-            status="PENDING",
-            status_code=429,
-            retries=1,
-            last_attempted=1000,
-            depth=2,
-            referer="https://example.com/parent"
-        )
-        assert ru.url == "https://example.com"
-        assert ru.depth == 2
-        assert ru.referer == "https://example.com/parent"
-
     def test_defaults(self):
         ru = RetryUrl(
             url="https://example.com",
@@ -175,9 +152,6 @@ class TestRetryUrl:
 # ===========================================================================
 # Status enum
 # ===========================================================================
-class TestStatusEnum:
-    def test_pending(self):
-        assert Status.PENDING.value == "PENDING"
 
 
 # ===========================================================================

@@ -1902,7 +1902,13 @@ class Repo:
         Returns the name, the staged ``(path, sha)`` that were placed, and the committed paths whose file was not in the current generation (their
         rows become missing, so the diff asks for them again). A staged row whose object is gone fails the commit: it is never served from the
         older copy of the path."""
-        self.generations.mkdir(exist_ok=True)  # not parents: a repository removed meanwhile (FileNotFoundError) is never made again
+        try:
+            self.generations.mkdir(exist_ok=True)  # not parents: a repository removed meanwhile (FileNotFoundError) is never made again
+        except FileExistsError as exc:
+            if self.generations.exists():
+                raise
+            # It was there when mkdir looked and removed before pathlib checked that it is a folder.
+            raise FileNotFoundError(str(self.generations)) from exc
         for stale in self.generations.glob(".build-*"):  # left by a commit that died
             shutil.rmtree(stale, ignore_errors=True)
         numbers = [int(p.name[1:]) for p in self.generations.iterdir() if GENERATION_RE.fullmatch(p.name)]

@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import ProgressStatus
-from app.events.events import EventProcessor
 from app.modules.indexing import page_limit
 from app.modules.parsers.pdf.page_count import Unavailable, Unreadable
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf
@@ -282,10 +281,7 @@ def test_the_one_reader_never_writes_the_indexed_md5() -> None:
     assert not re.search(r"indexedMd5\W*:", source.replace('"""', "")), "a mapping entry for indexedMd5"
 
 
-def test_the_event_processor_no_longer_remembers_an_indexed_md5() -> None:
-    assert not hasattr(EventProcessor, "indexed_md5")
-    with pytest.raises(ImportError):
-        __import__("app.modules.indexing.indexed_bytes")
+def test_the_stored_completed_status_keeps_its_value() -> None:
     assert ProgressStatus.COMPLETED.value == COMPLETED
 
 

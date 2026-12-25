@@ -194,12 +194,6 @@ class TestLocalFsPullBatch:
 
 
 class TestLocalFsFileEventBatchStats:
-    def test_valid(self):
-        stats = LocalFsFileEventBatchStats(processed=3, deleted=1, skipped=2)
-        assert stats.processed == 3
-        assert stats.deleted == 1
-        assert stats.skipped == 2
-
     def test_skipped_defaults_to_zero(self):
         stats = LocalFsFileEventBatchStats(processed=0, deleted=0)
         assert stats.skipped == 0

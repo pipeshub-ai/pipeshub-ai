@@ -1,7 +1,7 @@
 import base64
 import logging
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock, MagicMock, patch, PropertyMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -1397,16 +1397,6 @@ class TestCleanup:
         assert connector.gmail_data_source is None
         assert connector.gmail_client is None
         assert connector.config is None
-
-    @pytest.mark.asyncio
-    async def test_cleanup_handles_exception(self, connector):
-        type(connector).gmail_data_source = PropertyMock(side_effect=Exception("fail"))
-        try:
-            await connector.cleanup()
-        except Exception:
-            pass
-        finally:
-            del type(connector).gmail_data_source
 
 
 class TestGetFilterOptions:

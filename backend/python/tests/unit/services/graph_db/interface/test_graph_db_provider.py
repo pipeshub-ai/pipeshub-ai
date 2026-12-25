@@ -69,28 +69,9 @@ def _type_checking_modules(module: types.ModuleType) -> list[str]:
 class TestModuleImports:
     """Verify that the module can be imported and exposes the expected symbols."""
 
-    def test_igraph_db_provider_is_importable(self):
-        """IGraphDBProvider should be importable from the module."""
-        assert IGraphDBProvider is not None
-
     def test_igraph_db_provider_is_abstract(self):
         """IGraphDBProvider should be an abstract base class."""
         assert issubclass(IGraphDBProvider, ABC)
-
-    def test_person_import_accessible(self):
-        """The module imports Person at module level (non-TYPE_CHECKING)."""
-        from app.models.entities import Person
-        # Person is imported at the top of graph_db_provider.py unconditionally
-        assert Person is not None
-
-    def test_type_checking_imports_are_conditional(self):
-        """The TYPE_CHECKING block should not execute at runtime.
-        Verify by checking that the guarded names are not module-level attributes."""
-        import app.services.graph_db.interface.graph_db_provider as mod
-        # These are only imported under TYPE_CHECKING and should not be
-        # real module-level attributes at runtime (they may exist as forward refs).
-        # The module itself should still be importable without error.
-        assert hasattr(mod, "IGraphDBProvider")
 
     def test_type_checking_true_branch(self):
         """Cover the TYPE_CHECKING=True branch by reloading the module
@@ -184,17 +165,6 @@ class TestConcreteSubclass:
         ConcreteProvider = _make_concrete_class()
         instance = ConcreteProvider()
         assert instance is not None
-
-    def test_concrete_subclass_is_instance(self):
-        """Concrete instance should pass isinstance check."""
-        ConcreteProvider = _make_concrete_class()
-        instance = ConcreteProvider()
-        assert isinstance(instance, IGraphDBProvider)
-
-    def test_concrete_subclass_is_subclass(self):
-        """Concrete class should pass issubclass check."""
-        ConcreteProvider = _make_concrete_class()
-        assert issubclass(ConcreteProvider, IGraphDBProvider)
 
 
 # ---------------------------------------------------------------------------

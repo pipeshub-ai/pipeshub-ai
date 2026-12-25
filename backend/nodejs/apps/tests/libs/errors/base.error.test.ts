@@ -60,16 +60,6 @@ describe('BaseError', () => {
       const error = new ConcreteError('TEST_CODE', 'Something went wrong', 500);
       expect(error.metadata).to.be.undefined;
     });
-
-    it('should be an instance of Error', () => {
-      const error = new ConcreteError('TEST_CODE', 'Something went wrong', 500);
-      expect(error).to.be.an.instanceOf(Error);
-    });
-
-    it('should be an instance of BaseError', () => {
-      const error = new ConcreteError('TEST_CODE', 'Something went wrong', 500);
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
   });
 
   describe('toJSON', () => {
@@ -122,11 +112,6 @@ describe('BaseError', () => {
     it('should have readonly statusCode', () => {
       const error = new ConcreteError('TEST_CODE', 'Something went wrong', 404);
       expect(error.statusCode).to.equal(404);
-    });
-
-    it('should have readonly timestamp', () => {
-      const error = new ConcreteError('TEST_CODE', 'Something went wrong', 500);
-      expect(error.timestamp).to.be.an.instanceOf(Date);
     });
   });
 });

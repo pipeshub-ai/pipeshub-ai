@@ -9,13 +9,6 @@ describe('knowledge_base/constants/upload.constants', () => {
   })
 
   describe('SOCKET_EVENT_TIMEOUT_MS', () => {
-    it('should be exported', () => {
-      expect(SOCKET_EVENT_TIMEOUT_MS).to.exist
-    })
-
-    it('should be a number', () => {
-      expect(SOCKET_EVENT_TIMEOUT_MS).to.be.a('number')
-    })
 
     it('should equal 10000 (10 seconds)', () => {
       expect(SOCKET_EVENT_TIMEOUT_MS).to.equal(10000)

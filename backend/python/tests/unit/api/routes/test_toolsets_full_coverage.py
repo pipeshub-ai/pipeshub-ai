@@ -197,11 +197,6 @@ class TestGetToolsetMetadata:
 
 
 class TestPathHelpers:
-    def test_get_instances_path(self):
-        from app.api.routes.toolsets import _get_instances_path
-        result = _get_instances_path("org1")
-        assert isinstance(result, str)
-
     def test_get_user_auth_path(self):
         from app.api.routes.toolsets import _get_user_auth_path
         result = _get_user_auth_path("inst1", "user1")

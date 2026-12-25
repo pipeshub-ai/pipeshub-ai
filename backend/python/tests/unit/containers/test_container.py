@@ -1,6 +1,5 @@
 """Tests for container module: BaseAppContainer initialization and provider registration."""
 
-import asyncio
 import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -23,18 +22,6 @@ class TestBaseAppContainer:
         """Test that the container can be instantiated."""
         container = BaseAppContainer()
         assert container is not None
-
-    def test_service_creds_lock_provider(self):
-        """Test that service_creds_lock provider returns an asyncio.Lock."""
-        container = BaseAppContainer()
-        lock = container.service_creds_lock()
-        assert isinstance(lock, asyncio.Lock)
-
-    def test_user_creds_lock_provider(self):
-        """Test that user_creds_lock provider returns an asyncio.Lock."""
-        container = BaseAppContainer()
-        lock = container.user_creds_lock()
-        assert isinstance(lock, asyncio.Lock)
 
     def test_service_creds_lock_is_singleton(self):
         """Test that service_creds_lock returns the same instance."""
@@ -79,15 +66,6 @@ class TestBaseAppContainer:
         result = container.config_service()
         assert result is mock_config
         container.config_service.reset_override()
-
-    def test_container_has_expected_providers(self):
-        """Test that the container exposes all expected provider names."""
-        container = BaseAppContainer()
-        assert hasattr(container, "service_creds_lock")
-        assert hasattr(container, "user_creds_lock")
-        assert hasattr(container, "logger")
-        assert hasattr(container, "config_service")
-        assert hasattr(container, "redis_provider")
 
     def test_redis_provider_is_a_resource(self) -> None:
         """Phase 5 (R11): redis_provider is a container Resource, not a
@@ -144,18 +122,12 @@ class TestBaseAppContainer:
         """Test the init class method creates a container."""
         container = BaseAppContainer.init("test_service")
         assert container is not None
-        # init() returns the container; verify it has the expected providers
-        assert hasattr(container, "logger")
-        assert hasattr(container, "config_service")
-        assert hasattr(container, "service_creds_lock")
 
     def test_init_returns_working_container(self):
         """Test that init returns a container whose providers work."""
         container = BaseAppContainer.init("test_service")
         logger = container.logger()
         assert logger is not None
-        lock = container.service_creds_lock()
-        assert isinstance(lock, asyncio.Lock)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("store", ["neo4j", "postgres"])

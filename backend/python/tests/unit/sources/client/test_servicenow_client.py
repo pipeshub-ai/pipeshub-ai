@@ -54,10 +54,6 @@ INSTANCE_URL = "https://acme.service-now.com"
 
 
 class TestServiceNowResponse:
-    def test_success(self):
-        resp = ServiceNowResponse(success=True, data={"key": "val"})
-        assert resp.success is True
-
     def test_to_dict(self):
         resp = ServiceNowResponse(success=True, data={"k": "v"})
         d = resp.to_dict()

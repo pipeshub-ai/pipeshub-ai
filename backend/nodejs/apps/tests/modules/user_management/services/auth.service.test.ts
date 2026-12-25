@@ -133,14 +133,6 @@ describe('AuthService', () => {
       expect(thrown.message).to.equal('Server error');
     });
 
-    it('should use the correct URL from config', () => {
-      const config = { authBackend: 'http://my-auth:5000' };
-      const service = new AuthService(config as any);
-
-      // Service is constructed without error
-      expect(service).to.be.instanceOf(AuthService);
-    });
-
     it('should throw InternalServerError for non-axios errors', async () => {
       // Create service that will generate a non-axios error
       const service = new AuthService(

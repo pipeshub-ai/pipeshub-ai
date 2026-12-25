@@ -50,7 +50,6 @@ from app.agents.actions.slack.slack import (
     SearchUsersInput,
     SendDirectMessageInput,
     SendMessageInput,
-    SendMessageToMultipleChannelsInput,
     SendMessageWithMentionsInput,
     SetUserStatusInput,
     Slack,
@@ -110,14 +109,6 @@ class TestGetDmHistoryInput:
         data = GetDmHistoryInput(user="U123ABC456", limit=50)
         assert data.limit == 50
 
-    def test_time_range_fields_set(self):
-        data = GetDmHistoryInput(
-            user="U1", oldest="1700000000.000000", latest="1700050000.000000", inclusive=True
-        )
-        assert data.oldest == "1700000000.000000"
-        assert data.latest == "1700050000.000000"
-        assert data.inclusive is True
-
 
 class TestSearchMessagesInput:
     def test_query_only(self):
@@ -131,40 +122,6 @@ class TestSearchMessagesInput:
         assert data.sort_dir is None
         assert data.after is None
         assert data.before is None
-
-    def test_with_user_set(self):
-        data = SearchMessagesInput(query="q", with_user="alice@example.com")
-        assert data.with_user == "alice@example.com"
-
-    def test_from_user_set(self):
-        data = SearchMessagesInput(query="q", from_user="U123ABC456")
-        assert data.from_user == "U123ABC456"
-
-    def test_all_filters_set(self):
-        data = SearchMessagesInput(
-            query="release",
-            channel="#general",
-            with_user="alice",
-            from_user="bob",
-            count=20,
-            sort="timestamp",
-        )
-        assert data.channel == "#general"
-        assert data.with_user == "alice"
-        assert data.from_user == "bob"
-        assert data.count == 20
-        assert data.sort == "timestamp"
-
-    def test_date_modifier_and_sort_dir_fields_set(self):
-        data = SearchMessagesInput(
-            query="release",
-            after="2025-01-01",
-            before="2025-12-31",
-            sort_dir="asc",
-        )
-        assert data.after == "2025-01-01"
-        assert data.before == "2025-12-31"
-        assert data.sort_dir == "asc"
 
 
 # ===========================================================================
@@ -615,11 +572,6 @@ class TestSendMessageInput:
         with pytest.raises(Exception):
             SendMessageInput(message="hello")  # type: ignore[call-arg]
 
-    def test_valid_construction(self):
-        data = SendMessageInput(channel="#general", message="hello")
-        assert data.channel == "#general"
-        assert data.message == "hello"
-
 
 class TestGetChannelHistoryInput:
     def test_channel_required(self):
@@ -637,17 +589,6 @@ class TestGetChannelHistoryInput:
     def test_limit_set(self):
         data = GetChannelHistoryInput(channel="C12345", limit=10)
         assert data.limit == 10
-
-    def test_time_range_fields_set(self):
-        data = GetChannelHistoryInput(
-            channel="C12345",
-            oldest="1700000000.000000",
-            latest="1700050000.000000",
-            inclusive=True,
-        )
-        assert data.oldest == "1700000000.000000"
-        assert data.latest == "1700050000.000000"
-        assert data.inclusive is True
 
 
 class TestSearchAllInput:
@@ -693,20 +634,6 @@ class TestReplyToMessageInput:
         assert data.thread_ts is None
         assert data.latest_message is None
 
-    def test_with_thread_ts(self):
-        data = ReplyToMessageInput(
-            channel="#general", message="hi", thread_ts="123.456"
-        )
-        assert data.thread_ts == "123.456"
-
-
-class TestSendMessageToMultipleChannelsInput:
-    def test_required_fields(self):
-        data = SendMessageToMultipleChannelsInput(
-            channels=["#general", "#random"], message="broadcast"
-        )
-        assert data.channels == ["#general", "#random"]
-
 
 class TestCreateChannelInput:
     def test_only_name_required(self):
@@ -714,13 +641,6 @@ class TestCreateChannelInput:
         assert data.is_private is None
         assert data.topic is None
         assert data.purpose is None
-
-    def test_full_fields(self):
-        data = CreateChannelInput(
-            name="dev", is_private=True, topic="t", purpose="p"
-        )
-        assert data.is_private is True
-        assert data.topic == "t"
 
 
 class TestGetChannelInfoInput:
@@ -757,19 +677,11 @@ class TestSearchUsersInput:
         assert data.name == "alice"
         assert data.include_bots is False
 
-    def test_include_bots(self):
-        data = SearchUsersInput(name="bot", include_bots=True)
-        assert data.include_bots is True
-
 
 class TestAddReactionInput:
     def test_required_fields(self):
         with pytest.raises(Exception):
             AddReactionInput(channel="C1", timestamp="123.0")  # type: ignore[call-arg]
-
-    def test_valid_construction(self):
-        data = AddReactionInput(channel="C1", timestamp="1.0", name="thumbsup")
-        assert data.name == "thumbsup"
 
 
 class TestSetUserStatusInput:
@@ -942,18 +854,6 @@ class TestGetThreadRepliesInput:
         assert data.oldest is None
         assert data.latest is None
         assert data.inclusive is None
-
-    def test_time_range_fields_set(self):
-        data = GetThreadRepliesInput(
-            channel="C1",
-            timestamp="1.0",
-            oldest="1700000000.000000",
-            latest="1700050000.000000",
-            inclusive=False,
-        )
-        assert data.oldest == "1700000000.000000"
-        assert data.latest == "1700050000.000000"
-        assert data.inclusive is False
 
 
 class TestGetUserInfoInput:

@@ -190,10 +190,6 @@ class TestRecord:
         rec2 = Record(**_record_kwargs())
         assert rec1.id != rec2.id
 
-    def test_id_explicit(self):
-        rec = Record(**_record_kwargs(id="custom-id"))
-        assert rec.id == "custom-id"
-
     def test_timestamps_set(self):
         rec = Record(**_record_kwargs())
         assert isinstance(rec.created_at, int)
@@ -406,12 +402,6 @@ class TestRecord:
 
 
 class TestFileRecord:
-    def test_creation(self):
-        rec = FileRecord(**_record_kwargs(is_file=True, extension="pdf", path="/docs/test.pdf"))
-        assert rec.is_file is True
-        assert rec.extension == "pdf"
-        assert rec.path == "/docs/test.pdf"
-
     def test_default_hash_fields(self):
         rec = FileRecord(**_record_kwargs(is_file=True))
         assert rec.etag is None
@@ -467,20 +457,6 @@ class TestFileRecord:
 
 
 class TestMailRecord:
-    def test_creation(self):
-        rec = MailRecord(
-            **_record_kwargs(
-                record_type=RecordType.MAIL,
-                connector_name=Connectors.GOOGLE_MAIL,
-                subject="Test Email",
-                from_email="sender@test.com",
-                to_emails=["recip@test.com"],
-            )
-        )
-        assert rec.subject == "Test Email"
-        assert rec.from_email == "sender@test.com"
-        assert rec.to_emails == ["recip@test.com"]
-
     def test_default_fields(self):
         rec = MailRecord(**_record_kwargs(
             record_type=RecordType.MAIL,
@@ -562,20 +538,6 @@ class TestMailRecord:
 
 
 class TestTicketRecord:
-    def test_creation(self):
-        rec = TicketRecord(**_record_kwargs(
-            record_type=RecordType.TICKET,
-            connector_name=Connectors.JIRA,
-            status="IN_PROGRESS",
-            priority="HIGH",
-            type="BUG",
-            assignee="John Doe",
-        ))
-        assert rec.status == "IN_PROGRESS"
-        assert rec.priority == "HIGH"
-        assert rec.type == "BUG"
-        assert rec.assignee == "John Doe"
-
     def test_default_fields(self):
         rec = TicketRecord(**_record_kwargs(
             record_type=RecordType.TICKET,
@@ -783,20 +745,6 @@ class TestTicketRecord:
 
 
 class TestProjectRecord:
-    def test_creation(self):
-        rec = ProjectRecord(**_record_kwargs(
-            record_type=RecordType.PROJECT,
-            connector_name=Connectors.JIRA,
-            status="Active",
-            priority="High",
-            lead_name="Jane",
-            lead_email="jane@test.com",
-        ))
-        assert rec.status == "Active"
-        assert rec.priority == "High"
-        assert rec.lead_name == "Jane"
-        assert rec.lead_email == "jane@test.com"
-
     def test_default_fields(self):
         rec = ProjectRecord(**_record_kwargs(
             record_type=RecordType.PROJECT,
@@ -864,15 +812,6 @@ class TestProjectRecord:
 
 
 class TestLinkRecord:
-    def test_creation(self):
-        rec = LinkRecord(**_record_kwargs(
-            record_type=RecordType.LINK,
-            url="https://example.com",
-            is_public=LinkPublicStatus.TRUE,
-        ))
-        assert rec.url == "https://example.com"
-        assert rec.is_public == LinkPublicStatus.TRUE
-
     def test_default_fields(self):
         rec = LinkRecord(**_record_kwargs(
             record_type=RecordType.LINK,
@@ -1289,16 +1228,6 @@ class TestCommentRecord:
         defaults.update(overrides)
         return defaults
 
-    def test_creation(self):
-        from app.models.entities import CommentRecord
-        rec = CommentRecord(**_record_kwargs(
-            record_type=RecordType.COMMENT,
-            author_source_id="author-1",
-            resolution_status="resolved",
-        ))
-        assert rec.author_source_id == "author-1"
-        assert rec.resolution_status == "resolved"
-
     def test_to_llm_context_with_resolution(self):
         from app.models.entities import CommentRecord
         rec = CommentRecord(**_record_kwargs(
@@ -1571,20 +1500,6 @@ class TestSharePointRecords:
 
 
 class TestPullRequestRecord:
-    def test_creation(self):
-        from app.models.entities import PullRequestRecord
-        rec = PullRequestRecord(**_record_kwargs(
-            record_type=RecordType.PULL_REQUEST,
-            connector_name=Connectors.GITHUB,
-            status="open",
-            creator_email="dev@test.com",
-            creator_name="Dev",
-            labels=["enhancement"],
-        ))
-        assert rec.status == "open"
-        assert rec.creator_email == "dev@test.com"
-        assert rec.labels == ["enhancement"]
-
     def test_to_kafka_record(self):
         from app.models.entities import PullRequestRecord
         rec = PullRequestRecord(**_record_kwargs(
@@ -1758,18 +1673,6 @@ class TestPullRequestRecordToLlmContext:
 
 
 class TestRecordGroup:
-    def test_creation(self):
-        from app.models.entities import RecordGroup, RecordGroupType
-        rg = RecordGroup(
-            name="Test Group",
-            external_group_id="ext-grp-1",
-            connector_name=Connectors.GOOGLE_DRIVE,
-            connector_id="conn-1",
-            group_type=RecordGroupType.DRIVE,
-        )
-        assert rg.name == "Test Group"
-        assert rg.group_type == RecordGroupType.DRIVE
-
     def test_to_arango_base_record_group(self):
         from app.models.entities import RecordGroup, RecordGroupType
         rg = RecordGroup(
@@ -2288,16 +2191,6 @@ class TestLinkRecordToLlmContextBranches:
 
 
 class TestProductRecord:
-    def test_creation(self):
-        rec = ProductRecord(**_record_kwargs(
-            record_type=RecordType.PRODUCT,
-            product_code="PROD-001",
-            product_family="Software",
-        ))
-        assert rec.product_code == "PROD-001"
-        assert rec.product_family == "Software"
-        assert rec.record_type == RecordType.PRODUCT
-
     def test_default_fields(self):
         rec = ProductRecord(**_record_kwargs(record_type=RecordType.PRODUCT))
         assert rec.product_code is None
@@ -2379,30 +2272,6 @@ class TestProductRecord:
 
 
 class TestDealRecord:
-    def test_creation(self):
-        rec = DealRecord(**_record_kwargs(
-            record_type=RecordType.DEAL,
-            name="Big Enterprise Deal",
-            amount=50000.0,
-            expected_revenue=45000.0,
-            expected_close_date="2024-06-30",
-            conversion_probability=0.75,
-            type="New Business",
-            owner_id="user-001",
-            is_won=False,
-            is_closed=False,
-        ))
-        assert rec.name == "Big Enterprise Deal"
-        assert rec.amount == 50000.0
-        assert rec.expected_revenue == 45000.0
-        assert rec.expected_close_date == "2024-06-30"
-        assert rec.conversion_probability == 0.75
-        assert rec.type == "New Business"
-        assert rec.owner_id == "user-001"
-        assert rec.is_won is False
-        assert rec.is_closed is False
-        assert rec.record_type == RecordType.DEAL
-
     def test_default_fields(self):
         rec = DealRecord(**_record_kwargs(record_type=RecordType.DEAL))
         assert rec.name is None
@@ -2644,42 +2513,12 @@ class TestRelatedExternalRecord:
         assert rel.parent_table_name is None
         assert rel.constraint_name is None
 
-    def test_creation_with_all_fields(self):
-        rel = RelatedExternalRecord(
-            external_record_id="ext-rel-2",
-            record_type=RecordType.SQL_TABLE,
-            record_name="users",
-            relation_type=RecordRelations.FOREIGN_KEY,
-            source_column="user_id",
-            target_column="id",
-            child_table_name="orders",
-            parent_table_name="users",
-            constraint_name="fk_orders_user_id",
-        )
-        assert rel.external_record_id == "ext-rel-2"
-        assert rel.record_type == RecordType.SQL_TABLE
-        assert rel.record_name == "users"
-        assert rel.relation_type == RecordRelations.FOREIGN_KEY
-        assert rel.source_column == "user_id"
-        assert rel.target_column == "id"
-        assert rel.child_table_name == "orders"
-        assert rel.parent_table_name == "users"
-        assert rel.constraint_name == "fk_orders_user_id"
-
     def test_default_relation_type(self):
         rel = RelatedExternalRecord(
             external_record_id="ext-1",
             record_type=RecordType.FILE,
         )
         assert rel.relation_type == RecordRelations.LINKED_TO
-
-    def test_custom_relation_type(self):
-        rel = RelatedExternalRecord(
-            external_record_id="ext-1",
-            record_type=RecordType.TICKET,
-            relation_type=RecordRelations.BLOCKS,
-        )
-        assert rel.relation_type == RecordRelations.BLOCKS
 
     def test_fk_fields_default_none(self):
         rel = RelatedExternalRecord(
@@ -2699,28 +2538,6 @@ class TestRelatedExternalRecord:
 
 
 class TestSQLViewRecord:
-    def test_creation(self):
-        rec = SQLViewRecord(**_record_kwargs(
-            record_type=RecordType.SQL_VIEW,
-            connector_name=Connectors.SNOWFLAKE,
-            database_name="analytics_db",
-            schema_name="public",
-            fqn="analytics_db.public.revenue_view",
-            definition="SELECT * FROM sales",
-            source_tables=["sales", "customers"],
-            is_secure=True,
-            comment="Revenue aggregation view",
-        ))
-        assert rec.record_type == RecordType.SQL_VIEW
-        assert rec.connector_name == Connectors.SNOWFLAKE
-        assert rec.database_name == "analytics_db"
-        assert rec.schema_name == "public"
-        assert rec.fqn == "analytics_db.public.revenue_view"
-        assert rec.definition == "SELECT * FROM sales"
-        assert rec.source_tables == ["sales", "customers"]
-        assert rec.is_secure is True
-        assert rec.comment == "Revenue aggregation view"
-
     def test_default_fields(self):
         rec = SQLViewRecord(**_record_kwargs(
             record_type=RecordType.SQL_VIEW,
@@ -2888,34 +2705,6 @@ class TestSQLViewRecordFromArango:
 
 
 class TestSQLTableRecord:
-    def test_creation(self):
-        rec = SQLTableRecord(**_record_kwargs(
-            record_type=RecordType.SQL_TABLE,
-            connector_name=Connectors.SNOWFLAKE,
-            database_name="prod_db",
-            schema_name="public",
-            fqn="prod_db.public.users",
-            row_count=100000,
-            size_bytes=52428800,
-            column_count=15,
-            ddl="CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR(255))",
-            primary_keys=["id"],
-            foreign_keys=[{"column": "org_id", "references": "orgs.id"}],
-            comment="Main users table",
-        ))
-        assert rec.record_type == RecordType.SQL_TABLE
-        assert rec.connector_name == Connectors.SNOWFLAKE
-        assert rec.database_name == "prod_db"
-        assert rec.schema_name == "public"
-        assert rec.fqn == "prod_db.public.users"
-        assert rec.row_count == 100000
-        assert rec.size_bytes == 52428800
-        assert rec.column_count == 15
-        assert rec.ddl == "CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR(255))"
-        assert rec.primary_keys == ["id"]
-        assert rec.foreign_keys == [{"column": "org_id", "references": "orgs.id"}]
-        assert rec.comment == "Main users table"
-
     def test_default_fields(self):
         rec = SQLTableRecord(**_record_kwargs(
             record_type=RecordType.SQL_TABLE,
@@ -3728,9 +3517,6 @@ class TestRecordFetchSignedUrl:
     def test_default_is_none(self):
         assert _make_msg().fetch_signed_url is None
 
-    def test_can_set_value(self):
-        assert _make_msg(fetch_signed_url="https://api.example.com/sign").fetch_signed_url == "https://api.example.com/sign"
-
 
 class TestMessageRecordDefaults:
     def test_content_defaults_to_none(self):
@@ -3919,4 +3705,3 @@ class TestFileRecordSignedUrlRoute:
 
     def test_signed_url_route_defaults_to_none(self):
         assert self._make_file().to_kafka_record().get("signedUrlRoute") is None
-

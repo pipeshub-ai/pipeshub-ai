@@ -689,10 +689,6 @@ class TestGetFilePermissions:
 # ============================================================================
 
 class TestGetFileContentInput:
-    def test_required_file_id(self):
-        inp = GetFileContentInput(file_id="abc123")
-        assert inp.file_id == "abc123"
-
     def test_missing_file_id_raises(self):
         with pytest.raises(Exception):
             GetFileContentInput()

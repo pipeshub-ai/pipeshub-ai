@@ -215,23 +215,6 @@ def _make_record_group(
 
 
 class TestSharePointCredentials:
-    def test_all_fields(self):
-        creds = SharePointCredentials(
-            tenant_id="t",
-            client_id="c",
-            client_secret="s",
-            sharepoint_domain="https://contoso.sharepoint.com",
-            has_admin_consent=True,
-            root_site_url="contoso.sharepoint.com",
-            enable_subsite_discovery=False,
-            certificate_path="/tmp/cert.pem",
-            certificate_data="CERT_DATA",
-        )
-        assert creds.tenant_id == "t"
-        assert creds.has_admin_consent is True
-        assert creds.enable_subsite_discovery is False
-        assert creds.certificate_path == "/tmp/cert.pem"
-
     def test_defaults(self):
         creds = SharePointCredentials(
             tenant_id="t",
@@ -247,20 +230,6 @@ class TestSharePointCredentials:
 
 
 class TestSiteMetadata:
-    def test_all_fields(self):
-        now = datetime.now(timezone.utc)
-        sm = SiteMetadata(
-            site_id="s1",
-            site_url="https://site.com",
-            site_name="Site",
-            is_root=True,
-            parent_site_id="parent",
-            created_at=now,
-            updated_at=now,
-        )
-        assert sm.site_id == "s1"
-        assert sm.is_root is True
-
     def test_defaults(self):
         sm = SiteMetadata(site_id="s", site_url="u", site_name="n", is_root=False)
         assert sm.parent_site_id is None

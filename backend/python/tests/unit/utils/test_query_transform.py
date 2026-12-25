@@ -43,14 +43,6 @@ class TestSetupQueryTransformation:
         assert isinstance(result, tuple)
         assert len(result) == 2
 
-    def test_rewrite_chain_is_runnable(self, mock_llm):
-        rewrite_chain, _ = setup_query_transformation(mock_llm)
-        assert isinstance(rewrite_chain, Runnable)
-
-    def test_expansion_chain_is_runnable(self, mock_llm):
-        _, expansion_chain = setup_query_transformation(mock_llm)
-        assert isinstance(expansion_chain, Runnable)
-
     def test_chains_are_different_objects(self, mock_llm):
         rewrite_chain, expansion_chain = setup_query_transformation(mock_llm)
         assert rewrite_chain is not expansion_chain
@@ -79,10 +71,6 @@ class TestSetupQueryTransformation:
 
 class TestSetupFollowupQueryTransformation:
     """Test setup_followup_query_transformation returns correct chain."""
-
-    def test_returns_runnable(self, mock_llm):
-        result = setup_followup_query_transformation(mock_llm)
-        assert isinstance(result, Runnable)
 
     def test_returns_single_chain(self, mock_llm):
         result = setup_followup_query_transformation(mock_llm)

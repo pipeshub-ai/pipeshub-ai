@@ -179,36 +179,6 @@ describe('mail/controller/mail.controller', () => {
   })
 
   describe('getEmailContent', () => {
-    it('should return content for LoginWithOtp template', () => {
-      // This may throw if template files don't exist in test env, but tests the routing logic
-      try {
-        const content = controller.getEmailContent('loginWithOtp', { otp: '1234' })
-        expect(content).to.be.a('string')
-      } catch {
-        // Template files may not be available in test environment
-      }
-    })
-
-    it('should return content for OrgEmailVerification template', () => {
-      try {
-        const content = controller.getEmailContent('orgEmailVerification', {
-          name: 'Acme Corp',
-          link: 'http://example.com/verify',
-        })
-        expect(content).to.be.a('string')
-      } catch {
-        // Template files may not be available in test environment
-      }
-    })
-
-    it('should return content for AccountCreation template', () => {
-      try {
-        const content = controller.getEmailContent('accountCreation', { name: 'Test User', link: 'http://example.com' })
-        expect(content).to.be.a('string')
-      } catch {
-        // Template may call helpers not available in test
-      }
-    })
 
     it('renders the email-change notice with the new address and a warning', () => {
       const content = controller.getEmailContent('emailChangeNotice', {
@@ -254,51 +224,6 @@ describe('mail/controller/mail.controller', () => {
         expect(content).to.include('Hi,')
       })
     }
-
-    it('should return content for SuspiciousLoginAttempt template', () => {
-      try {
-        const content = controller.getEmailContent('suspiciousLoginAttempt', { ip: '1.2.3.4' })
-        expect(content).to.be.a('string')
-      } catch {
-        // Template helpers may not be available
-      }
-    })
-
-    it('should return content for ResetPassword template', () => {
-      try {
-        const content = controller.getEmailContent('resetPassword', { link: 'http://example.com/reset' })
-        expect(content).to.be.a('string')
-      } catch {
-        // Template helpers may not be available
-      }
-    })
-
-    it('should return content for ResetEmail template', () => {
-      try {
-        const content = controller.getEmailContent('resetEmail', { link: 'http://example.com/reset-email' })
-        expect(content).to.be.a('string')
-      } catch {
-        // Template helpers may not be available
-      }
-    })
-
-    it('should return content for AppuserInvite template', () => {
-      try {
-        const content = controller.getEmailContent('appuserInvite', { inviterName: 'Admin', link: 'http://example.com' })
-        expect(content).to.be.a('string')
-      } catch {
-        // Template helpers may not be available
-      }
-    })
-
-    it('should return content for DomainLimitReached template', () => {
-      try {
-        const content = controller.getEmailContent('domainLimitReached', { domain: 'example.com' })
-        expect(content).to.be.a('string')
-      } catch {
-        // Template helpers may not be available
-      }
-    })
 
     it('should throw for unknown template type', () => {
       expect(() => controller.getEmailContent('unknown-template', {})).to.throw('Unknown Template')

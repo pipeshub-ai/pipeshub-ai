@@ -300,10 +300,6 @@ describe('MCP Controller — handleMCPRequest', () => {
   // Curried function shape
   // =========================================================================
   describe('function shape', () => {
-    it('should return a handler function when called with appConfig', () => {
-      const handler = handleMCPRequest(appConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should return an async function (returns promise)', async () => {
       const handler = handleMCPRequest(appConfig)

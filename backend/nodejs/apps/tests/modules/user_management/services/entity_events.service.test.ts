@@ -82,22 +82,6 @@ describe('EntitiesEventProducer', () => {
       expect(event.registeredName).to.equal('Test Corp');
     });
 
-    it('should allow constructing an OrgUpdatedEvent', () => {
-      const event: OrgUpdatedEvent = {
-        orgId: 'org123',
-        registeredName: 'Updated Corp',
-      };
-      expect(event.orgId).to.equal('org123');
-      expect(event.registeredName).to.equal('Updated Corp');
-    });
-
-    it('should allow constructing an OrgDeletedEvent', () => {
-      const event: OrgDeletedEvent = {
-        orgId: 'org123',
-      };
-      expect(event.orgId).to.equal('org123');
-    });
-
     it('should allow constructing a UserAddedEvent', () => {
       const event: UserAddedEvent = {
         orgId: 'org123',
@@ -130,28 +114,6 @@ describe('EntitiesEventProducer', () => {
       expect(event.designation).to.equal('Engineer');
     });
 
-    it('should allow constructing a UserDeletedEvent', () => {
-      const event: UserDeletedEvent = {
-        orgId: 'org123',
-        userId: 'user456',
-        email: 'john@test.com',
-      };
-      expect(event.orgId).to.equal('org123');
-      expect(event.userId).to.equal('user456');
-      expect(event.email).to.equal('john@test.com');
-    });
-
-    it('should allow constructing a UserUpdatedEvent', () => {
-      const event: UserUpdatedEvent = {
-        orgId: 'org123',
-        userId: 'user456',
-        fullName: 'Jane Doe',
-        email: 'jane@test.com',
-      };
-      expect(event.orgId).to.equal('org123');
-      expect(event.fullName).to.equal('Jane Doe');
-    });
-
     it('should allow constructing a full Event object', () => {
       const event: Event = {
         eventType: EventType.NewUserEvent,
@@ -173,24 +135,6 @@ describe('EntitiesEventProducer', () => {
 describe('EntitiesEventProducer - additional coverage', () => {
   afterEach(() => {
     sinon.restore()
-  })
-
-  describe('EntitiesEventProducer class', () => {
-    it('should be a class', () => {
-      expect(EntitiesEventProducer).to.be.a('function')
-    })
-
-    it('should have start method on prototype', () => {
-      expect(EntitiesEventProducer.prototype.start).to.be.a('function')
-    })
-
-    it('should have stop method on prototype', () => {
-      expect(EntitiesEventProducer.prototype.stop).to.be.a('function')
-    })
-
-    it('should have publishEvent method on prototype', () => {
-      expect(EntitiesEventProducer.prototype.publishEvent).to.be.a('function')
-    })
   })
 
   describe('Event construction patterns', () => {

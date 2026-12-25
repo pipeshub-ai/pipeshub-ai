@@ -1132,14 +1132,6 @@ class TestGetFileExtensionExtended:
 
 
 class TestGetMimeTypeExtended:
-    def test_docx(self):
-        result = get_mimetype_enum_for_box("file", "report.docx")
-        assert result is not None
-
-    def test_txt(self):
-        result = get_mimetype_enum_for_box("file", "readme.txt")
-        assert result is not None
-
     def test_unknown_type(self):
         result = get_mimetype_enum_for_box("web_link", "something")
         assert result == MimeTypes.BIN

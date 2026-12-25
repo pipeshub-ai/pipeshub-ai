@@ -95,10 +95,6 @@ class TestAzureFilesShareError:
 
 
 class TestAzureFilesResponse:
-    def test_success(self):
-        resp = AzureFilesResponse(success=True, data={"key": "val"})
-        assert resp.success is True
-
     def test_to_dict(self):
         resp = AzureFilesResponse(success=True, data={"k": "v"}, message="ok")
         d = resp.to_dict()

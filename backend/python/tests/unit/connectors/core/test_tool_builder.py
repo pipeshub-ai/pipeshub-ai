@@ -16,7 +16,6 @@ from app.connectors.core.registry.tool_builder import (
     ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
-    ToolsetCommonFields,
     ToolsetConfigBuilder,
 )
 from copy import deepcopy
@@ -329,23 +328,6 @@ class TestToolsetBuilder:
 # ============================================================================
 # ToolsetCommonFields
 # ============================================================================
-
-class TestToolsetCommonFields:
-    def test_api_token(self):
-        field = ToolsetCommonFields.api_token("My Token", "Enter token")
-        assert field.name is not None
-
-    def test_bearer_token(self):
-        field = ToolsetCommonFields.bearer_token()
-        assert field.name is not None
-
-    def test_client_id(self):
-        field = ToolsetCommonFields.client_id("Google")
-        assert field.name is not None
-
-    def test_client_secret(self):
-        field = ToolsetCommonFields.client_secret("Google")
-        assert field.name is not None
 
 
 # ============================================================================

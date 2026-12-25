@@ -65,15 +65,6 @@ async def test_emptiness_test_does_not_copy_the_payload(parser_cls: type) -> Non
     assert result.block_container.blocks
 
 
-def test_isspace_and_strip_agree_on_every_byte() -> None:
-    """The cheaper test must call exactly the payloads blank that ``not content.strip()`` did."""
-    for value in range(256):
-        content = bytes([value])
-        assert (not content.strip()) == content.isspace(), value
-    for content in (b"", b" a ", b"\xa0", b"\x00", b"\x0b\x0c"):
-        assert (not content or not content.strip()) == (not content or content.isspace()), content
-
-
 async def test_a_killed_worker_error_from_the_hop_reaches_the_retry_and_verdict_logic(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

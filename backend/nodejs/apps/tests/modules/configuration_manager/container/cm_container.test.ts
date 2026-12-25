@@ -8,24 +8,6 @@ describe('ConfigurationManagerContainer', () => {
     sinon.restore()
   })
 
-  it('should be importable', () => {
-    expect(ConfigurationManagerContainer).to.be.a('function')
-  })
-
-  describe('static methods', () => {
-    it('should have initialize static method', () => {
-      expect(ConfigurationManagerContainer.initialize).to.be.a('function')
-    })
-
-    it('should have getInstance static method', () => {
-      expect(ConfigurationManagerContainer.getInstance).to.be.a('function')
-    })
-
-    it('should have dispose static method', () => {
-      expect(ConfigurationManagerContainer.dispose).to.be.a('function')
-    })
-  })
-
   describe('getInstance', () => {
     it('should throw when container is not initialized', () => {
       const originalInstance = (ConfigurationManagerContainer as any).instance

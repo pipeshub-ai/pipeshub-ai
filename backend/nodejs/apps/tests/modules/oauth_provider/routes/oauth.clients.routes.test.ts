@@ -10,9 +10,6 @@ describe('OAuth Clients Routes', () => {
   afterEach(() => { sinon.restore() })
 
   describe('createOAuthClientsRouter', () => {
-    it('should be a function', () => {
-      expect(createOAuthClientsRouter).to.be.a('function')
-    })
 
     it('should create a router when given a valid container', () => {
       const mockContainer = {

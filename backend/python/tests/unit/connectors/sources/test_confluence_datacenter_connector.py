@@ -35,11 +35,7 @@ from app.models.permission import EntityType, Permission, PermissionType
 import uuid
 from fastapi import HTTPException
 from app.config.constants.arangodb import MimeTypes, OriginTypes
-from app.models.entities import (
-    CommentRecord,
-    FileRecord,
-    Record,
-)
+from app.models.entities import CommentRecord, Record
 from app.connectors.core.registry.filters import FilterCollection, FilterOperator, SyncFilterKey
 
 
@@ -2474,13 +2470,6 @@ class TestGetSignedUrl:
 # ===========================================================================
 
 
-class TestCleanup:
-    @pytest.mark.asyncio
-    async def test_cleanup(self):
-        c = _conn()
-        await c.cleanup()  # should not raise
-
-
 # ===========================================================================
 # run_incremental_sync
 # ===========================================================================
@@ -2498,13 +2487,6 @@ class TestRunIncrementalSync:
 # ===========================================================================
 # handle_webhook_notification
 # ===========================================================================
-
-
-class TestHandleWebhookNotification:
-    @pytest.mark.asyncio
-    async def test_no_op(self):
-        c = _conn()
-        await c.handle_webhook_notification({})
 
 
 # ===========================================================================
@@ -3484,26 +3466,6 @@ class TestSyncUserGroupsCoverage:
 # ===========================================================================
 # _fetch_attachment_content
 # ===========================================================================
-class TestFetchAttachmentContent:
-    @pytest.mark.asyncio
-    async def test_no_parent_page_id(self):
-        c = _conn()
-        record = MagicMock(spec=FileRecord)
-        record.parent_node_id = None
-        record.record_name = "file.pdf"
-        result = c._fetch_attachment_content(record)
-        # should be an async generator even with error
-        assert result is not None
-
-    @pytest.mark.asyncio
-    async def test_no_client(self):
-        c = _conn()
-        c.data_source = None
-        record = MagicMock(spec=FileRecord)
-        record.parent_node_id = "page-1"
-        record.record_name = "file.pdf"
-        result = c._fetch_attachment_content(record)
-        assert result is not None
 
 
 # ===========================================================================
@@ -4380,20 +4342,6 @@ class TestRunIncrementalSyncFullCoverage:
         c.run_sync = AsyncMock()
         await c.run_incremental_sync()
         c.run_sync.assert_awaited_once()
-
-
-class TestCleanupFullCoverage:
-    @pytest.mark.asyncio
-    async def test_cleanup(self):
-        c = _c()
-        await c.cleanup()
-
-
-class TestHandleWebhookNotificationFullCoverage:
-    @pytest.mark.asyncio
-    async def test_does_nothing(self):
-        c = _c()
-        await c.handle_webhook_notification({"type": "test"})
 
 
 class TestGetFilterOptionsFullCoverage:

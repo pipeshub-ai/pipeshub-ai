@@ -68,9 +68,6 @@ class TestAuthType:
         assert AuthType.OAUTH == "OAUTH"
         assert AuthType.PAT == "PAT"
 
-    def test_is_str_enum(self):
-        assert isinstance(AuthType.OAUTH, str)
-
 
 # ---------------------------------------------------------------------------
 # SnowflakeResponse
@@ -78,10 +75,6 @@ class TestAuthType:
 
 
 class TestSnowflakeResponse:
-    def test_success(self):
-        resp = SnowflakeResponse(success=True, data={"k": "v"})
-        assert resp.success is True
-
     def test_defaults(self):
         resp = SnowflakeResponse(success=True)
         assert resp.data is None
@@ -106,10 +99,6 @@ class TestSnowflakeResponse:
         resp = SnowflakeResponse(success=True, custom="x")
         d = resp.to_dict()
         assert d.get("custom") == "x"
-
-    def test_statement_handle(self):
-        resp = SnowflakeResponse(success=True, statement_handle="abc-123")
-        assert resp.statement_handle == "abc-123"
 
 
 # ---------------------------------------------------------------------------
@@ -373,7 +362,6 @@ class TestSnowflakeClient:
     def test_build_with_pat_config(self):
         cfg = SnowflakePATConfig(account_identifier="acct", pat_token="tok")
         client = SnowflakeClient.build_with_config(cfg)
-        assert isinstance(client, SnowflakeClient)
         assert isinstance(client.get_client(), SnowflakeRESTClientViaPAT)
 
     def test_build_with_oauth_config(self):
@@ -381,7 +369,6 @@ class TestSnowflakeClient:
             account_identifier="acct", oauth_token="tok"
         )
         client = SnowflakeClient.build_with_config(cfg)
-        assert isinstance(client, SnowflakeClient)
         assert isinstance(client.get_client(), SnowflakeRESTClientViaOAuth)
 
     @pytest.mark.asyncio

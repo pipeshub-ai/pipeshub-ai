@@ -46,12 +46,6 @@ class TestFetchFullRecordArgs:
         assert args.record_ids == ["r1", "r2"]
         assert "Fetching full record" in args.reason
 
-    def test_custom_reason(self):
-        from app.utils.fetch_full_record import FetchFullRecordArgs
-
-        args = FetchFullRecordArgs(record_ids=["r1"], reason="Need full context")
-        assert args.reason == "Need full context"
-
     def test_missing_record_ids_fails(self):
         from app.utils.fetch_full_record import FetchFullRecordArgs
 
@@ -1515,6 +1509,3 @@ class TestCreateFetchFullRecordTool:
         assert call_args.kwargs["graph_provider"] is mock_gp
         assert call_args.kwargs["blob_store"] is mock_bs
         assert call_args.kwargs["org_id"] == "org-1"
-
-
-

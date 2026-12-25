@@ -48,10 +48,6 @@ class TestIndexingError:
         err = IndexingError("Something went wrong")
         assert str(err) == "Something went wrong"
 
-    def test_is_exception(self):
-        err = IndexingError("fail")
-        assert isinstance(err, Exception)
-
     def test_can_be_raised_and_caught(self):
         with pytest.raises(IndexingError) as exc_info:
             raise IndexingError("boom", record_id="r1", details={"k": "v"})
@@ -83,22 +79,6 @@ class TestInheritanceHierarchy:
     )
     def test_subclass_of_indexing_error(self, exc_cls):
         assert issubclass(exc_cls, IndexingError)
-
-    @pytest.mark.parametrize(
-        "exc_cls",
-        [
-            DocumentProcessingError,
-            EmbeddingError,
-            VectorStoreError,
-            MetadataProcessingError,
-            ChunkingError,
-            EmbeddingDeletionError,
-            ExtractionError,
-            ProcessingError,
-        ],
-    )
-    def test_subclass_of_exception(self, exc_cls):
-        assert issubclass(exc_cls, Exception)
 
     @pytest.mark.parametrize(
         "exc_cls",

@@ -10,16 +10,6 @@ describe('tokens_manager/config/config', () => {
     registerUpstreams({})
   })
 
-  it('should export AppConfig interface and loadAppConfig function', async () => {
-    try {
-      const mod = await import('../../../../src/modules/tokens_manager/config/config')
-      expect(mod.loadAppConfig).to.be.a('function')
-    } catch (error: any) {
-      // loadAppConfig depends on ConfigService which needs runtime env
-      expect(error).to.exist
-    }
-  })
-
   it('fails startup on an unusable PASSWORD_RESET_LINK_EXPIRY before reading any config', async () => {
     const { loadAppConfig } = await import('../../../../src/modules/tokens_manager/config/config')
     const { ConfigService } = await import('../../../../src/modules/tokens_manager/services/cm.service')

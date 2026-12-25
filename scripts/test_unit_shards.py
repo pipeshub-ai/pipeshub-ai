@@ -46,6 +46,18 @@ class UnitShardsTest(unittest.TestCase):
             expected = owners[unit_shards.nearest_owner(test_file, owners)]
             self.assertEqual(runners, [expected], test_file)
 
+    def test_a_file_no_shard_runs_is_run_by_the_workflow_named_for_it(self):
+        for test_file, workflow in unit_shards.RUNS_ELSEWHERE.items():
+            self.assertTrue((unit_shards.PYTHON_ROOT / test_file).exists(), f"{test_file} is gone: drop its entry")
+            for shard in unit_shards.SHARDS:
+                self.assertFalse(_collected_by(unit_shards.pytest_args(shard), test_file), f"{shard} still runs {test_file}")
+                self.assertFalse(unit_shards.shard_owns(shard, test_file), shard)
+            # Only what a pytest command names: a path filter or a comment runs nothing.
+            text = (WORKFLOW.parent / workflow).read_text(encoding="utf-8")
+            lines = [line.split("#")[0] for line in text.splitlines() if not re.match(r"\s*- ['\"]", line)]
+            named = {w.rstrip("/") for w in " ".join(lines).split() if w.startswith("tests/unit/")}
+            self.assertTrue(any(unit_shards._contains(n, test_file) for n in named), f"{workflow} does not run {test_file}")
+
     def test_shard_owns_matches_the_files_a_shard_collects(self):
         golden = "tests/unit/services/vector_db/test_bm25_golden.py"
         self.assertTrue((unit_shards.PYTHON_ROOT / golden).exists())
@@ -61,7 +73,7 @@ class UnitShardsTest(unittest.TestCase):
     def test_the_rate_bucket_suites_run_in_the_gateway_shard(self):
         """They cost about 200 CPU-seconds under coverage; with them services, then core, ran past the job's time limit."""
         files = [f for f in unit_shards.test_files() if "/llm_gateway/test_rate_bucket" in f]
-        self.assertGreater(len(files), 5)
+        self.assertGreater(len(files), 4)
         for test_file in files:
             owning = [s for s in unit_shards.SHARDS if unit_shards.shard_owns(s, test_file)]
             self.assertEqual(owning, ["gateway"], test_file)

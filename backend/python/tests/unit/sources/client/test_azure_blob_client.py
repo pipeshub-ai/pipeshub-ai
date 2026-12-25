@@ -104,15 +104,6 @@ class TestAzureBlobContainerError:
 
 
 class TestAzureBlobResponse:
-    def test_success(self):
-        resp = AzureBlobResponse(success=True, data={"key": "val"})
-        assert resp.success is True
-        assert resp.data == {"key": "val"}
-
-    def test_error(self):
-        resp = AzureBlobResponse(success=False, error="oops")
-        assert resp.error == "oops"
-
     def test_to_dict(self):
         resp = AzureBlobResponse(success=True, data={"k": "v"}, message="ok")
         d = resp.to_dict()

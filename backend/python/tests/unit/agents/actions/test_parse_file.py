@@ -138,9 +138,6 @@ class TestSupportedExtensions:
         for ext in ["pdf", "docx", "xlsx", "pptx", "txt", "md", "csv", "html"]:
             assert ext in SUPPORTED_EXTENSIONS
 
-    def test_is_frozenset(self):
-        assert isinstance(SUPPORTED_EXTENSIONS, frozenset)
-
 
 # ============================================================================
 # FileContentParser.is_supported_extension

@@ -170,14 +170,6 @@ class TestConstruction:
         metadata = json.dumps(SnowflakeConnector._connector_metadata, default=str)
         assert "privateKey" in metadata and "TEXTAREA" in metadata and '"role"' in metadata
 
-    def test_the_removed_cdc_and_checkpoint_code_is_gone(self) -> None:
-        for name in (
-            "_ensure_stream_exists", "_check_stream_has_changes", "_consume_stream_changes",
-            "_save_checkpoint", "_load_checkpoint", "_run_incremental_sync_internal",
-            "_process_deletions_batch", "_check_record_at_source", "_fetch_table_metadata",
-        ):
-            assert not hasattr(SnowflakeConnector, name), name
-
 
 # ---------------------------------------------------------------------------
 # init

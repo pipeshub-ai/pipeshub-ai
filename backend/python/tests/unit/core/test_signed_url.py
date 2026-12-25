@@ -26,17 +26,6 @@ class TestSignedUrlConfig:
         assert config.algorithm == "HS256"
         assert config.url_prefix == "/api/v1/index"
 
-    def test_custom_values(self):
-        config = SignedUrlConfig(
-            private_key="key",
-            expiration_minutes=30,
-            algorithm="HS384",
-            url_prefix="/custom",
-        )
-        assert config.expiration_minutes == 30
-        assert config.algorithm == "HS384"
-        assert config.url_prefix == "/custom"
-
     def test_raises_without_private_key(self):
         with pytest.raises(ValueError, match="Private key"):
             SignedUrlConfig(private_key=None)
@@ -99,17 +88,6 @@ class TestTokenPayload:
         assert tp.record_id == "rec1"
         assert tp.user_id == "user1"
         assert tp.additional_claims == {}
-
-    def test_with_additional_claims(self):
-        now = datetime.now(timezone.utc)
-        tp = TokenPayload(
-            record_id="rec1",
-            user_id="user1",
-            exp=now + timedelta(hours=1),
-            iat=now,
-            additional_claims={"role": "admin"},
-        )
-        assert tp.additional_claims == {"role": "admin"}
 
     def test_missing_required_fields(self):
         with pytest.raises(ValidationError):

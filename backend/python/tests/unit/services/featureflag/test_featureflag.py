@@ -68,10 +68,6 @@ class TestFeatureFlagServiceSingleton:
         with pytest.raises(RuntimeError, match="Use get_service"):
             FeatureFlagService(mock_provider)
 
-    def test_lock_attribute_exists(self):
-        """Thread safety: the class-level lock must exist."""
-        assert hasattr(FeatureFlagService, "_lock")
-
 
 class TestFeatureFlagServiceDefaultProvider:
     """When no provider is supplied, get_service() falls back to EnvFileProvider."""

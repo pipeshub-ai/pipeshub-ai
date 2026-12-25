@@ -42,14 +42,6 @@ describe('Mail Routes', () => {
     sinon.restore()
   })
 
-  it('should export createMailServiceRouter function', () => {
-    expect(createMailServiceRouter).to.be.a('function')
-  })
-
-  it('should export smtpConfigSchema', () => {
-    expect(smtpConfigSchema).to.exist
-  })
-
   it('should create a router successfully', () => {
     const router = createMailServiceRouter(container)
     expect(router).to.be.a('function')

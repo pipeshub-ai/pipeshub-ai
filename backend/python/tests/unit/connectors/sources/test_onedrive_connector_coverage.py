@@ -51,7 +51,6 @@ from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.ee.permission_sync.onedrive import GraphReadFailedError, _FolderWalk
 from app.connectors.sources.microsoft.onedrive.connector import (
     OneDriveConnector,
-    OneDriveCredentials,
     OneDriveSubscriptionManager,
     OneDriveUserStatus,
 )
@@ -211,18 +210,6 @@ def _make_existing_record(
 # ===========================================================================
 # OneDriveCredentials
 # ===========================================================================
-
-
-class TestOneDriveCredentialsCoverage:
-
-    def test_all_fields(self):
-        creds = OneDriveCredentials(
-            tenant_id="t", client_id="c", client_secret="s", has_admin_consent=True
-        )
-        assert creds.tenant_id == "t"
-        assert creds.client_id == "c"
-        assert creds.client_secret == "s"
-        assert creds.has_admin_consent is True
 
 
 # ===========================================================================

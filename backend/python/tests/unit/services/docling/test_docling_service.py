@@ -9,7 +9,6 @@ from fastapi import BackgroundTasks
 
 from app.services.docling.docling_service import (
     DoclingService,
-    ParseResponse,
     serialize_docling_doc,
     set_docling_service,
 )
@@ -175,11 +174,6 @@ class TestSetDoclingService:
 # ---------------------------------------------------------------------------
 # Pydantic request/response models
 # ---------------------------------------------------------------------------
-
-class TestRequestResponseModels:
-    def test_parse_response(self):
-        resp = ParseResponse(success=True, parse_result='{"doc": true}')
-        assert resp.parse_result == '{"doc": true}'
 
 
 # ---------------------------------------------------------------------------

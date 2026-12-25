@@ -404,12 +404,8 @@ describe('command.interface', () => {
       const cmd = new TestCommand('http://example.com')
       const fn = sinon.stub().rejects(new Error('fail'))
 
-      try {
-        await cmd.testFetchWithRetry(fn, 2, 1)
-        expect.fail('Should have thrown')
-      } catch {
-        // expected
-      }
+      const error = await cmd.testFetchWithRetry(fn, 2, 1).then(() => undefined, (e: Error) => e)
+      expect(error?.message).to.equal('fail')
       expect(fn.callCount).to.equal(2)
     })
 

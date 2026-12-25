@@ -107,11 +107,6 @@ def test_node_collection_with_arango_schema_is_in_registry(collection: str) -> N
     )
 
 
-def test_edge_registry_exists() -> None:
-    assert _edge_registry() is not None, "EDGE_SCHEMA_REGISTRY is not defined"
-    assert _from_registry_modules("get_edge_schema") is not None, "get_edge_schema is not defined"
-
-
 @pytest.mark.parametrize("collection", sorted(ARANGO_EDGE_SCHEMAS))
 def test_edge_collection_with_arango_schema_is_in_registry(collection: str) -> None:
     if ("edge", collection) in WAIVERS:

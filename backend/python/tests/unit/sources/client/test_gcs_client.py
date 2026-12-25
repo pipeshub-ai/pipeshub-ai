@@ -47,14 +47,6 @@ def sample_sa_info():
 
 
 class TestGCSResponse:
-    def test_success(self):
-        resp = GCSResponse(success=True, data={"key": "val"})
-        assert resp.success is True
-
-    def test_error(self):
-        resp = GCSResponse(success=False, error="oops")
-        assert resp.error == "oops"
-
     def test_to_dict(self):
         resp = GCSResponse(success=True, data={"k": "v"}, message="ok")
         d = resp.to_dict()

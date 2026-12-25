@@ -467,14 +467,6 @@ class TestS3EntitiesProcessor:
         )
         assert proc.base_console_url == "https://s3.console.aws.amazon.com"
 
-    def test_custom_console_url(self, mock_logger, mock_data_store_provider, mock_config_service):
-        proc = S3CompatibleDataSourceEntitiesProcessor(
-            logger=mock_logger, data_store_provider=mock_data_store_provider,
-            config_service=mock_config_service,
-            base_console_url="http://minio:9000",
-        )
-        assert proc.base_console_url == "http://minio:9000"
-
     def test_custom_parent_url_generator(self, mock_logger, mock_data_store_provider, mock_config_service):
         gen = lambda x: f"custom/{x}"
         proc = S3CompatibleDataSourceEntitiesProcessor(

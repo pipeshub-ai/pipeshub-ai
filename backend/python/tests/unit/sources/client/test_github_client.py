@@ -34,15 +34,6 @@ def mock_config_service():
 
 
 class TestGitHubResponse:
-    def test_success_response(self):
-        resp = GitHubResponse(success=True, data={"repos": []})
-        assert resp.success is True
-        assert resp.data == {"repos": []}
-
-    def test_error_response(self):
-        resp = GitHubResponse(success=False, error="not found")
-        assert resp.error == "not found"
-
     def test_to_dict(self):
         resp = GitHubResponse(success=True, data={"key": "val"})
         d = resp.to_dict()

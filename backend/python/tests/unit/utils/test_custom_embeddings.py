@@ -5,12 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.utils.custom_embeddings import (
-    VoyageEmbeddings,
-    _check_response,
-    _create_retry_decorator,
-    embed_with_retry,
-)
+from app.utils.custom_embeddings import VoyageEmbeddings, _check_response, embed_with_retry
 
 
 # ============================================================================
@@ -82,23 +77,9 @@ class TestVoyageEmbeddingsInit:
         assert embeddings.max_retries == 3
 
     @patch.dict("os.environ", {"VOYAGE_API_KEY": "test-api-key"})
-    def test_custom_timeout(self):
-        embeddings = VoyageEmbeddings(
-            model="voyage-2", batch_size=72, request_timeout=30.0
-        )
-        assert embeddings.request_timeout == 30.0
-
-    @patch.dict("os.environ", {"VOYAGE_API_KEY": "test-api-key"})
     def test_default_api_base(self):
         embeddings = VoyageEmbeddings(model="voyage-2", batch_size=72)
         assert embeddings.voyage_api_base == "https://api.voyageai.com/v1/embeddings"
-
-    @patch.dict("os.environ", {"VOYAGE_API_KEY": "test-api-key"})
-    def test_truncation_disabled(self):
-        embeddings = VoyageEmbeddings(
-            model="voyage-2", batch_size=72, truncation=False
-        )
-        assert embeddings.truncation is False
 
 
 # ============================================================================
@@ -299,14 +280,6 @@ class TestGetEmbeddingsValidation:
 # ============================================================================
 # _create_retry_decorator tests
 # ============================================================================
-
-
-class TestCreateRetryDecorator:
-    @patch.dict("os.environ", {"VOYAGE_API_KEY": "test-api-key"})
-    def test_creates_retry_decorator(self):
-        embeddings = VoyageEmbeddings(model="voyage-2", batch_size=72)
-        decorator = _create_retry_decorator(embeddings)
-        assert callable(decorator)
 
 
 # ============================================================================

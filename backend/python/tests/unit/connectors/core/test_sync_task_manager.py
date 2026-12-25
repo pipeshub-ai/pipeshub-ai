@@ -219,24 +219,10 @@ class TestWhoOwnsARegistry:
     reindex state answer a question about whether a *sync* is running.
     """
 
-    def test_reindex_still_has_a_module_singleton(self):
-        from app.connectors.core.sync.task_manager import reindex_task_manager
-
-        assert isinstance(reindex_task_manager, SyncTaskManager)
-
     def test_there_is_no_sync_singleton_any_more(self):
         import app.connectors.core.sync.task_manager as tm
 
         assert not hasattr(tm, "sync_task_manager")
-
-    def test_the_coordinator_owns_the_sync_registry(self):
-        import logging
-
-        from app.connectors.core.sync.sync_coordinator import LocalSyncCoordinator
-
-        assert isinstance(
-            LocalSyncCoordinator(logging.getLogger("t"))._tasks, SyncTaskManager
-        )
 
 
 class TestStartIfIdle:

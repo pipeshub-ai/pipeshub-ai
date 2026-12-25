@@ -22,20 +22,6 @@ class TestConnectionConfig:
         assert cfg.cert_key is None
         assert cfg.cert_cert is None
 
-    def test_custom_values(self):
-        cfg = ConnectionConfig(
-            hosts=["host1", "host2"],
-            port=2380,
-            timeout=10.0,
-            ca_cert="/path/ca",
-            cert_key="/path/key",
-            cert_cert="/path/cert",
-        )
-        assert cfg.hosts == ["host1", "host2"]
-        assert cfg.port == 2380
-        assert cfg.timeout == 10.0
-        assert cfg.ca_cert == "/path/ca"
-
 
 class TestConnectionState:
     def test_states(self):

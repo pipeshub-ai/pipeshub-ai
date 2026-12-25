@@ -775,6 +775,22 @@ def test_a_build_whose_repository_was_removed_while_it_ran_switches_nothing_and_
     assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
 
 
+def test_a_repository_removed_while_its_build_makes_the_generations_folder_reads_as_gone(world, monkeypatch):
+    """The DELETE lands inside ``mkdir(exist_ok=True)``: the folder is there for the system call and gone for the check that follows it."""
+    push(world, **{"a.py": "abc\n"})
+    real = store.Path.mkdir
+
+    def mkdir(self, *args, **kwargs):
+        if self == world.generations:
+            world.destroy()
+            raise FileExistsError(str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(store.Path, "mkdir", mkdir)
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(world.request_commit()["epoch"], 60)
+
+
 def _remove_after_the_build(monkeypatch):
     real = store.Repo._changes_code
 

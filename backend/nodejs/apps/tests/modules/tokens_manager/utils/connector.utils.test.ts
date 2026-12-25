@@ -233,8 +233,6 @@ describe('tokens_manager/utils/connector.utils', () => {
       }
       const result = handleBackendError(error, 'test operation')
       expect(result).to.be.instanceOf(UnprocessableEntityError)
-      // Should stringify the objects
-      expect(result.message).to.be.a('string')
     })
 
     it('should handle detail as object', () => {

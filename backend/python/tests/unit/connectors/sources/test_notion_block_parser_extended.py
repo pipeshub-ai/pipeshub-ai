@@ -1054,7 +1054,6 @@ class TestParseTimestamp:
         parser = _make_parser()
         result = parser._parse_timestamp("2025-01-01T00:00:00.000Z")
         assert result is not None
-        assert isinstance(result, object)
 
     def test_none(self):
         parser = _make_parser()

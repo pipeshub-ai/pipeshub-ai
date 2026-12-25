@@ -108,11 +108,6 @@ class TestToolsetTokenRefreshServiceInit:
 
 
 class TestToolsetLocks:
-    def test_get_toolset_lock_creates_new(self):
-        svc = _make_service()
-        lock = svc._get_toolset_lock("/services/toolsets/inst1/user1")
-        assert isinstance(lock, asyncio.Lock)
-
     def test_get_toolset_lock_returns_same(self):
         svc = _make_service()
         path = "/services/toolsets/inst1/user1"
@@ -125,11 +120,6 @@ class TestToolsetLocks:
         lock1 = svc._get_toolset_lock("/services/toolsets/inst1/user1")
         lock2 = svc._get_toolset_lock("/services/toolsets/inst2/user2")
         assert lock1 is not lock2
-
-    def test_get_schedule_lock_creates_new(self):
-        svc = _make_service()
-        lock = svc._get_schedule_lock("/services/toolsets/inst1/user1")
-        assert isinstance(lock, asyncio.Lock)
 
     def test_get_schedule_lock_returns_same(self):
         svc = _make_service()

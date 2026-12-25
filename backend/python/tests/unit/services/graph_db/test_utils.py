@@ -406,23 +406,6 @@ class TestDedupeAgentsByIdDefensive:
         assert dedupe_agents_by_id(rows) == []
 
 
-class TestDedupeAgentsByIdReturnShape:
-    """Shape contract — callers expect list[str]."""
-
-    def test_returns_list_not_set(self):
-        rows = [{"agentId": "agt/a1", "agentName": "X"}]
-        result = dedupe_agents_by_id(rows)
-        assert isinstance(result, list)
-
-    def test_each_element_is_string(self):
-        rows = [
-            {"agentId": "agt/a1", "agentName": "X"},
-            {"agentId": "agt/a2"},  # missing name → fallback string
-        ]
-        for name in dedupe_agents_by_id(rows):
-            assert isinstance(name, str)
-
-
 class TestBuildConnectorStatsResponseExtraction:
     def test_extraction_statuses_are_counted_beside_indexing(self) -> None:
         rows = [

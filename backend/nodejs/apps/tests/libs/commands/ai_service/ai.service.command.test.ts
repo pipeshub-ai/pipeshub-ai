@@ -56,28 +56,6 @@ describe('AIServiceCommand', () => {
       signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true })
     })
 
-  describe('constructor', () => {
-    it('should create an instance with all options', () => {
-      const cmd = new AIServiceCommand({
-        uri: 'http://ai.local/query',
-        method: HttpMethod.POST,
-        headers: { authorization: 'Bearer tok' },
-        queryParams: { model: 'gpt-4' },
-        body: { prompt: 'hello' },
-      })
-      expect(cmd).to.be.instanceOf(AIServiceCommand)
-    })
-
-    it('should create an instance with minimal options', () => {
-      const cmd = new AIServiceCommand({
-        uri: 'http://ai.local/query',
-        method: HttpMethod.GET,
-        headers: {},
-      })
-      expect(cmd).to.be.instanceOf(AIServiceCommand)
-    })
-  })
-
   describe('execute', () => {
     it('keeps the retry-after header of a response, and no other header', async () => {
       const response = makeFetchResponse(503, { detail: 'down' }, 'Service Unavailable')

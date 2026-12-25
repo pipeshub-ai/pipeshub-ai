@@ -141,12 +141,65 @@ jobs:
           path: docs/test-plan/generated/inventory.*
           if-no-files-found: ignore
 
-  nodejs-unit-tests:
+  # The Node suite runs as two jobs side by side, the unit tests and the store itests, and nodejs-unit-tests gates
+  # their coverage together. Run one after the other they took ~27 min and set the length of the whole workflow.
+  nodejs-unit:
     needs: changes
     if: needs.changes.outputs.node_unit == 'true'
     runs-on: ${{ matrix.os }}
-    # The coverage gate counts the Mongo and Redis adapters through their
-    # itests, so this job needs the stores the itest jobs use.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node-version: [22, 24]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: 'npm'
+          cache-dependency-path: backend/nodejs/apps/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          cd backend/nodejs/apps
+          npm ci --ignore-scripts
+
+      # Mocha runs the tests through ts-node without type-checking them; the
+      # count of type errors in the test tree may only go down. The compiler's
+      # answer does not depend on the Node version, so one of the two runs it.
+      - name: Type-check the test tree against its baseline
+        if: matrix.node-version == 24
+        working-directory: backend/nodejs/apps
+        run: npm run typecheck:tests
+
+      # Unit tests alone must hold the floor for domain/ and application/ (`coverage:logic`).
+      - name: Run unit tests
+        working-directory: backend/nodejs/apps
+        run: npm test
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-cov-data-node${{ matrix.node-version }}-unit
+          path: backend/nodejs/apps/.c8_output
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+  # The coverage gate counts the Mongo and Redis adapters through their itests, so these need real stores.
+  nodejs-store-itests:
+    needs: changes
+    if: needs.changes.outputs.node_unit == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
@@ -194,21 +247,71 @@ jobs:
           docker logs mongo
           exit 1
 
-      # Mocha runs the tests through ts-node without type-checking them; the
-      # count of type errors in the test tree may only go down.
-      - name: Type-check the test tree against its baseline
-        working-directory: backend/nodejs/apps
-        run: npm run typecheck:tests
-
-      # Unit tests, then the replica-set and Redis itests, then one threshold
-      # check (.c8rc.json) on the coverage of both. Unit tests alone must hold
-      # the floor for domain/ and application/ (`coverage:logic`).
-      - name: Run unit tests and store itests with the coverage gate
+      - name: Run the store itests
         working-directory: backend/nodejs/apps
         env:
           MONGO_IT_URI: mongodb://localhost:27017/coverage_gate?replicaSet=rs0&directConnection=true
           REDIS_IT_URL: redis://127.0.0.1:6379
-        run: npm run test:coverage-gate
+        run: npm run test:itest
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-cov-data-node${{ matrix.node-version }}-itest
+          path: backend/nodejs/apps/.c8_output
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+  # One threshold check (.c8rc.json) on the coverage of both jobs. It fails when either of them did.
+  nodejs-unit-tests:
+    needs: [changes, nodejs-unit, nodejs-store-itests]
+    if: ${{ !cancelled() && needs.changes.outputs.node_unit == 'true' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node-version: [22, 24]
+
+    steps:
+      - name: Check the unit and store jobs passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: 'npm'
+          cache-dependency-path: backend/nodejs/apps/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          cd backend/nodejs/apps
+          npm ci --ignore-scripts
+
+      - name: Download coverage data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: node-cov-data-node${{ matrix.node-version }}-*
+          path: backend/nodejs/apps/.c8_output
+          merge-multiple: true
+
+      - name: Check coverage
+        working-directory: backend/nodejs/apps
+        env:
+          TS_NODE_PROJECT: tsconfig.test.json
+        run: npm run coverage:check
 
       - name: Generate Node.js coverage reports
         if: ${{ always() && inputs.generate-coverage-reports == true }}
@@ -396,26 +499,14 @@ jobs:
           path: ${{ env.LIBREOFFICE_DEBS }}/*.deb
           key: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-${{ steps.runner-image.outputs.version }}
 
-      # The OCR route's real-tool suite (tests/unit/modules/ocr/real_tools) runs Tesseract on generated scans; the
-      # package lists are fresh from the LibreOffice step. OCRmyPDF comes from the hashed lock, with no Ghostscript.
-      # DejaVu Sans draws the Cyrillic scans of the script-routing cases. Hindi is read by Tesseract's Hindi model
-      # (tesseract-ocr-hin); its scans are drawn in Noto Sans Devanagari, Tamil and Bengali (fonts-noto-core) with
-      # Pillow's raqm layout, which loads FriBiDi (libfribidi0) at run time.
-      - name: Install Tesseract
+      # The OCR render tests draw a Hindi page in Noto Sans Devanagari (fonts-noto-core) with Pillow's raqm layout, which
+      # loads FriBiDi (libfribidi0) at run time. The package lists are fresh from the LibreOffice step. The suites that
+      # need Tesseract and the OCR models run in python-ocr-tools.
+      - name: Install the fonts the OCR render tests draw with
         if: ${{ matrix.shard == 'modules' }}
         timeout-minutes: 5
         run: |
-          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd \
-            tesseract-ocr-hin fonts-dejavu-core fonts-noto-core libfribidi0
-
-      # The default CPU OCR engine's models, pinned by sha256 (the script refuses a file that does not match), as the
-      # image bakes them in.
-      - name: Fetch the OCR models
-        if: ${{ matrix.shard == 'modules' }}
-        timeout-minutes: 5
-        run: |
-          python3 backend/python/app/modules/ocr/models.py fetch "$RUNNER_TEMP/ocr-models"
-          echo "OCR_MODEL_DIR=$RUNNER_TEMP/ocr-models" >> "$GITHUB_ENV"
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-core libfribidi0
 
       - name: Install dependencies
         run: |
@@ -485,6 +576,8 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           COVERAGE_FILE: .coverage.${{ matrix.shard }}
+          # The nightly and manual runs also run the cases a pull request leaves out (grep UNIT_FULL in tests/unit).
+          UNIT_FULL: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           # test_bm25_golden.py downloads the small Qdrant/bm25 model from the
           # Hub here; fail instead of skipping if it cannot be loaded. Set only
           # in the shard that runs it (the others never fetch the model).

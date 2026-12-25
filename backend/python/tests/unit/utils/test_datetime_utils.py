@@ -110,10 +110,6 @@ class TestGetCurrentDatetimeWithTimezone:
             result = get_current_datetime_with_timezone()
         assert result == "March 15, 2024 20:00:00"
 
-    def test_returns_string(self):
-        result = get_current_datetime_with_timezone()
-        assert isinstance(result, str)
-
     def test_contains_year(self):
         result = get_current_datetime_with_timezone()
         # Year should be present (4 digits)

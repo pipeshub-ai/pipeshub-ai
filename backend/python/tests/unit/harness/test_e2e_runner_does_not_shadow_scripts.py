@@ -31,13 +31,12 @@ def test_the_backend_scripts_package_is_found():
 '''
 
 
-RUNNER_TESTS = ("qa6", "st1", "mcpe2e", "signin", "pw113", "smoke_state", "spendcont")
-ORDERS = [
-    ("qa6", "st1", "probe"), ("probe", "qa6", "st1"), ("st1", "probe", "qa6"),
-    # every other file that imports the runner, before and after the probe. ``pw113`` imports it inside its test, which runs after the probe's, so
-    # the probe-first order could never fail for it.
-    *((name, "probe") for name in RUNNER_TESTS[2:]), *(("probe", name) for name in RUNNER_TESTS[2:] if name != "pw113"),
-]
+# These import the runner inside a test too, so every test of theirs runs, before and after the probe's.
+IMPORT_IN_A_TEST = [("qa6", "st1", "probe"), ("probe", "qa6", "st1"), ("st1", "probe", "qa6"), ("pw113", "probe")]
+# These import it only when pytest loads the file, which happens before any test runs, so only the probe has to run after it, and
+# one run loads them all: starting pytest is most of what an order costs. Their own tests run in the harness shard.
+IMPORT_ON_LOAD = [("mcpe2e", "signin", "smoke_state", "spendcont", "probe")]
+ORDERS = IMPORT_IN_A_TEST + IMPORT_ON_LOAD
 
 
 @pytest.mark.parametrize("order", ORDERS, ids="-".join)
@@ -45,9 +44,10 @@ def test_a_scripts_import_works_whichever_order_the_runner_tests_are_collected(o
     probe = tmp_path / "test_probe_scripts_import.py"
     probe.write_text(PROBE)
     files = {"qa6": QA6, "st1": ST1, "mcpe2e": MCPE2E, "signin": SIGNIN, "pw113": PW113, "smoke_state": SMOKE_STATE, "spendcont": SPENDCONT, "probe": str(probe)}
+    only_the_probe = ["-k", "test_the_backend_scripts_package_is_found"] if order in IMPORT_ON_LOAD else []
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "no:xdist", "-q", "-c", str(PYTHON / "pytest.ini"), "--rootdir", str(PYTHON), "--confcutdir", str(PYTHON),
-         "--timeout=300", *(files[name] for name in order)],
+         "--timeout=300", *only_the_probe, *(files[name] for name in order)],
         cwd=PYTHON, capture_output=True, text=True, timeout=600, check=False,
     )
     assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-1000:]

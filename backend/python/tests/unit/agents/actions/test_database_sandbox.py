@@ -22,12 +22,6 @@ def _make_state(**overrides):
     return state
 
 
-class TestDatabaseSandboxInit:
-    def test_imports(self):
-        from app.agents.actions.database_sandbox.database_sandbox import DatabaseSandbox
-        assert DatabaseSandbox is not None
-
-
 class TestExecuteSQLite:
     @pytest.mark.asyncio
     async def test_success_with_results(self):

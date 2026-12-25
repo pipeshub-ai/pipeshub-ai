@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from app.modules.parsers import parse_pool, parse_pool_lanes
+from app.modules.parsers import parse_pool_lanes
 from app.modules.parsers.parse_pool import (
     ParseAbandonedError,
     ParseWorkerError,
@@ -827,10 +827,6 @@ def test_the_wait_polls_off_the_event_loop_thread() -> None:
     for node in pool_class.body:
         if isinstance(node, ast.FunctionDef) and node.name in ("admit", "grow", "_lease"):
             assert not any(isinstance(n, (ast.Await, ast.AsyncFor)) for n in ast.walk(node)), node.name
-
-
-def test_parse_pool_helpers_still_exist() -> None:
-    assert callable(parse_pool.run_blocking) and callable(parse_pool.submit)
 
 
 # -- the charge guard, end to end through the reaper --------------------------------------------------------

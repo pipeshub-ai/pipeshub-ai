@@ -59,10 +59,6 @@ class TestDoclingParseString:
             assert b"<h1>Hello</h1>" in result
             mock_fn.assert_called_once_with("# Hello", extensions=["md_in_html"])
 
-    def test_returns_bytes(self, docling_parser):
-        with patch.object(_MD_MODULE, "markdown", return_value="<p>plain</p>"):
-            assert isinstance(docling_parser.parse_string("plain"), bytes)
-
     def test_paragraph(self, docling_parser):
         with patch.object(_MD_MODULE, "markdown", return_value="<p>Hello world</p>"):
             result = docling_parser.parse_string("Hello world")

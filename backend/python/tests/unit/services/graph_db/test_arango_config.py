@@ -20,18 +20,6 @@ from app.services.graph_db.arango.config import ArangoConfig
 
 
 class TestArangoConfigConstruction:
-    def test_direct_construction(self):
-        config = ArangoConfig(
-            url="http://localhost:8529",
-            db="test_db",
-            username="root",
-            password="secret",
-        )
-        assert config.url == "http://localhost:8529"
-        assert config.db == "test_db"
-        assert config.username == "root"
-        assert config.password == "secret"
-
     def test_fields_are_mutable(self):
         config = ArangoConfig(url="a", db="b", username="c", password="d")
         config.url = "http://new:8529"

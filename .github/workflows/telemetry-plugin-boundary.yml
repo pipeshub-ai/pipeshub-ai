@@ -15,12 +15,16 @@ on:
       - 'backend/nodejs/apps/**'
       - 'backend/python/**'
       - '.github/workflows/telemetry-plugin-boundary.yml'
+  # The Node suite leaves the boundary test to this workflow (backend/nodejs/apps/.mocharc.yaml), so main runs it here.
+  schedule:
+    - cron: '43 0 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: telemetry-plugin-boundary-${{ github.event.pull_request.number }}
+  group: telemetry-plugin-boundary-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:

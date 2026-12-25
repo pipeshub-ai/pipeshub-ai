@@ -97,22 +97,5 @@ describe('record event shapes', () => {
       }
       expect(event.eventType).to.equal('deleteRecord')
     })
-
-    it('should construct a valid Event with ReindexRecordEvent payload', () => {
-      const payload: ReindexRecordEvent = {
-        orgId: 'org-1',
-        recordId: 'rec-1',
-        recordName: 'Test',
-        recordType: 'file',
-        version: 1,
-        signedUrlRoute: 'http://test/download',
-        origin: 'upload',
-        extension: '.pdf',
-        createdAtTimestamp: '123',
-        updatedAtTimestamp: '456',
-        sourceCreatedAtTimestamp: '789',
-      }
-      expect(payload.recordName).to.equal('Test')
-    })
   })
 })

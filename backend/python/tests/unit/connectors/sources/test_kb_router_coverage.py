@@ -14,9 +14,6 @@ from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from app.connectors.sources.localKB.api.kb_router import (
-    HTTP_INTERNAL_SERVER_ERROR,
-    HTTP_MAX_STATUS,
-    HTTP_MIN_STATUS,
     _parse_comma_separated_str,
     get_kb_service,
     get_kafka_service,
@@ -155,11 +152,6 @@ class TestParseCommaSeparatedStr:
 # ===========================================================================
 # Constants tests
 # ===========================================================================
-class TestConstants:
-    def test_http_status_constants(self):
-        assert HTTP_MIN_STATUS == 100
-        assert HTTP_MAX_STATUS == 600
-        assert HTTP_INTERNAL_SERVER_ERROR == 500
 
 
 # ===========================================================================

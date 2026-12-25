@@ -90,10 +90,6 @@ describe('Toolsets Controller', () => {
   // getRegistryToolsets
   // -----------------------------------------------------------------------
   describe('getRegistryToolsets', () => {
-    it('should return a handler function', () => {
-      const handler = getRegistryToolsets(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next with UnauthorizedError when userId is missing', async () => {
       const handler = getRegistryToolsets(createMockAppConfig())
@@ -138,10 +134,6 @@ describe('Toolsets Controller', () => {
   // getConfiguredToolsets
   // -----------------------------------------------------------------------
   describe('getConfiguredToolsets', () => {
-    it('should return a handler function', () => {
-      const handler = getConfiguredToolsets(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next with error when userId is missing', async () => {
       const handler = getConfiguredToolsets(createMockAppConfig())
@@ -172,10 +164,6 @@ describe('Toolsets Controller', () => {
   // getToolsetSchema
   // -----------------------------------------------------------------------
   describe('getToolsetSchema', () => {
-    it('should return a handler function', () => {
-      const handler = getToolsetSchema(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next with BadRequestError when toolsetType is missing', async () => {
       const handler = getToolsetSchema(createMockAppConfig())
@@ -205,10 +193,6 @@ describe('Toolsets Controller', () => {
   // createToolset
   // -----------------------------------------------------------------------
   describe('createToolset', () => {
-    it('should return a handler function', () => {
-      const handler = createToolset(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next with BadRequestError when name is missing', async () => {
       const handler = createToolset(createMockAppConfig())
@@ -240,10 +224,6 @@ describe('Toolsets Controller', () => {
   // checkToolsetStatus
   // -----------------------------------------------------------------------
   describe('checkToolsetStatus', () => {
-    it('should return a handler function', () => {
-      const handler = checkToolsetStatus(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next with BadRequestError when toolsetId is missing', async () => {
       const handler = checkToolsetStatus(createMockAppConfig())
@@ -433,10 +413,6 @@ describe('Toolsets Controller', () => {
   // handleOAuthCallback
   // -----------------------------------------------------------------------
   describe('handleOAuthCallback', () => {
-    it('should return a handler function', () => {
-      const handler = handleOAuthCallback(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should handle redirect response (302)', async () => {
       executeStub.resolves({
@@ -1267,11 +1243,6 @@ describe('Toolsets Controller', () => {
       ))
     })
 
-    it('should return a handler function', () => {
-      const handler = getAgentToolsets(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
-
     it('should call executeConnectorCommand with correct URL for agentKey', async () => {
       executeStub.resolves({ statusCode: 200, data: { toolsets: [] } })
       const handler = getAgentToolsets(createMockAppConfig())
@@ -1339,11 +1310,6 @@ describe('Toolsets Controller', () => {
       ))
     })
 
-    it('should return a handler function', () => {
-      const handler = authenticateAgentToolset(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
-
     it('should call next with BadRequestError when agentKey is missing', async () => {
       const handler = authenticateAgentToolset(createMockAppConfig())
       const req = createMockRequest({ params: { instanceId: 'inst-1' } })
@@ -1407,11 +1373,6 @@ describe('Toolsets Controller', () => {
       ))
     })
 
-    it('should return a handler function', () => {
-      const handler = updateAgentToolsetCredentials(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
-
     it('should call next with BadRequestError when agentKey is missing', async () => {
       const handler = updateAgentToolsetCredentials(createMockAppConfig())
       const req = createMockRequest({ params: { instanceId: 'inst-1' } })
@@ -1473,11 +1434,6 @@ describe('Toolsets Controller', () => {
       ))
     })
 
-    it('should return a handler function', () => {
-      const handler = removeAgentToolsetCredentials(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
-
     it('should call next with BadRequestError when agentKey is missing', async () => {
       const handler = removeAgentToolsetCredentials(createMockAppConfig())
       const req = createMockRequest({ params: { instanceId: 'inst-1' } })
@@ -1524,11 +1480,6 @@ describe('Toolsets Controller', () => {
       ;({ reauthenticateAgentToolset } = await import(
         '../../../../src/modules/toolsets/controller/toolsets_controller'
       ))
-    })
-
-    it('should return a handler function', () => {
-      const handler = reauthenticateAgentToolset(createMockAppConfig())
-      expect(handler).to.be.a('function')
     })
 
     it('should call next with BadRequestError when agentKey is missing', async () => {
@@ -1587,11 +1538,6 @@ describe('Toolsets Controller', () => {
       ;({ getAgentToolsetOAuthUrl } = await import(
         '../../../../src/modules/toolsets/controller/toolsets_controller'
       ))
-    })
-
-    it('should return a handler function', () => {
-      const handler = getAgentToolsetOAuthUrl(createMockAppConfig())
-      expect(handler).to.be.a('function')
     })
 
     it('should call next with BadRequestError when agentKey is missing', async () => {

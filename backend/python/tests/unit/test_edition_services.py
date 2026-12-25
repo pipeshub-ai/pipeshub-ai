@@ -129,13 +129,6 @@ class TestScopeOrgResources:
 # ---------------------------------------------------------------------------
 
 
-class TestRegisterExtraConnectors:
-    def test_no_op(self) -> None:
-        from app.edition_services import register_extra_connectors
-
-        register_extra_connectors()
-
-
 # ---------------------------------------------------------------------------
 # get_startup_extra_kwargs
 # ---------------------------------------------------------------------------

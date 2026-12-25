@@ -62,26 +62,6 @@ class TestGitlabLiterals:
 
 
 class TestFileAttachment:
-    def test_valid_image_attachment(self) -> None:
-        fa = FileAttachment(
-            href="/uploads/abc/img.png",
-            filename="img.png",
-            filetype="png",
-            category="image",
-        )
-        assert fa.href == "/uploads/abc/img.png"
-        assert fa.filetype == "png"
-        assert fa.category == "image"
-
-    def test_valid_file_attachment(self) -> None:
-        fa = FileAttachment(
-            href="/uploads/abc/doc.pdf",
-            filename="doc.pdf",
-            filetype="pdf",
-            category="attachment",
-        )
-        assert fa.category == "attachment"
-
     def test_empty_href_raises(self) -> None:
         with pytest.raises(ValidationError):
             FileAttachment(href="", filename="img.png", filetype="png", category="image")
@@ -146,22 +126,6 @@ class TestRecordUpdate:
         assert ru.metadata_changed is False
         assert ru.content_changed is False
         assert ru.permissions_changed is False
-
-    def test_is_new_true_preserved(self) -> None:
-        record = self._make_record()
-        ru = RecordUpdate(
-            record=record,
-            is_new=True,
-            is_updated=False,
-            is_deleted=False,
-            metadata_changed=False,
-            content_changed=False,
-            permissions_changed=False,
-            old_permissions=[],
-            new_permissions=[],
-            external_record_id="issue-1",
-        )
-        assert ru.is_new is True
 
     def test_permissions_none_allowed(self) -> None:
         record = self._make_record()

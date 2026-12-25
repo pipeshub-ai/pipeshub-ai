@@ -48,13 +48,6 @@ describe('MigrationService', () => {
     sinon.restore()
   })
 
-  describe('constructor', () => {
-    it('should create an instance', () => {
-      const service = new MigrationService(mockLogger, mockKeyValueStore)
-      expect(service).to.exist
-    })
-  })
-
   describe('runMigration', () => {
     it('should run the sign-in methods removal first, then the other migrations', async () => {
       const service = new MigrationService(mockLogger, mockKeyValueStore)

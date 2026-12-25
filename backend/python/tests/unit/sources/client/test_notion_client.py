@@ -298,7 +298,6 @@ class TestBuildWithConfig:
     def test_token_config(self):
         cfg = NotionTokenConfig("tok")
         nc = NotionClient.build_with_config(cfg)
-        assert isinstance(nc, NotionClient)
         assert isinstance(nc.get_client(), NotionRESTClientViaToken)
 
 
@@ -341,7 +340,6 @@ class TestBuildFromServices:
             }
         )
         nc = await NotionClient.build_from_services(logger, mock_config_service, "inst-1")
-        assert isinstance(nc, NotionClient)
         assert isinstance(nc.get_client(), NotionRESTClientViaToken)
 
     @pytest.mark.asyncio

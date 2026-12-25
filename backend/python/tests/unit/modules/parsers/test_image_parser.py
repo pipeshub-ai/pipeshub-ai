@@ -600,11 +600,6 @@ class TestSanitizeSvgContent:
         result = ImageParser._sanitize_svg_content(content)
         assert result == content.encode("utf-8")
 
-    def test_returns_bytes(self):
-        svg = '<svg><rect/></svg>'
-        result = ImageParser._sanitize_svg_content(svg)
-        assert isinstance(result, bytes)
-
     def test_xmlns_prefix_only(self):
         """SVG with xmlns: prefix but no base xmlns."""
         svg = '<svg xmlns:custom="http://custom.com"><rect/></svg>'

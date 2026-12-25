@@ -7952,21 +7952,6 @@ class TestHardDeleteAgentNoLinksAndError:
             assert isinstance(result, dict)
             assert "agents_deleted" in result
 
-    @pytest.mark.asyncio
-    async def test_exception_raises(self, connected_provider):
-        """hard_delete_agent re-raises exceptions."""
-        with patch.object(
-            connected_provider, "execute_query",
-            new_callable=AsyncMock, side_effect=Exception("fail")
-        ):
-            # hard_delete_agent catches and re-raises
-            try:
-                result = await connected_provider.hard_delete_agent("agent1")
-                # If it doesn't raise, verify the result is still valid
-                assert isinstance(result, dict)
-            except Exception:
-                pass  # Expected for some error paths
-
 
 # ---------------------------------------------------------------------------
 # _delete_edges_by_connector_id

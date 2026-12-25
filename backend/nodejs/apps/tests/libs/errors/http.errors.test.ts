@@ -61,11 +61,6 @@ describe('HTTP Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new HttpError('CUSTOM', 'HTTP error', 500);
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new HttpError('CUSTOM', 'HTTP error', 500);
       const json = error.toJSON();
@@ -111,11 +106,6 @@ describe('HTTP Errors', () => {
       const metadata = { field: 'email', reason: 'invalid format' };
       const error = new BadRequestError('Bad request', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new BadRequestError('Bad request');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -164,11 +154,6 @@ describe('HTTP Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new UnauthorizedError('Unauthorized');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new UnauthorizedError('Unauthorized');
       const json = error.toJSON();
@@ -213,11 +198,6 @@ describe('HTTP Errors', () => {
       const metadata = { resourceId: 'res-123' };
       const error = new GoneError('Resource is gone', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new GoneError('Resource is gone');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -266,11 +246,6 @@ describe('HTTP Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new LargePayloadError('Payload too large');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new LargePayloadError('Payload too large');
       const json = error.toJSON();
@@ -315,11 +290,6 @@ describe('HTTP Errors', () => {
       const metadata = { requiredRole: 'admin' };
       const error = new ForbiddenError('Forbidden', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new ForbiddenError('Forbidden');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -368,11 +338,6 @@ describe('HTTP Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new NotFoundError('Not found');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new NotFoundError('Not found');
       const json = error.toJSON();
@@ -417,11 +382,6 @@ describe('HTTP Errors', () => {
       const metadata = { existingId: 'abc-123' };
       const error = new ConflictError('Conflict', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new ConflictError('Conflict');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -470,11 +430,6 @@ describe('HTTP Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new TooManyRequestsError('Rate limit exceeded');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new TooManyRequestsError('Rate limit exceeded');
       const json = error.toJSON();
@@ -519,11 +474,6 @@ describe('HTTP Errors', () => {
       const metadata = { service: 'auth' };
       const error = new InternalServerError('Internal server error', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new InternalServerError('Internal server error');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -572,11 +522,6 @@ describe('HTTP Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new ServiceUnavailableError('Service unavailable');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new ServiceUnavailableError('Service unavailable');
       const json = error.toJSON();
@@ -621,11 +566,6 @@ describe('HTTP Errors', () => {
       const metadata = { upstreamService: 'auth-service' };
       const error = new BadGatewayError('Bad gateway', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new BadGatewayError('Bad gateway');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -674,11 +614,6 @@ describe('HTTP Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new GatewayTimeoutError('Gateway timeout');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new GatewayTimeoutError('Gateway timeout');
       const json = error.toJSON();
@@ -725,11 +660,6 @@ describe('HTTP Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new UnprocessableEntityError('Unprocessable entity');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new UnprocessableEntityError('Unprocessable entity');
       const json = error.toJSON();
@@ -774,11 +704,6 @@ describe('HTTP Errors', () => {
       const metadata = { feature: 'bulk-export' };
       const error = new NotImplementedError('Not implemented', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new NotImplementedError('Not implemented');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {

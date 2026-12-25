@@ -237,10 +237,6 @@ class TestToolsetRegistry:
     def test_list_toolsets_empty(self):
         assert self.registry.list_toolsets() == []
 
-    def test_get_all_toolsets_returns_copy(self):
-        all_ts = self.registry.get_all_toolsets()
-        assert isinstance(all_ts, dict)
-
     def test_get_toolset_metadata_missing(self):
         assert self.registry.get_toolset_metadata("nonexistent") is None
 

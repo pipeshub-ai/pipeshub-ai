@@ -45,11 +45,6 @@ describe('Token Errors', () => {
       expect(error.metadata).to.be.undefined;
     });
 
-    it('should have a stack trace', () => {
-      const error = new TokenError('Token is invalid');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new TokenError('Token is invalid');
       const json = error.toJSON();

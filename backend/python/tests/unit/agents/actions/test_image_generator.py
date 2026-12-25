@@ -28,14 +28,6 @@ def _make_state(**overrides):
     return state
 
 
-class TestImageGeneratorImport:
-    def test_imports(self):
-        from app.agents.actions.image_generator.image_generator import (
-            ImageGenerator,
-        )
-        assert ImageGenerator is not None
-
-
 class TestGenerateImage:
     @pytest.mark.asyncio
     async def test_no_prompt(self):

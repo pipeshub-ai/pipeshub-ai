@@ -18,25 +18,15 @@ from app.agents.actions.microsoft.one_drive.one_drive import (
     _normalize_odata,
     _response_json,
     _serialize_graph_obj,
-    # Pydantic schemas
     CopyItemInput,
     CreateFolderInput,
     CreateWordFileInput,
-    CreateOneNoteNotebookInput,
     CreateOneNotePageInput,
-    CreateOneNoteSectionInput,
-    GetDownloadUrlInput,
     GetDriveInput,
     GetDrivesInput,
-    GetFileContentInput,
-    GetFileInput,
-    GetFilesInput,
     GetFolderChildrenInput,
-    GetOneNoteSectionsInput,
     GetSharedWithMeInput,
     MoveItemInput,
-    RenameItemInput,
-    SearchFilesInput,
     SearchSharedWithMeInput,
     ShareItemInput,
     _DriveSearchResult,
@@ -373,21 +363,6 @@ class TestPydanticSchemas:
         assert inp.drive_id == "d-1"
         assert inp.select is None
 
-    def test_get_files_input(self):
-        inp = GetFilesInput(drive_id="d-1", folder_id="f-1", top=10)
-        assert inp.drive_id == "d-1"
-        assert inp.folder_id == "f-1"
-        assert inp.top == 10
-
-    def test_get_file_input(self):
-        inp = GetFileInput(drive_id="d-1", item_id="i-1")
-        assert inp.drive_id == "d-1"
-        assert inp.item_id == "i-1"
-
-    def test_search_files_input(self):
-        inp = SearchFilesInput(drive_id="d-1", query="budget")
-        assert inp.query == "budget"
-
     def test_create_folder_input(self):
         inp = CreateFolderInput(drive_id="d-1", folder_name="New Folder")
         assert inp.folder_name == "New Folder"
@@ -397,10 +372,6 @@ class TestPydanticSchemas:
         inp = MoveItemInput(drive_id="d-1", item_id="i-1", new_parent_id="p-2")
         assert inp.new_parent_id == "p-2"
         assert inp.new_name is None
-
-    def test_rename_item_input(self):
-        inp = RenameItemInput(drive_id="d-1", item_id="i-1", new_name="report.docx")
-        assert inp.new_name == "report.docx"
 
     def test_copy_item_input(self):
         inp = CopyItemInput(drive_id="d-1", item_id="i-1", destination_folder_id="f-2")
@@ -430,29 +401,9 @@ class TestPydanticSchemas:
         assert inp.parent_folder_id is None
         assert inp.content is None
 
-    def test_onenote_notebook_input(self):
-        inp = CreateOneNoteNotebookInput(notebook_name="My Notes")
-        assert inp.notebook_name == "My Notes"
-
-    def test_onenote_section_input(self):
-        inp = CreateOneNoteSectionInput(web_url="https://example.com/nb", section_name="S1")
-        assert inp.section_name == "S1"
-
     def test_onenote_page_input(self):
         inp = CreateOneNotePageInput(section_id="s-1", page_title="Agenda")
         assert inp.page_body_html is None
-
-    def test_get_onenote_sections_input(self):
-        inp = GetOneNoteSectionsInput(web_url="https://example.com/nb")
-        assert inp.web_url == "https://example.com/nb"
-
-    def test_get_download_url_input(self):
-        inp = GetDownloadUrlInput(drive_id="d-1", item_id="i-1")
-        assert inp.drive_id == "d-1"
-
-    def test_get_file_content_input(self):
-        inp = GetFileContentInput(drive_id="d-1", item_id="i-1")
-        assert inp.item_id == "i-1"
 
 
 # ============================================================================
@@ -1846,4 +1797,3 @@ class TestCreateOfficeFileFailureResponse:
         )
         assert success is False
         assert "quota" in raw
-

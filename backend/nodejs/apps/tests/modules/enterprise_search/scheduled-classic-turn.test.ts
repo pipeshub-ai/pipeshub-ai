@@ -78,7 +78,8 @@ describe('ADR-SCH-02 D3: a scheduled classic turn', () => {
 
   it('a turn still going at its deadline is stopped there and its conversation saved, so the firing sees it end', async () => {
     let ended = 0
-    const deadlineAt = Date.now() + 80
+    // Far enough off that a busy machine still sends the first words before it.
+    const deadlineAt = Date.now() + 1_500
     const started = await turns.start({
       authorization: MINTED,
       body: { query: 'Tell me a joke', chatMode: 'agent', recordIds: [], filters: {} },
@@ -92,7 +93,10 @@ describe('ADR-SCH-02 D3: a scheduled classic turn', () => {
     ai.send('TEXT_MESSAGE_CONTENT', { delta: 'Why did the' })
     const conversations = new RepositoryClassicConversations(getConversationRepository)
     expect((await asFiringOrg(() => conversations.read(String(ORG), id)))?.status).to.equal('in_progress')
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    const status = async () => (await asFiringOrg(() => conversations.read(String(ORG), id)))?.status
+    for (const giveUp = Date.now() + 8_000; (await status()) === 'in_progress' && Date.now() < giveUp; ) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
     await settle(10)
     // Saved as stopped with what it wrote; the firing reads it as ended at its deadline, not cancelled by a person.
     expect((await asFiringOrg(() => conversations.read(String(ORG), id)))?.status).to.equal('stopped')

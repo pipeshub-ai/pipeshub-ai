@@ -43,42 +43,6 @@ describe('UploadDocumentService', () => {
   afterEach(() => { sinon.restore() })
 
   // -------------------------------------------------------------------------
-  // constructor
-  // -------------------------------------------------------------------------
-  describe('constructor', () => {
-    it('should create an instance with all dependencies', () => {
-      const service = new UploadDocumentService(
-        mockAdapter,
-        { buffer: Buffer.from('test'), originalname: 'test.pdf', size: 4, mimetype: 'application/pdf' } as any,
-        StorageVendor.Local,
-        mockKeyValueStoreService,
-        mockDefaultConfig,
-      )
-      expect(service).to.be.instanceOf(UploadDocumentService)
-    })
-
-    it('should create an instance with S3 vendor', () => {
-      const service = new UploadDocumentService(
-        mockAdapter,
-        { buffer: Buffer.from('test'), originalname: 'test.pdf', size: 4, mimetype: 'application/pdf' } as any,
-        StorageVendor.S3,
-        mockKeyValueStoreService,
-        mockDefaultConfig,
-      )
-      expect(service).to.be.instanceOf(UploadDocumentService)
-    })
-
-    it('should create an instance with Azure vendor', () => {
-      const service = new UploadDocumentService(
-        mockAdapter,
-        { buffer: Buffer.from('test'), originalname: 'test.pdf', size: 4, mimetype: 'application/pdf' } as any,
-        StorageVendor.AzureBlob,
-        mockKeyValueStoreService,
-        mockDefaultConfig,
-      )
-      expect(service).to.be.instanceOf(UploadDocumentService)
-    })
-  })
 
   // -------------------------------------------------------------------------
   // uploadDocument
@@ -364,23 +328,6 @@ describe('UploadDocumentService', () => {
       try {
         await (service as any).cloneDocument(doc, Buffer.from('test'), 'new/path')
         expect.fail('Should have thrown')
-      } catch (error) {
-        expect(error).to.exist
-      }
-    })
-
-    it('should throw BadRequestError for invalid extension', async () => {
-      const service = new UploadDocumentService(
-        mockAdapter,
-        { buffer: Buffer.from('test'), originalname: 'test.pdf', size: 4 } as any,
-        StorageVendor.Local,
-        mockKeyValueStoreService,
-        mockDefaultConfig,
-      )
-
-      const doc = { extension: '.xyz_invalid_format', isVersionedFile: true } as any
-      try {
-        await (service as any).cloneDocument(doc, Buffer.from('test'), 'new/path')
       } catch (error) {
         expect(error).to.exist
       }

@@ -38,23 +38,6 @@ def mock_config_service():
 # ---------------------------------------------------------------------------
 
 class TestGoogleImportError:
-    def test_import_error_raises(self):
-        """When google.oauth2 is not importable, ImportError should propagate."""
-        import importlib
-        import sys
-
-        # We can't easily test the top-level import failure since the module
-        # is already loaded. Instead we verify the except ImportError branch
-        # would print and re-raise.
-        # Since the module is already imported successfully, we test that
-        # the google API libraries are available (coverage covers the try block).
-        # The except block (26-28) is an import-time branch that only runs
-        # if google libs are absent. We can test it by attempting a fresh import
-        # with mocked missing modules.
-        with patch.dict(sys.modules, {"google.oauth2": None, "google.oauth2.service_account": None}):
-            # The module is already cached, so we need a more targeted approach
-            pass  # This branch is inherently hard to test in-process
-
     def test_credential_keys_enum_completeness(self):
         """Verify all CredentialKeys members exist."""
         assert len(CredentialKeys) == 4

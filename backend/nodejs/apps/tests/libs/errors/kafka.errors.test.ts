@@ -45,11 +45,6 @@ describe('Kafka Errors', () => {
       expect(error.metadata).to.be.undefined;
     });
 
-    it('should have a stack trace', () => {
-      const error = new KafkaError('Kafka connection failed');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new KafkaError('Kafka connection failed');
       const json = error.toJSON();

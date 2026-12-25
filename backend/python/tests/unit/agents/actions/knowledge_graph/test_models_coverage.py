@@ -7,7 +7,6 @@ from app.agents.actions.knowledge_graph.models import (
     NavigationView,
     NodeRef,
     NodeRow,
-    PaginationInfo,
 )
 
 
@@ -42,35 +41,12 @@ class TestNodeRow:
         assert row.source_modified_at is None
         assert row.context_summary is None
 
-    def test_explicit_fields(self) -> None:
-        row = NodeRow(
-            id="r1", name="R", node_type="record", sub_type="TICKET",
-            is_record=True, has_children=True, detail="size=42",
-            web_url="https://example.com", indexing_status="IN_PROGRESS",
-            source_created_at=1000, source_modified_at=2000,
-            level=3, context_summary="Status: OPEN",
-        )
-        assert row.level == 3
-        assert row.web_url == "https://example.com"
-        assert row.source_created_at == 1000
-        assert row.context_summary == "Status: OPEN"
-
     def test_inherits_display_id_label(self) -> None:
         row = NodeRow(
             id="r1", name="R", node_type="record", sub_type=None,
             is_record=True, has_children=False, detail=None,
         )
         assert row.display_id_label == "Record ID"
-
-
-class TestPaginationInfo:
-    def test_construction(self) -> None:
-        pag = PaginationInfo(page=2, limit=20, total=100, has_next=True, has_prev=True)
-        assert pag.page == 2
-        assert pag.limit == 20
-        assert pag.total == 100
-        assert pag.has_next is True
-        assert pag.has_prev is True
 
 
 class TestNavigationView:

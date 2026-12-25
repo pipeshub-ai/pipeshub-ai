@@ -7,9 +7,6 @@ describe('OIDC Discovery Routes', () => {
   afterEach(() => { sinon.restore() })
 
   describe('createOIDCDiscoveryRouter', () => {
-    it('should be a function', () => {
-      expect(createOIDCDiscoveryRouter).to.be.a('function')
-    })
 
     it('should create a router with discovery endpoints', () => {
       const mockContainer = {

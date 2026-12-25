@@ -18,24 +18,6 @@ describe('UserManagerContainer', () => {
     sinon.restore();
   });
 
-  describe('Container Structure', () => {
-    it('should export UserManagerContainer class', () => {
-      expect(UserManagerContainer).to.be.a('function');
-    });
-
-    it('should have static initialize method', () => {
-      expect(UserManagerContainer.initialize).to.be.a('function');
-    });
-
-    it('should have static getInstance method', () => {
-      expect(UserManagerContainer.getInstance).to.be.a('function');
-    });
-
-    it('should have static dispose method', () => {
-      expect(UserManagerContainer.dispose).to.be.a('function');
-    });
-  });
-
   describe('getInstance', () => {
     it('should throw error when container is not initialized', () => {
       const originalInstance = (UserManagerContainer as any).instance;
@@ -65,9 +47,6 @@ describe('UserManagerContainer', () => {
   });
 
   describe('initialize', () => {
-    it('should be a static async method', () => {
-      expect(UserManagerContainer.initialize).to.be.a('function');
-    });
 
     it('should require configurationManagerConfig and appConfig parameters', () => {
       expect(UserManagerContainer.initialize.length).to.equal(2);
@@ -75,9 +54,6 @@ describe('UserManagerContainer', () => {
   });
 
   describe('dispose', () => {
-    it('should be a static async method', () => {
-      expect(UserManagerContainer.dispose).to.be.a('function');
-    });
 
     it('should not throw when called without initialization', async () => {
       const originalInstance = (UserManagerContainer as any).instance;

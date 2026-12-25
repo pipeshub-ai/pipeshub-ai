@@ -64,11 +64,6 @@ describe('Validation Errors', () => {
       expect(error.errors[0]!.field).to.equal('password');
     });
 
-    it('should have a stack trace', () => {
-      const error = new ValidationError('Validation failed', sampleErrors);
-      expect(error.stack).to.be.a('string');
-    });
-
     describe('toJSON', () => {
       it('should serialize to JSON with errors included', () => {
         const error = new ValidationError('Validation failed', sampleErrors);

@@ -24,14 +24,6 @@ describe('MongoService', () => {
   });
 
   describe('constructor', () => {
-    it('should create an instance with config', () => {
-      expect(service).to.be.instanceOf(MongoService);
-    });
-
-    it('should set strictQuery on mongoose', () => {
-      // strictQuery is set in constructor
-      expect(service).to.exist;
-    });
 
     it('PERFD-11: a query is run without capturing a stack trace for it', () => {
       // Mongoose 8 captured one per query unless skipOriginalStackTraces was set; Mongoose 9 captures none and

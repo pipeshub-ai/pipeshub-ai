@@ -1518,12 +1518,6 @@ describe('Redis Streams Service', () => {
       admin = new RedisStreamsAdminService(defaultConfig, mockLogger);
     });
 
-    describe('constructor', () => {
-      it('should create an instance', () => {
-        expect(admin).to.exist;
-      });
-    });
-
     describe('ensureTopicsExist', () => {
       it('should create streams that do not exist', async () => {
         const topics = [

@@ -4,21 +4,7 @@ import { SecretUnavailable } from '../../../../src/libs/errors/encryption.errors
 import { expect } from 'chai'
 import sinon from 'sinon'
 import crypto from 'crypto'
-import {
-  randomKeyGenerator,
-  SIGNING_SECRET_BYTES,
-  SIGNING_SECRETS_ROTATE_ID_FIELD,
-  ConfigService,
-  SmtpConfig,
-  KafkaConfig,
-  RedisConfig,
-  MongoConfig,
-  QdrantConfig,
-  ArangoConfig,
-  EtcdConfig,
-  EncryptionConfig,
-  DefaultStorageConfig,
-} from '../../../../src/modules/tokens_manager/services/cm.service'
+import { randomKeyGenerator, SIGNING_SECRET_BYTES, SIGNING_SECRETS_ROTATE_ID_FIELD, ConfigService } from '../../../../src/modules/tokens_manager/services/cm.service'
 import { envGuard } from '../../../helpers/env-guard'
 import { DefaultMcpScopes } from '../../../../src/modules/oauth_provider/config/scopes.config'
 
@@ -36,11 +22,6 @@ describe('tokens_manager/services/cm.service', () => {
     it('should generate a 32-byte hex string', () => {
       const key = randomKeyGenerator()
       expect(key).to.have.lengthOf(hexLength)
-    })
-
-    it('should return a string', () => {
-      const key = randomKeyGenerator()
-      expect(key).to.be.a('string')
     })
 
     it('should only contain lowercase hex characters', () => {
@@ -80,180 +61,6 @@ describe('tokens_manager/services/cm.service', () => {
   })
 
   // =========================================================================
-  // Interface Type Checks (compile-time checks expressed as runtime tests)
-  // =========================================================================
-  describe('SmtpConfig interface', () => {
-    it('should accept valid SmtpConfig objects', () => {
-      const config: SmtpConfig = {
-        host: 'smtp.example.com',
-        port: 587,
-        username: 'user',
-        password: 'pass',
-        fromEmail: 'noreply@example.com',
-      }
-      expect(config.host).to.equal('smtp.example.com')
-      expect(config.port).to.equal(587)
-      expect(config.fromEmail).to.equal('noreply@example.com')
-    })
-
-    it('should accept SmtpConfig with optional fields omitted', () => {
-      const config: SmtpConfig = {
-        host: 'smtp.example.com',
-        port: 587,
-        fromEmail: 'noreply@example.com',
-      }
-      expect(config.username).to.be.undefined
-      expect(config.password).to.be.undefined
-    })
-  })
-
-  describe('KafkaConfig interface', () => {
-    it('should accept valid KafkaConfig objects', () => {
-      const config: KafkaConfig = {
-        brokers: ['broker1:9092', 'broker2:9092'],
-        ssl: true,
-        sasl: {
-          mechanism: 'scram-sha-512',
-          username: 'user',
-          password: 'pass',
-        },
-      }
-      expect(config.brokers).to.have.lengthOf(2)
-      expect(config.ssl).to.be.true
-      expect(config.sasl?.mechanism).to.equal('scram-sha-512')
-    })
-
-    it('should accept KafkaConfig without sasl', () => {
-      const config: KafkaConfig = {
-        brokers: ['localhost:9092'],
-      }
-      expect(config.sasl).to.be.undefined
-      expect(config.ssl).to.be.undefined
-    })
-
-    it('should support all SASL mechanisms', () => {
-      const mechanisms: Array<'plain' | 'scram-sha-256' | 'scram-sha-512'> = [
-        'plain',
-        'scram-sha-256',
-        'scram-sha-512',
-      ]
-      for (const mechanism of mechanisms) {
-        const config: KafkaConfig = {
-          brokers: ['localhost:9092'],
-          sasl: { mechanism, username: 'u', password: 'p' },
-        }
-        expect(config.sasl?.mechanism).to.equal(mechanism)
-      }
-    })
-  })
-
-  describe('RedisConfig interface', () => {
-    it('should accept valid RedisConfig objects', () => {
-      const config: RedisConfig = {
-        host: 'localhost',
-        port: 6379,
-        username: 'default',
-        password: 'secret',
-        tls: false,
-        db: 0,
-      }
-      expect(config.host).to.equal('localhost')
-      expect(config.port).to.equal(6379)
-    })
-
-    it('should accept RedisConfig with only required fields', () => {
-      const config: RedisConfig = {
-        host: 'localhost',
-        port: 6379,
-      }
-      expect(config.username).to.be.undefined
-      expect(config.password).to.be.undefined
-      expect(config.tls).to.be.undefined
-      expect(config.db).to.be.undefined
-    })
-  })
-
-  describe('MongoConfig interface', () => {
-    it('should accept valid MongoConfig objects', () => {
-      const config: MongoConfig = {
-        uri: 'mongodb://localhost:27017',
-        db: 'pipeshub',
-      }
-      expect(config.uri).to.equal('mongodb://localhost:27017')
-      expect(config.db).to.equal('pipeshub')
-    })
-  })
-
-  describe('QdrantConfig interface', () => {
-    it('should accept valid QdrantConfig objects', () => {
-      const config: QdrantConfig = {
-        port: 6333,
-        apiKey: 'test-key',
-        host: 'localhost',
-        grpcPort: 6334,
-      }
-      expect(config.port).to.equal(6333)
-      expect(config.grpcPort).to.equal(6334)
-    })
-  })
-
-  describe('ArangoConfig interface', () => {
-    it('should accept valid ArangoConfig objects', () => {
-      const config: ArangoConfig = {
-        url: 'http://localhost:8529',
-        db: 'pipeshub',
-        username: 'root',
-        password: 'secret',
-      }
-      expect(config.url).to.equal('http://localhost:8529')
-      expect(config.db).to.equal('pipeshub')
-    })
-  })
-
-  describe('EtcdConfig interface', () => {
-    it('should accept valid EtcdConfig objects', () => {
-      const config: EtcdConfig = {
-        host: 'localhost',
-        port: 2379,
-        dialTimeout: 5000,
-      }
-      expect(config.host).to.equal('localhost')
-      expect(config.dialTimeout).to.equal(5000)
-    })
-  })
-
-  describe('EncryptionConfig interface', () => {
-    it('should accept valid EncryptionConfig objects', () => {
-      const config: EncryptionConfig = {
-        key: 'my-secret-key',
-        algorithm: 'aes-256-cbc',
-      }
-      expect(config.key).to.equal('my-secret-key')
-      expect(config.algorithm).to.equal('aes-256-cbc')
-    })
-  })
-
-  describe('DefaultStorageConfig interface', () => {
-    it('should accept valid DefaultStorageConfig objects', () => {
-      const config: DefaultStorageConfig = {
-        storageType: 'local',
-        endpoint: 'http://localhost:3000',
-      }
-      expect(config.storageType).to.equal('local')
-      expect(config.endpoint).to.equal('http://localhost:3000')
-    })
-
-    it('should support different storage types', () => {
-      const types = ['local', 's3', 'azure']
-      for (const storageType of types) {
-        const config: DefaultStorageConfig = {
-          storageType,
-          endpoint: 'http://localhost:3000',
-        }
-        expect(config.storageType).to.equal(storageType)
-      }
-    })
-  })
 
   // =========================================================================
   // ConfigService class tests
@@ -264,10 +71,6 @@ describe('tokens_manager/services/cm.service', () => {
     it('should have a getInstance static method', () => {
       expect(ConfigService).to.have.property('getInstance')
       expect(typeof ConfigService.getInstance).to.equal('function')
-    })
-
-    it('should export ConfigService as a class', () => {
-      expect(ConfigService).to.be.a('function')
     })
   })
 
@@ -293,129 +96,18 @@ describe('tokens_manager/services/cm.service', () => {
   })
 
   // =========================================================================
-  // SmtpConfig edge cases
-  // =========================================================================
-  describe('SmtpConfig interface (additional)', () => {
-    it('should accept SmtpConfig with empty string values', () => {
-      const config: SmtpConfig = {
-        host: '',
-        port: 0,
-        fromEmail: '',
-      }
-      expect(config.host).to.equal('')
-      expect(config.port).to.equal(0)
-    })
-  })
 
   // =========================================================================
-  // KafkaConfig edge cases
-  // =========================================================================
-  describe('KafkaConfig interface (additional)', () => {
-    it('should accept KafkaConfig with empty brokers array', () => {
-      const config: KafkaConfig = {
-        brokers: [],
-      }
-      expect(config.brokers).to.have.lengthOf(0)
-    })
-
-    it('should accept KafkaConfig with ssl false', () => {
-      const config: KafkaConfig = {
-        brokers: ['localhost:9092'],
-        ssl: false,
-      }
-      expect(config.ssl).to.be.false
-    })
-  })
 
   // =========================================================================
-  // RedisConfig edge cases
-  // =========================================================================
-  describe('RedisConfig interface (additional)', () => {
-    it('should accept RedisConfig with tls true', () => {
-      const config: RedisConfig = {
-        host: 'redis.example.com',
-        port: 6380,
-        tls: true,
-      }
-      expect(config.tls).to.be.true
-    })
-
-    it('should accept RedisConfig with db number', () => {
-      const config: RedisConfig = {
-        host: 'localhost',
-        port: 6379,
-        db: 5,
-      }
-      expect(config.db).to.equal(5)
-    })
-  })
 
   // =========================================================================
-  // MongoConfig edge cases
-  // =========================================================================
-  describe('MongoConfig interface (additional)', () => {
-    it('should accept MongoConfig with connection string options', () => {
-      const config: MongoConfig = {
-        uri: 'mongodb+srv://user:pass@cluster.example.com/db?retryWrites=true',
-        db: 'test-db',
-      }
-      expect(config.uri).to.include('mongodb+srv')
-    })
-  })
 
   // =========================================================================
-  // QdrantConfig edge cases
-  // =========================================================================
-  describe('QdrantConfig interface (additional)', () => {
-    it('should accept QdrantConfig with non-default ports', () => {
-      const config: QdrantConfig = {
-        port: 16333,
-        apiKey: '',
-        host: '192.168.1.100',
-        grpcPort: 16334,
-      }
-      expect(config.port).to.equal(16333)
-      expect(config.apiKey).to.equal('')
-    })
-  })
 
   // =========================================================================
-  // ArangoConfig edge cases
-  // =========================================================================
-  describe('ArangoConfig interface (additional)', () => {
-    it('should accept ArangoConfig with https URL', () => {
-      const config: ArangoConfig = {
-        url: 'https://arango.example.com:8529',
-        db: 'production',
-        username: 'admin',
-        password: 'securePassword123',
-      }
-      expect(config.url).to.include('https')
-    })
-  })
 
   // =========================================================================
-  // EtcdConfig edge cases
-  // =========================================================================
-  describe('EtcdConfig interface (additional)', () => {
-    it('should accept EtcdConfig with zero dialTimeout', () => {
-      const config: EtcdConfig = {
-        host: 'localhost',
-        port: 2379,
-        dialTimeout: 0,
-      }
-      expect(config.dialTimeout).to.equal(0)
-    })
-
-    it('should accept EtcdConfig with large dialTimeout', () => {
-      const config: EtcdConfig = {
-        host: 'etcd.example.com',
-        port: 2379,
-        dialTimeout: 30000,
-      }
-      expect(config.dialTimeout).to.equal(30000)
-    })
-  })
 
   // =========================================================================
   // randomKeyGenerator stress tests
@@ -437,25 +129,6 @@ describe('tokens_manager/services/cm.service', () => {
   })
 
   // =========================================================================
-  // DefaultStorageConfig edge cases
-  // =========================================================================
-  describe('DefaultStorageConfig (additional)', () => {
-    it('should accept empty endpoint', () => {
-      const config: DefaultStorageConfig = {
-        storageType: 'local',
-        endpoint: '',
-      }
-      expect(config.endpoint).to.equal('')
-    })
-
-    it('should accept HTTPS endpoint', () => {
-      const config: DefaultStorageConfig = {
-        storageType: 's3',
-        endpoint: 'https://s3.amazonaws.com',
-      }
-      expect(config.endpoint).to.include('https')
-    })
-  })
 
   // =========================================================================
   // ConfigService singleton tests
@@ -511,102 +184,10 @@ describe('tokens_manager/services/cm.service', () => {
   })
 
   // =========================================================================
-  // KafkaConfig SASL edge cases
-  // =========================================================================
-  describe('KafkaConfig SASL (additional)', () => {
-    it('should accept plain mechanism', () => {
-      const config: KafkaConfig = {
-        brokers: ['broker:9092'],
-        sasl: {
-          mechanism: 'plain',
-          username: 'admin',
-          password: 'secret',
-        },
-      }
-      expect(config.sasl?.mechanism).to.equal('plain')
-    })
-
-    it('should accept scram-sha-256 mechanism', () => {
-      const config: KafkaConfig = {
-        brokers: ['broker:9092'],
-        sasl: {
-          mechanism: 'scram-sha-256',
-          username: 'admin',
-          password: 'secret',
-        },
-      }
-      expect(config.sasl?.mechanism).to.equal('scram-sha-256')
-    })
-
-    it('should accept multiple brokers with ssl and sasl', () => {
-      const config: KafkaConfig = {
-        brokers: ['broker1:9092', 'broker2:9092', 'broker3:9092'],
-        ssl: true,
-        sasl: {
-          mechanism: 'scram-sha-512',
-          username: 'user',
-          password: 'pass',
-        },
-      }
-      expect(config.brokers).to.have.lengthOf(3)
-      expect(config.ssl).to.be.true
-    })
-  })
 
   // =========================================================================
-  // MongoConfig with various URI formats
-  // =========================================================================
-  describe('MongoConfig URI formats', () => {
-    it('should accept standard mongodb URI', () => {
-      const config: MongoConfig = {
-        uri: 'mongodb://localhost:27017/mydb',
-        db: 'mydb',
-      }
-      expect(config.uri).to.include('mongodb://')
-    })
-
-    it('should accept mongodb+srv URI', () => {
-      const config: MongoConfig = {
-        uri: 'mongodb+srv://user:pass@cluster.mongodb.net/db',
-        db: 'db',
-      }
-      expect(config.uri).to.include('mongodb+srv')
-    })
-
-    it('should accept mongodb URI with replica set', () => {
-      const config: MongoConfig = {
-        uri: 'mongodb://host1:27017,host2:27017,host3:27017/db?replicaSet=rs0',
-        db: 'db',
-      }
-      expect(config.uri).to.include('replicaSet')
-    })
-  })
 
   // =========================================================================
-  // QdrantConfig additional
-  // =========================================================================
-  describe('QdrantConfig (additional)', () => {
-    it('should accept QdrantConfig with empty API key (local dev)', () => {
-      const config: QdrantConfig = {
-        port: 6333,
-        apiKey: '',
-        host: 'localhost',
-        grpcPort: 6334,
-      }
-      expect(config.apiKey).to.equal('')
-    })
-
-    it('should accept remote QdrantConfig with custom ports', () => {
-      const config: QdrantConfig = {
-        port: 443,
-        apiKey: 'prod-api-key-12345',
-        host: 'qdrant.cloud.example.com',
-        grpcPort: 443,
-      }
-      expect(config.host).to.include('cloud')
-      expect(config.port).to.equal(443)
-    })
-  })
 
   // =========================================================================
   // ConfigService method tests with mocked internals
@@ -679,9 +260,6 @@ describe('tokens_manager/services/cm.service', () => {
     })
 
     describe('getKafkaConfig', () => {
-      it('should have getKafkaConfig method', () => {
-        expect(configService.getKafkaConfig).to.be.a('function')
-      })
 
       it('should fall back to env vars when config not in store', async () => {
         mockKvStore.get.resolves(null)

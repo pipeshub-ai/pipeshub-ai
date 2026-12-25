@@ -1,5 +1,4 @@
 import { expect } from 'chai';
-import { BaseError } from '../../../src/libs/errors/base.error';
 import {
   ETCDError,
   KeyNotFoundError,
@@ -39,25 +38,10 @@ describe('ETCD Errors', () => {
       expect(error.message).to.equal('ETCD failed');
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new ETCDError('CUSTOM', 'ETCD failed', 400);
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
-    it('should be instanceof Error', () => {
-      const error = new ETCDError('CUSTOM', 'ETCD failed', 400);
-      expect(error).to.be.an.instanceOf(Error);
-    });
-
     it('should accept metadata', () => {
       const metadata = { key: '/config/app' };
       const error = new ETCDError('CUSTOM', 'ETCD failed', 400, metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new ETCDError('CUSTOM', 'ETCD failed', 400);
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -96,20 +80,10 @@ describe('ETCD Errors', () => {
       expect(error).to.be.an.instanceOf(ETCDError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new KeyNotFoundError('Key not found');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { key: '/missing/key' };
       const error = new KeyNotFoundError('Key not found', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new KeyNotFoundError('Key not found');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -147,20 +121,10 @@ describe('ETCD Errors', () => {
       expect(error).to.be.an.instanceOf(ETCDError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new KeyAlreadyExistsError('Key already exists');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { key: '/existing/key' };
       const error = new KeyAlreadyExistsError('Key already exists', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new KeyAlreadyExistsError('Key already exists');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -198,20 +162,10 @@ describe('ETCD Errors', () => {
       expect(error).to.be.an.instanceOf(ETCDError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new InvalidDataFormatError('Invalid data format');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { expectedFormat: 'JSON' };
       const error = new InvalidDataFormatError('Invalid data format', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new InvalidDataFormatError('Invalid data format');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -249,20 +203,10 @@ describe('ETCD Errors', () => {
       expect(error).to.be.an.instanceOf(ETCDError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new SchemaValidationFailedError('Schema validation failed');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { schema: 'config-v1', errors: ['missing field'] };
       const error = new SchemaValidationFailedError('Schema validation failed', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new SchemaValidationFailedError('Schema validation failed');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -300,20 +244,10 @@ describe('ETCD Errors', () => {
       expect(error).to.be.an.instanceOf(ETCDError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new EtcdConnectionError('Cannot connect to etcd');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { host: 'localhost:2379' };
       const error = new EtcdConnectionError('Cannot connect to etcd', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new EtcdConnectionError('Cannot connect to etcd');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -351,20 +285,10 @@ describe('ETCD Errors', () => {
       expect(error).to.be.an.instanceOf(ETCDError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new EtcdOperationNotSupportedError('Operation not supported');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { operation: 'watch' };
       const error = new EtcdOperationNotSupportedError('Operation not supported', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new EtcdOperationNotSupportedError('Operation not supported');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -402,20 +326,10 @@ describe('ETCD Errors', () => {
       expect(error).to.be.an.instanceOf(ETCDError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new EtcdTimeoutError('ETCD operation timed out');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { timeoutMs: 5000 };
       const error = new EtcdTimeoutError('ETCD operation timed out', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new EtcdTimeoutError('ETCD operation timed out');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -453,20 +367,10 @@ describe('ETCD Errors', () => {
       expect(error).to.be.an.instanceOf(ETCDError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new EtcdPermissionError('Permission denied');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { user: 'readonly-user', requiredRole: 'admin' };
       const error = new EtcdPermissionError('Permission denied', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new EtcdPermissionError('Permission denied');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {

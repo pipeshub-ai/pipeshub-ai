@@ -244,11 +244,6 @@ class TestNormalizeUrl:
         result = connector._normalize_url("https://example.com/page?a=1")
         assert "?a=1" in result
 
-    def test_handles_invalid_url(self):
-        connector = _make_connector()
-        result = connector._normalize_url("")
-        assert isinstance(result, str)
-
 
 class TestEnsureTrailingSlash:
     def test_with_query_params_unchanged(self):
@@ -968,18 +963,3 @@ class TestRunSyncSitemap:
         connector.process_retry_urls = AsyncMock()
         await connector.run_sync()
         connector.process_retry_urls.assert_awaited_once()
-
-
-class TestCreateConnectorFactory:
-    @pytest.mark.asyncio
-    async def test_create_connector(self):
-        processor = MagicMock()
-        processor.org_id = "org-1"
-        logger = MagicMock()
-        dsp = MagicMock()
-        cs = AsyncMock()
-        conn = await WebConnector.create_connector(
-            logger, dsp, cs, "wc-factory", "team", "test-user-id",
-            data_entities_processor=processor,
-        )
-        assert isinstance(conn, WebConnector)

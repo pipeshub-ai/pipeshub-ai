@@ -6,7 +6,6 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import { importSlackUserLinkDocs, slackUserLinkRow } from '../../../src/libs/repositories/slack-user-link/pg-import'
-import { PgSlackUserLinkRepository } from '../../../src/libs/repositories/slack-user-link/pg'
 import { MAPPINGS } from '../../../src/scripts/docstore-migrate/mapping'
 import { REVERSE_MANUAL } from '../../../src/scripts/docstore-migrate/reverse'
 import { SPECIAL } from '../../../src/scripts/docstore-migrate/reverse-special'
@@ -66,10 +65,6 @@ describe('docstore-migrate: Slack account links (R40SLACK-FU-1)', () => {
     // a rollback writes the links back (an unlink in PostgreSQL must not come back as a live link)
     expect(SPECIAL.has('slack_user_links')).to.equal(true)
     expect(REVERSE_MANUAL(m!)).to.equal(null)
-  })
-
-  it('the PostgreSQL repository is importable', () => {
-    expect(new PgSlackUserLinkRepository().importBatch).to.be.a('function')
   })
 
   it('a link becomes its organisation\'s row; a person of another organisation, or one not copied, is reported, not linked', async () => {

@@ -764,16 +764,3 @@ class TestModuleConfiguration:
         """FastAPI app has the expected title."""
         from app.docling_main import app
         assert app.title == "Docling Processing Service"
-
-    def test_signal_handlers_installed(self):
-        """SIGTERM and SIGINT handlers are installed."""
-        from app.docling_main import handle_sigterm
-        # We can verify the handler was registered by checking the current handler
-        # Note: In test env signal handlers may be overwritten, so we just confirm
-        # the function exists and is callable
-        assert callable(handle_sigterm)
-
-    def test_container_lock_is_asyncio_lock(self):
-        """container_lock is an asyncio.Lock."""
-        from app.docling_main import container_lock
-        assert isinstance(container_lock, asyncio.Lock)

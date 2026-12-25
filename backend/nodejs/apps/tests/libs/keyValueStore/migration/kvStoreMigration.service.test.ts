@@ -29,87 +29,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
     },
   }
 
-  describe('MigrationConfig interface', () => {
-    it('should allow creating conforming objects with required fields', () => {
-      const config: MigrationConfig = {
-        etcd: { host: 'etcd-host', port: 2379 },
-        redis: { host: 'redis-host', port: 6379 },
-      }
-      expect(config.etcd.host).to.equal('etcd-host')
-      expect(config.redis.host).to.equal('redis-host')
-    })
-
-    it('should allow optional fields', () => {
-      const config: MigrationConfig = {
-        etcd: { host: 'etcd-host', port: 2379, dialTimeout: 10000 },
-        redis: {
-          host: 'redis-host',
-          port: 6379,
-          username: 'admin',
-          password: 'secret',
-          db: 1,
-          tls: true,
-          keyPrefix: 'custom:prefix:',
-        },
-      }
-      expect(config.etcd.dialTimeout).to.equal(10000)
-      expect(config.redis.tls).to.be.true
-      expect(config.redis.keyPrefix).to.equal('custom:prefix:')
-    })
-  })
-
-  describe('MigrationResult interface', () => {
-    it('should allow creating conforming objects', () => {
-      const result: MigrationResult = {
-        success: true,
-        migratedKeys: ['key1', 'key2'],
-        failedKeys: [],
-        skippedKeys: ['key3'],
-      }
-      expect(result.success).to.be.true
-      expect(result.migratedKeys).to.have.lengthOf(2)
-      expect(result.failedKeys).to.have.lengthOf(0)
-      expect(result.skippedKeys).to.have.lengthOf(1)
-    })
-
-    it('should allow optional error field', () => {
-      const result: MigrationResult = {
-        success: false,
-        migratedKeys: [],
-        failedKeys: ['key1'],
-        skippedKeys: [],
-        error: 'Connection failed',
-      }
-      expect(result.error).to.equal('Connection failed')
-    })
-  })
-
   describe('KVStoreMigrationService', () => {
-    it('should be a class that can be instantiated', () => {
-      expect(KVStoreMigrationService).to.be.a('function')
-      const service = new KVStoreMigrationService(mockConfig)
-      expect(service).to.be.instanceOf(KVStoreMigrationService)
-    })
-
-    it('should have isMigrationCompleted method', () => {
-      const service = new KVStoreMigrationService(mockConfig)
-      expect(service.isMigrationCompleted).to.be.a('function')
-    })
-
-    it('should have isEtcdAvailable method', () => {
-      const service = new KVStoreMigrationService(mockConfig)
-      expect(service.isEtcdAvailable).to.be.a('function')
-    })
-
-    it('should have hasRedisData method', () => {
-      const service = new KVStoreMigrationService(mockConfig)
-      expect(service.hasRedisData).to.be.a('function')
-    })
-
-    it('should have migrate method', () => {
-      const service = new KVStoreMigrationService(mockConfig)
-      expect(service.migrate).to.be.a('function')
-    })
 
     it('should store the config during construction', () => {
       const service = new KVStoreMigrationService(mockConfig)
@@ -412,9 +332,6 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
   })
 
   describe('checkAndMigrateIfNeeded', () => {
-    it('should be exported as a function', () => {
-      expect(checkAndMigrateIfNeeded).to.be.a('function')
-    })
 
     it('should return null when migration already completed', async () => {
       // Stub the prototype methods to simulate a completed migration

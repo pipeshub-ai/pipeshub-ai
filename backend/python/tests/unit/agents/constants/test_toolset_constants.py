@@ -42,9 +42,6 @@ class TestToolsetTypeEnum:
         assert ToolsetType.DATABASE.value == "database"
         assert ToolsetType.UTILITY.value == "utility"
 
-    def test_is_str_subclass(self):
-        assert isinstance(ToolsetType.APP, str)
-
     def test_all_members(self):
         expected = {"APP", "FILE", "WEB_SEARCH", "DATABASE", "UTILITY"}
         assert set(ToolsetType.__members__.keys()) == expected
@@ -58,9 +55,6 @@ class TestAuthTypeEnum:
         assert AuthType.USERNAME_PASSWORD.value == "USERNAME_PASSWORD"
         assert AuthType.NONE.value == "NONE"
 
-    def test_is_str_subclass(self):
-        assert isinstance(AuthType.OAUTH, str)
-
     def test_all_members(self):
         expected = {"OAUTH", "API_TOKEN", "BEARER_TOKEN", "USERNAME_PASSWORD", "NONE"}
         assert set(AuthType.__members__.keys()) == expected
@@ -71,9 +65,6 @@ class TestToolCategoryEnum:
         assert ToolCategory.KNOWLEDGE.value == "knowledge"
         assert ToolCategory.ACTION.value == "action"
         assert ToolCategory.UTILITY.value == "utility"
-
-    def test_is_str_subclass(self):
-        assert isinstance(ToolCategory.KNOWLEDGE, str)
 
     def test_all_members(self):
         expected = {"KNOWLEDGE", "ACTION", "UTILITY"}

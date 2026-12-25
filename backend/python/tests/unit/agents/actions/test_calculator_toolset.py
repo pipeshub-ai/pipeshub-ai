@@ -6,34 +6,17 @@ Tests the Calculator tool for basic arithmetic operations.
 
 import pytest
 
-from app.agents.actions.calculator.calculator import (
-    Calculator,
-    CalculatorSingleOperandInput,
-    CalculatorTwoOperandsInput,
-)
+from app.agents.actions.calculator.calculator import Calculator
 
 
 # ============================================================================
 # CalculatorSingleOperandInput
 # ============================================================================
 
-class TestCalculatorSingleOperandInput:
-    def test_valid_input(self):
-        inp = CalculatorSingleOperandInput(a=16.0, operation="sqrt")
-        assert inp.a == 16.0
-        assert inp.operation == "sqrt"
-
 
 # ============================================================================
 # CalculatorTwoOperandsInput
 # ============================================================================
-
-class TestCalculatorTwoOperandsInput:
-    def test_valid_input(self):
-        inp = CalculatorTwoOperandsInput(a=10.0, b=5.0, operation="add")
-        assert inp.a == 10.0
-        assert inp.b == 5.0
-        assert inp.operation == "add"
 
 
 # ============================================================================

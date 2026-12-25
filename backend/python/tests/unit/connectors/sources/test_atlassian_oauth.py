@@ -120,17 +120,6 @@ class TestAtlassianScopeEnum:
 
 
 class TestAtlassianCloudResource:
-    def test_creation_with_all_fields(self):
-        resource = AtlassianCloudResource(
-            id="r-123", name="MySite", url="https://mysite.atlassian.net",
-            scopes=["read:jira-work"], avatar_url="https://img/avatar.png",
-        )
-        assert resource.id == "r-123"
-        assert resource.name == "MySite"
-        assert resource.url == "https://mysite.atlassian.net"
-        assert resource.scopes == ["read:jira-work"]
-        assert resource.avatar_url == "https://img/avatar.png"
-
     def test_creation_without_optional_avatar(self):
         resource = AtlassianCloudResource(
             id="r-456", name="Site2", url="https://site2.atlassian.net",

@@ -21,10 +21,6 @@ describe('EncryptionService', () => {
   })
 
   describe('getInstance', () => {
-    it('should return an EncryptionService instance', () => {
-      const service = EncryptionService.getInstance(algorithm, secretKey)
-      expect(service).to.be.instanceOf(EncryptionService)
-    })
 
     it('should return the same instance on subsequent calls (singleton)', () => {
       const service1 = EncryptionService.getInstance(algorithm, secretKey)

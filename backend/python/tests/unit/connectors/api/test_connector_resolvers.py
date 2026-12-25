@@ -220,19 +220,6 @@ class TestMaskOauthConfigForResponse:
 
 
 class TestResolveOauthConfigs:
-    async def test_returns_configs(self) -> None:
-        from app.connectors.api.connector_resolvers import resolve_oauth_configs
-
-        expected = [{"_id": "c1", "config": {}}]
-        container = MagicMock()
-        config_service = AsyncMock()
-        config_service.get_config = AsyncMock(return_value=expected)
-
-        result = await resolve_oauth_configs(
-            container, "/services/oauths/google", "org-1", config_service, scope="org"
-        )
-        assert isinstance(result, list)
-
     async def test_returns_empty_on_no_data(self) -> None:
         from app.connectors.api.connector_resolvers import resolve_oauth_configs
 

@@ -1923,8 +1923,7 @@ class TestStreamGoogleApiRequestGaps:
             async for chunk in conn._stream_google_api_request(mock_request, "download"):
                 chunks.append(chunk)
 
-            # Since the mock buffer won't have real data, just verify no errors
-            assert isinstance(chunks, list)
+            assert chunks == []
 
 
 # ============================================================================

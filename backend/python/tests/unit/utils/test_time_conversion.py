@@ -34,10 +34,6 @@ from tests.support.time_zones import BAD_ZONE_NAMES, NON_STRING_ZONES, bad_zone_
 class TestGetEpochTimestampInMs:
     """Tests for get_epoch_timestamp_in_ms()."""
 
-    def test_returns_int(self) -> None:
-        result = get_epoch_timestamp_in_ms()
-        assert isinstance(result, int)
-
     def test_reasonable_range(self) -> None:
         """Timestamp should be close to current time in milliseconds."""
         before = int(time.time() * 1000)

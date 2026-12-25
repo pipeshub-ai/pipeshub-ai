@@ -101,14 +101,6 @@ class TestMariaDBTable:
         assert len(t.foreign_keys) == 1
         assert t.foreign_keys[0].constraint_name == "fk1"
 
-    def test_with_primary_keys(self) -> None:
-        t = MariaDBTable(name="t", database_name="db", primary_keys=["id", "name"])
-        assert t.primary_keys == ["id", "name"]
-
-    def test_with_row_count(self) -> None:
-        t = MariaDBTable(name="t", database_name="db", row_count=42)
-        assert t.row_count == 42
-
 
 # ===========================================================================
 # SyncStats dataclass

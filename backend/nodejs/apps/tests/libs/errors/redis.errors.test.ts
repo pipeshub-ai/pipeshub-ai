@@ -50,11 +50,6 @@ describe('Redis Errors', () => {
       expect(error.metadata).to.be.undefined;
     });
 
-    it('should have a stack trace', () => {
-      const error = new RedisError('Redis failed');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new RedisError('Redis failed');
       const json = error.toJSON();
@@ -100,11 +95,6 @@ describe('Redis Errors', () => {
       const metadata = { serviceName: 'cache' };
       const error = new RedisServiceNotInitializedError('service down', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new RedisServiceNotInitializedError('service down');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -154,11 +144,6 @@ describe('Redis Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new RedisConnectionError('connection refused');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new RedisConnectionError('connection refused');
       const json = error.toJSON();
@@ -204,11 +189,6 @@ describe('Redis Errors', () => {
       const metadata = { key: 'user:123', operation: 'GET' };
       const error = new RedisCacheError('cache miss', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new RedisCacheError('cache miss');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {

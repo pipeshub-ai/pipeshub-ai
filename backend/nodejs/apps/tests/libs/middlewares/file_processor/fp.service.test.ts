@@ -80,24 +80,11 @@ describe('FileProcessorService', () => {
   })
 
   // -----------------------------------------------------------------------
-  // Constructor
-  // -----------------------------------------------------------------------
-  describe('Constructor', () => {
-    it('should create instance with valid configuration', () => {
-      const service = new FileProcessorService(createConfig())
-      expect(service).to.be.instanceOf(FileProcessorService)
-    })
-  })
 
   // -----------------------------------------------------------------------
   // upload()
   // -----------------------------------------------------------------------
   describe('upload()', () => {
-    it('should return a middleware function', () => {
-      const service = new FileProcessorService(createConfig())
-      const handler = service.upload()
-      expect(handler).to.be.a('function')
-    })
 
     it('should skip processing for non-multipart requests', () => {
       const service = new FileProcessorService(createConfig())
@@ -119,11 +106,6 @@ describe('FileProcessorService', () => {
   // processFiles() - JSON processing
   // -----------------------------------------------------------------------
   describe('processFiles() - JSON type', () => {
-    it('should return a middleware function', () => {
-      const service = new FileProcessorService(createConfig())
-      const handler = service.processFiles()
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next() when no files and not strict', () => {
       const service = new FileProcessorService(createConfig({ strictFileUpload: false }))
@@ -544,14 +526,6 @@ describe('FileProcessorService', () => {
   // upload() - multipart handling
   // -----------------------------------------------------------------------
   describe('upload() - multipart handling', () => {
-    it('should use array upload handler for multiple files config', () => {
-      const service = new FileProcessorService(createConfig({
-        isMultipleFilesAllowed: true,
-        maxFilesAllowed: 5,
-      }))
-      const handler = service.upload()
-      expect(handler).to.be.a('function')
-    })
 
     it('should skip processing for non-multipart requests', () => {
       const service = new FileProcessorService(createConfig())

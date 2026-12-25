@@ -37,9 +37,6 @@ class TestBlockGroupPrompts:
 # ---------------------------------------------------------------------------
 
 class TestQnaPromptContext:
-    def test_context_is_string(self):
-        assert isinstance(qna_prompt_context, str)
-
     def test_context_contains_record_tag(self):
         assert "<record>" in qna_prompt_context
 

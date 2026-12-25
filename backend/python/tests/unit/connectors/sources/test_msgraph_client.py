@@ -96,38 +96,6 @@ class TestRecordUpdate:
         assert update.new_permissions is None
         assert update.external_record_id is None
 
-    def test_creation_with_all_fields(self):
-        mock_record = MagicMock()
-        update = RecordUpdate(
-            record=mock_record,
-            is_new=False,
-            is_updated=True,
-            is_deleted=False,
-            metadata_changed=True,
-            content_changed=True,
-            permissions_changed=True,
-            old_permissions=[],
-            new_permissions=[],
-            external_record_id="ext-123",
-        )
-        assert update.record is mock_record
-        assert update.is_updated is True
-        assert update.external_record_id == "ext-123"
-
-    def test_deleted_record_update(self):
-        update = RecordUpdate(
-            record=None,
-            is_new=False,
-            is_updated=False,
-            is_deleted=True,
-            metadata_changed=False,
-            content_changed=False,
-            permissions_changed=False,
-            external_record_id="deleted-item-id",
-        )
-        assert update.is_deleted is True
-        assert update.external_record_id == "deleted-item-id"
-
 
 # ===========================================================================
 # MSGraphClient
@@ -374,20 +342,6 @@ class TestMapMsgraphRoleToPermissionTypeCoverage:
 
 
 class TestPermissionChange:
-    def test_basic_creation(self):
-        pc = PermissionChange(
-            record_id="r1",
-            external_record_id="ext-r1",
-            added_permissions=[],
-            removed_permissions=[],
-            modified_permissions=[],
-        )
-        assert pc.record_id == "r1"
-        assert pc.external_record_id == "ext-r1"
-        assert pc.added_permissions == []
-        assert pc.removed_permissions == []
-        assert pc.modified_permissions == []
-
     def test_with_permissions(self):
         perm = MagicMock()
         pc = PermissionChange(
@@ -422,24 +376,6 @@ class TestRecordUpdateCoverage:
         assert ru.new_permissions is None
         assert ru.external_record_id is None
 
-    def test_all_fields(self):
-        rec = MagicMock()
-        ru = RecordUpdate(
-            record=rec,
-            is_new=True,
-            is_updated=True,
-            is_deleted=False,
-            metadata_changed=True,
-            content_changed=True,
-            permissions_changed=True,
-            old_permissions=[MagicMock()],
-            new_permissions=[MagicMock()],
-            external_record_id="ext-id",
-        )
-        assert ru.record is rec
-        assert ru.is_new is True
-        assert ru.external_record_id == "ext-id"
-
 
 # ===========================================================================
 # DeltaGetResponse
@@ -447,11 +383,6 @@ class TestRecordUpdateCoverage:
 
 
 class TestDeltaGetResponse:
-    def test_create_from_discriminator_value(self):
-        parse_node = MagicMock()
-        resp = DeltaGetResponse.create_from_discriminator_value(parse_node)
-        assert isinstance(resp, DeltaGetResponse)
-
     def test_create_from_discriminator_value_null(self):
         with pytest.raises(TypeError, match="parse_node cannot be null"):
             DeltaGetResponse.create_from_discriminator_value(None)
@@ -492,11 +423,6 @@ class TestDeltaGetResponse:
 
 
 class TestGroupDeltaGetResponse:
-    def test_create_from_discriminator_value(self):
-        parse_node = MagicMock()
-        resp = GroupDeltaGetResponse.create_from_discriminator_value(parse_node)
-        assert isinstance(resp, GroupDeltaGetResponse)
-
     def test_create_from_discriminator_value_null(self):
         with pytest.raises(TypeError, match="parse_node cannot be null"):
             GroupDeltaGetResponse.create_from_discriminator_value(None)

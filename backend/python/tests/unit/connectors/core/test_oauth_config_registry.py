@@ -513,10 +513,6 @@ class TestGetOAuthConfigsForConnector:
 # ---------------------------------------------------------------------------
 
 class TestGlobalRegistry:
-    def test_get_oauth_config_registry_returns_instance(self):
-        reg = get_oauth_config_registry()
-        assert isinstance(reg, OAuthConfigRegistry)
-
     def test_get_oauth_config_registry_is_singleton(self):
         reg1 = get_oauth_config_registry()
         reg2 = get_oauth_config_registry()

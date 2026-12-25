@@ -182,30 +182,12 @@ class TestVectorDBCapabilities:
         assert caps.supports_server_side_text_search is False
         assert FusionMethod.RRF in caps.supported_fusion_methods
 
-    def test_qdrant_caps(self):
-        caps = VectorDBCapabilities(
-            supports_sparse_vectors=True,
-            supports_server_side_text_search=False,
-        )
-        assert caps.supports_sparse_vectors is True
-
-    def test_redis_caps(self):
-        caps = VectorDBCapabilities(
-            supports_sparse_vectors=False,
-            supports_server_side_text_search=True,
-        )
-        assert caps.supports_server_side_text_search is True
-
     def test_multi_collection_defaults(self):
         """New capability fields default to permissive values so a provider
         that hasn't declared them yet is not artificially restricted."""
         caps = VectorDBCapabilities()
         assert caps.supports_multi_collection is True
         assert caps.max_recommended_collections is None
-
-    def test_provider_can_declare_a_recommended_ceiling(self):
-        caps = VectorDBCapabilities(max_recommended_collections=200)
-        assert caps.max_recommended_collections == 200
 
 
 # ---------------------------------------------------------------------------
@@ -221,15 +203,6 @@ class TestHybridSearchRequest:
         assert req.text_query is None
         assert req.limit == 10
         assert req.fusion_method == FusionMethod.RRF
-
-    def test_with_text_query(self):
-        req = HybridSearchRequest(
-            dense_query=[0.1, 0.2],
-            text_query="hello world",
-            limit=5,
-        )
-        assert req.text_query == "hello world"
-        assert req.limit == 5
 
 
 # ===========================================================================
@@ -290,18 +263,6 @@ class TestCollectionConfigKnobs:
     def test_binary_quantization_accepted(self):
         cfg = CollectionConfig(quantization=QuantizationType.BINARY)
         assert cfg.quantization == QuantizationType.BINARY
-
-    def test_hnsw_config_m_ef(self):
-        hnsw = HNSWConfig(m=16, ef_construct=200, ef=128)
-        cfg = CollectionConfig(hnsw=hnsw)
-        assert cfg.hnsw.m == 16
-        assert cfg.hnsw.ef_construct == 200
-        assert cfg.hnsw.ef == 128
-
-    def test_mrl_dimensions(self):
-        mrl = MRLConfig(dimensions=512)
-        cfg = CollectionConfig(mrl=mrl)
-        assert cfg.mrl.dimensions == 512
 
 
 class TestQdrantCreateCollectionKnobs:

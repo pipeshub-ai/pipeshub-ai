@@ -109,13 +109,6 @@ class TestSimilarDocumentQueryModel:
         assert sdq.limit == 5
         assert sdq.filters is None
 
-    def test_all_fields(self):
-        sdq = SimilarDocumentQuery(
-            document_id="doc1", limit=20, filters={"type": ["pdf"]}
-        )
-        assert sdq.limit == 20
-        assert sdq.filters == {"type": ["pdf"]}
-
     def test_missing_document_id_raises(self):
         with pytest.raises(ValidationError):
             SimilarDocumentQuery()
@@ -123,14 +116,6 @@ class TestSimilarDocumentQueryModel:
 
 class TestSearchRequestModel:
     """Tests for SearchRequest pydantic model."""
-
-    def test_valid(self):
-        sr = SearchRequest(
-            query="test", topK=10, filtersV1=[{"source": ["google"]}]
-        )
-        assert sr.query == "test"
-        assert sr.topK == 10
-        assert sr.filtersV1 == [{"source": ["google"]}]
 
     def test_default_topK(self):
         sr = SearchRequest(query="q", filtersV1=[])

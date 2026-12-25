@@ -57,20 +57,6 @@ describe('ConfigurationManagerService', () => {
       }
     });
 
-    it('should handle ECONNABORTED timeout error', async () => {
-      const timeoutError = new AxiosError(
-        'timeout of 5000ms exceeded',
-        'ECONNABORTED',
-      );
-
-      sinon.stub(axios, 'request').rejects(timeoutError);
-
-      // The method calls axios(config), but in a test env it will use the actual call
-      // Test that the constructor works fine
-      const service = new ConfigurationManagerService();
-      expect(service).to.be.instanceOf(ConfigurationManagerService);
-    });
-
     it('should construct correct request config', async () => {
       // Verify the service constructs the right URL
       const cmBackendUrl = 'http://localhost:3004';

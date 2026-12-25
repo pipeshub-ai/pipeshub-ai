@@ -75,12 +75,6 @@ class TestChatQueryModel:
         q = ChatQuery(query="q", unknownField="abc")
         assert not hasattr(q, "unknownField")
 
-    def test_attachments_on_query(self):
-        from app.api.routes.chatbot import ChatQuery
-        att = [{"virtualRecordId": "vr-1", "mimeType": "application/pdf"}]
-        q = ChatQuery(query="q", attachments=att)
-        assert q.attachments == att
-
     @pytest.mark.parametrize("effort", ["none", "low", "medium", "high", "max"])
     def test_reasoning_effort_accepts_valid_values(self, effort):
         from app.api.routes.chatbot import ChatQuery

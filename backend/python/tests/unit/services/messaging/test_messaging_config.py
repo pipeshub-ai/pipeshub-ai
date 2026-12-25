@@ -59,28 +59,6 @@ class TestRedisStreamsConfig:
         assert config.group_id == "default_group"
         assert config.topics == []
 
-    def test_custom_values(self):
-        config = RedisStreamsConfig(
-            host="redis.prod",
-            port=6380,
-            password="secret",
-            db=2,
-            max_len=50000,
-            block_ms=5000,
-            client_id="my-app",
-            group_id="my-group",
-            topics=["topic-a", "topic-b"],
-        )
-        assert config.host == "redis.prod"
-        assert config.port == 6380
-        assert config.password == "secret"
-        assert config.db == 2
-        assert config.max_len == 50000
-        assert config.block_ms == 5000
-        assert config.client_id == "my-app"
-        assert config.group_id == "my-group"
-        assert config.topics == ["topic-a", "topic-b"]
-
 
 class TestRequiredTopics:
     def test_has_expected_topics(self):

@@ -38,11 +38,6 @@ def _make_service(llm=None):
 # ============================================================================
 
 class TestDecomposedQueryModel:
-    def test_valid(self):
-        dq = DecomposedQuery(query="What is AI?", confidence="High")
-        assert dq.query == "What is AI?"
-        assert dq.confidence == "High"
-
     def test_fields_required(self):
         """Both fields are required."""
         with pytest.raises(Exception):

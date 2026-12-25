@@ -32,20 +32,10 @@ class TestSchemaValidationError:
         err = SchemaValidationError("col1", "msg")
         assert err.original_error is None
 
-    def test_is_exception(self):
-        err = SchemaValidationError("col1", "msg")
-        assert isinstance(err, Exception)
-
 
 # ---------------------------------------------------------------------------
 # NodeSchemaValidator.__init__
 # ---------------------------------------------------------------------------
-class TestNodeSchemaValidatorInit:
-    """Tests for NodeSchemaValidator initialization."""
-
-    def test_init(self):
-        validator = NodeSchemaValidator()
-        assert validator is not None
 
 
 # ---------------------------------------------------------------------------

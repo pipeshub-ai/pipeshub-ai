@@ -23,7 +23,6 @@ from app.connectors.sources.google.common.gmail_received_date_query import (
     build_gmail_received_date_threads_query,
 )
 import os
-from unittest.mock import PropertyMock
 from fastapi import HTTPException
 from googleapiclient.errors import HttpError
 from app.config.constants.arangodb import (
@@ -2982,16 +2981,6 @@ class TestCleanup:
         assert connector_fullcov.gmail_data_source is None
         assert connector_fullcov.gmail_client is None
         assert connector_fullcov.config is None
-
-    @pytest.mark.asyncio
-    async def test_cleanup_handles_exception(self, connector_fullcov):
-        type(connector_fullcov).gmail_data_source = PropertyMock(side_effect=Exception("fail"))
-        try:
-            await connector_fullcov.cleanup()
-        except Exception:
-            pass
-        finally:
-            del type(connector_fullcov).gmail_data_source
 
 
 class TestGetFilterOptions:

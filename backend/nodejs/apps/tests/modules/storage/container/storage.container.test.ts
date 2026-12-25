@@ -11,24 +11,6 @@ describe('StorageContainer', () => {
     sinon.restore()
   })
 
-  it('should be importable', () => {
-    expect(StorageContainer).to.be.a('function')
-  })
-
-  describe('static methods', () => {
-    it('should have initialize static method', () => {
-      expect(StorageContainer.initialize).to.be.a('function')
-    })
-
-    it('should have getInstance static method', () => {
-      expect(StorageContainer.getInstance).to.be.a('function')
-    })
-
-    it('should have dispose static method', () => {
-      expect(StorageContainer.dispose).to.be.a('function')
-    })
-  })
-
   describe('getInstance', () => {
     it('should throw when container is not initialized', () => {
       const originalInstance = (StorageContainer as any).instance

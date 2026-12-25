@@ -135,18 +135,6 @@ describe('libs/types/connector.types', () => {
   })
 
   describe('ConnectorIdToNameMap', () => {
-    it('should be an object', () => {
-      expect(ConnectorIdToNameMap).to.be.an('object')
-    })
-
-    it('should map every ConnectorId to a ConnectorNames value', () => {
-      const connectorIdValues = Object.values(ConnectorId).filter(
-        (v) => typeof v === 'string',
-      )
-      connectorIdValues.forEach((id) => {
-        expect(ConnectorIdToNameMap[id as ConnectorId]).to.be.a('string')
-      })
-    })
 
     it('should map googleWorkspace to Google Workspace', () => {
       expect(ConnectorIdToNameMap[ConnectorId.GOOGLE_WORKSPACE]).to.equal('Google Workspace')

@@ -62,11 +62,6 @@ describe('Storage Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new StorageError('CUSTOM', 'Storage failed', 500);
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new StorageError('CUSTOM', 'Storage failed', 500);
       const json = error.toJSON();
@@ -119,11 +114,6 @@ describe('Storage Errors', () => {
       const error = new StorageUploadError('Upload failed', metadata);
       expect(error.metadata).to.have.property('fileName', 'test.pdf');
       expect(error.metadata).to.have.property('hint');
-    });
-
-    it('should have a stack trace', () => {
-      const error = new StorageUploadError('Upload failed');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -179,11 +169,6 @@ describe('Storage Errors', () => {
       expect(error.metadata).to.have.property('hint');
     });
 
-    it('should have a stack trace', () => {
-      const error = new StorageDownloadError('Download failed');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new StorageDownloadError('Download failed');
       const json = error.toJSON();
@@ -235,11 +220,6 @@ describe('Storage Errors', () => {
       const error = new StorageNotFoundError('File not found', metadata);
       expect(error.metadata).to.have.property('path', '/uploads/missing.pdf');
       expect(error.metadata).to.have.property('hint');
-    });
-
-    it('should have a stack trace', () => {
-      const error = new StorageNotFoundError('File not found');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -295,11 +275,6 @@ describe('Storage Errors', () => {
       expect(error.metadata).to.have.property('hint');
     });
 
-    it('should have a stack trace', () => {
-      const error = new StorageAuthenticationError('Auth failed');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new StorageAuthenticationError('Auth failed');
       const json = error.toJSON();
@@ -351,11 +326,6 @@ describe('Storage Errors', () => {
       const error = new StoragePermissionError('Permission denied', metadata);
       expect(error.metadata).to.have.property('bucket', 'restricted-bucket');
       expect(error.metadata).to.have.property('hint');
-    });
-
-    it('should have a stack trace', () => {
-      const error = new StoragePermissionError('Permission denied');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -411,11 +381,6 @@ describe('Storage Errors', () => {
       expect(error.metadata).to.have.property('hint');
     });
 
-    it('should have a stack trace', () => {
-      const error = new StorageValidationError('Validation failed');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new StorageValidationError('Validation failed');
       const json = error.toJSON();
@@ -467,11 +432,6 @@ describe('Storage Errors', () => {
       const error = new StorageConfigurationError('Config error', metadata);
       expect(error.metadata).to.have.property('setting', 'region');
       expect(error.metadata).to.have.property('hint');
-    });
-
-    it('should have a stack trace', () => {
-      const error = new StorageConfigurationError('Config error');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -527,11 +487,6 @@ describe('Storage Errors', () => {
       expect(error.metadata).to.have.property('hint');
     });
 
-    it('should have a stack trace', () => {
-      const error = new MultipartUploadError('Multipart upload failed');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new MultipartUploadError('Multipart upload failed');
       const json = error.toJSON();
@@ -583,11 +538,6 @@ describe('Storage Errors', () => {
       const error = new PresignedUrlError('Presigned URL generation failed', metadata);
       expect(error.metadata).to.have.property('bucket', 'my-bucket');
       expect(error.metadata).to.have.property('hint');
-    });
-
-    it('should have a stack trace', () => {
-      const error = new PresignedUrlError('Presigned URL generation failed');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -643,11 +593,6 @@ describe('Storage Errors', () => {
       expect(error.metadata).to.have.property('hint');
     });
 
-    it('should have a stack trace', () => {
-      const error = new StorageDeleteError('Delete failed');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new StorageDeleteError('Delete failed');
       const json = error.toJSON();
@@ -699,11 +644,6 @@ describe('Storage Errors', () => {
       const error = new StorageThrottlingError('Throttled', metadata);
       expect(error.metadata).to.have.property('retryAfterSeconds', 60);
       expect(error.metadata).to.have.property('hint');
-    });
-
-    it('should have a stack trace', () => {
-      const error = new StorageThrottlingError('Throttled');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -759,11 +699,6 @@ describe('Storage Errors', () => {
       expect(error.metadata).to.have.property('hint');
     });
 
-    it('should have a stack trace', () => {
-      const error = new StorageInsufficientSpaceError('Not enough space');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new StorageInsufficientSpaceError('Not enough space');
       const json = error.toJSON();
@@ -817,11 +752,6 @@ describe('Storage Errors', () => {
       expect(error.metadata).to.have.property('hint');
     });
 
-    it('should have a stack trace', () => {
-      const error = new StorageNetworkError('Network error');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new StorageNetworkError('Network error');
       const json = error.toJSON();
@@ -873,11 +803,6 @@ describe('Storage Errors', () => {
       const error = new StoragePreconditionFailedError('Precondition failed', metadata);
       expect(error.metadata).to.have.property('ifMatch', 'etag-abc');
       expect(error.metadata).to.have.property('hint');
-    });
-
-    it('should have a stack trace', () => {
-      const error = new StoragePreconditionFailedError('Precondition failed');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {

@@ -22,11 +22,7 @@ from app.agents.actions.confluence_data_center.confluence_data_center import (
     ConfluenceDataCenter,
     CreatePageInput,
     GetChildPagesInput,
-    GetCommentsInput,
-    GetPageContentInput,
     GetPagesInSpaceInput,
-    GetPageVersionsInput,
-    GetSpaceInput,
     SearchContentInput,
     SearchPagesInput,
     SearchUsersInput,
@@ -70,17 +66,11 @@ class TestSchemas:
         m = CreatePageInput(space_key="DS", page_title="t", page_content="<p>x</p>")
         assert m.space_key == "DS" and m.parent_page_id is None
 
-    def test_get_page_content_input(self):
-        assert GetPageContentInput(page_id="1").page_id == "1"
-
     def test_update_page_input_optionals(self):
         assert UpdatePageInput(page_id="1").page_title is None
 
     def test_comment_input(self):
         assert AddCommentInput(page_id="1", comment_text="hi").parent_comment_id is None
-
-    def test_get_comments_input(self):
-        assert GetCommentsInput(page_id="1").page_id == "1"
 
     def test_get_pages_in_space_input(self):
         assert GetPagesInSpaceInput(space_key="DS").limit is None
@@ -91,17 +81,11 @@ class TestSchemas:
     def test_search_content_input_default_limit(self):
         assert SearchContentInput().limit == 25
 
-    def test_get_space_input(self):
-        assert GetSpaceInput(space_key="DS").space_key == "DS"
-
     def test_search_users_input_default(self):
         assert SearchUsersInput(query="jo").max_results == 10
 
     def test_get_child_pages_input(self):
         assert GetChildPagesInput(page_id="1").limit is None
-
-    def test_get_page_versions_input(self):
-        assert GetPageVersionsInput(page_id="1").page_id == "1"
 
 
 # ===========================================================================

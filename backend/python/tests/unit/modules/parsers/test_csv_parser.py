@@ -253,14 +253,6 @@ class TestReadRawRows:
         result = parser.read_raw_rows(stream)
         assert result == [["hello, world", "b", "c"]]
 
-    def test_returns_list_of_lists(self, parser):
-        csv_data = "x,y\n1,2\n"
-        stream = io.StringIO(csv_data)
-        result = parser.read_raw_rows(stream)
-        assert isinstance(result, list)
-        for row in result:
-            assert isinstance(row, list)
-
 
 # ---------------------------------------------------------------------------
 # _is_empty_row

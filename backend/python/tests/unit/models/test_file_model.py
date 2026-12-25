@@ -4,22 +4,6 @@ import pytest
 
 
 class TestFileMetadata:
-    def test_required_fields(self):
-        from app.models.file import FileMetadata
-
-        fm = FileMetadata(
-            file_id="f1",
-            name="test.pdf",
-            mime_type="application/pdf",
-            parents=["root"],
-            modified_time="2025-01-01T00:00:00Z",
-        )
-        assert fm.file_id == "f1"
-        assert fm.name == "test.pdf"
-        assert fm.mime_type == "application/pdf"
-        assert fm.parents == ["root"]
-        assert fm.modified_time == "2025-01-01T00:00:00Z"
-
     def test_optional_fields_defaults(self):
         from app.models.file import FileMetadata
 
@@ -40,33 +24,6 @@ class TestFileMetadata:
         assert fm.permissions is None
         assert fm.access_control is None
         assert fm.lastUpdatedTimestampAtSource is None
-
-    def test_all_fields_set(self):
-        from app.models.file import FileMetadata
-
-        fm = FileMetadata(
-            file_id="f1",
-            name="test.pdf",
-            mime_type="application/pdf",
-            parents=["root", "folder1"],
-            modified_time="2025-01-01T00:00:00Z",
-            created_time="2024-12-01T00:00:00Z",
-            md5_checksum="abc123",
-            description="A test file",
-            starred=True,
-            trashed=True,
-            owners=[{"email": "user@test.com"}],
-            last_modifying_user={"email": "editor@test.com"},
-            permissions=[],
-            access_control=None,
-            lastUpdatedTimestampAtSource="2025-06-01T00:00:00Z",
-        )
-        assert fm.starred is True
-        assert fm.trashed is True
-        assert fm.md5_checksum == "abc123"
-        assert fm.description == "A test file"
-        assert fm.owners == [{"email": "user@test.com"}]
-        assert fm.last_modifying_user == {"email": "editor@test.com"}
 
     def test_multiple_parents(self):
         from app.models.file import FileMetadata
@@ -94,18 +51,6 @@ class TestFileMetadata:
 
 
 class TestFileContent:
-    def test_creation(self):
-        from app.models.file import FileContent
-
-        fc = FileContent(
-            file_id="f1",
-            content=b"hello world",
-            version_time="2025-01-01T00:00:00Z",
-        )
-        assert fc.file_id == "f1"
-        assert fc.content == b"hello world"
-        assert fc.version_time == "2025-01-01T00:00:00Z"
-
     def test_empty_content(self):
         from app.models.file import FileContent
 

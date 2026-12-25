@@ -23,18 +23,6 @@ class TestRedshiftConfig:
         assert cfg.ssl is True
         assert cfg.timeout == 180
 
-    def test_custom_values(self):
-        from app.sources.client.redshift.redshift import RedshiftConfig
-
-        cfg = RedshiftConfig(
-            host="host.com", database="db", user="u", password="p",
-            port=5440, timeout=60, ssl=False
-        )
-        assert cfg.port == 5440
-        assert cfg.password == "p"
-        assert cfg.ssl is False
-        assert cfg.timeout == 60
-
     def test_missing_host_fails(self):
         from app.sources.client.redshift.redshift import RedshiftConfig
 

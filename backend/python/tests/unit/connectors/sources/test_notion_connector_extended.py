@@ -475,21 +475,6 @@ class TestCleanup:
         assert c.notion_client is None
         assert c.data_source is None
 
-    @pytest.mark.asyncio
-    async def test_cleanup_error(self):
-        c = _make_connector()
-        # Force an error in cleanup
-        c.notion_client = MagicMock()
-        type(c).notion_client = property(lambda self: (_ for _ in ()).throw(Exception("fail")), lambda self, v: None)
-        # Reset to normal for safety
-        try:
-            await c.cleanup()
-        except Exception:
-            pass
-        finally:
-            # Restore descriptor
-            type(c).notion_client = None
-
 
 # ===========================================================================
 # handle_webhook_notification

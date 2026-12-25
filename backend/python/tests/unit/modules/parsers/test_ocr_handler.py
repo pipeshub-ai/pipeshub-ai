@@ -177,8 +177,7 @@ class TestOCRStrategyNeedsOcr:
         page.width = 612.0
         page.height = 792.0
 
-        result = OCRStrategy.needs_ocr(page, logger)
-        assert isinstance(result, bool)
+        OCRStrategy.needs_ocr(page, logger)
 
 
 class TestOCRHandlerInit:

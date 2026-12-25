@@ -21,14 +21,6 @@ class TestDoclingAppContainerInstantiation:
         l2 = container.logger()
         assert l1 is l2
 
-    def test_key_value_store_provider_exists(self):
-        container = DoclingAppContainer()
-        assert container.key_value_store is not None
-
-    def test_config_service_provider_exists(self):
-        container = DoclingAppContainer()
-        assert container.config_service is not None
-
     def test_container_utils_on_class(self):
         # The docling service calls none of the shared factories; carrying them loaded the
         # whole parser and indexing stack into its process.

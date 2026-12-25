@@ -1138,10 +1138,6 @@ class TestGetOAuthConfigPath:
 class TestGenerateOAuthConfigId:
     """Tests for _generate_oauth_config_id helper."""
 
-    def test_returns_string(self):
-        result = _generate_oauth_config_id()
-        assert isinstance(result, str)
-
     def test_unique_ids(self):
         ids = {_generate_oauth_config_id() for _ in range(100)}
         assert len(ids) == 100

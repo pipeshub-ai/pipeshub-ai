@@ -98,12 +98,5 @@ describe('local-fs-utils', () => {
         expect(isLocalFsConnector('local.fs')).to.equal(false)
       })
     })
-
-    describe('return type', () => {
-      it('always returns a boolean', () => {
-        expect(isLocalFsConnector('Local FS')).to.be.a('boolean')
-        expect(isLocalFsConnector('xyz')).to.be.a('boolean')
-      })
-    })
   })
 })

@@ -1268,24 +1268,6 @@ class TestCleanupBranches:
         await connector.cleanup()
         assert connector.config is None
 
-    @pytest.mark.asyncio
-    async def test_cleanup_exception_swallowed(self, connector):
-        connector.drive_data_source = MagicMock()
-        cls = type(connector)
-        cls.drive_data_source = property(
-            fget=MagicMock(side_effect=RuntimeError("fail")),
-            fset=MagicMock()
-        )
-        try:
-            await connector.cleanup()
-        except Exception:
-            pass
-        finally:
-            try:
-                delattr(cls, "drive_data_source")
-            except AttributeError:
-                pass
-
 
 # ===================================================================
 # reindex_records – lines 1402-1403, 1417-1419, 1422-1427

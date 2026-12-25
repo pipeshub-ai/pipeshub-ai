@@ -85,6 +85,13 @@ passes only when everything did.
   shards. A new directory needs no entry: anything no other shard claims runs
   in `core`. `scripts/test_unit_shards.py` fails if a file would run in no
   shard or in two.
+- **What no shard runs**: `RUNS_ELSEWHERE` in `scripts/unit_shards.py` lists the
+  few suites another workflow already runs in full (a real Redis, Node, the OCR
+  engines), so the shards do not repeat them. An entry names that workflow, and
+  the shard test fails when the workflow stops running the path.
+- **What a pull request leaves out**: a sweep whose extra cases only confirm a
+  chosen value reads `UNIT_FULL`. Pull requests run the chosen value; the
+  nightly and manual runs set `UNIT_FULL=1` and run the whole sweep.
 - **Run one shard locally** (from `backend/python`):
 
   ```bash

@@ -382,8 +382,6 @@ describe('KeyValueStoreService', () => {
       const sleepFn = (service as any).sleep.bind(service);
       // Call with a very short delay
       await sleepFn(1);
-      // If we reach here, sleep resolved successfully
-      expect(true).to.be.true;
     });
   });
 

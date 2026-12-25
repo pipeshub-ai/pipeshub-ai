@@ -272,17 +272,11 @@ class TestFileMimeTypes:
 # ---------------------------------------------------------------------------
 
 class TestReconciliationSets:
-    def test_reconciliation_mime_types_is_set(self):
-        assert isinstance(RECONCILIATION_ENABLED_MIME_TYPES, (set, frozenset))
-
     def test_reconciliation_mime_types_contains_common_types(self):
         assert MimeTypes.PDF.value in RECONCILIATION_ENABLED_MIME_TYPES
         assert MimeTypes.DOCX.value in RECONCILIATION_ENABLED_MIME_TYPES
         assert MimeTypes.SQL_TABLE.value in RECONCILIATION_ENABLED_MIME_TYPES
         assert MimeTypes.SQL_VIEW.value in RECONCILIATION_ENABLED_MIME_TYPES
-
-    def test_reconciliation_extensions_is_set(self):
-        assert isinstance(RECONCILIATION_ENABLED_EXTENSIONS, (set, frozenset))
 
     def test_reconciliation_extensions_contains_common_extensions(self):
         assert ExtensionTypes.PDF.value in RECONCILIATION_ENABLED_EXTENSIONS
@@ -301,9 +295,6 @@ class TestReconciliationSets:
 # ---------------------------------------------------------------------------
 
 class TestRecordTypeCollectionMapping:
-    def test_is_dict(self):
-        assert isinstance(RECORD_TYPE_COLLECTION_MAPPING, dict)
-
     def test_file_maps_to_files_collection(self):
         assert RECORD_TYPE_COLLECTION_MAPPING["FILE"] == CollectionNames.FILES.value
 

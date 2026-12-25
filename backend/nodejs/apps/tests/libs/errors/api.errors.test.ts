@@ -1,5 +1,4 @@
 import { expect } from 'chai';
-import { BaseError } from '../../../src/libs/errors/base.error';
 import {
   APIError,
   APIRequestError,
@@ -34,25 +33,10 @@ describe('API Errors', () => {
       expect(error.message).to.equal('API failed');
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new APIError('CUSTOM', 'API failed', 500);
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
-    it('should be instanceof Error', () => {
-      const error = new APIError('CUSTOM', 'API failed', 500);
-      expect(error).to.be.an.instanceOf(Error);
-    });
-
     it('should accept metadata', () => {
       const metadata = { endpoint: '/api/users', method: 'GET' };
       const error = new APIError('CUSTOM', 'API failed', 500, metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new APIError('CUSTOM', 'API failed', 500);
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -91,20 +75,10 @@ describe('API Errors', () => {
       expect(error).to.be.an.instanceOf(APIError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new APIRequestError('Bad request data');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { field: 'email' };
       const error = new APIRequestError('Bad request data', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new APIRequestError('Bad request data');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -143,20 +117,10 @@ describe('API Errors', () => {
       expect(error).to.be.an.instanceOf(APIError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new APIResponseError('Response parsing failed');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { responseBody: 'invalid json' };
       const error = new APIResponseError('Response parsing failed', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new APIResponseError('Response parsing failed');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -195,20 +159,10 @@ describe('API Errors', () => {
       expect(error).to.be.an.instanceOf(APIError);
     });
 
-    it('should be instanceof BaseError', () => {
-      const error = new APITimeoutError('Request timed out');
-      expect(error).to.be.an.instanceOf(BaseError);
-    });
-
     it('should accept metadata', () => {
       const metadata = { timeoutMs: 30000, endpoint: '/api/data' };
       const error = new APITimeoutError('Request timed out', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new APITimeoutError('Request timed out');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {

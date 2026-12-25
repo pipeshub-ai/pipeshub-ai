@@ -99,10 +99,6 @@ describe('MailService', () => {
       }
     });
 
-    it('should be a function on the service', () => {
-      expect(mailService.sendMail).to.be.a('function');
-    });
-
     it('should return 200 when axios succeeds', async () => {
       const origAdapter = axios.defaults.adapter;
       axios.defaults.adapter = async () => ({
@@ -176,13 +172,6 @@ describe('MailService', () => {
       } finally {
         axios.defaults.adapter = origAdapter;
       }
-    });
-  });
-
-  describe('constructor', () => {
-    it('should create an instance with config and logger', () => {
-      const service = new MailService(mockConfig, mockLogger);
-      expect(service).to.be.instanceOf(MailService);
     });
   });
 

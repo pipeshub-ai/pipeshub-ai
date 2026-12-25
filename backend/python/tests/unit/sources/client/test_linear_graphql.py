@@ -226,10 +226,6 @@ class TestGetOperationWithFragments:
 
 
 class TestGetAllOperations:
-    def test_returns_dict(self):
-        result = LinearGraphQLOperations.get_all_operations()
-        assert isinstance(result, dict)
-
     def test_has_queries_key(self):
         result = LinearGraphQLOperations.get_all_operations()
         assert "queries" in result
@@ -517,10 +513,6 @@ class TestGetOperationWithFragmentsFullCoverage:
 
 
 class TestGetAllOperationsFullCoverage:
-    def test_returns_dict(self):
-        result = LinearGraphQLOperations.get_all_operations()
-        assert isinstance(result, dict)
-
     def test_has_queries_key(self):
         result = LinearGraphQLOperations.get_all_operations()
         assert "queries" in result

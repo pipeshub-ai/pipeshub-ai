@@ -12,21 +12,6 @@ import {
 } from '../../../../src/modules/notification/service/notification-delivery.port'
 import { createFakeRedisProvider, stubGetRedisProvider } from '../../../helpers/fake-redis-provider'
 
-describe('notification/container/notification.container', () => {
-  afterEach(() => {
-    sinon.restore()
-  })
-
-  it('should be importable', async () => {
-    try {
-      const mod = await import('../../../../src/modules/notification/container/notification.container')
-      expect(mod).to.be.an('object')
-    } catch (error: any) {
-      expect(error).to.exist
-    }
-  })
-})
-
 describe('NotificationContainer - coverage', () => {
   const originalMessageBroker = process.env.MESSAGE_BROKER
 

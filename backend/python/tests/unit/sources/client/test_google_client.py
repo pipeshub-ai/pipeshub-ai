@@ -100,23 +100,6 @@ class TestGoogleAuthConfig:
         assert config.admin_scopes is None
         assert config.is_individual is False
 
-    def test_custom_values(self):
-        config = GoogleAuthConfig(
-            credentials_path="/tmp/creds",
-            redirect_uri="http://localhost:8080/callback",
-            scopes=["scope1"],
-            oauth_port=9090,
-            token_file_path="custom_token.json",
-            credentials_file_path="custom_creds.json",
-            admin_scopes=["admin_scope"],
-            is_individual=True,
-        )
-        assert config.credentials_path == "/tmp/creds"
-        assert config.redirect_uri == "http://localhost:8080/callback"
-        assert config.scopes == ["scope1"]
-        assert config.oauth_port == 9090
-        assert config.is_individual is True
-
 
 # ---------------------------------------------------------------------------
 # GoogleClient.__init__ and get_client

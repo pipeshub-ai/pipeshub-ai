@@ -37,28 +37,6 @@ describe('IAMServiceCommand', () => {
     } as unknown as Response
   }
 
-  describe('constructor', () => {
-    it('should create an instance with all options', () => {
-      const cmd = new IAMServiceCommand({
-        uri: 'http://iam.local/users',
-        method: HttpMethod.GET,
-        headers: { authorization: 'Bearer tok' },
-        queryParams: { role: 'admin' },
-        body: { userId: '123' },
-      })
-      expect(cmd).to.be.instanceOf(IAMServiceCommand)
-    })
-
-    it('should create an instance with minimal options', () => {
-      const cmd = new IAMServiceCommand({
-        uri: 'http://iam.local/users',
-        method: HttpMethod.GET,
-        headers: {},
-      })
-      expect(cmd).to.be.instanceOf(IAMServiceCommand)
-    })
-  })
-
   describe('execute', () => {
     it('should return IAMResponse with statusCode, data, and msg on success', async () => {
       const responseData = { user: { id: '1', name: 'Alice' } }

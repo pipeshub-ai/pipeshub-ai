@@ -14,17 +14,6 @@ describe('tokens_manager/container/token-manager.container', () => {
   })
 
   describe('static methods', () => {
-    it('should have initialize static method', () => {
-      expect(TokenManagerContainer.initialize).to.be.a('function')
-    })
-
-    it('should have getInstance static method', () => {
-      expect(TokenManagerContainer.getInstance).to.be.a('function')
-    })
-
-    it('should have dispose static method', () => {
-      expect(TokenManagerContainer.dispose).to.be.a('function')
-    })
 
     it('should accept configurationManagerConfig parameter', () => {
       expect(TokenManagerContainer.initialize.length).to.equal(1)

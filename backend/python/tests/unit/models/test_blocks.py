@@ -302,17 +302,6 @@ class TestBlock:
         assert block.format == DataFormat.MARKDOWN
         assert block.data == "Hello world"
 
-    def test_parent_block_index_for_split_fragments(self):
-        block = Block(
-            index=3,
-            type=BlockType.TEXT,
-            parent_index=1,
-            parent_block_index=0,
-            data="fragment text",
-        )
-        assert block.parent_block_index == 0
-        assert block.parent_index == 1
-
     def test_unique_id_generation(self):
         block1 = Block(type=BlockType.TEXT)
         block2 = Block(type=BlockType.TEXT)
@@ -333,10 +322,6 @@ class TestBlock:
         assert block.children_records is None
         assert block.content_hash is None
 
-    def test_links_field(self):
-        block = Block(type=BlockType.TEXT, links=["https://example.com"])
-        assert block.links == ["https://example.com"]
-
 
 # ============================================================================
 # BlockGroup tests
@@ -353,10 +338,6 @@ class TestBlockGroup:
         assert bg.parent_index is None
         assert bg.children is None
         assert bg.content_hash is None
-
-    def test_with_sub_type(self):
-        bg = BlockGroup(type=GroupType.TEXT_SECTION, sub_type=GroupSubType.CONTENT)
-        assert bg.sub_type == GroupSubType.CONTENT
 
     def test_with_children_new_format(self):
         children = BlockGroupChildren(

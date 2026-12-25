@@ -683,7 +683,6 @@ class TestLinearDateParsing:
         c = _make_connector()
         result = c._parse_linear_datetime_to_datetime("2024-01-15T10:30:00.000Z")
         assert result is not None
-        assert isinstance(result, datetime)
 
     def test_parse_linear_datetime_to_datetime_none(self):
         c = _make_connector()

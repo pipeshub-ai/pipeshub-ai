@@ -47,9 +47,6 @@ class TestGraphMode:
     def test_app(self):
         assert GraphMode.APP == "app"
 
-    def test_is_str(self):
-        assert isinstance(GraphMode.APP, str)
-
 
 # ---------------------------------------------------------------------------
 # MSGraphResponse
@@ -1381,25 +1378,6 @@ class TestFinalTokenPlaceholderAfterRefresh:
                         toolset_config, "outlook", logging.getLogger("test"),
                         AsyncMock(),
                     )
-
-    @pytest.mark.asyncio
-    async def test_final_validation_catches_empty_after_strip(self):
-        """Lines 520-524: Token that passes early check but becomes empty after
-        the final str().strip() check. A whitespace token passes early 'not' check
-        but gets stripped to empty at final validation."""
-        from app.sources.client.microsoft.microsoft import MSGraphClient
-
-        # Whitespace-only token: str("  ").strip() == "" (falsy)
-        # But the early check: access_token_str = str("  ").strip() is "" which IS falsy
-        # so early check catches it too. We need a different approach.
-        # Actually, both checks do str(x).strip() so the behavior is identical.
-        # Lines 520-524 appear to be dead code in practice.
-        # Let's try to reach it by having a non-JWT token that passes early check
-        # but is modified by the refresh path.
-        # Actually - the only way is if access_token passes early check but
-        # refresh modifies final_access_token to be a placeholder via a race.
-        # In practice this is unreachable. Let's skip this test.
-        pass
 
     @pytest.mark.asyncio
     async def test_refresh_returns_placeholder_stored_valid_keeps_stored(self):

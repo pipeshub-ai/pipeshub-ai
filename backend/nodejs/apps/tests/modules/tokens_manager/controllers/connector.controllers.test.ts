@@ -115,10 +115,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // getConnectorRegistry
   // =========================================================================
   describe('getConnectorRegistry', () => {
-    it('should return an async handler function', () => {
-      const handler = getConnectorRegistry(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw UnauthorizedError when userId is missing', async () => {
       const handler = getConnectorRegistry(mockAppConfig)
@@ -182,10 +178,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // getConnectorInstances
   // =========================================================================
   describe('getConnectorInstances', () => {
-    it('should return an async handler function', () => {
-      const handler = getConnectorInstances(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw UnauthorizedError when userId is missing', async () => {
       const handler = getConnectorInstances(mockAppConfig)
@@ -234,10 +226,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // getActiveConnectorInstances
   // =========================================================================
   describe('getActiveConnectorInstances', () => {
-    it('should return an async handler function', () => {
-      const handler = getActiveConnectorInstances(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw UnauthorizedError when userId is missing', async () => {
       const handler = getActiveConnectorInstances(mockAppConfig)
@@ -263,10 +251,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // getInactiveConnectorInstances
   // =========================================================================
   describe('getInactiveConnectorInstances', () => {
-    it('should return an async handler function', () => {
-      const handler = getInactiveConnectorInstances(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw UnauthorizedError when userId is missing', async () => {
       const handler = getInactiveConnectorInstances(mockAppConfig)
@@ -292,10 +276,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // getConfiguredConnectorInstances
   // =========================================================================
   describe('getConfiguredConnectorInstances', () => {
-    it('should return an async handler function', () => {
-      const handler = getConfiguredConnectorInstances(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw UnauthorizedError when userId is missing', async () => {
       const handler = getConfiguredConnectorInstances(mockAppConfig)
@@ -325,10 +305,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // createConnectorInstance
   // =========================================================================
   describe('createConnectorInstance', () => {
-    it('should return an async handler function', () => {
-      const handler = createConnectorInstance(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw UnauthorizedError when userId is missing', async () => {
       const handler = createConnectorInstance(mockAppConfig)
@@ -387,10 +363,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // getConnectorInstance
   // =========================================================================
   describe('getConnectorInstance', () => {
-    it('should return an async handler function', () => {
-      const handler = getConnectorInstance(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when connectorId is missing', async () => {
       const handler = getConnectorInstance(mockAppConfig)
@@ -420,10 +392,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // getConnectorInstanceConfig
   // =========================================================================
   describe('getConnectorInstanceConfig', () => {
-    it('should return an async handler function', () => {
-      const handler = getConnectorInstanceConfig(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when connectorId is missing', async () => {
       const handler = getConnectorInstanceConfig(mockAppConfig)
@@ -453,10 +421,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // updateConnectorInstanceConfig
   // =========================================================================
   describe('updateConnectorInstanceConfig', () => {
-    it('should return an async handler function', () => {
-      const handler = updateConnectorInstanceConfig(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when connectorId is missing', async () => {
       const handler = updateConnectorInstanceConfig(mockAppConfig)
@@ -488,10 +452,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // updateConnectorInstanceAuthConfig
   // =========================================================================
   describe('updateConnectorInstanceAuthConfig', () => {
-    it('should return an async handler function', () => {
-      const handler = updateConnectorInstanceAuthConfig(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when connectorId is missing', async () => {
       const handler = updateConnectorInstanceAuthConfig(mockAppConfig)
@@ -536,10 +496,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // updateConnectorInstanceFiltersSyncConfig
   // =========================================================================
   describe('updateConnectorInstanceFiltersSyncConfig', () => {
-    it('should return an async handler function', () => {
-      const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when sync and filters are both missing', async () => {
       const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig)
@@ -605,11 +561,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
      */
     const flushSetImmediate = () =>
       new Promise<void>((resolve) => setImmediate(resolve))
-
-    it('should return an async handler function', () => {
-      const handler = deleteConnectorInstance(mockAppConfig, makeScheduler())
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when connectorId is missing', async () => {
       const handler = deleteConnectorInstance(mockAppConfig, makeScheduler())
@@ -684,10 +635,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // updateConnectorInstanceName
   // =========================================================================
   describe('updateConnectorInstanceName', () => {
-    it('should return an async handler function', () => {
-      const handler = updateConnectorInstanceName(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when connectorId is missing', async () => {
       const handler = updateConnectorInstanceName(mockAppConfig)
@@ -779,10 +726,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // getOAuthAuthorizationUrl
   // =========================================================================
   describe('getOAuthAuthorizationUrl', () => {
-    it('should return an async handler function', () => {
-      const handler = getOAuthAuthorizationUrl(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when connectorId is missing', async () => {
       const handler = getOAuthAuthorizationUrl(mockAppConfig)
@@ -831,10 +774,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // handleOAuthCallback
   // =========================================================================
   describe('handleOAuthCallback', () => {
-    it('should return an async handler function', () => {
-      const handler = handleOAuthCallback(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when code is missing', async () => {
       const handler = handleOAuthCallback(mockAppConfig)
@@ -909,10 +848,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // getConnectorInstanceFilterOptions
   // =========================================================================
   describe('getConnectorInstanceFilterOptions', () => {
-    it('should return an async handler function', () => {
-      const handler = getConnectorInstanceFilterOptions(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when connectorId is missing', async () => {
       const handler = getConnectorInstanceFilterOptions(mockAppConfig)
@@ -942,10 +877,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // getFilterFieldOptions
   // =========================================================================
   describe('getFilterFieldOptions', () => {
-    it('should return an async handler function', () => {
-      const handler = getFilterFieldOptions(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when connectorId is missing', async () => {
       const handler = getFilterFieldOptions(mockAppConfig)
@@ -1005,11 +936,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
       expect(warn.calledWithMatch(sinon.match('Deprecated POST /api/v1/connectors/:connectorId/filters'))).to.be.true
     })
 
-    it('should return an async handler function', () => {
-      const handler = saveConnectorInstanceFilterOptions(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
-
     it('should throw BadRequestError when connectorId is missing', async () => {
       const handler = saveConnectorInstanceFilterOptions(mockAppConfig)
       req.params = {}
@@ -1053,10 +979,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // toggleConnectorInstance
   // =========================================================================
   describe('toggleConnectorInstance', () => {
-    it('should return an async handler function', () => {
-      const handler = toggleConnectorInstance(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when connectorId is missing', async () => {
       const handler = toggleConnectorInstance(mockAppConfig)
@@ -1147,10 +1069,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // getConnectorSchema
   // =========================================================================
   describe('getConnectorSchema', () => {
-    it('should return an async handler function', () => {
-      const handler = getConnectorSchema(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw BadRequestError when connectorType is missing', async () => {
       const handler = getConnectorSchema(mockAppConfig)
@@ -1251,10 +1169,6 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // getActiveAgentInstances
   // =========================================================================
   describe('getActiveAgentInstances', () => {
-    it('should return an async handler function', () => {
-      const handler = getActiveAgentInstances(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw UnauthorizedError when userId is missing', async () => {
       const handler = getActiveAgentInstances(mockAppConfig)

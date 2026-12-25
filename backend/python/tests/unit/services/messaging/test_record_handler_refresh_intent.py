@@ -396,7 +396,3 @@ async def test_a_served_request_whose_clear_failed_is_not_handed_over_when_a_lon
         await _drive(handler, {**_PAYLOAD, "is_final_failure": False}, EventTypes.UPDATE_RECORD.value)
     sent = [c.kwargs.get("payload") for c in handler.producer.send_event.await_args_list]
     assert not any(p and p.get(ri.PAYLOAD_ID_KEY) == "A" for p in sent), sent
-
-
-def test_the_record_module_still_imports_unpatched() -> None:
-    assert record_module.RefreshRun is not None

@@ -269,12 +269,6 @@ describe('ConfigurationManager Controller', () => {
       })
     })
 
-    it('should return a handler function', () => {
-      const kvs = createMockKeyValueStore()
-      const handler = createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)
-      expect(handler).to.be.a('function')
-    })
-
     it('should save S3 storage config successfully', async () => {
       const kvs = createMockKeyValueStore()
       const handler = createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)
@@ -856,11 +850,6 @@ describe('ConfigurationManager Controller', () => {
   })
 
   describe('getStorageConfig', () => {
-    it('should return a handler function', () => {
-      const kvs = createMockKeyValueStore()
-      const handler = getStorageConfig(kvs)
-      expect(handler).to.be.a('function')
-    })
 
     it('should return S3 config when storageType is s3', async () => {
       const s3Data = JSON.stringify({ accessKeyId: 'AK', secretAccessKey: 'SK', region: 'us-east-1', bucketName: 'b' })
@@ -1226,30 +1215,6 @@ describe('ConfigurationManager Controller', () => {
     })
   })
 
-  describe('createSlackBotConfig', () => {
-    it('should return a handler function', () => {
-      const kvs = createMockKeyValueStore()
-      const handler = createSlackBotConfig(kvs)
-      expect(handler).to.be.a('function')
-    })
-  })
-
-  describe('updateSlackBotConfig', () => {
-    it('should return a handler function', () => {
-      const kvs = createMockKeyValueStore()
-      const handler = updateSlackBotConfig(kvs)
-      expect(handler).to.be.a('function')
-    })
-  })
-
-  describe('deleteSlackBotConfig', () => {
-    it('should return a handler function', () => {
-      const kvs = createMockKeyValueStore()
-      const handler = deleteSlackBotConfig(kvs)
-      expect(handler).to.be.a('function')
-    })
-  })
-
   // -----------------------------------------------------------------------
   // Platform Settings
   // -----------------------------------------------------------------------
@@ -1372,14 +1337,6 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       expect(next.calledOnce).to.be.true
-    })
-  })
-
-  describe('getPlatformSettings', () => {
-    it('should return a handler function', () => {
-      const kvs = createMockKeyValueStore()
-      const handler = getPlatformSettings(kvs)
-      expect(handler).to.be.a('function')
     })
   })
 
@@ -4207,11 +4164,6 @@ describe('ConfigurationManager Controller', () => {
   // createSmtpConfig - additional error tests
   // -----------------------------------------------------------------------
   describe('createSmtpConfig (additional)', () => {
-    it('should return a handler function', () => {
-      const kvs = createMockKeyValueStore()
-      const handler = createSmtpConfig(kvs, 'http://comm-backend:3002', 'jwt-secret')
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user is not found', async () => {
       const kvs = createMockKeyValueStore()

@@ -343,12 +343,6 @@ describe('OAuthScopeNames', () => {
       expect(Object.isFrozen(OAuthScopeNames)).to.be.true;
     });
 
-    it('should have all values as strings', () => {
-      Object.values(OAuthScopeNames).forEach((value) => {
-        expect(value).to.be.a('string');
-      });
-    });
-
     it('should have no duplicate values', () => {
       const values = Object.values(OAuthScopeNames);
       const uniqueValues = new Set(values);

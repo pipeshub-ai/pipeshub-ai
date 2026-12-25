@@ -38,15 +38,6 @@ class TestExecuteQueryArgs:
         assert args.connector_id == "conn-1"
         assert "Executing SQL query" in args.reason
 
-    def test_custom_reason(self):
-        args = ExecuteQueryArgs(
-            query="SELECT 1",
-            source_name="Snowflake",
-            connector_id="conn-2",
-            reason="Need row count",
-        )
-        assert args.reason == "Need row count"
-
     def test_missing_query_fails(self):
         with pytest.raises(ValidationError):
             ExecuteQueryArgs(source_name="PostgreSQL", connector_id="conn-1")

@@ -26,12 +26,6 @@ describe('api-docs/docs.service', () => {
     sinon.restore()
   })
 
-  describe('constructor', () => {
-    it('should create instance', () => {
-      expect(service).to.be.instanceOf(ApiDocsService)
-    })
-  })
-
   describe('initialize', () => {
     it('should not throw on initialization', async () => {
       await service.initialize()

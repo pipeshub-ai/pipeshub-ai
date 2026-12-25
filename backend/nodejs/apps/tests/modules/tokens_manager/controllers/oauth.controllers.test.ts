@@ -3,15 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils'
 import * as connectorControllers from '../../../../src/modules/tokens_manager/controllers/connector.controllers'
-import {
-  getOAuthConfigRegistry,
-  getOAuthConfigRegistryByType,
-  getAllOAuthConfigs,
-  createOAuthConfig,
-  getOAuthConfig,
-  updateOAuthConfig,
-  deleteOAuthConfig,
-} from '../../../../src/modules/tokens_manager/controllers/oauth.controllers'
+import { getOAuthConfigRegistry, getAllOAuthConfigs, createOAuthConfig, getOAuthConfig, updateOAuthConfig, deleteOAuthConfig } from '../../../../src/modules/tokens_manager/controllers/oauth.controllers'
 
 describe('tokens_manager/controllers/oauth.controllers', () => {
   let mockAppConfig: any
@@ -27,10 +19,6 @@ describe('tokens_manager/controllers/oauth.controllers', () => {
   })
 
   describe('getOAuthConfigRegistry', () => {
-    it('should return an async handler function', () => {
-      const handler = getOAuthConfigRegistry(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     it('should throw UnauthorizedError when userId is missing', async () => {
       const handler = getOAuthConfigRegistry(mockAppConfig)
@@ -64,13 +52,6 @@ describe('tokens_manager/controllers/oauth.controllers', () => {
       await handler(req, res, next)
 
       expect((connectorUtils.executeConnectorCommand as sinon.SinonStub).calledOnce).to.be.true
-    })
-  })
-
-  describe('getOAuthConfigRegistryByType', () => {
-    it('should return an async handler', () => {
-      const handler = getOAuthConfigRegistryByType(mockAppConfig)
-      expect(handler).to.be.a('function')
     })
   })
 
@@ -189,10 +170,6 @@ describe('tokens_manager/controllers/oauth.controllers', () => {
   })
 
   describe('deleteOAuthConfig', () => {
-    it('should return an async handler', () => {
-      const handler = deleteOAuthConfig(mockAppConfig)
-      expect(handler).to.be.a('function')
-    })
 
     for (const [query, suffix] of [
       [{ force: 'true' }, '?force=true'],

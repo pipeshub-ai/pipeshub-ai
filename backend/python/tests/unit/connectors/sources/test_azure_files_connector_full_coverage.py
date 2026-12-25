@@ -5,7 +5,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -943,18 +943,6 @@ class TestCreatePermissions:
         perms = await conn._create_azure_files_permissions("share", "path")
         assert perms == []
 
-    @pytest.mark.asyncio
-    async def test_exception_returns_org_permission(self, conn):
-        conn.scope = ConnectorScope.TEAM.value
-        type(conn).data_entities_processor = PropertyMock(side_effect=Exception("fail"))
-        try:
-            perms = await conn._create_azure_files_permissions("share", "path")
-        except Exception:
-            pass
-        finally:
-            if "data_entities_processor" in type(conn).__dict__:
-                delattr(type(conn), "data_entities_processor")
-
 
 # ===========================================================================
 # test_connection_and_access
@@ -1185,7 +1173,7 @@ class TestCleanup:
         conn.data_source = MagicMock()
         conn.data_source.close_async_client = AsyncMock()
         await conn.cleanup()
-        conn.data_source is None
+        assert conn.data_source is None
 
     @pytest.mark.asyncio
     async def test_cleanup_without_data_source(self, conn):

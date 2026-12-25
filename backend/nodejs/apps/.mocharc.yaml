@@ -24,6 +24,10 @@ spec:
   - 'tests/**/*.test.ts'
   # Tests of the ee/ features this repository ships under their own paths (SAML).
   - 'ee/tests/**/*.test.ts'
+ignore:
+  # Compiles a copy of the whole tree (minutes); telemetry-plugin-boundary.yml runs it on every pull request that
+  # touches this app, and each night on main.
+  - 'tests/architecture/telemetry-is-a-plugin.test.ts'
 timeout: 10000
 recursive: true
 exit: true

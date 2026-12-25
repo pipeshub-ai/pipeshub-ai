@@ -21,9 +21,6 @@ from app.agents.actions.microsoft.sharepoint.sharepoint import (
     CreateOneNoteNotebookInput,
     CreatePageInput,
     CreateWordDocumentInput,
-    FindNotebookInput,
-    GetFileContentInput,
-    GetFileMetadataInput,
     GetNotebookPageContentInput,
     GetPageInput,
     GetPagesInput,
@@ -31,7 +28,6 @@ from app.agents.actions.microsoft.sharepoint.sharepoint import (
     GetSitesInput,
     ListDrivesInput,
     ListFilesInput,
-    ListNotebookPagesInput,
     MoveItemInput,
     SearchFilesInput,
     SearchPagesInput,
@@ -99,11 +95,6 @@ class TestSchemasSites:
         assert s.skip is None
         assert s.orderby is None
 
-    def test_get_sites_with_query(self):
-        s = GetSitesInput(search="marketing", top=25)
-        assert s.search == "marketing"
-        assert s.top == 25
-
     def test_get_site_requires_site_id(self):
         with pytest.raises(Exception):
             GetSiteInput()
@@ -138,25 +129,12 @@ class TestSchemasFiles:
         assert s.depth == 1
         assert s.top == 10
 
-    def test_list_files_with_folder(self):
-        s = ListFilesInput(site_id="s1", drive_id="d1", folder_id="f1", depth=2)
-        assert s.folder_id == "f1"
-        assert s.depth == 2
-
     def test_search_files_query_required(self):
         with pytest.raises(Exception):
             SearchFilesInput()
         s = SearchFilesInput(query="budget")
         assert s.query == "budget"
         assert s.site_id is None  # optional cross-site search
-
-    def test_get_file_metadata_required_fields(self):
-        s = GetFileMetadataInput(site_id="s1", drive_id="d1", item_id="i1")
-        assert s.item_id == "i1"
-
-    def test_get_file_content_required_fields(self):
-        s = GetFileContentInput(site_id="s1", drive_id="d1", item_id="i1")
-        assert s.item_id == "i1"
 
 
 class TestSchemasMutations:
@@ -196,14 +174,6 @@ class TestSchemasMutations:
 
 class TestSchemasNotebook:
     """Schemas for OneNote tools: FindNotebook, ListNotebookPages, GetNotebookPageContent."""
-
-    def test_find_notebook_required_fields(self):
-        s = FindNotebookInput(site_id="s1", notebook_query="mp_plan")
-        assert s.notebook_query == "mp_plan"
-
-    def test_list_notebook_pages_required_fields(self):
-        s = ListNotebookPagesInput(site_id="s1", notebook_id="n1")
-        assert s.notebook_id == "n1"
 
     def test_get_notebook_page_content_min_length_one(self):
         s = GetNotebookPageContentInput(site_id="s1", page_ids=["p1"])

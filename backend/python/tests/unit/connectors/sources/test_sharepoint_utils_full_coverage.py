@@ -238,11 +238,6 @@ class TestCleanHtmlOutput:
         result = clean_html_output(soup)
         assert "\n\n" not in result
 
-    def test_returns_string(self):
-        soup = BeautifulSoup("<p>Test</p>", "html.parser")
-        result = clean_html_output(soup)
-        assert isinstance(result, str)
-
     def test_empty_input(self):
         soup = BeautifulSoup("", "html.parser")
         result = clean_html_output(soup)

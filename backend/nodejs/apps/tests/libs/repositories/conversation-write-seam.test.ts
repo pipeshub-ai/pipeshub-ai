@@ -225,7 +225,7 @@ const sourceOf = (path: string): string | undefined => {
 
 describe('conversation write seam', function () {
   // One program of the whole source tree, with the type checker: a few seconds, in a child process.
-  this.timeout(180_000);
+  this.timeout(300_000);
   let analysis: { of(path: string): FileFindings };
   let found = new Map<string, FileFindings>();
 

@@ -37,10 +37,6 @@ class TestHTTPRequestInit:
         assert req.path_params == {"id": "42"}
         assert req.query_params == {"page": "1"}
 
-    def test_bytes_body(self):
-        req = HTTPRequest(url="https://example.com", body=b"binary data")
-        assert req.body == b"binary data"
-
     def test_query_params_as_list_of_tuples(self):
         req = HTTPRequest(
             url="https://example.com",
@@ -51,10 +47,6 @@ class TestHTTPRequestInit:
     def test_method_defaults_to_get(self):
         req = HTTPRequest(url="https://example.com")
         assert req.method == "GET"
-
-    def test_custom_method(self):
-        req = HTTPRequest(url="https://example.com", method="PATCH")
-        assert req.method == "PATCH"
 
 
 # ---------------------------------------------------------------------------

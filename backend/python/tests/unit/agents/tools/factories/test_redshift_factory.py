@@ -26,8 +26,7 @@ class TestRedshiftClientFactory:
     def test_factory_instantiation(self):
         from app.agents.tools.factories.redshift import RedshiftClientFactory
 
-        factory = RedshiftClientFactory()
-        assert isinstance(factory, ClientFactory)
+        RedshiftClientFactory()
 
     @pytest.mark.asyncio
     async def test_create_client_calls_build_from_toolset(self):

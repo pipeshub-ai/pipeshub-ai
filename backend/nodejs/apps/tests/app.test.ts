@@ -484,10 +484,6 @@ describe('Application', () => {
   // Constructor
   // =========================================================================
   describe('constructor', () => {
-    it('should create an Application instance', () => {
-      const app = new Application();
-      expect(app).to.be.instanceOf(Application);
-    });
 
     it('should default port to 3000 when PORT is not set', () => {
       const original = process.env.PORT;

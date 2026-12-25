@@ -125,18 +125,6 @@ class TestSharePointCredentials:
         assert creds.certificate_path is None
         assert creds.certificate_data is None
 
-    def test_with_all_fields(self):
-        creds = SharePointCredentials(
-            tenant_id="t1", client_id="c1", client_secret="s1",
-            sharepoint_domain="https://contoso.sharepoint.com",
-            has_admin_consent=True,
-            root_site_url="contoso.sharepoint.com",
-            enable_subsite_discovery=False,
-        )
-        assert creds.has_admin_consent is True
-        assert creds.root_site_url == "contoso.sharepoint.com"
-        assert creds.enable_subsite_discovery is False
-
 
 # ===========================================================================
 # SiteMetadata

@@ -96,10 +96,6 @@ def mariadb_module(monkeypatch: pytest.MonkeyPatch):
 
 
 class TestMariaDBResponse:
-    def test_success(self):
-        resp = MariaDBResponse(success=True, data={"key": "val"})
-        assert resp.success is True
-
     def test_to_dict(self):
         resp = MariaDBResponse(success=True, data={"key": "val"})
         d = resp.to_dict()

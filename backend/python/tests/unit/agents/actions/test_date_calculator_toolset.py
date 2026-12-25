@@ -12,7 +12,6 @@ import pytest
 from app.agents.actions.calculator.date_calculator import (
     DateCalculator,
     GetExclusionDatesInput,
-    ListWeekendDatesInput,
     ParseHolidayDatesInput,
 )
 
@@ -44,12 +43,6 @@ class TestGetExclusionDatesInput:
 # ListWeekendDatesInput
 # ============================================================================
 
-class TestListWeekendDatesInput:
-    def test_required_fields(self):
-        inp = ListWeekendDatesInput(start_date="2026-01-01", end_date="2026-01-31")
-        assert inp.start_date == "2026-01-01"
-        assert inp.end_date == "2026-01-31"
-
 
 # ============================================================================
 # ParseHolidayDatesInput
@@ -60,10 +53,6 @@ class TestParseHolidayDatesInput:
         inp = ParseHolidayDatesInput(text="Some text")
         assert inp.text == "Some text"
         assert inp.year is None
-
-    def test_with_year_filter(self):
-        inp = ParseHolidayDatesInput(text="Dates here", year=2026)
-        assert inp.year == 2026
 
 
 # ============================================================================

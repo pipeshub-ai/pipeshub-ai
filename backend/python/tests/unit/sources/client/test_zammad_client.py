@@ -44,14 +44,6 @@ BASE_URL = "https://zammad.example.com"
 
 
 class TestZammadResponse:
-    def test_success(self):
-        resp = ZammadResponse(success=True, data={"key": "val"})
-        assert resp.success is True
-
-    def test_error(self):
-        resp = ZammadResponse(success=False, error="oops")
-        assert resp.error == "oops"
-
     def test_to_dict(self):
         resp = ZammadResponse(success=True, data={"k": "v"})
         d = resp.to_dict()

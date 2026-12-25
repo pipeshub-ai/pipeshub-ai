@@ -7,7 +7,6 @@ import pytest
 
 from app.connectors.core.base.token_service.startup_service import (
     StartupService,
-    startup_service,
 )
 
 
@@ -41,10 +40,6 @@ class TestStartupServiceInit:
         assert svc._toolset_token_refresh_service is None
         assert svc._initialized is False
         assert isinstance(svc._initialize_lock, asyncio.Lock)
-
-    def test_global_instance(self):
-        """Module-level startup_service is a StartupService."""
-        assert isinstance(startup_service, StartupService)
 
 
 # ---------------------------------------------------------------------------

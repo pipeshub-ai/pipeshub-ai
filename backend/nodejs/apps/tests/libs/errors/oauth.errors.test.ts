@@ -59,11 +59,6 @@ describe('OAuth Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new OAuthError('CUSTOM', 'OAuth failed', 500);
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new OAuthError('CUSTOM', 'OAuth failed', 500);
       const json = error.toJSON();
@@ -109,11 +104,6 @@ describe('OAuth Errors', () => {
       const metadata = { grantType: 'authorization_code' };
       const error = new InvalidGrantError('Invalid grant', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new InvalidGrantError('Invalid grant');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -162,11 +152,6 @@ describe('OAuth Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new InvalidTokenError('Invalid token');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new InvalidTokenError('Invalid token');
       const json = error.toJSON();
@@ -211,11 +196,6 @@ describe('OAuth Errors', () => {
       const metadata = { expiredAt: '2024-01-01T00:00:00Z' };
       const error = new ExpiredTokenError('Token expired', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new ExpiredTokenError('Token expired');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -264,11 +244,6 @@ describe('OAuth Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new InvalidScopeError('Invalid scope');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new InvalidScopeError('Invalid scope');
       const json = error.toJSON();
@@ -313,11 +288,6 @@ describe('OAuth Errors', () => {
       const metadata = { userId: 'user-123' };
       const error = new AuthorizationError('Authorization failed', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new AuthorizationError('Authorization failed');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -366,11 +336,6 @@ describe('OAuth Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new InvalidClientError('Invalid client');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new InvalidClientError('Invalid client');
       const json = error.toJSON();
@@ -415,11 +380,6 @@ describe('OAuth Errors', () => {
       const metadata = { uri: 'http://evil.com/callback' };
       const error = new InvalidRedirectUriError('Invalid redirect URI', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new InvalidRedirectUriError('Invalid redirect URI');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -468,11 +428,6 @@ describe('OAuth Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new UnsupportedGrantTypeError('Unsupported grant type');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new UnsupportedGrantTypeError('Unsupported grant type');
       const json = error.toJSON();
@@ -517,11 +472,6 @@ describe('OAuth Errors', () => {
       const metadata = { resource: '/admin/settings' };
       const error = new AccessDeniedError('Access denied', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new AccessDeniedError('Access denied');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {
@@ -570,11 +520,6 @@ describe('OAuth Errors', () => {
       expect(error.metadata).to.deep.equal(metadata);
     });
 
-    it('should have a stack trace', () => {
-      const error = new UnauthorizedClientError('Unauthorized client');
-      expect(error.stack).to.be.a('string');
-    });
-
     it('should serialize to JSON via toJSON()', () => {
       const error = new UnauthorizedClientError('Unauthorized client');
       const json = error.toJSON();
@@ -619,11 +564,6 @@ describe('OAuth Errors', () => {
       const metadata = { internalCode: 'ERR_PROVIDER_DOWN' };
       const error = new ServerError('Server error', metadata);
       expect(error.metadata).to.deep.equal(metadata);
-    });
-
-    it('should have a stack trace', () => {
-      const error = new ServerError('Server error');
-      expect(error.stack).to.be.a('string');
     });
 
     it('should serialize to JSON via toJSON()', () => {

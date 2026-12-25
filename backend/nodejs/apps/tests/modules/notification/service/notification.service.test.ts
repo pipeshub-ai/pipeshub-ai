@@ -53,9 +53,6 @@ describe('NotificationService', () => {
   })
 
   describe('constructor', () => {
-    it('should create instance', () => {
-      expect(service).to.be.instanceOf(NotificationService)
-    })
 
     it('should initialize with no connected users', () => {
       expect((service as any).connectedUsers.size).to.equal(0)

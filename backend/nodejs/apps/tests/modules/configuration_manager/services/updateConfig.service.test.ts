@@ -35,13 +35,6 @@ describe('ConfigService (updateConfig)', () => {
     nock.cleanAll()
   })
 
-  describe('constructor', () => {
-    it('should create an instance', () => {
-      expect(service).to.exist
-      expect(service.updateConfig).to.be.a('function')
-    })
-  })
-
   describe('updateConfig - success path', () => {
     it('should call all 6 endpoints and return result on success', async () => {
       nock('http://iam-backend:3001').post('/api/v1/users/updateAppConfig').reply(200, { ok: true })

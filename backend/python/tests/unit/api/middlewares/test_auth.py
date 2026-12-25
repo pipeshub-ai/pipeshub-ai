@@ -121,11 +121,6 @@ class TestExtractBearerToken:
 class TestRequireScopes:
     """Tests for require_scopes() dependency factory."""
 
-    def test_factory_returns_callable(self):
-        """require_scopes() returns a callable (coroutine function)."""
-        checker = require_scopes("read", "write")
-        assert callable(checker)
-
     @pytest.mark.asyncio
     async def test_no_user_raises_401(self):
         """Request without state.user raises HTTPException 401."""

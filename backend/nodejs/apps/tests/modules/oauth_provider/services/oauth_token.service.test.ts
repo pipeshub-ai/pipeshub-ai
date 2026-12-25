@@ -1517,11 +1517,6 @@ describe('OAuthTokenService - branch coverage', () => {
   // getAlgorithm, getKeyId, getPublicKey
   // =========================================================================
   describe('getters', () => {
-    it('should return algorithm', () => {
-      const alg = service.getAlgorithm()
-      expect(alg).to.be.a('string')
-    })
-
     it('should return keyId (may be undefined for HMAC)', () => {
       const keyId = service.getKeyId()
       // For HMAC config, keyId is undefined

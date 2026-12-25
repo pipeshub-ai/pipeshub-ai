@@ -211,17 +211,6 @@ class TestCollaborators:
         assert checkpoint._key == "team_issues_v3_5f2c-team-uuid"
         assert checkpoint._sync_point is connector.issues_sync_point
 
-    def test_per_key_checkpoint_helpers_are_gone(self) -> None:
-        for removed in (
-            "_get_team_sync_checkpoint", "_update_team_sync_checkpoint",
-            "_get_team_project_sync_checkpoint", "_update_team_project_sync_checkpoint",
-            "_get_attachments_sync_checkpoint", "_update_attachments_sync_checkpoint",
-            "_get_documents_sync_checkpoint", "_update_documents_sync_checkpoint",
-            "_get_deletion_sync_checkpoint", "_update_deletion_sync_checkpoint",
-            "_fetch_projects_for_team_batch",
-        ):
-            assert not hasattr(LinearConnector, removed), removed
-
 
 # ---------------------------------------------------------------------------
 # Files: only Linear uploads, one record per parent

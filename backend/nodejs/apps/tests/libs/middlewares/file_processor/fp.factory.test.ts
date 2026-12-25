@@ -90,20 +90,6 @@ describe('FileProcessorFactory', () => {
   })
 
   // -----------------------------------------------------------------------
-  // Lazy initialization
-  // -----------------------------------------------------------------------
-  describe('Lazy initialization', () => {
-    it('should lazily initialize the service instance (JSON)', () => {
-      const result = FileProcessorFactory.createJSONUploadProcessor(createConfig())
-      // The middleware is a function; calling it multiple times should reuse the same service instance
-      expect(result.getMiddleware[0]).to.be.a('function')
-    })
-
-    it('should lazily initialize the service instance (Buffer)', () => {
-      const result = FileProcessorFactory.createBufferUploadProcessor(createConfig())
-      expect(result.getMiddleware[0]).to.be.a('function')
-    })
-  })
 
   // -----------------------------------------------------------------------
   // Middleware chain - error handling in upload step

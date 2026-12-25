@@ -28,15 +28,6 @@ describe('address.utils', () => {
       expect(address.country).to.equal(jurisdictions['United States'])
     })
 
-    it('should allow creating an Address with no fields (all optional)', () => {
-      const address: Address = {}
-      expect(address.addressLine1).to.be.undefined
-      expect(address.city).to.be.undefined
-      expect(address.state).to.be.undefined
-      expect(address.postCode).to.be.undefined
-      expect(address.country).to.be.undefined
-    })
-
     it('should allow creating an Address with partial fields', () => {
       const address: Address = {
         city: 'London',

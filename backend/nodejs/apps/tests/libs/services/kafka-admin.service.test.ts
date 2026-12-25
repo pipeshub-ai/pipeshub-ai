@@ -144,11 +144,6 @@ describe('KafkaAdminService', () => {
   });
 
   describe('constructor', () => {
-    it('should create an instance with config', () => {
-      const config = { brokers: ['localhost:9092'], clientId: 'test' };
-      const service = new KafkaAdminService(config, mockLogger);
-      expect(service).to.be.instanceOf(KafkaAdminService);
-    });
 
     it('should default clientId to pipeshub-admin', () => {
       const config = { brokers: ['localhost:9092'] };

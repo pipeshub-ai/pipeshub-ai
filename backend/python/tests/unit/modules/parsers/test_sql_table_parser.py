@@ -41,24 +41,6 @@ class TestSQLColumnInfo:
         assert col.numeric_precision is None
         assert col.numeric_scale is None
 
-    def test_custom_values(self):
-        col = SQLColumnInfo(
-            name="price",
-            data_type="numeric",
-            nullable=False,
-            default="0.00",
-            is_unique=True,
-            numeric_precision=10,
-            numeric_scale=2,
-        )
-        assert col.name == "price"
-        assert col.data_type == "numeric"
-        assert col.nullable is False
-        assert col.default == "0.00"
-        assert col.is_unique is True
-        assert col.numeric_precision == 10
-        assert col.numeric_scale == 2
-
     def test_extra_fields_allowed(self):
         col = SQLColumnInfo(name="id", column_type="int(11)")
         assert col.name == "id"

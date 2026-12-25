@@ -107,10 +107,6 @@ class TestGetImageGenerationModel:
         adapter = get_image_generation_model("openAI", cfg)
         assert adapter.model == "dall-e-3"
 
-    def test_returns_adapter_instance(self):
-        adapter = get_image_generation_model("openAI", _openai_config())
-        assert isinstance(adapter, ImageGenerationAdapter)
-
 
 # ---------------------------------------------------------------------------
 # OpenAI adapter.generate()

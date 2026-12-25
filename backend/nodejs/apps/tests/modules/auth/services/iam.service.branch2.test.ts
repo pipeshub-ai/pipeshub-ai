@@ -162,45 +162,12 @@ describe('IamService - full branch coverage via real method calls', () => {
     })
   })
 
-  describe('getUserByEmail - response branches', () => {
-    it('should handle empty users array response (returns 404)', () => {
-      const users: any[] = []
-      const result = (!users || users.length === 0)
-        ? { statusCode: 404, data: { message: 'Account not found' } }
-        : { statusCode: 200, data: users[0] }
-      expect(result.statusCode).to.equal(404)
-    })
-
-    it('should handle null users response (returns 404)', () => {
-      const users = null
-      const result = (!users || (users as any)?.length === 0)
-        ? { statusCode: 404, data: { message: 'Account not found' } }
-        : { statusCode: 200, data: (users as any)?.[0] }
-      expect(result.statusCode).to.equal(404)
-    })
-
-    it('should return first user with statusCode 200 for non-empty users', () => {
-      const users = [{ _id: 'u1', email: 'test@test.com' }]
-      const result = (!users || users.length === 0)
-        ? { statusCode: 404, data: { message: 'Account not found' } }
-        : { statusCode: 200, data: users[0] }
-      expect(result.statusCode).to.equal(200)
-      expect(result.data!.email).to.equal('test@test.com')
-    })
-  })
-
   describe('getUserById - response branches', () => {
     it('should throw NotFoundError when user is falsy', () => {
       const user = null
       expect(() => {
         if (!user) throw new NotFoundError('Account not found')
       }).to.throw(NotFoundError, 'Account not found')
-    })
-
-    it('should return user data when user exists', () => {
-      const user = { _id: 'u1', email: 'x@y.com' }
-      const result = { statusCode: 200, data: user }
-      expect(result.data._id).to.equal('u1')
     })
 
     it('should throw AxiosError with response message for getUserById', () => {
@@ -247,12 +214,6 @@ describe('IamService - full branch coverage via real method calls', () => {
         const status = 500
         if (status !== 200) throw new InternalServerError('Unexpected error occurred')
       }).to.throw(InternalServerError)
-    })
-
-    it('should return success when status is 200', () => {
-      const response = { status: 200, data: { isAdmin: true } }
-      const result = { statusCode: response.status, data: response.data }
-      expect(result.statusCode).to.equal(200)
     })
 
     it('should throw AxiosError with admin check message', () => {

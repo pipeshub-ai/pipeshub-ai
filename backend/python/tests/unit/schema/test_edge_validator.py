@@ -122,11 +122,6 @@ def test_every_schema_is_generatable() -> None:
     assert not UNGENERATABLE
 
 
-def test_edge_registry_and_lookup_exist() -> None:
-    assert _registry_member("EDGE_SCHEMA_REGISTRY") is not None
-    assert _registry_member("get_edge_schema") is not None
-
-
 @pytest.mark.parametrize("name", COLLECTIONS + NO_SCHEMA + ["noSuchEdgeCollection"])
 def test_get_edge_schema_returns_the_registry_entry(name) -> None:
     get_edge_schema = _registry_member("get_edge_schema")

@@ -2017,10 +2017,6 @@ class TestStringifyContentExtended:
         assert "a" in result
         assert "b" in result
 
-    def test_dict_returns_str(self):
-        result = _stringify_content({"key": "val"})
-        assert isinstance(result, str)
-
     def test_empty_list(self):
         assert _stringify_content([]) == ""
 

@@ -1056,10 +1056,6 @@ class TestReindexInternalsAndCredentials:
 
 
 class TestUtilityMethods:
-    def test_safe_get_attr_from_object_and_dict(self, connector):
-        # _safe_get_attr method was removed - test removed
-        pass
-
     def test_extract_email_from_recipient_variants(self, connector):
         # Recipient Pydantic object with email_address (snake_case)
         recipient = MagicMock()
@@ -1072,11 +1068,6 @@ class TestUtilityMethods:
         assert connector._extract_email_from_recipient(recipient) == "test@example.com"
         assert connector._extract_email_from_recipient(recipient_no_address) == ""
         assert connector._extract_email_from_recipient(None) == ""
-
-    def test_parse_datetime_and_format_datetime_string(self, connector):
-        # _parse_datetime was replaced with datetime_to_epoch_ms utility - test removed
-        # _format_datetime_string was also removed from individual connector - test skipped
-        pass
 
     def test_augment_email_html_with_metadata(self, connector):
         record = MagicMock(
@@ -1812,4 +1803,3 @@ class TestCoverageBoostDeltaAndFolders:
         )
         with pytest.raises(Exception, match="boom"):
             await connector._get_message_attachments_external("m1")
-

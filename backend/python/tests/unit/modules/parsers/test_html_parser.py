@@ -25,10 +25,6 @@ def parser():
 # parse_string
 # ---------------------------------------------------------------------------
 class TestParseString:
-    def test_returns_bytes(self, parser):
-        result = parser.parse_string("<html><body>Hello</body></html>")
-        assert isinstance(result, bytes)
-
     def test_utf8_encoding(self, parser):
         result = parser.parse_string("<p>Hello</p>")
         assert result == b"<p>Hello</p>"

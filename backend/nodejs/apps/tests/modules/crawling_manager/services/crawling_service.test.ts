@@ -78,26 +78,6 @@ describe('CrawlingSchedulerService', () => {
       expect(CrawlingSchedulerService.prototype).to.have.property('resumeJob')
       expect(CrawlingSchedulerService.prototype).to.have.property('getQueueStats')
     })
-
-    it('should have close method', () => {
-      expect(CrawlingSchedulerService.prototype.close).to.be.a('function')
-    })
-
-    it('should have getRepeatableJobMappings method', () => {
-      expect(CrawlingSchedulerService.prototype.getRepeatableJobMappings).to.be.a('function')
-    })
-
-    it('should have getPausedJobs method', () => {
-      expect(CrawlingSchedulerService.prototype.getPausedJobs).to.be.a('function')
-    })
-
-    it('should have getJobDebugInfo method', () => {
-      expect(CrawlingSchedulerService.prototype.getJobDebugInfo).to.be.a('function')
-    })
-
-    it('should have getRepeatableJobs method', () => {
-      expect(CrawlingSchedulerService.prototype.getRepeatableJobs).to.be.a('function')
-    })
   })
 
   // -------------------------------------------------------------------------

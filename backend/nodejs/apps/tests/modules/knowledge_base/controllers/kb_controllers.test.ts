@@ -260,10 +260,6 @@ describe('Knowledge Base Controller', () => {
   // getKnowledgeHubNodes
   // -----------------------------------------------------------------------
   describe('getKnowledgeHubNodes', () => {
-    it('should return a handler function', () => {
-      const handler = getKnowledgeHubNodes(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next with error when user is not authenticated', async () => {
       const handler = getKnowledgeHubNodes(createMockAppConfig())
@@ -471,10 +467,6 @@ describe('Knowledge Base Controller', () => {
   // Knowledge Base CRUD
   // -----------------------------------------------------------------------
   describe('createKnowledgeBase', () => {
-    it('should return a handler function', () => {
-      const handler = createKnowledgeBase(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = createKnowledgeBase(createMockAppConfig())
@@ -511,10 +503,6 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('getKnowledgeBase', () => {
-    it('should return a handler function', () => {
-      const handler = getKnowledgeBase(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = getKnowledgeBase(createMockAppConfig())
@@ -540,10 +528,6 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('listKnowledgeBases', () => {
-    it('should return a handler function', () => {
-      const handler = listKnowledgeBases(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = listKnowledgeBases(createMockAppConfig())
@@ -602,10 +586,6 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('updateKnowledgeBase', () => {
-    it('should return a handler function', () => {
-      const handler = updateKnowledgeBase(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = updateKnowledgeBase(createMockAppConfig())
@@ -631,10 +611,6 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('deleteKnowledgeBase', () => {
-    it('should return a handler function', () => {
-      const handler = deleteKnowledgeBase(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = deleteKnowledgeBase(createMockAppConfig())
@@ -663,10 +639,6 @@ describe('Knowledge Base Controller', () => {
   // Folder Operations
   // -----------------------------------------------------------------------
   describe('createFolder', () => {
-    it('should return a handler function', () => {
-      const handler = createFolder(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = createFolder(createMockAppConfig())
@@ -703,10 +675,6 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('updateFolder', () => {
-    it('should return a handler function', () => {
-      const handler = updateFolder(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = updateFolder(createMockAppConfig())
@@ -732,10 +700,6 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('deleteFolder', () => {
-    it('should return a handler function', () => {
-      const handler = deleteFolder(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = deleteFolder(createMockAppConfig())
@@ -764,13 +728,6 @@ describe('Knowledge Base Controller', () => {
   // Upload
   // -----------------------------------------------------------------------
   describe('uploadRecords', () => {
-    it('should return a handler function', () => {
-      const handler = uploadRecords(
-        createMockKeyValueStore(),
-        createMockAppConfig(),
-      )
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = uploadRecords(
@@ -833,27 +790,12 @@ describe('Knowledge Base Controller', () => {
 
       expect(next.calledOnce).to.be.true
     })
-
-    it('should accept notification service as optional parameter', () => {
-      const handler = uploadRecords(
-        createMockKeyValueStore(),
-        createMockAppConfig(),
-      )
-      expect(handler).to.be.a('function')
-    })
   })
 
   // -----------------------------------------------------------------------
   // Record Operations
   // -----------------------------------------------------------------------
   describe('updateRecord', () => {
-    it('should return a handler function', () => {
-      const handler = updateRecord(
-        createMockKeyValueStore(),
-        createMockAppConfig(),
-      )
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = updateRecord(
@@ -899,10 +841,6 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('getRecordById', () => {
-    it('should return a handler function', () => {
-      const handler = getRecordById(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = getRecordById(createMockAppConfig())
@@ -928,10 +866,6 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('reindexRecord', () => {
-    it('should return a handler function', () => {
-      const handler = reindexRecord(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = reindexRecord(createMockAppConfig())
@@ -957,10 +891,6 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('reindexRecordGroup', () => {
-    it('should return a handler function', () => {
-      const handler = reindexRecordGroup(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = reindexRecordGroup(createMockAppConfig())
@@ -975,10 +905,6 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('deleteRecord', () => {
-    it('should return a handler function', () => {
-      const handler = deleteRecord(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = deleteRecord(createMockAppConfig())
@@ -1007,10 +933,6 @@ describe('Knowledge Base Controller', () => {
   // KB Permissions
   // -----------------------------------------------------------------------
   describe('createKBPermission', () => {
-    it('should return a handler function', () => {
-      const handler = createKBPermission(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = createKBPermission(createMockAppConfig())
@@ -1067,10 +989,6 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('updateKBPermission', () => {
-    it('should return a handler function', () => {
-      const handler = updateKBPermission(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when userIds and teamIds are empty', async () => {
       const handler = updateKBPermission(createMockAppConfig())
@@ -1116,10 +1034,6 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('removeKBPermission', () => {
-    it('should return a handler function', () => {
-      const handler = removeKBPermission(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when userIds and teamIds are empty', async () => {
       const handler = removeKBPermission(createMockAppConfig())
@@ -1133,13 +1047,6 @@ describe('Knowledge Base Controller', () => {
       await handler(req, res, next)
 
       expect(next.calledOnce).to.be.true
-    })
-  })
-
-  describe('listKBPermissions', () => {
-    it('should return a handler function', () => {
-      const handler = listKBPermissions(createMockAppConfig())
-      expect(handler).to.be.a('function')
     })
   })
 
@@ -1293,10 +1200,6 @@ describe('Knowledge Base Controller', () => {
   // Connector Stats
   // -----------------------------------------------------------------------
   describe('getConnectorStats', () => {
-    it('should return a handler function', () => {
-      const handler = getConnectorStats(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = getConnectorStats(createMockAppConfig())
@@ -1325,10 +1228,6 @@ describe('Knowledge Base Controller', () => {
   // Record Buffer
   // -----------------------------------------------------------------------
   describe('getRecordBuffer', () => {
-    it('should return a handler function', () => {
-      const handler = getRecordBuffer('http://localhost:8088')
-      expect(handler).to.be.a('function')
-    })
 
     it('should return 500 error when user not authenticated', async () => {
       const handler = getRecordBuffer('http://localhost:8088')
@@ -1347,10 +1246,6 @@ describe('Knowledge Base Controller', () => {
   // Reindex / Resync
   // -----------------------------------------------------------------------
   describe('reindexConnector', () => {
-    it('should return a handler function', () => {
-      const handler = reindexConnector(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = reindexConnector(createMockAppConfig())
@@ -1379,13 +1274,6 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('resyncConnectorRecords', () => {
-    it('should return a handler function', () => {
-      const handler = resyncConnectorRecords(
-        createMockRecordRelationService(),
-        createMockAppConfig(),
-      )
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = resyncConnectorRecords(
@@ -1406,10 +1294,6 @@ describe('Knowledge Base Controller', () => {
   // Move Record
   // -----------------------------------------------------------------------
   describe('moveRecord', () => {
-    it('should return a handler function', () => {
-      const handler = moveRecord(createMockAppConfig())
-      expect(handler).to.be.a('function')
-    })
 
     it('should call next when user not authenticated', async () => {
       const handler = moveRecord(createMockAppConfig())

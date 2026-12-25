@@ -61,17 +61,11 @@ class TestCommentNodeTypes:
         assert "block_comment" in COMMENT_NODE_TYPES
         assert "doc_comment" in COMMENT_NODE_TYPES
 
-    def test_is_frozenset(self):
-        assert isinstance(COMMENT_NODE_TYPES, frozenset)
-
 
 class TestSupportedCodeExtensions:
     def test_contains_common_extensions(self):
         common = {"py", "js", "ts", "tsx", "java", "go", "rs", "rb", "c", "cpp"}
         assert common.issubset(SUPPORTED_CODE_EXTENSIONS)
-
-    def test_is_frozenset(self):
-        assert isinstance(SUPPORTED_CODE_EXTENSIONS, frozenset)
 
 
 class TestConfigForExtension:

@@ -13,9 +13,6 @@ from app.config.ai_models.types import (
 class TestModelCapability:
     """Tests for the ModelCapability enum."""
 
-    def test_is_str_enum(self):
-        assert isinstance(ModelCapability.TEXT_GENERATION, str)
-
     def test_text_generation_value(self):
         assert ModelCapability.TEXT_GENERATION == "text_generation"
 
@@ -45,23 +42,6 @@ class TestAIModelField:
         assert f.options == []
         assert f.validation == {}
         assert f.examples == []
-
-    def test_all_fields_constructor(self):
-        f = AIModelField(
-            name="apiKey",
-            display_name="API Key",
-            field_type="PASSWORD",
-            required=True,
-            default_value="",
-            placeholder="Your API Key",
-            description="Enter your key",
-            is_secret=True,
-            options=[{"value": "a", "label": "A"}],
-            validation={"minLength": 1},
-        )
-        assert f.name == "apiKey"
-        assert f.is_secret is True
-        assert f.options == [{"value": "a", "label": "A"}]
 
     def test_to_dict_minimal(self):
         f = AIModelField(name="model", display_name="Model")

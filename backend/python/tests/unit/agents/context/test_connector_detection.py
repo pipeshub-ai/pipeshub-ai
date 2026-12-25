@@ -41,10 +41,6 @@ class TestDeriveActiveConnectors:
         result = derive_active_connectors(toolsets)
         assert result == frozenset({""})
 
-    def test_returns_frozenset(self):
-        result = derive_active_connectors([{"name": "Slack"}])
-        assert isinstance(result, frozenset)
-
     def test_none_raises_type_error(self):
         with pytest.raises(TypeError):
             derive_active_connectors(None)

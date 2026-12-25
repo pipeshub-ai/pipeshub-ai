@@ -5,41 +5,6 @@ import pytest
 from app.services.vector_db.qdrant.config import QdrantConfig
 
 
-class TestQdrantConfigInit:
-    """Tests for QdrantConfig dataclass construction."""
-
-    def test_basic_construction(self):
-        config = QdrantConfig(
-            host="localhost",
-            port=6333,
-            api_key="test_key",
-            prefer_grpc=True,
-            https=False,
-            timeout=180,
-        )
-        assert config.host == "localhost"
-        assert config.port == 6333
-        assert config.api_key == "test_key"
-        assert config.prefer_grpc is True
-        assert config.https is False
-        assert config.timeout == 180
-
-    def test_construction_with_https(self):
-        config = QdrantConfig(
-            host="qdrant.example.com",
-            port=443,
-            api_key="secure_key",
-            prefer_grpc=False,
-            https=True,
-            timeout=300,
-        )
-        assert config.host == "qdrant.example.com"
-        assert config.port == 443
-        assert config.https is True
-        assert config.prefer_grpc is False
-        assert config.timeout == 300
-
-
 class TestQdrantConfigProperty:
     """Tests for QdrantConfig.qdrant_config property."""
 

@@ -188,10 +188,6 @@ class TestPostgresSchema:
         assert s.name == "public"
         assert s.owner is None
 
-    def test_with_owner(self) -> None:
-        s = PostgresSchema(name="myschema", owner="admin")
-        assert s.owner == "admin"
-
 
 # ===========================================================================
 # PostgresTable dataclass
@@ -225,15 +221,6 @@ class TestPostgresTable:
         t = PostgresTable(name="t", schema_name="public", foreign_keys=fks)
         assert len(t.foreign_keys) == 1
         assert t.foreign_keys[0].constraint_name == "fk1"
-
-    def test_with_primary_keys(self) -> None:
-        t = PostgresTable(name="t", schema_name="public", primary_keys=["id", "name"])
-        assert t.primary_keys == ["id", "name"]
-
-    def test_with_row_count_and_owner(self) -> None:
-        t = PostgresTable(name="t", schema_name="public", row_count=42, owner="postgres")
-        assert t.row_count == 42
-        assert t.owner == "postgres"
 
 
 # ===========================================================================

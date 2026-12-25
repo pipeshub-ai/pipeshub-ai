@@ -66,10 +66,6 @@ describe('Storage Routes', () => {
     sinon.restore()
   })
 
-  it('should export createStorageRouter function', () => {
-    expect(createStorageRouter).to.be.a('function')
-  })
-
   it('should create a router successfully', () => {
     const router = createStorageRouter(container)
     expect(router).to.be.a('function')

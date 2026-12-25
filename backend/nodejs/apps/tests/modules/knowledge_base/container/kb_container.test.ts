@@ -15,24 +15,6 @@ describe('KnowledgeBaseContainer', () => {
     sinon.restore()
   })
 
-  it('should be importable', () => {
-    expect(KnowledgeBaseContainer).to.be.a('function')
-  })
-
-  describe('static methods', () => {
-    it('should have initialize static method', () => {
-      expect(KnowledgeBaseContainer.initialize).to.be.a('function')
-    })
-
-    it('should have getInstance static method', () => {
-      expect(KnowledgeBaseContainer.getInstance).to.be.a('function')
-    })
-
-    it('should have dispose static method', () => {
-      expect(KnowledgeBaseContainer.dispose).to.be.a('function')
-    })
-  })
-
   describe('getInstance', () => {
     it('should throw when container is not initialized', () => {
       const originalInstance = (KnowledgeBaseContainer as any).instance

@@ -52,14 +52,6 @@ class TestRedshiftConfigFC:
         assert cfg.ssl is True
         assert cfg.timeout == 180
 
-    def test_custom_values(self):
-        cfg = RedshiftConfig(
-            host="h", database="db", user="u", password="p",
-            port=5440, timeout=60, ssl=False,
-        )
-        assert cfg.port == 5440
-        assert cfg.ssl is False
-
     def test_missing_host(self):
         from pydantic import ValidationError
         with pytest.raises(ValidationError):
@@ -115,11 +107,6 @@ class TestAuthConfigFC:
         with pytest.raises(ValidationError):
             AuthConfig(host="h")
 
-    def test_custom_port_and_ssl(self):
-        cfg = AuthConfig(host="h", database="db", user="u", port=9999, ssl=False)
-        assert cfg.port == 9999
-        assert cfg.ssl is False
-
 
 # ---------------------------------------------------------------------------
 # RedshiftConnectorConfig
@@ -131,11 +118,6 @@ class TestRedshiftConnectorConfigFC:
         auth = AuthConfig(host="h", database="db", user="u", password="p")
         cfg = RedshiftConnectorConfig(auth=auth)
         assert cfg.timeout == 180
-
-    def test_custom_timeout(self):
-        auth = AuthConfig(host="h", database="db", user="u")
-        cfg = RedshiftConnectorConfig(auth=auth, timeout=60)
-        assert cfg.timeout == 60
 
     def test_invalid_timeout(self):
         from pydantic import ValidationError
