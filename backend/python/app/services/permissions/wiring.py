@@ -76,6 +76,20 @@ async def register_scope_generation(config_service: ConfigurationService, logger
     _generation_follower["task"] = spawn_detached(follow_scope_generation(config_service, logger), name="scope-generation")
 
 
+async def stop_scope_generation_follower() -> None:
+    """Cancel the follower started by `register_scope_generation`, before the service closes its configuration service: left running, it
+    reads a closed store every `GENERATION_REFRESH_SECONDS` and logs each failed read until the event loop ends."""
+    import asyncio
+    import contextlib
+
+    task, _generation_follower["task"] = _generation_follower["task"], None
+    if task is None or task.done():
+        return
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
 class _ScopesAtUse:
     """The viewer-scope service of the shadow comparator and the serving planner, on the cache registered *now*: the comparator may be built before
     `register_viewer_scope_version` runs, and a cache captured at construction would stay absent for the life of the process."""

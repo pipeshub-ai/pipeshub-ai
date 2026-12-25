@@ -203,3 +203,58 @@ async def test_a_service_follows_only_when_the_fields_are_on_and_its_generation_
         monkeypatch.setattr("app.services.permissions.generation.init_scope_generation", init)
         await wiring.register_scope_generation(config_service(), log)
         assert started == (["scope-generation"] if follows else []), answer
+
+
+async def test_a_failed_read_answers_the_generation_an_overlapping_refresh_raised_it_to() -> None:
+    """The periodic follower and a sweep round can refresh at once: one raises the process to 2 while the other's read waits, then fails."""
+    import asyncio
+
+    from app.services.permissions.scope_fields import raise_resolved_generation
+
+    a = config_service()
+    assert await start(a, ON) == 1
+    at_gate, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_then_down(*args: object, **kwargs: object) -> list[str]:
+        at_gate.set()
+        await release.wait()
+        raise ConnectionError("config store down")
+
+    a.list_keys_in_directory = slow_then_down  # type: ignore[method-assign]
+    waiting = asyncio.create_task(refresh_scope_generation(a, log))
+    await asyncio.wait_for(at_gate.wait(), 5)
+    assert raise_resolved_generation(2)          # the other refresh
+    release.set()
+    assert await waiting == 2 == current_scope_generation()
+
+
+async def test_stopping_the_follower_cancels_it_and_a_second_stop_is_a_no_op(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each service stops the follower before it closes its configuration service; left running it would read a closed store every interval."""
+    import asyncio
+
+    from app.services.permissions import wiring
+
+    monkeypatch.setattr(wiring, "_generation_follower", {"task": None})
+    a = config_service()
+
+    async def init(config: object, logger: object) -> int:
+        return 1
+
+    monkeypatch.setattr("app.services.permissions.generation.init_scope_generation", init)
+    await wiring.register_scope_generation(a, log)
+    task = wiring._generation_follower["task"]
+    assert task is not None and not task.done()
+    await wiring.stop_scope_generation_follower()
+    assert task.cancelled() and wiring._generation_follower["task"] is None
+    await wiring.stop_scope_generation_follower()
+    await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize("module", ["app/query_main.py", "app/indexing_main.py", "app/connectors_main.py"])
+def test_each_service_stops_the_follower_before_it_closes_its_configuration_service(module: str) -> None:
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / module).read_text()
+    stop = source.find("await stop_scope_generation_follower()")
+    assert stop != -1, module
+    assert stop < source.find("await config_service.close()", stop), module

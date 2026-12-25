@@ -127,7 +127,7 @@ async def refresh_scope_generation(config: ConfigurationService, logger: logging
         stored = await current_generation(config)
     except Exception as exc:
         log_failure(log, "scope_generation.refresh_failed", exc, include_error_text=False, generation=held)
-        return held
+        return current_scope_generation()      # not `held`: an overlapping refresh may have raised it while this read waited
     if raise_resolved_generation(stored):
         log.info("scope_generation.followed", extra={"previous_generation": held, "generation": stored})
     return current_scope_generation()

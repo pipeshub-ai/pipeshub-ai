@@ -1600,6 +1600,13 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
         except Exception as e:
             logger.warning(f"Error shutting down startup services: {error_text(e)}")
 
+        try:
+            from app.services.permissions.wiring import stop_scope_generation_follower
+
+            await stop_scope_generation_follower()
+        except Exception as e:
+            error_class.log_failure(logger, "scope_generation.follower_stop_failed", e, include_error_text=False)
+
         # Close configuration service (stops Redis Pub/Sub subscription)
         try:
             config_service = container.config_service()

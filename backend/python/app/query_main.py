@@ -71,6 +71,7 @@ from app.services.messaging.utils import MessagingUtils
 from app.services.model_identity.principal import service_principal
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
+from app.utils import error_class
 from app.utils.env_flags import (
     AGENT_HARNESS_WORKER_ENABLED,
     env_flag,
@@ -658,6 +659,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info("All message consumers stopped")
     except Exception as e:
         logger.error(f"Error stopping message consumers: {error_text(e)}")
+
+    try:
+        from app.services.permissions.wiring import stop_scope_generation_follower
+
+        await stop_scope_generation_follower()
+    except Exception as e:
+        error_class.log_failure(logger, "scope_generation.follower_stop_failed", e, include_error_text=False)
 
     # Close configuration service (stops Redis Pub/Sub subscription)
     try:
