@@ -290,7 +290,8 @@ async def run_text_step(
         vrids = list(first_copy)
         cap = searcher.exact_cap()
         # A record with text has at least one point, so more records than the cap need no count to rule the exact scan out.
-        if not approximate and len(vrids) <= cap:
+        # The count only picks the ranking path: phrases alone skip it, so it never spends their part of the deadline.
+        if text.about and not approximate and len(vrids) <= cap:
             try:
                 points = await asyncio.wait_for(searcher.count_points(vrids), deadline_seconds)
                 inside = points <= cap

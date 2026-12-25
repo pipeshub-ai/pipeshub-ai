@@ -244,6 +244,18 @@ async def test_a_phrase_is_looked_up_inside_the_matches_whatever_the_ranking_pat
     assert out.contains[0].count == 1 and out.contains[0].complete is (why != "approximate")
 
 
+async def test_phrases_alone_count_no_points_so_a_slow_count_leaves_their_lookups_the_whole_deadline() -> None:
+    class SlowCount(Fake):
+        async def count_points(self, vrids: list[str]) -> int:
+            await asyncio.sleep(10)
+            return 1
+
+    fake = SlowCount(chunks={"a": ["gateway"]})
+    out = await run_text_step(TextPart(phrases=["gateway"]), _matches("a"), fake, limit=10, deadline_seconds=0.5)
+    assert not [c for c in fake.calls if c[0] == "count"]
+    assert out.contains[0].count == 1 and out.contains[0].complete
+
+
 async def test_hidden_chunks_never_change_a_phrase_count_or_its_completeness() -> None:
     """Twins that differ only in records the user cannot read answer the same."""
 
