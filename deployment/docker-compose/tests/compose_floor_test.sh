@@ -51,12 +51,10 @@ echo "$PINNED_SHA256  $BIN" | sha256sum -c --quiet
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-# Every credential a file refuses to render without; the installer generates them.
-for v in SECRET_KEY DOCKER_PROXY_TOKEN REDIS_PASSWORD QDRANT_API_KEY MONGO_PASSWORD KAFKA_PASSWORD NEO4J_PASSWORD \
-  ARANGO_PASSWORD GRAFANA_ADMIN_PASSWORD PG_CONNECTORS_PASSWORD PG_INDEXING_PASSWORD PG_JOBS_PASSWORD PG_KV_PASSWORD \
-  PG_MIGRATE_PASSWORD PG_NODE_PASSWORD PG_QUERY_PASSWORD; do
-  echo "$v=floor-test-$v"
-done >"$TMP/env"
+# A value for every setting a file refuses to render without (`${VAR:?...}`: passwords the installer generates, addresses an
+# overlay needs); the retired file's variable stays unset so that file is still refused.
+grep -ohE '\$\{[A-Z_][A-Z0-9_]*:\?' "$COMPOSE_DIR"/docker-compose*.yml | sed -E 's/^\$\{//; s/:\?$//' | sort -u \
+  | grep -vx PIPESHUB_RETIRED_MONGO_APP_USER_FILE | sed 's/.*/&=floor-test-&/' >"$TMP/env"
 : >"$TMP/pgbackrest.env"
 echo "PGBACKREST_ENV_FILE=$TMP/pgbackrest.env" >>"$TMP/env"
 
@@ -79,7 +77,14 @@ for path in "$COMPOSE_DIR"/docker-compose.*.yml; do
   f="${path##*/}"
   case " $STANDALONE $RETIRED " in
     *" $f "*) ;;
-    *) render "docker-compose.yml + $f, every profile" "$PROFILES" docker-compose.yml "$f" ;;
+    *)
+      # docker-compose.<x>.<y>.yml layers on docker-compose.<y>.yml when that file exists.
+      stem="${f#docker-compose.}"; stem="${stem%.yml}"; parent="docker-compose.${stem##*.}.yml"
+      if [[ "$stem" == *.* && -f "$COMPOSE_DIR/$parent" ]]; then
+        render "docker-compose.yml + $parent + $f, every profile" "$PROFILES" docker-compose.yml "$parent" "$f"
+      else
+        render "docker-compose.yml + $f, every profile" "$PROFILES" docker-compose.yml "$f"
+      fi ;;
   esac
 done
 for f in $STANDALONE; do render "$f" "" "$f"; done
