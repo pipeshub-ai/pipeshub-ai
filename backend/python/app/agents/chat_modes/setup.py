@@ -977,6 +977,10 @@ def _naming_strength(words: set[str]) -> int:
 
 # A word typed as a file name: an extension, or a "-", "_" or "." inside it ("Q3-2024-Board-Pack.pdf", "v2.1").
 _FILE_SHAPED_RE: Final = re.compile(r"\w[-_.]\w")
+# `_QUOTED` with no upper bound: a title given in quotes can be longer than a term.
+_QUOTED_TITLE: Final = re.compile(
+    r"(?<!\w)(?:'([^'\n]{3,})'|\"([^\"\n]{3,})\"|\u2018([^\u2019\n]{3,})\u2019|\u201c([^\u201d\n]{3,})\u201d)(?!\w)"
+)
 _SPAN_EDGES: Final = ".,;:!?()[]\"'\u2018\u2019\u201c\u201d"
 # Reasons that say the request asks for more than one document: an exact name of one of them reads none.
 _TWO_DOCUMENTS: Final = frozenset({"compares", "named_joined", "contained_title_joined"})
@@ -990,7 +994,7 @@ def _exact_records(
     than the longest title."""
     if not titles:
         return set(), set()
-    quoted = {next(group for group in m.groups() if group) for m in _QUOTED.finditer(request)}
+    quoted = {next(group for group in m.groups() if group) for m in _QUOTED_TITLE.finditer(request)}
     typed: set[str] = set()
     words = request.split()
     longest = max(len(title.split()) for title in titles.values())
@@ -1083,22 +1087,28 @@ def _whole_read_decision(
     target, reason = _vetoed_decision(request, records, titles)
     titles = dict(titles or {})
     quoted, typed = _exact_records(request, titles, mimes or {}) if records else (set(), set())
+    # An unquoted name ends where its file-shaped word does, so a title equal to that prefix ("Q3-2024") never replaces
+    # a record the request names more fully ("the Q3-2024 board pack"), however the ranking judged it.
+    kept = {r: t for r, t in titles.items() if r not in _contradicted(request, titles)}
+    fuller = set(_name_matches(request, kept)) - typed or (target not in typed and reason in {"named", "named_off_ranking"})
     if len(quoted) == 1:
         record = quoted.pop()
-    elif not quoted and len(typed) == 1 and not (target not in typed and reason in {"named", "named_off_ranking"}):
-        # An unquoted name ends where its file-shaped word does, so a title equal to that prefix ("Q3-2024") never
-        # replaces the record the request names more fully ("the Q3-2024 board pack").
+    elif not quoted and len(typed) == 1 and not fuller:
         record = typed.pop()
     else:
         return target, reason
-    # The veto can hide a join (an absent second document): the request is judged against every title too. A join is
-    # judged on the words, whichever rule the ranking reached first ("\"HR Policy\" and the travel policy").
-    if {reason, _ranked_decision(request, records, titles)[1]} & _TWO_DOCUMENTS or any(
-        _joined(request, _visible_words(titles[record]), words)
-        for other, words in _name_matches(request, titles).items() if other != record
-    ):
+    if reason in _TWO_DOCUMENTS or _joined_to_another(request, record, titles):
         return target, reason
     return record, "exact_name"
+
+
+def _joined_to_another(request: str, record: str, titles: Mapping[str, str]) -> bool:
+    """Whether the request joins ``record``'s title to another title it names, judged on the words, whichever rule
+    the ranking reached first ("\"HR Policy\" and the travel policy", "the 2024 board pack and HR policy")."""
+    return any(
+        _joined(request, _visible_words(titles[record]), words)
+        for other, words in _name_matches(request, titles).items() if other != record
+    )
 
 
 def _vetoed_decision(
@@ -1113,22 +1123,31 @@ def _vetoed_decision(
         return None, "no_passages"
     titles = dict(titles or {})
     dropped = _contradicted(request, titles)
-    if not dropped or _MULTI_TARGET_RE.search(request):  # a comparison reads none either way; log it as one
-        return _ranked_decision(request, records, titles)
+    whole = _ranked_decision(request, records, titles)
+    # A request for two documents reads none whichever title the veto drops, and a dropped one can be the second.
+    if not dropped or whole[1] in _TWO_DOCUMENTS:
+        return whole
     asked, words = _identifiers(request), _words(_DOTTED_CODE_RE.sub(" ", request))
-    held = [_identifiers(titles.get(r, "")) for r in set(records) - set(dropped)]
-    # Only a dropped title the request also names by another word ("board pack" in "Q3-2023-Board-Pack") is a sign
-    # that the document asked for is that title's sibling; an unrelated one ("Invoice 2023-114") says nothing.
-    siblings = [
-        kinds for record, kinds in dropped.items()
-        if any(_identifier(w) is None for w in _visible_words(_DOTTED_CODE_RE.sub(" ", titles[record])) & words)
-    ]
+
+    def related(record: str) -> bool:
+        # The request names the title by a word that is not an identifier ("board pack" in "Q3-2023-Board-Pack").
+        title_words = _visible_words(_DOTTED_CODE_RE.sub(" ", titles.get(record, "")))
+        return any(_identifier(w) is None for w in title_words & words)
+
+    # A dropped sibling says the document asked for may be absent ("Invoice 2023-114" says nothing), and only a
+    # sibling left can hold its identifier ("HR Policy 2024" holds the year of "the 2024 board pack" and is not it).
+    held = [_identifiers(titles[r]) for r in set(records) - set(dropped) if r in titles and related(r)]
+    siblings = [kinds for record, kinds in dropped.items() if related(record)]
     if any(not any(ids.get(kind, set()) & asked[kind] for ids in held) for kind in set().union(*siblings)):
         return None, "named_absent"
     # The passages stay as retrieved: a dropped record still leads the ranking and counts in the share, so the veto
     # never makes a weakly named or minor record the clear target; it is only never read itself.
     target, reason = _ranked_decision(request, records, {r: t for r, t in titles.items() if r not in dropped})
-    return (None, "unnamed_split") if target in dropped else (target, reason)
+    if target in dropped or (reason == "unnamed_share" and target != whole[0]):
+        # A dropped record is never read, and with its name gone the share rule must not read one it did not.
+        return None, "unnamed_split"
+    # The dropped title can be the second document the request joins to this one.
+    return (None, "named_joined") if target and _joined_to_another(request, target, titles) else (target, reason)
 
 
 def _ranked_decision(

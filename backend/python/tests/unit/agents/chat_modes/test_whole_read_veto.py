@@ -276,6 +276,46 @@ def test_a_dotted_version_contradicts_its_series_other_versions(
     assert _whole_read_decision("Summarize the v2.1 API spec", _order(order), titles) == expected
 
 
+@pytest.mark.parametrize(("request_text", "titles", "order"), [
+    # The veto drops the board pack of another year; the request still asks for two documents.
+    ("Summarize the 2024 board pack and HR policy", {"a": "Board Pack 2023", "b": "HR Policy 2024"}, "6B2A"),
+    ("Summarize the 2024 board pack and HR policy", {"a": "Board Pack 2023", "b": "HR Policy 2024"}, "6A2B"),
+])
+def test_two_documents_joined_read_none_whichever_title_the_veto_drops(
+    request_text: str, titles: dict[str, str], order: str,
+) -> None:
+    assert _whole_read_decision(request_text, _order(order), titles) == (None, "named_joined")
+
+
+def test_an_unquoted_prefix_does_not_win_beside_a_title_the_request_names_more_fully() -> None:
+    titles, order = {"a": "v2.1", "b": "v2.1 Guide"}, _order("9A1B")
+    assert _whole_read_decision("Summarize the v2.1 guide", order, titles) == (None, "named_lead_too_small")
+    assert _whole_read_decision("Summarize v2.1", order, titles) == ("a", "exact_name")
+
+
+def test_a_long_quoted_title_is_given_exactly() -> None:
+    long = "Board Pack Notes for the Annual General Meeting 2024"
+    titles = {"a": f"{long} draft", "b": long}
+    assert _whole_read_decision(f'Summarize "{long}"', _order("9A1B"), titles) == ("b", "exact_name")
+
+
+@pytest.mark.parametrize("request_text", [
+    "Summarize the 2024 board pack", "Summarize Q3-2024-Board-Pack.pdf", "Summarize the third quarter 2024 board pack",
+    'Summarize "Board Pack Notes for the Annual General Meeting 2024"',
+])
+def test_a_title_sharing_only_the_identifier_is_not_the_document_asked_for(request_text: str) -> None:
+    # The 2023 board pack is the asked one's sibling; the 2024 HR policy holds the year and nothing else asked for.
+    titles = {"a": "Board Pack 2023", "b": "HR Policy 2024"}
+    assert _whole_read_decision(request_text, _order("1B9A"), titles) == (None, "named_absent")
+
+
+@pytest.mark.parametrize("request_text", ["Summarize the v2.1 guide", "Summarize v2.1"])
+def test_the_veto_makes_no_share_read_the_rule_without_it_did_not(request_text: str) -> None:
+    # Dropping "Tooling v2 migration" leaves no title named, and the share rule would read the API spec instead.
+    titles = {"a": "API Spec", "b": "Tooling v2 migration"}
+    assert _whole_read_decision(request_text, _order("6A2B"), titles) == (None, "unnamed_split")
+
+
 def test_titles_given_exactly_alike_are_judged_as_alike() -> None:
     titles = {"a": "HR Policy", "b": "HR Policy", "c": "Travel Policy"}
     assert _whole_read_decision('Summarize "HR Policy"', _order("6A2B1C"), titles)[1] != "exact_name"
@@ -305,6 +345,9 @@ GRID_TITLES: list[dict[str, str]] = [
     {"a": "Board Pack 2024", "b": "HR Policy"},
     # A dotted version beside other versions of its series.
     {"a": "API Spec v2.1", "b": "API Spec v2"}, {"a": "API Spec v2.10", "b": "API Spec v2.1"},
+    # A file-shaped prefix beside a fuller title, a second document of another year, and a long quoted title.
+    {"a": "v2.1", "b": "v2.1 Guide"}, {"a": "Board Pack 2023", "b": "HR Policy 2024"},
+    {"a": "Board Pack Notes for the Annual General Meeting 2024 draft", "b": "Board Pack Notes for the Annual General Meeting 2024"},
 ]
 GRID_REQUESTS = [
     FILE, *SPOKEN, "Summarize the board pack", "List every item in the 2023 board pack", "Summarize the v3 API spec",
@@ -314,6 +357,8 @@ GRID_REQUESTS = [
     'Summarize "HR Policy" and the travel policy', 'Summarize "HR Policy Manual" and the Harbourline overview',
     "Summarize the Q3-2024 board pack", "Summarize the 2024-03-12 standup notes", "Summarize the v2.1 API spec",
     "Summarize the 2024 board pack", "Summarize the board pack and what changed since 2023",
+    "Summarize the v2.1 guide", "Summarize v2.1", "Summarize the 2024 board pack and HR policy",
+    'Summarize "Board Pack Notes for the Annual General Meeting 2024"',
 ]
 GRID_ORDERS = {
     2: ["6A2B", "2A6B", "3A3B", "1B9A"], 3: ["5A2B1C", "1C5A2B", "3A3B2C", "2C6A1B"],
