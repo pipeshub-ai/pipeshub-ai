@@ -192,10 +192,14 @@ describe('outbound calls behind a forward proxy', () => {
       HTTPS_PROXY: url,
       NO_PROXY: '.corp.test',
     });
-    expect(seen).to.deep.equal([
+    expect(seen).to.have.length(2);
+    // For a plain-http URL, fetch asks for a tunnel on some Node releases and
+    // forwards the request on others; either way it went to the proxy.
+    expect(seen[0]).to.be.oneOf([
+      'CONNECT fetch.external.test:80',
       'GET http://fetch.external.test/',
-      'GET http://axios.external.test/',
     ]);
+    expect(seen[1]).to.equal('GET http://axios.external.test/');
     // Refused by its own DNS lookup, not by the proxy.
     expect(stdout).to.contain('ENOTFOUND');
     expect(stdout).to.contain('non-public');

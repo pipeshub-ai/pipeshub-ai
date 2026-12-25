@@ -268,7 +268,7 @@ async def _guard_request(
 
 async def _check_proxied_hop(
     request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType, *, public_only: bool,
-    guard: aiohttp.ClientMiddlewareType,
+    operator_hosts: bool, guard: aiohttp.ClientMiddlewareType,
 ) -> aiohttp.ClientResponse:
     """A request sent through HTTP(S)_PROXY names its host to the proxy, so the session's resolver
     never sees it: check that host here, by the endpoint's own rule, on every hop, redirects included.
@@ -279,7 +279,12 @@ async def _check_proxied_hop(
     host = (request.url.host or "").lower().removesuffix(".")
     if request.proxy is not None or host in env_proxy_hosts():
         try:
-            await asyncio.to_thread(check_url_allowed, str(request.url), allow_private=False if public_only else None)
+            if operator_hosts and is_allowed_host(host):
+                await asyncio.to_thread(check_proxied_target, str(request.url))
+            else:
+                await asyncio.to_thread(
+                    check_url_allowed, str(request.url), allow_private=False if public_only else None,
+                )
         except AddressNotAllowedError as e:
             raise UnsafeAddressError(str(e)) from e
     return await guard(request, handler)
@@ -361,7 +366,9 @@ def guarded_session_kwargs(
         # A caller that asks for public addresses while the deployment allows private ones keeps its rule.
         public_only = public_https_only or not operator_hosts or not (allow_private or private_addresses_blocked())
         kwargs["middlewares"] = tuple(
-            functools.partial(_check_proxied_hop, public_only=public_only, guard=guard)
+            functools.partial(
+                _check_proxied_hop, public_only=public_only, operator_hosts=use_operator_hosts, guard=guard,
+            )
             for guard in kwargs["middlewares"]  # type: ignore[attr-defined]
         )
     return kwargs

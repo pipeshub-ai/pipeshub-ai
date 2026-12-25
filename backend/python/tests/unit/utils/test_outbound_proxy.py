@@ -17,6 +17,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -25,6 +26,7 @@ import certifi
 import httpx
 import pytest
 import yaml
+from botocore.config import Config
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -381,6 +383,26 @@ def test_allowed_private_addresses_go_to_the_proxy(proxy: _Proxy) -> None:
     url = "http://intranet.external.test/"
     assert _guarded(proxy, [(url, TEAM)]) == ["ok"]
     assert proxy.seen == [_sent(url)]
+
+
+@pytest.mark.parametrize("target", ["http://intranet.external.test/", "http://10.0.0.5/"])
+def test_a_host_the_operator_listed_keeps_its_exception_behind_the_proxy(proxy: _Proxy, target: str) -> None:
+    host = target.split("/")[2]
+    team, personal = _guarded(
+        proxy, [(target, BLOCKED), (target, PERSONAL)],
+        PIPESHUB_BLOCK_PRIVATE_ADDRESSES="true",
+        WEB_CONNECTOR_ALLOWED_HOSTS=f"{host},169.254.169.254,metadata.external.test",
+    )
+    assert team == "ok"
+    assert personal.startswith("error")
+    assert proxy.seen == [_sent(target)]
+
+
+@pytest.mark.parametrize("target", ["http://169.254.169.254/", "http://metadata.external.test/"])
+def test_listing_a_metadata_address_does_not_open_it_behind_the_proxy(proxy: _Proxy, target: str) -> None:
+    answer = _guarded(proxy, [(target, BLOCKED)], WEB_CONNECTOR_ALLOWED_HOSTS=target.split("/")[2])[0]
+    assert answer.startswith("error")
+    assert proxy.seen == []
 
 
 @pytest.mark.parametrize("listed", [False, True])
@@ -882,6 +904,59 @@ def test_bedrock_with_an_empty_endpoint_leaves_the_lookup_to_the_proxy(behind_pr
     assert behind_proxy.seen
 
 
+@pytest.fixture
+def hanging_dns(behind_proxy: _Proxy, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
+    """Lookups of *.slow.test do not answer until the test is over."""
+    release, lookup = threading.Event(), socket.getaddrinfo
+
+    def hang(host, *args, **kwargs):  # noqa: ANN202
+        if (host.decode() if isinstance(host, bytes) else str(host)).endswith(".slow.test"):
+            release.wait(20)
+        return lookup(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", hang)
+    yield behind_proxy
+    release.set()
+
+
+@pytest.mark.parametrize("listed", [False, True])
+@pytest.mark.parametrize("blocking", [False, True])
+async def test_a_hanging_lookup_counts_as_no_answer_after_the_connect_timeout(
+    hanging_dns: _Proxy, monkeypatch: pytest.MonkeyPatch, blocking: bool, listed: bool,
+) -> None:
+    url = "http://model.slow.test/v1"
+    if listed:
+        monkeypatch.setenv("PIPESHUB_PROXY_ALLOWED_HOSTS", "model.slow.test")
+    started = time.monotonic()
+    try:
+        if blocking:
+            client = httpx.Client(timeout=0.5)
+            guard_httpx_client(client, url)
+            answer = client.get(url).text
+        else:
+            async with guarded_async_client(url, timeout=0.5) as client:
+                answer = (await client.get(url)).text
+    except httpx.ConnectError as e:
+        answer = f"error: {e}"
+    assert time.monotonic() - started < 10
+    assert answer == "ok" if listed else "can't be looked up" in answer
+    assert hanging_dns.seen == ([f"GET {url} HTTP/1.1"] if listed else [])
+
+
+def test_bedrock_does_not_wait_for_a_hanging_lookup(hanging_dns: _Proxy) -> None:
+    url = "http://model.slow.test"
+    client = boto3.client(
+        "bedrock-runtime", region_name="us-east-1", endpoint_url=url,
+        aws_access_key_id="test", aws_secret_access_key="test", config=Config(connect_timeout=0.5),
+    )
+    guard_botocore_client(client, url)
+    started = time.monotonic()
+    with pytest.raises(EndpointRefused, match="can't be looked up"):
+        client.invoke_model(modelId="m", body=b"{}")
+    assert time.monotonic() - started < 10
+    assert hanging_dns.seen == []
+
+
 # --- cloud credential lookups ---------------------------------------------------------------------------
 
 _METADATA_URLS = (
@@ -979,6 +1054,17 @@ def test_a_librarys_own_ca_bundle_keeps_what_it_trusts(tmp_path: Path) -> None:
     assert out["CURL_CA_BUNDLE"] == out["SSL_CERT_FILE"]
     # A second process start changes nothing more.
     assert "REQUESTS_CA_BUNDLE" not in settings({"PIPESHUB_CA_CERT_FILE": str(ca), **out})
+
+
+def test_requests_keeps_what_curls_variable_made_it_trust(tmp_path: Path) -> None:
+    """requests reads CURL_CA_BUNDLE only while REQUESTS_CA_BUNDLE, which gets set here, is not."""
+    ca, _, _ = _certificates(tmp_path)
+    (tmp_path / "curl").mkdir()
+    curls, _, _ = _certificates(tmp_path / "curl")
+    out = settings({"PIPESHUB_CA_CERT_FILE": str(ca), "CURL_CA_BUNDLE": str(curls)})
+    for name in ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+        merged = Path(out[name]).read_text()
+        assert ca.read_text().strip() in merged and curls.read_text().strip() in merged, name
 
 
 def test_an_unreadable_library_bundle_does_not_stop_the_start(tmp_path: Path, caplog) -> None:

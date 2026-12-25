@@ -24,6 +24,7 @@ import ipaddress
 import os
 import re
 import socket
+import threading
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlsplit
@@ -258,6 +259,25 @@ def _is_this_server(host: str, infos: list[tuple[Any, ...]] | None) -> bool:
     return any((getattr(ip, "ipv4_mapped", None) or ip).is_loopback for ip in addresses)
 
 
+def _lookup_within(host: str, seconds: float | None) -> list[tuple[Any, ...]] | None:
+    """This server's lookup of *host*; None when it has no answer within *seconds* (None: no limit)."""
+    found: list[list[tuple[Any, ...]]] = []
+
+    def resolve() -> None:
+        with contextlib.suppress(OSError, UnicodeError):
+            found.append(socket.getaddrinfo(host, None, type=socket.SOCK_STREAM))
+
+    # getaddrinfo cannot be interrupted: a daemon thread is left behind rather than waited for.
+    worker = threading.Thread(target=resolve, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    return found[0] if found else None
+
+
+def _connect_timeout(request: httpx.Request) -> float | None:
+    return request.extensions.get("timeout", {}).get("connect")
+
+
 def _refuse(request: httpx.Request, reason: str | None) -> None:
     if reason is not None:
         logger.warning("Refused to send a model request through the proxy: %s", reason)
@@ -278,7 +298,7 @@ def _check_proxied_requests(client: httpx.Client | httpx.AsyncClient, endpoint: 
                 return
             host, infos = request.url.host, None
             if literal_ip(host) is None:
-                with contextlib.suppress(OSError, UnicodeError):
+                with anyio.move_on_after(_connect_timeout(request)), contextlib.suppress(OSError, UnicodeError):
                     infos = await anyio.getaddrinfo(host, None, type=socket.SOCK_STREAM)
             _refuse(request, _refusal_behind_proxy(host, infos, allow_private=allow_private, typed=typed))
             if _is_this_server(host, infos):
@@ -290,8 +310,7 @@ def _check_proxied_requests(client: httpx.Client | httpx.AsyncClient, endpoint: 
                 return
             host, infos = request.url.host, None
             if literal_ip(host) is None:
-                with contextlib.suppress(OSError, UnicodeError):
-                    infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+                infos = _lookup_within(host, _connect_timeout(request))
             _refuse(request, _refusal_behind_proxy(host, infos, allow_private=allow_private, typed=typed))
             if _is_this_server(host, infos):
                 _mount_direct(client, request.url)
@@ -466,8 +485,7 @@ def guard_botocore_client(client: Any, endpoint: str | None) -> None:  # noqa: A
             return
         host, infos = urlsplit(request.url).hostname or "", None
         if literal_ip(host) is None:
-            with contextlib.suppress(OSError, UnicodeError):
-                infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            infos = _lookup_within(host, client.meta.config.connect_timeout)
         reason = _refusal_behind_proxy(
             host, infos, allow_private=private_allowed_for(endpoint), typed=bool(endpoint),
         )

@@ -39,6 +39,7 @@ class _GuardedAIOHTTPSession(AIOHTTPSession):
         self._middleware = functools.partial(
             _check_proxied_hop,
             public_only=not operator_hosts,
+            operator_hosts=operator_hosts,
             guard=functools.partial(_guard_request, allow_private=allow_private, operator_hosts=operator_hosts),
         )
 

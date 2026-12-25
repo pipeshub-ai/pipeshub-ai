@@ -298,7 +298,10 @@ def settings(env: MutableMapping[str, str]) -> dict[str, str]:
         extra = env.get("NODE_EXTRA_CA_CERTS")
         out["NODE_EXTRA_CA_CERTS"] = _with_ca(extra, custom) if extra else ca_file
         # A library's own CA setting keeps what it already trusts.
-        out.update({alias: _added_to(alias, env.get(alias), custom, bundle) for alias in _CA_ALIASES})
+        own = {alias: env.get(alias) for alias in _CA_ALIASES}
+        # requests reads CURL_CA_BUNDLE only while REQUESTS_CA_BUNDLE, set here, is not.
+        own["REQUESTS_CA_BUNDLE"] = own["REQUESTS_CA_BUNDLE"] or own["CURL_CA_BUNDLE"]
+        out.update({alias: _added_to(alias, own[alias], custom, bundle) for alias in _CA_ALIASES})
 
     if managed(env):
         out.update(_managed_proxies(env))

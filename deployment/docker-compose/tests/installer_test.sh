@@ -1822,6 +1822,7 @@ done
 
 echo "== In-tree installer: custom CA certificates (real functions + guards) =="
 eval "$(extract_fn collect_ca_certs "$INNER_INSTALLER")"
+eval "$(extract_fn stack_has_parsing "$INNER_INSTALLER")"
 eval "$(extract_fn write_ca_compose_file "$INNER_INSTALLER")"
 eval "$(extract_fn build_ca_bundle "$INNER_INSTALLER")"
 eval "$(extract_fn ca_bundle_is_current "$INNER_INSTALLER")"
@@ -1856,6 +1857,14 @@ eval "$(grep -E '^CA_BUNDLE_PY=' "$INNER_INSTALLER")"
   check "compose sets REQUESTS_CA_BUNDLE to the bundle" "$compose" "REQUESTS_CA_BUNDLE=/etc/pipeshub/certs/ca-bundle.pem"
   check "compose gives Node only the extra CAs" "$compose" "NODE_EXTRA_CA_CERTS=/etc/pipeshub/certs/custom-ca.pem"
   check "compose mounts the certs read-only" "$compose" "./certs:/etc/pipeshub/certs:ro"
+  [[ "$compose" == *$'\n  parsing:'* ]] && fail "compose names no parsing service without one" \
+    || pass "compose names no parsing service without one"
+  BASE_COMPOSE_FILES=(-f "$COMPOSE_DIR/docker-compose.yml" -f "$COMPOSE_DIR/docker-compose.parsing.yml")
+  write_ca_compose_file "$d/compose.ca.yml"
+  parsing="$(sed -n '/^  parsing:$/,$p' "$d/compose.ca.yml")"
+  check "the parsing service gets the bundle too" "$parsing" "SSL_CERT_FILE=/etc/pipeshub/certs/ca-bundle.pem"
+  check "the parsing service gets the certs mounted" "$parsing" "./certs:/etc/pipeshub/certs:ro"
+  unset BASE_COMPOSE_FILES
 
   cp "$d/out.pem" "$d/custom-ca.pem"
   # The image prints its public CAs, then the custom ones it was handed on stdin.

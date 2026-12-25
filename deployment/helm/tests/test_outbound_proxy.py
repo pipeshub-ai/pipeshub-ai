@@ -64,6 +64,12 @@ class OutboundProxy(unittest.TestCase):
             volume = next(v for v in pod["volumes"] if v["name"] == "outbound-ca")
             self.assertEqual(volume["configMap"]["name"], "corp-ca")
 
+    def test_names_stay_strings_and_a_missing_key_means_ca_crt(self) -> None:
+        # An upgrade that reuses its stored values gets none of the defaults added since.
+        for pod, _ in app_containers("--set-string", "caBundle.configMapName=1234", "--set", "caBundle.key=null"):
+            volume = next(v for v in pod["volumes"] if v["name"] == "outbound-ca")
+            self.assertEqual(volume["configMap"], {"name": "1234", "items": [{"key": "ca.crt", "path": "ca.crt"}]})
+
 
 if __name__ == "__main__":
     unittest.main()
