@@ -340,8 +340,9 @@ class Tx:
         if self.owed is not None:
             (back, values), self.owed = self.owed, None
             await self._run("execute", back, *values, internal=True)
-        if not internal and (hook := self._db.graph_write_hook) is not None and text.graph_dml:
-            hook(self, sql)  # may refuse (strict mode): before the statement runs
+        # the hook may refuse (strict mode): before the statement runs. False: a writer the kg does not project, whose unit is
+        # projected only when the capture trigger marked it (kg.wrote)
+        if not internal and (hook := self._db.graph_write_hook) is not None and text.graph_dml and hook(self, sql) is not False:
             self.kg_dirty = True
         catalog.record(sql, args)
         site = text.site
@@ -657,7 +658,7 @@ class KernelDB:
         self.login: login_check.LoginCheck | None = None
         self.profile_epoch: int | None = None
         # set by app.services.graph_db.postgres.kg.flush.install: asked before a statement that writes the graph, and awaited before COMMIT of every write unit
-        self.graph_write_hook: Callable[[Tx, str], None] | None = None
+        self.graph_write_hook: Callable[[Tx, str], bool | None] | None = None
         self.pre_commit_hook: Callable[[Tx], Awaitable[None]] | None = None
 
     # ---- lifecycle ---------------------------------------------------------------------------------------------

@@ -5,7 +5,7 @@ Production-ready Helm chart for deploying PipesHub-AI with optional enterprise f
 ## Prerequisites
 
 - Kubernetes 1.24+
-- Helm 3.11+
+- Helm 3.11+ (3.14+ for upgrade commands that use `--reset-then-reuse-values`)
 - (Optional) External Secrets Operator for `secretManagement.externalSecrets`
 - An open-file limit of at least 64000 for containers on the nodes that run the data stores. Kubernetes has no
   per-pod setting: a container gets the limit of the node's container runtime (`LimitNOFILE` of containerd's
@@ -39,6 +39,18 @@ MongoDB and Redis are vendored in `deployment/helm/vendor`. This packages those 
 helm dependency build ./deployment/helm/pipeshub-ai
 ```
 
+### Released images: set `image.capabilities=none`
+
+The chart's default `image.capabilities` describes an image built from this source tree. No image published up to 1.3.0
+(`slim`, `latest` and the version tags) carries the `ai.pipeshub.capabilities` label, and none of them reads
+`SECRET_KEY_FILE`, which the chart sends by default in place of `SECRET_KEY`. The commands below therefore set
+`image.capabilities=none`: the key reaches the app as an environment variable, code runs through a Docker daemon beside
+the app pod instead of the sandbox broker (where `config.sandboxMode` uses one), and the agent harness is off. Leave
+the flag out only for an image whose label lists the capabilities (see [Production Checklist](#production-checklist)).
+
+Under `hardened`, also set `securityContext.readOnlyRootFilesystem=false`, because releases up to 1.3.0 write a log
+file under `/app` at start.
+
 ### 2a. Local (single replica)
 
 > The release name below (`pipeshub-ai`) is intentional: it matches the chart
@@ -52,6 +64,8 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --namespace pipeshub-local --create-namespace \
   -f ./deployment/helm/pipeshub-ai/values-local.yaml \
   --set hardened=true \
+  --set image.capabilities=none \
+  --set securityContext.readOnlyRootFilesystem=false \
   --set secretKey="$(openssl rand -hex 32)" \
   --set mongodb.auth.rootPassword="change-me" \
   --set redis.auth.password="change-me" \
@@ -105,19 +119,21 @@ loading + Helm install in one go:
 
 ```bash
 # Defaults: cluster=pipeshub, namespace=pipeshub-local, image=pipeshubai/pipeshub-ai:slim
+EXTRA_HELM_ARGS="--set image.capabilities=none" \
 ./deployment/helm/local-setup-kind-cluster.sh
 
 # Override image / namespace / preset via env vars:
 APP_IMAGE=pipeshubai/pipeshub-ai:latest \
 NAMESPACE=pipeshub-dev \
+EXTRA_HELM_ARGS="--set image.capabilities=none" \
 ./deployment/helm/local-setup-kind-cluster.sh
 
 # Layer custom overrides on top of values-local.yaml:
-EXTRA_HELM_ARGS="-f my-overrides.yaml --set neo4j.enabled=false" \
+EXTRA_HELM_ARGS="-f my-overrides.yaml --set neo4j.enabled=false --set image.capabilities=none" \
 ./deployment/helm/local-setup-kind-cluster.sh
 
 # Wipe namespace + PVCs and reinstall from scratch:
-FORCE_FRESH=1 ./deployment/helm/local-setup-kind-cluster.sh
+EXTRA_HELM_ARGS="--set image.capabilities=none" FORCE_FRESH=1 ./deployment/helm/local-setup-kind-cluster.sh
 ```
 
 Re-running the bootstrap script **reuses existing secrets** when the release is already installed, so MongoDB/Neo4j PVC passwords stay in sync. Use `FORCE_FRESH=1` only when you want a clean slate.
@@ -138,14 +154,27 @@ Query (8000), indexing (8091), embedding (8002), and docling (8081) run inside t
 
 ### 2b. Cloud (HA)
 
+`values-cloud.yaml` is for a cluster that has no preset of its own. Amazon EKS, and any other cluster that has one under
+[Configuration presets](#configuration-presets), uses that preset and its guide instead.
+
+Set three variables for your cluster first: a block storage class for the data stores, a `ReadWriteMany` storage class
+for the shared app volume, and your ingress class.
+
 ```bash
+BLOCK_CLASS=longhorn
+RWX_CLASS=rook-cephfs
+INGRESS_CLASS=nginx
+
 helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --namespace pipeshub --create-namespace \
   -f ./deployment/helm/pipeshub-ai/values-cloud.yaml \
   --set hardened=true \
-  --set global.storageClass=<block-class> \
-  --set persistence.storageClass=<rwx-class> \
-  --set ingress.className=<alb|gce|nginx> \
+  --set image.capabilities=none \
+  --set securityContext.readOnlyRootFilesystem=false \
+  --set sandbox.dind.enabled=true \
+  --set global.storageClass="$BLOCK_CLASS" \
+  --set persistence.storageClass="$RWX_CLASS" \
+  --set ingress.className="$INGRESS_CLASS" \
   --set 'ingress.hosts[0].host=pipeshub.example.com' \
   --set 'ingress.hosts[0].paths[0].path=/' \
   --set 'ingress.hosts[0].paths[0].pathType=Prefix' \
@@ -160,6 +189,12 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set "mongodb.auth.passwords[0]=..." \
   --set "mongodb.auth.databases[0]=pipeshub"
 ```
+
+`sandbox.dind.enabled=true` runs a Docker daemon for code execution in a **privileged** container. If your cluster does
+not allow that, use `--set config.sandboxMode=off` in its place to turn code execution off.
+
+The `$(openssl ...)` values above are for the first install. Save the `secretKey` and the passwords: every later
+`helm upgrade` must pass the same `secretKey`, or what is already stored cannot be decrypted.
 
 The ingress template defaults `serviceName` to the chart's rendered Service
 name and `port` to `3001`, so you do not need to override either unless you
@@ -181,7 +216,8 @@ Only **port 3001** (UI + Node API) is exposed via the Ingress by default. Query 
 
 If you don't use OAuth/webhooks, omit `config.connectorPublicBackend` entirely — it's optional and only consumed when something external needs to call port 8088.
 
-Provider-specific values for the storage classes:
+Provider-specific values for the storage classes. A provider that has its own preset under
+[Configuration presets](#configuration-presets) takes its classes from that preset.
 
 | Provider | `global.storageClass` (block, stateful pods) | `persistence.storageClass` (RWX, shared app PVC) |
 |----------|----------------------------------------------|--------------------------------------------------|
@@ -471,6 +507,9 @@ The first upgrade to this chart fails until you set a new key. Releases on
 your secret store as described at the end of this section. Qdrant stores no data under the key; it only checks it on each
 request, so collections stay readable after the change.
 
+The commands below use `--reset-then-reuse-values` (Helm 3.14 or later). On an older Helm, pass your values files and
+`--set` flags instead.
+
 In inline mode, both the Qdrant StatefulSet and the app Deployment carry a
 `checksum/qdrant-api-key` annotation, so changing the key restarts both. Until
 both have restarted, requests made with the old key to a pod that has the new
@@ -487,12 +526,12 @@ kubectl wait --for=delete pod -n <namespace> --timeout=10m \
   -l app.kubernetes.io/instance=pipeshub-ai,app.kubernetes.io/component=main
 
 # 2. Qdrant restarted on the new key, app still stopped
-helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai --reuse-values \
+helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai --reset-then-reuse-values \
   --set qdrant.apiKey="$KEY" --set replicaCount=0
 kubectl rollout status statefulset/pipeshub-ai-qdrant -n <namespace>
 
 # 3. App back, with your usual replicaCount
-helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai --reuse-values \
+helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai --reset-then-reuse-values \
   --set replicaCount=<n>
 ```
 
@@ -767,33 +806,97 @@ memory report and the layout autotuner (`docs/deployment/vector-storage-autotune
 - `existingSecrets`: reference pre-created Kubernetes Secret names
 - `externalSecrets`: use External Secrets Operator to create target secret
 
+### What the bundled MongoDB and Redis need
+
+With `existingSecrets` or `externalSecrets` the app reads its passwords from your Secret. The bundled MongoDB and Redis
+charts do not unless you tell them: each would create a Secret of its own with a random password, and the app could not
+sign in. Set `mongodb.auth.existingSecret` and `redis.auth.existingSecret` to the Secret the app reads. Neo4j and Qdrant
+are run by this chart and read that Secret already, as do the chart's own MongoDB and Redis (`mongodb.builtin`,
+`redis.builtin`).
+
+That Secret then needs these keys:
+
+| Key | Value |
+| --- | --- |
+| `secret-key` | `openssl rand -hex 32` |
+| `mongodb-username` | `root` |
+| `mongodb-password`, `mongodb-root-password` | the same password under both names (hex: it goes into the connection URI unescaped) |
+| `mongodb-replica-set-key` | `openssl rand -hex 32` |
+| `redis-password` | `openssl rand -hex 24` |
+| `neo4j-password` | `openssl rand -hex 24` |
+| `qdrant-api-key` | `openssl rand -hex 32`; the chart does not check its value |
+| `docker-proxy-token` | `openssl rand -hex 32` (code runs through Docker beside the app pod) |
+| `sandbox-broker-component-key`, `docker-proxy-broker-token` | `openssl rand -base64 32` and `openssl rand -hex 32` (sandbox broker) |
+
+Both examples below are a new install on the [cloud preset](#2b-cloud-ha), with `BLOCK_CLASS`, `RWX_CLASS` and
+`INGRESS_CLASS` set as there. Add the ingress host and URL flags from that command.
+
 ### Existing Secrets Example
 
 ```bash
-helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
-  --set secretManagement.existingSecrets.enabled=true \
-  --set secretManagement.existingSecrets.appSecretName="pipeshub-secrets" \
-  --set secretManagement.existingSecrets.mongodbSecretName="pipeshub-secrets" \
-  --set secretManagement.existingSecrets.redisSecretName="pipeshub-secrets" \
-  --set secretManagement.existingSecrets.neo4jSecretName="pipeshub-secrets" \
-  --set secretManagement.existingSecrets.qdrantSecretName="pipeshub-secrets"
-```
+kubectl create namespace pipeshub
+MONGO_PASSWORD="$(openssl rand -hex 24)"
+kubectl create secret generic pipeshub-secrets -n pipeshub \
+  --from-literal=secret-key="$(openssl rand -hex 32)" \
+  --from-literal=mongodb-username=root \
+  --from-literal=mongodb-password="$MONGO_PASSWORD" \
+  --from-literal=mongodb-root-password="$MONGO_PASSWORD" \
+  --from-literal=mongodb-replica-set-key="$(openssl rand -hex 32)" \
+  --from-literal=redis-password="$(openssl rand -hex 24)" \
+  --from-literal=neo4j-password="$(openssl rand -hex 24)" \
+  --from-literal=qdrant-api-key="$(openssl rand -hex 32)" \
+  --from-literal=docker-proxy-token="$(openssl rand -hex 32)" \
+  --from-literal=sandbox-broker-component-key="$(openssl rand -base64 32)" \
+  --from-literal=docker-proxy-broker-token="$(openssl rand -hex 32)"
 
-The Secret must hold a random `qdrant-api-key` (for example
-`openssl rand -hex 32`). The chart does not check its value.
+helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
+  --namespace pipeshub \
+  -f ./deployment/helm/pipeshub-ai/values-cloud.yaml \
+  --set hardened=true \
+  --set image.capabilities=none \
+  --set securityContext.readOnlyRootFilesystem=false \
+  --set sandbox.dind.enabled=true \
+  --set global.storageClass="$BLOCK_CLASS" \
+  --set persistence.storageClass="$RWX_CLASS" \
+  --set ingress.className="$INGRESS_CLASS" \
+  --set secretManagement.existingSecrets.enabled=true \
+  --set secretManagement.existingSecrets.appSecretName=pipeshub-secrets \
+  --set mongodb.auth.existingSecret=pipeshub-secrets \
+  --set redis.auth.existingSecret=pipeshub-secrets
+```
 
 ### External Secrets Example
 
+The operator writes the keys above into `<release fullname>-secrets` (`pipeshub-ai-secrets` here), and MongoDB and
+Redis are pointed at it. Leave `targetSecretName` unset: MongoDB, Redis and Neo4j credentials are read from that
+default name.
+
 ```bash
 helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
+  --namespace pipeshub --create-namespace \
+  -f ./deployment/helm/pipeshub-ai/values-cloud.yaml \
+  --set hardened=true \
+  --set image.capabilities=none \
+  --set securityContext.readOnlyRootFilesystem=false \
+  --set sandbox.dind.enabled=true \
+  --set global.storageClass="$BLOCK_CLASS" \
+  --set persistence.storageClass="$RWX_CLASS" \
+  --set ingress.className="$INGRESS_CLASS" \
   --set secretManagement.externalSecrets.enabled=true \
   --set secretManagement.externalSecrets.secretStoreRef.name="cluster-secrets" \
   --set secretManagement.externalSecrets.remoteRefs.secretKey="pipeshub/secret-key" \
   --set secretManagement.externalSecrets.remoteRefs.mongodbUsername="pipeshub/mongodb/username" \
   --set secretManagement.externalSecrets.remoteRefs.mongodbPassword="pipeshub/mongodb/password" \
+  --set secretManagement.externalSecrets.extraRemoteRefs.mongodb-root-password="pipeshub/mongodb/password" \
+  --set secretManagement.externalSecrets.extraRemoteRefs.mongodb-replica-set-key="pipeshub/mongodb/replica-set-key" \
   --set secretManagement.externalSecrets.remoteRefs.redisPassword="pipeshub/redis/password" \
   --set secretManagement.externalSecrets.remoteRefs.neo4jPassword="pipeshub/neo4j/password" \
-  --set secretManagement.externalSecrets.remoteRefs.qdrantApiKey="pipeshub/qdrant/api-key"
+  --set secretManagement.externalSecrets.remoteRefs.qdrantApiKey="pipeshub/qdrant/api-key" \
+  --set secretManagement.externalSecrets.remoteRefs.dockerProxyToken="pipeshub/docker-proxy/token" \
+  --set secretManagement.externalSecrets.remoteRefs.sandboxBrokerComponentKey="pipeshub/sandbox-broker/component-key" \
+  --set secretManagement.externalSecrets.remoteRefs.dockerProxyBrokerToken="pipeshub/sandbox-broker/docker-proxy-token" \
+  --set mongodb.auth.existingSecret=pipeshub-ai-secrets \
+  --set redis.auth.existingSecret=pipeshub-ai-secrets
 ```
 
 ## Coding sandbox
@@ -1051,10 +1154,10 @@ sets one of the two choices above, for example:
 
 ```bash
 # Network policy on, on a CNI that enforces it (Calico, Cilium, the EKS or GKE policy engines):
-helm upgrade $REL . -n $NS --reuse-values \
+helm upgrade $REL . -n $NS --reset-then-reuse-values \
   --set parsing.podCidrs=10.244.0.0/16 --set networkPolicy.enabled=true
 # Or, only on a network where every peer that can reach the API is trusted:
-helm upgrade $REL . -n $NS --reuse-values --set config.internalRoutesPublicAccess=log
+helm upgrade $REL . -n $NS --reset-then-reuse-values --set config.internalRoutesPublicAccess=log
 ```
 
 A `values-local.yaml` release with `hardened=true` needs nothing new, unless the
@@ -1283,6 +1386,64 @@ Node serves its event-loop utilization on the container port named `node-metrics
 
 **Agent harness metrics.** Node's merged harness route (its own counters such as `pipeshub_auth_attempts_total`, the gateways', the sandbox broker's and the run store's gauges; the alert rules in `deployment/monitoring/prometheus/agent-harness.rules.yml`) listens only on the pod's loopback (`config.agentHarnessInternalPort`) and takes a scrape credential Node rotates, so no Prometheus outside the pod can read it. Set `metrics.harness.enabled=true` and `metrics.harness.remoteWrite.url` (a Prometheus started with `--web.enable-remote-write-receiver`, or any remote-write receiver): each pod then runs a Prometheus agent that scrapes its own Node with the credential Node writes to a memory-backed volume only the two containers share, and remote-writes every series with `pod` and `namespace` labels. Replicas are separate series: the rules add counters with `sum` and read gauges with `max`, which is right for both per-pod and shared series (the sandbox broker and the run store appear once per pod). With NetworkPolicy on and an in-cluster receiver, list it in `metrics.harness.remoteWrite.peers` (and `remoteWrite.port`); `remoteWrite.bearerTokenSecret` names a Secret key for a receiver that wants a token. Design: ADR-OPS-05.
 
+## Uninstalling
+
+**`helm uninstall` removes the encryption key and the app volume.** It deletes:
+
+- the Secret `<release fullname>-secrets`, which holds `secretKey` and the passwords (inline mode). With
+  `externalSecrets` the Secret goes with its `ExternalSecret`, and the values in your secret store stay. A Secret you
+  created yourself (`existingSecrets`) stays.
+- the bundled MongoDB's own Secret `<release name>-mongodb`, unless `mongodb.auth.existingSecret` names one of yours.
+- the app volume claim `<release fullname>`, with the files kept by Local storage. Whether the disk behind it survives
+  depends on the storage class's reclaim policy.
+- the volume claims of ArangoDB and etcd, when those are enabled, and of a standalone MongoDB from the bundled chart.
+  Their data goes the same way, so back those up as well.
+
+The volumes of the databases run as StatefulSets stay. What is stored in them can only be read with the same
+`secretKey`, and they still expect the same passwords. So save the Secrets first, and back up the app volume if you use
+Local storage.
+
+The command below saves `pipeshub-ai-secrets` (the encryption key and the passwords the app uses) and, where it exists,
+`pipeshub-ai-mongodb` (the bundled MongoDB's user password and replica set key). It uninstalls only if the saved file
+holds the key. With `existingSecrets` under a name of your own, use the [steps below](#uninstall-with-your-own-secrets).
+
+```bash
+NAMESPACE=pipeshub
+BACKUP="$(mktemp "pipeshub-secrets-$(date +%Y%m%d-%H%M%S)-XXXXXX")" \
+  && kubectl get secret pipeshub-ai-secrets pipeshub-ai-mongodb --ignore-not-found -n "$NAMESPACE" -o yaml >| "$BACKUP" \
+  && grep -q ' secret-key: [A-Za-z0-9+/]' "$BACKUP" \
+  && { grep -q '^ *name: pipeshub-ai-mongodb$' "$BACKUP" || echo "pipeshub-ai-mongodb was not found and is not in the backup."; } \
+  && helm uninstall pipeshub-ai -n "$NAMESPACE" \
+  || echo "Check the messages above: the key was not saved, or the uninstall failed."
+```
+
+Keep the file somewhere safe. To reinstall on the same volumes, pass the saved values again. Each one is base64 in the
+file, for example `secretKey`:
+
+```bash
+grep ' secret-key:' "$BACKUP" | awk '{print $2}' | base64 -d
+```
+
+### Uninstall with your own Secrets
+
+Your Secrets stay, and the command above stops without uninstalling. The bundled MongoDB may still have a Secret that
+the release made, which `helm uninstall` deletes. Look for it:
+
+```bash
+kubectl get secret pipeshub-ai-mongodb -n pipeshub
+```
+
+If it is not found, run `helm uninstall pipeshub-ai -n pipeshub`. If it is there, this saves it and then uninstalls:
+
+```bash
+NAMESPACE=pipeshub
+BACKUP="$(mktemp "pipeshub-mongodb-$(date +%Y%m%d-%H%M%S)-XXXXXX")" \
+  && kubectl get secret pipeshub-ai-mongodb -n "$NAMESPACE" -o yaml >| "$BACKUP" \
+  && grep -q ' mongodb-root-password: [A-Za-z0-9+/]' "$BACKUP" \
+  && helm uninstall pipeshub-ai -n "$NAMESPACE" \
+  || echo "Check the messages above: the Secret was not saved, or the uninstall failed."
+```
+
 ## Validation
 
 ```bash
@@ -1317,9 +1478,10 @@ SMOKE_VARIANT=arangodb-redis bash deployment/helm/tests/kind_smoke.sh
 
 - Set all passwords, `secretKey` and `qdrant.apiKey` securely. The app reads `secretKey` from a file in a Secret
   volume (`secretKeyAsFile: true`, the default; ADR-KEY-02 D8), so it is not in the pod's environment
-- Running an app image other than this chart's own: set `image.capabilities` to its `ai.pipeshub.capabilities` label
+- Set `image.capabilities` to the `ai.pipeshub.capabilities` label of the image you run
   (`docker image inspect <image> --format '{{ index .Config.Labels "ai.pipeshub.capabilities" }}'`), or `none` for an
-  image older than the label. The chart then renders only what that image runs: without `secret-key-file` the key is
+  image without the label, which includes every image published up to 1.3.0 (under `hardened`, those releases also need
+  `securityContext.readOnlyRootFilesystem=false`: they write a log file under `/app` at start). The chart then renders only what that image runs: without `secret-key-file` the key is
   an environment variable, without `sandbox-broker` code runs on `docker` (and `config.sandboxMode=broker` is
   refused), and without `agent-harness` the harness is off
 - Configure ingress/TLS
