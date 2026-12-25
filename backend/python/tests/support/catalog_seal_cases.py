@@ -374,6 +374,31 @@ async def a_save_whose_successor_is_already_marked_returns(config: Any, org: str
     assert {d.key for d in await GenerationalCatalogStore(config).load(org)} == {f"{SCOPE}/{f}" for f in "abc"}
 
 
+async def a_heal_that_stops_before_its_seal_keeps_the_scope_refused(config: Any, org: str) -> None:  # noqa: ANN401
+    """A save healing a rolled-back scope publishes, then dies before its seal is marked. The scope stays refused (the
+    pointer keeps the mark the v1 write broke) rather than reading as a scope never sealed, so a v1 write in that gap
+    is still seen: the next save logs it, raises the epochs again and seals."""
+    await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b"))
+    await v1_build(config).save_scope(org, SCOPE, frozen_defs("a"))
+    hooked = Hooked(config)
+
+    async def dies(key: str) -> None:
+        raise ConnectionError("process died")
+
+    hooked.before["delete_config_if_unchanged"] = dies
+    with pytest.raises(ConnectionError):
+        await GenerationalCatalogStore(hooked).save_scope(org, SCOPE, defs("a", "b"))
+    for read in (lambda s: s.load_scope(org, SCOPE), lambda s: s.load(org)):
+        with pytest.raises(CatalogRolledBack):
+            await read(GenerationalCatalogStore(config))
+
+    pointer = await config.get_config(pointer_key(org), use_cache=False)
+    gen = f"{V2_ROOT}/{org}/{SCOPE}/g/{pointer['gen']}/00000"
+    before = {str(row["key"]): int(row.get("_epoch", 0)) for row in await config.get_config(gen, use_cache=False)}
+    await v1_build(config).save_scope(org, SCOPE, frozen_defs("a", "b", label="Gap"))
+    await _rolled_back_then_healed(config, org, before)
+
+
 async def a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable(config: Any, org: str) -> None:  # noqa: ANN401
     await v1_build(config).save_scope(org, SCOPE, frozen_defs("a"))
     hooked = Hooked(config)
@@ -601,6 +626,7 @@ CASES: dict[str, Callable[..., Awaitable[None]]] = {
     "a_save_whose_successor_is_still_unsealed_raises_never_returns":
         a_save_whose_successor_is_still_unsealed_raises_never_returns,
     "a_save_whose_successor_is_already_marked_returns": a_save_whose_successor_is_already_marked_returns,
+    "a_heal_that_stops_before_its_seal_keeps_the_scope_refused": a_heal_that_stops_before_its_seal_keeps_the_scope_refused,
     "a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable":
         a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable,
     "a_v1_scope_with_no_pointer_loads_and_its_first_save_seals_it":

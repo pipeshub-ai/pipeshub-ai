@@ -281,6 +281,9 @@ What happens if a build from the window runs anyway (`app/modules/attributes/cat
   its swap, each only if unchanged, and puts the seal back: a seal still there is adopted and its token marked, one with
   no token is replaced. A page written after it read the directory stays, and the read or save after it finds it.
 - A crash between the swap and the seal leaves the pointer unsealed and the scope readable; the next save seals it. A
+  healing save instead publishes its pointer with the mark the v1 write broke and replaces it only once its seal is in,
+  so one that dies before then leaves the scope refused, not readable as a scope never sealed: a v1 write in that gap
+  is still detected, and the next save heals it with another epoch raise. A
   pointer with v1 pages and no seal (what a build from `V1_LAST_WRITER` on leaves) is not a rollback: the next save,
   changed or not, seals it.
 

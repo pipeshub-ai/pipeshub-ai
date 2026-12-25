@@ -417,8 +417,9 @@ class GenerationalCatalogStore:
                 new_pointer["epoch_floor"] = floor
             if pointer is not None and _FENCE in pointer:
                 new_pointer[_FENCE] = pointer[_FENCE]
-            if sealed and not rolled_back:
-                # Checked clean on this attempt: the swap carries the pointer's mark, and the seal stays as it is.
+            if sealed:
+                # Clean on this attempt: the seal stays as it is. Rolled back: the mark the v1 write broke is kept until
+                # this save's seal replaces it, so a save that dies before then leaves the scope refused, not unsealed.
                 new_pointer[_V1_SEALED] = pointer[_V1_SEALED]
             if await self._config.compare_and_set_config(directory + _POINTER, copy.deepcopy(pointer), new_pointer):
                 # target_org_id, not org_id: syncs and backfills save outside a bound org, where org_id is dropped.
@@ -429,7 +430,7 @@ class GenerationalCatalogStore:
             await asyncio.sleep(0)
         else:
             raise CatalogWriteConflict(f"catalog scope {scope} of org {org_id}: pointer kept changing")
-        if _V1_SEALED not in new_pointer:
+        if rolled_back or not sealed:
             await self._seal_v1(org_id, scope, new_pointer, v1_read)
         await self.collect(org_id, scope)
 
@@ -453,7 +454,8 @@ class GenerationalCatalogStore:
     async def _seal_v1(self, org_id: str, scope: str, published: dict[str, Any],
                        v1_read: dict[str, ConfigSnapshot]) -> None:
         """After ``published`` is the pointer: delete the v1 pages read before the swap, put the seal, mark the pointer.
-        A crash before the mark leaves the pointer unsealed and the scope readable; the next save seals it. Raises
+        A crash before the mark leaves the pointer as published: a first seal's unsealed and readable, a heal's still
+        carrying the mark the v1 write broke, so still refused; the next save seals it either way. Raises
         ``CatalogWriteConflict`` when the generation stays current but the mark keeps losing, or when a later save's
         generation replaced it and is not marked yet, so a save never returns with its scope unsealed."""
         for key, snapshot in v1_read.items():
@@ -472,10 +474,10 @@ class GenerationalCatalogStore:
                                                          copy.deepcopy(current), marked):
                 return
             current = await self._pointer(org_id, scope)
-            if current is None or _V1_SEALED in current:
-                # The scope is gone, or its pointer is marked (by this generation's other sealer or a later save).
-                # Never re-marked from here: a mark that differs from the seal this read is how a v1 save after that
-                # mark is seen.
+            if current is None or current.get(_V1_SEALED) != published.get(_V1_SEALED):
+                # The scope is gone, or its pointer was marked since (by this generation's other sealer or a later
+                # save). Never re-marked from here: a mark that differs from the seal this read is how a v1 save after
+                # that mark is seen.
                 return
             if current["gen"] != published["gen"]:
                 # A later save published and has not marked yet, and may never (it can die first). This save's
