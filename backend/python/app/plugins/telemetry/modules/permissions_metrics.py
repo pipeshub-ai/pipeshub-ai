@@ -75,13 +75,6 @@ SERVING_DEGRADED = METRICS_BACKEND.counter(
     ["plan"],
 )
 
-SERVING_SWITCHED_ON_WITH_FIELDS = METRICS_BACKEND.counter(
-    "pipeshub_acl_serving_switched_on_with_fields_total",
-    "Process starts that switched the default to scope-filter serving in the same start that first turned the scope fields on (one upgrade did "
-    "both: a pass may predate writers that track nothing)",
-    [],
-)
-
 SERVING_UNREADABLE_ROWS = METRICS_BACKEND.gauge(
     "pipeshub_acl_serving_unreadable_group_rows",
     "pgvector group rows that carry a trusted stamp but a NULL list the stamp's rule needs: a served search hides their points (a data fault; the operator view reports it)",
