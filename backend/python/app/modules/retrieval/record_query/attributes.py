@@ -251,6 +251,14 @@ def _row_value(value: object) -> object:
     return value
 
 
+def _decoded(row: Mapping[str, Any], field_name: str) -> dict[str, Any] | None:
+    """The claim map ``field_name`` of ``row``; None when it cannot be read."""
+    try:
+        return decode_map(row, field_name)
+    except ClaimsUnreadable:
+        return None
+
+
 def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[str, Any]:
     """``row`` without its claim maps, with the resolved value of every bound key that applies to it."""
     out = strip_claims(row)
@@ -261,18 +269,18 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
     absent: list[str] = []
     extracted: list[str] = []
     calendar: list[str] = []
-    try:
-        source = decode_map(row, SOURCE_ATTRIBUTES)
-        found_extracted = decode_map(row, EXTRACTED_ATTRIBUTES)
-    except ClaimsUnreadable:
-        source, found_extracted = None, {}
+    stored, found_extracted = _decoded(row, SOURCE_ATTRIBUTES), _decoded(row, EXTRACTED_ATTRIBUTES)
+    # Either map unreadable leaves every value unknown: which claim would win cannot be read. Each readable map still
+    # names its own keys, so a corrupt extracted map hides no key the source map names.
+    source = stored if stored is not None and found_extracted is not None else None
+    found_extracted = found_extracted or {}
     content_rev = str(row.get("contentRev") or "")
     named: list[str] = []
     for key, d in binding.definitions.items():
         if not _applies(d, row):
             continue
         claims = parse_extracted_claims(found_extracted, key)
-        if (source or {}).get(key) is not None or claims:
+        if (stored or {}).get(key) is not None or claims:
             named.append(key)
         if source is None or not binding.answers(key):
             # A claim map that is not readable says nothing, and neither does one whose key's values are still being

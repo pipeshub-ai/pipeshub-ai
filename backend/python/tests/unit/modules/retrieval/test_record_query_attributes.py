@@ -286,6 +286,19 @@ def test_a_map_written_with_the_record_is_current_and_a_chunk_read_before_the_la
     assert absent[attr.ABSENT] == [SEVERITY]
 
 
+@pytest.mark.parametrize(("source", "extracted"), [({SEVERITY: "High"}, "[1]"), ({SEVERITY: "High"}, "{not json")])
+def test_a_readable_source_map_names_its_keys_when_the_extracted_map_is_unreadable(
+    source: dict[str, Any], extracted: str,
+) -> None:
+    """The holder evidence is each map's own: a corrupt extracted map hides no key the source map names, while every
+    value stays unknown, since which claim would win cannot be read."""
+    row = _row(1, source, claims_mode=True)
+    row["extractedAttributes"] = extracted
+    out = attr.resolve_row(row, _binding(SEVERITY, POINTS))
+    assert out[attr.NAMED] == [SEVERITY]
+    assert out[attr.VALUES] == {} and sorted(out[attr.UNKNOWN]) == sorted([SEVERITY, POINTS])
+
+
 def test_a_record_of_another_connector_is_outside_the_key_and_an_unreadable_map_is_unknown() -> None:
     other = attr.resolve_row(_row(1, {SEVERITY: "High"}, connector="zd"), _binding(SEVERITY))
     assert not attr.applies(other, SEVERITY)
