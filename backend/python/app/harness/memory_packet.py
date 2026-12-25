@@ -17,6 +17,7 @@ from app.utils.error_class import log_failure
 from harness_core.journal.types import JournalUnavailable
 from harness_core.memories.packet import (
     PacketCandidate,
+    PacketOff,
     PacketUnavailable,
     Passage,
     SearchFound,
@@ -85,8 +86,8 @@ class NodePacketHost:
         for start in range(0, len(keys), _KEYS_PER_CALL):
             answer = await self._ask(keys[start:start + _KEYS_PER_CALL])
             if answer is None:
-                # Memory turned off for the run since: nothing is served, the notes' items read as withdrawn.
-                return []
+                # Memory turned off for the run since the probe: "off", never "the gate allowed nothing".
+                raise PacketOff
             raw = answer.get("parts")
             if not isinstance(raw, list):
                 raise PacketUnavailable("invalid packet answer from Node")
@@ -112,7 +113,7 @@ class NodePacketHost:
 
 
 class IndexPacketSearch:
-    """The person's own partition of the worker's memory index (``person:<actor>``), dense and BM25 fused."""
+    """The person's own words in their partition of the worker's memory index (``person:<actor>``), dense and BM25 fused."""
 
     def __init__(
         self, search: Callable[[], Awaitable[MemorySearch]], *, org_id: str, actor_id: str, logger: logging.Logger,
@@ -124,7 +125,10 @@ class IndexPacketSearch:
 
     async def search(self, query: str, seq: int, limit: int) -> SearchFound:
         try:
-            answer = await (await self._search()).search(self._org_id, self._partition, query, authority_seq=seq, limit=limit)
+            # Only the person's own words: assistant answers are not served (deferred), so they must not take the places.
+            answer = await (await self._search()).search(
+                self._org_id, self._partition, query, authority_seq=seq, limit=limit, speakers=("user",),
+            )
         except Exception as e:
             # The store's or the embedder's text can echo the query: never logged.
             log_failure(self._logger, "memory_packet.search_failed", e, include_error_text=False, org_id=self._org_id)

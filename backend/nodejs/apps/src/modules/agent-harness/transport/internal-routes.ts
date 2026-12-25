@@ -407,8 +407,10 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
     router.post('/runs/:runId/memories', attempt, memories.propose);
     // ADR-MEM-03 D3: the run's model looking a memory up (`recall_memories`).
     router.get('/runs/:runId/memories/search', attempt, memories.search);
-    // Memory v2 B1: the pre-run packet's passages, gated (`memory_packet`).
-    router.post('/runs/:runId/memories/packet', attempt, memories.packet);
+    // Memory v2 B1: the pre-run packet's passages, gated (`memory_packet`); no route while the deployment's switch is off.
+    if (container.isBound(AGENT_HARNESS_MEMORY_PACKET)) {
+      router.post('/runs/:runId/memories/packet', attempt, memories.packet);
+    }
     // ADR-MEM-04: `forget_memory`, checked before its card, then made from the person's own approval.
     const forgets = createKeyedRateLimiter(
       container.isBound('Logger')

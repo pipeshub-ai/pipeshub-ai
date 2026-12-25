@@ -186,7 +186,8 @@ overlay or `.env`.
 Every boolean env flag reads the same way, in Python (`app/utils/env_flags.py`), Node
 (`src/libs/utils/env-flags.ts`) and the image's process monitor (`env_flag`): `1/true/yes/on` and
 `0/false/no/off` in any case; unset or blank is the flag's default; any other value stops the process at
-startup with an error naming the flag (`InvalidEnvFlag`). C-16 fails on a read that bypasses the helper.
+startup with an error naming the flag (`InvalidEnvFlag`). Python and Node stop only when `PIPESHUB_HARDENED` is
+true and otherwise read it with a warning (the compatibility profile, ADR-OPS-07); the process monitor always stops. C-16 fails on a read that bypasses the helper.
 
 ## Flags
 

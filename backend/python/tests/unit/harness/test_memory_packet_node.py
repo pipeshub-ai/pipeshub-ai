@@ -23,6 +23,7 @@ from harness_core.memories.packet import (
     MemoryPacketResolver,
     MemoryPacketStep,
     PacketCandidate,
+    PacketOff,
     PacketUnavailable,
     RoutedNoteResolver,
 )
@@ -84,14 +85,15 @@ async def test_np2_serve_cuts_only_a_passage_the_index_would_write_from_the_word
     assert route.bodies == [{"contentKeys": [KEY, "c" * 64]}]
 
 
-async def test_np3_serve_asks_fifty_keys_a_call_and_memory_turned_off_meanwhile_serves_nothing() -> None:
+async def test_np3_serve_asks_fifty_keys_a_call_and_memory_turned_off_meanwhile_is_off() -> None:
     keys = [f"{n:064x}" for n in range(60)]
     route = Route({"outcome": "checked", "seq": 1, "parts": [_part("hi", k) for k in keys[:50]]},
                   {"outcome": "checked", "seq": 1, "parts": [_part("hi", k) for k in keys[50:]]})
     served = await NodePacketHost(route).serve([PacketCandidate(k, 0, 2) for k in keys])  # type: ignore[arg-type]
     assert len(served) == 60 and [len(b["contentKeys"]) for b in route.bodies] == [50, 10]
-    off = Route({"outcome": "off"})
-    assert await NodePacketHost(off).serve([PacketCandidate(KEY, 0, 2)]) == []  # type: ignore[arg-type]
+    # Memory turned off since the probe is "off", never "the gate allowed nothing".
+    with pytest.raises(PacketOff):
+        await NodePacketHost(Route({"outcome": "off"})).serve([PacketCandidate(KEY, 0, 2)])  # type: ignore[arg-type]
     with pytest.raises(PacketUnavailable):
         await NodePacketHost(Route({"outcome": "checked", "parts": [_part("hi", saidAt="x")]})).serve(  # type: ignore[arg-type]
             [PacketCandidate(KEY, 0, 2)])
@@ -102,8 +104,10 @@ class _Search:
         self.answer = answer
         self.asked: list[tuple[Any, ...]] = []
 
-    async def search(self, org_id: str, partition: Any, query: str, *, authority_seq: int, limit: int) -> SearchAnswer:  # noqa: ANN401
-        self.asked.append((org_id, str(partition), query, authority_seq, limit))
+    async def search(
+        self, org_id: str, partition: Any, query: str, *, authority_seq: int, limit: int, speakers: Sequence[str] = (),  # noqa: ANN401
+    ) -> SearchAnswer:
+        self.asked.append((org_id, str(partition), query, authority_seq, limit, tuple(speakers)))
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
@@ -122,7 +126,8 @@ async def test_np4_the_index_search_is_the_person_s_own_partition_and_says_when_
     packet = IndexPacketSearch(factory, org_id="org-1", actor_id="alice", logger=LOG._logger)  # type: ignore[attr-defined]
     found = await packet.search("venue", 7, 20)
     assert found.outcome == "results" and found.complete and found.candidates == (PacketCandidate(KEY, 0, 5),)
-    assert search.asked == [("org-1", "person:alice", "venue", 7, 20)]
+    # Only the person's own words: assistant answers (not served yet) never take the search's places.
+    assert search.asked == [("org-1", "person:alice", "venue", 7, 20, ("user",))]
     search.answer = SearchAnswer(SearchOutcome.RESULTS, ("index_lagging",), _found((0, 5)))
     assert not (await packet.search("venue", 7, 20)).complete
     search.answer = SearchAnswer(SearchOutcome.INCOMPLETE, ("dense_unavailable", "lexical_unavailable"), ())

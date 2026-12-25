@@ -34,7 +34,7 @@ from app.services.vector_db.errors import FilterFieldNotReady
 from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Sequence
 
     from app.modules.memory_index.index import MemoryHit, MemoryIndex, SaidRange
     from app.modules.memory_index.items import PartitionKey
@@ -89,7 +89,7 @@ class MemorySearch:
 
     async def search(
         self, org_id: str, partition: PartitionKey, query: str, *, authority_seq: int, limit: int = 10,
-        said: SaidRange | None = None, kinds: Sequence[str] = (),
+        said: SaidRange | None = None, kinds: Sequence[str] = (), speakers: Sequence[str] = (),
     ) -> SearchAnswer:
         if not 0 < limit <= MAX_SEARCH_LIMIT:
             raise ValueError(f"a memory search asks for 1 to {MAX_SEARCH_LIMIT} parts")
@@ -106,17 +106,26 @@ class MemorySearch:
         lexical = sparse if isinstance(sparse, _Sparse) else None
 
         async def legs(depth: int, period: SaidRange | None) -> list[Nearest]:
-            reads = []
+            reads: list[tuple[str, Awaitable[Nearest]]] = []
             if vector is not None:
-                reads.append(self._index.nearest(org_id, partition, vector, limit=depth, said=period, kinds=kinds))
+                reads.append(("dense_unavailable", self._index.nearest(
+                    org_id, partition, vector, limit=depth, said=period, kinds=kinds, speakers=speakers)))
             if lexical_ok:
-                reads.append(self._index.matching(
-                    org_id, partition, query, lexical.vector if lexical else None, limit=depth, said=period, kinds=kinds))
-            answers = await asyncio.gather(*reads, return_exceptions=True)
-            for answer in answers:
-                if isinstance(answer, BaseException):
-                    raise answer
-            return list(answers)  # type: ignore[arg-type]
+                reads.append(("lexical_unavailable", self._index.matching(
+                    org_id, partition, query, lexical.vector if lexical else None, limit=depth, said=period, kinds=kinds,
+                    speakers=speakers)))
+            answers = await asyncio.gather(*(read for _, read in reads), return_exceptions=True)
+            failed = [(reason, a) for (reason, _), a in zip(reads, answers, strict=True) if isinstance(a, BaseException)]
+            # One leg out of time while the other answered: its hits are kept and the missing leg named, never read as
+            # all there is. Any other failure, or both legs failing, fails the search.
+            if failed and (len(failed) == len(answers) or not all(self._index.leg_timed_out(e) for _, e in failed)):
+                raise next((e for _, e in failed if not self._index.leg_timed_out(e)), failed[0][1])
+            for reason, e in failed:
+                log_failure(self._logger, "memory_search.leg_timed_out", e, level=logging.WARNING, include_error_text=False,
+                            org_id=org_id, partition_kind=partition.kind)
+                if reason not in reasons:
+                    reasons.append(reason)
+            return [a for a in answers if not isinstance(a, BaseException)]
 
         by_period = True
         try:

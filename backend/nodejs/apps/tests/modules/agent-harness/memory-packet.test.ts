@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import type { AudienceDescriptor, PartVersionDto } from '../../../src/libs/repositories/conversation';
-import type { HarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
+import { assertNotLogged, createMockLogger, type MockLogger } from '../../helpers/mock-logger';
 import {
   MAX_PACKET_KEYS,
   MemoryPacketService,
@@ -36,15 +36,7 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
   let failing: Set<string>;
   let authorized: number;
   let actorRefused: boolean;
-  let warnings: Array<Record<string, unknown>>;
-  let infos: Array<Record<string, unknown>>;
-
-  const logger: HarnessLogger = {
-    debug: () => undefined,
-    info: (_m, meta) => infos.push(meta ?? {}),
-    warn: (_m, meta) => warnings.push(meta ?? {}),
-    error: () => undefined,
-  };
+  let logger: MockLogger;
   const fail = (what: string): void => {
     if (failing.has(what)) throw new Error(`${what} down: secret words`);
   };
@@ -180,8 +172,7 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
     failing = new Set();
     authorized = 0;
     actorRefused = false;
-    warnings = [];
-    infos = [];
+    logger = createMockLogger();
     said('run-msg', 'run-chat', 'what did I decide about the venue?');
   });
 
@@ -255,10 +246,7 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
       const mine = said('m1', 'old-chat', 'mine to see');
       failing.add(dependency);
       expect(await service().serve(ORG, 'run-1', [mine])).to.deep.equal({ outcome: 'incomplete' });
-      const lines = JSON.stringify([...warnings, ...infos]);
-      expect(lines).to.not.include('mine to see');
-      expect(lines).to.not.include('secret words');
-      expect(lines).to.not.include('Bearer');
+      assertNotLogged(logger, 'mine to see', 'secret words', 'Bearer');
     });
   }
 

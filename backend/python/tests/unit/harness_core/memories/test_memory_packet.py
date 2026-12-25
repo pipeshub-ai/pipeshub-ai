@@ -30,6 +30,7 @@ from harness_core.memories.packet import (
     PacketCandidate,
     PacketContextHost,
     PacketContextShaper,
+    PacketOff,
     PacketUnavailable,
     Passage,
     RoutedNoteResolver,
@@ -71,6 +72,7 @@ class Gate:
         self.allowed = allowed if allowed is not None else {c.content_key for c in self.passages}
         self.seq = seq
         self.down: str | None = None
+        self.off_on_serve = False
         self.asked: list[list[PacketCandidate]] = []
 
     async def probe(self) -> int | None:
@@ -82,6 +84,8 @@ class Gate:
         self.asked.append(list(candidates))
         if self.down == "serve":
             raise PacketUnavailable("down")
+        if self.off_on_serve:
+            raise PacketOff
         return [self.passages[c] for c in candidates if c in self.passages and c.content_key in self.allowed]
 
 
@@ -161,6 +165,21 @@ async def test_pk5_memory_off_gives_the_model_nothing_and_searches_nothing() -> 
     assert index.queries == []
 
 
+async def test_pk5b_memory_turned_off_after_the_probe_is_off_never_nothing_found() -> None:
+    gate = Gate([VENUE])
+    gate.off_on_serve = True
+    assert await _step(gate, Index([VENUE])).run("venue?") == {"outcome": "off"}
+    # A note resolved while memory is off reads its passages as withdrawn (the kernel's marker), the header kept.
+    texts = await MemoryPacketResolver(gate).resolve([PACKET_HEADER_REF, VENUE.candidate.ref])
+    assert texts == {PACKET_HEADER_REF: PACKET_HEADER}
+
+
+async def test_pk6b_passages_the_gate_allowed_that_the_budget_cannot_hold_are_not_nothing_found() -> None:
+    huge = _passage(7, "a passage far longer than the packet's budget " * 200)
+    slot = await _step(Gate([huge]), Index([huge])).run("x")
+    assert slot == {"outcome": "incomplete", "text": UNAVAILABLE_NOTE}
+
+
 async def test_pk6_none_only_when_the_index_vouched_for_the_whole_search() -> None:
     assert await _step(Gate([]), Index([], "none")).run("x") == {"outcome": "none", "text": NONE_NOTE}
     # Found something the gate refused, on a caught-up index: nothing new, said as none.
@@ -195,6 +214,22 @@ async def test_pk9_a_passage_the_conversation_was_given_before_is_not_given_agai
     note = packet_note(slot)
     assert note is not None and note.refs == (PACKET_HEADER_REF, DATE.candidate.ref)
     assert gate.asked == [[DATE.candidate]]
+
+
+async def test_pk9b_another_passage_of_a_message_given_before_may_be_given_but_not_one_inside_it() -> None:
+    text = "First we booked the lakeside venue. Then we agreed the offsite is on the 14th of March."
+    key = "e" * 64
+    whole = Passage(PacketCandidate(key, 0, len(text)), text, "user", T0, "unknown")
+    first = Passage(PacketCandidate(key, 0, 35), text[:35], "user", T0, "unknown")
+    second = Passage(PacketCandidate(key, 36, len(text)), text[36:], "user", T0, "unknown")
+    gate = Gate([whole, first, second])
+    slot = await _step(gate, Index([second, first])).run_after_notes("offsite", [PACKET_HEADER_REF, first.candidate.ref])
+    note = packet_note(slot)
+    assert note is not None and note.refs == (PACKET_HEADER_REF, second.candidate.ref)
+    # The whole message was given: none of its spans is given again.
+    gate.asked.clear()
+    slot = await _step(gate, Index([second, first])).run_after_notes("offsite", [PACKET_HEADER_REF, whole.candidate.ref])
+    assert slot == {"outcome": "none", "text": NONE_NOTE} and gate.asked == []
 
 
 async def test_pk10_the_query_is_the_request_and_the_person_s_previous_message() -> None:

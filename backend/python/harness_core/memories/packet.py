@@ -91,6 +91,10 @@ class PacketUnavailable(MemoryUnavailable):
     """The host or the index could not answer: memory could not be checked, never "nothing remembered"."""
 
 
+class PacketOff(Exception):
+    """The host turned memory off for the run after its probe: the packet is "off", never "the gate allowed nothing"."""
+
+
 @dataclass(frozen=True)
 class PacketCandidate:
     """A passage the search found: the part's content key and the passage's ``[start, end)`` in the part's text."""
@@ -102,6 +106,10 @@ class PacketCandidate:
     @property
     def ref(self) -> str:
         return f"{PASSAGE_PREFIX}{self.content_key}:{self.start}-{self.end}"
+
+    def within(self, other: PacketCandidate) -> bool:
+        """Whether this passage's words are all inside ``other``'s (the same part, a span holding this one)."""
+        return self.content_key == other.content_key and other.start <= self.start and self.end <= other.end
 
     @classmethod
     def of_ref(cls, ref: str) -> PacketCandidate | None:
@@ -142,7 +150,7 @@ class PacketHost(Protocol):
 
     async def serve(self, candidates: Sequence[PacketCandidate]) -> Sequence[Passage]:
         """The candidates the gate allows now, with their words; the rest are left out, unnamed. Raises
-        ``PacketUnavailable``."""
+        ``PacketUnavailable``, and ``PacketOff`` when memory is off for the run now."""
         ...
 
 
@@ -299,15 +307,21 @@ class MemoryPacketStep:
         if seq is None:
             return packet_slot("off", self._run_id)
         found = await self._search.search(packet_query(input_text, self._previous), seq, SEARCH_LIMIT)
-        given = {c.content_key for ref in noted_refs if (c := PacketCandidate.of_ref(ref)) is not None}
-        fresh = [c for c in found.candidates if c.content_key not in given]
-        served = await self._host.serve(fresh) if fresh else ()
+        given = [c for ref in noted_refs if (c := PacketCandidate.of_ref(ref)) is not None]
+        # A passage is left out when an earlier note gave its words (the same span or one holding it); another span of the
+        # same message still may be given.
+        fresh = [c for c in found.candidates if not any(c.within(g) for g in given)]
+        try:
+            served = await self._host.serve(fresh) if fresh else ()
+        except PacketOff:
+            return packet_slot("off", self._run_id)
         order = {c: n for n, c in enumerate(fresh)}
         allowed = sorted((p for p in served if p.candidate in order), key=lambda p: order[p.candidate])
         packet = choose(allowed, self._budget, self._zone)
         if packet.shown:
             outcome: Outcome = "results"
-        elif found.outcome == "incomplete" or not found.complete:
+        elif allowed or found.outcome == "incomplete" or not found.complete:
+            # Passages the gate allowed that the budget could not hold are not "nothing relevant": they could not be given.
             outcome = "incomplete"
         else:
             # The index caught up and gave nothing the gate allows, or only what was given already: nothing new.
@@ -343,7 +357,12 @@ class MemoryPacketResolver:
             texts[PACKET_HEADER_REF] = PACKET_HEADER
         wanted = list(dict.fromkeys(c for ref in refs if (c := PacketCandidate.of_ref(ref)) is not None))
         if wanted:
-            for passage in await self._host.serve(wanted):
+            try:
+                served = await self._host.serve(wanted)
+            except PacketOff:
+                # Memory off for the run now: the notes' passages read as withdrawn.
+                served = ()
+            for passage in served:
                 texts[passage.candidate.ref] = render_passage(passage, self._zone)
         return texts
 
@@ -361,6 +380,7 @@ __all__ = [
     "MemoryPacketStep",
     "Packet",
     "PacketHost",
+    "PacketOff",
     "PacketSearch",
     "PacketContextHost",
     "PacketContextShaper",

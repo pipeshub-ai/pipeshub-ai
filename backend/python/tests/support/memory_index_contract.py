@@ -1212,6 +1212,19 @@ class MemorySearchContract:
         assert answer.outcome is SearchOutcome.RESULTS and answer.reasons == ()
         assert answer.items[0].hit.part_id == "item-4"
 
+    async def test_b1_a_search_for_the_person_s_own_words_never_returns_an_answer(self, world: World) -> None:
+        """The packet searches for the person's words only: answers, however near, never take its places."""
+        world.authority.put(world.org, world.item(PERSON, 1, canonical_line="the zebra crossing near the office",
+                                                  speaker="assistant", spans=()))
+        world.authority.put(world.org, world.item(PERSON, 2, canonical_line="a zebra in my notes", speaker="user", spans=()))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.service.make_searchable(world.index.collection)
+        both = await self._search(world, "the zebra crossing near the office", limit=4)
+        assert sorted(f.hit.part_id for f in both.items) == ["item-1", "item-2"]
+        mine = await self._search(world, "the zebra crossing near the office", limit=4, speakers=("user",))
+        assert mine.outcome is SearchOutcome.RESULTS and [f.hit.part_id for f in mine.items] == ["item-2"]
+
     async def test_b1_a_query_that_cannot_be_embedded_is_answered_by_the_lexical_leg_and_says_so(self, world: World) -> None:
         await self._days(world, 0)
         world.authority.put(world.org, world.item(PERSON, 2, canonical_line="the zebra crossing near the office",

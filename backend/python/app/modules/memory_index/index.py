@@ -36,8 +36,14 @@ from app.services.vector_db.memory_fields import (
     MEMORY_RECORD_ID_FIELD,
     MEMORY_SAID_AT_FIELD,
     MEMORY_SCOPE_FIELD,
+    MEMORY_SPEAKER_FIELD,
 )
-from app.services.vector_db.models import HybridSearchRequest, SparseVector, VectorPoint
+from app.services.vector_db.models import (
+    HybridSearchRequest,
+    SearchFailureKind,
+    SparseVector,
+    VectorPoint,
+)
 from app.services.vector_db.strategy import RecordContext
 
 if TYPE_CHECKING:
@@ -156,6 +162,11 @@ class MemoryIndex:
         self._model_per_org = getattr(vector_db.get_capabilities(), "spaces_per_org", False) is True
         # Qdrant and pgvector keep a BM25 sparse vector per point for the lexical leg; the others search the text itself.
         self.keeps_sparse = getattr(vector_db.get_capabilities(), "supports_sparse_vectors", False) is True
+
+    def leg_timed_out(self, error: BaseException) -> bool:
+        """Whether a leg's read failed only because the store ran out of time: the search may go on without that leg. A
+        store that cannot be reached, a bad request or anything else fails the whole search."""
+        return isinstance(error, TimeoutError) or self._db.transient_search_error(error) is SearchFailureKind.TIMEOUT
 
     # -- generation ------------------------------------------------------------------------------------------
 
@@ -321,29 +332,31 @@ class MemoryIndex:
 
     async def nearest(
         self, org_id: str, partition: PartitionKey, vector: Sequence[float], *, limit: int,
-        said: SaidRange | None = None, kinds: Sequence[str] = (),
+        said: SaidRange | None = None, kinds: Sequence[str] = (), speakers: Sequence[str] = (),
     ) -> Nearest:
         """The partition's parts nearest ``vector`` under the current epoch, best first, one hit per part (its best span).
-        ``said`` keeps the parts said inside the range, ``kinds`` the item kinds named. One single-leg request: memory fuses its
+        ``said`` keeps the parts said inside the range, ``kinds`` the item kinds named, ``speakers`` the speakers named. One single-leg request: memory fuses its
         own legs (``MemorySearch``), so no store's server-side fusion or score scale decides an order. ``partial`` carries the
         store's reasons when it answered from less than its full search (a failed shard, a cut leg), with hits or without."""
-        return await self._leg(org_id, partition, {"dense_query": list(vector)}, limit=limit, said=said, kinds=kinds)
+        return await self._leg(
+            org_id, partition, {"dense_query": list(vector)}, limit=limit, said=said, kinds=kinds, speakers=speakers,
+        )
 
     async def matching(
         self, org_id: str, partition: PartitionKey, text: str, sparse: SparseVector | None, *, limit: int,
-        said: SaidRange | None = None, kinds: Sequence[str] = (),
+        said: SaidRange | None = None, kinds: Sequence[str] = (), speakers: Sequence[str] = (),
     ) -> Nearest:
         """The lexical leg: the partition's parts that best match ``text`` by BM25, as ``nearest`` answers. A store that keeps
         sparse vectors (``keeps_sparse``) ranks by ``sparse``, the query's BM25 vector; the others rank the stored text by
         ``text`` themselves. Each store reads only the field it searches, so both go."""
         return await self._leg(
             org_id, partition, {"text_query": text, "sparse_query": sparse if self.keeps_sparse else None},
-            limit=limit, said=said, kinds=kinds,
+            limit=limit, said=said, kinds=kinds, speakers=speakers,
         )
 
     async def _leg(
         self, org_id: str, partition: PartitionKey, query: dict[str, object], *, limit: int,
-        said: SaidRange | None, kinds: Sequence[str],
+        said: SaidRange | None, kinds: Sequence[str], speakers: Sequence[str] = (),
     ) -> Nearest:
         if limit <= 0:
             raise ValueError("a search asks for at least one part")
@@ -351,6 +364,8 @@ class MemoryIndex:
             return Nearest([])
         fence = await self.fence()
         narrow = {MEMORY_ITEM_KIND_FIELD: sorted(set(kinds))} if kinds else {}
+        if speakers:
+            narrow[MEMORY_SPEAKER_FIELD] = sorted(set(speakers))
         ranges = {MEMORY_SAID_AT_FIELD: (said.start_ms, said.end_ms)} if said else None
         flt = await self._db.filter_collection(must=_pin(org_id, partition, **{EMBED_EPOCH_FIELD: fence.token}, **narrow), ranges=ranges)
         # Spans of one part compete for places, and a part may have any number of them: the request widens until ``limit``
