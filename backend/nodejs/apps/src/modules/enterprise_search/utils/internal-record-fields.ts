@@ -98,6 +98,10 @@ export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
   'rv_corrected',
   'rvFence',
   'rvHash',
+  // Link keys: digests of what the record lives at and refers to, and a probe still joining its referrers.
+  'linkKeysDigest',
+  'linkRefsDigest',
+  'linksJoinPending',
 ]);
 
 /** A projected property value on a Neo4j record node (`p_<name>`). */
