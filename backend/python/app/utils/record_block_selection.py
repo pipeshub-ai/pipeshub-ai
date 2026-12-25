@@ -61,6 +61,7 @@ _UNKNOWN_BLOCK_CHARS = 400
 # record (the `<record>` header before `context_metadata`). Counted so a plan
 # made from estimates does not overrun what the render then charges.
 BLOCK_RENDER_OVERHEAD = 12
+_SLIDE_LINE_CHARS = len("Slide 999:\n")
 _RECORD_FRAME_OVERHEAD = 64
 
 
@@ -84,8 +85,9 @@ def estimate_block_chars(block: dict[str, Any]) -> int:
 
 
 def _render_cost(block: dict[str, Any]) -> int:
-    """A block's estimated size as rendered, its label included."""
-    return estimate_block_chars(block) + BLOCK_RENDER_OVERHEAD
+    """A block's estimated size as rendered, its label included, and the line naming its slide when it could start one."""
+    starts_slide = block.get("type") != "table_row" and (block.get("citation_metadata") or {}).get("slide_number")
+    return estimate_block_chars(block) + BLOCK_RENDER_OVERHEAD + (_SLIDE_LINE_CHARS if starts_slide else 0)
 
 
 def estimate_record_chars(record: dict[str, Any]) -> int:
