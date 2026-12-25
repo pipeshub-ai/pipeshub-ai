@@ -493,6 +493,8 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    release_addresses,
+    split_stub_peers,
 )
 from app.services.graph_db.vector_membership_queries import (
     PAGE_RECORD_FIELDS,
@@ -1706,6 +1708,8 @@ _AQL_WALK_STOP = "record.isDeleted == true OR (record.accessRule != null AND rec
 _AQL_WALK_HOP = (f"NOT ({_AQL_WALK_STOP})"
                  f" AND LENGTH(FOR kh_wh IN {CollectionNames.NODE_RELATIONS.value} FILTER kh_wh._to == record._id"
                  f" AND kh_wh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] LIMIT 1 RETURN 1) > 0")
+# The same stop for a read pinned to given records, which climbs from the record: its ``ancestor`` is the node the walk would be at.
+_AQL_CLIMB_STOP = _AQL_WALK_STOP.replace("record.", "ancestor.")
 _AQL_DEDUPED_RETURN = "RETURN DISTINCT {virtualRecordId: pair.virtualRecordId, recordId: pair.recordId}"
 _AQL_DATED_RETURN = "RETURN pair"
 # The row a connector read adds when its records may hold members of a declared group the walk does not reach (``_declared_members``).
@@ -11224,7 +11228,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             return None
 
         peers = await self._list_graph_users_by_email(email, org_id)
-        stub_keys: list[str] = []
+        stub_peers: list[dict] = []
         for peer in peers:
             kind = classify_email_peer(user_id, keep_key, peer)
             if kind == "self":
@@ -11234,9 +11238,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     "Email already belongs to another login user in the graph",
                     conflicting_user_id=str(peer.get("userId") or ""),
                 )
-            peer_key = graph_user_key(peer)
-            if peer_key:
-                stub_keys.append(peer_key)
+            stub_peers.append(peer)
+        stub_keys, released = await split_stub_peers(self, org_id, stub_peers)
 
         connector_ids = await connector_ids_of_users(self, stub_keys)
         txn = await self.begin_transaction(
@@ -11244,6 +11247,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             [*VERIFIED_EMAIL_WRITE_COLLECTIONS, CollectionNames.APPS.value, CollectionNames.ORGS.value],      # and the grant locks
         )
         try:
+            await release_addresses(self, stub_peers, released, txn)
             for stub_key in stub_keys:
                 await self._absorb_graph_user_stub(keep_key, stub_key, txn)
             await self.batch_upsert_nodes(
@@ -31746,6 +31750,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 pinned_kept = kept_rows(row_limit_clause, f", member: appWide AND {_AQL_APP_MEMBER}")
                 # Each id read by the (virtualRecordId, orgId) index (its prefix): left to the planner, the connector's index scans the
                 # connector. The orgId filter stays the app-level arm's alone, as the whole read's walk applies none.
+                # The climb is the walk above read from the record up: it does not pass a node whose rule or state stops the walk, and a
+                # record that is not itself a seed is kept only where the walk would return it.
                 pin_hint = await self._records_index_hint(_PINNED_INDEX_FIELDS)
                 walk = f"""LET seedIds = {seeds}
             LET allPairs = (
@@ -31753,9 +31759,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     FOR record IN {CollectionNames.RECORDS.value} {pin_hint}
                         FILTER record.virtualRecordId == v
                         FILTER appWide ? record.orgId == @orgId : LENGTH(
-                            FOR ancestor IN 0..{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {CollectionNames.INHERIT_PERMISSIONS.value}
+                            FOR ancestor, kh_pe IN 0..{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {CollectionNames.INHERIT_PERMISSIONS.value}
+                                PRUNE kh_pe != null AND ({_AQL_CLIMB_STOP})
                                 OPTIONS {{uniqueVertices: "global", order: "bfs"}}
                                 FILTER ancestor._id IN seedIds
+                                FILTER kh_pe == null OR ({_AQL_WALK_HOP})
                                 LIMIT 1
                                 RETURN 1
                         ) > 0
