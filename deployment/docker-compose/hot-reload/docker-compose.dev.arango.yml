@@ -99,8 +99,6 @@ services:
       - DATA_STORE=arangodb
       - DOC_STORE=mongo
       - VECTOR_DB_TYPE=qdrant
-      # Set only when .env sets it. Unset, the app uses postgres if the key-value store and broker both are, else standalone
-      - REDIS_MODE
 
       # ETCD config
       - ETCD_URL=http://etcd:2379

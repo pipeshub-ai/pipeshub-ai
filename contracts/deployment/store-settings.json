@@ -73,7 +73,7 @@
     },
     "REDIS_MODE": {
       "unstatedFollows": {
-        "reason": "Unset, the services derive it: postgres when KV_STORE_TYPE and MESSAGE_BROKER are both postgres. A deployment leaves it so, passing a value from .env through by name; the files in 'alwaysStated' wrote standalone before this list did and keep it.",
+        "reason": "Unset, the services derive it: postgres when KV_STORE_TYPE and MESSAGE_BROKER are both postgres. A deployment states nothing, so it stays derived, in the build, beta and hot-reload Compose files too, where .env never reached it; the files in 'alwaysStated' wrote standalone before this list did and keep it.",
         "settings": ["KV_STORE_TYPE", "MESSAGE_BROKER"],
         "alwaysStated": ["docker-compose/docker-compose.yml", "docker-compose/docker-compose.prod-legacy.yml"]
       },
