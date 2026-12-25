@@ -67,6 +67,8 @@ for (const bin of pgBins()) {
         writeSessionRepository: 0,
         memoryOff: 0,
         writeMemoryOff: 0,
+        agentMemoryOptIn: 0,
+        writeAgentMemoryOptIn: 0,
       };
 
       const conversation = async (

@@ -26,9 +26,9 @@ _PATH_PARAM = re.compile(r"\{(\w+)(?::\w+)?\}")
 
 # path -> how many such spots that file may still have; every other file has none.
 BASELINE = {
-    # :3358, :3369 (reindex, after the instance was found), :8096, :8120 (filter options, after the field and
+    # :3369 (reindex, after the instance was found), :8096, :8120 (filter options, after the field and
     # instance matched), :9423, :9429 (connection check, after the type matched the registry).
-    "connectors/api/router.py": 6,
+    "connectors/api/router.py": 5,
     # :3470 (agent toolset auth, after the agent and instance matched).
     "api/routes/toolsets.py": 1,
     **path_value_error_baseline_extra(),
