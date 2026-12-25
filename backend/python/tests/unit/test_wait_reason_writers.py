@@ -144,6 +144,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'switched_off'"): 1,
     ('models/entities.py', 'dict', 'self.reason'): 1,
     ('models/entities.py', 'keyword', "arango_base_record.get('reason')"): 2,
+    ('modules/citation_verifier/indexed_events.py', 'dict', "'not_sent'"): 1,  # a log field (a recordIndexed event that was not published), never a record's; not shown
+    ('modules/citation_verifier/indexed_events.py', 'dict', "'timeout'"): 1,
     ('modules/citation_verifier/verifier.py', 'dict', 'reason'): 2,  # a log field (why a citation is malformed), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'dict', 'type(exc).__name__'): 1,  # a log field (the exception class of a build that is waiting for memory or disk), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'keyword', 'str(exc)'): 1,
@@ -428,6 +430,9 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/resource_governor/explain.py', 'dict', 'brake_reason(reason).value if isinstance(reason, str) else None'): 1,  # the same explanation, for the index pools
     ('services/resource_governor/explain.py', 'dict', "widest['reason']"): 1,  # the same explanation, for the widest wait
     ('services/sandbox_alerts/event.py', 'dict', 'reason'): 1,
+    ('services/vector_db/opensearch/record_index.py', 'dict', "'mapping'"): 1,  # a log field: why the record index writer refused to start; never a record's
+    ('services/vector_db/pgvector/pgvector.py', 'dict', "'not_connected'"): 1,  # a log field: why the store has no record index writer yet
+    ('services/vector_db/pgvector/record_index.py', 'dict', "'schema_not_migrated'"): 1,  # a log field: why the record index writer refused to start
     ('services/vector_db/redis/redis_vector.py', 'dict', 'reason'): 1,  # a log field: why a search leg's reply was cut short (timeout, partial); never a record's
     ('sources/external/databricks/databricks.py', 'subscript', 'reason'): 1,
     ('sources/external/lumos/lumos.py', 'subscript', 'reason'): 1,

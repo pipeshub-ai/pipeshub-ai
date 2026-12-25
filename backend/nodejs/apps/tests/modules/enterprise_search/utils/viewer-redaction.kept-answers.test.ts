@@ -1,0 +1,161 @@
+import { expect } from 'chai';
+import sinon from 'sinon';
+import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
+import { rowWithoutRecords } from '../../../../src/libs/repositories/conversation/record-redaction';
+import { stripMessageForCopy } from '../../../../src/modules/enterprise_search/utils/fork-conversation';
+import {
+  ANSWER_LOST,
+  ANSWER_UNCONFIRMED,
+  newReadable,
+  redactConversationFor,
+  redactMessagesFor,
+  viewerOf,
+  type Readable,
+  type ViewerMessage,
+} from '../../../../src/modules/enterprise_search/utils/viewer-redaction';
+
+/**
+ * A run that failed after it answered an added message keeps that answer on its error row, which has no citations. Its
+ * asker reads the kept answer while they can read what the run read, as they read a finished answer while they can
+ * read what it cites; what the run failed with is always theirs.
+ */
+
+const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+const CHAT = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+const DANA = 'd00000000000000000000001';
+const FAILED = 'This run took too long.';
+const LOST = { content: "This answer is hidden because it used a source you don't have access to" };
+type Row = ViewerMessage & Record<string, unknown>;
+
+const settled = (readable: string[], denied: string[] = []): Readable => {
+  const known = newReadable();
+  for (const id of [...readable, ...denied]) known.asked.add(`i:${id}`);
+  for (const id of readable) known.ids.add(id);
+  return known;
+};
+/** What the check could not answer: asked in this read, and still unknown. */
+const outage = (): Readable => ({ ...newReadable(), failed: true, askNoOne: true });
+
+const question: Row = { _id: 'q1', sessionId: CHAT, seq: 1, messageType: 'user_query', content: 'Pay?', authorUserId: DANA };
+const row = (over: Record<string, unknown> = {}): Row => ({
+  _id: 'a2',
+  sessionId: CHAT,
+  seq: 2,
+  messageType: 'error',
+  content: FAILED,
+  runId: 'run-1',
+  requestedBy: DANA,
+  citations: [],
+  sourcesRead: { recordIds: ['r-1', 'r-2'], complete: true },
+  parts: [
+    { type: 'text', content: 'Carol earns 185k.', keptAnswer: true },
+    { type: 'user_input', content: 'And Bob?', messageSeq: 1 } as never,
+    { type: 'text', content: FAILED, isFinal: true },
+  ],
+  ...over,
+});
+const own = async (a: Row, known: Readable, opts: Record<string, unknown> = {}): Promise<Row> =>
+  (await redactMessagesFor(undefined as never, viewerOf(DANA, ORG), [question, a], () => DANA, { known, ...opts }))[1] as Row;
+const texts = (r: Row): unknown[] => (r.parts ?? []).map((p) => (p as { content?: unknown }).content);
+
+describe("the answers an asker's own failed run keeps", () => {
+  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never));
+  afterEach(() => {
+    setConversationRepository();
+    sinon.restore();
+  });
+
+  const withheld = (out: Row, marker: object, words: string): void => {
+    expect(texts(out)[0]).to.be.a('string').that.includes(words);
+    expect(out.parts?.[0]).to.deep.include({ answerHidden: { ...marker } });
+    expect(texts(out).slice(1)).to.deep.equal(['And Bob?', FAILED]);
+    expect(out.content).to.equal(FAILED);
+    expect(out).to.not.have.property('answerHidden');
+    expect(JSON.stringify(out)).to.not.include('185k');
+  };
+
+  it('access kept: every part is shown', async () => {
+    expect(texts(await own(row(), settled(['r-1', 'r-2'])))).to.deep.equal(['Carol earns 185k.', 'And Bob?', FAILED]);
+  });
+
+  it('access lost to one record the run read: the answer is withheld, the message and the failure stay', async () => {
+    withheld(await own(row(), settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
+  });
+
+  it('a deleted record: withheld until its redaction empties the answer, which then says nothing', async () => {
+    withheld(await own(row(), settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
+    const gone = { records: new Set(['r-2']), citations: new Set<string>(), names: new Set<string>() };
+    const emptied = { ...row(), ...rowWithoutRecords(row(), gone, true) } as Row;
+    expect(texts(await own(emptied, settled(['r-1'], ['r-2'])))).to.deep.equal(['', 'And Bob?', FAILED]);
+  });
+
+  it("another organisation's record id answers exactly as an unknown one", async () => {
+    const naming = (id: string) => row({ sourcesRead: { recordIds: ['r-1', id], complete: true } });
+    const foreign = await own(naming('r-other-org'), settled(['r-1'], ['r-other-org']));
+    const unknown = await own(naming('r-nowhere'), settled(['r-1'], ['r-nowhere']));
+    withheld(foreign, ANSWER_LOST, LOST.content);
+    expect(foreign.parts).to.deep.equal(unknown.parts);
+  });
+
+  it('a check that cannot answer withholds it as unconfirmed, but not from the run that just made it', async () => {
+    withheld(await own(row(), outage()), ANSWER_UNCONFIRMED, "couldn't check your access");
+    const fresh = await own(row(), outage(), { fresh: (m: ViewerMessage) => m.runId === 'run-1' });
+    expect(texts(fresh)[0]).to.equal('Carol earns 185k.');
+    withheld(await own(row(), settled([], ['r-1', 'r-2']), { fresh: () => true }), ANSWER_LOST, LOST.content);
+  });
+
+  it('a list that is not complete, or cannot be read, leaves it unconfirmed', async () => {
+    for (const sourcesRead of [{ recordIds: ['r-1'], complete: false }, 'x'])
+      withheld(await own(row({ sourcesRead }), settled(['r-1'])), ANSWER_UNCONFIRMED, "couldn't check your access");
+  });
+
+  it('a run that read no record has none to lose', async () => {
+    expect(texts(await own(row({ sourcesRead: undefined }), outage()))[0]).to.equal('Carol earns 185k.');
+  });
+
+  it("the asker's own live item is theirs", async () => {
+    const live = row({ sourcesRead: { recordIds: ['live:x', 'r-1'], complete: true } });
+    expect(texts(await own(live, settled(['r-1'])))[0]).to.equal('Carol earns 185k.');
+  });
+
+  it('a row saved before answers were marked reads as it did', async () => {
+    const before = row({ parts: [{ type: 'text', content: 'Let me look.' }, { type: 'text', content: FAILED, isFinal: true }] });
+    expect(await own(before, settled([], ['r-1', 'r-2']))).to.deep.equal(before);
+  });
+
+  it('a finished run whose last answer came back empty: the answer before it is judged by what it cites', async () => {
+    const empty = row({
+      messageType: 'bot_response',
+      content: 'Nothing came back.',
+      citations: [{ citationId: 'c1', citationData: { metadata: { recordId: 'r-1' } } }],
+      parts: [
+        { type: 'text', content: 'Carol earns 185k [1].' },
+        { type: 'user_input', content: 'And Bob?', messageSeq: 1 },
+        { type: 'text', content: 'Nothing came back.', isFinal: true },
+      ],
+    });
+    expect(texts(await own(empty, settled(['r-1', 'r-2'])))).to.deep.equal([
+      'Carol earns 185k [1].',
+      'And Bob?',
+      'Nothing came back.',
+    ]);
+    const hidden = await own(empty, settled(['r-2'], ['r-1']));
+    expect(hidden['answerHidden']).to.deep.equal({ ...ANSWER_LOST });
+    expect(JSON.stringify(hidden)).to.not.include('Carol');
+  });
+
+  it('a copy of the row is judged as the row is', async () => {
+    const copy = { ...stripMessageForCopy(row()), _id: 'a2', sessionId: CHAT, seq: 2 } as unknown as Row;
+    withheld(await own(copy, settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
+  });
+
+  it('a conversation read withholds it too, and names no record', async () => {
+    const chat = { _id: CHAT, orgId: ORG, userId: DANA, initiator: DANA, messages: [question, row()] };
+    const read = async (known: Readable): Promise<Row> =>
+      (await redactConversationFor(undefined as never, viewerOf(DANA, ORG), chat, { known })).messages[1] as Row;
+    const out = await read(settled(['r-1'], ['r-2']));
+    withheld(out, ANSWER_LOST, LOST.content);
+    expect(out).to.not.have.property('sourcesRead');
+    expect(texts(await read(settled(['r-1', 'r-2'])))[0]).to.equal('Carol earns 185k.');
+  });
+});

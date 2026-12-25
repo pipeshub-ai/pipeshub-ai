@@ -1,6 +1,7 @@
 import type { MemoryTombstone } from '../domain/memory-tombstones';
 import type {
   CorrectionPrecondition,
+  MemoryCitation,
   MemoryEntry,
   MemoryKind,
   MemoryOrigin,
@@ -105,6 +106,14 @@ export interface MemoryStore {
     recordId: string,
     page: CitingPage,
   ): Promise<MemoryEntry[]>;
+  /**
+   * The org's memory citations among `citationIds`, one per id (MEM-V2-CIT-3b): what the citation sweep re-checks,
+   * and, by absence, which verification rows no memory citation holds any more.
+   */
+  citationsByIds(
+    orgId: string,
+    citationIds: readonly string[],
+  ): Promise<MemoryCitation[]>;
   /** Newest first (ties by id), at most `filter.limit`. */
   list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]>;
   /**
@@ -218,4 +227,32 @@ export interface PersonalMemoryChoice {
   /** Throws when it cannot be read. */
   memoryOff(orgId: string, userId: string): Promise<boolean>;
   writeMemoryOff(orgId: string, userId: string, off: boolean): Promise<void>;
+}
+
+/** A person's yes to an agent they did not author reading their memory, for the agent as it was then. */
+export interface AgentMemoryOptIn {
+  /** The agent definition's version the person said yes to: any later edit asks them again. */
+  definitionVersion: number;
+  /** Epoch milliseconds, UTC. */
+  grantedAt: number;
+}
+
+/**
+ * Which agents a person let read their memory (memory v2, design 3.2 "Agents"). Kept with the person's other harness
+ * choices, so their erasure removes it. The built-in assistant and agents they own need none.
+ */
+export interface PersonalAgentMemoryOptIns {
+  /** Throws when it cannot be read; null when the person never said yes, or took it back. */
+  agentMemoryOptIn(
+    orgId: string,
+    userId: string,
+    agentKey: string,
+  ): Promise<AgentMemoryOptIn | null>;
+  /** Null takes it back. Refuses a person who is not live in the org. */
+  writeAgentMemoryOptIn(
+    orgId: string,
+    userId: string,
+    agentKey: string,
+    optIn: AgentMemoryOptIn | null,
+  ): Promise<void>;
 }

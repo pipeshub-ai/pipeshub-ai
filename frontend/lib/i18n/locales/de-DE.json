@@ -78,6 +78,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Denkt nach…",
+    "takingLonger": "Das dauert länger als üblich. Sie können weiter warten oder abbrechen.",
     "refiningResponse": "Antwort wird verfeinert…",
     "reconnecting": "Verbindung wird wiederhergestellt…",
     "durableStreamLost": "Die Verbindung ist abgebrochen, aber die Antwort wird weiter erstellt. Laden Sie die Seite neu, um sie zu sehen.",
@@ -1316,6 +1317,8 @@
     "downloadCsv": "Als CSV herunterladen",
     "loadFailedTitle": "Dieser Chat konnte nicht geladen werden",
     "loadFailedDescription": "Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+    "loadRefusedTitle": "Dieser Chat ist nicht verfügbar",
+    "loadRefusedDescription": "Er wurde möglicherweise gelöscht, oder Sie haben keinen Zugriff darauf.",
     "toasts": {
       "stopStreamTitle": "Wird gestoppt…",
       "stopStreamDescription": "Die Antwort wird in Kürze gestoppt. Eine bereits erzeugte Teilantwort bleibt erhalten.",
