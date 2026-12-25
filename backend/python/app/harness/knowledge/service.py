@@ -314,7 +314,7 @@ class KnowledgePublications:
         for container in await self.containers_for(user_id, org_id):
             if container.collection != CollectionNames.APPS.value:
                 continue
-            app = doc(await self._graph.get_document(container.key, CollectionNames.APPS.value))
+            app = doc(await self._graph.get_document(container.key, CollectionNames.APPS.value, raise_on_error=True))
             if app is not None and app.get("type") == Connectors.KNOWLEDGE_BASE.value and not app.get("isHidden"):
                 found.append(container.key)
         return found

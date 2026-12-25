@@ -9,7 +9,7 @@ import pytest
 
 from app.agents.chat_modes.attachments import ResolvedAttachments
 from app.agents.chat_modes.policy import resolve_chat_mode_policy
-from app.agents.chat_modes.setup import _turn_filters
+from app.agents.chat_modes.setup import _turn_filters, refuse_unreadable_scope
 from app.api.routes import agent as agent_routes
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.harness.knowledge.service import Container
@@ -179,6 +179,18 @@ async def test_a_quick_search_that_picks_nothing_is_not_refused(graph, publicati
     for user, sent in (("bob", filters), ("alice", {**(filters or {}), STRICT_SCOPE_FILTER_KEY: True})):
         refused = await selection_scope.unreadable_scope_error(graph, user, ORG, sent)
         assert refused is not None and refused[0] == "accessible_records_not_found"
+
+
+async def test_a_failed_read_of_the_collection_refuses_nobody(graph, publications) -> None:
+    async def down(*_: object, raise_on_error: bool = False) -> None:
+        if raise_on_error:
+            raise RuntimeError("store unreachable")
+
+    await publish(publications, "apps/pub-kb", {"alice"}, "answer_only", pid="p1")
+    graph.get_document = AsyncMock(side_effect=down)
+    with pytest.raises(RuntimeError):
+        await selection_scope.unreadable_scope_error(graph, "alice", ORG, {})
+    await refuse_unreadable_scope(graph, {"userId": "alice"}, ORG, {}, MagicMock())  # the turn still runs
 
 
 @pytest.mark.parametrize("container", ["apps/hidden-kb", "apps/wiki", PART.id])
