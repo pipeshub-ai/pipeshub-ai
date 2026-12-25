@@ -1301,6 +1301,22 @@ describe('Application', () => {
   // start()
   // =========================================================================
   describe('start()', () => {
+    it('should prepare the setup token before it listens', async () => {
+      const app = new Application();
+      (app as any).logger = mockLogger;
+      const announce = sandbox.stub(app as any, 'announceSetupToken').resolves();
+      const server = (app as any).server as http.Server;
+      const listen = sandbox.stub(server, 'listen').callsFake((...args: any[]) => {
+        args[args.length - 1]();
+        return server;
+      });
+
+      await app.start();
+
+      expect(announce.calledOnce).to.be.true;
+      expect(announce.calledBefore(listen)).to.be.true;
+    });
+
     it('should start the server on the configured port', async () => {
       const app = new Application();
       // Stub the logger on the instance

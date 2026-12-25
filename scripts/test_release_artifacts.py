@@ -922,7 +922,7 @@ class Chart(Sandbox):
         job = jobs("main.yml")["connector-coverage"]
         self.assertIn(job["name"], required)
         self.assertNotIn("if", job)
-        self.assertTrue(any("discover -s scripts -p 'test_*.py'" in step.get("run", "") for step in job["steps"]))
+        self.assertTrue(any("scripts/run_script_tests.py" in step.get("run", "") for step in job["steps"]))
         message = release.unlisted_message(["templates/new.yaml"])
         self.assertIn(str(release.CHART_FILES), message)
         self.assertTrue(message.endswith("\ntemplates/new.yaml"), message)
