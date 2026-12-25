@@ -32,7 +32,7 @@ export interface MigrationResult {
 }
 
 // Migration flag key (without prefix - prefix is added when accessing)
-const MIGRATION_FLAG_KEY = '/migrations/etcd_to_redis';
+export const MIGRATION_FLAG_KEY = '/migrations/etcd_to_redis';
 
 /**
  * Service to migrate configuration data from etcd to Redis.
@@ -212,8 +212,8 @@ export class KVStoreMigrationService {
 
       result.success = result.failedKeys.length === 0;
 
-      // Set migration flag if successful
-      if (result.success) {
+      // Set migration flag if successful. An etcd with nothing in it was not copied: a later start must try again.
+      if (result.success && result.migratedKeys.length > 0) {
         await this.setMigrationCompleted();
         await this.publishCacheInvalidation();
       }

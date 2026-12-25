@@ -380,6 +380,23 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(result.failedKeys).to.be.empty
     })
 
+    it('migrate does not set the completed flag when etcd held no keys', async () => {
+      const service = new KVStoreMigrationService(mockConfig)
+
+      sinon.stub(service, 'isEtcdAvailable').resolves(true)
+      sinon.stub(service as any, 'connect').resolves()
+      sinon.stub(service as any, 'disconnect').resolves()
+      const flag = sinon.stub(service as any, 'setMigrationCompleted').resolves()
+      ;(service as any).etcdClient = {
+        getAll: sinon.stub().returns({ keys: sinon.stub().resolves([]) }),
+      }
+
+      const result = await service.migrate()
+
+      expect(result.success).to.be.true
+      expect(flag.called).to.be.false
+    })
+
     it('migrate should use default keyPrefix when not configured', async () => {
       const configNoPrefix: MigrationConfig = {
         etcd: { host: 'localhost', port: 2379 },

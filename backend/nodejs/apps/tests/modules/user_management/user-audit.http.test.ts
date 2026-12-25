@@ -20,6 +20,9 @@ import nock from 'nock';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import mongoose from 'mongoose';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { Container } from 'inversify';
 import { createUserRouter } from '../../../src/modules/user_management/routes/users.routes';
 import { createUserGroupRouter } from '../../../src/modules/user_management/routes/userGroups.routes';
@@ -1096,6 +1099,21 @@ describe('user and group audit lines (HTTP)', function () {
       expect(audits()).to.deep.equal([{ event: 'org.create', outcome: 'success', actor: allocated.adminUserId }]);
       expect(records.find((r) => r.service === 'audit')!.org_id).to.equal(allocated.orgId);
       expectNoPrivateData();
+    });
+
+    it('the first organisation writes the store record', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stores-signup-'));
+      const saved = process.env.PIPESHUB_DATA_DIR;
+      process.env.PIPESHUB_DATA_DIR = dir;
+      try {
+        orgCount = 0;
+        expect((await call('POST', '/api/v1/org', null, { accountType: 'business', registeredName: 'Founder Inc', contactEmail: SIGNUP, adminFullName: 'Sam Signup', password: PASSWORD })).status).to.equal(200);
+        expect(fs.readFileSync(path.join(dir, 'stores.record'), 'utf8')).to.contain('documents=mongo');
+      } finally {
+        if (saved === undefined) delete process.env.PIPESHUB_DATA_DIR;
+        else process.env.PIPESHUB_DATA_DIR = saved;
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     const expired = () =>

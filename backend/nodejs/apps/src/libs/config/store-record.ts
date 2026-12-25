@@ -1,0 +1,378 @@
+/**
+ * The store record: which stores this install has been running on, kept in the data volume, so that a changed setting or
+ * default cannot silently start the application on another, empty store. One file, `stores.record`: `format=1`, then one
+ * `key=value` line per kind of store (documents, graph, vectors, key-value), and `changes`, the number of moves recorded
+ * so far. Keys this release does not know are kept.
+ *
+ * It holds kind names only, so it does not notice a move to another, empty server of the same kind.
+ */
+import { createHash, randomBytes } from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
+import { docStore } from '../repositories/store-select';
+import { applyStoreUmbrella } from './storeUmbrella';
+
+export const RECORD_FILE = 'stores.record';
+export const RECORD_FORMAT = 1;
+/** Counts the recorded moves, so that the code of one move does not work again. */
+const CHANGES = 'changes';
+/** Set to the code the refusal prints to accept that one move. */
+export const CHANGE_ENV = 'PIPESHUB_STORES_CHANGE';
+export const DEFAULT_DATA_DIR = '/data/pipeshub';
+
+export type StoreKind = 'documents' | 'graph' | 'vectors' | 'key-value';
+export type Stores = Record<StoreKind, string>;
+
+const lower = (v: string | undefined, fallback: string): string =>
+  (v ?? '').trim().toLowerCase() || fallback;
+
+/**
+ * Each kind: the setting that picks it, the names the application resolves it to, and how. The defaults are the code's own
+ * (contracts/deployment/store-settings.json; a test keeps the two equal).
+ */
+export const KINDS: Readonly<
+  Record<
+    StoreKind,
+    {
+      setting: string;
+      names: readonly string[];
+      resolve: (env: NodeJS.ProcessEnv) => string;
+    }
+  >
+> = {
+  documents: {
+    setting: 'DOC_STORE',
+    names: ['mongo', 'postgres'],
+    resolve: (env) => docStore(env),
+  },
+  graph: {
+    setting: 'DATA_STORE',
+    names: ['arangodb', 'neo4j', 'postgres'],
+    resolve: (env) => lower(env.DATA_STORE, 'arangodb'),
+  },
+  vectors: {
+    setting: 'VECTOR_DB_TYPE',
+    names: ['qdrant', 'opensearch', 'redis', 'pgvector'],
+    resolve: (env) => lower(env.VECTOR_DB_TYPE, 'qdrant'),
+  },
+  'key-value': {
+    setting: 'KV_STORE_TYPE',
+    names: ['redis', 'postgres', 'etcd'],
+    // as both services read it: any other value is etcd
+    resolve: (env) => {
+      const v = lower(env.KV_STORE_TYPE, 'redis');
+      return v === 'redis' || v === 'postgres' ? v : 'etcd';
+    },
+  },
+};
+const ALL = Object.keys(KINDS) as StoreKind[];
+
+export function configuredStores(env: NodeJS.ProcessEnv): Stores {
+  const filled = { ...env };
+  applyStoreUmbrella(filled);
+  return Object.fromEntries(
+    ALL.map((k) => [k, KINDS[k].resolve(filled)]),
+  ) as Stores;
+}
+
+export const recordPath = (env: NodeJS.ProcessEnv): string =>
+  path.join(env.PIPESHUB_DATA_DIR || DEFAULT_DATA_DIR, RECORD_FILE);
+
+export type StoreRecord =
+  | { state: 'none' }
+  | { state: 'unreadable'; why: string }
+  | { state: 'newer'; format: number }
+  | { state: 'ok'; fields: Map<string, string> };
+
+export function readRecord(file: string): StoreRecord {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    const e = error as NodeJS.ErrnoException;
+    return e.code === 'ENOENT'
+      ? { state: 'none' }
+      : { state: 'unreadable', why: e.message };
+  }
+  const lines = text.split('\n');
+  // the writer ends every record with a newline, so a file without one was cut short
+  if (lines.pop() !== '')
+    return { state: 'unreadable', why: 'its last line is incomplete' };
+  const [first = '', ...rest] = lines;
+  const format = /^format=(\d+)\s*$/.exec(first);
+  if (!format) return { state: 'unreadable', why: 'it has no format line' };
+  if (Number(format[1]) > RECORD_FORMAT)
+    return { state: 'newer', format: Number(format[1]) };
+  const fields = new Map<string, string>();
+  for (const line of rest) {
+    const at = line.indexOf('=');
+    if (at > 0) fields.set(line.slice(0, at).trim(), line.slice(at + 1).trim());
+  }
+  const bad = ALL.find((k) => {
+    const v = fields.get(k);
+    return v !== undefined && !KINDS[k].names.includes(v);
+  });
+  return bad
+    ? { state: 'unreadable', why: `its ${bad} value names no store` }
+    : { state: 'ok', fields };
+}
+
+/** A temporary file, flushed, then renamed over the record: a reader sees the old record or the new one. */
+export function writeRecord(file: string, fields: Map<string, string>): void {
+  // replicas on one volume can share a process id
+  const temp = `${file}.${os.hostname()}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  const text = [
+    `format=${RECORD_FORMAT}`,
+    ...[...fields].map(([k, v]) => `${k}=${v}`),
+    '',
+  ].join('\n');
+  try {
+    const fd = fs.openSync(temp, 'w', 0o644);
+    try {
+      fs.writeFileSync(fd, text);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temp, file);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+/**
+ * The kinds the record names that are configured differently now. `etcdCopied`: the application has copied, or is
+ * about to copy, etcd into Redis itself (kvStoreMigration.service.ts), so that change is not one to refuse.
+ */
+function differences(
+  fields: Map<string, string>,
+  now: Stores,
+  etcdCopied: boolean,
+): StoreKind[] {
+  return ALL.filter((k) => {
+    const was = fields.get(k);
+    if (was === undefined || was === now[k]) return false;
+    return !(
+      etcdCopied &&
+      k === 'key-value' &&
+      was === 'etcd' &&
+      now[k] === 'redis'
+    );
+  });
+}
+
+/** Names one move, from the recorded set to the configured one. */
+export function moveCode(fields: Map<string, string>, now: Stores): string {
+  const kinds = ALL.filter((k) => fields.has(k));
+  const from = kinds.map((k) => `${k}=${fields.get(k) ?? ''}`).join(',');
+  const to = kinds.map((k) => `${k}=${now[k]}`).join(',');
+  const seen = `${fields.get(CHANGES) ?? '0'}|${from}>${to}`;
+  return `move-${createHash('sha256').update(seen).digest('hex').slice(0, 10)}`;
+}
+
+const accepted = (
+  env: NodeJS.ProcessEnv,
+  fields: Map<string, string>,
+  now: Stores,
+): boolean => env[CHANGE_ENV]?.trim() === moveCode(fields, now);
+
+function described(stores: Partial<Stores>): string {
+  const name = (v: string | undefined): string =>
+    v === 'mongo' ? 'mongodb' : (v ?? '');
+  const known = ALL.filter((k) => stores[k] !== undefined);
+  const pairs = known.map((k) => `${k}=${stores[k] ?? ''}`).join(' ');
+  // the deployment's name needs all four kinds
+  return known.length === ALL.length
+    ? `${ALL.map((k) => name(stores[k])).join('-')}  (${pairs})`
+    : pairs;
+}
+
+export interface StoreCheck {
+  /** Why the application must not start. */
+  refusal?: string;
+  warning?: string;
+}
+
+/** Sets a kind in the record, counting it when it replaces a recorded one. */
+function setKind(
+  fields: Map<string, string>,
+  kind: StoreKind,
+  to: string,
+): void {
+  if (fields.has(kind))
+    fields.set(CHANGES, String((Number(fields.get(CHANGES)) || 0) + 1));
+  fields.set(kind, to);
+}
+
+/**
+ * What this start may do about copying etcd into Redis, going by the record:
+ * - `required`: the record says etcd. The start goes on only after a copy made now.
+ * - `never`: the record names another store, or the code accepts Redis as it is. A copy would write over newer settings.
+ * - `allowed`: nothing is recorded, so the application decides as it always has.
+ */
+export function etcdCopy(
+  env: NodeJS.ProcessEnv,
+): 'required' | 'never' | 'allowed' {
+  const record = readRecord(recordPath(env));
+  if (record.state !== 'ok') return 'allowed';
+  const was = record.fields.get('key-value');
+  if (was === undefined) return 'allowed';
+  return was === 'etcd' && !accepted(env, record.fields, configuredStores(env))
+    ? 'required'
+    : 'never';
+}
+
+export class StoreRecordRefused extends Error {}
+
+function etcdRefused(
+  env: NodeJS.ProcessEnv,
+  why: readonly string[],
+): StoreRecordRefused {
+  const record = readRecord(recordPath(env));
+  const code =
+    record.state === 'ok' ? moveCode(record.fields, configuredStores(env)) : '';
+  return new StoreRecordRefused(
+    [
+      ...why,
+      'Set KV_STORE_TYPE=etcd to go on with etcd.',
+      `To start on Redis as it is, without copying etcd, set ${CHANGE_ENV}=${code}.`,
+    ].join('\n'),
+  );
+}
+
+export const etcdNotCopied = (env: NodeJS.ProcessEnv): StoreRecordRefused =>
+  etcdRefused(env, [
+    'This install keeps its configuration in etcd, and it was not copied to Redis: etcd could not be reached, or held nothing.',
+    'Nothing was recorded and Redis was not used. To copy it, start etcd (or check ETCD_URL) and start again.',
+  ]);
+
+export const etcdCopiedEarlier = (
+  env: NodeJS.ProcessEnv,
+  flagKey: string,
+): StoreRecordRefused =>
+  etcdRefused(env, [
+    'This install keeps its configuration in etcd. Redis holds a copy made by an earlier start, so settings saved in etcd',
+    'since then are not in it. Nothing was copied now.',
+    `To copy etcd over Redis again, delete the Redis key ${flagKey} and start again.`,
+  ]);
+
+/** Compares the configuration with the record. Reads the record only: no store is opened. */
+export function checkStores(env: NodeJS.ProcessEnv): StoreCheck {
+  const file = recordPath(env);
+  const record = readRecord(file);
+  if (record.state === 'none') return {};
+  if (record.state === 'unreadable')
+    return {
+      warning: `${file} cannot be read (${record.why}); the stores were not checked`,
+    };
+  if (record.state === 'newer')
+    return {
+      warning: `${file} was written by a newer release (format ${record.format}); the stores were not checked`,
+    };
+  const now = configuredStores(env);
+  // a set ETCD_URL only lets the copy be tried: preInitMigration stops the start unless it happened
+  const changed = differences(record.fields, now, Boolean(env.ETCD_URL));
+  if (changed.length === 0 || accepted(env, record.fields, now)) return {};
+  const recorded = Object.fromEntries(
+    ALL.flatMap((k) => {
+      const v = record.fields.get(k);
+      return v === undefined ? [] : [[k, v]];
+    }),
+  ) as Partial<Stores>;
+  // the message names every move, also the one a set ETCD_URL lets through
+  const named = differences(record.fields, now, false);
+  const fromEtcd =
+    named.includes('key-value') &&
+    record.fields.get('key-value') === 'etcd' &&
+    now['key-value'] === 'redis';
+  return {
+    refusal: [
+      'The stores this install is configured with differ from the ones it has been running on.',
+      `  recorded:   ${described(recorded)}`,
+      `  configured: ${described(now)}`,
+      'Starting now would read and write an empty or out-of-date store. Nothing was changed.',
+      `Put ${named.map((k) => KINDS[k].setting).join(', ')} back to the recorded value. If you have moved the data and mean`,
+      `to switch, set ${CHANGE_ENV}=${moveCode(record.fields, now)} and start again (it accepts this move only).`,
+      ...(fromEtcd
+        ? [
+            'Nothing has been copied from etcd. With the code the app starts on Redis as it is, without the etcd settings.',
+            'To have them copied, leave the code out, put every other setting back and start with ETCD_URL set.',
+          ]
+        : []),
+      `The record is ${file}.`,
+    ].join('\n'),
+  };
+}
+
+/**
+ * Records the stores in use, once the configured document store is known to hold an organisation: an empty store never
+ * writes the record. Missing kinds are added; a recorded value changes only for the move PIPESHUB_STORES_CHANGE names.
+ * Returns a warning when the record could not be kept; never throws.
+ */
+export async function recordStores(
+  env: NodeJS.ProcessEnv,
+  hasOrganisation: () => Promise<boolean>,
+): Promise<string | undefined> {
+  const file = recordPath(env);
+  try {
+    // without a data directory (a developer or native run) there is nothing to keep it on
+    if (!fs.existsSync(path.dirname(file))) return undefined;
+    if (!(await hasOrganisation())) return undefined;
+    const record = readRecord(file);
+    if (record.state === 'newer') return undefined;
+    const fields =
+      record.state === 'ok' ? record.fields : new Map<string, string>();
+    const now = configuredStores(env);
+    const move =
+      accepted(env, fields, now) ||
+      differences(fields, now, false).length === 0;
+    let changed = false;
+    for (const k of ALL) {
+      const was = fields.get(k);
+      // a name the application does not resolve is never written
+      if (was === now[k] || !KINDS[k].names.includes(now[k])) continue;
+      if (was !== undefined && !move) continue;
+      setKind(fields, k, now[k]);
+      changed = true;
+    }
+    if (changed) writeRecord(file, fields);
+    return undefined;
+  } catch (error) {
+    return `The store record ${file} could not be written: ${(error as Error).message}`;
+  }
+}
+
+/** After a move the application or a tool made and checked: the record, if there is one, names where the data now is. */
+function recordMoved(
+  env: NodeJS.ProcessEnv,
+  kind: StoreKind,
+  to: string,
+): string | undefined {
+  const file = recordPath(env);
+  const record = readRecord(file);
+  if (record.state === 'none') return undefined;
+  const manual = `After switching ${KINDS[kind].setting}, the start will print the ${CHANGE_ENV} code to set.`;
+  if (record.state !== 'ok')
+    return `The store record ${file} was left as it is. ${manual}`;
+  try {
+    if (record.fields.get(kind) === to) return undefined;
+    setKind(record.fields, kind, to);
+    writeRecord(file, record.fields);
+    return undefined;
+  } catch (error) {
+    return `The store record ${file} could not be written: ${(error as Error).message}. ${manual}`;
+  }
+}
+
+/** For the tool that moves the documents. */
+export const recordDocumentsMove = (
+  env: NodeJS.ProcessEnv,
+  to: Stores['documents'],
+): string | undefined => recordMoved(env, 'documents', to);
+
+/** As soon as etcd is copied, before anything can change the Redis settings. */
+export const recordEtcdCopy = (env: NodeJS.ProcessEnv): string | undefined =>
+  recordMoved(env, 'key-value', 'redis');

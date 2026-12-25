@@ -111,6 +111,14 @@ import { createOAuthRouter } from './modules/tokens_manager/routes/oauth.routes'
 import { createProcessMetricsServer } from './libs/services/process-metrics';
 import { KeyValueStoreService } from './libs/services/keyValueStore.service';
 import { enforceDataEdition } from './libs/config/data-edition';
+import {
+  etcdCopiedEarlier,
+  etcdCopy,
+  etcdNotCopied,
+  recordEtcdCopy,
+  recordStores,
+} from './libs/config/store-record';
+import { getOrgRepository } from './libs/repositories/org';
 import { installOrgErase } from './modules/user_management/services/org-erase.boot';
 import type { EntitiesEventProducer } from './modules/user_management/services/entity_events.service';
 // Import shared symbols from `./config` rather than `./modules/*` directly.
@@ -199,7 +207,11 @@ import { createApiDocsRouter } from './modules/api-docs/docs.routes';
 import { CrawlingManagerContainer } from './modules/crawling_manager/container/cm_container';
 import createCrawlingManagerRouter from './modules/crawling_manager/routes/cm_routes';
 import { CrawlingSchedulerService } from './modules/crawling_manager/services/crawling_service';
-import { checkAndMigrateIfNeeded } from './libs/keyValueStore/migration/kvStoreMigration.service';
+import {
+  checkAndMigrateIfNeeded,
+  KVStoreMigrationService,
+  MIGRATION_FLAG_KEY,
+} from './libs/keyValueStore/migration/kvStoreMigration.service';
 import { StoreType } from './libs/keyValueStore/constants/KeyValueStoreType';
 import { createTeamsRouter } from './modules/user_management/routes/teams.routes';
 import { OAuthProviderContainer } from './modules/oauth_provider/container/oauth.provider.container';
@@ -1675,6 +1687,7 @@ export class Application {
   }
 
   async runMigration(): Promise<void> {
+    await this.recordStores();
     // Migrations can take a while (the scheduled-jobs backfill enumerates
     // every org). Defer the body so callers (the startup IIFE) return
     // immediately and the server keeps accepting traffic. Failures here
@@ -1734,6 +1747,15 @@ export class Application {
     }
   }
 
+  /** Keeps the store record (libs/config/store-record.ts) once an organisation exists. A failure is only logged. */
+  async recordStores(): Promise<void> {
+    const warning = await recordStores(
+      process.env,
+      async () => (await getOrgRepository().countLive()) > 0,
+    );
+    if (warning) Logger.getInstance(loggerConfig).warn(warning);
+  }
+
   /**
    * Run migration from etcd to Redis BEFORE loading app config.
    * This ensures secrets exist in Redis before we try to read them.
@@ -1755,7 +1777,9 @@ export class Application {
     }
 
     logger.info('Checking KV store migration status before loading config...');
-    const migrationResult = await checkAndMigrateIfNeeded({
+    const copy = etcdCopy(process.env);
+    if (copy === 'never') return;
+    const migrationConfig = {
       etcd: {
         host: configurationManagerConfig.storeConfig.host,
         port: configurationManagerConfig.storeConfig.port,
@@ -1771,7 +1795,20 @@ export class Application {
         keyPrefix: configurationManagerConfig.redisConfig.keyPrefix,
         tls: configurationManagerConfig.redisConfig.tls,
       },
-    });
+    };
+    // a flag an earlier start set says nothing about what etcd holds now
+    if (
+      copy === 'required' &&
+      (await new KVStoreMigrationService(
+        migrationConfig,
+      ).isMigrationCompleted())
+    ) {
+      throw etcdCopiedEarlier(
+        process.env,
+        `${migrationConfig.redis.keyPrefix}${MIGRATION_FLAG_KEY}`,
+      );
+    }
+    const migrationResult = await checkAndMigrateIfNeeded(migrationConfig);
 
     if (migrationResult !== null) {
       if (migrationResult.success) {
@@ -1789,6 +1826,16 @@ export class Application {
       logger.info(
         'KV store migration not needed (already completed or etcd not available)',
       );
+    }
+
+    if (copy === 'required') {
+      if (
+        migrationResult?.success !== true ||
+        migrationResult.migratedKeys.length === 0
+      )
+        throw etcdNotCopied(process.env);
+      const warning = recordEtcdCopy(process.env);
+      if (warning) logger.warn(warning);
     }
   }
 

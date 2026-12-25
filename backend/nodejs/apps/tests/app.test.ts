@@ -1,4 +1,9 @@
 import { editionBoot } from '../src/config';
+import { checkStores } from '../src/libs/config/store-record';
+import { getOrgRepository } from '../src/libs/repositories/org';
+import path from 'path';
+import os from 'os';
+import fs from 'fs';
 import {
   resetSessionEndReplay,
   stopSessionEndReplay,
@@ -1747,6 +1752,153 @@ describe('Application', () => {
       await flushSetImmediate();
 
       expect(mockLogger.error.called).to.be.true;
+    });
+  });
+
+  describe('the store record', () => {
+    let dir: string;
+    const saved = { ...process.env };
+    const file = () => path.join(dir, 'stores.record');
+    const recorded = () => fs.readFileSync(file(), 'utf8');
+
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stores-app-'));
+      Object.assign(process.env, {
+        PIPESHUB_DATA_DIR: dir,
+        KV_STORE_TYPE: 'redis',
+        ETCD_URL: 'http://etcd:2379',
+      });
+      delete process.env.PIPESHUB_STORES_CHANGE;
+      sandbox.stub(getOrgRepository(), 'countLive').resolves(1);
+      const cmConfig = createMockCmConfig();
+      cmConfig.storeType = StoreType.Redis;
+      sandbox
+        .stub(cmConfigModule, 'loadConfigurationManagerConfig')
+        .returns(cmConfig);
+    });
+    afterEach(() => {
+      for (const k of ['PIPESHUB_DATA_DIR', 'KV_STORE_TYPE', 'ETCD_URL'])
+        restoreEnv(k, saved[k]);
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    const etcd = (available: boolean, completed: boolean) => {
+      const proto = kvMigrationModule.KVStoreMigrationService.prototype;
+      sandbox.stub(proto, 'isEtcdAvailable').resolves(available);
+      sandbox.stub(proto, 'isMigrationCompleted').resolves(completed);
+    };
+    const started = async () => {
+      const app = new Application();
+      await app.preInitMigration();
+      await app.recordStores();
+    };
+    const refused = () =>
+      started().then(
+        () => '',
+        (error: Error) => error.message,
+      );
+
+    it('is written by the start-up migration step', async () => {
+      const app = new Application();
+      (app as any).logger = mockLogger;
+      const record = sandbox.stub(app, 'recordStores').resolves();
+      await app.runMigration();
+      expect(record.calledOnce).to.be.true;
+    });
+
+    it('is written by the app once an organisation exists', async () => {
+      await new Application().recordStores();
+      expect(recorded()).to.contain('key-value=redis');
+    });
+
+    it('stops the start when etcd cannot be reached, and records nothing', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(false, false);
+      expect(await refused()).to.contain('etcd could not be reached');
+      expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+    });
+
+    it('stops the start when etcd answered but held nothing to copy', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, false);
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'migrate')
+        .resolves({ success: true, migratedKeys: [], failedKeys: [], skippedKeys: [] });
+      expect(await refused()).to.contain('etcd');
+      expect(recorded()).to.contain('key-value=etcd');
+    });
+
+    it('records Redis once the copy succeeds', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, false);
+      copy();
+      await started();
+      expect(recorded()).to.contain('key-value=redis');
+    });
+
+    const copy = () =>
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'migrate')
+        .resolves({ success: true, migratedKeys: ['/a'], failedKeys: [], skippedKeys: [] });
+    const code = () =>
+      /PIPESHUB_STORES_CHANGE=(move-[0-9a-f]{10})/.exec(
+        checkStores({ ...process.env, ETCD_URL: '' }).refusal ?? '',
+      )![1]!;
+
+    it('takes no completed flag set before this start as proof, and copies nothing', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, true);
+      const migrate = copy();
+      const message = await refused();
+      expect(message).to.contain('earlier');
+      expect(message).to.contain('KV_STORE_TYPE=etcd');
+      expect(message).to.contain('PIPESHUB_STORES_CHANGE=move-');
+      expect(migrate.called).to.be.false;
+      expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+    });
+
+    it('records Redis as soon as a fresh copy is done, before the app has started', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, false);
+      copy();
+      await new Application().preInitMigration();
+      expect(recorded()).to.contain('key-value=redis');
+    });
+
+    it('starts on Redis as it is with the code of the move, copying nothing', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      for (const completed of [true, false]) {
+        sandbox.restore();
+        sandbox.stub(getOrgRepository(), 'countLive').resolves(1);
+        const cmConfig = createMockCmConfig();
+        cmConfig.storeType = StoreType.Redis;
+        sandbox.stub(cmConfigModule, 'loadConfigurationManagerConfig').returns(cmConfig);
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        delete process.env.PIPESHUB_STORES_CHANGE;
+        process.env.PIPESHUB_STORES_CHANGE = code();
+        etcd(true, completed);
+        const migrate = copy();
+        await started();
+        expect(migrate.called, String(completed)).to.be.false;
+        expect(recorded()).to.contain('key-value=redis');
+      }
+      delete process.env.PIPESHUB_STORES_CHANGE;
+    });
+
+    for (const was of ['redis', 'postgres'])
+      it(`never copies etcd over Redis when the record says ${was}`, async () => {
+        fs.writeFileSync(file(), `format=1\nkey-value=${was}\n`);
+        etcd(true, false);
+        const migrate = copy();
+        await new Application().preInitMigration();
+        expect(migrate.called).to.be.false;
+      });
+
+    it('starts an install that never used etcd but has ETCD_URL', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+      etcd(false, false);
+      await started();
+      expect(recorded()).to.contain('key-value=redis');
     });
   });
 

@@ -22,6 +22,7 @@ import { ORG_QUERY_SERVICE_ERASER } from '../../agent-harness/binders/tokens';
 import { orgLifecycle } from '../../../libs/org-lifecycle';
 
 import { getOrgRepository } from '../../../libs/repositories/org';
+import { recordStores } from '../../../libs/config/store-record';
 import { asAccount } from '../../../libs/context/orgContext';
 import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import { kickOutbox } from '../../../libs/services/outbox/outbox.dispatcher';
@@ -351,6 +352,10 @@ export class OrgController {
           },
         });
       }
+
+      // the configured document store now holds an organisation
+      const unrecorded = await recordStores(process.env, async () => true);
+      if (unrecorded) this.logger.warn(unrecorded);
 
       res.status(200).json(org);
     } catch (error) {
