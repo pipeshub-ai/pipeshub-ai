@@ -189,13 +189,24 @@ def spy_qdrant(monkeypatch: pytest.MonkeyPatch, taken: list[bool]) -> None:
 
     original = QdrantUtils.search_request_to_qdrant
 
-    def spy(req: HybridSearchRequest, quantization: Any = None) -> Any:  # noqa: ANN401
-        legs = original(req, quantization)
+    def spy(req: HybridSearchRequest, quantization: Any = None, *, acorn: bool = False) -> Any:  # noqa: ANN401
+        legs = original(req, quantization, acorn=acorn)
         taken.extend(bool(leg.params and leg.params.exact and leg.params.quantization.ignore)
                      for leg in legs if leg.using == "dense")
         return legs
 
     monkeypatch.setattr(QdrantUtils, "search_request_to_qdrant", staticmethod(spy))
+
+
+def test_the_qdrant_spy_takes_every_argument_the_converter_takes(monkeypatch: pytest.MonkeyPatch) -> None:
+    import inspect
+
+    from app.services.vector_db.qdrant.utils import QdrantUtils
+
+    # The service passes ``acorn`` by keyword; a spy narrower than the converter fails before any assertion.
+    wanted = inspect.signature(QdrantUtils.search_request_to_qdrant).parameters.keys()
+    spy_qdrant(monkeypatch, [])
+    assert inspect.signature(QdrantUtils.search_request_to_qdrant).parameters.keys() == wanted
 
 
 def spy_opensearch(svc: IVectorDBService, monkeypatch: pytest.MonkeyPatch, taken: list[bool]) -> None:
