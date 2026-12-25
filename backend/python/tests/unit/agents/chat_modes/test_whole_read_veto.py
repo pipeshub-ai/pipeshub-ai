@@ -386,6 +386,145 @@ def test_a_minor_version_asked_for_still_vetoes_its_major() -> None:
     assert _whole_read_decision("Summarize the v2.1 API spec", _order("1B9A"), titles) == (None, "named_absent")
 
 
+_ROADMAPS = {"a": "Roadmap from 2022 to 2023", "b": "Travel Policy"}
+_API_SPEC = {"a": "API Spec 4.1", "b": "Travel Policy"}
+_JOINED_TITLE = {"a": "Board Pack", "b": "Board Pack and Notes", "c": "Travel Policy"}
+_ANNUAL = {"a": "Annual Report 2023", "b": "Board Pack 2023", "c": "Annual Report 2024"}
+
+# (request, titles, order): the document asked for was not retrieved, or a time or a rating is no name of one.
+_READS_NOTHING = [
+    # A file name typed after a time word is that time, and its title contradicts the year the request names.
+    ("Summarize the 2024 report since 2023 board-pack.pdf", {"a": "2023 Board-Pack.pdf", "b": "Other"}, "8A"),
+    # A record left holds the year and the word naming one dropped sibling, not those naming the other.
+    *(("Summarize the 2024 annual board pack", _ANNUAL, order) for order in ("6C1A1B", "1C6A1B", "1A1B6C", "3A3B2C")),
+    # No one record left holds both the asked year and the asked quarter.
+    ("Summarize the Q3 2024 board pack",
+     {"a": "Board Pack Q3 2023", "b": "Board Pack Q4 2024", "c": "Board Pack 2024", "d": "Q3 Board Pack"}, "2A2B2C6D"),
+    # A title's own time words are part of its name.
+    ("Summarize the 2024 roadmap", _ROADMAPS, "6A2B"),
+    ("Summarize the 2024 changes", {"a": "Changes since 2023", "b": "Travel Policy"}, "6A2B"),
+    ("Summarize the 2025 roadmap", {"a": "Roadmap between 2022 and 2024", "b": "Travel Policy"}, "6A2B"),
+    # A spelled quarter, however its words are parted.
+    *((f"Summarize the third{mark}quarter board pack", {"a": "Board Pack Q4", "b": "HR Policy"}, "6A2B")
+      for mark in ("-", " ", "_", "\u2011")),
+    # A dotted number beside a word of a title that has one is a version.
+    ("Summarize the 4.2 API spec", _API_SPEC, "6A2B"), ("Summarize API-Spec-4.2.pdf", _API_SPEC, "6A2B"),
+    ("Summarize the 4.2 user guide", {"a": "User Guide 4.1", "b": "Travel Policy"}, "6A2B"),
+]
+
+
+@pytest.mark.parametrize(("request_text", "titles", "order"), _READS_NOTHING)
+def test_a_request_whose_document_is_absent_reads_nothing(request_text: str, titles: dict[str, str], order: str) -> None:
+    assert _whole_read_decision(request_text, _order(order), titles) == (None, "named_absent")
+
+
+def test_a_file_named_as_a_time_is_not_read_by_its_exact_name() -> None:
+    titles = {"a": "2023 Summary.pdf", "b": "Travel Policy", "c": "Unrelated Notes"}
+    request_text = "Summarize the 2024 findings after 2023 Summary.pdf was published"
+    assert _whole_read_target(request_text, _order("6C1A1B"), titles) is None
+
+
+_LONG_NAME = "Board Pack " + "Annual " * 42 + "Notes"
+# (request, titles, order, record): given exactly.
+_READ_BY_EXACT_NAME = [
+    # A title has no length limit, so neither has a quoted one.
+    (f'Summarize "{_LONG_NAME}"', {"a": f"{_LONG_NAME} draft", "b": _LONG_NAME}, "9A1B", "b"),
+    # The "and" inside a quoted title joins words of one name, whichever record leads the ranking.
+    ('Summarize "Board Pack and Notes"', _JOINED_TITLE, "6C1A1B", "b"),
+    ('Summarize "Board Pack and Notes"', _JOINED_TITLE, "6B1A1C", "b"),
+    ('Summarize "Terms, Fees & Notes"', {"a": "Terms", "b": "Terms, Fees & Notes", "c": "Travel Policy"}, "6C1A1B", "b"),
+    # A quoted title is a name through and through, its time words too.
+    ('Summarize "Changes since 2023" for the 2024 audit', {"a": "Changes since 2023", "b": "Travel Policy"}, "6A2B", "a"),
+]
+
+
+@pytest.mark.parametrize(("request_text", "titles", "order", "record"), _READ_BY_EXACT_NAME)
+def test_a_quoted_title_is_read_whatever_its_own_words_are(
+    request_text: str, titles: dict[str, str], order: str, record: str,
+) -> None:
+    assert _whole_read_decision(request_text, _order(order), titles) == (record, "exact_name")
+
+
+@pytest.mark.parametrize("request_text", [
+    'Summarize "Board Pack and Notes" and the board pack', 'Summarize "Board Pack and Notes" and the travel policy',
+    # Without quotes nothing says where the name begins, so the "and" may join two documents.
+    "Summarize the board pack and notes",
+])
+@pytest.mark.parametrize("order", ["6C1A1B", "6B1A1C"])
+def test_a_joiner_outside_a_quoted_title_still_joins_two_documents(request_text: str, order: str) -> None:
+    assert _whole_read_target(request_text, _order(order), _JOINED_TITLE) is None
+
+
+_WITHIN_A_TITLES_RANGE = [
+    ("Summarize the 2023 roadmap", {"a": "Roadmap from 2022 to 2024", "b": "Travel Policy"}),
+    ("Summarize the 2023 roadmap", {"a": "Roadmap from Q1 2022 to Q3 2024", "b": "Travel Policy"}),
+    ("Summarize the 2023 minutes", {"a": "Minutes between 2022 and 2024", "b": "Travel Policy"}),
+    ("Summarize the Q2 results", {"a": "Results from Q1 to Q3", "b": "Travel Policy"}),
+    ("Summarize the Q2 results", {"a": "Results Q1-Q4", "b": "Travel Policy"}),
+]
+
+
+@pytest.mark.parametrize(("request_text", "titles"), _WITHIN_A_TITLES_RANGE)
+def test_a_range_in_a_title_holds_what_lies_within_it(request_text: str, titles: dict[str, str]) -> None:
+    assert _whole_read_decision(request_text, _order("6A2B"), titles) == ("a", "named")
+
+
+@pytest.mark.parametrize("request_text", [
+    "Summarize the API spec rated 4.5 stars", "Summarize the API spec for 10.0.0.2", "Summarize section 4.2 of the API spec",
+    "Summarize the API spec 10.0.0.2",
+])
+def test_a_number_beside_no_title_word_is_no_version(request_text: str) -> None:
+    assert _whole_read_decision(request_text, _order("6A2B"), _API_SPEC) == ("a", "named")
+
+
+def test_what_changed_since_a_spelled_quarter_is_a_time() -> None:
+    from app.agents.chat_modes.setup import _identifiers
+
+    assert _identifiers("Summarize what changed since third-quarter 2023") == {}
+
+
+@pytest.mark.parametrize("typed", ["Summarize the board pack", None])
+def test_an_attachment_names_no_document(typed: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The factory adds the attachment to the description too, which is the request when no person typed one.
+    import logging
+    from types import SimpleNamespace
+
+    from app.agent_loop_lib.core.types import Goal
+    from app.agents.agent_loop import private_turn
+    from app.agents.chat_modes import setup
+    from app.agents.chat_modes.prefetch import PrefetchResult
+    from app.utils.chat_helpers import CitationRefMapper
+
+    seen: list[tuple[str | None, str]] = []
+    decide = setup._whole_read_decision
+
+    def recorded(*args: object) -> tuple[str | None, str]:
+        seen.append(decide(*args))  # type: ignore[arg-type]
+        return None, seen[-1][1]
+
+    titles = {"a": "Q3 2024 Board Pack", "b": "Travel Policy"}
+    units = [
+        {"virtual_record_id": r, "block_index": i, "content": "text", "metadata": {"recordId": r, "recordName": titles[r]},
+         "block_web_url": f"https://app.example/record/{r}/preview#blockIndex={i}"}
+        for i, r in enumerate(_order("6A2B"))
+    ]
+    records = {r: {"id": r, "virtual_record_id": r, "record_name": title} for r, title in titles.items()}
+    result = PrefetchResult(
+        formatted_context="", final_results=units, virtual_record_id_to_result=records, tool_records=list(records.values()),
+        citation_ref_mapper=CitationRefMapper(), is_empty=False, ranked_results=units,
+    )
+    attachment = "The attachment discusses Q3 2023 earnings"
+    goal = Goal(
+        description=f"Summarize the board pack\n\n{attachment}", user_message=typed, attachment_text=attachment,
+    )
+    monkeypatch.setattr(setup, "_whole_read_decision", recorded)
+    monkeypatch.setattr(private_turn, "fixed_tool_turn", lambda _: True)
+    monkeypatch.setattr(private_turn, "evidence_share", lambda *_, **__: 600)
+    context = SimpleNamespace(tool_state={}, needs_whole_document=True, attachment_image_blocks=[])
+    setup._apply_private_prefetch(context, goal, result, log=logging.getLogger(__name__))  # type: ignore[arg-type]
+    assert seen == [("a", "named")]
+
+
 _STACK = "Summarize this error\n" + "".join(
     f'  File "/srv/app/module_{i}.py", line {i * 7}, in handler_{i}\n    result = step_{i}(payload)\n' for i in range(240)
 )
@@ -397,7 +536,11 @@ _LONG = " ".join(
 )
 _TITLES_30 = {f"r{i}": f"Module {i} Handler Notes {2015 + i % 10}" for i in range(30)}
 _TITLES_100 = {f"r{i}": f"Board Pack Q{1 + i % 4} {2015 + i % 10} part {i}.pdf" for i in range(100)}
-LONG_CASES = {"stack": (_STACK, _TITLES_30), "files": (_FILES, _TITLES_100), "quote": (_UNTERMINATED, _TITLES_100),
+# Marks that open a quote and never close it, and time and range words with no end.
+_OPENINGS = "Summarize " + "\u201cthe board pack \u2018notes 'and \"figures " * 2000
+_RANGES = "Summarize " + "from 2022 between q1 since 2023 2024 to 4.2 board pack " * 1500
+LONG_CASES = {"openings": (_OPENINGS, _TITLES_100), "ranges": (_RANGES, _TITLES_100),
+              "stack": (_STACK, _TITLES_30), "files": (_FILES, _TITLES_100), "quote": (_UNTERMINATED, _TITLES_100),
               "long": (_LONG, _TITLES_100)}
 
 
@@ -418,9 +561,9 @@ def test_a_long_request_costs_about_what_the_rule_without_the_veto_costs(
         calls["is_named"] += 1
         return is_named(*args)
 
-    def counted_identifiers(text: str) -> dict[str, set[str]]:
+    def counted_identifiers(text: str, **kwargs: object) -> dict[str, set[str]]:
         calls["request_parsed"] += text == request_text
-        return identifiers(text)
+        return identifiers(text, **kwargs)  # type: ignore[arg-type]
 
     with monkeypatch.context() as patch:
         patch.setattr(setup, "is_named", counted_is_named)
@@ -439,6 +582,28 @@ def test_a_long_request_costs_about_what_the_rule_without_the_veto_costs(
 
     # A generous bound for a shared machine; the measured ratios are reported with the change.
     assert best(setup._whole_read_decision) <= max(6 * best(setup._ranked_decision), 0.5)
+
+
+@pytest.mark.parametrize("piece", [
+    "\u201cboard ", "\u2018board ", "'board ", '"board ', "it's ", "since 2023 ", "from 2022 ", "between 2022 ", "2022 to ",
+    "q1 - ", "third ", "third - ", "4.2 ", " ", "\t-",
+])
+def test_reading_a_long_request_takes_time_in_line_with_its_length(piece: str) -> None:
+    import time
+
+    from app.agents.chat_modes import setup
+
+    def best(times: int) -> float:
+        text, runs = "Summarize " + piece * times + "x", []
+        for _ in range(5):
+            start = time.perf_counter()
+            list(setup._QUOTED_TITLE.finditer(text))
+            setup._identifiers(text)
+            runs.append(time.perf_counter() - start)
+        return min(runs)
+
+    # Eight times the text: 8 in line with its length, 64 when each start is scanned to the end.
+    assert best(16000) <= max(24 * best(2000), 0.05)
 
 
 def test_titles_given_exactly_alike_are_judged_as_alike() -> None:
@@ -479,6 +644,8 @@ GRID_TITLES: list[dict[str, str]] = [
     *(titles for _, titles in _OTHER_DOCUMENT_OF_THE_YEAR[:4]),
     {"a": "Board Pack", "b": "Board Pack Notes", "c": "Travel Policy"},
     *(titles for _, titles in _NOT_CONTRADICTIONS), {"a": "Onboarding Doc B1", "b": "Travel Policy"},
+    # Two dropped siblings, a time in a title, a dotted version with no version word, a joiner inside a title.
+    _ANNUAL, _ROADMAPS, _API_SPEC, _JOINED_TITLE,
 ]
 GRID_REQUESTS = [
     FILE, *SPOKEN, "Summarize the board pack", "List every item in the 2023 board pack", "Summarize the v3 API spec",
@@ -493,6 +660,9 @@ GRID_REQUESTS = [
     *dict.fromkeys(request for request, _, _ in _QUOTED_SECTIONS), 'Summarize "Q3-2024" board pack',
     *(request for request, _ in _OTHER_DOCUMENT_OF_THE_YEAR[1:]), 'Summarize "Board Pack Notes" and the board pack',
     *(request for request, _ in _NOT_CONTRADICTIONS), "Summarize the onboarding doc for team B2",
+    *dict.fromkeys(request for request, _, _ in _READS_NOTHING), *(request for request, _ in _WITHIN_A_TITLES_RANGE[::4]),
+    *dict.fromkeys(request for request, *_ in _READ_BY_EXACT_NAME[1:]),
+    'Summarize "Board Pack and Notes" and the board pack', "Summarize the API spec rated 4.5 stars",
 ]
 GRID_ORDERS = {
     2: ["6A2B", "2A6B", "3A3B", "1B9A", "6B2A"], 3: ["5A2B1C", "1C5A2B", "3A3B2C", "2C6A1B", "6C1A1B"],
