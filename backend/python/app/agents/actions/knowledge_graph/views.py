@@ -49,6 +49,9 @@ _HEAD_CUT_LINE = "… (details shortened)"
 _MIN_LINE_BYTES = 120
 # A longer link is left out: a clipped one would not open.
 _MAX_URL_CHARS = 2_000
+_URL_TOO_LONG = "(too long to show)"
+# How `Record.to_llm_context()` starts the line with the record's link.
+_URL_LINE = "Web URL: "
 PREPARING = "This source is still being prepared, so nothing can be listed yet. Try again in a moment."
 
 
@@ -80,12 +83,18 @@ def _trunc(name: str, n: int = _MAX_NAME_LEN) -> str:
 
 
 def _link(url: str) -> str:
-    return _flat(url) if len(url) <= _MAX_URL_CHARS else "(too long to show)"
+    return _flat(url) if len(url) <= _MAX_URL_CHARS else _URL_TOO_LONG
 
 
 def _flat_name_in(block: str, name: str) -> str:
-    """A `to_llm_context()` block with `name` on one line wherever it appears."""
-    return block.replace(name, _flat(name)) if name else block
+    """A `to_llm_context()` block with `name` on one line wherever it appears.
+
+    A name's leading and trailing line breaks are replaced only where the name is a field's value: anywhere
+    else they could be the block's own."""
+    core = name.strip()
+    if not core:
+        return block  # its line breaks only leave blank lines
+    return block.replace(f": {name}", f": {_flat(name)}").replace(core, _flat(core))
 
 
 def _compact_date(epoch_ms: int | None) -> str | None:
@@ -136,6 +145,13 @@ def _clip(text: str, max_bytes: int) -> str:
         return text
     kept = text.encode("utf-8")[: max(max_bytes - _size("…"), 0)]
     return kept.decode("utf-8", errors="ignore") + "…"
+
+
+def _clip_line(line: str, max_bytes: int) -> str:
+    """A line of a record's metadata within `max_bytes`. A link is left out instead: a clipped one would not open."""
+    if line.startswith(_URL_LINE) and _size(line) > max_bytes:
+        return _URL_LINE + _URL_TOO_LONG
+    return _clip(line, max_bytes)
 
 
 def _row_parts(
@@ -190,8 +206,8 @@ def _row_line(
     return _join_row(_row_parts(row, shortener, cite), indent)
 
 
-def _shortened_row(parts: list[tuple[int, str]], max_bytes: int) -> str:
-    """The row within `max_bytes`, or just its always-printed parts when those alone are longer."""
+def _shortened_parts(parts: list[tuple[int, str]], max_bytes: int) -> list[tuple[int, str]]:
+    """The row's parts within `max_bytes`, or just its always-printed ones when those alone are longer."""
     kept = {i: text for i, (priority, text) in enumerate(parts) if not priority}
     room = max_bytes - _size(_join_row([(0, text) for text in kept.values()]))
     for priority, i, text in sorted((priority, i, text) for i, (priority, text) in enumerate(parts) if priority):
@@ -200,12 +216,23 @@ def _shortened_row(parts: list[tuple[int, str]], max_bytes: int) -> str:
             continue
         kept[i] = text if fits else _clip(text, room - 1)
         room -= _size(kept[i]) + 1
-    return _join_row([(0, kept[i]) for i in sorted(kept)])
+    return [(parts[i][0], kept[i]) for i in sorted(kept)]
+
+
+def _as_printed(row: NodeRow, parts: list[tuple[int, str]]) -> NodeRow:
+    """`row` holding only the dates and summary that its printed `parts` state."""
+    printed = dict(parts)
+    summary = printed.get(_KEEP_SUMMARY)
+    return row.model_copy(update={
+        "source_created_at": row.source_created_at if _KEEP_CREATED in printed else None,
+        "source_modified_at": row.source_modified_at if _KEEP_MODIFIED in printed else None,
+        "context_summary": summary.removeprefix("| ") if summary else None,
+    })
 
 
 def _ceiling(floors: list[int], sizes: list[int], budget: int) -> int:
     """The highest size no entry may exceed, its own floor apart, for them all to fit `budget`."""
-    low, high = 0, max(sizes)
+    low, high = 0, max(sizes, default=0)
     while low < high:
         ceiling = (low + high + 1) // 2
         if sum(max(floor, min(size, ceiling)) for floor, size in zip(floors, sizes)) <= budget:
@@ -215,8 +242,8 @@ def _ceiling(floors: list[int], sizes: list[int], budget: int) -> int:
     return low
 
 
-def _fit_rows(rows: list[list[tuple[int, str]]], budget: int) -> tuple[list[str], bool]:
-    """One line per row, within `budget` bytes where that can be done without
+def _fit_rows(rows: list[list[tuple[int, str]]], budget: int) -> tuple[list[list[tuple[int, str]]], bool]:
+    """The parts each row's line prints, within `budget` bytes where that can be done without
     dropping a row, and whether any row was shortened for it.
 
     Every row gets the same ceiling, the highest that fits, so short rows stay
@@ -225,14 +252,11 @@ def _fit_rows(rows: list[list[tuple[int, str]]], budget: int) -> tuple[list[str]
     full = [_join_row(parts) for parts in rows]
     sizes = [_size(line) + 1 for line in full]
     if sum(sizes) <= budget:
-        return full, False
+        return rows, False
     floors = [_size(_join_row([part for part in parts if not part[0]])) + 1 for parts in rows]
     low = _ceiling(floors, sizes, budget)
-    lines = [
-        line if size <= low else _shortened_row(parts, low - 1)
-        for parts, line, size in zip(rows, full, sizes)
-    ]
-    return lines, lines != full
+    printed = [parts if size <= low else _shortened_parts(parts, low - 1) for parts, size in zip(rows, sizes)]
+    return printed, printed != rows
 
 
 def _cut_block(block_lines: list[str], max_bytes: int) -> list[str]:
@@ -246,7 +270,7 @@ def _cut_block(block_lines: list[str], max_bytes: int) -> list[str]:
     room = max_bytes - _size(_HEAD_CUT_LINE) - 1
     floors = [min(size, _MIN_LINE_BYTES) for size in sizes]
     limit = max(_ceiling(floors, sizes, room), _MIN_LINE_BYTES)
-    kept = [_clip(line, limit - 1) for line in block_lines]
+    kept = [_clip_line(line, limit - 1) for line in block_lines]
     over = sum(_size(line) + 1 for line in kept) - room
     for fields in (False, True):
         for index in range(len(kept) - 1, _name_line(block_lines), -1):
@@ -304,6 +328,7 @@ def render_navigation_view_with_ids(
     page: int,
     shortener: "RecordIdShortener | None" = None,
     cite_refs: Mapping[str, str] | None = None,
+    shortened_to: dict[str, NodeRow | str] | None = None,
 ) -> tuple[str, list[str]]:
     """Render a NavigationView to the flat-text format the agent sees, plus
     the ids of the nodes whose own line made it past the byte cap, in the
@@ -324,6 +349,9 @@ def render_navigation_view_with_ids(
 
     `cite_refs` (Record ID -> Citation ID) marks the records an answer may
     cite for what this listing states about them.
+
+    `shortened_to` is filled with what was printed of each record that was
+    shortened: its row, or the opened record's metadata block.
     """
     cite_refs = cite_refs or {}
     lines: list[str] = []
@@ -479,12 +507,19 @@ def render_navigation_view_with_ids(
         block = lines[start:end]
         cut = _cut_block(block, max(_size("\n".join(block)) - over, _MAX_RESPONSE_BYTES // 3))
         lines[start:end] = cut
+        if shortened_to is not None and cut != block:
+            shortened_to[view.current.id] = "\n".join(cut)
         rows_at += len(cut) - len(block)
         rest = _size("\n".join(lines)) + 1
     budget = _MAX_RESPONSE_BYTES - rest
-    row_lines, shortened = _fit_rows(parts, budget)
+    printed, shortened = _fit_rows(parts, budget)
     if shortened:
-        row_lines, _ = _fit_rows(parts, budget - _size(ROWS_SHORTENED_NOTE) - 1)
+        printed, _ = _fit_rows(parts, budget - _size(ROWS_SHORTENED_NOTE) - 1)
+    if shortened_to is not None:
+        shortened_to.update(
+            (row.id, _as_printed(row, kept)) for row, whole, kept in zip(listed, parts, printed) if kept != whole
+        )
+    row_lines = [_join_row(row_parts) for row_parts in printed]
     children = row_lines[: len(view.rows)]
     if shortened:
         children.append(ROWS_SHORTENED_NOTE)

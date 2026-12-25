@@ -64,7 +64,7 @@ from app.utils.record_access import knowledge_user_id_of
 
 from .catalog import ConnectorCatalog
 from .listing_citations import cite_listed_records, context_facts, row_facts
-from .models import NavigationView
+from .models import NavigationView, NodeRow
 from .navigator import GraphNavigator, ListingFailedError
 from .ops import INVALID_CALL
 from .ops.entity_filters import remember_record_groups
@@ -105,11 +105,11 @@ from .views import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from app.agent_loop_lib.core.messages import Part
     from app.agent_loop_lib.core.types import ToolResult
     from app.agent_loop_lib.tools.base import Tool
-
-    from .models import NodeRow
 
 logger = logging.getLogger(__name__)
 
@@ -770,10 +770,26 @@ class KnowledgeGraph:
         if view.pagination is not None:
             view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
         fetchable = set(_record_ids_in_view(view))
-        cite_refs = await cite_listed_records(state, graph_provider, org_id, _listed_facts(view, fetchable))
         # A cursor page is past the first: no header, breadcrumbs or related again.
         shown_page = 2 if cursor else page
-        text, emitted = render_navigation_view_with_ids(view, shown_page, record_id_shortener, cite_refs)
+        facts = _listed_facts(view, fetchable)
+        renders: list[tuple[str, list[str]]] = []
+
+        def render(cite_refs: Mapping[str, str]) -> dict[str, str]:
+            """Render the listing, and return its facts as it printed them."""
+            shortened: dict[str, NodeRow | str] = {}
+            renders.append(
+                render_navigation_view_with_ids(view, shown_page, record_id_shortener, cite_refs, shortened),
+            )
+            return {**facts, **{
+                rid: row_facts(cut) if isinstance(cut, NodeRow) else context_facts(cut)
+                for rid, cut in shortened.items() if rid in facts
+            }}
+
+        cite_refs = await cite_listed_records(state, graph_provider, org_id, facts, shown=render)
+        if not renders:
+            render(cite_refs)
+        text, emitted = renders[-1]
         # Only the groups this reply shows: the opened node and rows past the byte cap or the
         # access filters above are left out, and the path only on the first page.
         # search(entity_ids) re-checks every record anyway.
