@@ -36,7 +36,7 @@ cat >"$BIN/docker" <<'STUB'
 echo "docker $*" >>"${DOCKER_LOG:-/dev/null}"
 case "${1:-} ${2:-}" in
   "--version "*) echo "Docker version 27.0.0"; exit 0 ;;
-  "compose version") echo "2.29.0"; exit 0 ;;
+  "compose version") echo "2.34.0"; exit 0 ;;
   "info "*) exit 0 ;;
   "volume inspect") exit 1 ;;
   "volume "*|"ps "*) exit 0 ;;
