@@ -37,6 +37,7 @@ from app.exceptions.graph_db_exceptions import (
     listing_busy,
 )
 from app.models.entities import Person
+from app.services.graph_db import attr_rev
 from app.services.graph_db.capture.runtime import install_capture
 from app.services.graph_db.common.record_group_stamp import (
     stamp_generic_record_group_writes,
@@ -901,7 +902,7 @@ class IGraphDBProvider(ABC):
                     destination["folder_id"] = folder_map[hierarchy_path]
 
     @abstractmethod
-    async def _get_kb_context_for_record(self, record_id: str, transaction: str | None=None) -> dict | None:
+    async def _get_kb_context_for_record(self, record_id: str, transaction: str | None=None, *, raise_on_error: bool=False) -> dict | None:
         """Get KB context for a record."""
         pass
 
@@ -3201,6 +3202,64 @@ class IGraphDBProvider(ABC):
         """
         raise NotImplementedError
 
+    async def get_records_changed_since(self, org_id: str, connector_id: str, *, since_ms: int,
+                                        after: tuple[int, str] | None, limit: int) -> list[dict[str, Any]]:
+        """The change feed of the record index: the records of ``connector_id`` in the bound org with ``changedAt >= since_ms``,
+        in ``(changedAt, _key)`` order, strictly after ``after`` (the last row's ``(changedAt, _key)``) when given; at most
+        ``limit`` rows ``{"_key", "attrRev", "changedAt"}``. A record with no ``changedAt`` is not in the feed
+        (:meth:`get_connector_record_keys` reads it). A page may end inside a run of records sharing one ``changedAt``; the
+        next page, after its last row, starts at the record after it. Served by an index on
+        ``(orgId, connectorId, changedAt, _key)`` on each store.
+
+        Raises:
+            ValueError: on a ``limit`` outside ``1..attr_rev.FEED_PAGE_MAX``.
+            NotImplementedError: from a provider without it.
+            Exception: on query failure (never read as "nothing changed").
+        """
+        raise NotImplementedError
+
+    async def get_connector_record_keys(self, org_id: str, connector_id: str, *, after_key: str | None,
+                                        limit: int) -> list[dict[str, Any]]:
+        """Every record of ``connector_id`` in the bound org, in ``_key`` order after ``after_key``: the rows of
+        :meth:`get_records_changed_since`, where ``attrRev`` and ``changedAt`` are ``None`` on a record written before the store
+        set them. The record index's full pass.
+
+        Raises:
+            ValueError: on a ``limit`` outside ``1..attr_rev.FEED_PAGE_MAX``.
+            NotImplementedError: from a provider without it.
+            Exception: on query failure (never read as "no records").
+        """
+        raise NotImplementedError
+
+    async def write_resolved_values(self, org_id: str, rows: Sequence[attr_rev.ResolvedValuesRow]) -> list[str]:
+        """Write each row's resolved values (``attr_rev.RESOLVED_VALUE_PROPERTIES``) for its record in the bound org, where
+        the record belongs to the row's connector, its ``attrRev`` is still ``row.attr_rev`` (absent counts as 0), the stored
+        ``rvFence`` is absent or at most ``row.fence``, and the stored ``rvHash`` differs from ``row.rv_hash`` or the stored
+        ``rvFence`` carries another ``attrRev`` (``attr_rev.rewrites``); checked in the statement that writes. Returns the keys written; a refused, skipped or missing record is left out. Values never
+        outlive their record: a delete that commits while they are written either removes them or makes the write fail.
+
+        Never moves ``attrRev`` or ``changedAt``: the values are an output of the record index, and a bump would hand the
+        record back to the feed. Each store keeps them where its bump does not reach (``attr_rev.RESOLVED_VALUES_COLUMN``,
+        ``attr_rev.RECORD_VALUES``, the record node's fixed properties).
+
+        Raises:
+            ValueError: on more than ``attr_rev.FEED_PAGE_MAX`` rows, or two rows of one record.
+            NotImplementedError: from a provider without it.
+            Exception: on query failure, a write-write conflict included (nothing is written; the caller writes the page again).
+        """
+        raise NotImplementedError
+
+    async def read_resolved_values(self, org_id: str, keys: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """``{key: {name: value}}`` over ``attr_rev.RESOLVED_VALUE_PROPERTIES`` for the records of ``keys`` in the bound org
+        that hold resolved values written at their current ``attrRev`` (``attr_rev.current_values``). A record without them,
+        or whose values are of an earlier revision (a claim write since; the next projection replaces them), is absent.
+
+        Raises:
+            NotImplementedError: from a provider without it.
+            Exception: on query failure.
+        """
+        raise NotImplementedError
+
     async def collect_connector_entities(self, connector_id: str, transaction: str | None = None) -> dict[str, Any]:
         """The keys of a connector's records, record groups, roles and groups: ``record_keys``, ``record_group_keys``,
         ``role_keys``, ``group_keys`` (and the node ids of all of them in ``all_node_ids``).
@@ -5034,8 +5093,14 @@ class IGraphDBProvider(ABC):
         self,
         kb_id: str,
         transaction: str | None = None,
+        *,
+        besides: Sequence[str] = (),
     ) -> int:
-        """Count the number of owners for a knowledge base."""
+        """The active users who own a knowledge base: a removed or deactivated one manages nothing, and a team owns none.
+
+        ``besides`` are the graph keys of users who do not count: owners about to lose the role. The answer is then how
+        many active owners stay. A failed read answers 0.
+        """
         pass
 
     @abstractmethod
@@ -5046,6 +5111,16 @@ class IGraphDBProvider(ABC):
 
         Creates no grant, and touches no other collection and nothing outside ``org_id``. With ``only_missing``
         a grant that names a level keeps it, also one written at the same moment. A failure raises."""
+
+    @abstractmethod
+    async def limit_project_files_access(
+        self, kb_id: str, org_id: str, users: Mapping[str, str], teams: Mapping[str, str], transaction: str | None = None,
+    ) -> dict[str, int] | None:
+        """Take away what users, teams and the organization hold on a project's file collection beyond ``users`` (user id to highest role)
+        and ``teams`` (team id to highest level, ``common.project_files_limit``), deactivated people's grants included. Never adds a grant or raises a role.
+
+        One transaction, its grants locked before they are judged. Returns ``{closed, lowered, ownersLeft}``; None when ``org_id`` has no
+        such project collection. A failure raises."""
 
     @abstractmethod
     async def remove_kb_permission(
@@ -5145,6 +5220,7 @@ class IGraphDBProvider(ABC):
         user_ids: list[str],
         team_ids: list[str],
         new_role: str,
+        transaction: str | None = None,
     ) -> dict | None:
         """Update permissions for users/teams on a KB."""
         pass
@@ -8982,7 +9058,7 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None
     ) -> dict[str, Any]:
         """
-        Get information about owners being removed and total owner count for a team.
+        Get information about owners being removed and active owner count for a team.
 
         Args:
             team_id (str): Team ID
@@ -8992,7 +9068,9 @@ class IGraphDBProvider(ABC):
         Returns:
             Dict with keys:
                 - owners_being_removed (List[str]): User IDs of owners being removed
-                - total_owner_count (int): Total number of owners in the team
+                - total_owner_count (int): Number of active owners in the team
+                - inactive_owners (List[str]): Those of owners_being_removed who are not active (removed or
+                  deactivated), so not in total_owner_count
         """
         pass
 
@@ -9004,7 +9082,7 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None
     ) -> dict[str, Any]:
         """
-        Get team info, current permissions for specific users, and total owner count.
+        Get team info, current permissions for specific users, and active owner count.
 
         Args:
             team_id (str): Team ID
@@ -9015,7 +9093,9 @@ class IGraphDBProvider(ABC):
             Dict with keys:
                 - team (Dict): Team document
                 - permissions (Dict[str, str]): Map of user_id -> role
-                - owner_count (int): Total number of owners in the team
+                - owner_count (int): Number of active owners in the team
+                - inactive_owners (List[str]): Those of user_ids who are owners but not active (removed or
+                  deactivated), so not in owner_count
         """
         pass
 

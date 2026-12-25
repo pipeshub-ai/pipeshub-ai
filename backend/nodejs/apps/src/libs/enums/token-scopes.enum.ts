@@ -42,7 +42,9 @@ export const TokenScopes = Object.freeze({
   // dual write). Never accepted by the Python services.
   CAPABILITIES_SYNC: 'capabilities:sync',
   // Node user and org deletion -> connectors: erase the principal's personal
-  // toolset and MCP instances (C-14); the org is the token's.
+  // toolset and MCP instances (C-14); the org is the token's. Also Node's check
+  // of project files -> connectors: takes away the access a project doesn't
+  // give, and can't give any.
   PRINCIPAL_ERASE: 'principal:erase',
   // Node, when a project is opened -> connectors: what the stored project gives
   // a team that already has access to its files; the org is the token's.

@@ -33,6 +33,7 @@ export interface IProjectDocument
   pinnedBy?: Types.ObjectId[];
   archivedBy?: Types.ObjectId;
   deletedBy?: Types.ObjectId;
+  accessMark?: string;
 }
 
 /**
@@ -103,6 +104,8 @@ const projectSchema = new Schema<IProjectDocument>(
     },
     tools: { type: [String], default: [] },
     linkedKnowledgeBaseId: { type: String, default: null },
+    /** `ProjectRepository.accessMark`. Read by that alone: no other read of a project returns it. */
+    accessMark: { type: String, select: false },
     visibility: {
       type: String,
       enum: PROJECT_VISIBILITY_VALUES,
@@ -139,6 +142,7 @@ projectSchema.index({
 projectSchema.index({ orgId: 1, 'members.principalId': 1, isDeleted: 1 });
 projectSchema.index({ orgId: 1, visibility: 1, isDeleted: 1 });
 projectSchema.index({ orgId: 1, userId: 1, name: 1 });
+projectSchema.index({ orgId: 1, accessMark: 1, _id: 1 });
 projectSchema.index(
   { orgId: 1, updatedAt: 1 },
   { partialFilterExpression: { isDeleted: true } },

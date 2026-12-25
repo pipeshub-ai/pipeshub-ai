@@ -8,6 +8,7 @@ before the folder-name plan test).
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 from typing import TYPE_CHECKING
@@ -102,7 +103,8 @@ async def test_grants_are_created_read_updated_counted_listed_and_removed(w: Wor
     assert r == {"success": True, "grantedCount": 4, "grantedUsers": ["me", "a", "dead"], "grantedTeams": ["tm"], "role": "OWNER", "kbId": "kb1", "details": {}}
     assert await w.p.get_kb_permissions("kb1", ["me", "a", "b"], ["tm", "nope"]) == {"users": {"me": "OWNER", "a": "OWNER"}, "teams": {"tm": None}}
     assert await w.p.get_kb_permissions("kb1") == {"users": {}, "teams": {}}
-    assert await w.p.count_kb_owners("kb1") == 3                       # a deleted user's grant is still an owner grant; teams never count
+    assert await w.p.count_kb_owners("kb1") == 2                       # a removed user manages nothing; teams never count
+    assert await w.p.count_kb_owners("kb1", besides=["dead", "a"]) == 1       # without the two who go: "me" stays
     ls = {p["id"]: p for p in await w.p.list_kb_permissions("kb1")}
     assert set(ls) == {"me", "a", "tm"}                                 # the inactive user is not shown as having access
     assert ls["a"]["role"] == "OWNER" and ls["a"]["userId"] == "uid-a" and ls["a"]["type"] == "USER"
@@ -120,7 +122,44 @@ async def test_grants_are_created_read_updated_counted_listed_and_removed(w: Wor
 
     assert await w.p.remove_kb_permission("kb1", ["a", "b"], ["tm"]) == {"success": True}
     assert await w.p.get_kb_permissions("kb1", ["me", "a"], ["tm"]) == {"users": {"me": "OWNER"}, "teams": {}}
-    assert await w.p.count_kb_owners("kb1") == 2
+    assert await w.p.count_kb_owners("kb1") == 1
+
+
+async def test_only_active_users_count_as_owners(w: World) -> None:
+    await kb(w)
+    await users(w, "on")
+    await users(w, "off", isDisabled=True)
+    await users(w, "back", isDisabled=False)
+    await w.nodes("users", {"_key": "old", "userId": "uid-old"}, {"_key": "gone", "userId": "uid-gone", "isActive": False})
+    for who in ("on", "off", "back", "old", "gone"):
+        await grant(w, who, "OWNER")
+    assert await w.p.count_kb_owners("kb1") == 3                       # a user stored without the fields is active
+    assert await w.p.count_kb_owners("kb1", besides=["off", "on"]) == 2
+    assert await w.p.count_kb_owners("kb1", besides=["nobody"]) == 3
+    with other_org():
+        assert await w.p.count_kb_owners("kb1", besides=["off"]) == 0
+
+
+async def test_a_limit_and_a_change_of_owners_take_turns_so_an_owner_stays(w: World) -> None:
+    await users(w, "a", "b")
+    await kb(w, isHidden=True)
+    for who in ("a", "b"):
+        await grant(w, who, "OWNER")
+    txn = await w.p.begin_transaction(read=[], write=[], explicit=True)
+    try:
+        # "a" gives up the role: the collection is locked, and "b" is counted as the owner who stays.
+        assert await w.p.update_node_fields_if_match("kb1", "apps", {}, {"type": "KB"}, transaction=txn)
+        assert await w.p.count_kb_owners("kb1", txn, besides=["a"]) == 1
+        limit = asyncio.create_task(w.p.limit_project_files_access("kb1", w.org, {"uid-a": "OWNER"}, []))
+        done, _ = await asyncio.wait({limit}, timeout=1)
+        assert not done, "the limit judged the owners while they were being changed"
+        assert (await w.p.update_kb_permission("kb1", "a", ["a"], [], "READER", transaction=txn))["success"]
+        await w.p.commit_transaction(txn)
+    except BaseException:
+        await w.p.rollback_transaction(txn)
+        raise
+    assert await asyncio.wait_for(limit, 30) == {"closed": 0, "lowered": 0, "ownersLeft": 1}
+    assert await w.p.count_kb_owners("kb1") == 1
 
 
 async def test_grants_never_reach_a_record_that_is_not_a_collection_or_another_org(w: World) -> None:
@@ -544,7 +583,7 @@ async def test_uploaded_document_ids_are_the_files_of_the_connector_under_the_ro
 NAMES = sorted(n for n, f in vars(KbMixin).items() if not n.startswith("__") and callable(f) and n not in ("_fetch_kb_name", "_kb_writer"))
 CALLS = {
     "kb_exists": ("k",), "list_user_knowledge_bases": ("u", "o", 0, 1), "create_kb_permissions": ("k", "r", [], [], "READER"), "update_kb_permission": ("k", "r", ["u"], [], "READER"),
-    "remove_kb_permission": ("k", [], []), "list_kb_permissions": ("k",), "get_kb_permissions": ("k", ["u"]), "count_kb_owners": ("k",), "validate_folder_exists_in_kb": ("k", "f"),
+    "limit_project_files_access": ("k", "o", {"u": "OWNER"}, {}), "remove_kb_permission": ("k", [], []), "list_kb_permissions": ("k",), "get_kb_permissions": ("k", ["u"]), "count_kb_owners": ("k",), "validate_folder_exists_in_kb": ("k", "f"),
     "validate_folder_in_kb": ("k", "f"), "get_and_validate_folder_in_kb": ("k", "f"), "find_folder_by_name_in_parent": ("k", "n"), "get_folder_depth": ("f",),
     "get_folder_subtree_height": ("f", []), "is_record_folder": ("f",), "get_uploaded_document_ids": ("c",), "_validate_folder_creation": ("k", "u"),
     "_validate_upload_context": ("k", "u", "o"), "validate_folder_for_upload": ("k", "f", "u", "o"),

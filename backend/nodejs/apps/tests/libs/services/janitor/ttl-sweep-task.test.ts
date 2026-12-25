@@ -133,6 +133,7 @@ describe('janitor registry', () => {
     delete process.env.PG_JOBS_URL;
     process.env.DOC_STORE = 'postgres';
     expect(buildJanitorTasks(deps).map((t) => t.name)).to.deep.equal(['nodeHeartbeat', 'mailLog']);
+    expect(buildJanitorTasks({ ...deps, appConfig: {} as never }).map((t) => t.name)).to.include('projectFileAccess');
   });
 
   it('on PostgreSQL without the jobs role, warns at start naming the tasks that do not run; not on MongoDB', () => {

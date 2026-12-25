@@ -19,7 +19,12 @@ import type {
 const Types = mongoose.Types;
 /** Tries of one compared save, when other saves of the project land between its read and its write. */
 const UPDATE_ATTEMPTS = 5;
-const dto = (row: unknown): ProjectDto => toPlain<ProjectDto>(row);
+const dto = (row: unknown): ProjectDto => {
+  const { accessMark: _, ...project } = toPlain<
+    ProjectDto & { accessMark?: string }
+  >(row);
+  return project;
+};
 /** Rejects with `VersionConflictError` when another save changed the members since `project` was read. */
 const saveMembers = async (project: IProjectDocument): Promise<ProjectDto> => {
   try {
@@ -533,5 +538,51 @@ export class MongoProjectRepository implements ProjectRepository {
       { returnDocument: 'after' },
     );
     return row ? dto(row) : null;
+  }
+
+  async accessMark(id: string): Promise<string | null | undefined> {
+    const row = await Project.findOne(
+      { _id: id, orgId: ambientOrgId(), isDeleted: false },
+      { accessMark: 1 },
+    ).lean();
+    return row ? (row.accessMark ?? null) : undefined;
+  }
+
+  async moveAccessMark(
+    id: string,
+    from: string | null,
+    to: string,
+  ): Promise<boolean> {
+    const done = await Project.updateOne(
+      { _id: id, orgId: ambientOrgId(), isDeleted: false, accessMark: from },
+      { $set: { accessMark: to } },
+      { timestamps: false },
+    );
+    return done.matchedCount === 1;
+  }
+
+  async listAccessToCheck(
+    orgId: string,
+    neverChecked: boolean,
+    limit: number,
+    afterId?: string,
+  ): Promise<Array<{ projectId: string; mark: string | null }>> {
+    const rows = await Project.find(
+      {
+        orgId: new Types.ObjectId(orgId),
+        isDeleted: false,
+        linkedKnowledgeBaseId: { $ne: null },
+        accessMark: neverChecked ? null : { $gt: '' },
+        ...(afterId && { _id: { $gt: new Types.ObjectId(afterId) } }),
+      },
+      { accessMark: 1 },
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean();
+    return rows.map((r) => ({
+      projectId: String(r._id),
+      mark: r.accessMark ?? null,
+    }));
   }
 }

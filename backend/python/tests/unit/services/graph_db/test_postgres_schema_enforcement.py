@@ -261,6 +261,7 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
     **dict.fromkeys(["add_named_entity_aliases", "mark_orphan_named_entities"], "targeted"),
     **dict.fromkeys(["delete_nodes_if", "delete_org_data_page", "delete_edges_of_nodes", "delete_dangling_edges"], "none"),
+    "write_resolved_values": "none",             # the rv column, outside doc, which the schema judges; ResolvedValuesRow checks its names and types
     **dict.fromkeys(["copy_named_entity_mentions", "delete_dangling_named_entity_mentions", "delete_dangling_named_entity_values", "delete_orphan_named_entities",
                      "clear_orphan_named_entity_marks", "clear_named_entity_persist_retry"], "none"),
     # taxonomy.py: the taxonomy collections have no schema; the hierarchy edge is built from a timestamp; a move carries the stored edge with a provenance key
@@ -275,7 +276,7 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys([
         "backfill_block_name_folded", "backfill_code_path_scope", "backfill_indexed_copy_flags", "batch_delete_edges", "copy_document_relationships", "delete_all_edges_for_node",
         "delete_blocks_for_records", "delete_edges_between_collections", "delete_edges_by_relationship_types", "delete_edges_by_source_keys",
-        "delete_all_team_permissions", "remove_user_access_to_connector", "remove_kb_permission", "delete_kb_hub_app", "delete_connector_sync_edges", "reap_stale_external_app_relations", "delete_edges_from", "delete_edges_to", "delete_edges_to_groups", "delete_edges_touching_nodes", "delete_nodes", "delete_node_if_match", "delete_parent_child_edge_to_record",
+        "delete_all_team_permissions", "remove_user_access_to_connector", "remove_kb_permission", "limit_project_files_access", "delete_kb_hub_app", "delete_connector_sync_edges", "reap_stale_external_app_relations", "delete_edges_from", "delete_edges_to", "delete_edges_to_groups", "delete_edges_touching_nodes", "delete_nodes", "delete_node_if_match", "delete_parent_child_edge_to_record",
         "delete_connector_instance", "delete_record", "delete_records_and_relations", "delete_records_recursive", "delete_single_record", "delete_team_member_edges",
         "delete_record_entity_relations",
         "increment_node_field", "purge_trash_kept_record_groups", "purge_trashed_records", "remove_authenticated_as", "remove_listed_authenticator_links", "remove_nodes_by_field",

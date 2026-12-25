@@ -11,6 +11,9 @@ as READS: a method added to the interface fails ``test_attr_rev_writer_classific
 - ``NOT_A_NODE_PROPERTY_WRITE``: take a ``collection`` but write no node properties (edges, deletes) or no record or type
   row (sync points, taxonomy, apps).
 - ``NO_RECORD_WRITE``: write no record and no type row.
+- ``DOES_NOT_BUMP``: write a record's resolved values, an output of the record index: they must NOT bump, or the feed hands the
+  record back and the projection loops. Each has a real-store recipe that proves ``attrRev`` and ``changedAt`` unchanged
+  (``tests/integration/graph_db/test_projection_feed_real_backends.py``), and the Neo4j scan allowlists its statement.
 """
 
 from __future__ import annotations
@@ -71,7 +74,7 @@ NO_RECORD_WRITE = frozenset("""
     log_scope_deletion migrate_agent_hub_knowledge migrate_person_to_user name_knowledge_hub_parents organization_exists
     page_entity_index_source permission_hierarchy_view permission_stamp_graph purge_deletion_log purge_trash_kept_record_groups
     reap_stale_external_app_relations relink_classified_departments remove_authenticated_as remove_dangling_team_edges
-    remove_grants_on_records_owned_by remove_kb_permission remove_listed_authenticator_links
+    remove_grants_on_records_owned_by remove_kb_permission limit_project_files_access remove_listed_authenticator_links
     remove_user_access_to_connector remove_user_access_to_record
     replace_named_entity_values replace_record_permissions restore_external_memberships rollback_transaction
     set_connector_declaration set_directory_link split_link_edges stage_state_compare_and_set stage_state_create stage_state_get
@@ -82,7 +85,12 @@ NO_RECORD_WRITE = frozenset("""
     upsert_person_by_email upsert_person_by_source_key
 """.split())
 
+DOES_NOT_BUMP = frozenset("""
+    write_resolved_values
+""".split())
+
 BUCKETS = {
     "NODE_WRITERS": NODE_WRITERS, "RECORD_WRITERS": RECORD_WRITERS, "STORE_BUMPED": STORE_BUMPED,
     "NOT_A_NODE_PROPERTY_WRITE": NOT_A_NODE_PROPERTY_WRITE, "NO_RECORD_WRITE": NO_RECORD_WRITE,
+    "DOES_NOT_BUMP": DOES_NOT_BUMP,
 }

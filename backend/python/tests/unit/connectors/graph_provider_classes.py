@@ -16,7 +16,8 @@ A method added to the interface fails `test_every_provider_method_is_classified`
 """
 
 READS = frozenset("""
-    read_deletion_log count_version_time_pending get_version_time_pending_page page_records_for_version_time
+    read_deletion_log get_records_changed_since get_connector_record_keys read_resolved_values
+    count_version_time_pending get_version_time_pending_page page_records_for_version_time
     explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
     kh_pages_read_grants kh_refresh_plans kh_warm_classes kh_warm_flat_reads
     get_records_without_grants get_unseen_records_to_keep plan_nodes_missed_by_full_sync
@@ -94,6 +95,7 @@ READS = frozenset("""
 HARMLESS = frozenset("""
     ensure_record_group_walk_index drop_record_group_walk_index
     log_scope_deletion trim_deletion_log purge_deletion_log
+    write_resolved_values
     stamp_external_org_parents
     stamp_external_org_parents delete_unlinked_taxonomy_nodes relink_classified_departments
     delete_agent delete_agent_template update_agent update_agent_template
@@ -114,7 +116,7 @@ HARMLESS = frozenset("""
     page_records_for_vector_membership_backfill permission_hierarchy_view permission_stamp_graph store_time
     lock_external_app_memberships lock_grant_apps reap_stale_external_app_relations restore_external_memberships stash_external_memberships external_memberships_kept record_purge_failure records_accept_indexed_copy reindex_record_group_records
     reap_stale_external_app_relations record_purge_failure reset_stuck_purges backfill_trash_timestamps records_accept_indexed_copy reindex_record_group_records
-    reindex_single_record remove_authenticated_as remove_listed_authenticator_links set_directory_link remove_dangling_team_edges remove_kb_permission remove_sync_point
+    reindex_single_record remove_authenticated_as remove_listed_authenticator_links set_directory_link remove_dangling_team_edges remove_kb_permission limit_project_files_access remove_sync_point
     replace_named_entity_values reset_indexing_status_for_connector retag_push_record rollback_transaction
     schedule_named_entity_persist_retry schedule_named_entity_reextract schedule_named_entity_reproject set_record_properties
     stage_state_compare_and_set stage_state_create stage_state_get stage_states_delete_for_virtual_records

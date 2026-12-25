@@ -75,7 +75,8 @@ from app.connectors.sources.localKB.upload_grant import (
 from app.containers.connector import ConnectorAppContainer
 from app.core import org_context
 from app.modules.record_metadata.schemas import MetadataSchemaRegistry
-from app.services.graph_db.common.utils import api_record
+from app.services.cache.invalidation_hooks import notify_kb_records_changed
+from app.services.graph_db.common.utils import shown_api_record
 from app.services.storage_documents import StorageDocuments
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import get_document_or_503
@@ -164,6 +165,7 @@ def kb_scope_or_project_kb(kb_scope: OAuthScopes) -> Callable[[str, Request], Aw
 HTTP_MIN_STATUS = 100
 HTTP_MAX_STATUS = 600
 HTTP_INTERNAL_SERVER_ERROR = 500
+PROJECT_GRANT_SECONDS = 25
 
 
 def _raise_refusal(result: dict[str, Any] | None, fallback: str = "Unknown error") -> NoReturn:
@@ -1180,16 +1182,22 @@ async def create_kb_permissions(
                 detail="Role is required when adding users"
             )
 
-        result = await kb_service.create_kb_permissions(
-            kb_id=kb_id,
-            requester_id=user_id,
-            user_ids=user_ids,
-            team_ids=team_ids,
-            role=role,
-            # Gives the caller nothing: they must own the collection either way. It only keeps a project's files
-            # and an ordinary collection from being shared by the wrong page.
-            by_project=body.get("byProject") is True,
-        )
+        by_project = body.get("byProject") is True
+        try:
+            # Shorter than its caller's wait (30 s in project-kb.service.ts), so that hardly any is written after the caller gave up.
+            async with asyncio.timeout(PROJECT_GRANT_SECONDS if by_project else None):
+                result = await kb_service.create_kb_permissions(
+                    kb_id=kb_id,
+                    requester_id=user_id,
+                    user_ids=user_ids,
+                    team_ids=team_ids,
+                    role=role,
+                    by_project=by_project,
+                )
+        except TimeoutError as e:
+            # Part of it may be written.
+            await notify_kb_records_changed(kb_id, scope_org=org_context.current_org_id())
+            raise HTTPException(status_code=503, detail=action_failed("share this knowledge base")) from e
         if not result or result.get("success") is False:
             _raise_refusal(result)
         return result
@@ -1416,7 +1424,7 @@ async def update_record(
 
         # The stored document, as the record endpoint returns it.
         if isinstance(result.get("updatedRecord"), dict):
-            result = {**result, "updatedRecord": api_record(result["updatedRecord"], keep=UPDATE_RESPONSE_DOCUMENTED_FIELDS)}
+            result = {**result, "updatedRecord": await shown_api_record(result["updatedRecord"], keep=UPDATE_RESPONSE_DOCUMENTED_FIELDS)}
 
         # Enrich response with required fields for UpdateRecordResponse
         graph_provider = request.app.state.graph_provider

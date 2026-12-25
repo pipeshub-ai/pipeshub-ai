@@ -269,6 +269,49 @@ export function describeRemainingContract(
       expect(await projects.getDeleted(p._id)).to.equal(null);
     });
 
+    it('keeps the note that access is to be checked: set only over the one it was, listed, and in no read of the project', async () => {
+      const org = fx.newId();
+      const owner = fx.newId();
+      const made = [];
+      for (const name of ['One', 'Two', 'Three']) made.push(await projects.create(org, owner, { ...base, name }));
+      made.sort((a, b) => (a._id < b._id ? -1 : 1));
+      const [one, two, three] = made.map((p) => p._id) as [string, string, string];
+      const list = async (never: boolean, limit = 10, after?: string) =>
+        (await projects.listAccessToCheck(org, never, limit, after)).map((p) => [p.projectId, p.mark]);
+
+      expect(await list(true), 'nothing to check without a collection').to.deep.equal([]);
+      for (const p of made) await projects.claimLinkedKb(p._id, null, `kb-${p._id}`, p);
+      expect(await list(true)).to.deep.equal([[one, null], [two, null], [three, null]]);
+      expect(await list(true, 1, one)).to.deep.equal([[two, null]]);
+      expect(await list(false)).to.deep.equal([]);
+
+      const before = await projects.getLive(one);
+      expect(await projects.accessMark(one)).to.equal(null);
+      expect(await projects.moveAccessMark(one, '', '1:a'), 'never checked is not checked').to.equal(false);
+      expect(await projects.moveAccessMark(one, null, '1:a')).to.equal(true);
+      expect(await projects.moveAccessMark(one, null, '2:b'), 'another one came first').to.equal(false);
+      expect(await projects.moveAccessMark(two, null, '1:c')).to.equal(true);
+      expect(await projects.moveAccessMark(two, '1:c', '')).to.equal(true);
+      expect(await projects.accessMark(one)).to.equal('1:a');
+      expect(await projects.accessMark(two)).to.equal('');
+      expect(await list(false)).to.deep.equal([[one, '1:a']]);
+      expect(await list(true)).to.deep.equal([[three, null]]);
+      const together = await Promise.all(['3:x', '3:y'].map((m) => projects.moveAccessMark(one, '1:a', m)));
+      expect(together.filter(Boolean), 'one of two at once').to.have.length(1);
+
+      // Nothing else of the project changes, its version and time included, and no read or write gives it out.
+      expect(await projects.getLive(one)).to.deep.equal(before);
+      const listed = await projects.list(org, owner, { scope: 'mine', includeArchived: true, teamIds: [], skip: 0, limit: 10 });
+      const saved = await projects.update(one, { name: 'Renamed' });
+      const shared = await projects.upsertMembers(one, [{ principalId: fx.newId(), principalType: 'user', role: 'viewer' }], owner);
+      for (const p of [...listed.rows, saved, shared]) expect(JSON.stringify(p)).to.not.match(/access_?mark|3:[xy]/i);
+
+      await projects.markDeleted(three, owner);
+      expect(await projects.accessMark(three)).to.equal(undefined);
+      expect(await projects.moveAccessMark(three, null, '1:d')).to.equal(false);
+      expect(await list(true)).to.deep.equal([]);
+    });
+
     it('lists by scope, pinned first, filters archived, escapes search, pages', async () => {
       const org = fx.newId();
       const me = fx.newId();
@@ -728,6 +771,8 @@ export function describeRemainingContract(
         expect(await projects.removeMember(p._id, owner, 'user'), 'removeMember').to.equal(null);
         expect(await projects.isLiveWithoutTeamMembers(p._id), 'isLiveWithoutTeamMembers').to.equal(false);
         expect(await projects.claimLinkedKb(p._id, null, 'kb-stolen'), 'claimLinkedKb').to.equal(null);
+        expect(await projects.accessMark(p._id), 'accessMark').to.equal(undefined);
+        expect(await projects.moveAccessMark(p._id, null, '1:a'), 'moveAccessMark').to.equal(false);
         await projects.touchActivity(p._id);
         expect(await projects.markDeleted(p._id, owner), 'markDeleted').to.equal(null);
       });

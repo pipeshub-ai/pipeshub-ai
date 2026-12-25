@@ -1291,6 +1291,28 @@ describe('ProjectService', () => {
       expect(updated.members[0]?.principalId).to.equal('a3e8fa11-0000-team');
     });
 
+    it('waits for the caller to note the change, and stores nothing when that fails or the caller may not write', async () => {
+      const project = makeProjectDoc();
+      sinon.stub(Project, 'findOne').resolves(project);
+      const save = (caller: string, note: () => Promise<void>) =>
+        ProjectService.upsertMembers(
+          ORG_ID, caller, project._id.toString(), [{ principalId: 'team-1', principalType: 'team', role: 'viewer' }], note,
+        );
+
+      const down = sinon.stub().rejects(new Error('store down'));
+      await expectRejection(save(OWNER_ID, down), Error, /store down/);
+      expect(project.members).to.deep.equal([]);
+      const noted = sinon.stub().callsFake(async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(project.members).to.deep.equal([]);
+      });
+      await expectRejection(save(new mongoose.Types.ObjectId().toString(), noted), NotFoundError);
+      expect(noted.called).to.equal(false);
+      await save(OWNER_ID, noted);
+      expect(noted.calledOnce).to.equal(true);
+      expect(project.members).to.have.length(1);
+    });
+
     it('refuses member changes while the project is archived', async () => {
       const project = makeProjectDoc({ isArchived: true });
       sinon.stub(Project, 'findOne').resolves(project);

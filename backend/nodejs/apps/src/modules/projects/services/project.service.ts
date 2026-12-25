@@ -737,10 +737,10 @@ export class ProjectService {
       principalType?: 'user' | 'team';
       role: 'viewer' | 'editor';
     }>,
-    /** Receives who was a member before this write. */
+    /** Receives who was a member before this write, once the caller may write. Nothing is stored when it fails. */
     onPrevious?: (
       members: ReadonlyArray<{ principalId: unknown; principalType?: string }>,
-    ) => void,
+    ) => void | Promise<void>,
   ): Promise<ProjectDto> {
     const { role, project } = await this.assertAccess(
       orgId,
@@ -754,7 +754,7 @@ export class ProjectService {
     this.assertNotArchived(project);
     refuseUnkeptAclVersions();
 
-    onPrevious?.([...project.members]);
+    await onPrevious?.([...project.members]);
     const saved = await getProjectRepository().upsertMembers(
       projectId,
       members.map((m) => ({

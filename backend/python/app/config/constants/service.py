@@ -98,6 +98,7 @@ class TokenScopes(Enum):
     # Node -> connectors: write verified profile email onto the graph user.
     ENTITY_USER_WRITE = "entity:user:write"
     # Node user and org deletion -> connectors: erase the principal's personal toolset and MCP instances (C-14).
+    # Also Node's check of project files -> connectors: take away the access a project doesn't give. It can't give any.
     PRINCIPAL_ERASE = "principal:erase"
     # Node -> connectors: what an existing team grant on a project's files gives, as the stored project says.
     PROJECT_FILES_LEVEL = "project-files:level"

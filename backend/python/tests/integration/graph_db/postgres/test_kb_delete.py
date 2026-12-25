@@ -29,6 +29,7 @@ from app.connectors.services.event_service import EventService
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from tests.integration.graph_db.project_files_sharing_support import (
+    check_a_limit_only_takes_away,
     check_a_team_that_may_view_changes_no_file,
     check_only_the_project_shares_its_files,
     check_what_a_project_gives_its_teams,
@@ -206,3 +207,7 @@ async def test_a_project_decides_what_its_teams_may_do_with_its_files(env: Simpl
 
 async def test_who_a_project_does_not_let_in_reaches_none_of_its_files(env: SimpleNamespace) -> None:
     await check_who_is_not_let_in_reaches_no_file(env.graph, env.kb_service, env.org_id)
+
+
+async def test_a_limit_only_takes_away(env: SimpleNamespace) -> None:
+    await check_a_limit_only_takes_away(env.graph, env.kb_service, env.org_id)

@@ -412,3 +412,85 @@ async def check_who_is_not_let_in_reaches_no_file(graph: IGraphDBProvider, servi
                                  ([f"key-{u}" for u in who.values()], USERS)):
             if keys:
                 await graph.delete_nodes_and_edges(keys, collection)
+
+
+async def check_a_limit_only_takes_away(graph: IGraphDBProvider, service: KnowledgeBaseService, org_id: str) -> None:
+    """``limit_project_files_access`` over every edge into the collection, before and after: what the project doesn't name goes, a
+    higher role is lowered, nothing is new and no role is higher. Another organization's collection, an ordinary one and a missing
+    one answer the same and stay as they are."""
+    run = uuid.uuid4().hex[:10]
+    names = ("owner", "editor", "viewer", "former", "inactive", "stranger")
+    owner, editor, viewer, former, inactive, stranger = people = [f"{who}-limit-{run}" for who in names]
+    team, editors, dropped, everyone = teams_made = [f"{t}-limit-{run}" for t in ("team", "editors", "dropped", "everyone")]
+    other_org = f"other-{run}"
+    made: list[str] = []
+    rank = {"READER": 1, "WRITER": 2, "OWNER": 3, None: 0}
+
+    async def edges(kb_id: str) -> dict[str, str | None]:
+        got = await graph.get_edges_to_node(f"{APPS}/{kb_id}", CollectionNames.PERMISSION.value, raise_on_error=True)
+        return {str(e.get("from_id") or str(e["_from"]).split("/", 1)[1]): e.get("role") or None for e in got}
+
+    async def grant(kb_id: str, holder: str, role: str | None) -> None:
+        user = holder in people
+        assert await graph.batch_create_edges(
+            [{"from_id": f"key-{holder}" if user else holder, "from_collection": USERS if user else TEAMS, "to_id": kb_id,
+              "to_collection": APPS, "type": "USER" if user else "TEAM", **({"role": role} if role else {}),
+              "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], CollectionNames.PERMISSION.value)
+
+    async def limit(kb_id: str, users: dict[str, str], teams: dict[str, str], org: str = org_id) -> dict[str, int] | None:
+        before = await edges(kb_id)
+        with contextlib.nullcontext() if org_context.peek() is not None else org_context.for_org(org_id, job="it"):
+            answer = await graph.limit_project_files_access(kb_id, org, users, teams)
+        after = await edges(kb_id)
+        assert set(after) <= set(before), "a grant was added"
+        assert all(rank[role] <= rank[before[who]] for who, role in after.items()), "a role was raised"
+        assert answer is not None or after == before
+        return answer
+
+    try:
+        assert await graph.batch_upsert_nodes(
+            [{"_key": f"key-{u}", "userId": u, "orgId": org_id, "email": f"{u}@example.com", "isActive": True} for u in people], USERS)
+        assert await graph.batch_upsert_nodes(
+            [{"_key": t, "name": t, "orgId": org_id, "createdBy": f"key-{owner}", "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+             for t in teams_made], TEAMS)
+        files = await service.create_knowledge_base(
+            user_id=owner, org_id=org_id, name=f"project:{run}", is_hidden=True, owner_user_id=owner,
+            writer_user_ids=[editor, viewer], reader_user_ids=[inactive], writer_team_ids=[team, editors])
+        assert files.get("success"), files
+        plain = await service.create_knowledge_base(user_id=owner, org_id=org_id, name=f"plain limit {run}")
+        assert plain.get("success"), plain
+        made += [files["id"], plain["id"]]
+        kb = files["id"]
+        await grant(kb, former, "OWNER")
+        for late in (dropped, everyone):
+            await grant(kb, late, None)
+        await grant(plain["id"], viewer, "WRITER")
+        # Somebody deactivated since holds their grant still, though no list of the collection shows it.
+        assert await graph.batch_upsert_nodes([{"_key": f"key-{inactive}", "isActive": False}], USERS)
+        gives = {owner: "OWNER", editor: "WRITER", viewer: "READER", stranger: "WRITER"}
+        gives_teams = {team: "READER", editors: "WRITER"}
+
+        # An ordinary collection, another organization's and a missing one.
+        assert await limit(plain["id"], {owner: "OWNER"}, {}) is None
+        assert await limit(kb, gives, gives_teams, other_org) is None
+        assert await limit(f"none-{run}", gives, gives_teams) is None
+
+        assert await limit(kb, gives, {**gives_teams, f"unknown-{run}": "WRITER"}) == {"closed": 4, "lowered": 2, "ownersLeft": 0}
+        assert await edges(kb) == {f"key-{owner}": "OWNER", f"key-{editor}": "WRITER", f"key-{viewer}": "READER",
+                                   team: "READER", editors: "WRITER"}
+        assert await limit(kb, gives, gives_teams) == {"closed": 0, "lowered": 0, "ownersLeft": 0}
+
+        # The owner the project names holds no grant yet: the one who does keeps theirs, everybody else is limited all the same.
+        assert await limit(kb, {stranger: "OWNER"}, {}) == {"closed": 4, "lowered": 0, "ownersLeft": 1}
+        assert await edges(kb) == {f"key-{owner}": "OWNER"}
+        # The deactivated owner of a project keeps it, and is lowered once somebody else owns it.
+        assert await graph.batch_upsert_nodes([{"_key": f"key-{owner}", "isActive": False}], USERS)
+        assert await limit(kb, {owner: "OWNER"}, {}) == {"closed": 0, "lowered": 0, "ownersLeft": 0}
+        await grant(kb, stranger, "OWNER")
+        assert await limit(kb, {stranger: "OWNER", owner: "READER"}, {}) == {"closed": 0, "lowered": 1, "ownersLeft": 0}
+        assert await edges(kb) == {f"key-{owner}": "READER", f"key-{stranger}": "OWNER"}
+        assert await edges(plain["id"]) == {f"key-{owner}": "OWNER", f"key-{viewer}": "WRITER"}
+    finally:
+        for keys, collection in ((made, APPS), (teams_made, TEAMS), ([f"key-{u}" for u in people], USERS)):
+            if keys:
+                await graph.delete_nodes_and_edges(keys, collection)
