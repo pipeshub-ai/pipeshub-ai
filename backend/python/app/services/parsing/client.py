@@ -17,6 +17,7 @@ import asyncio
 import logging
 import os
 import uuid
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from docling_core.types.doc.document import DoclingDocument
@@ -27,6 +28,7 @@ from app.config.constants.service import TokenScopes
 from app.exceptions.indexing_exceptions import PasswordProtectedError
 from app.models.blocks import BlocksContainer
 from app.modules.parsers.pptx.pptx_parser import mark_slides_of_deck
+from app.modules.pipeline.fingerprint import content_revision
 from app.services.base_client import (
     BaseServiceClient,
     ServiceBackpressureError,
@@ -37,8 +39,15 @@ from app.services.base_client import (
 from app.services.docling.client import DoclingNotServing, DoclingUnavailableError
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.services.messaging.config import messaging_env
+from app.services.paid_cache.access import ambient_identity
 from app.services.paid_cache.orphan import RecordGone, RecordHandBack, current_guard
 from app.services.paid_cache.run import current_run
+from app.services.paid_calls.issuer import (
+    bound_grant_claims,
+    current_grant_claims,
+    current_grant_ttl_s,
+    grant_claims_for,
+)
 from app.services.parsing.interface import (
     AI_SETTINGS_UNAVAILABLE_REASON,
     DOCLING_UNAVAILABLE_REASON,
@@ -175,6 +184,21 @@ class ParsingClient(BaseServiceClient):
         # A wait on the service's 429 shows on the record being parsed (a no-op where no record is bound).
         self.on_backpressure = self._on_service_backpressure
 
+    def _extra_claims(self) -> dict[str, Any]:
+        """The record's plan and identity, bound for this request (``paid_calls.issuer``): the trusted core's grant."""
+        return current_grant_claims()
+
+    def _token_ttl(self) -> timedelta | None:
+        ttl = current_grant_ttl_s()
+        return timedelta(seconds=ttl) if ttl is not None else None
+
+    async def _post_with_grant(
+        self, grant: dict[str, Any], record_budget: float, *args: Any, **kwargs: Any,  # noqa: ANN401
+    ) -> Any:  # noqa: ANN401
+        """``_post_multipart`` with the record's grant claims bound, so the token minted below carries them."""
+        with bound_grant_claims(grant, record_budget_s=record_budget):
+            return await self._post_multipart(*args, **kwargs)
+
     def _on_service_backpressure(self, _wait: float) -> None:
         note_parsing_service_throttle()
         note_parsing_capacity_wait()
@@ -286,12 +310,19 @@ class ParsingClient(BaseServiceClient):
             form_data["refresh_token"] = run.refresh_token
 
         record_budget = messaging_env.record_processing_timeout_for(extension, mime_type)
+        identity = ambient_identity()
+        grant = await grant_claims_for(
+            self._config_service if hasattr(self._config_service, "get_config") else None,  # type: ignore[arg-type]
+            org_id or (identity[0] if identity else None), identity[1] if identity else None,
+            content_revision(file_content),
+        )
         files = {"file": (record_name, file_content, mime_type or "application/octet-stream")}
         stored_rows = await _stored_rows_part(record_name)
         if stored_rows is not None:
             files[STORED_ROWS_PART] = stored_rows
         try:
-            response = await self._post_multipart(
+            response = await self._post_with_grant(
+                grant, record_budget,
                 "/api/v1/parse",
                 files=files,
                 data=form_data,

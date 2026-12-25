@@ -12,6 +12,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from git_fixture_env import fixture_git_env  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[1]
 NEW_FINDINGS = REPO / ".github" / "scripts" / "new_lint_findings.py"
 TS_MODULE = os.path.abspath(os.environ.get("TS_MODULE") or REPO / "backend" / "nodejs" / "apps" / "node_modules" / "typescript")
@@ -21,12 +25,7 @@ CONFIG = "backend/python/pyproject.toml"
 TS = "backend/nodejs/apps/src/m.ts"
 PKG = "backend/python/pkg"
 
-# A caller such as a git hook may export these; the fixture must not use the caller's repository, index or config.
-GIT_CALLER_VARS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-                   "GIT_COMMON_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
-BASE_ENV = {**{k: v for k, v in os.environ.items() if k not in GIT_CALLER_VARS},
-            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
-            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+BASE_ENV = fixture_git_env()
 
 # Stands in for ruff: reports every file when the config beside it says "strict", and on the second call (the
 # baseline) can kill the check, as a cancelled job would.

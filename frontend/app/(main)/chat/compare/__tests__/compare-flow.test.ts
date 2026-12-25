@@ -818,19 +818,25 @@ describe('with Compare off, a send is the same as before', () => {
     );
   });
 
-  it('never compares in a chat others read, even with Compare left on: the send is answered as usual', () => {
+  it('never compares in a chat others read or a temporary one, even with Compare left on: the send is answered as usual', () => {
     enableCompare();
     const request = () => ({ query: 'q', chatMode: 'agent:auto', modelKey: 'x', modelName: 'x', modelFriendlyName: 'x', filters: { apps: [], kb: [] } });
     for (const slot of [
       { sharedWith: [{ userId: 'u2', accessLevel: 'read' }] },
       { isOwner: false },
       { projectVisibility: 'project' },
+      { isTemporaryChat: true },
+      { openedTemporaryChat: true },
     ]) {
-      useChatStore.getState().updateSlot(primarySlotId, { isOwner: true, sharedWith: [], projectVisibility: 'private', ...slot } as never);
+      useChatStore.getState().updateSlot(primarySlotId, {
+        isOwner: true, sharedWith: [], projectVisibility: 'private', isTemporaryChat: false, openedTemporaryChat: false, ...slot,
+      } as never);
       expect(controller.applyCompareToRequest(primarySlotId, request() as never, 'q')).toBe(false);
     }
     expect(turn()).toBeUndefined();
-    useChatStore.getState().updateSlot(primarySlotId, { isOwner: true, sharedWith: [], projectVisibility: 'private' });
+    useChatStore.getState().updateSlot(primarySlotId, {
+      isOwner: true, sharedWith: [], projectVisibility: 'private', openedTemporaryChat: false,
+    });
     expect(controller.applyCompareToRequest(primarySlotId, request() as never, 'q')).toBe(true);
   });
 

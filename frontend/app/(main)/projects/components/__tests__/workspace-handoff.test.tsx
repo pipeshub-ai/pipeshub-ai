@@ -42,9 +42,11 @@ vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false, useIsBel
 
 import { ProjectWorkspaceRedesigned } from '../project-workspace-redesigned';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
+import { useChatStore } from '@/chat/store';
 
 beforeEach(() => {
   usePendingChatStore.setState({ pending: null });
+  useChatStore.setState({ projectScope: null, projectKnowledgeScope: null, projectStreamTools: null });
   composer.onSend = null;
 });
 
@@ -70,5 +72,39 @@ describe('the project workspace composer', () => {
       message: `<@agent:${agent.id}> what are the new bug bash sessions?`,
       extra: { mentions: [agent] },
     });
+  });
+
+  const PROJECT = {
+    projectId: 'p1',
+    connectors: [],
+    knowledgeCollectionRows: [],
+    knowledgeDefaults: { apps: ['app-1'], kb: ['kb-1'] },
+    linkedKnowledgeBaseId: null,
+    toolGroups: [],
+    mcpGroups: [],
+    toolCatalogFullNames: ['i1:slack.send', 'i1:slack.read'],
+  };
+  const askWith = async (knowledge: { apps: string[]; kb: string[] } | null, tools: string[] | null = null) => {
+    useChatStore.setState({ projectScope: PROJECT, projectKnowledgeScope: knowledge, projectStreamTools: tools });
+    render(
+      <Theme>
+        <ProjectWorkspaceRedesigned projectId="p1" />
+      </Theme>,
+    );
+    await screen.findByTestId('composer');
+    composer.onSend!('what changed?');
+    return usePendingChatStore.getState().pending;
+  };
+
+  it.each([
+    ['one source off', { apps: ['app-1'], kb: [] }, null],
+    ['every source off', { apps: [], kb: [] }, null],
+    ['one action off', null, ['i1:slack.read']],
+  ])('hands over what its message box had narrowed: %s', async (_, knowledge, tools) => {
+    expect((await askWith(knowledge, tools))?.projectPick).toEqual({ knowledge, tools });
+  });
+
+  it('hands over no narrowing when nothing was taken off', async () => {
+    expect(await askWith(null)).not.toHaveProperty('projectPick');
   });
 });

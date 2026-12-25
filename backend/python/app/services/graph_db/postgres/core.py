@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import parse_node_id
 from app.core.org_context import current_or_system, current_org_id
+from app.services.graph_db.attr_rev import STORE_SET_FIELDS
 from app.services.graph_db.conditions import EdgeSpec, check_conditions
 from app.services.graph_db.memory_collections import is_memory_collection
 from app.utils import error_class
@@ -19,7 +20,6 @@ if TYPE_CHECKING:
     from app.services.graph_db.conditions import Cond
 
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     PARALLEL_EDGE_FIELDS,
     SCOPE_FIELDS,
     PgBase,
@@ -261,7 +261,7 @@ class CoreMixin(PgBase):
         org = current_org_id()
         doc = _node(node, collection)
         doc["id"] = key
-        _VALIDATOR.validate_node(collection, doc)
+        self._validator.validate_node(collection, doc)
         r = await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.create_node_if_absent */ WITH i AS (INSERT INTO graph.nodes (org_id, coll, id, doc)
             VALUES ($1, $2, $3, (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each($4::jsonb) AS _nv WHERE _nv.value <> 'null'::jsonb)) ON CONFLICT (org_id, coll, id) DO NOTHING RETURNING 1) SELECT count(*) FROM i""",
                                                  org, collection, key, _j(doc)), transaction, write=True)
@@ -279,7 +279,7 @@ class CoreMixin(PgBase):
     async def update_node(self, key: str, collection: str, node_updates: dict, transaction: str | None = None) -> bool:
         org = current_org_id()
         upd = {k: v for k, v in node_updates.items() if k not in ("_key", "_id", "id")}
-        _VALIDATOR.validate_node_update(collection, upd)
+        self._validator.validate_node_update(collection, upd)
         scoped = collection == CollectionNames.RECORDS.value and any(f in upd for f in SCOPE_FIELDS)
 
         async def go(tx: Tx) -> int:
@@ -297,7 +297,7 @@ class CoreMixin(PgBase):
         """One UPDATE that adds one to the stored value under the row's lock (two callers get two different values); None when no node
         matches."""
         org = current_org_id()
-        _VALIDATOR.validate_node_update(collection, {field: 1})
+        self._validator.validate_node_update(collection, {field: 1})
         r = await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.increment_node_field */ UPDATE graph.nodes
             SET doc = jsonb_set(doc, ARRAY[$4::text], to_jsonb(coalesce((doc->>$4)::bigint, 0) + 1))
             WHERE org_id = $1 AND coll = $2 AND id = $3 RETURNING (doc->>$4)::bigint""", org, collection, key, field), transaction, write=True)
@@ -308,7 +308,7 @@ class CoreMixin(PgBase):
         org = current_org_id()
         items = [{"id": k, "doc": {f: v for f, v in it.items() if f not in ("id", "_key", "_id")}} for it in nodes if (k := it.get("id") or it.get("_key"))]
         for it in items:
-            _VALIDATOR.validate_node_update(collection, it["doc"])
+            self._validator.validate_node_update(collection, it["doc"])
         scoped = [it["id"] for it in items if any(f in it["doc"] for f in SCOPE_FIELDS)] if collection == CollectionNames.RECORDS.value else []
 
         async def go(tx: Tx) -> None:
@@ -424,7 +424,7 @@ class CoreMixin(PgBase):
             raise ValueError("update_node_fields_if_match needs an expectation")
         org = current_org_id()
         upd = {k: v for k, v in updates.items() if k not in ("_key", "_id", "id")}      # as update_node; a None removes the field
-        _VALIDATOR.validate_node_update(collection, upd)
+        self._validator.validate_node_update(collection, upd)
         async def go(tx: Tx) -> int:
             # The row lock first, in a statement of its own (as update_node_fields_if): the expectation is an anti-join, which a writer that waited for
             # the lock does not re-check against the row it then updates, and the UPDATE reads its clock before it waits; either way a write would
@@ -443,7 +443,7 @@ class CoreMixin(PgBase):
         check_conditions(conditions)
         org = current_org_id()
         upd = {k: v for k, v in updates.items() if k not in ("_key", "_id", "id")}
-        _VALIDATOR.validate_node_update(collection, upd)
+        self._validator.validate_node_update(collection, upd)
         conds = _conds(conditions)
 
         async def go(tx: Tx) -> int:
@@ -552,7 +552,7 @@ class CoreMixin(PgBase):
         rows_in: dict[str, dict] = {}
         for key, updates in updates_by_key.items():
             upd = {k: v for k, v in updates.items() if k not in ("_key", "_id", "id")}
-            _VALIDATOR.validate_node_update(collection, upd)
+            self._validator.validate_node_update(collection, upd)
             rows_in[str(key)] = upd
         keys = sorted(rows_in)
         async def go(tx: Tx) -> list[str]:
@@ -574,6 +574,31 @@ class CoreMixin(PgBase):
                 WHEN c.op = 'not_null' THEN true
                 ELSE false END) RETURNING n.id""",
                                                     org, collection, _j(rows_in), _conds(conditions))]
+        return await self._q(go, None, write=True)
+
+    async def compare_and_set_nodes(self, collection: str, field: str, rows: Sequence[tuple[str, Mapping[str, Any], Any]]) -> list[str]:
+        """The rows are locked first, in id order and a statement of their own, as in ``update_nodes_if``; the trigger of graph_0046 bumps a
+        record's attrRev and changedAt in the UPDATE."""
+        org = current_org_id()
+        if not rows:
+            return []
+        items: dict[str, dict] = {}
+        for key, updates, expected in rows:
+            if any(name in updates for name in STORE_SET_FIELDS):
+                raise ValueError("attrRev and changedAt are set by the store")
+            upd = {k: v for k, v in updates.items() if k not in ("_key", "_id", "id")}
+            self._validator.validate_node_update(collection, upd)
+            items[str(key)] = {"u": upd, "e": expected}
+        keys = sorted(items)
+        async def go(tx: Tx) -> list[str]:
+            await tx.execute("/* pipeshub:graph.compare_and_set_nodes_lock */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[]) ORDER BY id FOR UPDATE",
+                             org, collection, keys)
+            return [r["id"] for r in await tx.fetch("""/* pipeshub:graph.compare_and_set_nodes */ UPDATE graph.nodes n
+                SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || (r.row->'u')) AS _nv WHERE _nv.value <> 'null'::jsonb)
+                FROM jsonb_each($3::jsonb) AS r(id, row)
+                WHERE n.org_id = $1 AND n.coll = $2 AND n.id = r.id
+                  AND coalesce(n.doc->$4::text, 'null'::jsonb) = coalesce(r.row->'e', 'null'::jsonb) RETURNING n.id""",
+                                                    org, collection, _j(items), field)]
         return await self._q(go, None, write=True)
 
     async def list_node_collections(self) -> list[str]:
@@ -604,7 +629,7 @@ class CoreMixin(PgBase):
         for e in edges:  # one edge per pair (MERGE): the last of a duplicate wins
             fc, fi, tc, ti, props = _edge(e)
             _check_type_edge(collection, fc)
-            _VALIDATOR.validate_edge(collection, props)
+            self._validator.validate_edge(collection, props)
             rows[(fc, fi, tc, ti, _ekey(collection, props))] = {"fc": fc, "fi": fi, "tc": tc, "ti": ti, "k": _ekey(collection, props), "doc": props}
         payload = _j(list(rows.values()))
         targets = _target_columns(lock_grants)
@@ -817,7 +842,7 @@ class CoreMixin(PgBase):
             raise ValueError(f"update_edge needs '<collection>/<key>' ids, got {from_key!r} and {to_key!r}")
         org = current_org_id()
         colls, kind = _edge_scope(collection, pair=True)
-        _VALIDATOR.validate_edge_update(collection, edge_updates)      # before the first statement, as the other edge writers do
+        self._validator.validate_edge_update(collection, edge_updates)      # before the first statement, as the other edge writers do
 
         async def go(tx: Tx) -> int:
             rows = await tx.fetch("""/* pipeshub:graph.update_edge_read */ SELECT e.coll, e.ekey, e.doc FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($2::text[])

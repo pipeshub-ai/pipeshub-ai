@@ -121,6 +121,30 @@ describe('P7.3 memory routes', () => {
     expect(await store.get('org-1', mine.memoryId)).to.equal(null);
   });
 
+  it('D-57: edit and review of a held correction carry the version its card named, and a stale one is 409', async () => {
+    const head = memoryFixture({ orgId: 'org-1', ownerId: 'alice' });
+    const held = memoryFixture({
+      orgId: 'org-1',
+      ownerId: 'alice',
+      status: 'proposed',
+      replaces: 'mem_gone',
+      settleReason: 'target_changed',
+      currentHead: head.memoryId,
+    });
+    await store.propose(head);
+    await store.propose(held);
+    const path = `${MEMORIES_PREFIX}/${held.memoryId}`;
+    const stale = await call('POST', `${path}/review`, { decision: 'accepted' });
+    expect(stale.status).to.equal(409);
+    expect(stale.json.error.code).to.equal('HTTP_AGENT_HARNESS_MEMORY_CHANGED');
+    expect((await call('PATCH', path, { content: 'x', expectedCurrentMemoryId: 'mem_other' })).status).to.equal(409);
+    expect((await call('PATCH', path, { content: 'Edited.', expectedCurrentMemoryId: head.memoryId })).status).to.equal(200);
+    expect((await call('POST', `${path}/review`, { decision: 'accepted', expectedCurrentMemoryId: 7 })).status).to.equal(400);
+    const accepted = await call('POST', `${path}/review`, { decision: 'accepted', expectedCurrentMemoryId: head.memoryId });
+    expect(accepted.json.memory.status).to.equal('accepted');
+    expect((await store.get('org-1', head.memoryId))?.supersededBy).to.equal(held.memoryId);
+  });
+
   it("ADR-MEM-04 D2: a forget card reads one memory, its owner's only", async () => {
     const mine = memoryFixture({ orgId: 'org-1', ownerId: 'alice', status: 'pending', label: null, content: 'Works at Acme.' });
     await store.propose(mine);
