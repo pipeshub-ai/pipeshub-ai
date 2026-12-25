@@ -15,3 +15,9 @@ export const DEFAULT_PROJECT_CHAT_SHARING = 'private' as const;
 
 /** Conversation-level override of a project's default chat sharing. Mirrors `chatSessions.projectVisibility`. */
 export const PROJECT_CHAT_VISIBILITY_VALUES = ['private', 'project'] as const;
+
+/** Most ids a project may list, across every key: what one chat request may carry. */
+export const PROJECT_SCOPE_MAX_IDS = 200;
+
+/** Most tools a project may list: a sanity bound, not a real product limit. */
+export const PROJECT_TOOLS_MAX = 200;

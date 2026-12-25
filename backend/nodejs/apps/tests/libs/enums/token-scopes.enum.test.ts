@@ -102,7 +102,7 @@ describe('TokenScopes', () => {
   });
 
   it('should have exactly 31 scopes', () => {
-    expect(Object.keys(TokenScopes)).to.have.lengthOf(31);
+    expect(Object.keys(TokenScopes)).to.have.lengthOf(32);
   });
 
   it('should contain only the expected keys', () => {
@@ -135,6 +135,7 @@ describe('TokenScopes', () => {
       'PRINCIPAL_ERASE',
       'MEMORY_GRAPH',
       'CONVERSATION_ATTACHMENT_REFS',
+      'CONVERSATION_FILE_READERS',
       'CONVERSATION_PURGE',
       'PROJECT_PURGE',
       'RECORD_DOWNLOAD',
@@ -188,6 +189,7 @@ describe('isUserActionScope', () => {
       TokenScopes.PRINCIPAL_ERASE,
       TokenScopes.MEMORY_GRAPH,
       TokenScopes.CONVERSATION_ATTACHMENT_REFS,
+      TokenScopes.CONVERSATION_FILE_READERS,
       TokenScopes.CONVERSATION_PURGE,
       TokenScopes.PROJECT_PURGE,
       'not:a:scope',
