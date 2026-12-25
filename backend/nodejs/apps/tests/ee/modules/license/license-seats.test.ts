@@ -543,7 +543,7 @@ describe('licence seat limit', () => {
       const next = sinon.stub();
       sinon.stub(getOrgRepository(), 'getLive').resolves(null);
       const users = controller();
-      sinon.stub(users as never, 'sendInviteMail').resolves(500 as never);
+      sinon.stub(users as unknown as { sendInviteMail: () => Promise<number> }, 'sendInviteMail').resolves(500);
       await users.addManyUsers(
         {
           user: { userId: 'u1', orgId: ORG, fullName: 'Admin' },

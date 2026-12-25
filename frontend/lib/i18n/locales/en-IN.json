@@ -78,6 +78,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Thinking…",
+    "takingLonger": "This is taking longer than usual. You can keep waiting or stop.",
     "refiningResponse": "Refining response…",
     "reconnecting": "Reconnecting…",
     "durableStreamLost": "The connection dropped, but the answer is still being worked on. Reload the page to see it.",
@@ -1317,6 +1318,8 @@
     },
     "loadFailedTitle": "Couldn't load this chat",
     "loadFailedDescription": "Check your connection and try again.",
+    "loadRefusedTitle": "This chat isn't available",
+    "loadRefusedDescription": "It may have been deleted, or you may not have access to it.",
     "toasts": {
       "stopStreamTitle": "Stopping…",
       "stopStreamDescription": "The response will stop shortly. Any partial answer will be kept.",
@@ -5305,7 +5308,8 @@
           "applies": "This change reaches search within 30 seconds.",
           "blocker": {
             "serving_off": "Faster search is turned off for this deployment.",
-            "store_unsupported": "This deployment's vector store does not support faster search."
+            "store_unsupported": "This deployment's vector store does not support faster search.",
+            "switch_again": "Faster search was not switched on again. Switch to the classic check, then back to faster search."
           },
           "saveError": "Could not change this setting. Try again."
         },

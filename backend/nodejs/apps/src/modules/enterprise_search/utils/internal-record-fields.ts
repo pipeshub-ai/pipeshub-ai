@@ -132,6 +132,15 @@ export const PROVENANCE_FIELDS = [
 ] as const;
 
 /**
+ * What a record's source says of it, and the header lines made from it. The service answers those the org's settings
+ * show at the time, so a saved search neither keeps them nor returns ones saved before.
+ */
+export const SHOWN_WHEN_READ_FIELDS = [
+  'editionFields',
+  'headerDetails',
+] as const;
+
+/**
  * Sources whose stored path and link are answered as stored: their access is never finer than the container a
  * record sits in. The names mirror `SOURCE_PATH_AS_STORED` in backend/python/app/models/entities.py.
  */
@@ -233,7 +242,8 @@ function savedRecord(record: unknown): unknown {
     if (key in out) out[key] = null;
   }
   // The saver's trail and the other provenance are worked out per reader; a stored copy never carries them.
-  for (const key of PROVENANCE_FIELDS) Reflect.deleteProperty(out, key);
+  for (const key of [...PROVENANCE_FIELDS, ...SHOWN_WHEN_READ_FIELDS])
+    Reflect.deleteProperty(out, key);
   const file = out.fileRecord;
   if (file !== null && typeof file === 'object' && !Array.isArray(file)) {
     const ownFile: Record<string, unknown> = {

@@ -683,7 +683,7 @@ describe('User routes: who may do what', () => {
       const res = await call('GET', '/me/role', sessionFor(ids.memberA, { role: 'member' }));
 
       expect(res.status).to.equal(200);
-      expect(res.body).to.deep.equal({ role: 'admin' });
+      expect(res.body).to.deep.equal({ role: 'admin', kind: 'person' });
     });
   });
 

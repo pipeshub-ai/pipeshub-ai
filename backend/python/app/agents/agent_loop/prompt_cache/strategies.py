@@ -56,6 +56,8 @@ class CacheStrategy:
 
     name = "none"
     sent_params: frozenset[str] = frozenset()
+    # How long the entries this strategy's markers write are kept ("5m", "1h"); None: the provider decides.
+    write_ttl: str | None = None
     _salt = ""
 
     def system(self, stable: str, volatile: str) -> list[SystemMessage]:
@@ -99,6 +101,8 @@ class AnthropicCacheStrategy(CacheStrategy):
     def __init__(self, marker: dict[str, str], *, top_level: bool, tail: bool = True, salt: str = "") -> None:
         self._breakpoint = marker
         self._top_level = top_level
+        # Every marker of a request carries this one breakpoint, so every write it causes has this TTL.
+        self.write_ttl = marker.get("ttl", "5m")
         self._tail = tail
         self._salt = salt
 

@@ -213,6 +213,11 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/image_harness.py",
     f"{PYTHON}/tests/unit/connectors/api/test_router_update_config.py",
     f"{PYTHON}/tests/unit/connectors/sources/test_connector_workflow_integration.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/cases.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/conformance.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/fakes.py",
+    f"{PYTHON}/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py",
+    f"{PYTHON}/tests/unit/services/graph_db/attr_rev_writers.py",
     # The GitLab re-index migration's fakes, shared with its real-store test.
     f"{PYTHON}/tests/unit/migrations/test_gitlab_system_notes_requeue.py",
     f"{PYTHON}/tests/unit/modules/entity_resolution/conftest.py",
@@ -228,6 +233,7 @@ INTEGRATION_HELPERS = (
     # The resource governor fakes the Redis heavy hand-back suite drives (tests/integration/messaging/test_redis_heavy_handback_it.py).
     f"{PYTHON}/tests/unit/services/messaging/governor_test_helpers.py",
     f"{PYTHON}/tests/unit/services/vector_db/test_strategy_contract.py",
+    f"{PYTHON}/tests/unit/modules/record_index/conformance.py",  # the record index writers' shared cases
     f"{PYTHON}/tests/unit/web/qa/lab.py",
     f"{PYTHON}/tests/permissions/graph.py",
     f"{PYTHON}/tests/permissions/model.py",

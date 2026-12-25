@@ -1374,7 +1374,7 @@ describe('Chat page — opening a conversation', () => {
       expect(await screen.findByText('You get 25 days a year.', {}, { timeout: 3_000 })).toBeTruthy();
     });
 
-    it('one the server refused is not tried again, and is told as before', async () => {
+    it('one the server refused is not tried again: the page says the chat is not available, with New chat and no composer', async () => {
       fetchConversation.mockRejectedValue(httpFailure(404));
       renderPage('conversationId=conv-1');
       await waitFor(() => expect(fetchConversation).toHaveBeenCalledTimes(1));
@@ -1382,6 +1382,36 @@ describe('Chat page — opening a conversation', () => {
       expect(fetchConversation).toHaveBeenCalledTimes(1);
       expect(screen.queryByText(FAILED)).toBeNull();
       expect(openSlot().failedLoad ?? null).toBeNull();
+      expect(screen.getByRole('alert').textContent).toContain("This chat isn't available");
+      expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
+      expect(screen.queryByTestId('composer-skeleton')).toBeNull();
+
+      const newChat = vi.fn();
+      useCommandStore.getState().register('newChat', newChat);
+      fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'New chat' }));
+      expect(newChat).toHaveBeenCalled();
+    });
+
+    it('one refused is asked for again when the chat is opened again', async () => {
+      fetchConversation.mockRejectedValueOnce(httpFailure(403)).mockResolvedValue(conversationDetail());
+      const view = renderPage('conversationId=conv-1');
+      await screen.findByText("This chat isn't available");
+      searchParams = new URLSearchParams('');
+      view.rerender(<Theme><ChatPage /></Theme>);
+      expect(await screen.findByText('What do you want to explore today?')).toBeTruthy();
+      searchParams = new URLSearchParams('conversationId=conv-1');
+      view.rerender(<Theme><ChatPage /></Theme>);
+      expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    });
+
+    it('one refused after the chat was read keeps what is on screen', async () => {
+      fetchConversation.mockResolvedValueOnce(conversationDetail()).mockRejectedValue(httpFailure(404));
+      renderPage('conversationId=conv-1');
+      await screen.findByText('You get 25 days a year.');
+      await act(async () => useChatStore.getState().invalidateConversation('conv-1'));
+      await waitFor(() => expect(fetchConversation).toHaveBeenCalledTimes(2));
+      expect(screen.getByText('You get 25 days a year.')).toBeTruthy();
+      expect(screen.queryByText("This chat isn't available")).toBeNull();
     });
   });
 

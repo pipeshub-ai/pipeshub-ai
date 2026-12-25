@@ -38,7 +38,7 @@ const { useAuthStore } = await import('@/config');
 const { useChatStore } = await import('../store');
 const { streamRegenerateForSlot, withEditedQuestion, withoutQuestionCard, editWasNotTaken } = await import('../streaming');
 const { ChatStreamError } = await import('../stream-error');
-const { StreamError } = await import('@/lib/api/stream-errors');
+const { StreamError, sessionExpiredError } = await import('@/lib/api/stream-errors');
 const { getThreadMessagePlainText } = await import('../runtime');
 const { apiClient } = await import('@/lib/api');
 const { toast } = await import('@/lib/store/toast-store');
@@ -376,7 +376,8 @@ describe('regenerating with an edited question', () => {
 
       await streamRegenerateForSlot(slotId, 'a1', MODEL);
 
-      expect(shown.mock.calls.map(([title]) => title)).toEqual([NOT_ALLOWED_TEXT]);
+      expect(slot(slotId).regenerateFailure).toMatchObject({ messageId: 'a1', text: NOT_ALLOWED_TEXT, streamError: { code: NOT_ALLOWED } });
+      expect(shown).not.toHaveBeenCalled();
       expect(getThreadMessagePlainText(slot(slotId).messages[1])).toBe('old answer');
     });
 
@@ -387,7 +388,8 @@ describe('regenerating with an edited question', () => {
 
       await streamRegenerateForSlot(slotId, 'a1', MODEL);
 
-      expect(shown).toHaveBeenCalledTimes(1);
+      expect(slot(slotId).regenerateFailure?.text).toBe('You cannot do this here.');
+      expect(shown).not.toHaveBeenCalled();
     });
 
     it('a dropped connection says nothing: the run goes on at the server, and its answer takes the old one\'s place', async () => {
@@ -896,6 +898,7 @@ describe('editWasNotTaken', () => {
   it('is true for a run the server reported as failed and for a request it refused', () => {
     expect(editWasNotTaken(new ChatStreamError('The model is rate limited.', 'rate_limit'))).toBe(true);
     expect(editWasNotTaken(new StreamError('PipesHub is busy.', 429))).toBe(true);
+    expect(editWasNotTaken(sessionExpiredError()), 'no request went out').toBe(true);
   });
 
   it('is false for a connection that dropped, where the run goes on', () => {
