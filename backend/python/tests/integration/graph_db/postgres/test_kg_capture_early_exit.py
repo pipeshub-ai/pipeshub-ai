@@ -77,25 +77,24 @@ def _statements(seed: int, org: str) -> list[tuple[str, list[Any], bool]]:
     return out
 
 
-async def _run(con: asyncpg.Connection, org: str, statements: list[tuple[str, list[Any], bool]], *, old: bool) -> tuple[list, list[tuple[str, int]]]:
-    """The change log rows, and the unit's mark and the rows logged after each statement, in a transaction that is rolled back (the old
-    capture with it)."""
+async def _run(con: asyncpg.Connection, org: str, statements: list[tuple[str, list[Any], bool]], *, old: bool) -> tuple[list[list], list[str]]:
+    """The change log rows of each statement and the unit's mark after it, in a transaction that is rolled back (the old capture with it).
+    One statement logs a row per connector in no fixed order, so its rows are sorted; a row logged twice stays twice."""
     tr = con.transaction()
     await tr.start()
     try:
         if old:
             await con.execute(CAPTURE_0026)
         await _world(con, org)
-        marks = []
+        logged, marks, last = [], [], 0      # the org's log is empty here
         for sql, args, _ in statements:
             await con.execute("SELECT set_config('kg.wrote', '', true)")
-            before = await con.fetchval("SELECT count(*) FROM kg.graph_changes WHERE org_id = $1", org)
             await con.execute(sql, *args)
-            logged = await con.fetchval("SELECT count(*) FROM kg.graph_changes WHERE org_id = $1", org) - before
-            marks.append((await con.fetchval("SELECT current_setting('kg.wrote', true)") or "", logged))
-        rows = [(r["app_id"], r["grant_only"], sorted(r["ends"])) for r in
-                await con.fetch("SELECT app_id, grant_only, ends FROM kg.graph_changes WHERE org_id = $1 ORDER BY id", org)]
-        return rows, marks
+            rows = await con.fetch("SELECT id, app_id, grant_only, ends FROM kg.graph_changes WHERE org_id = $1 AND id > $2", org, last)
+            last = max((r["id"] for r in rows), default=last)
+            logged.append(sorted((r["app_id"], r["grant_only"], sorted(r["ends"])) for r in rows))
+            marks.append(await con.fetchval("SELECT current_setting('kg.wrote', true)") or "")
+        return logged, marks
     finally:
         await tr.rollback()
 
@@ -121,9 +120,9 @@ async def test_the_capture_with_the_early_exit_logs_what_kg_0026_logs(admin: asy
         new_rows, new_marks = await _run(admin, org, statements, old=False)
         old_rows, old_marks = await _run(admin, org, statements, old=True)
         assert new_rows == old_rows, f"case {seed}"
-        assert [m for m, _ in old_marks] == ["1"] * len(statements)
-        for (_, _, rv_only), (mark, logged) in zip(statements, new_marks, strict=True):
-            assert mark == "1" or logged == 0, f"case {seed}: a statement that logged a change marks the unit"
+        assert old_marks == ["1"] * len(statements)
+        for (_, _, rv_only), mark, logged in zip(statements, new_marks, new_rows, strict=True):
+            assert mark == "1" or not logged, f"case {seed}: a statement that logged a change marks the unit"
             if rv_only:
                 assert mark == "", f"case {seed}: a statement that changed no key and no document leaves the unit unmarked"
             unmarked += mark == ""
