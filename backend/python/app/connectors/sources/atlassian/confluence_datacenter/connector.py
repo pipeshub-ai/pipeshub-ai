@@ -887,14 +887,29 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             # listing cut short this acts on what was listed, as on a complete one.
             # shortcut: an address held by two accounts on either side is left as it was, since the email upsert
             # cannot place two accounts on one address; revisit with links keyed by account.
+            # The reverse: a key whose address changed (an administrator can edit it,
+            # https://confluence.atlassian.com/doc/edit-user-details-138316.html) leaves a link at its old address,
+            # which then resolves pages restricted to the key to whoever holds that address. After a listing read in
+            # full, a user whose one link names a key listed once, with another address, while its own address is
+            # listed with nobody, holds nothing of this connector any more: its grants and link go together, by node.
+            # A failed removal raises and keeps the link, so the next pass finds it and tries again.
+            if not listing.is_cut:
+                address_of: dict[str, list[str]] = defaultdict(list)
+                for email, users in by_address.items():
+                    for u in users:
+                        address_of[u.source_user_id].append(email)
+                for email, links in sorted(stored.items()):
+                    if email not in by_address and len(links) == 1 and len(address_of.get(links[0].source_user_id, [])) == 1:
+                        await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, links[0].id)
+
             moved_to = {u.email.lower() for u in held_back}
             for old in [stored[email][0] for email in sorted(moved_to) if len(by_address[email]) == 1]:
                 await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
             total_synced += await save(held_back)
             # Saved late, a held-back user must not take an address two listed accounts share from the one a save
             # in listing order would have left linked (the last listed).
-            await save([by_address[email][-1] for email in sorted(moved_to)
-                        if by_address[email][-1] is not [u for u in held_back if u.email.lower() == email][-1]])
+            last_held = {u.email.lower(): u for u in held_back}
+            await save([by_address[email][-1] for email in sorted(moved_to) if by_address[email][-1] is not last_held[email]])
 
             # A linked account the complete active list no longer shows was disabled, unlicensed or deleted since: it
             # loses the connector, as it is not linked either. A cut or empty list withdraws nobody. Enabled again, it
@@ -1679,6 +1694,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         repeated by the next sync. An item that failed to save holds it too, for
         at most ``MAX_FAILED_PAGE_ATTEMPTS`` syncs before it is given up on.
         """
+        self.progress.set_units("space", 0, len(spaces))
         for space in spaces:
             self.logger.info(f"Syncing space: {space.name} ({space.short_name})")
             for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
@@ -1704,6 +1720,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     dict(listing.given_up or {}), content_type, space.short_name,
                     synced_any=listing.synced_any, hold=not settled,
                 )
+            self.progress.advance_units("space")
 
     async def _sync_content_by_ids(self, space: RecordGroup, record_type: RecordType, ids: list[str]) -> bool:
         result = await self._sync_content(space.short_name, record_type, defer_checkpoint=True, only_ids=ids)

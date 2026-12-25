@@ -28,6 +28,7 @@ from app.agents.agent_gates import (
 )
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
+from app.agents.agent_loop.prompt_cache.principal import cache_principal
 from app.agents.agent_loop.protocol import resolve_protocol
 from app.agents.agent_loop.protocol.stream_collector import (
     collect_stream_outcome,
@@ -66,19 +67,21 @@ from app.agents.registry.toolset_registry import ToolsetRegistry
 from app.agents.role_models import RoleModel, RoleModelsRefused, agent_role_models
 from app.agents.run_definition import ASSISTANT_AGENT_KEY, AgentRunDefinition
 from app.agents.versions import (
+    REPLACED_SKILLS_FIELD,
     AgentVersion,
     AgentVersionConflict,
     AgentVersionStore,
     VersionSource,
     agent_definition,
-    definition_digest,
     pinned_agent,
+    without_replaced_skills,
 )
 from app.api.middlewares.admin_gate import require_admin_caller
 from app.api.middlewares.auth import (
     confirmed_role,
     connection_limit,
     is_request_admin,
+    may_receive_measurement_frames,
     require_scopes,
     require_service_token,
 )
@@ -140,6 +143,7 @@ from app.modules.agents.capability_summary import (
 from app.modules.agents.knowledge_scope import (
     NO_KB_SELECTED_FILTER,
     admit_caller_project_collections,
+    hide_closed_own_collections,
     hide_gone_nodes,
     hide_limited_names,
     hide_names_the_viewer_cannot_open,
@@ -148,6 +152,7 @@ from app.modules.agents.knowledge_scope import (
     project_files_knowledge,
     resolve_agent_filters,
     service_account_knowledge,
+    sources_not_open_to,
     with_current_limits,
 )
 from app.modules.agents.qna.router import (
@@ -235,7 +240,8 @@ from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 from app.web.config import resolve_web_search, web_search_switched_off
 
 if TYPE_CHECKING:
-    pass
+    from app.harness.assembly.descriptor_pins import ToolDescriptors
+    from app.harness.mcp_hub.run_pinning import McpRunPinning
 
 from app.agents.agent_loop.tool_approvals import agent_credentials_admin_only
 from app.modules.agents.chat_extension import get_chat_extension
@@ -1350,14 +1356,25 @@ async def agent_for_chat(
     config_service: ConfigurationService | None,
     *,
     resolved: bool = False,
+    skills: bool = True,
 ) -> dict[str, Any]:
     """The definition an agent chat runs: the latest published version (OWD-14), not an unpublished draft. Where the
     agent harness is off for the org it is the saved agent, as a release without versions ran (ADR-OPS-08). Node
     resolves a turn (``X-PipesHub-Resolved``) only for an org with the harness on, so a resolved turn reads no
-    setting for it."""
+    setting for it. ``skills=False`` is for a caller that reads no skill of it: they stay as the version froze them,
+    unchecked."""
     if not resolved and not await is_agent_harness_on(config_service):
         return agent
-    return pinned_agent(agent, await AgentVersionStore(graph_provider).current(org_key, agent_id, agent))
+    version = await AgentVersionStore(graph_provider).current(org_key, agent_id, agent)
+    published = pinned_agent(agent, version)
+    return await without_replaced_skills(graph_provider, org_key, published, version) if skills else published
+
+
+def _assigned_skill_names(agent: dict[str, Any]) -> list[str] | None:
+    """The skills a chat of ``agent`` is limited to; None: it assigns none. One whose skills were all replaced since
+    its version was published still has an assignment, of none."""
+    names = [s["name"] for s in agent.get("skills", []) if isinstance(s, dict) and s.get("name")]
+    return names or ([] if agent.get(REPLACED_SKILLS_FIELD) else None)
 
 
 # ============================================================================
@@ -1703,6 +1720,40 @@ def _write_hooks(
     async def document_fields(org_key: str, agent_key: str, stored: dict[str, Any] | None) -> dict[str, Any]:
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
+    async def not_open(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> tuple[list[str], list[str]]:
+        # Outside the try: trying again does not help a request with no organization or person.
+        user_id, org_id = _get_user_context(request)["userId"], current_org_id()
+        try:
+            return await sources_not_open_to(
+                services["graph_provider"], incoming, stored_knowledge, user_id, user_key, org_id,
+                is_admin=is_request_admin(request),
+            )
+        except Exception as e:
+            error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
+            raise AgentError(
+                "This agent's knowledge couldn't be checked, so it can't be saved right now. Please try again in a moment.",
+                status_code=503,
+            ) from e
+
+    async def check_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        sources, nodes = await not_open(incoming, stored_knowledge)
+        if sources:
+            raise InvalidRequestError(f"Knowledge source(s) not found: {', '.join(sources)}.")
+        if nodes:
+            raise InvalidRequestError(f"Folder(s) or item(s) not found: {', '.join(nodes)}.")
+
+    async def closed_sources(source_ids: list[str]) -> list[str]:
+        return (await not_open({cid: {} for cid in source_ids}, []))[0]
+
+    async def check_version_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        # Only the sources: a folder or record the version was limited to may have gone for ordinary reasons.
+        on_agent = {str(k.get("connectorId") or "").strip() for k in stored_knowledge if isinstance(k, dict)}
+        if await closed_sources([cid for cid in incoming if cid not in on_agent]):
+            raise AgentError(
+                "This version searches a source that is gone or that you can't open, so it can't be brought back.",
+                status_code=400,
+            )
+
     async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
         # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back. A rollback writes a stored
         # version, which no editor filtered: it stands as it is.
@@ -1716,6 +1767,8 @@ def _write_hooks(
 
     return AgentWriteHooks(
         check_mcp_tools=check_mcp_tools, document_fields=document_fields, keep_hidden_titles=keep_titles,
+        check_sources=check_sources if keep_gone else check_version_sources,
+        closed_sources=closed_sources,
     )
 
 
@@ -1896,6 +1949,10 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
             services["graph_provider"], [agent.get("knowledge") or []], user_context["userId"], org_key,
             is_admin=is_request_admin(request),
         )
+        await hide_closed_own_collections(
+            services["graph_provider"], [(agent.get("createdBy"), agent.get("knowledge") or [])], user_doc["_key"], org_key,
+            services["logger"],
+        )
         await hide_gone_nodes(services["graph_provider"], [agent.get("knowledge") or []], org_key, services["logger"])
         agent["skills"] = await _skills_as_the_caller_may_see_them(
             agent.get("skills") or [], user_doc["_key"], services["graph_provider"],
@@ -1943,7 +2000,7 @@ async def _versioning(store: AgentVersionStore, org_key: str, agent_id: str, dra
     return {
         "latestVersion": latest.version,
         "latestDigest": latest.digest,
-        "unpublishedChanges": definition_digest(agent_definition(draft)) != latest.digest,
+        "unpublishedChanges": await store.differs(org_key, latest, draft),
     }
 
 
@@ -2027,7 +2084,7 @@ async def get_agent_version(request: Request, agent_id: str, version: int) -> JS
         await hide_gone_nodes(
             services["graph_provider"], [wire["definition"].get("knowledge") or []], current_org_id(), services["logger"],
         )
-        await _hide_frozen_names(request, services["graph_provider"], wire["definition"], user_context["userId"])
+        await _hide_frozen_names(request, services["graph_provider"], agent_id, wire["definition"], user_context["userId"])
         return JSONResponse(status_code=200, content={"version": wire})
     except HTTPException:
         raise
@@ -2117,10 +2174,11 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
         if not draft:
             raise AgentNotFoundError(agent_id)
         latest = await store.current(org_key, agent_id, draft)
-        discarded = definition_digest(agent_definition(draft)) != latest.digest
+        discarded = await store.differs(org_key, latest, draft)
+        definition = await without_replaced_skills(graph, org_key, target.definition, target)
         note = _version_note(await request.body())
         try:
-            await _write_draft(request, agent_id, await _draft_body(services, target.definition, draft), keep_gone=False)
+            await _write_draft(request, agent_id, await _draft_body(services, definition, draft), keep_gone=False)
         except HTTPException:
             raise
         except Exception as e:
@@ -2163,12 +2221,20 @@ def _first_problem(error: ValidationError) -> str:
     return f"{where}: {first.get('msg', 'not valid')}"
 
 
-async def _hide_frozen_names(request: Request, graph: IGraphDBProvider, definition: dict[str, Any], user_id: str) -> None:
-    """A frozen definition's sources, named only where their connector's limit, as it is now, admits the reader."""
+async def _hide_frozen_names(
+    request: Request, graph: IGraphDBProvider, agent_id: str, definition: dict[str, Any], user_id: str,
+) -> None:
+    """A frozen definition's sources, named only where their connector's limit, as it is now, admits the reader, and a
+    collection in the reader's own agent only while they can open it."""
     knowledge = definition.get("knowledge") or []
     await with_current_limits(graph, knowledge)
     await hide_names_the_viewer_cannot_open(
         graph, [knowledge], user_id, current_org_id(), is_admin=is_request_admin(request),
+    )
+    agent = await graph.get_document(agent_id, CollectionNames.AGENT_INSTANCES.value, raise_on_error=True)
+    user_doc = await _get_user_document(user_id, graph, _log)
+    await hide_closed_own_collections(
+        graph, [((agent or {}).get("createdBy"), knowledge)], user_doc["_key"], current_org_id(), _log,
     )
 
 
@@ -2205,7 +2271,7 @@ async def export_agent(request: Request, agent_id: str, version: str | None = No
         )
         # A source hidden from the reader is named by its id, which the portable form leaves out as a gone source.
         definition = copy.deepcopy(definition)
-        await _hide_frozen_names(request, graph, definition, user_context["userId"])
+        await _hide_frozen_names(request, graph, agent_id, definition, user_context["userId"])
         llm_entries = await configured_llm_entries(services["config_service"], fresh=True)
         try:
             agent = portable_agent(definition, llm_entries)
@@ -2396,6 +2462,7 @@ async def get_agent_run_definition(
     request: Request, agent_id: str, version: Annotated[int | None, Query(ge=1, le=2**31 - 1)] = None,
     *, first_use: Annotated[bool, Query(alias="mcpFirstUse")] = False,
     actions_off: Annotated[bool, Query(alias="actionsOff")] = False,
+    mcp_names: Annotated[str, Query(alias="mcpNames")] = "",
 ) -> JSONResponse:
     """What this agent grants a run by the caller, for Node's durable-run admission.
 
@@ -2405,13 +2472,17 @@ async def get_agent_run_definition(
     agent has none: a run that ran before versions is never refused for a missing version.
 
     ``mcpFirstUse`` (ADR-OWD-07 D-LAZY-2): Node's claim is for a worker that lists each MCP server at the run's first use
-    of it, so nothing here lists one. A saved agent's servers grant their attached tools unpinned; the default chat's
-    servers are granted whole (``atFirstUse``); under an edition's approval gate the stored approvals are pinned, as
+    of it, so nothing here lists one. A saved agent's servers grant their attached tools unpinned; its ``allTools``
+    servers and the default chat's are granted whole (``atFirstUse``); under an edition's approval gate the stored approvals are pinned, as
     before. Absent (an older worker): the listing pins what the servers offer now, as before.
 
     ``actionsOff``: the turn switched Actions off. The default chat's definition is built without its toolsets, API
     toolsets and MCP servers, so none of their configuration is read; a saved agent's is unchanged (the grant drops
     them in Node).
+
+    ``mcpNames`` (with ``mcpFirstUse``): the MCP tools the turn picked, by full name, comma-separated (``true``: too many
+    to send). Each server granted whole that one is named after also names its tools, from this sign-in's stored
+    catalog; only such a server with nothing stored is listed.
 
     Execute-scoped: an ``agent:execute``-only token may run an agent without
     being able to read its full definition (prompts, sharing). Access is the
@@ -2428,6 +2499,7 @@ async def get_agent_run_definition(
     from app.harness.assembly.descriptor_pins import ToolDescriptors
     from app.harness.mcp_hub.run_pinning import McpListing, mcp_run_pinning
     from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
+    from app.harness.supply_chain.skills import SkillTrust
     from app.services.featureflag.platform_settings import is_actions_enabled
 
     try:
@@ -2441,6 +2513,7 @@ async def get_agent_run_definition(
         if agent_id == ASSISTANT_AGENT_KEY:
             definition = await _assistant_run_definition(
                 request, services, user_context, first_use=first_use, actions_off=actions_off,
+                mcp_names=[name for name in mcp_names.split(",") if name],
             )
             return JSONResponse(
                 status_code=200,
@@ -2471,11 +2544,19 @@ async def get_agent_run_definition(
                 _log.warning(
                     "agent.version_unavailable agentKey=%s pinned=%s used=%s", agent_id, version, pinned.version,
                 )
-        agent = pinned_agent(agent, pinned)
+        agent = await without_replaced_skills(graph_provider, org_key, pinned_agent(agent, pinned), pinned)
         actions_enabled, mcp_enabled, owner = await asyncio.gather(
             is_actions_enabled(config_service), is_mcp_enabled(config_service), _owner_user_id(agent, graph_provider)
         )
         await _enrich_agent_models(agent, config_service, services["logger"])
+        if mcp_enabled and agent.get("mcpServers"):
+            usable = await usable_mcp_servers(
+                agent["mcpServers"], config_service, org_key, user_context["userId"], agent=agent, agent_id=agent_id,
+            )
+            agent = {**agent, "mcpServers": usable}
+        pinning = await mcp_run_pinning(org_key, config_service, hub=mcp_hub_enabled(harness=True))
+        if first_use and mcp_enabled:
+            agent = await _with_all_tools_servers(agent, pinning, ToolDescriptors(config_service))
         definition = build_run_definition(
             agent,
             agent_key=agent_id,
@@ -2486,9 +2567,12 @@ async def get_agent_run_definition(
         )
         definition = definition.model_copy(update={"owner": owner})
         definition = await with_offered_skills(
-            definition, graph_provider, org_key, viewers, enabled=await _skills_on(config_service)
+            definition, graph_provider, org_key, viewers, enabled=await _skills_on(config_service),
+            replaced=agent.get(REPLACED_SKILLS_FIELD) or (),
         )
-        definition = await pin_skill_content(definition, GraphSkillSource(graph_provider), org_key)
+        definition = await pin_skill_content(
+            definition, GraphSkillSource(graph_provider), org_key, trust=SkillTrust(config_service)
+        )
         servers = [server for server in agent.get("mcpServers") or [] if server.get("instanceId")]
 
         async def list_servers() -> McpListing:
@@ -2500,7 +2584,6 @@ async def get_agent_run_definition(
             )
             return McpListing(live, answered, failures)
 
-        pinning = await mcp_run_pinning(org_key, config_service, hub=mcp_hub_enabled(harness=True))
         listing_due = not first_use and mcp_enabled and bool(servers) and bool(definition.mcp_servers)
         definition = await pinning.agent_definition(
             definition, ToolDescriptors(config_service), list_servers if listing_due else None
@@ -2520,9 +2603,28 @@ async def get_agent_run_definition(
         raise HTTPException(status_code=500, detail=action_failed("load this agent")) from e
 
 
+async def _with_all_tools_servers(
+    agent: dict[str, Any], pinning: "McpRunPinning", descriptors: "ToolDescriptors",
+) -> dict[str, Any]:
+    """The agent with each ``allTools`` server granted as the default chat's servers are: whole at first use, or the
+    approved tools under an edition's approval gate. A server granted whole keeps its saved list, which is what a turn
+    that names its tools may choose from."""
+    servers = agent.get("mcpServers") or []
+    every = [server for server in servers if server.get("allTools") is True and server.get("instanceId")]
+    if not every:
+        return agent
+    named, _ = await pinning.assistant_servers(every, descriptors, first_use=True, list_servers=None)
+    granted = {
+        server["instanceId"]: {**server, "tools": saved.get("tools") or []} if server.get("atFirstUse") else server
+        for saved, server in zip(every, named, strict=True)
+    }
+    return {**agent, "mcpServers": [granted.get(server.get("instanceId"), server) for server in servers]}
+
+
 async def _assistant_run_definition(
     request: Request, services: dict[str, Any], user_context: dict[str, Any], *, first_use: bool = False,
     actions_off: bool = False,
+    mcp_names: list[str] | None = None,
 ) -> AgentRunDefinition:
     """The system assistant definition (ASSIST1): what Universal Agent Mode gives this caller now, from the same
     source (``get_assistant_agent``) and through the same projection as a saved agent's. The route's scope rule is the
@@ -2536,8 +2638,13 @@ async def _assistant_run_definition(
         with_offered_skills,
     )
     from app.harness.assembly.descriptor_pins import ToolDescriptors
-    from app.harness.mcp_hub.run_pinning import McpListing, mcp_run_pinning
+    from app.harness.mcp_hub.run_pinning import (
+        McpListing,
+        mcp_run_pinning,
+        name_first_use_servers,
+    )
     from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
+    from app.harness.supply_chain.skills import SkillTrust
     from app.services.featureflag.platform_settings import is_actions_enabled
 
     logger = services["logger"]
@@ -2561,9 +2668,12 @@ async def _assistant_run_definition(
     servers = list(assistant.get("mcpServers") or [])
     listed = list(servers)
 
-    async def list_servers() -> McpListing:
+    async def list_servers(only: set[str] | None = None) -> McpListing:
         failures: list[dict[str, Any]] = []
-        live, answered = await _live_mcp_listing(listed, config_service, user_context, user_doc, logger, failures=failures)
+        live, answered = await _live_mcp_listing(
+            listed if only is None else [server for server in listed if server.get("instanceId") in only],
+            config_service, user_context, user_doc, logger, failures=failures, stored_first=only is not None,
+        )
         return McpListing(live, answered, failures)
 
     pinning = await mcp_run_pinning(current_org_id(), config_service, hub=mcp_hub_enabled(harness=True))
@@ -2573,6 +2683,8 @@ async def _assistant_run_definition(
         first_use=first_use,
         list_servers=list_servers if servers and mcp_enabled else None,
     )
+    if first_use and mcp_names and mcp_enabled:
+        servers = await name_first_use_servers(servers, descriptors, mcp_names, list_servers)
     web_search = await resolve_web_search(config_service, logger)
     definition = build_run_definition(
         {**assistant, "mcpServers": servers},
@@ -2588,7 +2700,9 @@ async def _assistant_run_definition(
         (user_context["userId"], user_doc.get("_key")),
         enabled=await _skills_on(config_service),
     )
-    definition = await pin_skill_content(definition, GraphSkillSource(graph_provider), current_org_id())
+    definition = await pin_skill_content(
+        definition, GraphSkillSource(graph_provider), current_org_id(), trust=SkillTrust(config_service)
+    )
     return await pin_tool_descriptors(definition, descriptors, mcp_approvals=True)
 
 
@@ -2610,12 +2724,15 @@ async def _live_mcp_listing(
     agent_id: str = ASSISTANT_AGENT_KEY,
     is_service_account: bool = False,
     failures: list[dict[str, Any]] | None = None,
+    stored_first: bool = False,
 ) -> tuple[dict[str, dict[str, str]], frozenset[str]]:
     """The assistant's MCP tools as a durable run's claim will discover them for this caller now, and the servers
     whose listing answered: the same credential path (the caller's own records) and the same discovery
     (``MCPToolProvider``, through the hub where it governs harness runs), bounded for admission. ``failures``, when
-    given, receives why each server's listing named nothing (``{instanceId, reason}``, never a credential)."""
+    given, receives why each server's listing named nothing (``{instanceId, reason}``, never a credential).
+    ``stored_first``: a server this sign-in has a stored catalog of is named by it, with no digest, and not listed."""
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.agent_loop.mcp_known import stored_tool_names
     from app.agents.agent_loop.mcp_tool_loader import MCPToolProvider
     from app.agents.mcp.failure import MCPFailureReason
 
@@ -2659,7 +2776,10 @@ async def _live_mcp_listing(
         harness_run=True,
     )
     try:
-        listed = await MCPToolProvider().live_listing(context)
+        named = await stored_tool_names(context) if stored_first else {}
+        context.mcp_servers = [server for server in configured if server["instanceId"] not in named]
+        live, answered = await MCPToolProvider().live_listing(context) if context.mcp_servers else ({}, frozenset())
+        listed = {**live, **{instance: dict.fromkeys(names, "") for instance, names in named.items()}}, answered
     finally:
         await context.close_credentials()
     if failures is not None:
@@ -2718,6 +2838,13 @@ async def get_agents(
             user_context["userId"],
             org_key,
             is_admin=is_request_admin(request),
+        )
+        await hide_closed_own_collections(
+            services["graph_provider"],
+            [(agent.get("createdBy"), agent.get("knowledge") or []) for agent in agents if isinstance(agent, dict)],
+            user_key,
+            org_key,
+            services["logger"],
         )
         await hide_gone_nodes(
             services["graph_provider"],
@@ -3081,13 +3208,9 @@ async def get_agent_readiness(request: Request, agent_id: str) -> AgentReadiness
         )
         mcp_servers = (agent.get("mcpServers") or []) if mcp_enabled else []
         if mcp_servers:
-            from app.edition_config import unusable_agent_mcp_server_ids
-
-            # As in the run: a server this person wasn't given is left out, never reported or waited on.
-            unusable_mcp_server_ids = await unusable_agent_mcp_server_ids(
-                mcp_servers, config_service, org_key, user_context["userId"], agent=agent,
+            mcp_servers = await usable_mcp_servers(
+                mcp_servers, config_service, org_key, user_context["userId"], agent=agent, agent_id=agent_id,
             )
-            mcp_servers = [s for s in mcp_servers if s.get("instanceId") not in unusable_mcp_server_ids]
         return await compute_agent_readiness(
             agent,
             user_context,
@@ -3242,6 +3365,25 @@ async def _resolve_toolset_configs(
         missing_toolset_display_names,
         unauthenticated_toolset_display_names,
     )
+
+
+async def usable_mcp_servers(
+    servers: list[dict[str, Any]],
+    config_service: ConfigurationService,
+    org_id: str,
+    user_id: str,
+    *,
+    agent: dict[str, Any],
+    agent_id: str,
+) -> list[dict[str, Any]]:
+    """An agent's attached MCP servers without those the edition says may not be used when ``user_id`` runs it: the
+    agent runs as if they were never attached, so they are never reported or waited on."""
+    from app.edition_config import unusable_agent_mcp_server_ids
+
+    unusable = await unusable_agent_mcp_server_ids(
+        servers, config_service, org_id, user_id, agent={**agent, "_key": agent_id},
+    )
+    return [server for server in servers if server.get("instanceId") not in unusable]
 
 
 async def _resolve_mcp_server_configs(
@@ -3447,11 +3589,14 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             raise HTTPException(
                 status_code=409, detail=f"runId '{chat_query.runId}' is already active",
             )
+        # The run's measurement frames carry per-call cache counts: only an admin or a service account keeps the flag.
+        # Decided here, while a token Node refuses can still be answered 401; the stream below has sent its 200.
+        measurement_frames = bool(chat_query.includeRetrievalContext) and await may_receive_measurement_frames(request)
         if agent_id == UNIVERSAL_AGENT_ID and mode_profile.agent_chat_as_quick:
             # The quick turn skips the reads below, and with them this route's live-person check.
             _require_live_person(await get_user_or_503(graph_provider, user_context["userId"]))
             return assistant_as_quick_search(
-                request, body, resolved, retrieval_service=retrieval_service, graph_provider=graph_provider,
+                request, {**body, "includeRetrievalContext": measurement_frames}, resolved, retrieval_service=retrieval_service, graph_provider=graph_provider,
                 config_service=config_service, cancellation_registry=cancellation_registry,
             )
 
@@ -3775,6 +3920,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     graph_provider, agent_knowledge, user_context.get("userId", ""), org_key, logger,
                     is_admin=is_request_admin(request),
                 )
+                # Read here: a policy may answer as another identity than the person asking.
+                asking = await get_user_or_503(graph_provider, user_context.get("userId", "")) or {}
+                await hide_closed_own_collections(
+                    graph_provider, [(agent.get("createdBy"), agent_knowledge)], asking.get("_key") or "", org_key, logger,
+                )
                 # Anyone the agent is shared with may use a service agent, so it keeps only the sources
                 # shared with the org, and a collection (the caller's project collection included) only
                 # when it is bound. Both flags are the agent record's own, never the request's.
@@ -4000,7 +4150,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "pickedSourceIds": picked_source_ids(chat_query.filters, filters),
                     # The chat's files it picked: with every member's, the only ones a turn others read is told of.
                     "pickedFileIds": picked_file_ids(chat_query.filters),
-                    "skills": [s["name"] for s in agent.get("skills", []) if isinstance(s, dict) and s.get("name")] or None,
+                    "skills": _assigned_skill_names(agent),
                     "agentOwnerKey": agent.get("createdBy"),
                     "connector_configs": connector_configs,
                     "toolsetConfigs": toolset_configs,
@@ -4023,6 +4173,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "credentialOwner": credential_lookup_id,
                     "knowledgeUserId": knowledge_user_id,
                     "artifact_owner_user_id": None,
+                    # The request's authenticated caller, never the identity the agent runs as.
+                    "cache_principal_id": cache_principal(user_context, getattr(chat_query, "callerEmail", None)),
                     "isPlaceholderAgent": is_placeholder,
                     "modelName": model_name,
                     "modelKey": model_key,
@@ -4032,7 +4184,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "deepResearch": caps.deep_search,
                     "attachments": attachments,
                     "enableRecordIdShortening": chat_query.enableRecordIdShortening,
-                    "includeRetrievalContext": chat_query.includeRetrievalContext,
+                    "includeRetrievalContext": measurement_frames,
                     "keywordSearchBudget": chat_query.keywordSearchBudget,
                     TURN_TIME_RANGE_KEY: request_turn_time_range(chat_query),
                     "codeVectorScope": chat_query.codeVectorScope,

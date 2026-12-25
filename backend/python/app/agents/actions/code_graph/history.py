@@ -12,6 +12,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, RecordRelations
+from app.models.entities import answered_link, learn_app_types
 from app.modules.artifacts.reader import record_artifact_reader
 
 from .ops import (
@@ -76,7 +77,8 @@ async def history_impl(
 
     records = {r["_key"]: r for r in await nodes_in_org(
         graph_provider, org_id, _RECORDS, pr_ids,
-        ["_key", "recordName", "webUrl", "connectorName", "virtualRecordId"])}
+        ["_key", "recordName", "webUrl", "hideWeburl", "connectorName", "connectorId", "virtualRecordId"])}
+    await learn_app_types(graph_provider, [r.get("connectorId") for r in records.values()])
     details = {r["_key"]: r for r in await nodes_in_org(
         graph_provider, org_id, _PRS, pr_ids,
         ["_key", "status", "creatorName", "reviewName", "mergedBy", "mergedAtTimestamp"])}
@@ -189,13 +191,19 @@ async def _tickets(
     links = [(r["anchorKey"], r["key"]) for r in rows if r.get("collection") == _RECORDS and r.get("key")]
     readable = await access.readable(key for _, key in links)
     named = {r["_key"]: r for r in await nodes_in_org(
-        graph_provider, org_id, _RECORDS, readable, ["_key", "recordName", "webUrl", "recordType"])}
+        graph_provider, org_id, _RECORDS, readable,
+        ["_key", "recordName", "webUrl", "hideWeburl", "connectorName", "connectorId", "recordType"])}
+    await learn_app_types(graph_provider, [r.get("connectorId") for r in named.values()])
     out: dict[str, list[dict[str, Any]]] = {}
     for pr, key in links:
         if key in named:
             t = named[key]
-            out.setdefault(pr, []).append({"title": t.get("recordName"), "url": t.get("webUrl"),
-                                           "type": t.get("recordType")})
+            out.setdefault(pr, []).append({
+                "title": t.get("recordName"),
+                "url": answered_link(t.get("webUrl"), t.get("hideWeburl"), t.get("connectorName"), key,
+                                     connector_id=t.get("connectorId")),
+                "type": t.get("recordType"),
+            })
     return out
 
 
@@ -203,7 +211,8 @@ def _row(record: dict[str, Any], pr: dict[str, Any], *, symbol: str | None) -> d
     return {
         "_key": record["_key"],  # for the tickets and the symbol check; dropped before the result leaves
         "title": record.get("recordName"),
-        "url": record.get("webUrl"),
+        "url": answered_link(record.get("webUrl"), record.get("hideWeburl"), record.get("connectorName"), record["_key"],
+                             connector_id=record.get("connectorId")),
         "status": pr.get("status"),
         "merged_at": pr.get("mergedAtTimestamp"),
         "author": pr.get("creatorName"),

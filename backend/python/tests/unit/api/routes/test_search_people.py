@@ -595,6 +595,7 @@ class _Agents:
     def __init__(self, *, agent: dict | None, can_use: bool) -> None:
         self.agent, self.can_use = agent, can_use
         self.resolved = AsyncMock(return_value={"apps": ["app-1"], "kb": []})
+        self.for_chat = AsyncMock(side_effect=lambda a, *_, **__: a)
 
     def patches(self, graph: MagicMock) -> object:
         from contextlib import ExitStack
@@ -606,7 +607,7 @@ class _Agents:
         stack = ExitStack()
         stack.enter_context(patch.object(agent_routes, "_get_user_document", AsyncMock(return_value={"_key": ME_KEY, "email": "ada@acme.test"})))
         stack.enter_context(patch.object(agent_routes, "_require_live_person", MagicMock()))
-        stack.enter_context(patch.object(agent_routes, "agent_for_chat", AsyncMock(side_effect=lambda a, *_, **__: a)))
+        stack.enter_context(patch.object(agent_routes, "agent_for_chat", self.for_chat))
         stack.enter_context(patch.object(agent_routes, "_resolve_turn_filters", self.resolved))
         stack.enter_context(patch("app.api.middlewares.identified_caller.refuse_unidentified_caller", MagicMock()))
         return stack
@@ -647,6 +648,8 @@ async def test_agent_scope_reads_the_agents_knowledge_as_the_caller() -> None:
     kwargs = agents.resolved.await_args.kwargs
     assert kwargs["agent_knowledge"] == [{"connectorId": "app-1"}] and kwargs["requested_filters"] is None
     assert kwargs["retrieval_user_id"] == USER and kwargs["caller_user_id"] == USER
+    # No skill is used here, so none is read.
+    assert agents.for_chat.await_args.kwargs["skills"] is False
     # The probe reads the agent's knowledge, as the caller.
     args, _ = route.graph.get_entity_access_context.await_args
     assert args[:3] == (USER, ORG, ["app-1"])

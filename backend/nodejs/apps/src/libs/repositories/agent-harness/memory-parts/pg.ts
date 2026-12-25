@@ -1,9 +1,12 @@
 import {
+  authorOfPartition,
   holderCurrent,
+  partitionKeyOf,
   type PartRegistration,
   type PartRow,
 } from '../../../../modules/agent-harness/domain/memory-parts';
 import type {
+  PartChangeMarks,
   PartRegistry,
   StoredHolder,
 } from '../../../../modules/agent-harness/ports/part-registry';
@@ -73,8 +76,22 @@ const HOLDER_COLUMNS = `session_id, message_id, content_key, part_version_id, pa
  * `PartRegistry` over `harness.memory_parts` and `harness.memory_part_holders`. A holder names its content row by a
  * foreign key, so a content row cannot go while a holder that a concurrent put just wrote still names it: that put
  * fails and is retried, never left pointing at nothing. Every statement names `org_id`.
+ *
+ * With `marks`, every write marks what it changed for the memory index in its own unit: the feed and the outbox join the
+ * unit open in this async context, so the mark commits or rolls back with the write.
  */
 export class PgPartRegistry implements PartRegistry {
+  constructor(private readonly marks?: PartChangeMarks) {}
+
+  private async mark(
+    orgId: string,
+    before: readonly StoredHolder[],
+    after: readonly StoredHolder[],
+  ): Promise<void> {
+    if (before.length + after.length > 0)
+      await this.marks?.changed(orgId, before, after);
+  }
+
   private unit<T>(
     orgId: string,
     write: boolean,
@@ -187,6 +204,14 @@ export class PgPartRegistry implements PartRegistry {
         ],
       );
       await this.dropEmptied(k, orgId, [...left]);
+      await this.mark(
+        orgId,
+        [...changed.keys()].flatMap((id) => stored.get(id) ?? []),
+        put.map(({ part, holder }) => ({
+          ...holder,
+          contentKey: part.contentKey,
+        })),
+      );
     });
   }
 
@@ -197,15 +222,19 @@ export class PgPartRegistry implements PartRegistry {
   ): Promise<number> {
     return this.unit(orgId, true, async (k) => {
       await lockSessions(k, orgId, [sessionId]);
-      const { rows } = await k.query<{ content_key: string }>(
-        `/* pipeshub:harness.memory_part_holders_remove */ DELETE FROM harness.memory_part_holders
+      const { rows } = await k.query<HolderRow>(
+        fill(
+          `/* pipeshub:harness.memory_part_holders_remove */ DELETE FROM harness.memory_part_holders
           WHERE org_id = $1 AND session_id = $2 AND ($3::text[] IS NULL OR message_id = ANY($3::text[]))
-          RETURNING content_key`,
+          RETURNING @{COLS}`,
+          { COLS: HOLDER_COLUMNS },
+        ),
         [orgId, sessionId, messageIds === undefined ? null : [...messageIds]],
       );
       await this.dropEmptied(k, orgId, [
         ...new Set(rows.map((r) => r.content_key)),
       ]);
+      await this.mark(orgId, rows.map(holderOf), []);
       return rows.length;
     });
   }
@@ -221,12 +250,27 @@ export class PgPartRegistry implements PartRegistry {
   ): Promise<number> {
     return this.unit(orgId, true, async (k) => {
       await lockSessions(k, orgId, [sessionId]);
+      // Only a suspension or a resumption changes what the index holds; a move or a link does not.
+      const { rows: flipped } = await k.query<HolderRow>(
+        fill(
+          `/* pipeshub:harness.memory_part_holders_flipping */ SELECT @{COLS}
+          FROM harness.memory_part_holders
+          WHERE org_id = $1 AND session_id = $2 AND suspended IS DISTINCT FROM $3`,
+          { COLS: HOLDER_COLUMNS },
+        ),
+        [orgId, sessionId, state.suspended],
+      );
       const { rowCount } = await k.query(
         `/* pipeshub:harness.memory_part_holders_state */ UPDATE harness.memory_part_holders
           SET suspended = $3, project_id = $4, agent_key = $5
           WHERE org_id = $1 AND session_id = $2
             AND (suspended IS DISTINCT FROM $3 OR project_id IS DISTINCT FROM $4 OR agent_key IS DISTINCT FROM $5)`,
         [orgId, sessionId, state.suspended, state.projectId, state.agentKey],
+      );
+      await this.mark(
+        orgId,
+        flipped.map(holderOf),
+        flipped.map((r) => ({ ...holderOf(r), suspended: state.suspended })),
       );
       return rowCount ?? 0;
     });
@@ -338,6 +382,40 @@ export class PgPartRegistry implements PartRegistry {
     });
   }
 
+  contentKeysOf(
+    orgId: string,
+    partitionKey: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]> {
+    const authorId = authorOfPartition(partitionKey);
+    if (authorId === null) return Promise.resolve([]);
+    return this.unit(orgId, false, async (k) => {
+      // By author (`memory_parts_by_author`): a partition is its author's, so the key names the same rows.
+      // shortcut: each page reads and sorts the author's rows; add (org_id, author_id, content_key) past ~10^5 parts a person.
+      const { rows } = await k.query<{ content_key: string }>(
+        `/* pipeshub:harness.memory_parts_of_partition */ SELECT content_key FROM harness.memory_parts
+          WHERE org_id = $1 AND author_id = $2 AND partition_key = $3 AND ($4::text IS NULL OR content_key > $4)
+          ORDER BY content_key LIMIT $5`,
+        [orgId, authorId, partitionKey, after, Math.max(limit, 1)],
+      );
+      return rows.map((r) => r.content_key);
+    });
+  }
+  partitionsAfter(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]> {
+    return this.unit(orgId, false, async (k) => {
+      const { rows } = await k.query<{ partition_key: string }>(
+        `/* pipeshub:harness.memory_part_partitions_after */ SELECT DISTINCT partition_key FROM harness.memory_parts
+          WHERE org_id = $1 AND ($2::text IS NULL OR partition_key > $2) ORDER BY partition_key LIMIT $3`,
+        [orgId, after, Math.max(limit, 1)],
+      );
+      return rows.map((r) => r.partition_key);
+    });
+  }
   ping(): Promise<void> {
     return crossOrgUnit(REASON, { write: false }, async (k) => {
       await k.query(`/* pipeshub:harness.memory_parts_ping */ SELECT 1`);
@@ -396,6 +474,7 @@ export class PgPartRegistry implements PartRegistry {
           WHERE org_id = $1 AND author_id = $2`,
         [orgId, authorId],
       );
+      await this.marks?.erased(orgId, partitionKeyOf(authorId));
       return rowCount ?? 0;
     });
   }

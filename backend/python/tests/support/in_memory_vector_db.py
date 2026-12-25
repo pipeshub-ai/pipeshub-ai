@@ -21,7 +21,10 @@ from __future__ import annotations
 import copy
 import math
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 from app.services.permissions.scope_fields import SCOPE_FENCE_FIELD
 from app.services.vector_db.errors import OrgRequired
@@ -32,6 +35,7 @@ from app.services.vector_db.filters import (
     forbid_org_in_payload,
     is_missing,
     keep_org_in_overwrite,
+    nested_payload_parts,
     require_filter_org,
     split_metadata_keys,
 )
@@ -83,6 +87,9 @@ def _lookup(payload: dict[str, Any], dotted: str) -> object:
 
 def _matches(payload: dict[str, Any], condition: FieldCondition) -> bool:
     found = _lookup(payload, condition.key)
+    if condition.is_range():
+        # Closed-open, integers only, as every provider reads it; a point without the field is outside.
+        return type(found) is int and (condition.gte is None or found >= condition.gte) and (condition.lt is None or found < condition.lt)
     if condition.values_count_lte is not None:
         # A single value counts as one, as every provider counts it.
         count_ok = found is _ABSENT or found is None or (
@@ -223,12 +230,13 @@ class InMemoryVectorDBService(IVectorDBService):
         must_not: dict[str, FilterValue] | None = None,
         min_should_match: int | None = None,
         max_values: dict[str, int] | None = None,
+        ranges: Mapping[str, tuple[int | None, int | None]] | None = None,
         **filters: FilterValue,
     ) -> FilterExpression:
         return build_filter_expression(
             filter_mode,
             must=must, should=should, must_not=must_not,
-            min_should_match=min_should_match, max_values=max_values,
+            min_should_match=min_should_match, max_values=max_values, ranges=ranges,
             extra_kwargs=filters, build_conditions=_conditions,
         )
 
@@ -403,4 +411,9 @@ class InMemoryVectorDBService(IVectorDBService):
         forbid_org_in_payload(payload)
         for point in self._points(collection_name).values():
             if _passes(point.payload, filter):
-                point.payload.update(copy.deepcopy(payload))
+                # A dotted key is a path, merged into the object it names, as on the real stores.
+                for parent, part in nested_payload_parts(copy.deepcopy(payload)):
+                    target = point.payload
+                    for key in (parent.split(".") if parent else ()):
+                        target = target.setdefault(key, {})
+                    target.update(part)

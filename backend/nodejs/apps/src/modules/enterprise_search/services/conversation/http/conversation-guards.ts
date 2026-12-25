@@ -81,11 +81,13 @@ export interface IConversationGuards {
   /**
    * Of `userIds`, those who may read the stored chat now, decided as its read routes decide it, for all of them in
    * one pass: what is sent about the chat with no request to authorize (a notice, a socket event) goes to these only.
-   * Absent, nobody but the owner is told.
+   * Absent, nobody but the owner is told. `teamIds`: the teams of each person asked about, where the caller knows them;
+   * a person left out reads the chat through no team.
    */
   readersAmong?(
     chat: StoredChatRef,
     userIds: readonly string[],
+    teamIds?: ReadonlyMap<string, readonly string[]>,
   ): Promise<string[]>;
   /**
    * Of `userIds`, people a share of `chat` was just saved for, those the share alone admits, with nothing to read:

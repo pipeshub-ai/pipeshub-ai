@@ -70,6 +70,7 @@ from app.api.connection_limit import (
     root_lists_what_the_limit_names,
 )
 from app.api.middlewares.auth import (
+    bind_reader_limit,
     connection_limit,
     is_request_admin,
     require_interactive_session,
@@ -83,6 +84,7 @@ from app.api.middlewares.request_log import (
     mark_request_failure,
 )
 from app.api.middlewares.token_policy import has_service_scope
+from app.api.record_parents import hide_record_parents_from_reader
 from app.api.request_body import read_json_object, text_field
 from app.config import file_types
 from app.config.configuration_service import (
@@ -115,6 +117,7 @@ from app.config.constants.service import (
 from app.config.redaction import REDACTED_PLACEHOLDER
 from app.config.replace_unreadable import replacement_allowed
 from app.connectors.api.connector_stats_cache import connector_stats
+from app.connectors.api.linked_items import OpenIds, with_openable_links
 from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
@@ -122,6 +125,7 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
     action_items_json,
     dispose_connector,
+    init_connector,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
@@ -145,6 +149,7 @@ from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,
     read_oauth_config,
 )
+from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.core.constants import (
     AuthFieldKeys,
     ConnectorErrorCodes,
@@ -187,6 +192,7 @@ from app.connectors.core.registry.folder_scope import (
 from app.connectors.core.registry.sync_field_validation import (
     sync_custom_field_problems,
 )
+from app.connectors.core.sync.progress_view import build_progress_view
 from app.connectors.core.sync.sync_coordinator import (
     connector_processes,
     get_coordinator,
@@ -226,6 +232,7 @@ from app.connectors.services.vector_store_rebuild import (
 from app.connectors.sources.atlassian.core.auth_fields import (
     apply_confluence_jira_scope,
 )
+from app.core import org_context
 from app.core.org_context import bound_org_id, current_org_id, system
 from app.core.org_jobs import for_each_org, of_org
 from app.core.signed_url import SIGNED_URL_PURPOSE, SignedUrlHandler
@@ -263,8 +270,9 @@ from app.models.entities import (
     LifecycleStatus,
     Record,
     RecordType,
+    answered_link,
     deserialize_artifact_versions,
-    shown_weburl,
+    learn_app_types,
 )
 from app.modules.authz.chat_content_access import (
     SERVED_VERSION,
@@ -284,17 +292,29 @@ from app.services.artifact_registry.viewer_access import (
     artifact_viewer_access,
     is_artifact_record,
 )
-from app.services.cache.invalidation_hooks import notify_kb_records_changed
+from app.services.cache.invalidation_hooks import (
+    notify_connector_permissions_changed,
+    notify_kb_records_changed,
+)
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import read_platform_feature_flag
-from app.services.graph_db.common.utils import api_record, org_id_from_app_edge
+from app.services.graph_db.common.app_visibility import (
+    ADMIN_OFF_AT,
+    CONFIG_SAVE_OFF_AT,
+    CREDENTIALS_REVOKED_AT,
+    RECORDS_WHEN_OFF,
+    RECORDS_WHEN_OFF_VALUES,
+    records_when_off,
+)
+from app.services.graph_db.common.utils import org_id_from_app_edge, shown_api_record
+from app.services.graph_db.conditions import EQ, IS_TRUE, NOT_TRUE, Cond
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging import record_titles
 from app.services.messaging.config import Topic
 from app.services.messaging.record_titles import build_record_title_message
 from app.services.permissions import access_status
-from app.services.permissions.currency import MODE_KEY, chosen_mode
+from app.services.permissions.currency import chosen_mode, switch_fields
 from app.services.permissions.mode import AclFilterMode
 from app.services.permissions.structure_generation import (
     note_structure_change,
@@ -333,7 +353,7 @@ from app.utils.egress_ips import get_egress_ips
 from app.utils.email_domain import domain_from_email
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
-from app.utils.fetch_full_record import _fetch_multiple_records_impl, storage_failed
+from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.filename_utils import upload_extension
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
@@ -376,6 +396,7 @@ from app.utils.user_lookup import (
     get_user_or_503,
     raise_if_unavailable,
     read_or_503,
+    refuse_failed_record_read,
 )
 from app.utils.user_messages import (
     DATABASE_UNREACHABLE,
@@ -865,6 +886,7 @@ async def _resolve_record_content_response(
     range_header: str | None = None,
     if_range: str | None = None,
     text_layer: bool = False,
+    every_link: bool = False,
 ) -> Response | StreamingResponse:
     """Shared dispatch: UPLOAD/ARTIFACT/ATTACHMENTS → blob storage;
     CONNECTOR → lazy-init connector + stream_record.
@@ -872,6 +894,9 @@ async def _resolve_record_content_response(
     Used by `stream_record`, `stream_record_internal`, `download_file`, and the
     new agent-facing internal content endpoint, so the routing decision lives
     in exactly one place.
+
+    The blocks of a connector record name the records linked to it: only those
+    ``user_id`` can open, unless ``every_link`` (the indexing service).
     """
     _refuse_placeholder_content(record)
 
@@ -906,6 +931,8 @@ async def _resolve_record_content_response(
         logger=logger,
     )
 
+    open_ids = None if every_link else _openable_by_caller(request, graph_provider, user_id, org_id)
+
     if text_layer and convert_to is None and not _over_layer_cap(record):
         named = await ocr_viewing.layer_name(
             graph_provider, config_service, logger, org_id=org_id, record_id=record.id,
@@ -915,6 +942,7 @@ async def _resolve_record_content_response(
             try:
                 served = await _serve_text_layer(
                     connector_obj, record, user_id, org_id, config_service, named, emit_validators=emit_validators,
+                    open_ids=open_ids,
                 )
             except BaseException:
                 ocr_viewing.LAYERED_OPENS.release()
@@ -925,7 +953,7 @@ async def _resolve_record_content_response(
             logger.info("ocr.layer_busy record_id=%s max_concurrent=%d", record.id, ocr_viewing.MAX_LAYERED_OPENS)
 
     if not emit_validators:
-        return await _serve_record_bytes(connector_obj, record, user_id, convert_to)
+        return await _serve_record_bytes(connector_obj, record, user_id, convert_to, open_ids=open_ids)
 
     # The validator is read where a 200 would start its byte read, after every refusal above, so a 304
     # is only ever an answer to a caller who could have had the bytes.
@@ -960,11 +988,11 @@ async def _resolve_record_content_response(
         if streamed is not None:
             return streamed
         # The object changed twice while it was being read: the bytes answer as they always did, with no tag.
-        response = await _serve_record_bytes(connector_obj, record, user_id, convert_to)
+        response = await _serve_record_bytes(connector_obj, record, user_id, convert_to, open_ids=open_ids)
         response.headers.update(_validator_headers(None))
         return response
 
-    response = await _serve_record_bytes(connector_obj, record, user_id, convert_to)
+    response = await _serve_record_bytes(connector_obj, record, user_id, convert_to, open_ids=open_ids)
     if etag is not None:
         # The tag names the bytes only if the stored object did not change while they were read.
         info2 = await _served_info(connector_obj, record)
@@ -1035,6 +1063,7 @@ async def _serve_text_layer(
     named: tuple[str, str],
     *,
     emit_validators: bool,
+    open_ids: OpenIds | None,
 ) -> Response | StreamingResponse:
     """The layered copy the record names, when the source holds exactly the bytes it was made from; else the original.
 
@@ -1047,7 +1076,7 @@ async def _serve_text_layer(
 
     document_id, rev = named
     served, original = await _revision_of(
-        await _serve_record_bytes(connector_obj, record, user_id, None), ocr_viewing.max_layer_bytes(),
+        await _serve_record_bytes(connector_obj, record, user_id, None, open_ids=open_ids), ocr_viewing.max_layer_bytes(),
     )
     layered = None
     if served is None and log_once("connectors.stream.layer_original_over_cap"):
@@ -1199,13 +1228,38 @@ def _validator_headers(etag: str | None, *, ranges: bool = False) -> dict[str, s
     return headers
 
 
+def _openable_by_caller(request: Request, graph_provider: IGraphDBProvider, user_id: str, org_id: str) -> OpenIds:
+    """Which of some records the caller can open: the user's access, less what a connected app's limit leaves out.
+    A 503 when the graph cannot answer, as for the access to the record itself."""
+
+    class _Openable:
+        async def __call__(self, ids: set[str]) -> set[str]:
+            found = await read_or_503(accessible_node_ids(graph_provider, ids, user_id, org_id))
+            if found and connection_limit(request.state.user) is not None:
+                found -= await ids_outside_connection(request, graph_provider, org_id, user_id, found)
+            return found
+
+        async def source_ids(self, ids: set[str]) -> dict[str, str]:
+            docs = await read_or_503(graph_provider.get_records_by_record_ids(
+                list(ids), org_id, raise_on_error=True, fields=("externalRecordId",),
+            ))
+            return {doc.get("_key") or doc.get("id"): doc.get("externalRecordId") for doc in docs}
+
+    return _Openable()
+
+
 async def _serve_record_bytes(
     connector_obj: BaseConnector,
     record: Record,
     user_id: str,
     convert_to: str | None,
+    *,
+    open_ids: OpenIds | None,
 ) -> Response | StreamingResponse:
+    """The connector's bytes. Blocks name only the linked records ``open_ids`` admits; None (indexing) keeps them all."""
     buffer = await _invoke_connector_stream(connector_obj, record, user_id)
+    if open_ids is not None:
+        buffer = await with_openable_links(buffer, record, open_ids)
 
     if convert_to == MimeTypes.PDF.value:
         needs_conversion, record_name, file_extension = get_pdf_conversion_info(record)
@@ -1246,6 +1300,8 @@ async def get_record_content_internal(
       caller) and rejects on org mismatch rather than widening.
     - Builds the connector with `is_admin=False` — the agent acts as the
       requesting user.
+    - A run of a connected app with a limit names it in the token (`readerLimit`):
+      the record and the linked items it names are held to it.
 
     This route must NOT share auth logic with the indexing admin path
     (`/api/v1/internal/stream/record/{id}/`) which runs `is_admin=True`.
@@ -1288,6 +1344,10 @@ async def get_record_content_internal(
             logger.warning(
                 "get_record_content_internal: access denied user=%s record=%s", user_id, record_id,
             )
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+        if bind_reader_limit(request, claims) and not is_chat_content(record) and await ids_outside_connection(
+            request, graph_provider, org_id, user_id, [record_id],
+        ):
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
         await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
 
@@ -1341,12 +1401,12 @@ async def _publication_raw_read(
         raise denied
 
 
-def _published_record_details(record_id: str, doc: dict | None) -> dict:
+async def _published_record_details(record_id: str, doc: dict | None) -> dict:
     """The details answer for a record a live ``full`` publication discloses to a reader without access of their
     own (H2): the record, read-only through the publication; the KB, folder and metadata are its owners' view."""
     if not doc:
         raise HTTPException(status_code=404, detail="You do not have access to this record")
-    record = {key: value for key, value in api_record(doc).items() if key not in ("_key", "_id", "_rev")}
+    record = {key: value for key, value in (await shown_api_record(doc)).items() if key not in ("_key", "_id", "_rev")}
     record["id"] = doc.get("_key") or doc.get("id") or record_id
     return {
         "record": {
@@ -2457,6 +2517,7 @@ async def download_file(
             request=request,
             config_service=request.app.container.config_service(),
             graph_provider=graph_provider,
+            every_link=is_scoped,
         )
 
     except HTTPException as e:
@@ -2987,8 +3048,18 @@ async def get_record_by_id(
         await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
         if x_record_content_open == "1":
             await _refuse_connector_state_for_open(graph_provider, doc)
+        if doc:
+            # Admitted (a grant or a publication) and inside the connection's limit: a record opened while its version time is
+            # still owed is read first by its connector's next run.
+            await note_version_time_demand([doc])
         if not has_access:
-            return _published_record_details(record_id, doc)
+            published = await _published_record_details(record_id, doc)
+            await hide_record_parents_from_reader(graph_provider, org_id, user_id, published)
+            return published
+        # The reader's own answer first: the limit then narrows it, and never sees a parent it did not judge.
+        await hide_record_parents_from_reader(
+            graph_provider, org_id, user_id, has_access, containers=("knowledgeBase", "folder"),
+        )
         await hide_record_parents_outside_connection(
             request, graph_provider, org_id, user_id, has_access, containers=("knowledgeBase", "folder"),
         )
@@ -2997,7 +3068,7 @@ async def get_record_by_id(
         if isinstance(record, dict):
             if isinstance(served, int):
                 record = await _record_as_of(graph_provider, record, served)
-            has_access["record"] = {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **api_record(record)}
+            has_access["record"] = {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **(await shown_api_record(record))}
         has_access["stageStates"] = await _stage_states_of(graph_provider, record)
         return has_access
     except HTTPException:
@@ -3035,7 +3106,7 @@ async def get_record_content(
         else:
             # The one own-access check, `check_access` as the agent's fetch_record runs it; the fetch below reuses
             # its answer.
-            accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id)
+            accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id, opening=True)
         if record_id not in accessible:
             # Without own access, a live `full` publication may still disclose the record (P2.13).
             await _publication_raw_read(
@@ -3081,8 +3152,7 @@ async def get_record_content(
             preparing = unindexed.get("preparing")
             body = {"content": f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=preparing, waited=unindexed.get('waited'))}"}
             return {**body, "preparing": True} if preparing == "waiting" else body
-        if storage_failed(result, record_id):
-            raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to fetch record content")
+        refuse_failed_record_read(result, record_id)
         return {"content": "No record found"}
 
     try:
@@ -3324,6 +3394,7 @@ async def _named_root_view(
     root, every record of the apps wholly inside the limit, leaves out the
     folders and files it names."""
     named = await named_inside_connection(request, graph_provider, org_id, user_id)
+    await learn_app_types(graph_provider, [node.doc.get("connectorId") for node in named])
     rows = [
         NodeRow(
             id=node.id,
@@ -3334,7 +3405,10 @@ async def _named_root_view(
             is_record=node.node_type in ("record", "folder"),
             has_children=node.node_type != "record",
             detail=None,
-            web_url=shown_weburl(node.doc),
+            web_url=answered_link(
+                node.doc.get("webUrl"), node.doc.get("hideWeburl"), node.doc.get("connectorName"), node.id,
+                connector_id=node.doc.get("connectorId"), is_record=node.node_type in ("record", "folder"),
+            ),
             indexing_status=node.doc.get("indexingStatus"),
             source_created_at=node.created_at,
             source_modified_at=node.updated_at,
@@ -3504,6 +3578,9 @@ async def delete_record(
             )
 
         # A collection delete is permanent: the trash only holds what a connector's source deleted.
+        # A refused delete schedules nothing: its record stays, so the removal would be retried for a day. It ends here,
+        # so a role given a moment later cannot let the delete go on with no removal scheduled.
+        await _require_upload_delete_role(graph_provider, record_id, user_id, org_id)
         await _schedule_upload_removal(graph_provider, kafka_service, logger, record_id, org_id)
 
         result = await graph_provider.delete_record(
@@ -3648,6 +3725,30 @@ async def _publish_title_deletes(
             logger.warning("%d of %d record title delete(s) were not accepted by the broker", refused, len(events))
     except Exception as e:
         logger.warning("Record title deletes were not published (%s); the entity index sweep removes them", e)
+
+
+async def _require_upload_delete_role(
+    graph_provider: IGraphDBProvider, record_id: str, user_id: str, org_id: str
+) -> None:
+    """Refuse, as ``delete_record`` does, a user who is not OWNER or WRITER of this upload's knowledge base."""
+    kb = await await_or_503(graph_provider._get_kb_context_for_record(record_id))
+    if not kb:
+        # A failed read can also answer None. Going on could then delete the record with no removal scheduled for its
+        # file, so the provider's own refusal is given here.
+        raise HTTPException(
+            status_code=HttpStatusCode.NOT_FOUND.value,
+            detail=f"Knowledge base context not found for record {record_id}",
+        )
+    user = await get_user_or_503(graph_provider, user_id, org_id=org_id)
+    if not user:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=f"User not found: {user_id}")
+    role = await await_or_503(
+        graph_provider.get_user_kb_permission(kb.get("kb_id"), user.get("id") or user.get("_key"), org_id=org_id)
+    )
+    if role not in ("OWNER", "WRITER"):
+        raise HTTPException(
+            status_code=HttpStatusCode.FORBIDDEN.value, detail="User lacks permission to delete records",
+        )
 
 
 async def _schedule_upload_removal(
@@ -3953,6 +4054,32 @@ async def get_connector_stats_endpoint(
     except Exception as e:
         logger.error(f"Error getting connector stats: {str(e)}")
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("load connector activity")) from e
+
+@router.get("/api/v1/progress", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
+async def get_connector_progress_endpoint(
+    request: Request,
+    connector_id: str,
+    detail: Literal["summary", "full"] = "summary",
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+) -> dict[str, Any]:
+    """What a connector or collection is doing: the running sync, its last runs, and indexing."""
+    logger = request.app.container.logger()
+    try:
+        org_id = org_context.current_org_id()
+        await authorize_connector_stats(
+            request, graph_provider, request.app.state.connector_registry, connector_id, org_id
+        )
+        view = await build_progress_view(graph_provider, org_id, connector_id, detail=detail)
+        if view is None:
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=f"Connector {connector_id} not found")
+        return {"success": True, "data": view}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting connector progress: {str(e)}")
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("load connector progress")
+        ) from e
 
 @router.post(
     "/api/v1/record-groups/{record_group_id}/reindex",
@@ -4278,14 +4405,9 @@ async def reindex_connector(
             if app_doc and app_doc.get("type") == Connectors.KNOWLEDGE_BASE.value:
                 # This is a KB collection, check KB permissions
                 user = await get_user_or_503(graph_provider, user_id)
-                if not user:
-                    raise HTTPException(
-                        status_code=404,
-                        detail=f"User not found for user_id: {user_id}",
-                    )
-                user_key = user.get("_key")
-                
-                user_role = await graph_provider.get_user_kb_permission(connector_id, user_key, org_id=org_id)
+                user_role = user and await graph_provider.get_user_kb_permission(
+                    connector_id, user.get("_key"), org_id=org_id
+                )
                 if user_role in ("OWNER", "WRITER", "READER"):
                     # Build minimal instance dict from app doc to continue
                     instance = {
@@ -4293,10 +4415,10 @@ async def reindex_connector(
                         "isActive": app_doc.get("isActive", False),
                         "name": app_doc.get("name", connector_id),
                     }
-                else:
+                elif user_role:
                     raise HTTPException(
                         status_code=403,
-                        detail=f"Insufficient KB permissions for connector {connector_id}. Required: OWNER, WRITER, or READER",
+                        detail="Insufficient KB permissions. Required: OWNER, WRITER, or READER",
                     )
         
         if not instance:
@@ -8875,6 +8997,7 @@ async def handle_oauth_callback(
         updates = {
             "isAuthenticated": True,
             ConnectorStateKeys.AUTHENTICATED_BY: user_id,
+            CREDENTIALS_REVOKED_AT: None,  # signed in again: the revoked credentials no longer hide its records
             "updatedAtTimestamp": get_epoch_timestamp_in_ms()
         }
         # The registry answers None for a graph failure rather than raising.
@@ -8883,9 +9006,12 @@ async def handle_oauth_callback(
             updates=updates,
             user_id=user_id,
             org_id=org_id,
-            is_admin=is_admin
+            is_admin=is_admin,
+            # A notice still owed for the revoked sign-in this replaces would tell its owner it is off after they signed in.
+            unset=(ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT,),
         ):
             raise OAuthStoreUnavailableError("The connector's sign-in could not be recorded")
+        await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
         logger.info(f"Instance {connector_id} marked as authenticated")
 
         return {
@@ -9740,10 +9866,16 @@ async def _send_revert_disabled(
         )
 
 
+def _handed_off(stored: dict[str, Any]) -> bool:
+    """Whether the connector's last toggle was an on whose appEnabled was published and recorded."""
+    seq = stored.get(ConnectorStateKeys.TOGGLE_SEQ)
+    return seq is not None and stored.get(ConnectorStateKeys.HANDED_OFF_SEQ) == seq
+
+
 async def _revert_toggle(
     graph_provider: IGraphDBProvider,
     connector_id: str,
-    instance: dict[str, Any],
+    stored: dict[str, Any],
     status_field: str,
     owner_updates: dict[str, Any],
     *,
@@ -9754,8 +9886,14 @@ async def _revert_toggle(
 ) -> bool:
     """Restore the pre-toggle state unless a newer write has landed since.
 
-    Given the number the toggle took, the revert takes the next one, so the
-    appDisabled the caller sends for it is not mistaken for a superseded one.
+    Given the number the toggle took, the revert takes the next one. A reverted on's
+    appDisabled, sent under it, is then not mistaken for a superseded one; a reverted
+    off's own appDisabled, which the broker may have taken before the publish raised,
+    is: applied late, it would stop the sync of a connector the revert put back on
+    and removed the off marker from.
+
+    ``stored`` is the connector as stored before the toggle, not the API view,
+    which leaves out fields the toggle writes (the admin-off marker).
 
     Returns whether the revert was applied. Never raises, so the caller's error
     propagates.
@@ -9763,12 +9901,18 @@ async def _revert_toggle(
     reverted: dict[str, Any] = {
         status_field: previous,
         "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
-        **{key: instance.get(key) for key in owner_updates},
+        **{key: stored.get(key) for key in owner_updates},
     }
     expected: dict[str, Any] = {"updatedAtTimestamp": written_at}
     if toggle_seq is not None:
         reverted[ConnectorStateKeys.TOGGLE_SEQ] = toggle_seq + 1
         expected[ConnectorStateKeys.TOGGLE_SEQ] = toggle_seq
+        # Only when no other toggle landed between this one's read of ``stored`` and the number it took: else ``stored`` is not
+        # the state this revert restores, and the records stay hidden rather than shown on a handoff nobody vouched for.
+        if status_field == "isActive" and previous and _handed_off(stored) and stored[ConnectorStateKeys.TOGGLE_SEQ] == toggle_seq - 1:
+            # The on this revert restores had handed off its sync, which the late off never stopped (its appDisabled is
+            # superseded by the new number): it stays handed off, so a retried on can still clear a marker it left.
+            reverted[ConnectorStateKeys.HANDED_OFF_SEQ] = toggle_seq + 1
     try:
         # Toggles flip, so a stale revert can undo a newer successful one; the
         # version check is part of the write so nothing can land in between.
@@ -9939,7 +10083,7 @@ async def _build_and_store_connector(
         # Initialize connector
         logger.info(f"Calling init() for connector {connector_id}")
         try:
-            is_initialized = await connector.init()
+            is_initialized = await init_connector(connector)
         except Exception as init_error:
             # A half-initialised connector can own open clients (e.g. an HTTP session).
             with contextlib.suppress(Exception):
@@ -9989,23 +10133,40 @@ async def _build_and_store_connector(
                 detail=action_failed("connect to this connector")
             ) from test_error
 
-        # Success! Store connector in container
         logger.info(f"✅ Successfully initialized and tested {connector_type} connector")
-        if not hasattr(container, 'connectors_map'):
-            container.connectors_map = {}
-        container.connectors_map[connector_id] = connector
-
-        updates: dict[str, Any] = {"isAuthenticated": True}
+        # The connection test passed: any revoked credentials were replaced, so they no longer hide its records. Recorded
+        # before the connector is kept: kept with the write failed, the next enable would reuse it and never clear the mark.
+        updates: dict[str, Any] = {"isAuthenticated": True, CREDENTIALS_REVOKED_AT: None}
         if isinstance(connector.last_action_items, list):
             # The connection test found something for the admin before any sync has run.
             updates[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(connector.last_action_items)
-        await connector_registry.update_connector_instance(
-            connector_id=connector_id,
-            updates=updates,
-            user_id=user_id,
-            org_id=org_id,
-            is_admin=is_admin
-        )
+        try:
+            recorded = await connector_registry.update_connector_instance(
+                connector_id=connector_id,
+                updates=updates,
+                user_id=user_id,
+                org_id=org_id,
+                is_admin=is_admin,
+                raise_on_error=True,
+                unset=(ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT,),  # as the OAuth sign-in: no late notice of the old one
+            )
+        except Exception:
+            with contextlib.suppress(Exception):
+                await dispose_connector(connector)
+            raise  # a store failure, not the source's: answered below as any other
+        if not recorded:
+            with contextlib.suppress(Exception):
+                await dispose_connector(connector)
+            logger.error("connector.init.state_not_recorded connector_id=%s", connector_id)
+            raise HTTPException(
+                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                detail=action_failed("connect to this connector"),
+            )
+        await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
+
+        if not hasattr(container, 'connectors_map'):
+            container.connectors_map = {}
+        container.connectors_map[connector_id] = connector
 
         return connector
 
@@ -10016,6 +10177,108 @@ async def _build_and_store_connector(
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("connect to this connector")
+        ) from e
+
+
+async def _mark_admin_off(
+    connector_registry: ConnectorRegistry, connector_id: str, user_id: str, org_id: str, *, is_admin: bool,
+) -> None:
+    """Mark a connector that is already off as turned off by an admin, so a hide-when-off setting hides it. Only while it
+    is still off, in the write's statement: another admin may have turned it on since the toggle read it."""
+    if await connector_registry.update_connector_instance(
+        connector_id=connector_id, updates={ADMIN_OFF_AT: get_epoch_timestamp_in_ms(), "updatedBy": user_id},
+        user_id=user_id, org_id=org_id, is_admin=is_admin, raise_on_error=True, conditions=[Cond("isActive", NOT_TRUE)],
+    ):
+        await notify_connector_permissions_changed(connector_id, org_id)
+
+
+_OFF_MARKERS = (ADMIN_OFF_AT, CONFIG_SAVE_OFF_AT)
+
+
+def _has_off_marker(stored: dict[str, Any]) -> bool:
+    return any(stored.get(marker) is not None for marker in _OFF_MARKERS)
+
+
+async def _clear_off_markers(
+    connector_registry: ConnectorRegistry, connector_id: str, user_id: str, org_id: str, *, is_admin: bool,
+    conditions: list[Cond],
+) -> None:
+    """Serve an on connector's records again: clear the off markers, only while ``conditions`` hold (the caller's on is still
+    the connector's state), then drop the caches keyed on it. Raises a store failure: the records stay hidden, which the
+    caller answers."""
+    if await connector_registry.update_connector_instance(
+        connector_id=connector_id, updates=dict.fromkeys(_OFF_MARKERS), user_id=user_id, org_id=org_id,
+        is_admin=is_admin, raise_on_error=True, conditions=conditions,
+    ):
+        await notify_connector_permissions_changed(connector_id, org_id)
+
+
+async def _clear_off_markers_of_a_handed_off_on(
+    connector_registry: ConnectorRegistry, connector_id: str, stored: dict[str, Any], user_id: str, org_id: str, *,
+    is_admin: bool,
+) -> None:
+    """A turn-on of a connector already on, with an off marker left: the retry after an on whose appEnabled was published
+    but whose clear failed. Clears only when that handoff was recorded for the connector's last toggle, in the write's own
+    statement: an on whose publish is still out has not recorded it, and clearing then would show the records of a
+    connector its failed publish turns back off, and stamp a write its revert no longer matches. Not refused by the lock:
+    the sync that on started holds it, and clearing the markers changes nothing it reads."""
+    if not _handed_off(stored):
+        return
+    seq = stored[ConnectorStateKeys.TOGGLE_SEQ]
+    await _clear_off_markers(
+        connector_registry, connector_id, user_id, org_id, is_admin=is_admin, conditions=[
+            Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, seq), Cond(ConnectorStateKeys.HANDED_OFF_SEQ, EQ, seq), Cond("isActive", IS_TRUE),
+        ],
+    )
+
+
+# The toggle's permission exactly (scope and role): whoever may turn the connector off decides what that off hides.
+@router.put("/api/v1/connectors/{connector_id}/records-when-off", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)), Depends(require_connector_not_locked)])
+async def update_connector_records_when_off(
+    connector_id: str,
+    request: Request,
+) -> dict[str, Any]:
+    """Set what a connector's records do while it is off: ``keep`` (still served, with the access they had) or ``hide``.
+
+    Who may toggle the connector may set this. The change reaches the connector gate at the next read; caches keyed on
+    the connector are dropped with it.
+    """
+    container = request.app.container
+    logger = container.logger()
+    connector_registry = request.app.state.connector_registry
+    user_context = _get_user_context(request)
+    org_id = current_org_id()
+    try:
+        body = await read_json_object(request)
+        value = body.get(RECORDS_WHEN_OFF)
+        if value not in RECORDS_WHEN_OFF_VALUES:
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value,
+                detail="Choose whether this connector's records stay searchable or are hidden while it is off.",
+            )
+        instance = await _get_and_validate_connector_instance(connector_id, user_context, connector_registry, logger)
+        await check_beta_connector_access(instance.get("type", ""), request)
+        _validate_connector_permissions(instance, user_context["user_id"], is_admin=user_context["is_admin"], action="update")
+        updated = await connector_registry.update_connector_instance(
+            connector_id=connector_id,
+            updates={RECORDS_WHEN_OFF: value, "updatedBy": user_context["user_id"]},
+            user_id=user_context["user_id"],
+            org_id=org_id,
+            is_admin=user_context["is_admin"],
+            raise_on_error=True,
+        )
+        if not updated:
+            logger.info("connector.update.not_found connector_id=%s op=records_when_off", connector_id)
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
+        await notify_connector_permissions_changed(connector_id, org_id)
+        return {"success": True, "connector": {"_key": connector_id, RECORDS_WHEN_OFF: records_when_off(updated)}}
+    except HTTPException:
+        raise
+    except Exception as e:
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="records_when_off", connector_id=connector_id)
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+            detail=action_failed("change what this connector's records do while it is off"),
         ) from e
 
 
@@ -10060,6 +10323,8 @@ async def toggle_connector_instance(
         body = await read_json_object(request)
         toggle_type = body.get("type")
         full_sync = body.get("fullSync", False)
+        # A temporary off before a configuration save: it hides the records only once CONFIG_SAVE_GRACE_MS has passed.
+        for_config_save = body.get("forConfigSave") is True
         if not toggle_type or toggle_type not in ["sync", "agent"]:
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
@@ -10132,6 +10397,12 @@ async def toggle_connector_instance(
 
         # Before the no-change answer too: a connector being deleted is never reported as on or off.
         _check_connector_not_deleting(instance)
+        # The instance above is the API's view of the connector, which leaves out the admin-off marker: read as stored, so the
+        # no-change answer sees a marker already there and a revert puts back the value it replaced, never a missing one.
+        stored = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
+        if not stored:
+            logger.info("connector.update.not_found connector_id=%s op=toggle", connector_id)
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
 
         # Determine target status
         if toggle_type == "sync":
@@ -10150,6 +10421,13 @@ async def toggle_connector_instance(
             target_status = requested_enabled
 
         if target_status == current_status:
+            if toggle_type == "sync" and not target_status and not for_config_save and stored.get(ADMIN_OFF_AT) is None:
+                # Off already (a configuration save, revoked credentials) and now turned off by an admin: the off is theirs.
+                # A write, so a running sync's lock refuses it as it refuses any change; a retry that writes nothing is not.
+                _check_connector_not_locked(instance)
+                await _mark_admin_off(connector_registry, connector_id, user_id, org_id, is_admin=is_admin)
+            if toggle_type == "sync" and target_status and _has_off_marker(stored):
+                await _clear_off_markers_of_a_handed_off_on(connector_registry, connector_id, stored, user_id, org_id, is_admin=is_admin)
             # Already in the requested state, e.g. a retry of a request that landed:
             # no write, no event, so no second sync or cleanup.
             logger.info(
@@ -10163,6 +10441,14 @@ async def toggle_connector_instance(
                 "message": f"Connector instance {connector_id} {toggle_type} was already "
                 f"{'enabled' if target_status else 'disabled'}",
             }
+        if toggle_type == "sync" and target_status and stored.get(CREDENTIALS_REVOKED_AT) is not None \
+                and stored.get(ConnectorStateKeys.IS_AUTHENTICATED) is False:
+            # Switched off because the source stopped accepting its sign-in: only a new sign-in clears that (and the mark), so
+            # turning it on without one would run a sync on a revoked credential. Read as stored, before any cached instance.
+            logger.info("connector.update.refused connector_id=%s op=toggle reason=sign_in_revoked", connector_id)
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value, detail="Sign in again to turn this connector back on.",
+            )
         # Checked here rather than as a route dependency, so a retried request that
         # changes nothing still succeeds while a sync it started holds the lock.
         _check_connector_not_locked(instance)
@@ -10261,6 +10547,11 @@ async def toggle_connector_instance(
             "updatedBy": user_id,
             **owner_updates,
         }
+        if toggle_type == "sync" and not target_status:
+            # The off marker the gate reads: an admin's off hides at once, a configuration save's after CONFIG_SAVE_GRACE_MS.
+            # Restored by a revert. A turn on clears the markers only once its appEnabled is published (below).
+            owner_updates = {**owner_updates, CONFIG_SAVE_OFF_AT if for_config_save else ADMIN_OFF_AT: now}
+        updates.update(owner_updates)
         if toggle_type == "sync" and target_status:
             # The stranded-record sweep waits this long past it before sending
             # records parked while the connector was off, so it does not send
@@ -10314,6 +10605,8 @@ async def toggle_connector_instance(
             )
 
         logger.info(f"Successfully toggled connector instance {connector_id} {toggle_type} to {target_status}")
+        if any(marker in owner_updates for marker in _OFF_MARKERS):
+            await notify_connector_permissions_changed(connector_id, org_id)
 
         if toggle_type == "sync":
             # Prepare event messaging
@@ -10350,14 +10643,16 @@ async def toggle_connector_instance(
                 reverted = await _revert_toggle(
                     graph_provider,
                     connector_id,
-                    instance,
+                    stored,
                     status_field,
                     owner_updates,
                     previous=not target_status,
                     written_at=success.get("updatedAtTimestamp") if isinstance(success, dict) else None,
                     logger=logger,
-                    toggle_seq=toggle_seq if target_status else None,
+                    toggle_seq=toggle_seq,
                 )
+                if reverted and any(marker in owner_updates for marker in _OFF_MARKERS):
+                    await notify_connector_permissions_changed(connector_id, org_id)  # the marker is back as it was
                 if reverted and target_status:
                     await evict_cached_connector(container, connector_id, logger)
                     if toggle_seq is not None:
@@ -10370,6 +10665,42 @@ async def toggle_connector_instance(
             # cleanup waits for a sync still running here, which appDisabled stops.
             if not target_status:
                 await evict_cached_connector(container, connector_id, logger)
+            else:
+                # The handoff is published, so the records come back now and not before: a failed publish above left them
+                # hidden. Every on clears, not only one that read a marker: an off may have marked the connector while this
+                # on waited to start it. Only while this on is the connector's last toggle, so a later off's marker is never
+                # cleared.
+                kept_on = [Cond("isActive", IS_TRUE)]
+                handoff_recorded = True
+                if toggle_seq is not None:
+                    kept_on.insert(0, Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, toggle_seq))
+                    try:
+                        # Recorded first, so a retried on can tell this finished handoff from one still being published.
+                        await connector_registry.update_connector_instance(
+                            connector_id=connector_id, updates={ConnectorStateKeys.HANDED_OFF_SEQ: toggle_seq}, user_id=user_id,
+                            org_id=org_id, is_admin=is_admin, raise_on_error=True, conditions=kept_on,
+                        )
+                    except Exception as e:
+                        # Only a later retry needs the record; this request knows its handoff went out, so it still clears.
+                        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="toggle_handoff", connector_id=connector_id)
+                        handoff_recorded = False
+                try:
+                    await _clear_off_markers(
+                        connector_registry, connector_id, user_id, org_id, is_admin=is_admin, conditions=kept_on,
+                    )
+                except Exception as e:
+                    log_failure(logger, "connector.route.failed", e, include_error_text=False, op="toggle_unhide", connector_id=connector_id)
+                    if handoff_recorded:
+                        raise HTTPException(
+                            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                            detail="The connector is on, but its records are still hidden. Turn it on again to show them.",
+                        ) from e
+                    error = HTTPException(
+                        status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                        detail="The connector is on, but its records are still hidden. Turn it off and on again to show them.",
+                    )
+                    error.retry_safe = False  # type: ignore[attr-defined]  # a retried on cannot clear them: it stays a 500
+                    raise error from e
 
         await tell_owner_of_toggle(
             container, instance, actor_id=user_id, org_id=bound_org_id(),
@@ -12334,12 +12665,14 @@ async def set_permission_filter(
         default, store_serves = AclFilterMode.from_env(), access_status.store_serves_scope_filter()
         if body.mode == "scopes" and (found := access_status.blockers(default, store_serves=store_serves)):
             raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail={"error": "not_switchable", "blockers": found})
-        # the app document is the one record of the mode: the serving plan reads it (`currency.switched_connectors`), so there is nothing to keep in step
-        if not await graph_provider.update_node(connector_id, CollectionNames.APPS.value, {MODE_KEY: body.mode}):
+        # The app document is the one record of the mode: the serving plan reads it (`currency.switched_connectors`). The switched mode and the
+        # unsafe mark go in one write, so no reader sees `scopes` trusted from a pass that started before the switch.
+        fields = switch_fields(body.mode)
+        if not await graph_provider.update_node(connector_id, CollectionNames.APPS.value, fields):
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
         logger.info("audit: permission filter of connector %s set from %s to %s by user %s",
                     connector_id, chosen_mode(app), body.mode, request.state.user.get("userId"))
-        return access_status.filter_state({**app, MODE_KEY: body.mode}, default, store_serves=store_serves)
+        return access_status.filter_state({**app, **fields}, default, store_serves=store_serves)
     except HTTPException:
         raise
     except Exception as e:

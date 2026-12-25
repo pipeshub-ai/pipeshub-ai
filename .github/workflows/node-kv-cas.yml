@@ -14,6 +14,8 @@ on:
       - 'backend/nodejs/apps/src/libs/encryptor/**'
       - 'backend/nodejs/apps/src/modules/configuration_manager/**'
       - 'backend/nodejs/apps/tests/libs/keyValueStore/**'
+      - 'backend/nodejs/apps/src/ee/modules/license/**'
+      - 'backend/nodejs/apps/tests/ee/modules/license/*.itest.ts'
       - 'backend/nodejs/apps/package.json'
       - 'backend/db/**'
       - 'scripts/prepare_pg_test_db.sh'
@@ -83,7 +85,7 @@ jobs:
         working-directory: backend/nodejs/apps
         run: npm ci --ignore-scripts
 
-      - name: compareAndSet on real Redis, etcd and PostgreSQL
+      - name: compareAndSet on real Redis, etcd and PostgreSQL, and the licence on PostgreSQL
         working-directory: backend/nodejs/apps
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" 18)"

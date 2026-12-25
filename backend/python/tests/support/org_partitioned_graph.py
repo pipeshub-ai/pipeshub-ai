@@ -127,6 +127,29 @@ class PgLikeGraph(FakeGraph):
         self.updates.append((current_org_id(), key, collection, updates))
         return True
 
+    def _bound_doc(self, key: str) -> dict | None:
+        org = current_org_id()
+        return next((d for o, d in self.apps if o == org and d["_key"] == key), None)
+
+    async def update_node_fields_if_match(self, key: str, collection: str, updates: dict, expected: dict,
+                                          transaction: str | None = None, **_: object) -> bool:
+        doc = self._bound_doc(key)
+        if doc is None or any(doc.get(f) != v for f, v in expected.items()):
+            return False
+        doc.update(updates)
+        return True
+
+    async def update_node_fields_if(self, key: str, collection: str, updates: dict, conditions: list,
+                                    transaction: str | None = None, **_: object) -> bool:
+        """Recorded in ``updates`` as ``update_node`` is: the conditional writes a job makes, under the org bound."""
+        from app.services.graph_db.conditions import holds
+
+        doc = self._bound_doc(key)
+        if doc is None or not all(holds(c, doc) for c in conditions):
+            return False
+        self.updates.append((current_org_id(), key, collection, updates))
+        return True
+
     async def get_org_apps(self, org_id: str, *, active_only: bool = True, app_type: str | None = None,
                            raise_on_error: bool = False) -> list[dict]:
         if org_id != current_org_id():     # identity.py's _mine: never another org's apps

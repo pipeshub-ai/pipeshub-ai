@@ -55,7 +55,7 @@ def _service(vector_db, graph, *, containers_on: bool) -> mod.RetrievalService:
         logger=MagicMock(), config_service=AsyncMock(), collection_registry=registry,
         vector_db_service=vector_db, graph_provider=graph, blob_store=MagicMock(),
     )
-    svc._container_filter_enabled = AsyncMock(return_value=containers_on)
+    assert mod.SEARCH_CONTAINER_FILTER is containers_on, "the container path needs the container_filter_on fixture"
     if not containers_on:
         # The record-id path: the graph declines the container scope.
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(
@@ -162,6 +162,7 @@ class TestPermissions:
         assert graph_call["user_id"] == "u1" and graph_call["org_id"] == "o1"
         assert graph_call["filters"] == {"apps": ["wiki"]}
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_container_hits_are_adjudicated_per_record(self) -> None:
         db = _vector_db(sparse=False, text=True, batches=[[
@@ -197,6 +198,7 @@ class TestPermissions:
         assert result.hits == [[]]
         db.query_nearest_points.assert_not_awaited()
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_an_unreadable_permission_graph_raises(self) -> None:
         db = _vector_db(sparse=False, text=True, batches=[[_point("vr-mine", "p99")]])
@@ -246,6 +248,19 @@ class TestSeveralCollections:
         result = await self._svc(db).search_lexical(["p99"], "u1", "o1", limit=2)
 
         assert len(result.hits[0]) < 2
+        assert result.capped == [True]
+
+    @pytest.mark.asyncio
+    async def test_a_merge_the_limit_trims_is_capped_though_no_collection_was_full(self) -> None:
+        # Each collection returns two distinct records under a limit of three: neither is full, the merge keeps three.
+        db = _vector_db(sparse=False, text=True, batches=[])
+        db.query_nearest_points = AsyncMock(side_effect=[
+            [[_point("vr-a", "p99 a1"), _point("vr-a", "p99 a2")]], [[_point("vr-b", "p99 b1"), _point("vr-b", "p99 b2")]],
+        ])
+
+        result = await self._svc(db).search_lexical(["p99"], "u1", "o1", limit=3)
+
+        assert len(result.hits[0]) == 3
         assert result.capped == [True]
 
     @pytest.mark.asyncio

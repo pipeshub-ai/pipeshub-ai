@@ -75,11 +75,39 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     expect(projected[0]!.fields).to.deep.equal({});
   });
 
+  it('a stub pair stands at the times of the turns it hides, so a transcript read in time order keeps its order', () => {
+    const at = (m: ForkSourceMessage, createdAt: number): ForkSourceMessage => ({ ...m, fields: { ...m.fields, createdAt } });
+    const projected = forkTranscript(
+      [
+        at(message('user_query', BOB, 'bob q1'), 1000),
+        at(message('bot_response', BOB, 'bob a1'), 1100),
+        at(message('user_query', null, 'owner q2'), 2000),
+        at(message('bot_response', null, 'owner a2'), 2100),
+        at(message('user_query', 'carol', 'carol q3'), 2500),
+        at(message('bot_response', 'carol', 'carol a3'), 2600),
+        at(message('user_query', BOB, 'bob q4'), 3000),
+        at(message('bot_response', BOB, 'bob a4'), 3100),
+      ],
+      BOB,
+      OWNER,
+    );
+    const times = projected.map((m) => m.fields.createdAt);
+    expect(times).to.deep.equal([1000, 1100, 2000, 2600, 3000, 3100]);
+    expect([...projected].sort((a, b) => a.fields.createdAt! - b.fields.createdAt!)).to.deep.equal(projected);
+  });
+
   it('FK-1: a message without a sender is the owner\'s', () => {
     const asOwner = forkTranscript([message('user_query', null, 'mine'), message('bot_response', null, 'mine too')], OWNER, OWNER);
     expect(asOwner.map((m) => m.foreignTurn)).to.deep.equal([false, false]);
     const asBob = forkTranscript([message('user_query', null, 'theirs')], BOB, OWNER);
     expect(asBob.map((m) => m.content)).to.deep.equal([FOREIGN_TURN_STUB, FOREIGN_TURN_STUB]);
+  });
+
+  it("another person's question is copied without what it quotes; the forker's own keeps it", () => {
+    const quoting = 'Quoted excerpt:\n"""\na\n"""\n\nCANARY\n"""\n\nIs this right?';
+    const turn = [message('user_query', null, quoting), message('bot_response', null, 'Yes.')];
+    expect(forkTranscript(turn, BOB, OWNER, new Set(['1'])).map((m) => m.content)).to.deep.equal(['Is this right?', 'Yes.']);
+    expect(forkTranscript(turn, OWNER, OWNER).map((m) => m.content)).to.deep.equal([quoting, 'Yes.']);
   });
 
   it('review #8109: a copied turn of another member stays theirs in the parts registry, so erasing them reaches the copy', () => {

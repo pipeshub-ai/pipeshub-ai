@@ -24,6 +24,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 import unicodedata
 import uuid
@@ -1308,15 +1309,18 @@ def _build_text_documents(
             )
             continue
 
-        if _word_count(block_text) > _min_words_for_sentence_embeddings():
-            sentences = split_into_sentences(block_text, language=language)
+        table = _table_parts(block_text)
+        # A table's rows are not sentences: only the text before the table is split into them.
+        sentence_text = table[0] if table else block_text
+        if _word_count(sentence_text) > _min_words_for_sentence_embeddings():
+            sentences = split_into_sentences(sentence_text, language=language)
             cap = _sentence_points_per_block() if policy == "W" else _sentence_points_cap()
             if len(sentences) > cap:
                 sentences = _sentence_windows(sentences, cap)
                 if packed is not None:
                     packed["sentences"] += 1
-            # One window is the whole block again: the block point below already holds it.
-            if len(sentences) > 1:
+            # One window is the whole block again: the block point below already holds it. Not so before a table.
+            if len(sentences) > 1 or table:
                 ceiling = _embed_token_ceiling()
                 min_alnum = _min_alnum_for_sentence_point()
                 documents.extend(
@@ -1325,6 +1329,13 @@ def _build_text_documents(
                     for piece in _split_to_token_ceiling(sentence, ceiling)
                     if _has_alnum(piece, min_alnum)
                 )
+        if table and not _fits_window(block_text, window):
+            # The model reads only the start of an over-long block point (bge: 512 tokens), so the rows past it get
+            # points of their own, each led by the header so a row keeps its column names.
+            documents.extend(
+                Document(page_content=piece, metadata={**metadata, "isBlock": False})
+                for piece in _table_pieces(table[1], table[2], window)
+            )
         documents.append(
             Document(
                 page_content=block_text,
@@ -1332,6 +1343,55 @@ def _build_text_documents(
             )
         )
     return documents
+
+
+_TABLE_SEPARATOR = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+$", re.MULTILINE)
+
+
+def _is_table_text(text: str) -> bool:
+    """Text that ends in a markdown table, as a slide chart's blocks do."""
+    return _table_parts(text) is not None
+
+
+def _table_parts(text: str) -> tuple[str, str, str] | None:
+    """(text before the table, its header and separator rows, its other rows) when *text* ends in a markdown table;
+    None otherwise."""
+    separator = _TABLE_SEPARATOR.search(text)
+    if separator is None:
+        return None
+    lines = text[separator.end():].split("\n")
+    # A blank line ends the table: whatever follows it is prose, even when it starts with a pipe ("|x| is ...").
+    rows = next((i for i, line in enumerate(lines) if i and not line.strip()), len(lines))
+    if not all(line.startswith("|") for line in lines[1:rows]) or any(line.strip() for line in lines[rows:]):
+        return None
+    before = text[:separator.start()].rstrip("\n")
+    lead, _, header = before.rpartition("\n")
+    if not header.startswith("|"):
+        lead, header = before, ""
+    head = f"{header}\n{separator.group()}" if header else separator.group()
+    return lead, head, "\n".join(lines[1:rows])
+
+
+def _fits_window(text: str, window: _Window | None) -> bool:
+    if window is None:
+        return not _exceeds_token_ceiling(text, _embed_token_ceiling())
+    if window.count is None:
+        return not _exceeds_token_ceiling(text, window.limit)
+    return window.count([text])[0] <= window.limit
+
+
+def _table_pieces(head: str, rows: str, window: _Window | None) -> list[str]:
+    """*rows* packed whole into pieces that fit *window*, each led by *head*. No row is left out."""
+    limit = window.limit if window is not None else _embed_token_ceiling()
+    # Packed in cl100k; the local model may read the same text in up to this many times the tokens.
+    ratio = _WORST_CASE_TOKEN_RATIO if window is not None and window.count is not None else 1
+    room = int(limit / ratio) - _token_len(head) - 1
+    if room < _MIN_CODE_PIECE_TOKENS or not rows.strip():
+        # A header this long leaves rows no room: plain windows, still covering every row.
+        return _window_pieces(f"{head}\n{rows}", window)
+    pieces = _pieces(rows, room, _token_len, _split_to_token_ceiling)
+    # Verified with the model's own count: a piece still over the window is cut again rather than read in part.
+    return [part for piece in pieces for part in _window_pieces(f"{head}\n{piece}", window)]
 
 
 def _is_code_text(block: object) -> bool:
@@ -3065,7 +3125,7 @@ class VectorStore(Transformer):
                 "vector filters until backfilled",
                 virtual_record_id,
             )
-        # Scope fields (permission model): written only while ACL_SCOPE_FIELDS is on. A failure never fails indexing; the
+        # Scope fields (permission model): written while `scope_fields_enabled`. A failure never fails indexing; the
         # point is marked stale and the post-index resync or the back-fill recomputes it.
         scope = None
         bound_org = getattr(record, "org_id", None) or org_id

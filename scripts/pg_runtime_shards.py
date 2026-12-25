@@ -65,7 +65,7 @@ DURATIONS = HERE / "pg_runtime_shard_durations.json"
 SELECT = ["-m", "integration and not stress"]
 
 # The `shard` list of the workflow's matrix is exactly 1..SHARDS (scripts/test_pg_runtime_shards.py checks).
-SHARDS = 12
+SHARDS = 13
 # The budget is derived, not chosen: a shard's job has JOB_LIMIT_MINUTES; SETUP_MINUTES go to set-up and the two collections (measured:
 # 4-5 min of set-up, a collection each for the shard and the assert_no_skips list), and the same cases took up to RUNNER_SPREAD times as long
 # on one runner as on another (python (17, 4): 17.9 and 31.1 min for 365 cases). So the tests may be predicted at
@@ -75,8 +75,9 @@ SETUP_MINUTES = 7
 RUNNER_SPREAD = 1.8
 BUDGET_SECONDS = (JOB_LIMIT_MINUTES - SETUP_MINUTES) * 60 / RUNNER_SPREAD
 # Time a shard spends outside the folder's cases that the plan cannot see: shard 2 also runs tests/integration/db and pg_runtime
-# (about 12 min on python (17, 2): 26.5 min job, 10.4 min of folder cases, 4 min set-up).
-SHARD_EXTRA_SECONDS = {2: 12 * 60}
+# (about 12 min on python (17, 2): 26.5 min job, 10.4 min of folder cases, 4 min set-up). Shard 4 also runs the source-account and licence
+# gate suites (about a minute) and the deletion log and claim write suites (about two).
+SHARD_EXTRA_SECONDS = {2: 12 * 60, 4: 3 * 60}
 HEAVY_SECONDS = 45.0
 SPLIT_FILE_SECONDS = 240.0
 # A case with no measured time (a new test) is estimated at this percentile of the measured times of its directory's cases, never at a

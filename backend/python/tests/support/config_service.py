@@ -86,6 +86,8 @@ class FakeConfigurationService:
             config_node_constants.ENDPOINTS.value: {},
             # No AI mode chosen: the AI-mode resolver reads the AI models document and finds none, a cloud install.
             config_node_constants.AI_MODELS.value: None,
+            # A licence is in force, as the Node backend publishes it.
+            "/services/licence/permissionSync": {"allowed": True},
             **rig_config_nodes_extra(),
             **(nodes or {}),
         }
@@ -141,6 +143,7 @@ class FakeConfigurationService:
 
     async def set_config(
         self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True,  # noqa: ANN401
+        raise_on_error: bool = False,
     ) -> bool:
         self._nodes[key] = copy.deepcopy(value)
         return True

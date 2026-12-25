@@ -4,6 +4,7 @@
  * `tests/stores/contract/memory-parts.contract.ts`.
  */
 import { expect } from 'chai';
+import sinon from 'sinon';
 import type {
   HarnessSessionRow,
   MessageDto,
@@ -32,6 +33,7 @@ import { withMemoryParts } from '../../../src/modules/agent-harness/application/
 import { silentHarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
 import type { IMessageConsumer } from '../../../src/libs/types/messaging.types';
 import { ServiceUnavailableError } from '../../../src/libs/errors/http.errors';
+import { getCurrentOrgId, makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 
 const ORG = '0000000000000000000000a1';
 const OWNER = '0000000000000000000000b1';
@@ -572,6 +574,148 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
         'disconnect 1',
       ]);
     });
+
+    it('a stop while a consumer is still connecting lets it go: it never subscribes or reads, and no other starts', async () => {
+      const calls: string[] = [];
+      let connected!: () => void;
+      const gate = new Promise<void>((resolve) => (connected = resolve));
+      let up = false;
+      const fake = (i: number): IMessageConsumer =>
+        ({
+          connect: async () => {
+            calls.push(`connect ${i}`);
+            await gate;
+            up = true;
+          },
+          subscribe: () => Promise.resolve(void calls.push(`subscribe ${i}`)),
+          consume: () => Promise.resolve(void calls.push(`consume ${i}`)),
+          isConnected: () => up,
+          disconnect: () => Promise.resolve(void calls.push(`disconnect ${i}`)),
+        }) as unknown as IMessageConsumer;
+      const consumer = new PartChangeConsumer(ingestion, fake, silentHarnessLogger, 2);
+      const started = consumer.start();
+      const stopped = consumer.stop();
+      connected();
+      await Promise.all([started, stopped]);
+      expect(calls).to.deep.equal(['connect 0', 'disconnect 0']);
+    });
+
+    it('a stop does not wait for ever on a setup that hangs, and the consumer is let go once that setup ends', async () => {
+      const calls: string[] = [];
+      let connected!: () => void;
+      const gate = new Promise<void>((resolve) => (connected = resolve));
+      const fake = (i: number): IMessageConsumer =>
+        ({
+          connect: async () => {
+            calls.push(`connect ${i}`);
+            await gate;
+          },
+          subscribe: () => Promise.resolve(void calls.push(`subscribe ${i}`)),
+          consume: () => Promise.resolve(void calls.push(`consume ${i}`)),
+          isConnected: () => false, // a connection that is down: disconnect must not depend on it
+          disconnect: () => Promise.resolve(void calls.push(`disconnect ${i}`)),
+        }) as unknown as IMessageConsumer;
+      const consumer = new PartChangeConsumer(
+        ingestion, fake, silentHarnessLogger, 2, undefined, undefined, undefined, undefined, 20,
+      );
+      const started = consumer.start();
+      const outcome = await Promise.race([
+        consumer.stop().then(() => 'stopped'),
+        new Promise((resolve) => setTimeout(() => resolve('stop still waiting'), 1_000)),
+      ]);
+      expect(outcome).to.equal('stopped');
+      expect(calls).to.deep.equal(['connect 0', 'disconnect 0']);
+      connected();
+      await started;
+      expect(calls).to.deep.equal(['connect 0', 'disconnect 0', 'disconnect 0']);
+    });
+
+    it('a stop does not wait for ever on a disconnect that never settles: every consumer is still disconnected, and the bound is logged once', async () => {
+      const calls: string[] = [];
+      const lines: Array<[string, Record<string, unknown> | undefined]> = [];
+      const fake = (i: number): IMessageConsumer =>
+        ({
+          connect: () => Promise.resolve(),
+          subscribe: () => Promise.resolve(),
+          consume: () => Promise.resolve(),
+          isConnected: () => false,
+          // A streams consumer whose read loop waits on a broker that is down: its disconnect never returns.
+          disconnect: () => (calls.push(`disconnect ${i}`), new Promise<void>(() => undefined)),
+        }) as unknown as IMessageConsumer;
+      const logger = { ...silentHarnessLogger, warn: (m: string, meta?: Record<string, unknown>) => void lines.push([m, meta]) };
+      const consumer = new PartChangeConsumer(
+        ingestion, fake, logger, 2, undefined, undefined, undefined, undefined, 20,
+      );
+      await consumer.start();
+      const outcome = await Promise.race([
+        consumer.stop().then(() => 'stopped'),
+        new Promise((resolve) => setTimeout(() => resolve('stop still waiting'), 1_000)),
+      ]);
+      expect(outcome).to.equal('stopped');
+      expect(calls).to.deep.equal(['disconnect 0', 'disconnect 1']);
+      expect(lines).to.deep.equal([
+        ['memory_parts.consumer_stop_timed_out', { event: 'memory_parts.consumer_stop_timed_out', consumers: 2, waitMs: 20 }],
+      ]);
+    });
+
+    it('one bound covers a start-up and a disconnect that both hang: the waits do not stack', async () => {
+      const calls: string[] = [];
+      const fake = (i: number): IMessageConsumer =>
+        ({
+          connect: () => (calls.push(`connect ${i}`), new Promise<void>(() => undefined)),
+          subscribe: () => Promise.resolve(),
+          consume: () => Promise.resolve(),
+          isConnected: () => false,
+          disconnect: () => (calls.push(`disconnect ${i}`), new Promise<void>(() => undefined)),
+        }) as unknown as IMessageConsumer;
+      const bound = 300;
+      const consumer = new PartChangeConsumer(
+        ingestion, fake, silentHarnessLogger, 2, undefined, undefined, undefined, undefined, bound,
+      );
+      const clock = sinon.useFakeTimers();
+      try {
+        void consumer.start();
+        let stopped = false;
+        void consumer.stop().then(() => (stopped = true));
+        // Just past one bound (the second wait is a 0 ms timer). Two stacked waits would take 2 * bound.
+        await clock.tickAsync(bound + 10);
+        expect(stopped).to.equal(true);
+      } finally {
+        clock.restore();
+      }
+      expect(calls).to.deep.equal(['connect 0', 'disconnect 0']);
+    });
+
+    it('a stop cancels a batch waiting for the flush: nothing is applied after it', async () => {
+      let synced = 0;
+      const counting = { syncMany: async () => ((synced += 1), []) } as unknown as PartIngestion;
+      const consumer = new PartChangeConsumer(counting, () => ({}) as IMessageConsumer, silentHarnessLogger, 1, undefined, () => Promise.resolve());
+      const delivery = consumer.handle({
+        key: 's',
+        value: { eventType: 'conversation.changed', payload: { orgId: ORG, sessionId: 's', kind: 'messages.added', messageIds: ['m'] } },
+      });
+      await consumer.stop();
+      await delivery.catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(synced).to.equal(0);
+    });
+
+    it('applies one flush of batches from deliveries of different orgs, each under its own org', async () => {
+      const OTHER = '0000000000000000000000b2';
+      const seen: string[] = [];
+      const recording = {
+        syncMany: async (orgId: string, targets: Array<{ sessionId: string }>) => {
+          seen.push(`${orgId}=${String(getCurrentOrgId())}`);
+          return targets.map(({ sessionId }) => ({ sessionId, report: { put: 0, removed: 0, restated: 0 } }));
+        },
+      } as unknown as PartIngestion;
+      const consumer = new PartChangeConsumer(recording, () => ({}) as IMessageConsumer, silentHarnessLogger, 1, undefined, () => Promise.resolve());
+      const change = (orgId: string) => ({ orgId, sessionId: `s-${orgId}`, kind: 'messages.added', messageIds: ['m'] }) as never;
+      const asOrg = <T>(orgId: string, fn: () => T) =>
+        runWithOrgContext(makeOrgContext({ orgId, userId: null, kind: 'job', source: 'job:test' }), fn);
+      await Promise.all([asOrg(ORG, () => consumer.apply(change(ORG))), asOrg(OTHER, () => consumer.apply(change(OTHER)))]);
+      expect(seen.sort()).to.deep.equal([`${ORG}=${ORG}`, `${OTHER}=${OTHER}`].sort());
+    });
   });
 
   describe('the part reconciler', () => {
@@ -609,6 +753,143 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       for (let i = 0; i < 50 && (await registry.counts(ORG)).holders === 0; i += 1) await new Promise((x) => setTimeout(x, 5));
       await r.stop();
       expect(await registry.counts(ORG)).to.deep.equal({ parts: 2, holders: 2 });
+    });
+
+    describe('a stop during a pass, which comes before running answers are saved', () => {
+      /** A pass over `a` and `b` that is held at `a` until `release`. */
+      const held = async (chatNodes?: ConstructorParameters<typeof PartReconciler>[0]['chatNodes']) => {
+        store.sessions.set('a', { messages: turn('a', 1000) });
+        store.sessions.set('b', { messages: turn('b', 2000) });
+        const at: string[] = [];
+        let release = (): void => undefined;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const released: string[] = [];
+        const r = new PartReconciler({
+          ingestion: Object.assign(Object.create(ingestion) as PartIngestion, {
+            syncSession: async (org: string, s: string) => {
+              at.push(s);
+              await gate;
+              return ingestion.syncSession(org, s);
+            },
+          }),
+          registry,
+          conversations: store,
+          orgs: () => Promise.resolve([ORG]),
+          orgDeleted: () => Promise.resolve(false),
+          lease: { ...ALWAYS, release: (name: string) => Promise.resolve(void released.push(name)) },
+          holderId: 'h',
+          logger: silentHarnessLogger,
+          chatNodes,
+        });
+        const pass = r.tick();
+        for (let i = 0; i < 50 && at.length === 0; i += 1) await new Promise((x) => setImmediate(x));
+        return { r, pass, at, release, released };
+      };
+
+      it('starts no chat-node traversal for the org it stopped in: the next pass has it', async () => {
+        const traversed: string[] = [];
+        const { r, pass, release } = await held({
+          reconcileOrg: (org: string) => Promise.resolve((traversed.push(org), { put: 0, removed: 0 })),
+          eraseOrg: () => Promise.resolve(0),
+        });
+        const stopped = r.stop();
+        release();
+        await stopped;
+        await pass;
+        expect(traversed).to.deep.equal([]);
+      });
+
+      it('ends after the conversation it is at, and starts no other pass', async () => {
+        const { r, pass, at, release } = await held();
+        const stopped = r.stop();
+        r.reconcileSoon(ORG);
+        release();
+        await stopped;
+        await pass;
+        expect(at).to.deep.equal(['a']);
+        expect(await registry.counts(ORG)).to.deep.equal({ parts: 2, holders: 2 });
+        expect(await r.tick()).to.equal(null);
+      });
+
+      /** Runs `stop()` on a fake clock: whether it is still waiting just before 2 s, and that it ends at 2 s. */
+      const stopAtLimit = async (r: PartReconciler): Promise<boolean> => {
+        const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          let ended = false;
+          const stopped = r.stop().then(() => (ended = true));
+          await clock.tickAsync(1_999);
+          const waiting = !ended;
+          await clock.tickAsync(1);
+          await stopped;
+          return waiting;
+        } finally {
+          clock.restore();
+        }
+      };
+
+      it('waits two seconds for a store that never answers, and still asks for the lease to be given up', async () => {
+        const { r, released } = await held();
+        expect(await stopAtLimit(r)).to.equal(true);
+        expect(released).to.deep.equal(['memory-part-reconciler']);
+      });
+
+      const reconciler = (over: Partial<ConstructorParameters<typeof PartReconciler>[0]>) =>
+        new PartReconciler({
+          ingestion,
+          registry,
+          conversations: store,
+          orgs: () => Promise.resolve([ORG]),
+          orgDeleted: () => Promise.resolve(false),
+          lease: ALWAYS,
+          holderId: 'h',
+          logger: silentHarnessLogger,
+          ...over,
+        });
+
+      it('waits no longer when the lease store never answers either', async () => {
+        const r = reconciler({ lease: { ...ALWAYS, release: () => new Promise(() => undefined) } });
+        expect(await stopAtLimit(r)).to.equal(true);
+      });
+
+      it('gives a lease back that came only after the stop', async () => {
+        const released: string[] = [];
+        let grant: (held: boolean) => void = () => undefined;
+        const r = reconciler({
+          lease: {
+            ...ALWAYS,
+            tryAcquire: () => new Promise<boolean>((resolve) => (grant = resolve)),
+            release: (name: string) => Promise.resolve(void released.push(name)),
+          },
+        });
+        const pass = r.tick();
+        await stopAtLimit(r);
+        grant(true);
+        expect(await pass).to.equal(null);
+        expect(released).to.have.length(2);
+      });
+
+      it('ends while removed orgs are swept, before the next one and before any conversation', async () => {
+        store.sessions.set('a', { messages: turn('a', 1000) });
+        const asked: string[] = [];
+        let answer = (): void => undefined;
+        const r = reconciler({
+          registry: Object.assign(Object.create(registry) as typeof registry, {
+            orgs: () => Promise.resolve(['gone-1', 'gone-2']),
+          }),
+          orgDeleted: (org: string) => {
+            asked.push(org);
+            return new Promise<boolean>((resolve) => (answer = () => resolve(false)));
+          },
+        });
+        const pass = r.tick();
+        for (let i = 0; i < 50 && asked.length === 0; i += 1) await new Promise((x) => setImmediate(x));
+        const stopped = r.stop();
+        answer();
+        await stopped;
+        await pass;
+        expect(asked).to.deep.equal(['gone-1']);
+        expect(await registry.counts(ORG)).to.deep.equal({ parts: 0, holders: 0 });
+      });
     });
 
     it('one conversation that cannot be processed is skipped and logged; the rest of its org is reconciled', async () => {
