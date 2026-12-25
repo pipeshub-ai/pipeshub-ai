@@ -38,6 +38,7 @@ class BudgetTracker(BudgetManager):
         self._output_tokens: int = 0
         self._cache_read_tokens: int = 0
         self._cache_write_tokens: int = 0
+        self._cache_write_1h_tokens: int = 0
         self._tool_calls: int = 0
         self._turns: int = 0
         self._cost: float = 0.0
@@ -49,15 +50,19 @@ class BudgetTracker(BudgetManager):
         cache_read_tokens: int = 0,
         cache_write_tokens: int = 0,
         model: str | None = None,
+        *,
+        cache_write_1h_tokens: int = 0,
     ) -> None:
         turn = get_pricing(model or self._model, prompt_tokens=input_tokens).cost_usd(
-            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+            cache_write_1h_tokens=cache_write_1h_tokens,
         )
         self._cost += turn
         self._input_tokens += input_tokens
         self._output_tokens += output_tokens
         self._cache_read_tokens += cache_read_tokens
         self._cache_write_tokens += cache_write_tokens
+        self._cache_write_1h_tokens += cache_write_1h_tokens
         self._turns += 1
 
     async def record_tool_call(self) -> None:
@@ -70,6 +75,7 @@ class BudgetTracker(BudgetManager):
         self._output_tokens = snapshot.output_tokens
         self._cache_read_tokens = snapshot.cache_read_tokens
         self._cache_write_tokens = snapshot.cache_write_tokens
+        self._cache_write_1h_tokens = snapshot.cache_write_1h_tokens
         self._tool_calls = snapshot.tool_calls
         self._turns = snapshot.turns
         # A snapshot that states no cost is priced as its totals were before turns were priced one by one.
@@ -77,7 +83,8 @@ class BudgetTracker(BudgetManager):
             snapshot.cost_usd
             if "cost_usd" in snapshot.model_fields_set
             else get_pricing(self._model).cost_usd(
-                self._input_tokens, self._output_tokens, self._cache_read_tokens, self._cache_write_tokens
+                self._input_tokens, self._output_tokens, self._cache_read_tokens, self._cache_write_tokens,
+                cache_write_1h_tokens=self._cache_write_1h_tokens,
             )
         )
 
@@ -110,6 +117,7 @@ class BudgetTracker(BudgetManager):
             output_tokens=self._output_tokens,
             cache_read_tokens=self._cache_read_tokens,
             cache_write_tokens=self._cache_write_tokens,
+            cache_write_1h_tokens=self._cache_write_1h_tokens,
             tool_calls=self._tool_calls,
             turns=self._turns,
             cost_usd=self._cost,

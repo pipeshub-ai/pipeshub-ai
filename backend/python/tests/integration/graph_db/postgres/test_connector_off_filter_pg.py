@@ -102,3 +102,29 @@ async def test_an_event_with_no_org_of_its_own_is_left_to_the_handler(world: Wor
     with org_ctx(world.org):
         stored = await world.p.get_document(record, "records")
     assert stored["indexingStatus"] == ProgressStatus.QUEUED.value
+
+
+async def test_a_record_moved_to_a_connector_that_is_on_after_the_read_is_left_to_the_handler(
+    world: World, org_ctx, indexing_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The conditional write names the connector the batch judged, so a move that leaves the status alone still stops it."""
+    app, record = await _seed_turned_off_connector(world, org_ctx)
+    other = f"app-{uuid.uuid4().hex[:12]}"
+    with org_ctx(world.org):
+        await world.nodes("apps", {"_key": other, "type": "CONNECTOR", "isActive": True})
+    read = indexing_provider.get_nodes_by_field_in
+
+    async def read_then_move(collection: str, *args: object, **kwargs: object) -> list[dict]:
+        docs = await read(collection, *args, **kwargs)
+        if collection == "records":
+            await world.p.update_node_fields_if_match(record, "records", {"connectorId": other}, {"connectorId": app})
+        return docs
+
+    monkeypatch.setattr(indexing_provider, "get_nodes_by_field_in", read_then_move)
+    result = await _read_pass(indexing_provider, [_new_record(app, record, org_context.OrgContext(world.org, None, "service", "envelope", "-"))])
+
+    assert result.settled == frozenset()
+    with org_ctx(world.org):
+        stored = await world.p.get_document(record, "records")
+    assert stored["connectorId"] == other
+    assert stored["indexingStatus"] == ProgressStatus.QUEUED.value and "reason" not in stored

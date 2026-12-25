@@ -2354,9 +2354,9 @@ class TestCreateBlockFromMetadata:
         assert block["index"] == 0
 
     def test_block_has_required_fields(self):
-        meta = {"blockType": "text", "blockNum": [2]}
+        meta = {"blockType": "text", "blockNum": [2], "blockId": "blk-2"}
         block = create_block_from_metadata(meta, "content")
-        assert "id" in block
+        assert block["id"] == "blk-2"
         assert "type" in block
         assert "format" in block
         assert block["format"] == "txt"

@@ -17,6 +17,7 @@ import random
 from typing import TYPE_CHECKING, Any
 
 from app.modules.indexing.vector_membership_backfill import _resolve_indexing_pipeline
+from app.services.permissions.generation import refresh_scope_generation
 from app.services.permissions.mode import (
     graph_serves_scope_fields,
     scope_fields_enabled,
@@ -79,4 +80,6 @@ async def run_scope_sweep_loop(
     async def jittered(seconds: float) -> None:
         await sleep(seconds * (1 + 0.2 * random.random()))
 
-    await sweep_forever(Lazy(), lambda: all_org_ids(graph_provider), interval, log=logger, sleep=jittered)     # type: ignore[arg-type]
+    config = app_container.config_service()
+    await sweep_forever(Lazy(), lambda: all_org_ids(graph_provider), interval, log=logger, sleep=jittered,     # type: ignore[arg-type]
+                        refresh=lambda: refresh_scope_generation(config, logger))

@@ -61,6 +61,7 @@ from app.connectors.core.base.error.stream_errors import (
 )
 from app.connectors.core.base.sync_point.sync_point import SyncDataPointType, SyncPoint
 from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -120,6 +121,7 @@ from app.connectors.sources.atlassian.core.read_outcome import (
     StoredAccessReadError,
     is_inconclusive_status,
 )
+from app.connectors.sources.atlassian.jira.declaration import jira_declaration
 from app.connectors.sources.atlassian.jira.work_fields import (
     WORK_SYSTEM_FIELDS,
     WorkFieldIds,
@@ -2812,6 +2814,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._parent_levels = {}
         self._sprints_seen.clear()
 
+        self.progress.set_units("project", 0, len(projects))
         for project, _ in projects:
             try:
                 project_stats = await self._sync_project_issues(
@@ -2830,6 +2833,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 log_skipped_part(self.logger, e, f"❌ Error processing issues for project {project.short_name}: {e}")
                 continue
             finally:
+                self.progress.advance_units("project")
                 self._retry_given_up = False
             await self._sync_project_work_periods(project)
 
@@ -3818,17 +3822,28 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 )
                 return
             fields_list = self._safe_json_parse(response, "work field discovery")
-            if isinstance(fields_list, list):
-                self._note_work_field_ids(fields_list)
+            if isinstance(fields_list, list) and self._note_work_field_ids(fields_list):
+                # Sync and reindex both read the ids here, and a reindex can rewrite points from them: the stored
+                # declaration must name the same fields.
+                await self.publish_declaration()
         except Exception as e:
             self.logger.warning("Could not read the Jira field list; sprints and story points use the last ids read: %s", e)
 
-    def _note_work_field_ids(self, fields_list: list[Any]) -> None:
-        self._work_field_ids = work_field_ids(fields_list)
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return jira_declaration(self._work_field_ids)
+
+    def _note_work_field_ids(self, fields_list: list[Any]) -> bool:
+        """Keep the ids this field list names; False, keeping the last ids read, when it is malformed."""
+        ids = work_field_ids(fields_list)
+        if ids is None:
+            self.logger.warning("Jira field list malformed; sprints and story points use the last ids read")
+            return False
+        self._work_field_ids = ids
         self.logger.debug(
             "Jira work fields: sprint %s, story points %s",
             list(self._work_field_ids.sprint) or "none", list(self._work_field_ids.story_points) or "none",
         )
+        return True
 
     def _get_issue_search_fields(self) -> list[str]:
         fields = list(ISSUE_SEARCH_FIELDS)

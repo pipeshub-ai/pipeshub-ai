@@ -11,14 +11,18 @@ import { MAX_COMPARE_MODELS } from '../types';
 
 /**
  * Compare is offered in the plain assistant, in any mode: flag on,
- * at least two configured models, not in a saved agent's chat, and not in a
- * chat others read.
+ * at least two configured models, not in a saved agent's chat, not in a
+ * chat others read, and not in a temporary one.
  */
 export function useCompareAvailable(ctxKey: string): boolean {
   const flagOn = useFeatureFlagsStore(selectChatCompareEnabled);
   const modelCount = useChatStore((s) => s.settings.availableModels[ASSISTANT_CTX]?.models.length ?? 0);
   const openToOthers = useChatStore((s) => chatOpenToOthers(s.activeSlotId ? s.slots[s.activeSlotId] : undefined));
-  return flagOn && ctxKey === ASSISTANT_CTX && modelCount >= MAX_COMPARE_MODELS && !openToOthers;
+  const temporary = useChatStore((s) => {
+    const slot = s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
+    return Boolean(slot?.isTemporaryChat || slot?.openedTemporaryChat);
+  });
+  return flagOn && ctxKey === ASSISTANT_CTX && modelCount >= MAX_COMPARE_MODELS && !openToOthers && !temporary;
 }
 
 const toOverride = (m: AvailableLlmModel): ModelOverride => ({

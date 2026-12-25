@@ -248,6 +248,8 @@ def _expected(family: str, kind: str) -> TokenUsage:
         cache_read_tokens=request.read,
         cache_write_tokens=request.written,
         reasoning_tokens=request.reasoning if FAMILIES[family].reasoning else 0,
+        # A payload with no cache counts at all (Ollama) leaves them unknown, not a reported 0.
+        cache_reported=FAMILIES[family].reads or FAMILIES[family].writes,
     )
 
 
@@ -315,7 +317,8 @@ async def test_u1_1_to_4_the_journal_records_that_usage(family: str, kind: str) 
 def test_u1_6_every_family_that_can_state_a_request_states_it_the_same(kind: str) -> None:
     request = REQUESTS[kind]
     stated = {
-        name: spec.usage(request).model_copy(update={"reasoning_tokens": 0})
+        # Only the counts must agree: a family whose payload has no cache fields states them as unknown.
+        name: spec.usage(request).model_copy(update={"reasoning_tokens": 0, "cache_reported": True})
         for name, spec in FAMILIES.items()
         if (spec.writes or not request.written) and (spec.reads or not request.read)
     }

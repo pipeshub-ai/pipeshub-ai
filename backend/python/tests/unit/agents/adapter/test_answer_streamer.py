@@ -307,6 +307,7 @@ class TestCitationResolutionDuringStreaming:
             ref_to_url={"ref1": "https://example.com/report"},
             virtual_record_id_to_result={"v1": {}},
             web_records=[],
+            quote_memo=streamer._quote_memo,
         )
 
     async def test_turn_start_reads_web_records_from_tool_state(self) -> None:

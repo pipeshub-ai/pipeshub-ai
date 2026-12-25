@@ -140,6 +140,8 @@ export const AGENT_HARNESS_PUBLICATIONS = 'AgentHarnessPublications';
 /** P7.3: governed memory (the service and the store it keeps memories in). */
 export const AGENT_HARNESS_MEMORIES = 'AgentHarnessMemories';
 export const AGENT_HARNESS_MEMORY_STORE = 'AgentHarnessMemoryStore';
+/** Memory v2: the one gate every memory serve passes (`MemoryServeGate`); unbound without the person's choices. */
+export const AGENT_HARNESS_MEMORY_SERVE_GATE = 'AgentHarnessMemoryServeGate';
 /** CPD-1: the control-plane write transaction every audited config write goes through. */
 export const CONTROL_PLANE_TRANSACTION = 'ControlPlaneTransaction';
 /** The deployment revision an AI-model save moves (the head model pins are cached under); unbound: the store's. */
