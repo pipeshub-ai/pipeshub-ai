@@ -191,13 +191,69 @@ class TestGrants:
             with call_deadline(seconds):
                 await asyncio.gather(*(provider.check_access("u1", "org1", node_ids=["r1"]) for _ in range(2)))
 
-        ended, other = asyncio.create_task(tool_call(0)), asyncio.create_task(tool_call(60))
-        with pytest.raises(PermissionVerificationUnavailableError):
-            await settle(ended)
-        release.set()
-        await settle(other)
+        async def turn() -> None:
+            ended, other = asyncio.create_task(tool_call(0)), asyncio.create_task(tool_call(60))
+            with pytest.raises(PermissionVerificationUnavailableError):
+                await settle(ended)
+            release.set()
+            await settle(other)
+
+        await _in_turn(turn)
         # The two checks of one tool call still share a read.
         assert provider.get_knowledge_hub_access_v3.await_count == 2
+
+    async def test_another_request_never_waits_on_a_read_that_began_before_a_revocation(self) -> None:
+        provider = _provider()
+        provider.client.execute_query = AsyncMock(return_value=[])
+        reading, release = asyncio.Event(), asyncio.Event()
+
+        async def read(**_: object) -> dict:
+            if not reading.is_set():
+                reading.set()
+                await release.wait()
+            return {"grantee_ids": ["u1"], "gated_app_ids": [], "by_connector": {}}
+
+        provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=read)
+
+        def check() -> Awaitable[object]:
+            return provider.check_access("u1", "org1", node_ids=["r1"])
+
+        first = asyncio.create_task(check())
+        await settle(reading.wait())
+        await settle(asyncio.create_task(check()))      # outside a turn: an HTTP search
+        await settle(_in_turn(check))                   # a chat turn beside it
+        assert not first.done() and provider.get_knowledge_hub_access_v3.call_count == 3
+        release.set()
+        await settle(first)
+
+    async def test_the_last_check_to_leave_ends_the_read_and_an_earlier_one_does_not(self) -> None:
+        provider = _provider()
+        reading, ended = asyncio.Event(), asyncio.Event()
+
+        async def read(**_: object) -> dict:
+            reading.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                ended.set()
+            return {}
+
+        provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=read)
+
+        async def turn() -> None:
+            checks = [asyncio.create_task(provider.check_access("u1", "org1", node_ids=["r1"])) for _ in range(2)]
+            await settle(reading.wait())
+            await asyncio.sleep(0)
+            checks[0].cancel()
+            await asyncio.gather(checks[0], return_exceptions=True)
+            await asyncio.sleep(0)
+            assert not ended.is_set()
+            checks[1].cancel()
+            await settle(ended.wait())
+            await asyncio.gather(*checks, return_exceptions=True)
+            assert provider.get_knowledge_hub_access_v3.call_count == 1 and not turn_memo._running
+
+        await _in_turn(turn)
 
     async def test_the_users_grants_are_read_each_time_they_are_asked_in_one_turn(self) -> None:
         provider = _provider()

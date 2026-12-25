@@ -123,6 +123,23 @@ async def test_a_connector_lost_since_the_containers_were_read_is_not_named(serv
     assert "accessNotices" not in result
 
 
+async def test_a_slow_gate_loses_the_notice_and_never_holds_up_the_search(service, mock_graph_provider, monkeypatch) -> None:
+    containers = MagicMock(is_empty=False, app_ids=frozenset({"c1"}))
+    monkeypatch.setattr(mod, "NOTICE_GATE_SECONDS", 0.01)
+
+    async def never(*_: object, **__: object) -> dict:
+        await asyncio.Event().wait()
+        return {}
+
+    mock_graph_provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=never)
+    with patch.object(service, "_resolve_search_scope", AsyncMock(return_value=(containers, {}, {"_key": "k"}))), \
+            patch.object(service, "_permission_filter", AsyncMock(return_value=None)) as searched, \
+            patch.object(access_status, "read_apps", AsyncMock(return_value=[{"id": "c1", "name": "Jira", "status": "SYNCING"}])):
+        result = await asyncio.wait_for(service.search_with_filters(queries=["q"], user_id="u1", org_id="o1"), 5)
+    searched.assert_awaited()
+    assert result["status"] == Status.ACCESSIBLE_RECORDS_NOT_FOUND.value and "accessNotices" not in result
+
+
 async def test_a_search_with_no_notices_has_no_such_field(service) -> None:
     containers = MagicMock(is_empty=False, app_ids=frozenset({"c1"}))
     with patch.object(service, "_resolve_search_scope", AsyncMock(return_value=(containers, {}, {"_key": "k"}))), \
