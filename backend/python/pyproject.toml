@@ -285,6 +285,8 @@ dependencies = [
     "python-gitlab==8.6.0",
     "google-api-python-client==2.201.0",
     "google-auth-oauthlib==1.5.0",
+    # httplib2 (the Google API client) can use a forward proxy only with it.
+    "pysocks==1.7.1",
     "google-cloud-storage==3.17.1",
     # Upper bounds: the model-call wire hooks (app/services/llm_gateway/wire.py) reach into these SDKs'
     # private clients (google-genai's _api_client, anthropic's _client); a new major must be checked first.

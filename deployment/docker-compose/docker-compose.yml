@@ -268,6 +268,11 @@ services:
 
       # Public endpoints
       - FRONTEND_PUBLIC_URL=${FRONTEND_PUBLIC_URL:-}
+      # Forward proxy for outbound calls (env.template). Prefixed so a proxy exported in the host's shell is not picked up.
+      - PIPESHUB_HTTP_PROXY=${PIPESHUB_HTTP_PROXY:-}
+      - PIPESHUB_HTTPS_PROXY=${PIPESHUB_HTTPS_PROXY:-}
+      - PIPESHUB_NO_PROXY=${PIPESHUB_NO_PROXY:-}
+      - PIPESHUB_PROXY_ALLOWED_HOSTS=${PIPESHUB_PROXY_ALLOWED_HOSTS:-}
       # The host port published below: the OAuth issuer and MCP resource a local install advertises use it, not the
       # container's own port, so a copy on another port still sends sign-ins to itself.
       - APP_PORT=${APP_PORT:-3000}

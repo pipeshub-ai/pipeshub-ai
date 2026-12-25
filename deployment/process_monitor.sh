@@ -54,6 +54,23 @@ while IFS= read -r capacity_line; do
             ;;
     esac
 done <<< "$capacity_facts"
+
+# PIPESHUB_* proxy and private CA, worked out once and inherited by every service: NODE_USE_ENV_PROXY
+# must be set before Node starts. Never evaluated. Standard proxy variables alone are left as they are.
+outbound_settings=""
+if [ -n "${PIPESHUB_HTTP_PROXY:-}${PIPESHUB_HTTPS_PROXY:-}${PIPESHUB_CA_CERT_FILE:-}" ]; then
+    outbound_settings=$(cd /app/python && timeout 30 python -m app.utils.outbound_proxy) || {
+        log "Could not apply the proxy or CA settings; see the error above."
+        exit 1
+    }
+fi
+while IFS= read -r outbound_line; do
+    case "$outbound_line" in
+        HTTP_PROXY=*|HTTPS_PROXY=*|NO_PROXY=*|http_proxy=*|https_proxy=*|no_proxy=*|NODE_USE_ENV_PROXY=*|SSL_CERT_FILE=*|NODE_EXTRA_CA_CERTS=*|REQUESTS_CA_BUNDLE=*|CURL_CA_BUNDLE=*|HTTPLIB2_CA_CERTS=*|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH=*)
+            export "${outbound_line?}"
+            ;;
+    esac
+done <<< "$outbound_settings"
 unset capacity_facts capacity_line capacity_value
 
 # A Private AI mode calls no public model hub: every Python process loads its models from HF_HOME (the image or

@@ -70,6 +70,11 @@ services:
       - AWS_REGION=${AWS_REGION:-}
       - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-}
       - OLLAMA_API_URL=http://host.docker.internal:11434
+      # The app's forward proxy (env.template): this container fetches what documents link to and calls models.
+      - PIPESHUB_HTTP_PROXY=${PIPESHUB_HTTP_PROXY:-}
+      - PIPESHUB_HTTPS_PROXY=${PIPESHUB_HTTPS_PROXY:-}
+      - PIPESHUB_NO_PROXY=${PIPESHUB_NO_PROXY:-}
+      - PIPESHUB_PROXY_ALLOWED_HOSTS=${PIPESHUB_PROXY_ALLOWED_HOSTS:-}
       # The configuration store and secrets are the app's: same values, same stores.
       - SECRET_KEY=${SECRET_KEY:-}
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}

@@ -6,6 +6,7 @@ from app.utils.process_hardening import (
 )
 
 from app.utils.process_hardening import use_bundled_litellm_price_map  # isort: skip
+from app.utils.outbound_proxy import configure_outbound
 from app.utils.store_umbrella import apply_store_umbrella
 
 # Every service imports this package before any dependency that can load onnxruntime.
@@ -15,6 +16,9 @@ use_bundled_litellm_price_map()
 
 # PIPESHUB_STORE=postgres fills in the per-store settings before anything reads them.
 apply_store_umbrella()
+
+# After the store settings, so their hosts are exempt from the proxy, and before any TLS context exists.
+configure_outbound()
 
 # PyJWT ≥ 2.6 warns when an HS256 key is shorter than 32 bytes. Legacy
 # secrets generated before the key length was increased still work —

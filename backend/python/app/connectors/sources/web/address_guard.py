@@ -36,6 +36,7 @@ from app.sources.client.http.address_guard import (
     check_url_allowed,
 )
 from app.utils.http_client_events import aiohttp_tracing
+from app.utils.outbound_proxy import managed
 from app.utils.url_fetcher import (
     FetchError,
     IPAddress,
@@ -43,6 +44,7 @@ from app.utils.url_fetcher import (
     _hostname_is_blocked,
     _ip_is_blocked,
     is_never_allowed_address,
+    private_addresses_blocked,
     resolve_public_http_target,
 )
 from app.utils.web_fetch_proxy import (
@@ -291,6 +293,7 @@ def guarded_session_kwargs(
     https_only: bool = False,
     operator_hosts: bool = True,
     trusted_proxy_hosts: frozenset[str] = frozenset(),
+    operator_proxy: bool = False,
 ) -> dict[str, object]:
     """The ``aiohttp.ClientSession`` arguments that keep its requests, and the redirects it
     follows, on public addresses.
@@ -317,6 +320,9 @@ def guarded_session_kwargs(
 
     ``trusted_proxy_hosts`` are proxy hosts the resolver never refuses, for a session whose own
     proxy settings send it through them; the hosts sent through the proxy are the caller's to check.
+
+    ``operator_proxy`` sends the requests through the deployment's ``PIPESHUB_*`` proxy (``NO_PROXY``
+    honoured), for endpoints an admin configured. Each proxied hop is checked by name, not pinned.
     """
     allow_private = allow_private and not public_https_only
     use_operator_hosts = operator_hosts and not public_https_only
@@ -326,7 +332,11 @@ def guarded_session_kwargs(
         ca_file = proxy_ca_file()
         if ca_file:
             connector_kwargs["ssl"] = ssl.create_default_context(cafile=ca_file)
-    return {
+    # Without a PIPESHUB_* proxy these sessions connect directly, standard variables or not.
+    operator_proxy = operator_proxy and managed(os.environ)
+    if operator_proxy:
+        trusted_proxy_hosts |= env_proxy_hosts()
+    kwargs: dict[str, object] = {
         "connector": aiohttp.TCPConnector(
             resolver=GuardedResolver(
                 allow_private=allow_private,
@@ -346,15 +356,28 @@ def guarded_session_kwargs(
             ),
         ),
     }
+    if operator_proxy:
+        kwargs["trust_env"] = True
+        # A caller that asks for public addresses while the deployment allows private ones keeps its rule.
+        public_only = public_https_only or not operator_hosts or not (allow_private or private_addresses_blocked())
+        kwargs["middlewares"] = tuple(
+            functools.partial(_check_proxied_hop, public_only=public_only, guard=guard)
+            for guard in kwargs["middlewares"]  # type: ignore[attr-defined]
+        )
+    return kwargs
 
 
 def create_guarded_session(
-    *, allow_private: bool = False, via_proxy: bool = False, operator_hosts: bool = True, **kwargs: object,
+    *, allow_private: bool = False, via_proxy: bool = False, operator_hosts: bool = True,
+    operator_proxy: bool = False, **kwargs: object,
 ) -> aiohttp.ClientSession:
     """An aiohttp session built with ``guarded_session_kwargs``."""
     return aiohttp.ClientSession(
         **aiohttp_tracing("public_web"),
-        **guarded_session_kwargs(allow_private=allow_private, via_proxy=via_proxy, operator_hosts=operator_hosts),
+        **guarded_session_kwargs(
+            allow_private=allow_private, via_proxy=via_proxy, operator_hosts=operator_hosts,
+            operator_proxy=operator_proxy,
+        ),
         **kwargs,  # type: ignore[arg-type]
     )
 

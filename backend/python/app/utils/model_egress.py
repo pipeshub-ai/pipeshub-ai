@@ -10,8 +10,10 @@ Link-local and cloud metadata addresses are always refused. Private addresses ar
 only with ``PIPESHUB_BLOCK_PRIVATE_ADDRESSES`` on, and never for the deployment's own Ollama
 (``OLLAMA_API_URL``).
 
-A request that goes through an ``HTTP(S)_PROXY`` is not pinned: the proxy resolves the name
-itself, so egress rules for proxied model traffic belong on the proxy.
+A request that goes through an ``HTTP(S)_PROXY`` is not pinned: the proxy resolves the name itself,
+so it must filter destinations. With a ``PIPESHUB_*`` proxy set, such a request is also checked here by
+the same rule before it is sent, and an endpoint on a bare service name, a private address or a name for
+this server is dialled directly.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ import httpx
 from httpx._utils import URLPattern, get_environment_proxies
 
 from app.utils.logger import create_logger
+from app.utils.outbound_proxy import is_internal_name, managed
 from app.utils.url_fetcher import (
     PRIVATE_ADDRESS_SWITCH_ENV,
     IPAddress,
@@ -222,17 +225,103 @@ def backend_wraps(backend: object, kind: type | tuple[type, ...]) -> bool:
 @functools.cache
 def _note_proxied(host: str) -> None:
     logger.info(
-        "Model endpoint %r is reached through an HTTP(S)_PROXY; its address is not checked by "
-        "PipesHub, so the proxy must enforce egress rules",
+        "Model endpoint %r is reached through an HTTP(S)_PROXY, which looks the name up itself, "
+        "so the proxy must enforce egress rules",
         host,
     )
+
+
+def _refusal_behind_proxy(
+    host: str, infos: list[tuple[Any, ...]] | None, *, allow_private: bool, typed: bool,
+) -> str | None:
+    """Why a request for *host* may not be handed to the proxy, or None. *infos* is this server's lookup of the
+    name (None: it has none); *typed* is False for a vendor's own address, which nobody entered."""
+    from app.agents.mcp.url_guard import PROXY_ALLOWED_HOSTS_ENV, proxy_sends_name
+
+    literal = literal_ip(host)
+    addresses = [literal] if literal is not None else parse_answers(infos or [])
+    if addresses:
+        reason = address_refusal(addresses, allow_private=allow_private)
+        return f"Model endpoint {host!r} resolves to {reason}." if reason else None
+    if not typed or proxy_sends_name(host):
+        return None
+    return (
+        f"Model endpoint {host!r} can't be looked up on this server. To let the proxy look it up, add it to "
+        f"{PROXY_ALLOWED_HOSTS_ENV}."
+    )
+
+
+def _is_this_server(host: str, infos: list[tuple[Any, ...]] | None) -> bool:
+    """A loopback name handed to a proxy would mean the proxy's own loopback."""
+    literal = literal_ip(host)
+    addresses = [literal] if literal is not None else parse_answers(infos or [])
+    return any((getattr(ip, "ipv4_mapped", None) or ip).is_loopback for ip in addresses)
+
+
+def _refuse(request: httpx.Request, reason: str | None) -> None:
+    if reason is not None:
+        logger.warning("Refused to send a model request through the proxy: %s", reason)
+        raise httpx.ConnectError(reason, request=request) from EndpointRefused(reason)
+
+
+def _check_proxied_requests(client: httpx.Client | httpx.AsyncClient, endpoint: str | None) -> None:
+    """A proxied request never reaches the guarded backend, so its host is checked before it leaves."""
+    allow_private = private_allowed_for(endpoint)
+    typed = bool(endpoint)
+
+    def proxied(request: httpx.Request) -> bool:
+        return client._transport_for_url(request.url) is not client._transport
+
+    if isinstance(client, httpx.AsyncClient):
+        async def check(request: httpx.Request) -> None:
+            if not proxied(request):
+                return
+            host, infos = request.url.host, None
+            if literal_ip(host) is None:
+                with contextlib.suppress(OSError, UnicodeError):
+                    infos = await anyio.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            _refuse(request, _refusal_behind_proxy(host, infos, allow_private=allow_private, typed=typed))
+            if _is_this_server(host, infos):
+                # httpx picks the transport after this hook, so this request already goes direct.
+                _mount_direct(client, request.url)
+    else:
+        def check(request: httpx.Request) -> None:
+            if not proxied(request):
+                return
+            host, infos = request.url.host, None
+            if literal_ip(host) is None:
+                with contextlib.suppress(OSError, UnicodeError):
+                    infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            _refuse(request, _refusal_behind_proxy(host, infos, allow_private=allow_private, typed=typed))
+            if _is_this_server(host, infos):
+                _mount_direct(client, request.url)
+
+    check._egress_check = True  # type: ignore[attr-defined]
+    hooks = client.event_hooks
+    # A copied client carries the original's check, which asks the original's mounts.
+    hooks["request"] = [h for h in hooks.get("request", []) if not getattr(h, "_egress_check", False)] + [check]
+    client.event_hooks = hooks
+
+
+def _dial_internal_directly(client: httpx.Client | httpx.AsyncClient, url: httpx.URL) -> None:
+    """A proxy cannot reach a bare service name or a private address on this server's network."""
+    if is_internal_name(url.host) and client._transport_for_url(url) is not client._transport:
+        _mount_direct(client, url)
+
+
+def _mount_direct(client: httpx.Client | httpx.AsyncClient, url: httpx.URL) -> None:
+    """Take *url*'s host off the proxy, to the client's own (guarded) transport."""
+    pattern = URLPattern(f"all://[{url.host}]" if ":" in url.host else f"all://{url.host}")
+    client._mounts = dict(sorted({**client._mounts, pattern: None}.items()))
+    client._egress_direct_mounts = (*getattr(client, "_egress_direct_mounts", ()), pattern)
 
 
 def guard_httpx_client(client: httpx.Client | httpx.AsyncClient, endpoint: str | None) -> None:
     """Stop *client* following redirects and make its direct connections dial only checked addresses.
 
-    Only the client's own transport is guarded. Proxy mounts are left alone so
-    ``HTTP(S)_PROXY`` keeps working; the proxy does the lookup for those requests.
+    Proxy mounts are left in place so ``HTTP(S)_PROXY`` keeps working; the proxy does its own lookup.
+    With a ``PIPESHUB_*`` proxy, each proxied request is checked first and an internal endpoint is taken
+    off the proxy.
 
     Something that is not an httpx client (an SDK that changed what it holds, or a test
     double) is logged and left alone; tests/unit/utils/test_model_egress.py fails if a real
@@ -266,8 +355,12 @@ def guard_httpx_client(client: httpx.Client | httpx.AsyncClient, endpoint: str |
             url = _as_url(endpoint)
         except httpx.InvalidURL:
             return
+        if managed(os.environ):
+            _dial_internal_directly(client, url)
         if client._transport_for_url(url) is not client._transport:
             _note_proxied(url.host)
+    if managed(os.environ):
+        _check_proxied_requests(client, endpoint)
 
 
 def guarded_async_client(endpoint: str | None, *, timeout: float) -> httpx.AsyncClient:
@@ -351,8 +444,8 @@ def guard_botocore_client(client: Any, endpoint: str | None) -> None:  # noqa: A
     ``guard_httpx_client`` does for httpx: botocore resolves the name again for every new
     connection, so a check made when the model was built or saved does not hold.
 
-    Only the direct-connection pool manager is guarded; requests botocore sends through an
-    ``HTTP(S)_PROXY`` keep the proxy's own lookup.
+    Requests botocore sends through an ``HTTP(S)_PROXY`` keep the proxy's own lookup; with a
+    ``PIPESHUB_*`` proxy they are checked before they leave.
 
     Raises:
         TypeError: when the client does not hold botocore's urllib3 session (private API,
@@ -367,5 +460,24 @@ def guard_botocore_client(client: Any, endpoint: str | None) -> None:  # noqa: A
         raise TypeError(f"Cannot guard the connections of {type(client).__name__}: unexpected HTTP session")
     manager.pool_classes_by_scheme = _vetted_botocore_pool_classes(allow_private=private_allowed_for(endpoint))
     manager.clear()
+
+    def check_proxied(request: Any, **_: Any) -> None:  # noqa: ANN401
+        if not session._proxy_config.proxy_url_for(request.url):
+            return
+        host, infos = urlsplit(request.url).hostname or "", None
+        if literal_ip(host) is None:
+            with contextlib.suppress(OSError, UnicodeError):
+                infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        reason = _refusal_behind_proxy(
+            host, infos, allow_private=private_allowed_for(endpoint), typed=bool(endpoint),
+        )
+        if reason is None and _is_this_server(host, infos):
+            reason = f"Model endpoint {host!r} is this server. Add it to PIPESHUB_NO_PROXY to reach it directly."
+        if reason is not None:
+            logger.warning("Refused to send a model request through the proxy: %s", reason)
+            raise EndpointRefused(reason)
+
+    if managed(os.environ):
+        client.meta.events.register("before-send", check_proxied, unique_id="pipeshub-proxied-address")
     if endpoint and session._proxy_config.proxy_url_for(endpoint):
         _note_proxied(_as_url(endpoint).host)

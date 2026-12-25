@@ -55,7 +55,8 @@ def _transport_settings(client: Any) -> tuple[Any, ...]:  # noqa: ANN401 - SDK c
     pool = _pool_of(client)
     ssl_context = getattr(pool, "_ssl_context", None)
     return (
-        len(getattr(client, "_mounts", {}) or {}),
+        # The egress guard's own "dial directly" entries are added again to a copy.
+        len(getattr(client, "_mounts", {}) or {}) - len(getattr(client, "_egress_direct_mounts", ())),
         getattr(pool, "_http2", None),
         getattr(ssl_context, "verify_mode", None),
         getattr(ssl_context, "check_hostname", None),
