@@ -465,6 +465,18 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/entrypoint_ownership_test.sh
 
+      # A new caller of the schema upgrade can be in any folder, so this one runs on every pull request.
+      - name: Every caller of the schema upgrade stops the app first
+        run: bash deployment/docker-compose/tests/migrate_callers_test.sh
+
+      - name: Every PostgreSQL service waits for the migration job and stops while it runs
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/compose_migrate_deps_test.sh
+
+      - name: An upgrade stops the app before the migration job and starts it after
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/compose_migrate_order_test.sh
+
   workflow-lint:
     name: Lint GitHub Actions workflows
     runs-on: ubuntu-latest

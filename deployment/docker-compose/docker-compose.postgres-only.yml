@@ -60,6 +60,8 @@ services:
     depends_on:
       pipeshub-migrate:
         condition: service_completed_successfully
+        # An upgrade recreates the job: stop this service before it runs and start it after it exits 0 (as every service below).
+        restart: true
     restart: always
     deploy:
       resources:
@@ -85,6 +87,7 @@ services:
     depends_on:
       pipeshub-migrate:
         condition: service_completed_successfully
+        restart: true
     restart: always
     deploy:
       resources:
@@ -111,6 +114,7 @@ services:
     depends_on:
       pipeshub-migrate:
         condition: service_completed_successfully
+        restart: true
     restart: always
     deploy:
       resources:
@@ -162,5 +166,6 @@ services:
         condition: service_healthy
       pipeshub-migrate:
         condition: service_completed_successfully
+        restart: true
       pipeshub-placement:
         condition: service_started
