@@ -120,7 +120,7 @@ async def test_the_capture_with_the_early_exit_logs_what_kg_0026_logs(admin: asy
         statements = _statements(seed, org)
         new_rows, new_marks = await _run(admin, org, statements, old=False)
         old_rows, old_marks = await _run(admin, org, statements, old=True)
-        assert new_rows == old_rows, f"case {seed}"
+        assert sorted(new_rows) == sorted(old_rows), f"case {seed}"      # one statement logs a row per connector, in no order it promises
         assert [m for m, _ in old_marks] == ["1"] * len(statements)
         for (_, _, rv_only), (mark, logged) in zip(statements, new_marks, strict=True):
             assert mark == "1" or logged == 0, f"case {seed}: a statement that logged a change marks the unit"
