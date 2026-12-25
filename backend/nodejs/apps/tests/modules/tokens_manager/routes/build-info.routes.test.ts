@@ -79,7 +79,7 @@ describe('GET /api/v1/build-info', () => {
       build: () => ({ version: null, commitId: 'abc1234' }),
     });
     const res = fakeRes();
-    handlers[3]!(createMockRequest(), res, sinon.stub());
+    handlers[3]!(createMockRequest(), res, sinon.stub() as unknown as NextFunction);
     expect(res.json.firstCall.args[0]).to.include({ version: null, commitId: 'abc1234' });
   });
 

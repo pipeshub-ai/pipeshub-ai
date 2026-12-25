@@ -749,6 +749,14 @@ describe('es_controller temporary chat', () => {
       expect(service.files.has('att-1')).to.equal(false)
     })
 
+    it('a 404 for the files is a failure, not a chat that is gone', async () => {
+      const { rows, service } = chatWith(['att-1'])
+      service.failing = 404
+
+      expect((await close()).error?.statusCode).to.equal(500)
+      expect(rows.size).to.equal(1)
+    })
+
     it('the chat of a removed person goes at expiry, although a delete made as them is refused', async () => {
       const { rows, service, artifacts } = chatWith(['att-1'])
       artifacts.rejects(new Error('session ended'))

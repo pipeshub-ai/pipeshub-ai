@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.services.graph_db.arango import arango_http_provider as module
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.grant_locks import retried_work, work
@@ -49,8 +50,54 @@ def test_a_lock_document_is_replaced_by_itself_never_updated_with_nothing() -> N
 def test_every_node_a_grant_goes_into_is_locked_and_one_with_no_document_locks_the_bound_org() -> None:
     _, binds = ArangoHTTPProvider._app_lock_aql([("organizations", "o", "records", "r"), ("users", "u", "apps", "kb"), ("users", "u", "agentInstances", "a")])
     assert binds["lock_targets"] == [{"c": "agentInstances", "k": "a"}, {"c": "apps", "k": "kb"}, {"c": "records", "k": "r"}]
-    assert '{connectorId: null, orgId: @lock_org}' in module._LOCK_NODES_AQL
-    assert 'g.c == "apps" ? t._key : t.connectorId' in module._LOCK_NODES_AQL
+    assert "(t == null ? @lock_org : t.orgId)" in module._LOCK_NODES_AQL
+    assert '(g.c == "apps" ? t._key : t.connectorId)' in module._LOCK_NODES_AQL
+    # a connector with no app document locks its org's instead, and a node with no lock document at all fails the statement
+    assert 'DOCUMENT(CONCAT("apps/", app)) != null' in module._LOCK_NODES_AQL
+    head, _ = ArangoHTTPProvider._app_lock_aql([("users", "u", "records", "r")])
+    assert "ASSERT(LENGTH(lock_missing) == 0" in head and "lock_checked ?" in head
+
+
+async def test_a_grant_with_no_lock_document_is_refused_not_written(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = AsyncMock(side_effect=[Exception(
+        'Query failed (status=400): {"errorNum":1598,"errorMessage":"' + module._NO_LOCK + '"}')])
+    with pytest.raises(GraphWriteError, match="not written"):
+        await provider._run_under_app_lock("RETURN 1", {}, [("users", "u", "records", "r")], set(), "t0")
+    assert provider.http_client.execute_aql.await_count == 1
+
+
+def test_a_removal_takes_the_locks_that_exist_and_does_not_require_one() -> None:
+    grant = [("users", "u", "records", "r")]
+    head, binds = ArangoHTTPProvider._app_lock_aql(grant, required=False)
+    assert "ASSERT(" not in head and "lock_checked" not in head
+    assert "LET lock_orgs" in head and "LET lock_apps" in head and binds == ArangoHTTPProvider._app_lock_aql(grant)[1]
+
+
+@pytest.mark.parametrize(("method", "args", "refused_without_a_lock"), [
+    ("delete_edge", ("u", "users", "r", "records", "permission"), False),
+    ("batch_delete_edges", ([{"from_id": "u", "from_collection": "users", "to_id": "r", "to_collection": "records"}], "permission"), False),
+    ("delete_edges_from", ("u", "users", "permission"), False),
+    ("delete_edges_to", ("r", "records", "permission"), False),
+    ("delete_all_edges_for_node", ("records/r", "permission"), False),
+    ("delete_edges_between_collections", ("u", "users", "permission", "records"), False),
+    ("remove_user_access_to_connector", ("a", "u"), False),
+    ("delete_team_member_edges", ("t", ["u"]), False),
+    ("delete_all_team_permissions", ("t",), False),
+    ("update_edge", ("users/u", "records/r", {"role": "READER"}, "permission"), True),
+    ("batch_update_team_member_roles", ("t", [{"userId": "u", "role": "READER"}], 1), True),
+])
+async def test_only_a_write_that_adds_or_changes_a_grant_is_refused_without_a_lock(
+        provider: ArangoHTTPProvider, method: str, args: tuple, refused_without_a_lock: bool) -> None:
+    """A deleted account's grants go even when one of the nodes has neither its app nor its org any more."""
+    sent = []
+
+    async def answer(query: str, *_: object, **__: object) -> list:
+        sent.append(query)
+        return [{"rows": [], "locked": []}] if "lock_apps" in query else ["records/r"]
+    provider.http_client.execute_aql = answer
+    await getattr(provider, method)(*args, transaction="t0")
+    [lock] = [q for q in sent if "lock_apps" in q]
+    assert ("ASSERT(" in lock) is refused_without_a_lock
 
 
 async def test_an_org_grant_written_alone_still_takes_its_nodes_lock(provider: ArangoHTTPProvider) -> None:

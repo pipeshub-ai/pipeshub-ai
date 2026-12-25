@@ -124,7 +124,8 @@ def seed(state_path: Path) -> int:
         org = Http(base).request("POST", "/api/v1/org", {
             "accountType": "business", "adminFullName": "Compat Admin", "contactEmail": _env("COMPAT_EMAIL"),
             "password": _env("COMPAT_PASSWORD"), "confirmPassword": _env("COMPAT_PASSWORD"),
-            "registeredName": "Compat51 Org", "shortName": "C51"})
+            "registeredName": "Compat51 Org", "shortName": "C51",
+            "setupToken": os.environ.get("PIPESHUB_SETUP_TOKEN", "")})
         if org.status not in (200, 201) or not isinstance(org.body, dict):
             raise SystemExit(f"org create -> {org.status}: {str(org.body)[:200]}")
         state["orgId"] = str(org.body.get("_id") or org.body.get("orgId") or "")
