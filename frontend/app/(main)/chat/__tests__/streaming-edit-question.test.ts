@@ -43,6 +43,7 @@ const { getThreadMessagePlainText } = await import('../runtime');
 const { apiClient } = await import('@/lib/api');
 const { toast } = await import('@/lib/store/toast-store');
 const { i18n } = await import('@/lib/i18n');
+const { KnowledgeHubApi } = await import('@/app/(main)/knowledge-base/api');
 
 const fetchMock = vi.fn<typeof fetch>();
 const initialState = useChatStore.getState();
@@ -906,5 +907,42 @@ describe('editWasNotTaken', () => {
     expect(editWasNotTaken(new TypeError('Failed to fetch'))).toBe(false);
     expect(editWasNotTaken(new Error('The answer was interrupted'))).toBe(false);
     expect(editWasNotTaken(undefined)).toBe(false);
+  });
+});
+
+describe("regenerating in a plain chat whose source the person can't open any more", () => {
+  beforeEach(() => {
+    vi.spyOn(KnowledgeHubApi, 'getNodeChildren').mockRejectedValue(new Error('no answer'));
+    useChatStore.setState({ collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } } });
+  });
+
+  it('sends the other sources only', async () => {
+    fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
+    await streamRegenerateForSlot(newSlot(), 'a1', MODEL, { apps: ['lost', 'open'], kb: [] });
+    expect(sentBody().filters).toEqual({ apps: ['open'], kb: [] });
+  });
+
+  it('sends nothing when no other is left, and gives an edit back to the box', async () => {
+    const slotId = newSlot();
+    await streamRegenerateForSlot(slotId, 'a1', MODEL, { apps: ['lost'], kb: [] }, { query: 'New question' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(questionOf(slotId)).toBe('Old question');
+    expect(slot(slotId)).toMatchObject({ composerRestore: 'New question' });
+  });
+
+  it('asks about it once more first, and goes on when it opens again', async () => {
+    vi.mocked(KnowledgeHubApi.getNodeChildren).mockResolvedValue({} as never);
+    fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
+    await streamRegenerateForSlot(newSlot(), 'a1', MODEL, { apps: ['lost'], kb: [] });
+    expect(sentBody().filters).toEqual({ apps: ['lost'], kb: [] });
+  });
+
+  it('is asked once when it is asked for twice during that check', async () => {
+    vi.mocked(KnowledgeHubApi.getNodeChildren).mockResolvedValue({} as never);
+    fetchMock.mockImplementation(async () => sseResponse([frame('RUN_FINISHED', { result: {} })]));
+    const slotId = newSlot();
+    const again = () => streamRegenerateForSlot(slotId, 'a1', MODEL, { apps: ['lost'], kb: [] });
+    await Promise.all([again(), again()]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
