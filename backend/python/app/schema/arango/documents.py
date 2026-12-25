@@ -275,6 +275,11 @@ app_schema = {
             "configSaveOffAt": {"type": ["number", "null"]},
             # ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT: a revoked-sign-in switch-off whose event and notice are still owed.
             "switchOffNoticePendingAt": {"type": ["number", "null"]},
+            # app.connectors.core.base.data_processor.link_catchup: the start of the last run known to have written link
+            # keys and its key version, and the time from which a run without link writes left records owed a catch-up.
+            "linkKeysRunFor": {"type": ["number", "null"]},
+            "linkKeysRunVersion": {"type": ["number", "null"]},
+            "linkCatchUpFrom": {"type": ["number", "null"]},
             "vectorMembershipBackfilled": {"type": "boolean", "default": False},
             # app.modules.retrieval.record_query.role_carriers: "RECORD_TYPE:EDGE_TYPE" pairs the
             # connector's records carry. They are exact for the person-role edge types and writer protocol
@@ -409,9 +414,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 17
+APP_SCHEMA_GENERATION = 18
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB

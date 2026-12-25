@@ -176,5 +176,13 @@ async def test_a_trashed_holder_gets_no_reference_from_a_child_trashed_in_anothe
     await cases.case_a_trashed_holder_gets_no_reference_from_a_child_trashed_in_another_batch(await make_store())
 
 
+async def test_a_record_an_older_build_moved_is_keyed_at_its_new_address(make_store) -> None:
+    await cases.case_a_record_an_older_build_moved_is_keyed_at_its_new_address(await make_store())
+
+
+async def test_a_run_start_after_an_older_builds_run_walks_from_the_last_stamped_start(make_store) -> None:
+    await cases.case_a_run_start_after_an_older_builds_run_walks_from_the_last_stamped_start(await make_store())
+
+
 async def test_two_hundred_overlapping_worlds_all_join(make_store) -> None:
     await cases.case_concurrent_worlds(make_store)

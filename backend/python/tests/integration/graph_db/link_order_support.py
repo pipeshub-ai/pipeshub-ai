@@ -25,7 +25,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     RecordRelations,
 )
-from app.connectors.core.base.data_processor import link_events
+from app.connectors.core.base.data_processor import link_catchup, link_events
 from app.connectors.core.base.data_processor.link_jobs import LinkReconciler
 from app.connectors.core.base.data_processor.link_phase1 import (
     collecting_link_facts,
@@ -114,6 +114,7 @@ class LinkStore:
     run: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     connector_id: str = field(default_factory=lambda: f"conn-{uuid.uuid4().hex[:8]}")
     made: list[str] = field(default_factory=list)
+    apps: list[str] = field(default_factory=list)
     events: list[tuple[str, dict]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -245,9 +246,10 @@ class LinkStore:
         assert result["successfully_deleted"] == len(names), result
         return batch
 
-    async def backfill(self) -> None:
-        """The org's link backfill run to its end, as the reconciler's tick runs it."""
-        reconciler = LinkReconciler(self.graph, logger, clock_ms=get_epoch_timestamp_in_ms)
+    async def backfill(self, reconciler: LinkReconciler | None = None) -> None:
+        """The org's link backfill run to its end, as the reconciler's tick runs it: by a reconciler that has just
+        started, unless one is handed in."""
+        reconciler = reconciler or LinkReconciler(self.graph, logger, clock_ms=get_epoch_timestamp_in_ms)
 
         async def run() -> None:
             with for_org(self.org_id, job="link_backfill"):
@@ -255,6 +257,57 @@ class LinkStore:
                     pass
 
         await _unbound(run())
+
+    async def connector_app(self) -> None:
+        """This world's connector as its app document, listed under the org as the connector registry lists it."""
+        now = get_epoch_timestamp_in_ms()
+        if await self.graph.get_document(self.org_id, CollectionNames.ORGS.value) is None:
+            await self.graph.batch_upsert_nodes([{"id": self.org_id, "accountType": "enterprise", "isActive": True,
+                                                  "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+                                                CollectionNames.ORGS.value)
+        assert await self.graph.batch_upsert_nodes([{
+            "id": self.connector_id, "orgId": self.org_id, "name": "Drive", "type": "Drive", "appGroup": "Google Workspace",
+            "scope": "team", "isActive": True, "status": "IDLE", "createdAtTimestamp": now, "updatedAtTimestamp": now,
+        }], CollectionNames.APPS.value)
+        await self.graph.batch_create_edges([{
+            "from_id": self.org_id, "from_collection": CollectionNames.ORGS.value, "to_id": self.connector_id,
+            "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": now, "updatedAtTimestamp": now,
+        }], collection=CollectionNames.ORG_APP_RELATION.value)
+        self.apps.append(self.connector_id)
+
+    async def run_started_without_link_writes(self) -> int:
+        """A sync run's start as a build without link writes records it: the start time and status, no stamp."""
+        at = get_epoch_timestamp_in_ms()
+        assert await self.graph.batch_upsert_nodes([{"id": self.connector_id, "lastSyncStartedAtTimestamp": at,
+                                                     "status": "IDLE", "updatedAtTimestamp": at}],
+                                                   CollectionNames.APPS.value)
+        return at
+
+    async def run_started_with_link_writes(self) -> bool:
+        """A sync run's start as this build records it (``run_sync_task``): the stamp, and the window the previous start
+        owes, in the start's own write, then the org's flag. Returns whether it opened a window."""
+        at = get_epoch_timestamp_in_ms()
+        start = await link_catchup.run_start_fields(self.graph, self.org_id, self.connector_id, at, logger)
+        assert await self.graph.batch_upsert_nodes([{"id": self.connector_id, "lastSyncStartedAtTimestamp": at,
+                                                     "status": "IDLE", "updatedAtTimestamp": at, **start.fields}],
+                                                   CollectionNames.APPS.value)
+        if start.owes:
+            await link_catchup.flag_org_after_start(self.graph, self.org_id, logger)
+        return start.owes
+
+    async def window(self) -> tuple[object, object, object]:
+        """The connector's open catch-up window (None when closed), its last stamped start and its last start."""
+        app = await self.graph.get_document(self.connector_id, CollectionNames.APPS.value) or {}
+        return (app.get(link_catchup.CATCH_UP_FROM), link_catchup.stamped_for(app),
+                app.get("lastSyncStartedAtTimestamp"))
+
+    async def stored_by_older_build(self, name: str, url: str) -> None:
+        """A save as a build without link writes makes it: the record upserted at ``url``, its write time moved, and
+        no link row."""
+        record = self._record(name, url, mentions=None)
+        record.updated_at = get_epoch_timestamp_in_ms() + 1
+        await self.graph.batch_upsert_records([record])
+        self.made.append(record.id)
 
     async def reconcile(self) -> None:
         reconciler = LinkReconciler(self.graph, logger, clock_ms=get_epoch_timestamp_in_ms)
@@ -267,6 +320,9 @@ class LinkStore:
     async def remove(self) -> None:
         with contextlib.suppress(Exception):
             await self.purge(self.org_id, list(dict.fromkeys(self.made)))
+        with contextlib.suppress(Exception):
+            if self.apps:
+                await self.graph.delete_nodes_and_edges(self.apps, CollectionNames.APPS.value)
 
 
 async def _unbound(coro: Awaitable[Any]) -> Any:  # noqa: ANN401
@@ -680,6 +736,62 @@ async def case_a_trashed_holder_gets_no_reference_from_a_child_trashed_in_anothe
 
     assert await store.links() == {("holder", "target-a")}
     assert await store.owed() == ([], [])
+
+
+# A build without link writes after the backfill (a rollback, or an old pod in a rolling upgrade)
+
+
+async def case_a_record_an_older_build_moved_is_keyed_at_its_new_address(store: LinkStore) -> None:
+    """The org is backfilled and a page lives at X0's keys. A build without link writes starts a run (no stamp) and
+    saves the page at X1: the stored row moves, its keys do not. Once the reconciler has run, the page lives at X1:
+    a reference to X1 links to it and one to X0 no longer does."""
+    x0, x1 = f"{SITE}/wiki/spaces/ENG/pages/111/Old", f"{SITE}/wiki/spaces/ENG/pages/112/New"
+    await store.connector_app()
+    await store.save("page", x0)
+    await store.backfill()
+
+    await store.run_started_without_link_writes()
+    await store.stored_by_older_build("page", x1)
+    await store.save("names-old", f"{SITE}/browse/PM-1", [x0])
+    await store.save("names-new", f"{SITE}/browse/PM-2", [x1])
+    await store.backfill()
+    await store.reconcile()
+
+    assert (await store.stored("page"))["webUrl"] == x1
+    assert await store.links() == {("names-new", "page")}
+    assert await store.owed() == ([], [])
+    window, stamped, started = await store.window()
+    assert window is None and stamped == started
+
+
+async def case_a_run_start_after_an_older_builds_run_walks_from_the_last_stamped_start(store: LinkStore) -> None:
+    """Runs of this build stamp their starts and open no window. A run of a build without link writes moves a page;
+    the next run of this build finds that start unstamped, opens the window from the last stamped start in its own
+    start write and flags the org, and a reconciler that had already read the org walks it."""
+    x0, x1 = f"{SITE}/wiki/spaces/ENG/pages/131/Old", f"{SITE}/wiki/spaces/ENG/pages/132/New"
+    await store.connector_app()
+    assert not await store.run_started_with_link_writes()
+    await store.save("page", x0)
+    reconciler = LinkReconciler(store.graph, logger, clock_ms=get_epoch_timestamp_in_ms)
+    await store.backfill(reconciler)
+    assert not await store.run_started_with_link_writes()
+    await store.backfill(reconciler)
+    window, stamped, started = await store.window()
+    assert window is None and stamped == started
+
+    await store.run_started_without_link_writes()
+    await store.stored_by_older_build("page", x1)
+    assert await store.run_started_with_link_writes()
+    assert (await store.window())[0] is not None
+    await store.save("names-old", f"{SITE}/browse/PW-1", [x0])
+    await store.save("names-new", f"{SITE}/browse/PW-2", [x1])
+    await store.backfill(reconciler)
+    await store.reconcile()
+
+    assert await store.links() == {("names-new", "page")}
+    assert await store.owed() == ([], [])
+    window, stamped, started = await store.window()
+    assert window is None and stamped == started
 
 
 async def case_concurrent_worlds(make_store: Callable[[], Awaitable[LinkStore]]) -> None:

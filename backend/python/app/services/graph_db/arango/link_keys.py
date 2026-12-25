@@ -114,6 +114,29 @@ def note_marked(pairs: list | None) -> None:
         note_tokened_keys(org_id, keys)
 
 
+def _backfill_row(*extra: str) -> str:
+    """The AQL that turns ``r`` into a backfill or catch-up row, from its holder when it is a ``LINK`` record; ``extra``
+    adds fields to the row."""
+    extra_fields = "".join(f", {e}" for e in extra)
+    return f"""
+                LET holder = r.recordType == 'LINK' ? FIRST(
+                    FOR e IN nodeRelations FILTER e._to == r._id AND e.relationshipType == 'PARENT_CHILD'
+                        LET h = DOCUMENT(e._from) FILTER h != null AND h.orgId == @org
+                        SORT h._key LIMIT 1 RETURN h) : null
+                LET holderUrls = holder != null AND holder.linkRefsDigest == null ? (
+                    FOR c IN nodeRelations FILTER c._from == holder._id AND c.relationshipType == 'PARENT_CHILD'
+                        LET l = DOCUMENT(c._to)
+                        FILTER l != null AND l.recordType == 'LINK' AND l.orgId == @org AND l.webUrl != null
+                        FILTER l.isDeleted != true OR (holder.isDeleted == true AND l.deleteBatchId != null
+                            AND l.deleteBatchId == holder.deleteBatchId)
+                        SORT l._key LIMIT @holder_urls RETURN l.webUrl) : []
+                RETURN {{id: r._key, webUrl: r.webUrl, recordType: r.recordType, isDependentNode: r.isDependentNode,
+                         isPlaceholder: r.isPlaceholder, isDeleted: r.isDeleted, linkKeysDigest: r.linkKeysDigest,
+                         linkRefsDigest: r.linkRefsDigest, holderId: holder._key,
+                         holderRefsDigest: holder.linkRefsDigest, holderUrls{extra_fields}}}
+"""
+
+
 class ArangoLinkKeysMixin:
     http_client: Any
 
@@ -474,19 +497,18 @@ class ArangoLinkKeysMixin:
         return await self._aql(f"""
             FOR r IN {RECORDS} FILTER r.orgId == @org AND (@after == null OR r._key > @after)
                 SORT r._key LIMIT @limit
-                LET holder = r.recordType == 'LINK' ? FIRST(
-                    FOR e IN nodeRelations FILTER e._to == r._id AND e.relationshipType == 'PARENT_CHILD'
-                        LET h = DOCUMENT(e._from) FILTER h != null AND h.orgId == @org
-                        SORT h._key LIMIT 1 RETURN h) : null
-                LET holderUrls = holder != null AND holder.linkRefsDigest == null ? (
-                    FOR c IN nodeRelations FILTER c._from == holder._id AND c.relationshipType == 'PARENT_CHILD'
-                        LET l = DOCUMENT(c._to)
-                        FILTER l != null AND l.recordType == 'LINK' AND l.orgId == @org AND l.webUrl != null
-                        FILTER l.isDeleted != true OR (holder.isDeleted == true AND l.deleteBatchId != null
-                            AND l.deleteBatchId == holder.deleteBatchId)
-                        SORT l._key LIMIT @holder_urls RETURN l.webUrl) : []
-                RETURN {{id: r._key, webUrl: r.webUrl, recordType: r.recordType, isDependentNode: r.isDependentNode,
-                         isPlaceholder: r.isPlaceholder, isDeleted: r.isDeleted, linkKeysDigest: r.linkKeysDigest,
-                         linkRefsDigest: r.linkRefsDigest, holderId: holder._key,
-                         holderRefsDigest: holder.linkRefsDigest, holderUrls}}
+                {_backfill_row()}
             """, {"org": org_id, "after": after, "limit": limit, "holder_urls": LINK_BACKFILL_HOLDER_URLS}, None)
+
+    async def link_catchup_page(self, org_id: str, connector_id: str, since: int | float, after_id: str,
+                                limit: int) -> list[dict]:
+        # The filters and the sort are the record change index's ``(connectorId, updatedAtTimestamp)``.
+        return await self._aql(f"""
+            FOR r IN {RECORDS}
+                FILTER r.connectorId == @connector AND r.updatedAtTimestamp >= @since
+                FILTER r.updatedAtTimestamp > @since OR r._key > @after
+                FILTER r.orgId == @org
+                SORT r.updatedAtTimestamp, r._key LIMIT @limit
+                {_backfill_row("updatedAtTimestamp: r.updatedAtTimestamp")}
+            """, {"org": org_id, "connector": connector_id, "since": since, "after": after_id, "limit": limit,
+                  "holder_urls": LINK_BACKFILL_HOLDER_URLS}, None)

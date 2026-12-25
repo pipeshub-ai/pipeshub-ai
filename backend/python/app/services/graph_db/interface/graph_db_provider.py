@@ -4425,6 +4425,16 @@ class IGraphDBProvider(ABC):
         keeps a record's references and a restore after the backfill would otherwise leave it with none."""
 
     @abstractmethod
+    async def link_catchup_page(self, org_id: str, connector_id: str, since: int | float, after_id: str,
+                                limit: int) -> list[dict]:
+        """One page of the connector's records written at or after ``since``, for the link catch-up: the rows of
+        ``link_backfill_page`` plus ``updatedAtTimestamp``, ordered by ``(updatedAtTimestamp, id)`` from the cursor
+        ``(since, after_id)`` (a record sorts after it when its time is later, or equal and its id is greater; ``""``
+        takes every id at ``since``). Every record, keyed or not and live or trashed; a record with no numeric
+        ``updatedAtTimestamp`` is not on the record change index and is not answered. Read through that index, never a
+        scan of the org. Raises when the read fails."""
+
+    @abstractmethod
     async def get_records_by_parent(
         self,
         connector_id: str,

@@ -121,6 +121,7 @@ APPS_PINNED = {
     # fd71353785f0d8d455bc176e7f6273aa5a3a2c2b2cf0f2c64884ca271f6af5d4. They collide with main's own; 16 is above them all.
     16: "6840a2a5b69ae2ad7b48b7369e52c42a5f22c440fcb3754a01c499e536471e5b",  # + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
     17: "6a628f3866e0f6132c0ee794557d2ac9bb35a5977b81179774096584d49c13b5",  # + switchOffNoticePendingAt
+    18: "a18a7141db7c6413ebad6f7f821b32260c274ea56d8ad6da7937af9aebe35e18",  # + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom
 }
 
 

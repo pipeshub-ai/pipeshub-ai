@@ -11,7 +11,8 @@ inside its org:
 
 The backfill attaches the keys of every record stored before link keys existed, and turns each link record a
 connector kept under a message into the message's stored references, one page per org per tick. Budgets are per tick
-for the whole deployment. Never on the save path; never reads through the query side.
+for the whole deployment. Once an org's backfill is done, the same budget walks the windows a build without link writes
+left after it (``link_catchup``). Never on the save path; never reads through the query side.
 """
 
 from __future__ import annotations
@@ -27,6 +28,14 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import RecordRelations
 from app.connectors.core.base.data_processor import link_events
+from app.connectors.core.base.data_processor.link_catchup import (
+    BACKFILL_STARTED_AT,
+    CURSOR_KIND,
+    CatchUp,
+)
+from app.connectors.core.base.data_processor.link_catchup import (
+    marker_id as cursor_id,
+)
 from app.connectors.core.base.data_processor.link_phase2 import (
     MAX_MATERIALISE_BATCH,
     LinkRunner,
@@ -63,12 +72,6 @@ LINK_BACKFILL_PAGES_PER_TICK = 4
 LEASE_TTL_SECONDS = 5 * 60
 STARTUP_GRACE_SECONDS = 90.0
 _MAX_BACKOFF_MULTIPLIER = 8
-# The per-org backfill cursor lives in a link state object of this kind, never read as a holder.
-CURSOR_KIND = "cursor"
-
-
-def cursor_id(org_id: str) -> str:
-    return f"reconcile:{org_id}"
 
 
 @dataclass(frozen=True)
@@ -135,6 +138,7 @@ class LinkReconciler:
         # A real transaction for one backfill page: its facts and digests commit together.
         self.transaction = transaction
         self.runner = LinkRunner(provider, logger, clock=monotonic)
+        self.catch_up = CatchUp(provider, logger, self._backfill_page, clock_ms=clock_ms, monotonic=monotonic)
         # The org the last tick's backfill stopped in: the next tick starts after it.
         self._backfill_last_org: str | None = None
 
@@ -207,11 +211,20 @@ class LinkReconciler:
     async def backfill_org(self, org_id: str, *, pages: int = LINK_BACKFILL_PAGES_PER_TICK,
                            deadline: float | None = None) -> BackfillStep:
         """Key up to ``pages`` pages of the org's records, starting no page after ``deadline`` (the first excepted, so
-        a tick that reaches the org always moves it on). Inside ``for_org``."""
+        a tick that reaches the org always moves it on); once they are all keyed, walk the org's catch-up windows
+        with the same budget. Inside ``for_org``."""
         marker = await self.provider.get_document(cursor_id(org_id), "linkStates")
-        if marker and marker.get("linkKeysVersion") == LINK_KEYS_VERSION and marker.get("linkKeysBackfilledAt"):
-            return BackfillStep(done=True, pages=0)
-        after = (marker or {}).get("backfillAfter") if (marker or {}).get("linkKeysVersion") == LINK_KEYS_VERSION else None
+        current = bool(marker) and marker.get("linkKeysVersion") == LINK_KEYS_VERSION
+        if current and marker.get("linkKeysBackfilledAt"):
+            if not self.catch_up.owes(org_id, marker):
+                return BackfillStep(done=True, pages=0)
+            step = await self.catch_up.org_step(org_id, marker, pages=pages, deadline=deadline)
+            return BackfillStep(done=step.done, pages=step.pages)
+        after = marker.get("backfillAfter") if current else None
+        # A walk that starts again (no marker, or one for another key version) owns the marker's done mark and start time:
+        # the upserts below merge, so an older version's mark would end the new walk after its first page.
+        fresh = {} if current and marker.get(BACKFILL_STARTED_AT) is not None else {
+            BACKFILL_STARTED_AT: self.clock_ms(), "linkKeysBackfilledAt": None}
         for read in range(1, pages + 1):
             if read > 1 and deadline is not None and self.monotonic() >= deadline:
                 return BackfillStep(done=False, pages=read - 1)
@@ -221,7 +234,8 @@ class LinkReconciler:
                 after = str(rows[-1]["id"])
             done = len(rows or []) < LINK_BACKFILL_PAGE
             state = {"_key": cursor_id(org_id), "id": cursor_id(org_id), "orgId": org_id, "kind": CURSOR_KIND,
-                     "linkKeysVersion": LINK_KEYS_VERSION, "backfillAfter": after}
+                     "linkKeysVersion": LINK_KEYS_VERSION, "backfillAfter": after, **fresh}
+            fresh = {}
             if done:
                 state["linkKeysBackfilledAt"] = self.clock_ms()
             await self.provider.batch_upsert_nodes([state], "linkStates")

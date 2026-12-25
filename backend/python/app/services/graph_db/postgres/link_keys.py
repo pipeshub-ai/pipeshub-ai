@@ -13,6 +13,7 @@ was committed before the lock was granted.
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from app.core.org_context import system
@@ -31,6 +32,34 @@ if TYPE_CHECKING:
 _ADDRESS_MATCHED = ["url", "key"]
 # The vetted owed reads answer at most this many rows a call.
 MAX_OWED_PAGE = 10_000
+
+# The columns of a backfill or catch-up row and the holder they read; $1 is the org, $4 ``LINK_BACKFILL_HOLDER_URLS``.
+_BACKFILL_COLUMNS = """r.id, r.doc->>'webUrl' AS "webUrl",
+                r.doc->>'recordType' AS "recordType", (r.doc->>'isDependentNode')::boolean AS "isDependentNode",
+                (r.doc->>'isPlaceholder')::boolean AS "isPlaceholder", (r.doc->>'isDeleted')::boolean AS "isDeleted",
+                r.doc->>'linkKeysDigest' AS "linkKeysDigest", r.doc->>'linkRefsDigest' AS "linkRefsDigest",
+                h.id AS "holderId", h.doc->>'linkRefsDigest' AS "holderRefsDigest",
+                CASE WHEN h.id IS NOT NULL AND (h.doc->>'linkRefsDigest') IS NULL THEN ARRAY(
+                    SELECT l.doc->>'webUrl' FROM graph.edges c
+                    JOIN graph.nodes l ON l.org_id = $1 AND l.coll = 'records' AND l.id = c.to_id
+                    WHERE c.org_id = $1 AND c.coll = 'nodeRelations' AND c.from_coll = 'records' AND c.from_id = h.id
+                      AND c.to_coll = 'records' AND c.doc->>'relationshipType' = 'PARENT_CHILD'
+                      AND l.doc->>'recordType' = 'LINK' AND (l.doc->>'webUrl') IS NOT NULL
+                      AND (coalesce(l.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb
+                           OR (h.doc->'isDeleted' = 'true'::jsonb AND (l.doc->>'deleteBatchId') IS NOT NULL
+                               AND l.doc->>'deleteBatchId' = h.doc->>'deleteBatchId'))
+                    ORDER BY l.id LIMIT $4) END AS "holderUrls"
+"""
+_BACKFILL_HOLDER = """LEFT JOIN LATERAL (SELECT hn.id, hn.doc FROM graph.edges p
+                JOIN graph.nodes hn ON hn.org_id = $1 AND hn.coll = 'records' AND hn.id = p.from_id
+                WHERE r.doc->>'recordType' = 'LINK' AND p.org_id = $1 AND p.coll = 'nodeRelations' AND p.to_coll = 'records'
+                  AND p.to_id = r.id AND p.from_coll = 'records' AND p.doc->>'relationshipType' = 'PARENT_CHILD'
+                ORDER BY hn.id LIMIT 1) h ON true
+"""
+
+
+def _number(value: Decimal) -> int | float:
+    return int(value) if value == value.to_integral_value() else float(value)
 
 
 def _ref_ekey(relation: str, part: str) -> str:
@@ -388,27 +417,21 @@ class LinkKeysMixin:
             return await self._system_read(lambda tx: tx.fetch(sql, str(int(before_ms)), min(limit, MAX_OWED_PAGE)))
 
     async def link_backfill_page(self, org_id: str, after: str | None, limit: int) -> list[dict]:
-        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.link_backfill_page */ SELECT r.id, r.doc->>'webUrl' AS "webUrl",
-                r.doc->>'recordType' AS "recordType", (r.doc->>'isDependentNode')::boolean AS "isDependentNode",
-                (r.doc->>'isPlaceholder')::boolean AS "isPlaceholder", (r.doc->>'isDeleted')::boolean AS "isDeleted",
-                r.doc->>'linkKeysDigest' AS "linkKeysDigest", r.doc->>'linkRefsDigest' AS "linkRefsDigest",
-                h.id AS "holderId", h.doc->>'linkRefsDigest' AS "holderRefsDigest",
-                CASE WHEN h.id IS NOT NULL AND (h.doc->>'linkRefsDigest') IS NULL THEN ARRAY(
-                    SELECT l.doc->>'webUrl' FROM graph.edges c
-                    JOIN graph.nodes l ON l.org_id = $1 AND l.coll = 'records' AND l.id = c.to_id
-                    WHERE c.org_id = $1 AND c.coll = 'nodeRelations' AND c.from_coll = 'records' AND c.from_id = h.id
-                      AND c.to_coll = 'records' AND c.doc->>'relationshipType' = 'PARENT_CHILD'
-                      AND l.doc->>'recordType' = 'LINK' AND (l.doc->>'webUrl') IS NOT NULL
-                      AND (coalesce(l.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb
-                           OR (h.doc->'isDeleted' = 'true'::jsonb AND (l.doc->>'deleteBatchId') IS NOT NULL
-                               AND l.doc->>'deleteBatchId' = h.doc->>'deleteBatchId'))
-                    ORDER BY l.id LIMIT $4) END AS "holderUrls"
-            FROM graph.nodes r
-            LEFT JOIN LATERAL (SELECT hn.id, hn.doc FROM graph.edges p
-                JOIN graph.nodes hn ON hn.org_id = $1 AND hn.coll = 'records' AND hn.id = p.from_id
-                WHERE r.doc->>'recordType' = 'LINK' AND p.org_id = $1 AND p.coll = 'nodeRelations' AND p.to_coll = 'records'
-                  AND p.to_id = r.id AND p.from_coll = 'records' AND p.doc->>'relationshipType' = 'PARENT_CHILD'
-                ORDER BY hn.id LIMIT 1) h ON true
+        rows = await self._q(lambda tx: tx.fetch(f"""/* pipeshub:graph.link_backfill_page */ SELECT {_BACKFILL_COLUMNS}
+            FROM graph.nodes r {_BACKFILL_HOLDER}
             WHERE r.org_id = $1 AND r.coll = 'records' AND ($2::text IS NULL OR r.id > $2) ORDER BY r.id LIMIT $3""",
             org_id, after, limit, LINK_BACKFILL_HOLDER_URLS), None)
         return [dict(r) for r in rows]
+
+    async def link_catchup_page(self, org_id: str, connector_id: str, since: int | float, after_id: str,
+                                limit: int) -> list[dict]:
+        # The predicates and the order are those of ``nodes_record_change`` (graph_0038): the page is an index range.
+        rows = await self._q(lambda tx: tx.fetch(f"""/* pipeshub:graph.link_catchup_page */ SELECT {_BACKFILL_COLUMNS},
+                (r.doc->'updatedAtTimestamp')::numeric AS "updatedAtTimestamp"
+            FROM graph.nodes r {_BACKFILL_HOLDER}
+            WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2
+              AND jsonb_typeof(r.doc->'updatedAtTimestamp') = 'number'
+              AND (r.doc->'updatedAtTimestamp', r.id COLLATE ucs_basic) > (to_jsonb($3::numeric), $5::text COLLATE ucs_basic)
+            ORDER BY r.doc->>'connectorId', r.doc->'updatedAtTimestamp', r.id COLLATE ucs_basic LIMIT $6""",
+            org_id, connector_id, Decimal(str(since)), LINK_BACKFILL_HOLDER_URLS, after_id, limit), None)
+        return [{**r, "updatedAtTimestamp": _number(r["updatedAtTimestamp"])} for r in map(dict, rows)]
