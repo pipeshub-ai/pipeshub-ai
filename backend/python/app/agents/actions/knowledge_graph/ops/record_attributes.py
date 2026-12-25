@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
+from app.core.org_context import spawn_in_request
 from app.modules.attributes.coverage import INDEXED, CoverageStore
 from app.modules.attributes.definition import AttributeType
 from app.modules.record_index.catalog import (
@@ -130,7 +131,7 @@ class Catalog:
     async def _coverage_of(self, connector_id: str, deadline: float | None) -> Mapping[str, str]:
         task = self._coverage.get(connector_id)
         if task is None:
-            task = self._coverage[connector_id] = asyncio.ensure_future(self.load_coverage(connector_id))
+            task = self._coverage[connector_id] = spawn_in_request(self.load_coverage(connector_id))
         try:
             # Shielded: a waiter that times out must not cancel the read the others wait on.
             return await asyncio.wait_for(asyncio.shield(task), timeout=_read_limit(deadline))
@@ -158,7 +159,7 @@ class Catalog:
                         deadline: float | None) -> Sequence[AttributeDefinition]:
         task = self._scopes.get(scope)
         if task is None:
-            task = self._scopes[scope] = asyncio.ensure_future(load([scope]))
+            task = self._scopes[scope] = spawn_in_request(load([scope]))
         try:
             return await asyncio.wait_for(asyncio.shield(task), timeout=_read_limit(deadline))
         except Exception as exc:

@@ -1500,6 +1500,7 @@ class KnowledgeGraph:
             "today, today-7d, now-24h; past due is {\"field\": \"due\", \"to\": \"today-1d\"}), "
             "{\"field\": name, \"missing\": true|false}, "
             "{\"person\": {\"role\": role, \"name\": full name, email or \"me\"}}, "
+            "{\"person\": {\"role\": role, \"missing\": true}} (nobody holds it: unassigned), "
             "{\"organization\": {\"ids\": [...]}}, "
             "{\"linked_to\": {\"ids\": [record ids]}}, {\"entity\": {\"type\": ..., \"id\": ...}}, "
             + _added_conditions_text()

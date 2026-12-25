@@ -93,10 +93,17 @@ from app.modules.retrieval.record_query.model import (
     RecordQuery,
     RecordQueryResult,
     walk_conditions,
+    walks_to_parent,
 )
 from app.modules.retrieval.record_query.number_class import NumberClass
 from app.modules.retrieval.record_query.number_class import label as number_label
 from app.modules.retrieval.record_query.paging import NEWEST
+from app.modules.retrieval.record_query.policy import (
+    HIERARCHY_GUIDE,
+    ROLE_NOT_WRITTEN,
+    STOPPED_BEFORE_ANY_MSG,
+    TOP_GROUPS_CAPPED,
+)
 from app.modules.retrieval.record_query.recall import (
     MAX_POSSIBLE_SHOWN,
     RECALL_TOP_K,
@@ -288,6 +295,8 @@ def _resolve_ids(query: RecordQuery, state: ChatState) -> None:
         elif isinstance(cond, ExtensionCondition):
             ext = registry().conditions[cond.name]
             cond.value = ext.with_record_ids(cond.value, [shortener.resolve(i) for i in ext.record_ids(cond.value)])
+        elif walks_to_parent(cond):
+            cond.in_ = [shortener.resolve(i) for i in cond.in_ or ()]
 
 
 def _errors(exc: ValidationError) -> str:
@@ -408,8 +417,10 @@ async def execute_find_records(
         return False, LOOKUP_FAILED_MSG
     if by_id and not result.total:
         # An id whose records the user cannot read must read as an id that names nothing:
-        # "approximate" would say the scan stopped among its unreadable candidates.
+        # "approximate" would say the scan stopped among its unreadable candidates, and so would the stopped lines.
         result.approximate = False
+        result.stopped_before_any = False
+        result.page_stopped = False
     recall = None if _no_recall(query) else await finish_recall(
         state["graph_provider"], context, result, recall_task, correlation_id=qid,
         people_and_companies=policy.people_and_companies,
@@ -692,7 +703,8 @@ def _names_by_id(conditions: list[Any]) -> bool:
     """Whether the caller named a person, organisation, entity or linked record
     by id; a person given by name is resolved later, and only to someone shown."""
     by_id = (OrganizationCondition, EntityCondition, LinkCondition, ExtensionCondition)
-    return any((isinstance(c, PersonCondition) and c.person.ids) or isinstance(c, by_id) for c in conditions)
+    return any((isinstance(c, PersonCondition) and c.person.ids) or isinstance(c, by_id) or walks_to_parent(c)
+               for c in conditions)
 
 
 def _no_recall(query: RecordQuery) -> bool:
@@ -912,6 +924,15 @@ _APPROXIMATE_NOTE = {
                    "narrower condition such as a date window, a container or a person)"),
 }
 
+PAGE_STOPPED_MSG = (
+    "This page stopped at its time or size limit before it reached every match after it, so the list is not "
+    'finished: call again with the same arguments and cursor="{cursor}" to continue.'
+)
+PAGE_STOPPED_NO_CURSOR_MSG = (
+    "This page stopped at its time or size limit before it reached every match, so the list is not finished and "
+    "has no place to continue from; add a narrower condition such as a date window, a container or a person."
+)
+
 PARTIAL_ORDER_NOTE = (
     " (ordered among the records the scan read, so not necessarily the newest overall; a date window or another "
     "narrower condition gives the exact order)"
@@ -929,11 +950,15 @@ def render(
     cite_refs = cite_refs or {}
     named = attributes.label if attributes is not None else (lambda key: key)
     total = f"at least {result.total}" if result.approximate else str(result.total)
-    lines = [NO_MATCHES_MSG] if not result.total and not result.approximate else []
     exact = number_label(NumberClass.INCLUDES_EXTRACTED_VALUES if result.includes_extracted else NumberClass.EXACT)
-    lines += [f"Total: {total} matching records you can open" + (
-        _APPROXIMATE_NOTE[result.stopped or "limit"] if result.approximate else f" ({exact})"
-    )]
+    if result.stopped_before_any:
+        lines = [STOPPED_BEFORE_ANY_MSG]
+    else:
+        lines = [NO_MATCHES_MSG] if not result.total and not result.approximate and not result.not_exact else []
+        lines += [f"Total: {total} matching records you can open" + (
+            _APPROXIMATE_NOTE[result.stopped or "limit"] if result.approximate
+            else f" ({'; '.join(result.not_exact)})" if result.not_exact else f" ({exact})"
+        )]
     unsearchable = result.no_searchable_text
     if unsearchable and query.text is None:
         lines.append(NOT_SEARCHABLE_YET.format(n=unsearchable, m=total, why=_not_searchable_why(result)))
@@ -955,7 +980,7 @@ def render(
     if any(isinstance(c, MentionCondition) for c in query.where):
         lines.append(MENTIONS_NOTE)
     # A stopped scan saw only part of the matches: every figure from it is partial, not just the total.
-    kind = "approximate" if result.approximate else "exact"
+    kind = "approximate" if result.approximate else "not exact" if result.not_exact else "exact"
     lines += result.notes
     added = registry().aggregates.get(query.aggregate.op)
     if query.aggregate.op != "count":
@@ -966,21 +991,25 @@ def render(
             lines.append(f"Not in the {op}: {result.value_missing} matching records do not carry {name}.")
     if added is not None and result.extension_value is not None and result.total:
         lines += added.render(result.extension_value, kind, grouped=False)
-    if result.groups or result.unassigned:
+    if result.groups or result.unassigned or result.other:
         by = query.group_by
         label = (named(by.field) if by.field else None) or by.month or (
             "organization" if by.organization else (by.person_role or "person"))
         several = f", {LIST_GROUP_NOTE}" if by.field in LIST_FIELDS else ""
-        lines.append(f"Groups by {label} (top {len(result.groups)}, {kind} counts{several}):")
+        top = TOP_GROUPS_CAPPED if result.groups_capped else f"top {len(result.groups)}"
+        lines.append(f"Groups by {label} ({top}, {kind} counts{several}):")
         lines += [f"- {g.label}: {'at least ' if result.approximate else ''}{g.count}"
                   + (f", {query.aggregate.op} {_number(g.value)}" if g.value is not None else "") + f" ({kind})"
                   + "".join(f", {line}" for line in (added.render(g.extension_value, kind, grouped=True)
                                                      if added is not None and g.extension_value is not None else []))
-                  for g in [*result.groups, *result.unassigned]]
+                  for g in [*result.groups, *result.unassigned, *([result.other] if result.other else [])]]
     bound = attributes.definitions if attributes is not None else {}
     # Unknown: the value is not written yet (neither a match nor a miss). Lacking: the record holds none (a miss).
+    roles = {name: n for name, n in result.unknown.items() if name in ROLE_EDGES and name not in bound}
     not_known = {name: n for name, n in result.unknown.items()
-                 if name not in (NOT_CLASSIFIED, CLASSIFICATION_FAILED, NO_TEXT, STATE_CATEGORY) and name not in bound}
+                 if name not in (NOT_CLASSIFIED, CLASSIFICATION_FAILED, NO_TEXT, STATE_CATEGORY) and name not in bound
+                 and name not in roles}
+    lines += [ROLE_NOT_WRITTEN.format(n=n, role=name) for name, n in roles.items()]
     lacking = Counter(result.lacking)
     if result.unknown.get(STATE_CATEGORY):
         lacking[STATE_CATEGORY] += result.unknown[STATE_CATEGORY]
@@ -1023,6 +1052,8 @@ def render(
             f"Not counted: {result.unknown[CLASSIFICATION_FAILED]} records whose classification failed, so "
             "whether they match a topic, category or organisation condition is unknown; a reindex retries them."
         )
+    if query.asks_for_hierarchy:
+        lines.append(HIERARCHY_GUIDE)
     for name, values in result.described.items():
         lines.append(f"Values of {name} among the matches: " + (
             ", ".join(f"{g.key} ({g.count})" for g in values) or "none"))
@@ -1034,7 +1065,10 @@ def render(
         order = "" if query.sort == NEWEST else f", {query.sort}"
         # A stopped scan read only part of the matches, in no time order: its rows are ordered among those it read.
         partial = PARTIAL_ORDER_NOTE if result.approximate else ""
-        lines.append(f"Records {start + 1}-{start + len(result.rows)} of {total}{order}{partial}:")
+        # A continuation that stopped before deciding the rows ahead of its cursor does not know where it starts.
+        span = (f"Next {len(result.rows)} records after the cursor" if query.cursor and result.approximate
+                else f"Records {start + 1}-{start + len(result.rows)} of {total}")
+        lines.append(f"{span}{order}{partial}:")
         cited = [cite_refs[r["record_id"]] for r in result.rows if r.get("record_id") in cite_refs]
         if cited:
             lines.append(CITE_NOTE.format(ref=cited[0]))
@@ -1047,7 +1081,10 @@ def render(
             if shortener is not None and shown.get("record_id"):
                 shown["record_id"] = shortener.shorten_record_ids_in_text(shown["record_id"])
             lines.append("- " + json.dumps(shown, ensure_ascii=False, separators=(",", ":")))
-    if result.next_cursor:
+    if result.page_stopped:
+        lines.append(PAGE_STOPPED_MSG.format(cursor=result.next_cursor) if result.next_cursor
+                     else PAGE_STOPPED_NO_CURSOR_MSG)
+    elif result.next_cursor:
         lines.append(f'More records: call again with the same arguments and cursor="{result.next_cursor}".')
     if recall is not None:
         lines += _recall_lines(recall, possible or [], cite_refs, shortener, judged)
