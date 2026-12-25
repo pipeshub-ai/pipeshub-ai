@@ -814,6 +814,8 @@ interface PartEntry {
   type?: string;
   isFinal?: boolean;
   content?: unknown;
+  /** Which message added to the run this part shows (`IMessagePart.messageSeq`). */
+  messageSeq?: number;
   /** An answer a failed run gave before a message it then took (`IMessagePart.keptAnswer`). */
   keptAnswer?: boolean;
   answerHidden?: HiddenMarker;
