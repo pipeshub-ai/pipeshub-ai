@@ -10,6 +10,7 @@ EKS_SCRIPTS_ROOT runs the same cases against another checkout.
 import base64
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -1088,10 +1089,16 @@ class Bucket(EksCase):
     def test_the_recovery_window_is_not_promised_for_a_key_already_scheduled(self):
         out = subprocess.run(["bash", str(DEPLOY), "--help"], capture_output=True, text=True, timeout=60).stdout
         guide = (ROOT / "docs/deployment/aws-eks.md").read_text()
-        for text in (out, guide):
-            text = " ".join(text.split())
-            self.assertRegex(text, "for 30 days after the first --purge|for 30 days after the first `--purge`")
-            self.assertNotRegex(text, r"restore(d the key)? for 30 days[.;]")
+        promises = [
+            sentence
+            for text in (out, guide)
+            for sentence in re.split(r"(?<=[.;:]) ", " ".join(text.split()))
+            if "30 days" in sentence and re.search(r"restore", sentence)
+        ]
+        self.assertGreaterEqual(len(promises), 4, promises)
+        for sentence in promises:
+            with self.subTest(sentence=sentence):
+                self.assertRegex(sentence, "30 days after the first `?--purge")
         self.assertNotIn("deletes the key for good", guide)
         self.assertIn("secretsmanager:RestoreSecret", guide)
 
