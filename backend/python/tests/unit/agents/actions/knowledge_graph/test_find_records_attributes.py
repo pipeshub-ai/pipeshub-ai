@@ -23,6 +23,7 @@ from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.model import RecordQuery
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from app.utils.clock import use_clock, use_monotonic
 from tests.support.log_capture import assert_text_free, logged_line
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
@@ -305,6 +306,28 @@ async def test_a_key_still_being_read_is_shown_once_a_readable_record_names_it(w
     world["coverage"]["states"] = dict.fromkeys(DEFS, INDEXED) | {UNHELD.key: BUILDING}
     ok, text = await _find(world, where=[{"field": UNHELD.key, "in": ["Tier 2"]}], limit=0)
     assert ok and "Escalation team is not known yet" in text, text
+
+
+async def test_describe_and_the_value_hint_count_inside_the_turns_dates_and_visibility_does_not(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The summaries are counted over the question's matches, which keep to the turn's dates; a key is visible whatever
+    the dates, so the holder check reads the whole scope."""
+    window = {"source_updated_after_ms": NOW - 2}
+    world["state"][TURN_TIME_RANGE_STATE_KEY] = window
+    seen: list[tuple[tuple[str, ...], dict[str, int] | None, bool]] = []  # (describe, window, a visibility probe)
+    real = ra.run_record_query
+
+    async def spy(provider: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        seen.append((tuple(query.describe), query.turn_window, bool(kw.get("until_deadline"))))
+        return await real(provider, context, query, **kw)
+
+    monkeypatch.setattr(ra, "run_record_query", spy)
+    assert (await _find(world, where=[{"field": "priority", "in": ["HIGH"]}], describe=[POINTS]))[0]
+    assert (await _find(world, where=[{"field": SEVERITY, "in": ["Nope"]}]))[0]
+    summaries = {keys: w for keys, w, probe in seen if not probe}
+    assert summaries == {(POINTS,): window, (SEVERITY,): window}, seen
+    assert all(w is None for _, w, probe in seen if probe) and any(probe for *_, probe in seen), seen
 
 
 async def test_a_multi_select_matches_on_any_of_its_values(world: dict[str, Any]) -> None:

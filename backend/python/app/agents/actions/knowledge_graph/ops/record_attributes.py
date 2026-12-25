@@ -192,12 +192,15 @@ async def holders(
     state: ChatState, context: EntityAccessContext, catalog: Catalog, key: str, *,
     where: Sequence[Condition] = (), apps: Sequence[str] | None = None, anchor: TimeAnchor | None = None,
     scan_cap: int = SCAN_CAP, correlation_id: str = "", deadline: float | None = None, until_deadline: bool = False,
+    turn_window: Mapping[str, int] | None = None,
 ) -> Holders:
     """The records the asker can read that hold a value (or an unknown one) for ``key``, under ``where``: counted, with the
     top values or the range. ``deadline`` is the question's (``question_deadline``); ``until_deadline`` as
-    ``run_record_query``'s."""
+    ``run_record_query``'s. ``turn_window`` holds the count to the turn's dates, as the question's own total is; a
+    visibility check passes none, since a key is visible whatever the dates."""
     present = FieldCondition.model_validate({"field": key, "missing": False})
     query = RecordQuery.model_validate({"where": [*where, present], "describe": [key], "limit": 0})
+    query.hold_to_turn_window(turn_window)
     # Every key the conditions read is bound and the request's people policy holds, as for the main query: an unbound
     # key or a person condition evaluated over rows stripped of people matches nothing, and the holders read as none.
     result = await run_record_query(
@@ -380,7 +383,7 @@ async def describe_lines(
     scope = "matches" if query.where else "records you can open"
     held = dict(zip(wanted, await asyncio.gather(*(
         holders(state, context, catalog, k, where=query.where, apps=apps, anchor=anchor, correlation_id=correlation_id,
-                deadline=deadline)
+                deadline=deadline, turn_window=query.turn_window)
         for k in wanted
     )), strict=True))
     # A key named outright answers as binding it does: one no readable record holds reads as one that does not exist.
@@ -493,7 +496,7 @@ async def unmatched_value_lines(
     conds = [c for c in query.where if isinstance(c, FieldCondition) and c.attribute and c.in_]
     found = await asyncio.gather(*(
         holders(state, context, catalog, c.field, apps=apps, anchor=anchor, correlation_id=correlation_id,
-                deadline=deadline)
+                deadline=deadline, turn_window=query.turn_window)
         for c in conds
     ))
     lines = []
