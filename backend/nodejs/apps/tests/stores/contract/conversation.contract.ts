@@ -14,6 +14,7 @@ import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/con
 import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configuration_manager/services/migrations/agent_chats_out_of_projects.migration';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
 import { unverified, type CitationVerificationResult, type CitationVerificationWriter } from '../../../src/libs/repositories/citation-verification';
+import { withMemories } from '../../../src/modules/agent-harness/domain/sources-read';
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
 import { failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import { newReadable, redactMessagesFor, sourcesGivenBy, viewerOf, type ViewerMessage } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
@@ -3117,6 +3118,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
         orgId: org, recordId, mimeType: 'application/pdf', recordName: `${recordId}.pdf`, origin: 'UPLOAD', blockText: `block of ${recordId}`,
         connector: 'KB', sheetName: 'Salaries', topics: ['pay'], webUrl: `https://x.test/${recordId}`, blockNum: [4], pageNum: [2], ...over,
       });
+      const listed = (sourcesRead: unknown) => (sourcesRead === undefined ? {} : { sourcesRead });
       const world = async () => {
         const org = fx.newId(), user = fx.newId();
         const [gone, kept, copy] = await repo.createCitations([
@@ -3127,11 +3129,13 @@ export function describeConversationContract(fx: ConversationFixture): void {
         ]);
         const cites = (c: { _id: string }) => ({ citations: [{ citationId: c._id }] }) as Partial<NewMessage>;
         const s1 = await open(org, user);
-        const [citing, legacy, other] = await repo.appendMessages(s1._id, org, [
+        const [citing, legacy, other, remembered] = await repo.appendMessages(s1._id, org, [
           botMsg('cites gone', { ...cites(gone!), parts: toolParts('Carol earns 185k'), sourcesRead: { recordIds: ['gone'], complete: true } } as Partial<NewMessage>),
           // From before `sourcesRead`, beside a row citing the record: what its tools read is unknown.
           botMsg('older answer', { parts: toolParts('older text') }),
           botMsg('cites kept', { ...cites(kept!), parts: toolParts('Q3 grew 12%'), sourcesRead: { recordIds: ['kept'], complete: true } } as Partial<NewMessage>),
+          // A run that can't say what its tools read, and that a memory reached.
+          botMsg('remembered', { parts: toolParts('remembered text'), reasoning: [{ content: 'Carol is paid most' }], ...listed(withMemories(undefined)) } as unknown as Partial<NewMessage>),
         ]);
         const s2 = await open(org, user);
         const [reader] = await repo.appendMessages(s2._id, org, [
@@ -3141,14 +3145,14 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const [elsewhere] = await repo.appendMessages(s3._id, org, [botMsg('older, unrelated', { parts: toolParts('unrelated') })]);
         const fork = await open(org, user);
         const [forked] = await repo.appendMessages(fork._id, org, [botMsg('cites gone', { ...cites(copy!), parts: toolParts('Carol earns 185k') })]);
-        return { org, gone: gone!, kept: kept!, copy: copy!, s1, s2, s3, fork, citing: citing!, legacy: legacy!, other: other!, reader: reader!, elsewhere: elsewhere!, forked: forked! };
+        return { org, gone: gone!, kept: kept!, copy: copy!, s1, s2, s3, fork, citing: citing!, legacy: legacy!, other: other!, remembered: remembered!, reader: reader!, elsewhere: elsewhere!, forked: forked! };
       };
       const partsOf = async (sessionId: string, org: string, id: string) =>
         (await repo.listMessages(sessionId, { orgId: org })).map((r) => r.dto).find((m) => m._id === id)!.parts;
 
       it('keeps each citation of the record with its id and place and no text, fork copies included, and empties the tool results of the rows that cite or read it', async () => {
         const w = await world();
-        expect(await repo.redactRecordText(w.org, ['gone'])).to.deep.equal({ citations: 2, messages: 4 });
+        expect(await repo.redactRecordText(w.org, ['gone'])).to.deep.equal({ citations: 2, messages: 5 });
         for (const c of await repo.getCitations([w.gone._id, w.copy._id], w.org)) {
           expect(c.content).to.equal('');
           expect(c.chunkIndex).to.equal(1);
@@ -3159,6 +3163,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
         }
         expect(await partsOf(w.s1._id, w.org, w.citing._id)).to.deep.include.members(cleared);
         expect(await partsOf(w.s1._id, w.org, w.legacy._id)).to.deep.include.members(cleared);
+        expect(await partsOf(w.s1._id, w.org, w.remembered._id)).to.deep.include.members(cleared);
+        expect(JSON.stringify((await repo.listMessages(w.s1._id, { orgId: w.org })).map((r) => r.dto))).to.not.match(/remembered|paid most/);
         expect(await partsOf(w.s2._id, w.org, w.reader._id)).to.deep.include.members(cleared);
         expect(await partsOf(w.fork._id, w.org, w.forked._id)).to.deep.include.members(cleared);
         // An answer that used the record goes whole, one that also read a kept record included.

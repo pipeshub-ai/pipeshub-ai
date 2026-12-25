@@ -29,6 +29,7 @@ import { labelContentHash, labelStateOf } from '../../../../src/modules/enterpri
 import { configureVisibility, rememberAnswerClosures, resetVisibility, visibleRows, type ReaderRow } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { memoryClosureStore, type Row } from '../services/conversation/privacy/closure-world'
 import type { ChatSessionDto } from '../../../../src/libs/repositories/conversation/types'
+import { withMemories } from '../../../../src/modules/agent-harness/domain/sources-read'
 import { asRequestUser } from '../../../helpers/request-org-context'
 
 // As the fork route runs them: in the org of the request, which is the org each is given (the copy's, the source's).
@@ -161,7 +162,9 @@ describe('copySessionUpToMessage', () => {
     store.addMessage(source, { messageType: 'bot_response', content: 'cites', citations: [{ citationId: marked._id }], parts, sourcesRead: { recordIds: ['gone-1'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'read it', parts, sourcesRead: { recordIds: ['gone-1'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'other', parts, sourcesRead: { recordIds: ['kept'] } })
-    const last = store.addMessage(source, { messageType: 'bot_response', content: 'unknown', parts })
+    store.addMessage(source, { messageType: 'bot_response', content: 'unknown', parts })
+    // A run that can't say what it read, and that a memory reached.
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'remembered', parts, sourcesRead: withMemories(undefined) })
 
     const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
 

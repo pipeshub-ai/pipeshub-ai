@@ -1279,12 +1279,17 @@ const labelVerdicts = async <M extends ViewerMessage>(
     if (verdict !== null) out.set(m, verdict);
   };
   for (const m of rows) {
-    const row = m as { runId?: unknown; sourcesGiven?: unknown };
+    const row = m as {
+      copied?: unknown;
+      runId?: unknown;
+      sourcesGiven?: unknown;
+    };
     const reached = reachedByMemory(m);
-    // One whose lists were kept says so itself; only a harness run is given a memory.
+    // One whose lists were kept says so itself; only a harness run is given a memory. A copy names no run to ask.
     if (
       !reached &&
-      ((row.sourcesGiven ?? null) !== null || (row.runId ?? null) === null)
+      ((row.sourcesGiven != null && !readIsUnknown(m)) ||
+        (row.runId == null && !(row.copied === true && readIsUnknown(m))))
     )
       continue;
     const before = settled.get(idOfValue(m._id) ?? '');
@@ -3088,7 +3093,7 @@ const memoryGivers = async (
         sourcesGiven?: unknown;
       };
       if (reachedByMemory(m)) return true;
-      if (row.sourcesGiven != null) return false;
+      if (row.sourcesGiven != null && !readIsUnknown(m)) return false;
       if (row.runId == null) return row.copied === true || row.label != null;
       try {
         return (await memoryReached?.(orgId, row.runId)) !== false;
@@ -3441,6 +3446,18 @@ const WORDS: ReadonlySet<string> = new Set([
   'user_input',
   'context_compacted',
 ]);
+
+/**
+ * Whether an answer keeps no list of what its run read, so that nothing on it says whether a memory reached it. A bare
+ * error is the product's own words.
+ */
+const readIsUnknown = (row: object): boolean => {
+  const m = row as ViewerMessage & { sourcesRead?: unknown };
+  return (
+    (m.sourcesRead ?? null) === null &&
+    (m.messageType !== 'error' || (m.parts ?? []).length > 0)
+  );
+};
 
 /** Whether an answer's lists say a memory reached its run, or an answer it was given. */
 const listsSayMemory = (row: object): boolean => {

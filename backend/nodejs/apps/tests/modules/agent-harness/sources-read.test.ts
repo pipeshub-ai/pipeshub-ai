@@ -406,7 +406,10 @@ describe('sourcesRead: what a durable run read', () => {
       expect(transcripts).to.have.length(1);
       const [kept] = transcripts;
       const read = kept?.kind === 'answer' ? parseSourcesRead(kept.completion.sourcesRead) : undefined;
-      expect(await service.memoryReached(run.orgId, RUN_ID), 'as its journal says later').to.equal(read?.memories === true);
+      expect(await service.memoryReached(run.orgId, RUN_ID), 'as its journal says later').to.equal(
+        // A run that can't say what it read keeps no list to say it.
+        read === undefined ? extra.some((event) => event.type === 'x.pipeshub.memory.recalled') : read.memories === true,
+      );
       expect(await service.memoryReached(run.orgId, 'run-of-an-ordinary-chat'), 'not a run of this service').to.equal(false);
       const emptied = Object.assign(Object.create(service) as ExecutionService, { runEvents: async () => [] });
       expect(await emptied.memoryReached(run.orgId, RUN_ID), 'a run whose journal is gone').to.equal(true);
@@ -616,6 +619,18 @@ describe('sourcesRead: what a durable run read', () => {
       if (transcript.kind !== 'answer') throw new Error('expected an answer');
       expect(transcript.completion).to.not.have.property('parts');
       expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true, callsCounted: true });
+    });
+
+    it('a run that read nothing it can name keeps no list, though a memory reached it: its journal tells', async () => {
+      const recalled = workerEvent(
+        'x.pipeshub.memory.recalled',
+        { entries: [{ memoryId: 'm1', scope: 'user', kind: 'fact', label: { complete: true, sources: [], unnamedReads: false } }], chars: 10, truncated: false },
+        { critical: false },
+      );
+      // `ending` asks the run's journal.
+      const transcript = await ending([recalled], undefined, false);
+      if (transcript.kind !== 'answer') throw new Error('expected an answer');
+      expect(transcript.completion).to.not.have.property('sourcesRead');
     });
 
     it('a run whose call recorded nothing, and whose label is not whole, carries none', async () => {

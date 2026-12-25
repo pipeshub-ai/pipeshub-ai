@@ -111,6 +111,7 @@ import {
   namesARead,
   readNothingOf,
   sourcesReadOfRun,
+  withMemories,
   withAllNamed,
   withCallsCounted,
 } from '../domain/sources-read';
@@ -1692,11 +1693,7 @@ export class ExecutionService {
     const read =
       (label.memories?.length ?? 0) > 0 ||
       (await this.hasMemory(run.orgId, events, run.runId))
-        ? // Said also of a run that can't tell what it read.
-          {
-            ...(own ?? { recordIds: [], complete: false }),
-            memories: true as const,
-          }
+        ? withMemories(own)
         : own;
     const stored = read !== undefined ? { sourcesRead: read } : {};
     // Not known in full: nobody could be shown the kept answers, and a record's delete would not find them.

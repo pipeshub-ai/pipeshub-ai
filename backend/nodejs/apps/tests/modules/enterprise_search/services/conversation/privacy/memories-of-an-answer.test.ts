@@ -226,6 +226,50 @@ describe("another person's answer whose label names memories", () => {
       expect(await saidOf()).to.equal(true);
     });
 
+    describe("a run that can't say what it read, and so keeps no list of it", () => {
+      const failed = { messageType: 'error', parts: [{ type: 'text', content: SAID }], sourcesRead: undefined, sourcesGiven: none };
+      const seenBy = async (userId: string): Promise<string> => {
+        const [shown] = (await redactMessagesFor(appConfig, viewerOf(userId, ORG), [withoutLabel(rows.at(-1) as Fields)] as never[], () => DANA, { sessionId: CHAT })) as unknown as Fields[];
+        if (shown?.answerHidden !== undefined) expect(JSON.stringify(shown)).to.not.match(/launch|memor/i);
+        return (shown?.answerHidden as { reason: string } | undefined)?.reason ?? 'open';
+      };
+
+      it('its answer is never shown to another reader, and stays open to its asker', async () => {
+        for (const reached of [true, false]) {
+          turn({ complete: false, sources: [] }, { sourcesRead: undefined });
+          if (reached) given.add(String(rows.at(-1)?.runId));
+          expect(await last()).to.not.equal('open');
+          expect(reasons(await read(DANA)).at(-1), 'its asker').to.equal('open');
+        }
+      });
+
+      it('what its failure kept is told by its journal; unconfirmed while that is down', async () => {
+        turn({ complete: false, sources: [] }, failed);
+        expect(await seenBy(CAROL)).to.equal('open');
+        given.add(String(rows.at(-1)?.runId));
+        expect(await seenBy(CAROL)).to.equal('no_access');
+        expect(await seenBy(DANA), 'its asker').to.equal('open');
+        isDown = true;
+        expect(await seenBy(CAROL)).to.equal('access_check_unavailable');
+      });
+
+      it('a copy of its failure, which names no run to ask, is hidden from others; a bare error is not', async () => {
+        turn(undefined, { ...failed, runId: undefined, copied: true });
+        expect(await seenBy(CAROL)).to.equal('no_access');
+        expect(await seenBy(DANA), 'its owner').to.equal('open');
+        turn(undefined, { ...failed, runId: undefined, copied: true, content: 'Something went wrong.', parts: [] });
+        expect(await seenBy(CAROL)).to.equal('open');
+      });
+
+      it('tells the next answer, given its text', async () => {
+        turn({ complete: false, sources: [] }, { sourcesRead: undefined });
+        const saidOf = async (): Promise<unknown> => (await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows)).memories;
+        expect(await saidOf()).to.equal(undefined);
+        given.add(String(rows.at(-1)?.runId));
+        expect(await saidOf()).to.equal(true);
+      });
+    });
+
     it('is asked of no run whose lists were kept', async () => {
       turn(naming(), { sourcesRead: none });
       expect(await last()).to.equal('open');

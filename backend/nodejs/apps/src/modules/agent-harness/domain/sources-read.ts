@@ -390,6 +390,14 @@ export function madeWithin(value: unknown, limit: KnowledgeScope): boolean {
   );
 }
 
+/**
+ * `read`, of a run a memory reached. One that can't say what it read keeps no list, as ever: a list, even an empty one,
+ * says that a deleted record is not among what its tools returned. Its journal still tells of the memory.
+ */
+export const withMemories = (
+  read: SourcesRead | undefined,
+): SourcesRead | undefined => read && { ...read, memories: true };
+
 /** A stored or sent `sourcesRead`, checked; undefined when absent or malformed (the caller decides what that means). */
 export function parseSourcesRead(value: unknown): SourcesRead | undefined {
   if (!isObject(value) || !Array.isArray(value.recordIds)) return undefined;
