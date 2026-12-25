@@ -132,7 +132,8 @@ if [[ $EUID -ne 0 ]] && command -v docker >/dev/null 2>&1 && [[ -S /var/run/dock
    && command -v sudo >/dev/null 2>&1; then
   _docker=(sudo docker)
 fi
-_compose_version="$("${_docker[@]}" compose version --short </dev/null 2>/dev/null || true)"   # its stdin can be this script, piped in
+# stdin is this script under curl | bash, so the command must not read it
+_compose_version="$("${_docker[@]}" compose version --short </dev/null 2>/dev/null || true)"
 _compose_rc=0
 [[ -z "$_min_compose" ]] || semver_gte "$_compose_version" "$_min_compose" || _compose_rc=$?
 if [[ "$_compose_rc" -eq 1 ]]; then
