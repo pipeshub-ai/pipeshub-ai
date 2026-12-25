@@ -25,11 +25,12 @@ def _between(text: str, start: str, end: str) -> str:
 
 
 def downgrade() -> None:
-    # kernel_0024's wrapper and kernel_0026's _secure_rel, then the three policies off every org relation, then the two functions
+    # kernel_0024's wrapper and org_policy_violations and kernel_0026's _secure_rel, then the three policies off every org relation, then the two functions
     k24 = (_HERE / "0024_bootstrap_admin.sql").read_text()
     k26 = (_HERE / "0026_backup_read_rule.sql").read_text()
     cur = op.get_bind().connection.cursor()
     cur.execute(_between(k24, "DROP VIEW kernel.rls_violations;", "REVOKE ALL ON kernel.rls_violations FROM PUBLIC;"))
+    cur.execute(_between(k24, "CREATE OR REPLACE VIEW kernel.org_policy_violations", "   FROM cat;"))
     cur.execute(_between(k26, "CREATE OR REPLACE FUNCTION kernel._secure_rel", "END $$;"))
     cur.execute("""DO $$ DECLARE r regclass; BEGIN
   FOR r IN SELECT g.rel FROM kernel.rls_registry g WHERE g.class IN ('org', 'lineage')

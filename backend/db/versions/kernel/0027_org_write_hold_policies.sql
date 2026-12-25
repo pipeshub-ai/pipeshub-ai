@@ -101,8 +101,186 @@ END $$;
 SELECT count(*) FROM (SELECT kernel.apply_rls_partition(t.relid, g.rel) FROM kernel.rls_registry g,
   LATERAL (SELECT g.rel AS relid UNION SELECT relid FROM pg_partition_tree(g.rel)) t WHERE g.class IN ('org', 'lineage')) x;
 
--- kernel_0024's wrapper, with checks 04 and 119 accepting the hold policies where they have exactly their shape, check 143 requiring
--- them everywhere and check 144 the function's EXECUTE for every role.
+-- kernel_0024's org_policy_violations, with check 119 accepting the three hold policies where they have exactly their shape: a
+-- restrictive policy only narrows what the vetted role reaches. Any other policy for PUBLIC there is still reported.
+CREATE OR REPLACE VIEW kernel.org_policy_violations WITH (security_invoker = true) AS
+WITH RECURSIVE s AS (
+         SELECT settings.one,
+            settings.owner,
+            settings.migrate,
+            settings.app_group,
+            settings.jobs,
+            settings.role_prefix,
+            settings.vetted_prefix,
+            settings.backup,
+            settings.restore,
+            settings.ro,
+            settings.services,
+            settings.admins,
+            settings.extensions,
+            settings.org_id_pattern,
+            settings.importer
+           FROM kernel.settings
+        ), trusted AS (
+         SELECT r.oid
+           FROM pg_roles r,
+            s
+          WHERE ((r.rolname = s.owner) OR (r.rolname = s.migrate) OR (r.rolname = s.backup) OR (r.rolname = s.restore) OR (r.rolname ~~ (s.vetted_prefix || '%'::text)))
+        ), admin_roles AS (
+         SELECT r.oid
+           FROM pg_roles r,
+            s
+          WHERE (r.rolname = ANY (s.admins))
+        ), rall AS (
+         SELECT r.oid
+           FROM pg_roles r
+          WHERE ((NOT r.rolsuper) AND (r.rolname !~~ 'pg\_%'::text) AND (r.oid IS DISTINCT FROM kernel.bootstrap_admin()))
+        ), actors AS (
+         SELECT rall.oid
+           FROM rall
+          WHERE ((NOT (rall.oid IN ( SELECT trusted.oid
+                   FROM trusted))) AND (NOT (rall.oid IN ( SELECT admin_roles.oid
+                   FROM admin_roles))))
+        ), reach AS (
+         WITH RECURSIVE t(actor, role) AS (
+                 SELECT a.oid,
+                    a.oid
+                   FROM rall a
+                UNION
+                 SELECT t_1.actor,
+                    m.roleid
+                   FROM (t t_1
+                     JOIN pg_auth_members m ON ((m.member = t_1.role)))
+                )
+         SELECT t.actor,
+            t.role
+           FROM t
+        ), reach_roles AS (
+         SELECT DISTINCT reach.role AS oid
+           FROM reach
+          WHERE (reach.actor IN ( SELECT actors.oid
+                   FROM actors))
+        ), flagged AS (
+         SELECT r.rel AS root
+           FROM kernel.rls_registry r
+          WHERE r.vetted_org_policy
+        ), tree AS (
+         SELECT f.root,
+            f.root AS oid
+           FROM flagged f
+        UNION
+         SELECT f.root,
+            t.relid
+           FROM flagged f,
+            LATERAL pg_partition_tree(f.root) t(relid, parentrelid, isleaf, level)
+        ), pol AS (
+         SELECT p.polrelid AS oid,
+            p.polname AS name,
+            p.polcmd AS cmd,
+            p.polpermissive AS permissive,
+            pg_get_expr(p.polqual, p.polrelid) AS qual,
+            pg_get_expr(p.polwithcheck, p.polrelid) AS with_check,
+            ( SELECT array_agg(r.rolname ORDER BY r.rolname) AS array_agg
+                   FROM pg_roles r
+                  WHERE (r.oid = ANY (p.polroles))) AS roles,
+            (p.polroles = '{0}'::oid[]) AS public_role
+           FROM pg_policy p
+        ), tmpl AS (
+         SELECT policy_template.qual,
+            policy_template.with_check
+           FROM kernel.policy_template
+          WHERE (policy_template.name = 'org_scope'::text)
+        ), cat AS (
+         SELECT '118 pinned table has no per-org policy for the vetted writer role'::text AS rule,
+            (p.rel)::text AS object
+           FROM ( SELECT DISTINCT vetted_write_pins.rel
+                   FROM kernel.vetted_write_pins) p
+          WHERE (NOT (EXISTS ( SELECT 1
+                   FROM flagged f
+                  WHERE ((f.root)::oid = (p.rel)::oid))))
+        UNION ALL
+         SELECT '128 table of a schema that owns pinned relations does not require the per-org policy'::text AS text,
+            (r.rel)::text AS rel
+           FROM (kernel.rls_registry r
+             JOIN pg_class c ON ((c.oid = (r.rel)::oid)))
+          WHERE ((r.class = 'org'::text) AND r.vetted_write AND (NOT r.vetted_read) AND (NOT r.vetted_org_policy) AND (EXISTS ( SELECT 1
+                   FROM (kernel.vetted_write_pins p
+                     JOIN pg_class pc ON ((pc.oid = (p.rel)::oid)))
+                  WHERE (pc.relnamespace = c.relnamespace))))
+        UNION ALL
+         SELECT '119 vetted writer policy is not the per-org predicate on a table that requires it'::text AS text,
+            (t.oid)::text AS oid
+           FROM tree t,
+            s
+          WHERE (NOT (EXISTS ( SELECT 1
+                   FROM pol,
+                    tmpl
+                  WHERE ((pol.oid = (t.oid)::oid) AND (pol.name = 'vetted_write'::name) AND (pol.cmd = '*'::"char") AND pol.permissive AND (pol.qual = tmpl.qual) AND (pol.with_check = tmpl.with_check) AND (pol.roles = ARRAY[((s.vetted_prefix || (( SELECT n.nspname
+                           FROM (pg_class c
+                             JOIN pg_namespace n ON ((n.oid = c.relnamespace)))
+                          WHERE (c.oid = (t.root)::oid)))::text))::name])))))
+        UNION ALL
+         SELECT (((((('124 vetted role '::text || ((g.grantee)::regrole)::text) || ' holds '::text) || g.privilege_type) || ' on '::text) || ((g.oid)::regclass)::text) || ', which no pin needs'::text),
+            ((g.oid)::regclass)::text AS oid
+           FROM ( SELECT f.root,
+                    c.oid,
+                    a.grantee,
+                    a.privilege_type
+                   FROM (flagged f
+                     JOIN pg_class c ON ((c.oid = (f.root)::oid))),
+                    LATERAL aclexplode(c.relacl) a(grantor, grantee, privilege_type, is_grantable)) g,
+            s
+          WHERE ((g.grantee = (to_regrole((s.vetted_prefix || (( SELECT n.nspname
+                   FROM (pg_class c
+                     JOIN pg_namespace n ON ((n.oid = c.relnamespace)))
+                  WHERE (c.oid = (g.root)::oid)))::text)))::oid) AND (g.privilege_type = ANY (ARRAY['INSERT'::text, 'UPDATE'::text, 'DELETE'::text, 'TRUNCATE'::text])) AND (NOT (EXISTS ( SELECT 1
+                   FROM kernel.vetted_write_pins p
+                  WHERE (((p.rel)::oid = (g.root)::oid) AND (((g.privilege_type = 'INSERT'::text) AND (p.op = ANY (ARRAY['insert'::text, 'upsert'::text]))) OR ((g.privilege_type = 'UPDATE'::text) AND (p.op = ANY (ARRAY['update'::text, 'upsert'::text]))) OR ((g.privilege_type = 'DELETE'::text) AND (p.op = 'delete'::text))))))))
+        UNION ALL
+         SELECT (((('126 '::text ||
+                CASE
+                    WHEN (a.grantee = (0)::oid) THEN 'PUBLIC'::text
+                    ELSE ((a.grantee)::regrole)::text
+                END) || ' holds '::text) || a.privilege_type) || ' on a table that only its vetted functions may write'::text),
+            (t.oid)::text AS oid
+           FROM (tree t
+             JOIN pg_class c ON ((c.oid = (t.oid)::oid))),
+            LATERAL aclexplode(c.relacl) a(grantor, grantee, privilege_type, is_grantable)
+          WHERE ((a.privilege_type = ANY (ARRAY['INSERT'::text, 'UPDATE'::text, 'DELETE'::text, 'TRUNCATE'::text])) AND ((a.grantee = (0)::oid) OR (a.grantee IN ( SELECT reach_roles.oid
+                   FROM reach_roles))) AND (NOT (EXISTS ( SELECT 1
+                   FROM kernel.vetted_open_ops o
+                  WHERE (((o.rel)::oid = (t.root)::oid) AND (upper(o.op) = a.privilege_type))))))
+        UNION ALL
+         SELECT (((((('127 '::text ||
+                CASE
+                    WHEN (a.grantee = (0)::oid) THEN 'PUBLIC'::text
+                    ELSE ((a.grantee)::regrole)::text
+                END) || ' holds '::text) || a.privilege_type) || ' on column '::text) || (at.attname)::text) || ' of a table that only its vetted functions may write'::text),
+            (t.oid)::text AS oid
+           FROM (tree t
+             JOIN pg_attribute at ON (((at.attrelid = (t.oid)::oid) AND (at.attacl IS NOT NULL) AND (NOT at.attisdropped)))),
+            LATERAL aclexplode(at.attacl) a(grantor, grantee, privilege_type, is_grantable)
+          WHERE ((a.privilege_type = ANY (ARRAY['INSERT'::text, 'UPDATE'::text])) AND ((a.grantee = (0)::oid) OR (a.grantee IN ( SELECT reach_roles.oid
+                   FROM reach_roles))) AND (NOT (EXISTS ( SELECT 1
+                   FROM kernel.vetted_open_ops o
+                  WHERE (((o.rel)::oid = (t.root)::oid) AND (upper(o.op) = a.privilege_type))))))
+        UNION ALL
+         SELECT ('119 vetted role has another policy on a table that requires the per-org predicate: '::text || (pol.name)::text),
+            (t.oid)::text AS oid
+           FROM (tree t
+             JOIN pol ON ((pol.oid = (t.oid)::oid))),
+            s
+          WHERE ((pol.name <> 'vetted_write'::name) AND (pol.public_role OR (EXISTS ( SELECT 1
+                   FROM unnest(pol.roles) r(r)
+                  WHERE (r.r ~~ (s.vetted_prefix || '%'::text)))))
+            AND (NOT ((pol.name = ANY (ARRAY['org_hold_ins'::name, 'org_hold_upd'::name, 'org_hold_del'::name])) AND kernel._org_hold_policies_ok((t.oid)::regclass))))
+        )
+ SELECT rule,
+    object
+   FROM cat;
+
+-- kernel_0024's wrapper, with check 04 accepting the hold policies where they have exactly their shape, check 143 requiring them
+-- everywhere and check 144 the function's EXECUTE for every role.
 DROP VIEW kernel.rls_violations;
 CREATE VIEW kernel.rls_violations WITH (security_invoker = true) AS
 SELECT c.rule, c.object FROM kernel.rls_violations_core c
@@ -132,12 +310,8 @@ SELECT pv.rule, pv.object FROM kernel.person_violations pv
     AND NOT (pv.rule LIKE '89 vetted role % holds DELETE on a table without vetted_delete' AND pv.object IN (SELECT rel::text FROM kernel.vetted_write_pins WHERE op = 'delete'))
 UNION ALL
 SELECT rule, object FROM kernel.pin_violations
-UNION ALL -- 119 accepts the write hold's three, in exactly their shape: a restrictive policy only narrows what the vetted role reaches
+UNION ALL
 SELECT rule, object FROM kernel.org_policy_violations
-  WHERE NOT (rule IN ('119 vetted role has another policy on a table that requires the per-org predicate: org_hold_ins',
-                      '119 vetted role has another policy on a table that requires the per-org predicate: org_hold_upd',
-                      '119 vetted role has another policy on a table that requires the per-org predicate: org_hold_del')
-             AND kernel._org_hold_policies_ok(object::regclass))
 UNION ALL -- 140 a registered internal policy is gone, or its table is no longer internal
 SELECT '140 registered internal policy is missing: ' || ip.polname, ip.rel::text FROM kernel.internal_policies ip
   WHERE kernel._internal_policy_md5(ip.rel, ip.polname) IS NULL

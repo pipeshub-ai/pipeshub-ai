@@ -347,9 +347,12 @@ def test_check_119_accepts_only_the_exact_hold_policies_on_a_table_that_requires
         rel = "kg.analyze_requests"
         assert c.execute("SELECT kernel._org_hold_policies_ok(%s::regclass)", (rel,)).fetchone()[0] is True
         assert [v for v in violations(c) if v[1] == rel] == []
+        component = "SELECT rule FROM kernel.org_policy_violations WHERE object = %s"      # the view the vetted pin tests read alone
+        assert c.execute(component, (rel,)).fetchall() == []
         c.execute(f"CREATE POLICY org_hold_x ON {rel} USING (true) WITH CHECK (true)")
         found = violations(c)
         assert (R119 + "org_hold_x", rel) in found and ("04 unexpected policy org_hold_x", rel) in found, found
+        assert c.execute(component, (rel,)).fetchall() == [(R119 + "org_hold_x",)]
 
 
 # with the stored form that folds to one call per statement for a bound session, a body is asked once with no org by an unbound one
