@@ -495,8 +495,8 @@ def gate_opens_every_record(gated_apps: "Iterable[Mapping[str, Any]]", connector
                             exclude_app_ids: "Iterable[str]" = ()) -> list[str]:
     """Of the apps a user passes the gate of (``get_gated_apps``' docs), the ones among ``connector_ids`` that open
     every record of theirs to whoever passes it: a Collection, an app-level connector, or one whose ``accessLimit`` is
-    set (written app-level). ``check_access`` admits any record of those, whichever grant passed the gate, so
-    ``record_filter_readable`` reads them whole."""
+    set (written app-level). ``check_access`` may admit any record of those, whichever grant passed the gate, so
+    ``record_filter_readable`` reads them whole unless its enumeration's connector read listed them whole (``listed_whole``)."""
     wanted = {str(c) for c in connector_ids if c} - {str(a) for a in exclude_app_ids}
     out: set[str] = set()
     for app in gated_apps or ():
