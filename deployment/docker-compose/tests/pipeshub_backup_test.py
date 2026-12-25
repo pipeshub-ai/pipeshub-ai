@@ -905,6 +905,18 @@ class ReportingTest(Base):
         self.assertIn(str(b / "pgbackrest.env"), tail[1])
         self.assertIn("cp ", tail[1])
 
+    def test_the_command_for_a_file_not_restored_works_with_spaces_in_the_path(self):
+        (self.t / "custom settings").mkdir()
+        target = self.t / "custom settings/pg.env"
+        target.write_text("A=1\n")
+        with (self.dir / ".env").open("a") as f:
+            f.write(f"PGBACKREST_ENV_FILE={target}\n")
+        b = self.create()
+        target.write_text("B=2\n")
+        command = self.run_("restore", b, "--overwrite").stderr.strip().splitlines()[-1]
+        subprocess.run(["bash", "-c", command], check=True, capture_output=True, timeout=LIMIT)
+        self.assertEqual(target.read_text(), "A=1\n")
+
     def test_compose_folder_reached_through_a_link_still_gets_its_settings_back(self):
         (self.dir / "pgbackrest.env").write_text("A=1\n")
         b = self.create()
@@ -1094,6 +1106,59 @@ case "$*" in *etime=*) sleep 4; echo 00:10; exit 0 ;; esac
 exec /bin/ps "$@"
 """)
         self.assertEqual(self.hold(), 1)
+
+    def ps_without_start_times(self):
+        (self.t / "bin/ps").write_text("""#!/bin/sh
+case "$*" in *lstart=*) exit 1 ;; esac
+exec /bin/ps "$@"
+""")
+
+    def test_a_live_owner_without_a_start_time_keeps_the_lock(self):
+        pid = self.sleeper()
+        for record, blind in ((f"{pid}\n\n", False), (f"{pid}\nsome text\n", True), (f"{pid}\n\n", True)):
+            shutil.rmtree(self.upgrade_lock, ignore_errors=True)
+            self.upgrade_lock.mkdir()
+            (self.upgrade_lock / "owner").write_text(record)
+            if blind:
+                self.ps_without_start_times()
+            self.assertEqual(self.hold(), 1, (record, blind))
+            self.assertEqual((self.upgrade_lock / "owner").read_text(), record)
+
+    def test_without_start_times_a_later_process_with_the_pid_is_still_taken_over(self):
+        self.ps_without_start_times()
+        self.upgrade_lock.mkdir()
+        (self.upgrade_lock / "owner").write_text(f"{self.sleeper()}\n\n")
+        os.utime(self.upgrade_lock / "owner", (1_700_000_000, 1_700_000_000))
+        self.assertEqual(self.hold(), 0)
+
+    def test_an_empty_owner_is_being_written_until_it_is_old(self):
+        self.upgrade_lock.mkdir()
+        (self.upgrade_lock / "owner").write_text("")
+        self.assertEqual(self.hold(), 1)
+        self.assertEqual((self.upgrade_lock / "owner").read_text(), "")
+        then = time.time() - 300   # a power cut can leave it empty for good
+        os.utime(self.upgrade_lock / "owner", (then, then))
+        self.assertEqual(self.hold(), 0)
+
+    def test_create_waits_out_an_owner_that_is_still_empty(self):
+        self.lock.mkdir()
+        (self.lock / "owner").write_text("")
+        self.assertIn("another backup or restore is running", self.run_("create", rc=1).stderr)
+        then = time.time() - 300
+        os.utime(self.lock / "owner", (then, then))
+        self.run_("create")
+
+    def test_a_takeover_that_was_cut_short_says_what_to_remove(self):
+        self.dead_owner(self.upgrade_lock)
+        (self.upgrade_lock / "takeover").mkdir()
+        p = subprocess.run(["bash", str(self.updater), "--hold", str(os.getpid())], env=self.env, capture_output=True,
+                           text=True, timeout=LIMIT)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn(f"remove {self.upgrade_lock}", p.stderr)
+        shutil.rmtree(self.upgrade_lock)
+        self.dead_owner(self.lock)
+        (self.lock / "takeover").mkdir()
+        self.assertIn(f"remove {self.lock}", self.run_("create", rc=1).stderr)
 
     def test_a_run_removes_only_its_own_locks(self):
         hold = self.t / "hold"
@@ -1340,6 +1405,41 @@ class PostgresRepositoryTest(Base):
         self.assertIn("another PostgreSQL repository", err)
         self.assertNotIn(" stop", self.calls()[before:])
         self.assertNotIn("PG_OVERLAY", self.dotenv.read_text())
+
+    def external_after_the_restore(self, directory):
+        """The backup's .env names a settings file that was in the project then and points outside it now."""
+        (self.dir / directory).mkdir(exist_ok=True)
+        other = self.dir / directory / "other.env"
+        other.write_text("PGBACKREST_REPO1_TYPE=posix\n")
+        self.settings.write_text("PGBACKREST_REPO1_TYPE=posix\n")
+        saved = self.dotenv.read_text()
+        self.dotenv.write_text(saved + f"PGBACKREST_ENV_FILE={os.path.normpath(directory + '/other.env')}\n")
+        b = self.create()
+        self.dotenv.write_text(saved)
+        other.write_text("PGBACKREST_REPO1_TYPE=s3\n")
+        return b, saved
+
+    def test_a_repository_that_the_restored_config_would_use_is_checked(self):
+        b, saved = self.external_after_the_restore("conf")   # restore does not write this file
+        before = len(self.calls())
+        err = self.run_("restore", b, "--overwrite", rc=1).stderr
+        self.assertIn("--force-pg-archive", err)
+        self.assertNotIn(" stop", self.calls()[before:])
+        self.assertEqual(self.dotenv.read_text(), saved)
+
+    def test_a_settings_file_that_restore_replaces_is_judged_by_what_it_will_hold(self):
+        b, _ = self.external_after_the_restore(".")   # restore puts the backup's copy back here
+        self.run_("restore", b, "--overwrite")
+        self.assertIn("posix", (self.dir / "other.env").read_text())
+
+
+class HelperImageTest(Base):
+    def test_the_helper_image_is_not_the_apps_identity(self):
+        b = self.create(PIPESHUB_BACKUP_IMAGE="tools/helper:1")
+        self.assertIn("app_image=stub/app:1.0\n", (b / "manifest.txt").read_text())
+        self.run_("restore", b, "--overwrite")   # made with the override, restored without it
+        self.assertIn("image inspect", self.calls())
+        self.assertNotIn("tools/helper:1", "".join(x for x in self.calls().splitlines(True) if x.startswith("image ")))
 
 
 class ConcurrentWriterTest(Base):
