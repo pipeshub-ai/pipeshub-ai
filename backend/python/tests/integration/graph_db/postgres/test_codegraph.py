@@ -90,6 +90,7 @@ CALLS = [
     ("get_switch_pointers", (None, 10)), ("get_revision_pointers", (None, 10)), ("stage_states_unheld_revisions", (["v"],)),
     ("stage_states_delete_unheld_revisions", ([("v", "1")],)),
     ("stage_state_followers_cas", ("s",)), ("stage_states_followers_due", (1, 10)),
+    ("get_code_file_ids", ("o", "g1")), ("_records_of_repository", ("SELECT 1", "g1")),
 ]
 SWEEPS = {"get_switch_pointers", "get_revision_pointers", "stage_states_stale", "stage_states_unheld_revisions", "stage_states_delete_unheld_revisions",
           "backfill_block_name_folded", "backfill_code_path_scope", "code_path_scope_pending", "stage_states_followers_due"}
