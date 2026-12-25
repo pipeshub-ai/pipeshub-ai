@@ -3387,9 +3387,7 @@ async function regenerateAnswersInternal(
     // back, and they would read as the new owner's. Null for an older copy, which doesn't say whose words it holds.
     const askedBy = String(existingConversation.userId);
     const authorOf = (row: IMessage): string | null =>
-      row.metadata?.partAuthorId ??
-      saidByOf(row, askedBy) ??
-      null;
+      row.metadata?.partAuthorId ?? saidByOf(row, askedBy) ?? null;
     const saveEditedQuestion = async (): Promise<void> => {
       if (!existingConversation) return;
       if (!editedQuery) {

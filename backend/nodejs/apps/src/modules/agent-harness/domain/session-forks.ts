@@ -151,6 +151,20 @@ function withPartAuthor(
 }
 
 /**
+ * Who said a source message; undefined: not known. A copied question's sender can be whoever copied it (`authorUserId`
+ * of a card's answer), so only its recorded author says it; a copy that names nobody does not say whose it is.
+ */
+const saidByOf = (
+  message: ForkSourceMessage,
+  ownerId: string,
+): string | undefined =>
+  message.copied === true
+    ? message.messageType === 'user_query'
+      ? undefined
+      : (message.senderId ?? undefined)
+    : (message.senderId ?? ownerId);
+
+/**
  * The fork's transcript before its citations and artifacts are checked: the
  * forker's own questions and answers with only the fields a copy keeps, and
  * one stub pair for each run of someone else's messages.
@@ -180,7 +194,7 @@ export function forkTranscript(
       citations: message.citations,
       fields: withPartAuthor(
         withPeopleOfSenderOnly(message, forkerId, ownerId),
-        message.senderId ?? (message.copied === true ? undefined : ownerId),
+        saidByOf(message, ownerId),
       ),
       foreignTurn: false,
       ...(own(message) ? {} : { passed: true }),
