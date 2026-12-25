@@ -48,11 +48,10 @@ class TestNeo4j:
         assert rows == [ROW]
 
     def test_flag_is_indexed(self) -> None:
-        statements = _neo4j([])._generate_performance_indexes()
-        assert any(
-            "FOR (n:Record) ON (n.duplicateReconcilePending, n.duplicateReconcileDueAt)" in s
-            for s in statements
-        )
+        """On the flag alone: the sweep reads a missing due time as 0, and an index on both properties holds no such record,
+        so Neo4j would not use it. The plan is checked in tests/integration/graph_db/test_index_diet_neo4j.py."""
+        statements = _neo4j([])._generate_replacement_indexes()
+        assert any("FOR (n:Record) ON (n.duplicateReconcilePending)" in s for s in statements)
 
 
 class TestArango:

@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# Run by pg-restore.sh in a one-off pg-backup container (program on stdin) before anything is restored:
+# Run by pg-restore.sh in a one-off pg-restore-copy container (program on stdin) before anything is restored:
 #   perl - time|lsn <target> [<backup label>] [<timeline>]
 # Exits 4, naming the latest reachable point and the backup to restore it from, when the WAL in the pgBackRest repository cannot carry
 # recovery from the backup pgBackRest would pick to the target. Recovery "will shut down with a fatal error" when "archive recovery

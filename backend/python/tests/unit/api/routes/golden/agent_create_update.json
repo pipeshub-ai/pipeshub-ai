@@ -2119,6 +2119,35 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1",
+      "c2",
+      "g1"
+     ]
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "begin_transaction",
     [
      "<collections>"
@@ -2600,6 +2629,17 @@
     {}
    ],
    [
+    "get_nodes_by_field_in",
+    [
+     "agentSkills",
+     "_key",
+     [
+      "org-1_mine"
+     ]
+    ],
+    {}
+   ],
+   [
     "ensure_nodes",
     [
      [
@@ -3060,6 +3100,33 @@
     "get_user_by_user_id",
     [
      "u-bob"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-bob",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-bob",
+     "org-1",
+     [
+      "c1"
+     ]
     ],
     {}
    ],
@@ -4440,6 +4507,33 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "begin_transaction",
     [
      "<collections>"
@@ -4837,6 +4931,33 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "begin_transaction",
     [
      "<collections>"
@@ -5086,6 +5207,33 @@
     "get_user_by_user_id",
     [
      "u-alice"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
     ],
     {}
    ],
@@ -7999,6 +8147,33 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c9"
+     ]
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "batch_create_edges",
     [
      [
@@ -8438,6 +8613,17 @@
       "agentKey": "private",
       "orgId": "org-1"
      }
+    ],
+    {}
+   ],
+   [
+    "get_nodes_by_field_in",
+    [
+     "agentSkills",
+     "_key",
+     [
+      "org-1_mine"
+     ]
     ],
     {}
    ],
@@ -9373,6 +9559,33 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -9651,6 +9864,33 @@
     [
      "private",
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
     ],
     {}
    ],
@@ -9974,6 +10214,34 @@
     [
      "private",
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1",
+      "c2"
+     ]
     ],
     {}
    ],
@@ -14929,6 +15197,17 @@
       "agentKey": "private",
       "orgId": "org-1"
      }
+    ],
+    {}
+   ],
+   [
+    "get_nodes_by_field_in",
+    [
+     "agentSkills",
+     "_key",
+     [
+      "org-1_mine"
+     ]
     ],
     {}
    ],

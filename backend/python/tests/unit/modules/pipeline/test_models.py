@@ -96,7 +96,7 @@ class TestStageJob:
 
 class TestStageState:
     def test_is_built_from_a_job_and_replays_it(self) -> None:
-        job = _job(force=True)
+        job = _job(force=True, force_id="request-1")
         state = StageState.from_job(job, ProgressStatus.QUEUED, now_ms=10)
         assert state.key == job.state_key
         assert state.status is ProgressStatus.QUEUED
@@ -119,10 +119,14 @@ class TestStageStatePatch:
         assert StageStatePatch(finished_at_ms=5).fields() == {"finishedAtMs": 5}
 
     def test_dispatch_patch_carries_the_new_envelope_and_clears_reason(self) -> None:
-        fields = StageStatePatch.dispatch(_job(force=True)).fields()
-        assert fields["force"] is True
+        fields = StageStatePatch.dispatch(_job(force=True, force_id="request-1")).fields()
+        assert (fields["force"], fields["forceId"]) == (True, "request-1")
         assert fields["recordIds"] == ["rec-1", "rec-2"]
         assert fields["reason"] is None
+
+    def test_an_ordinary_dispatch_takes_a_forced_request_off_the_claim_and_leaves_what_was_answered(self) -> None:
+        fields = StageStatePatch.dispatch(_job()).fields()
+        assert (fields["force"], fields["forceId"]) == (False, None) and "forceAnswered" not in fields
 
 
 class TestRecordView:

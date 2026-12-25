@@ -1,4 +1,5 @@
 import { UserCredentials } from '../../../modules/auth/schema/userCredentials.schema';
+import { ValidationError } from '../../errors/validation.error';
 import { toPlain } from '../plain';
 import type { CredentialDto, CredentialRepository } from './types';
 
@@ -153,14 +154,40 @@ export class MongoCredentialRepository implements CredentialRepository {
     orgId: string;
     hashedPassword: string;
     ipAddress: string | undefined;
-  }): Promise<void> {
-    await new UserCredentials({
-      userId: input.userId,
-      orgId: input.orgId,
-      isDeleted: false,
-      hashedPassword: input.hashedPassword,
-      ipAddress: input.ipAddress,
-    }).save();
+  }): Promise<'created' | 'existing'> {
+    // updateOne skips the schema's `required` check, which the create used to get from save().
+    if (input.ipAddress === undefined || input.ipAddress === '')
+      throw new ValidationError('ipAddress is required', []);
+    // Written only when the account has no credential row. There is no unique index on (userId, orgId): two
+    // simultaneous upserts for the same account could both insert, which a create cannot cause (its account id is
+    // new); a unique index is a follow-up.
+    const inserted = await UserCredentials.updateOne(
+      { userId: input.userId, orgId: input.orgId },
+      {
+        $setOnInsert: {
+          userId: input.userId,
+          orgId: input.orgId,
+          isDeleted: false,
+          hashedPassword: input.hashedPassword,
+          ipAddress: input.ipAddress,
+        },
+      },
+      { upsert: true },
+    );
+    if (inserted.upsertedCount > 0) return 'created';
+    // A row with no password (a sign-in code anyone can request for the address) takes this one, with this
+    // request's address; otherwise a public code request made just after the account was saved would make its
+    // create fail. `null` also matches a row that has no hashedPassword field.
+    const filled = await UserCredentials.updateOne(
+      { userId: input.userId, orgId: input.orgId, hashedPassword: null },
+      {
+        $set: {
+          hashedPassword: input.hashedPassword,
+          ipAddress: input.ipAddress,
+        },
+      },
+    );
+    return filled.modifiedCount > 0 ? 'created' : 'existing';
   }
 
   async touchOnRefresh(

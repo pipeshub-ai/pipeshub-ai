@@ -51,6 +51,7 @@ import { canConvertToServiceAgent, getAgentBuilderPermissions, isOrgShareLocked 
 import { selectRefreshedIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { useUserPermission, agentBuilderExtension } from '@/config';
 import { toast } from '@/lib/store/toast-store';
+import { AgentToolConfirmationBanner } from './components/agent-tool-confirmation-banner';
 import { fieldErrorsOf, getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { AGENT_NAME_MAX_LENGTH } from '@/app/(main)/agents/agent-name-rules';
 import {
@@ -1299,6 +1300,10 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           <Box px="4" py="3" style={{ flexShrink: 0, borderBottom: '1px solid var(--olive-3)', background: 'var(--olive-1)' }}>
             <ImportNeedsChoice result={importResult} configuredModels={availableModels} onChoose={() => setSidebarOpen(true)} onClose={closeImportResult} />
           </Box>
+        ) : null}
+
+        {editingKey && loadedAgent && isServiceAccount ? (
+          <AgentToolConfirmationBanner agentKey={editingKey} isAdmin={isAdmin} />
         ) : null}
 
         {((loadedAgent && !canPersist) || error || banner || success || showDeprecatedBanner || saveBlockedByEmptyMcpServers) && (

@@ -37,6 +37,12 @@ from app.services.base_client import (
 from app.services.llm_gateway import remote_usage
 from app.services.llm_gateway.gateway import current_job_trace
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
+from app.services.model_identity.errors import (
+    MODEL_ACCESS_DENIED_CODE,
+    GatewayPolicyError,
+    GatewayPolicyKind,
+    note_remote_refusal,
+)
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.llm import (
     LLMNotConfiguredError,
@@ -154,6 +160,10 @@ class ExtractionClient(BaseServiceClient):
                 raise ExtractionContentFilteredError
             if body.get("error_code") == BUDGET_REFUSED_CODE:
                 raise ExtractionBudgetRefusedError(message=error_msg)
+            if body.get("error_code") == MODEL_ACCESS_DENIED_CODE:
+                # Refused in the service, so this stage's watcher never saw it: without it the job retries a call the
+                # key is not allowed to make.
+                note_remote_refusal(GatewayPolicyError(GatewayPolicyKind.MODEL_ACCESS, status=403))
             raise ExtractionClientError(message=error_msg)
 
         classification_dict = body.get("classification")

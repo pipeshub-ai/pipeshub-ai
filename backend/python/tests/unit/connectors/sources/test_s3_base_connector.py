@@ -34,6 +34,8 @@ from app.connectors.sources.s3.base_connector import (
 from app.connectors.sources.s3.connector import S3Connector
 from app.models.entities import FileRecord, Record, RecordType, User
 from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 
 
 # ---------------------------------------------------------------------------
@@ -303,6 +305,14 @@ class TestCreateRecordGroupsForBuckets:
         s3_connector.scope = ConnectorScope.TEAM.value
         await s3_connector._create_record_groups_for_buckets([None, "bucket1"])
         s3_connector.data_entities_processor.on_new_record_groups.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_bucket_group_hides_its_console_link(self, s3_connector) -> None:
+        s3_connector.scope = ConnectorScope.TEAM.value
+        await s3_connector._create_record_groups_for_buckets(["bucket1"])
+        [(group, _permissions)] = s3_connector.data_entities_processor.on_new_record_groups.await_args.args[0]
+        assert group.web_url and group.hide_weburl is True
+        assert group.to_arango_base_record_group()["hideWeburl"] is True
 
     @pytest.mark.asyncio
     async def test_personal_scope_user_lookup_fails(self, s3_connector):
@@ -1060,6 +1070,35 @@ class TestSyncBucket:
         await s3_connector._sync_bucket("mybucket")
 
     @pytest.mark.asyncio
+    async def test_pages_are_debug_and_the_bucket_gets_one_summary(self, s3_connector, caplog) -> None:
+        s3_connector.logger = logging.getLogger("test.s3.bucket_summary")
+        caplog.set_level(logging.DEBUG, logger="test.s3.bucket_summary")
+        s3_connector.scope = ConnectorScope.TEAM.value
+        s3_connector.data_source = MagicMock()
+        pages = [
+            _make_response(True, {
+                "Contents": [{"Key": "f1.txt", "LastModified": datetime.now(timezone.utc), "ETag": '"a"', "Size": 10}],
+                "IsTruncated": True,
+                "NextContinuationToken": "token-2",
+            }),
+            _make_response(True, {
+                "Contents": [{"Key": "f2.txt", "LastModified": datetime.now(timezone.utc), "ETag": '"b"', "Size": 20}],
+                "IsTruncated": False,
+            }),
+        ]
+        s3_connector.data_source.list_objects_v2 = AsyncMock(side_effect=pages)
+        s3_connector.record_sync_point = MagicMock()
+        s3_connector.record_sync_point.read_sync_point = AsyncMock(return_value=None)
+        s3_connector.record_sync_point.update_sync_point = AsyncMock()
+
+        await s3_connector._sync_bucket("mybucket")
+
+        pages_logged = [r for r in caplog.records if r.getMessage().startswith("Processing 1 objects from bucket mybucket")]
+        assert [r.levelno for r in pages_logged] == [logging.DEBUG, logging.DEBUG]
+        fields = log_record_fields(logged_line(caplog.records, logging.INFO, "Listed the bucket"))
+        assert (fields["bucket"], fields["records_listed"], fields["complete"]) == ("mybucket", 2, True)
+
+    @pytest.mark.asyncio
     async def test_extension_filter(self, s3_connector):
         from app.connectors.core.registry.filters import Filter, FilterCollection, FilterType
         s3_connector.scope = ConnectorScope.TEAM.value
@@ -1432,7 +1471,8 @@ class TestRunIncrementalSync:
         s3_connector.notify = AsyncMock()
         s3_connector._sync_buckets = AsyncMock()
 
-        with pytest.raises(ConnectionError, match="AccessDenied"):
+        # The source is named by its type ("S3"), not by the enum member ("Connectors.S3"): the run's reason shows it.
+        with pytest.raises(ConnectionError, match=rf"^Failed to list {s3_connector.connector_name.value} buckets \(AccessDenied"):
             await s3_connector.run_incremental_sync()
 
         notice = s3_connector.notify.await_args.kwargs

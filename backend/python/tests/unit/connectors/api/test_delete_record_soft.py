@@ -18,6 +18,7 @@ def _graph(result: dict, origin: str = OriginTypes.UPLOAD.value, **record: str) 
     graph = AsyncMock()
     # The route deletes KB uploads only; a synced record is refused before this point.
     InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin=origin, **record).serve(graph)
+    graph.get_user_kb_permission = AsyncMock(return_value="WRITER")
     graph.delete_record = AsyncMock(return_value=result)
     return graph
 

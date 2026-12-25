@@ -1,5 +1,7 @@
 """GmailSyncHealth decides a run's outcome; GmailNotices what a person is told."""
 
+import logging
+
 import pytest
 from _gmail_errors_fixtures import http_error
 from google.auth.exceptions import RefreshError
@@ -92,3 +94,9 @@ async def test_gmail_turned_off_is_counted_not_named() -> None:
     gmail, sent = notices(workspace=True)
     await gmail.report(health)
     assert len(sent.notices) == 1 and "2 people" in sent.notices[0]["message"]
+
+
+def test_linked_drive_files_that_cannot_be_opened_are_reported_once_per_run() -> None:
+    health = GmailSyncHealth()
+    assert [health.drive_skip_level() for _ in range(3)] == [logging.INFO, logging.DEBUG, logging.DEBUG]
+    assert GmailSyncHealth().drive_skip_level() == logging.INFO  # the next run says it again

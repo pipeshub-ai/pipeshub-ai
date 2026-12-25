@@ -23,6 +23,21 @@ const activeErrorToasts = new Map<string, string>();
 
 const BUSY_STATUSES = new Set([429, 503, 504]);
 
+/**
+ * Why an MCP server or its sign-in provider failed. The API answers these 400, not 502, so that no proxy
+ * replaces the reason; the reader's request was not what was wrong.
+ */
+const CONNECTED_SERVICE_REASONS = new Set([
+  'unreachable',
+  'timeout',
+  'refused',
+  'error',
+  'auth_expired',
+  'dcr_failed',
+  'sign_in_address_invalid',
+  'pkce_unsupported',
+]);
+
 const ERROR_TOAST_MAP: Record<ErrorType, ErrorToastConfig | null> = {
   [ErrorType.AUTHENTICATION_ERROR]: null, // Handled by redirect
   [ErrorType.REQUEST_CANCELLED]: null, // Abort/superseded request — not user-actionable
@@ -53,11 +68,14 @@ export function showErrorToast(error: ProcessedError, deferred = false): void {
   // A stored setting that cannot be read is not busy: retrying never helps, so it is not "try again shortly".
   const unreadable = getStoredSettingsErrorKind(error) === 'unreadable';
   const busy = !unreadable && BUSY_STATUSES.has(error.statusCode ?? 0);
+  const connectedService =
+    (error.statusCode === 502 && Boolean(error.requestId)) ||
+    (error.statusCode === 400 && CONNECTED_SERVICE_REASONS.has(error.reasonCode ?? ''));
   const titleKey = unreadable
     ? 'settingsUnreadable'
     : busy
     ? 'serverBusy'
-    : error.statusCode === 502 && error.requestId
+    : connectedService
       ? 'connectedServiceProblem'
       : config.titleKey;
   // The server's words when they were written for a reader; otherwise our

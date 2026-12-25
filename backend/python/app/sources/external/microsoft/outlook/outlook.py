@@ -586,9 +586,9 @@ class OutlookCalendarContactsDataSource:
         continuation_url = saved_delta_link
         is_first_request = True
 
-        logger.info(f"Starting delta fetch for user {user_id}, folder {mailFolder_id}")
+        logger.debug(f"Starting delta fetch for user {user_id}, folder {mailFolder_id}")
         if saved_delta_link:
-            logger.info("Using saved delta link for incremental sync")
+            logger.debug("Using saved delta link for incremental sync")
 
         while True:
             # On first request without saved delta, use initial params
@@ -616,7 +616,7 @@ class OutlookCalendarContactsDataSource:
             # Collect messages from this page - response.data is MessageCollectionResponse
             messages = response.data.value if response.data.value else []
             all_messages.extend(messages)
-            logger.info(f"Retrieved {len(messages)} messages in this page (total so far: {len(all_messages)})")
+            logger.debug(f"Retrieved {len(messages)} messages in this page (total so far: {len(all_messages)})")
 
             # Check for next page or completion
             next_link = response.data.odata_next_link if response.data.odata_next_link else None
@@ -624,12 +624,12 @@ class OutlookCalendarContactsDataSource:
 
             if next_link:
                 # More pages available
-                logger.info("nextLink found, fetching next page...")
+                logger.debug("nextLink found, fetching next page...")
                 continuation_url = next_link
                 continue
             elif delta_link:
                 # Sync complete - save this for next round
-                logger.info(f"Delta sync complete. Total messages: {len(all_messages)}")
+                logger.debug(f"Delta sync complete. Total messages: {len(all_messages)}")
                 return all_messages, delta_link
             else:
                 raise Exception("Response missing both odata_next_link and odata_delta_link")
@@ -661,9 +661,9 @@ class OutlookCalendarContactsDataSource:
         continuation_url = saved_delta_link
         is_first_request = True
 
-        logger.info(f"Starting delta fetch for /me folder {mailFolder_id}")
+        logger.debug(f"Starting delta fetch for /me folder {mailFolder_id}")
         if saved_delta_link:
-            logger.info("Using saved delta link for incremental sync")
+            logger.debug("Using saved delta link for incremental sync")
 
         while True:
             # On first request without saved delta, use initial params
@@ -689,7 +689,7 @@ class OutlookCalendarContactsDataSource:
             # Collect messages from this page - response.data is MessageCollectionResponse
             messages = response.data.value if response.data.value else []
             all_messages.extend(messages)
-            logger.info(f"Retrieved {len(messages)} messages in this page (total so far: {len(all_messages)})")
+            logger.debug(f"Retrieved {len(messages)} messages in this page (total so far: {len(all_messages)})")
 
             # Check for next page or completion
             next_link = response.data.odata_next_link if response.data.odata_next_link else None
@@ -697,12 +697,12 @@ class OutlookCalendarContactsDataSource:
 
             if next_link:
                 # More pages available
-                logger.info("nextLink found, fetching next page...")
+                logger.debug("nextLink found, fetching next page...")
                 continuation_url = next_link
                 continue
             elif delta_link:
                 # Sync complete - save this for next round
-                logger.info(f"Delta sync complete. Total messages: {len(all_messages)}")
+                logger.debug(f"Delta sync complete. Total messages: {len(all_messages)}")
                 return all_messages, delta_link
             else:
                 raise Exception("Response missing both odata_next_link and odata_delta_link")

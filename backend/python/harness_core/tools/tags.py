@@ -29,6 +29,7 @@ from harness_core.tools.base import Tag
 __all__ = [
     "EFFECT_TAG_KEY",
     "FLOW_TAG_KEY",
+    "PEOPLE_TAG_KEY",
     "PROVIDERS",
     "PROVIDER_TAG_KEY",
     "RISK_TAG_KEY",
@@ -41,6 +42,8 @@ __all__ = [
     "TAG_FLOW_PLATFORM_WEB",
     "TAG_LIFECYCLE_TERMINAL",
     "TAG_OUTPUT_DERIVED",
+    "TAG_PEOPLE_ENUMERATE",
+    "TAG_PEOPLE_RESOLVE",
     "TAG_PLANNING_CREATE_PLAN",
     "TAG_PROVIDER_CONNECTOR",
     "TAG_PROVIDER_PLATFORM",
@@ -134,6 +137,16 @@ TAG_FLOW_PLATFORM_WEB = Tag(FLOW_TAG_KEY, "platform_web")
 # run read: after a private read it runs only for an address the run was given (a search result, the person's own
 # message or file, a record's link), and is refused otherwise (``harness_core.effects.flow.unvouched_address``).
 TAG_FLOW_OPENS_ADDRESS = Tag(FLOW_TAG_KEY, "opens_address")
+
+# What a read tells about people, as the tool's code and the API it calls show it: `resolve` turns a name into at
+# most a few candidates (id and display name) so an action can name someone; `enumerate` lists users, members,
+# groups, sharees, roles or access requests. A tool that tells neither carries no tag. On a run whose tools use
+# a credential that is not the asker's own (a service account agent), an `enumerate` tool is offered only when
+# the agent's tool list names it and an org admin has confirmed the agent
+# (`app/agents/agent_loop/tool_loader.py`, `app/agents/agent_tool_confirmation.py`); `resolve` tools always are.
+PEOPLE_TAG_KEY = "people"
+TAG_PEOPLE_RESOLVE = Tag(PEOPLE_TAG_KEY, "resolve")
+TAG_PEOPLE_ENUMERATE = Tag(PEOPLE_TAG_KEY, "enumerate")
 
 # A tool that cannot be undone (`destructive`: a delete, a send) or that moves money (`financial`), as its source
 # declares it: the risk class's mark (OWD-7, `harness_core.effects.risk`). Metadata for policy and audit; which calls

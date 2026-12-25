@@ -1,5 +1,5 @@
 """The import role (kernel_0012, platform_data_0002): the one login that copies an existing install's documents into PostgreSQL.
-It holds the row policy and table privileges on exactly the tables the copy writes; the jobs login and the application roles gain
+It holds the row policy and table privileges on exactly the tables the copy writes, and the row policy on the tables it only reads; the jobs login and the application roles gain
 nothing from it; it cannot log in until an operator enables it."""
 import json
 import re
@@ -18,7 +18,7 @@ WRITTEN = sorted(
     "identity.orgs identity.org_logos identity.users identity.user_credentials identity.user_groups identity.user_group_members identity.org_auth_config "
     "identity.user_activities identity.used_reset_links identity.user_pictures identity.slug_counters conversation.chat_sessions "
     "conversation.chat_session_members conversation.chat_messages conversation.semantic_searches conversation.semantic_search_members "
-    "conversation.citations conversation.redacted_records content.documents content.projects "
+    "conversation.citation_verifications conversation.citations conversation.redacted_records content.documents content.projects "
     "content.project_members content.prompts platform.notifications platform.mail_log platform.connectors_config platform.outbox oauth.apps "
     "oauth.access_tokens oauth.refresh_tokens oauth.authorization_codes oauth.device_authorizations oauth.service_account_delegations oauth.delegation_events oauth.agent_registrations "
     "integrations.slack_threads integrations.slack_user_links platform.docstore_changes "      # (the change log: the reverse follower reads and trims it)
@@ -35,6 +35,8 @@ WRITTEN = sorted(
     "harness.principal_erasures harness.erasure_backfill_items harness.erasure_backfill_markers harness.cp_org_heads harness.cp_policy_layers "
     "harness.cp_policy_history harness.cp_migration_ledger harness.cp_catalog_items harness.cp_installations harness.cp_installation_history "
     "harness.cp_grants harness.cp_capability_ledger harness.cp_bindings".split())
+# org tables the copy only reads: the row policy lets it see every org's rows, and its table privilege is SELECT
+READ_ONLY = ["migration.graph_capture", "migration.graph_rollback_log"]      # the graph write capture, and the rollback log of a graph store switch
 # R46-CARRY: deployment-wide tables (no org_id, no row policy) the import role writes by privilege alone
 DEPLOYMENT_WIDE = ["platform.docstore_keymap_deployment", "platform.docstore_refused", "harness.sandbox_reaps", "harness.erasure_backfill_plans", "harness.cp_deployment_head"]
 # tables that had no jobs privilege before, or only SELECT/DELETE (the sweeper) or SELECT/UPDATE/DELETE (the dispatcher)
@@ -61,7 +63,7 @@ def _edition_written() -> list[str]:
 
 def test_the_policy_is_on_exactly_the_tables_the_copy_writes(rdb):
     cluster, name = rdb
-    written = sorted({*WRITTEN, *_edition_written()})
+    written = sorted({*WRITTEN, *READ_ONLY, *_edition_written()})
     with connect(cluster, name) as c:
         assert sorted(r for (r,) in c.execute("SELECT rel::text FROM kernel.rls_registry WHERE import_access")) == written
         on = {r for (r,) in c.execute(
@@ -100,8 +102,10 @@ def test_the_import_role_writes_the_copied_tables_and_nothing_else(rdb):
 
 def test_downgrade_removes_the_import_policies_and_keeps_the_dispatchers_privileges(rdb):
     cluster, name = rdb
-    r = run_migrate(cluster.url(name, MIGRATE), "downgrade", "platform_data_0001", PG_MIGRATE_ALLOW_DOWNGRADE="1")
-    assert r.returncode == 0, r.stdout
+    # the graph write capture branch opens its table to the import role too, and does not depend on platform_data
+    for target in ("migration@base", "platform_data_0001"):
+        r = run_migrate(cluster.url(name, MIGRATE), "downgrade", target, PG_MIGRATE_ALLOW_DOWNGRADE="1")
+        assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM pg_policy WHERE polname = 'import_all'").fetchone()[0] == 0
         assert c.execute("SELECT count(*) FROM kernel.rls_registry WHERE import_access").fetchone()[0] == 0
