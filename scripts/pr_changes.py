@@ -228,6 +228,7 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/modules/pipeline/fakes.py",
     # The people filter oracle: the graph suites write its worlds through each store.
     f"{PYTHON}/tests/unit/modules/retrieval/people_*.py",
+    f"{PYTHON}/tests/unit/modules/retrieval/test_record_query_attributes.py",  # its catalog, which the kv confirm test puts in a real Redis
     f"{PYTHON}/tests/unit/modules/transformers/test_entity_vectorstore_delete.py",
     f"{PYTHON}/tests/unit/services/artifact_registry/fakes.py",
     # The resource governor fakes the Redis heavy hand-back suite drives (tests/integration/messaging/test_redis_heavy_handback_it.py).
