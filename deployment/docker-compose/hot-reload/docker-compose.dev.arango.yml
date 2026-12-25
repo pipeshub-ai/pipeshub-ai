@@ -93,6 +93,11 @@ services:
 
       # Key-Value Store Configuration
       - KV_STORE_TYPE=${KV_STORE_TYPE:-etcd}
+      # Stores are named so that a new default in the application never moves this stack.
+      - DATA_STORE=arangodb
+      - DOC_STORE=mongo
+      - VECTOR_DB_TYPE=qdrant
+      - REDIS_MODE=standalone
 
       # ETCD config
       - ETCD_URL=http://etcd:2379

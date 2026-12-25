@@ -37,6 +37,7 @@
      "BOT_TOKEN": "",
      "CONNECTOR_BACKEND": "http://localhost:8088",
      "DATA_STORE": "neo4j",
+     "DOC_STORE": "mongo",
      "EMBEDDING_SERVER_URL": "http://localhost:8002",
      "FRONTEND_PUBLIC_URL": "http://localhost:3000",
      "INDEXING_BACKEND": "http://localhost:8091",
@@ -63,7 +64,10 @@
      "QDRANT_MEMORY_LIMIT": "4G",
      "QDRANT_PORT": "6333",
      "QUERY_BACKEND": "http://localhost:8000",
+     "REDIS_DB": "0",
      "REDIS_HOST": "pipeshub-redis",
+     "REDIS_KV_PREFIX": "pipeshub:kv:",
+     "REDIS_MODE": "standalone",
      "REDIS_PASSWORD": "s3nt-REDIS_PASSWORD",
      "REDIS_PORT": "6379",
      "REDIS_URL": "redis://:s3nt-REDIS_PASSWORD@pipeshub-redis:6379",
@@ -72,7 +76,8 @@
      "SECRET_KEY": "s3nt-SECRET_KEY",
      "SLACK_SIGNING_SECRET": "",
      "TELEMETRY_COLLECTION_FLAG": "",
-     "TRUST_PROXY": ""
+     "TRUST_PROXY": "",
+     "VECTOR_DB_TYPE": "qdrant"
     },
     "extra_hosts": [
      "host.docker.internal=host-gateway"

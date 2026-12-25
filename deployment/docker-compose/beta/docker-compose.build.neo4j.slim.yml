@@ -93,6 +93,9 @@ services:
 
       # Key-Value Store Configuration
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}
+      # Stores are named so that a new default in the application never moves this stack.
+      - DOC_STORE=mongo
+      - REDIS_MODE=standalone
 
       # Graph Database config
       - DATA_STORE=neo4j

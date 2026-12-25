@@ -72,6 +72,12 @@ services:
       NEO4J_DATABASE: neo4j
       KV_STORE_TYPE: redis
       MESSAGE_BROKER: redis
+      # Every store is named, so that a new default in the application never moves this install.
+      DOC_STORE: mongo
+      VECTOR_DB_TYPE: qdrant
+      REDIS_MODE: standalone
+      REDIS_DB: "0"
+      REDIS_KV_PREFIX: "pipeshub:kv:"
       REDIS_HOST: pipeshub-redis
       REDIS_PORT: "6379"
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set a random string of letters and digits}

@@ -289,6 +289,11 @@ services:
       # DATA_STORE accepted values: "neo4j" (default) | "arangodb" | "postgres" (with docker-compose.postgres-only.yml)
       - DATA_STORE=${DATA_STORE:-neo4j}
 
+      # Every store is named here, so that a new default in the application never moves an existing install to an empty
+      # store. An override file picks another one (docker-compose.postgres-*.yml).
+      - DOC_STORE=mongo
+      - VECTOR_DB_TYPE=qdrant
+
       # ArangoDB (active when DATA_STORE=arangodb)
       - ARANGO_URL=http://arango:8529
       # The app's database is es whatever .env says: the Node API stores that name in the app's config (ARANGO_DB_NAME in
