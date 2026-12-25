@@ -7006,11 +7006,12 @@ offline_bundle_trusted_root() { # args: manifest -> the pinned Sigstore trusted 
 verify_offline_bundle_signature() { # args: manifest trusted_root -> 0 when the release's signature verifies
   local manifest="$1" root="$2" key="${PIPESHUB_IMAGE_PUBKEY:-}"
   local -a args=(verify-blob --bundle "${manifest}.sigstore.json" --new-bundle-format --offline)
+  # Also with a key: without it cosign fetches Sigstore's root, and this host may have no network.
+  [[ -z "$root" ]] || args+=(--trusted-root "$root")
   if [[ -n "$key" ]]; then
     args+=(--key "$key")
   else
-    args+=(--trusted-root "$root" --certificate-identity-regexp "$PIPESHUB_SIGNER_IDENTITY"
-      --certificate-oidc-issuer "$PIPESHUB_SIGNER_ISSUER")
+    args+=(--certificate-identity-regexp "$PIPESHUB_SIGNER_IDENTITY" --certificate-oidc-issuer "$PIPESHUB_SIGNER_ISSUER")
   fi
   cosign "${args[@]}" "$manifest" >/dev/null 2>"${_COSIGN_ERR:-/dev/null}"
 }

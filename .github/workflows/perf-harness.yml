@@ -66,9 +66,9 @@ jobs:
 
       - name: Build the app image
         run: |
-          docker pull pipeshubai/pipeshub-ai-base:python-deps || true
-          docker pull pipeshubai/pipeshub-ai-base:runtime || true
-          docker build -t pipeshubai/pipeshub-ai:perf-harness .
+          docker build -t pipeshubai/pipeshub-ai:perf-harness \
+            --build-arg PYTHON_DEPS_IMAGE="$(python3 -I scripts/base_ref.py python-deps)" \
+            --build-arg RUNTIME_BASE_IMAGE="$(python3 -I scripts/base_ref.py runtime)" .
 
       - name: Set up Python 3.12
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
