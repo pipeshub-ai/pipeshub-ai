@@ -248,7 +248,7 @@ jobs:
   # Coverage is gated once, in python-coverage, over every shard's data combined:
   # one shard's percentage on its own means nothing.
   python-unit:
-    name: python-unit (${{ matrix.shard }}, ${{ matrix.part }})
+    name: python-unit (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.python_unit == 'true'
     # Pinned: the OCR memory-limit step relies on this image's systemd scopes and swap set-up.
@@ -269,9 +269,6 @@ jobs:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
         shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
-        # Each shard as two jobs, its files split by measured minutes (PARTS in scripts/unit_shards.py). The steps that run
-        # a suite again with a report of its own belong to part 1 alone.
-        part: [1, 2]
 
     steps:
       - name: Checkout code
@@ -393,7 +390,7 @@ jobs:
           sudo apt-get autoclean "${archives[@]}" || echo "::warning::Pruning the cached LibreOffice packages failed"
 
       - name: Save the LibreOffice packages
-        if: ${{ matrix.shard == 'modules' && matrix.part == 1 && github.event_name != 'pull_request' && steps.libreoffice-debs.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.shard == 'modules' && github.event_name != 'pull_request' && steps.libreoffice-debs.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.LIBREOFFICE_DEBS }}/*.deb
@@ -487,8 +484,7 @@ jobs:
         working-directory: backend/python
         env:
           SHARD: ${{ matrix.shard }}
-          PART: ${{ matrix.part }}
-          COVERAGE_FILE: .coverage.${{ matrix.shard }}-${{ matrix.part }}
+          COVERAGE_FILE: .coverage.${{ matrix.shard }}
           # test_bm25_golden.py downloads the small Qdrant/bm25 model from the
           # Hub here; fail instead of skipping if it cannot be loaded. Set only
           # in the shard that runs it (the others never fetch the model).
@@ -496,15 +492,15 @@ jobs:
         # Captured first so a failing script stops the step: with no paths
         # pytest falls back to testpaths and runs the whole suite here.
         run: |
-          args=$(python3 ../../scripts/unit_shards.py args "$SHARD" --part "$PART")
+          args=$(python3 ../../scripts/unit_shards.py args "$SHARD")
           mapfile -t shard_args <<< "$args"
           pytest "${shard_args[@]}" -n logical --dist loadfile --timeout=60 -o faulthandler_timeout=300 --cov --cov-report= --durations=15 \
-            --junitxml="junit-$SHARD-$PART.xml"
+            --junitxml="junit-$SHARD.xml"
 
       # Every capacity knob blank, as compose and Helm deliver an unset one: each service's start-up import must
       # succeed and log its capacity line. The image run of the same script is a live check (IMAGE=...).
       - name: Capacity knobs blank
-        if: ${{ matrix.shard == 'services' && matrix.part == 1 }}
+        if: ${{ matrix.shard == 'services' }}
         env:
           CAPACITY_TEST_LOCAL: '1'
         run: bash deployment/docker-compose/tests/capacity_blank_env_test.sh
@@ -512,7 +508,7 @@ jobs:
       # The pgvector building blocks run again on their own, with a report of their own, so that a collection error or a skipped case
       # in them fails the build, whatever else the shard skips: every case must have run, and the counts must be the files' counts.
       - name: pgvector unit suites ran in full
-        if: ${{ matrix.shard == 'services' && matrix.part == 1 }}
+        if: ${{ matrix.shard == 'services' }}
         working-directory: backend/python
         run: |
           pytest -p no:cacheprovider tests/unit/services/vector_db/test_pgvector_core.py tests/unit/services/vector_db/test_pgvector_placement.py \
@@ -525,7 +521,7 @@ jobs:
       # backend/db changes, so an app change that renamed or dropped a cited read broke main unseen. Its tests that
       # need no PostgreSQL run here; the ones marked postgres run in db-migrations.yml.
       - name: Key-value access map citations match the app
-        if: ${{ matrix.shard == 'core' && matrix.part == 1 }}
+        if: ${{ matrix.shard == 'core' }}
         working-directory: backend/db
         env:
           PYTHONPATH: ${{ github.workspace }}/backend:${{ github.workspace }}/backend/db
@@ -536,7 +532,7 @@ jobs:
       # The real odt and rtf conversions, the chat .ppt conversions and the slide-to-PDF-page check run again
       # with a report of their own, so a LibreOffice the runner lost fails the build instead of skipping them.
       - name: LibreOffice conversion suite ran in full
-        if: ${{ matrix.shard == 'modules' && matrix.part == 1 }}
+        if: ${{ matrix.shard == 'modules' }}
         working-directory: backend/python
         run: |
           pytest -p no:cacheprovider tests/unit/modules/parsers/real_files/test_realfile_libreoffice_types.py \
@@ -555,8 +551,8 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: py-cov-data-${{ matrix.shard }}-${{ matrix.part }}
-          path: backend/python/.coverage.${{ matrix.shard }}-${{ matrix.part }}*
+          name: py-cov-data-${{ matrix.shard }}
+          path: backend/python/.coverage.${{ matrix.shard }}*
           include-hidden-files: true
           retention-days: 1
           if-no-files-found: error
@@ -567,8 +563,8 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: py-junit-${{ matrix.shard }}-${{ matrix.part }}
-          path: backend/python/junit-${{ matrix.shard }}-${{ matrix.part }}.xml
+          name: py-junit-${{ matrix.shard }}
+          path: backend/python/junit-${{ matrix.shard }}.xml
           retention-days: 14
           if-no-files-found: warn
 

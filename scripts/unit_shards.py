@@ -13,9 +13,6 @@ makes `core` longer. Glob entries expand to the files they match.
 
 Run (from backend/python): python3 ../../scripts/unit_shards.py args <shard>
 prints the pytest arguments for that shard, one per line.
-unit-test.yml runs each shard as PARTS jobs: `args <shard> --part 1` names the
-test files of the first, split by their measured minutes, so a shard's jobs end
-at about the same time. Every file of the shard is in exactly one part.
 `owns <shard> <test file>` prints true or false: whether that shard runs the file.
 
 The run ends when the slowest shard ends. scripts/unit_shard_durations.json
@@ -175,11 +172,6 @@ SHARDS: dict[str, tuple[str, ...]] = {
     "core": (UNIT_ROOT,),
 }
 
-# How many jobs unit-test.yml runs each shard as (its `part` matrix).
-PARTS = 2
-# What a file with no measured minutes counts as when a shard is split into parts: about the median file.
-UNMEASURED_MINUTES = 0.02
-
 # A marker expression a shard adds. The harness's `slow` modules are gate runs (quiet-host benchmarks, crash and
 # fault matrices; tests/cohesion/test_c25_slow_lanes.py) that a shared per-PR runner cannot time; main's own `slow`
 # modules run in its shards.
@@ -270,33 +262,6 @@ def pytest_args(shard: str, root: Path = PYTHON_ROOT) -> list[str]:
     visit(UNIT_ROOT, owners[UNIT_ROOT])
     marker = ["-m", SHARD_MARKERS[shard]] if shard in SHARD_MARKERS else []
     return positional + sorted(ignores) + marker
-
-
-def split_files(files: list[str], durations: dict[str, float]) -> list[list[str]]:
-    """*files* in PARTS lists: the longest first, each to the part with the least minutes so far."""
-    cost = {f: durations.get(f, UNMEASURED_MINUTES) for f in files}
-    parts: list[list[str]] = [[] for _ in range(PARTS)]
-    totals = [0.0] * PARTS
-    for test_file in sorted(files, key=lambda f: (-cost[f], f)):
-        least = totals.index(min(totals))
-        parts[least].append(test_file)
-        totals[least] += cost[test_file]
-    return [sorted(part) for part in parts]
-
-
-def part_files(shard: str, part: int, root: Path = PYTHON_ROOT) -> list[str]:
-    """The test files of one part of *shard*."""
-    if not 1 <= part <= PARTS:
-        raise ValueError(f"part {part} of {shard}: parts run from 1 to {PARTS}")
-    owners = owned_paths(root)
-    mine = [f for f in test_files(root) if owners[nearest_owner(f, owners)] == shard]
-    return split_files(mine, load_durations())[part - 1]
-
-
-def part_args(shard: str, part: int, root: Path = PYTHON_ROOT) -> list[str]:
-    """The pytest arguments for one part of *shard*: its files by name, and the shard's marker."""
-    marker = ["-m", SHARD_MARKERS[shard]] if shard in SHARD_MARKERS else []
-    return part_files(shard, part, root) + marker
 
 
 def shard_owns(shard: str, test_file: str, root: Path = PYTHON_ROOT) -> bool:
@@ -435,7 +400,6 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     args_cmd = sub.add_parser("args", help="print the pytest arguments for a shard")
     args_cmd.add_argument("shard", choices=list(SHARDS))
-    args_cmd.add_argument("--part", type=int, choices=range(1, PARTS + 1), help="only this part of the shard")
     owns_cmd = sub.add_parser("owns", help="print true if the shard runs the test file, else false")
     owns_cmd.add_argument("shard", choices=list(SHARDS))
     owns_cmd.add_argument("test_file", help="path relative to backend/python")
@@ -459,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
     elif ns.command == "owns":
         print("true" if shard_owns(ns.shard, ns.test_file) else "false")
     elif ns.command == "args":
-        print("\n".join(part_args(ns.shard, ns.part) if ns.part else pytest_args(ns.shard)))
+        print("\n".join(pytest_args(ns.shard)))
     elif ns.command in ("durations", "median"):
         files = file_minutes(ns.junit) if ns.command == "durations" else median_durations(
             [load_durations(run) for run in ns.runs]
