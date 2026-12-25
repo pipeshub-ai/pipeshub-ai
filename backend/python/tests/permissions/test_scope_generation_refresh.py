@@ -197,12 +197,16 @@ async def test_a_service_follows_only_when_the_fields_are_on_and_its_generation_
     for answer, follows in ((None, False), (UNAVAILABLE_GENERATION, False), (3, True)):
         started.clear()
 
-        async def init(config: object, logger: object, answer: int | None = answer) -> int | None:
+        async def init(config: object, logger: object, answer: int | None = answer, *, serving_switch: bool = True) -> int | None:
             return answer
 
         monkeypatch.setattr("app.services.permissions.generation.init_scope_generation", init)
         await wiring.register_scope_generation(config_service(), log)
         assert started == (["scope-generation"] if follows else []), answer
+        started.clear()
+        # A maintenance command never stops a follower, so it must not start one.
+        await wiring.register_scope_generation(config_service(), log, serving_switch=False)
+        assert started == [], answer
 
 
 async def test_a_failed_read_answers_the_generation_an_overlapping_refresh_raised_it_to() -> None:
@@ -237,7 +241,7 @@ async def test_stopping_the_follower_cancels_it_and_a_second_stop_is_a_no_op(mon
     monkeypatch.setattr(wiring, "_generation_follower", {"task": None})
     a = config_service()
 
-    async def init(config: object, logger: object) -> int:
+    async def init(config: object, logger: object, *, serving_switch: bool = True) -> int:
         return 1
 
     monkeypatch.setattr("app.services.permissions.generation.init_scope_generation", init)
