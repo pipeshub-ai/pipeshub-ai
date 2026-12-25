@@ -52,6 +52,8 @@ def client(name, s):
 EXEMPT = {
     "pg-backup": "a physical backup (pgBackRest over the server's socket, the data volume read-only): it neither changes the schema"
                  " nor reads it as the app does, and PostgreSQL takes an online backup while the database runs normally",
+    "pg-restore-copy": "one-off containers of scripts/pg-restore.sh (scale 0, run with --no-deps): they restore a backup into a volume"
+                       " of their own, apart from the live database",
     "postgres-exporter": "reads only server statistics as the monitor login; it watches the upgrade, so it runs during it",
     "pgbouncer-exporter": "reads only the pooler's statistics as the monitor login; it watches the upgrade, so it runs during it",
 }
