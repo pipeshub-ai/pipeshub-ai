@@ -241,6 +241,33 @@ async def granted_mid_walk_findings(provider: Any, layer: Any, monkeypatch: pyte
         await layer.release([w])
 
 
+async def model_flip_findings(provider: Any, layer: Any, set_model: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:  # noqa: ANN401
+    """A is record-level while the enumeration reads it and app-level again before the walk's own gate read: the enumeration took the
+    walk arm, so it did not list A whole, and the walk must read A's own records itself."""
+    w = worlds()["filed_and_walked"]
+    enumerated: list[Any] = []
+    enumerate_ = provider._accessible_virtual_ids
+    try:
+        await layer.preload([w])
+        ns = Namespace(layer._prefix[w])
+
+        async def enumeration(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            await set_model(ns.id("A"), None)
+            try:
+                enumerated.append(found := await enumerate_(*args, **kwargs))
+                return found
+            finally:
+                await set_model(ns.id("A"), "APP_LEVEL")
+
+        monkeypatch.setattr(provider, "_accessible_virtual_ids", enumeration)
+        found = await walk_findings(provider, "model flips mid-walk", w, layer._prefix[w], exact=False)
+        got = {ns.local(v) for v in enumerated[0]}
+        assert "v-walked" in got and "v-alone" not in got, f"the enumeration did not take the walk arm: {got}"
+        return found
+    finally:
+        await layer.release([w])
+
+
 async def _date_and_file_neo4j(settings: dict, prefix: str) -> None:
     """Every record of the world dated and filed under one category, so a filtered read keeps all of them."""
     driver = AsyncGraphDatabase.driver(settings["uri"], auth=(settings["username"], settings["password"]))
@@ -345,6 +372,30 @@ async def test_neo4j_the_record_filter_walk_reads_an_app_the_enumeration_did_not
 
 async def test_arango_the_record_filter_walk_reads_an_app_the_enumeration_did_not_list(arango_provider, arango_settings, monkeypatch) -> None:
     found = await granted_mid_walk_findings(arango_provider, arango_layer(arango_provider, arango_settings), monkeypatch)
+    assert not found, "\n".join(found)
+
+
+async def test_neo4j_the_record_filter_walk_reads_an_app_that_became_app_level_after_the_enumeration(
+        neo4j_provider, neo4j_settings, monkeypatch) -> None:
+    async def set_model(app: str, model: str | None) -> None:
+        driver = AsyncGraphDatabase.driver(neo4j_settings["uri"], auth=(neo4j_settings["username"], neo4j_settings["password"]))
+        try:
+            async with driver.session(database=neo4j_settings["database"]) as session:
+                row = await (await session.run("MATCH (a:App {id: $id}) SET a.permissionModel = $m RETURN count(a) AS n", id=app, m=model)).single()
+                assert row["n"] == 1
+        finally:
+            await driver.close()
+    found = await model_flip_findings(neo4j_provider, neo4j_layer(neo4j_provider, neo4j_settings), set_model, monkeypatch)
+    assert not found, "\n".join(found)
+
+
+async def test_arango_the_record_filter_walk_reads_an_app_that_became_app_level_after_the_enumeration(
+        arango_provider, arango_settings, monkeypatch) -> None:
+    async def set_model(app: str, model: str | None) -> None:
+        got = await arango_provider.execute_query(
+            "UPDATE @key WITH {permissionModel: @m} IN apps OPTIONS {keepNull: true} RETURN NEW._key", bind_vars={"key": app, "m": model})
+        assert got == [app], got
+    found = await model_flip_findings(arango_provider, arango_layer(arango_provider, arango_settings), set_model, monkeypatch)
     assert not found, "\n".join(found)
 
 
