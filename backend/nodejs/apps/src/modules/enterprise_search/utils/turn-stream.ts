@@ -153,6 +153,12 @@ export const SHUTDOWN_FRAME = runErrorFrame(
   'abort',
 );
 
+/** This process is shutting down during a regeneration: the answer it was to replace stays. */
+export const REGENERATE_SHUTDOWN_FRAME = runErrorFrame(
+  CHAT_ERROR_MESSAGES.interrupted,
+  'abort',
+);
+
 export const TIMEOUT_FRAME = runErrorFrame(
   CHAT_ERROR_MESSAGES.timedOut,
   'timeout',

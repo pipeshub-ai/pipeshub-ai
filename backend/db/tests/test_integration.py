@@ -1842,14 +1842,20 @@ KV_MATRIX = [
     ("query", "/services/memory_index/watermark/o1/memory/person/u1", True, False),
     ("kv", "/services/memory_index/watermark/o1/memory/person/u1", False, False),
     ("indexing", "/services/memory_index/watermarkx", False, False), ("indexing", "/services/memory_index/other", False, False),
-    # the attribute catalog's generations and pointers (platform_0027): written by connectors, read by query too; indexing and kv neither
+    # the attribute catalog's generations and pointers (platform_0027): written by connectors, read by query too (and by indexing, below); kv never
     ("connectors", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, True), ("query", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, False),
-    *[(r, "/services/attributeCatalog/v2/o1/jira-1/pointer", False, False) for r in ("indexing", "kv")],
+    ("kv", "/services/attributeCatalog/v2/o1/jira-1/pointer", False, False),
     ("connectors", "/services/attributeCatalogx", True, False),
-    # each connector's attribute coverage (platform_0029): written by connectors, read by query too; indexing and kv neither
+    # each connector's attribute coverage (platform_0029): written by connectors, read by query too (indexing, below); kv never
     ("connectors", "/services/attributeCoverage/v1/o1/c1", True, True), ("query", "/services/attributeCoverage/v1/o1/c1", True, False),
-    *[(r, "/services/attributeCoverage/v1/o1/c1", False, False) for r in ("indexing", "kv")],
+    ("kv", "/services/attributeCoverage/v1/o1/c1", False, False),
     ("connectors", "/services/attributeCoveragex", True, False),
+    # the record index projector in indexing (platform_0030): it reads the catalog, reads and writes the coverage and its own state; connectors'
+    # org purge deletes that state; kv touches none of it
+    ("indexing", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, False), ("indexing", "/services/attributeCoverage/v1/o1/c1", True, True),
+    *[(r, "/services/recordIndex/projector/o1/projEpoch", True, True) for r in ("indexing", "connectors")],
+    ("query", "/services/recordIndex/projector/o1/projEpoch", True, False), ("kv", "/services/recordIndex/projector/o1/projEpoch", False, False),
+    ("indexing", "/services/recordIndex/projectorx", False, False),
     *[("kv", k, False, False) for k in ("/services/connectors/c1/config", "/services/oauth/jira", "/services/toolset-instances",
                                         "/services/mcp/credentials/i1/u1", "/services/webSearch", "/services/smtp", "crawl:reconcile:c1",
                                         "state:lock:x:leader", "/services/connectors/c1/metadataSchemas/latest",
@@ -2342,6 +2348,26 @@ def test_platform_0029_downgrades_to_the_matrix_of_platform_0027_and_upgrades_ag
     _set_mode(cluster, name, True)
     with _as(cluster, name, "connectors") as c:
         c.execute(UPSERT, (coverage,))
+        c.rollback()
+
+
+def test_platform_0030_downgrades_to_the_matrix_of_platform_0029_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    state = "/services/recordIndex/projector/o1/projEpoch2"
+    assert run_migrate(url, "downgrade", "platform_0029", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "indexing") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (state,))
+    with _as(cluster, name, "connectors") as c:                                  # platform_0029's grants are kept
+        c.execute(UPSERT, ("/services/attributeCoverage/v1/o1/c3",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "indexing") as c:
+        c.execute(UPSERT, (state,))
         c.rollback()
 
 

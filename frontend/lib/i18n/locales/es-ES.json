@@ -79,6 +79,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Pensando…",
+    "takingLonger": "Está tardando más de lo habitual. Puedes seguir esperando o detenerlo.",
     "refiningResponse": "Refinando la respuesta…",
     "errorFallback": "Se ha producido un error. Inténtelo de nuevo.",
     "reconnecting": "Reconectando…",
@@ -1335,6 +1336,8 @@
     },
     "loadFailedTitle": "No se pudo cargar este chat",
     "loadFailedDescription": "Comprueba tu conexión e inténtalo de nuevo.",
+    "loadRefusedTitle": "Este chat no está disponible",
+    "loadRefusedDescription": "Puede que se haya eliminado o que no tengas acceso.",
     "toasts": {
       "stopStreamTitle": "Deteniendo…",
       "stopStreamDescription": "La respuesta se detendrá en breve. Se conservará cualquier respuesta parcial.",
@@ -2095,6 +2098,8 @@
       "keysHintTick": "↑ ↓ para moverte · Intro para elegir · Alt+Intro para marcar · → para abrir una fuente · Esc para cerrar",
       "tooManySources": "Un mensaje puede nombrar hasta {{max}} fuentes. Quita algunas y vuelve a enviarlo.",
       "projectFiles": "Archivos del proyecto",
+      "internalSearchOff": "La búsqueda interna está desactivada, así que no se buscará en las fuentes elegidas.",
+      "internalSearchTurnOn": "Activar la búsqueda interna",
       "notInProject": "No está en este proyecto, así que no se envía: {{names}}",
       "projectSourcesFailed": "No se pudieron cargar algunas fuentes del proyecto.",
       "someSourcesNotSearched": "Algunas fuentes no se buscaron. Abre una fuente para buscar dentro de ella."
@@ -2134,6 +2139,8 @@
       "description": "Revisa el enlace o pregunta a la persona que te lo compartió.",
       "back": "Volver a los chats"
     },
+    "loadOlderMessages": "Cargar mensajes anteriores",
+    "loadOlderMessagesFailed": "No se pudieron cargar los mensajes anteriores. Inténtalo de nuevo.",
     "latestMessages": "Mensajes más recientes",
     "questionRail": "Preguntas en este chat",
     "sendFeedback": "Enviar comentarios",
@@ -6440,7 +6447,9 @@
         "title": "El índice de búsqueda no cabe en la memoria de la base de datos vectorial",
         "message": "El índice de búsqueda necesita unos {{needed}} GB de memoria para ser rápido; la base de datos vectorial tiene unos {{available}} GB, así que las búsquedas leen del disco y van aún más lentas cuando se ejecutan varias a la vez.",
         "messageHost": "El índice de búsqueda necesita unos {{needed}} GB de memoria para ser rápido; el servidor de la base de datos vectorial solo tiene unos {{available}} GB en total, así que las búsquedas leen del disco y van aún más lentas cuando se ejecutan varias a la vez.",
-        "guide": "Guía de dimensionamiento de la base de datos vectorial"
+        "guide": "Guía de dimensionamiento de la base de datos vectorial",
+        "layoutColdTitle": "Parte del índice de búsqueda se lee desde el disco",
+        "layoutColdMessage": "Parte de lo que lee cada búsqueda se guarda en disco, así que las búsquedas son más lentas de lo necesario. La guía de dimensionamiento explica cómo mantenerla en memoria."
       }
     },
     "tenants": {

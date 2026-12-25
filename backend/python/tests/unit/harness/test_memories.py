@@ -3,12 +3,14 @@ Node routes, what a run journals about what it was given, the assembler's wiring
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+import httpx
 import pytest
 
-from app.harness.assembly.assembler import _context_host, run_memory
+from app.harness.assembly.assembler import _context_host, memory_notes, run_memory
 from app.harness.assembly.context import MemoryPinRef
 from app.harness.assembly.context_compiler import build_context_compiler
 from app.harness.contracts.generated.pipeshub.events.x_pipeshub_memory_recalled import (
@@ -37,6 +39,8 @@ from harness_core.memories import (
     RecalledMemory,
     render_memories,
 )
+from harness_core.memories.recall import memory_ref
+from harness_core.memories.recall_tool import RecallMemoriesTool
 from harness_core.testing.contracts.memories import MemorySourceContract, MemoryWorld
 from harness_core.testing.run_spec import minimal_run_spec
 from harness_engines.claude_code.launch import FIXED_ENV
@@ -50,6 +54,7 @@ from tests.unit.harness.test_node_journal_contract import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from app.harness.journal_node.client import AttemptRoute
     from harness_core.memories import MemoryScope, MemorySource
     from tests.unit.harness.test_node_journal_contract import _NodeServer
 
@@ -74,7 +79,9 @@ class _NodeWorld:
         self.journal = NodeJournal(base_url=server.base_url, credentials=_Credential(server.credential), lease_ms=LEASE_MS)
         self.runs = 0
 
-    async def source(self, recalled: Sequence[RecalledMemory], write_scopes: Sequence[MemoryScope]) -> MemorySource:
+    async def source(
+        self, recalled: Sequence[RecalledMemory], write_scopes: Sequence[MemoryScope], *, created_at: object = None
+    ) -> MemorySource:
         for i, memory in enumerate(recalled):
             _ = self.control.post(
                 "/memory/seed",
@@ -106,10 +113,29 @@ class _NodeWorld:
         ).raise_for_status()
         claim = await self.journal.claim(run_id, worker_id="w1", org_id=ORG)
         assert claim is not None
-        return NodeMemorySource(self.journal.attempt_route(AttemptToken(claim.run_id, claim.attempt_id, claim.fence)))
+        route = self.journal.attempt_route(AttemptToken(claim.run_id, claim.attempt_id, claim.fence))
+        return NodeMemorySource(route if created_at is None else cast("Any", _SendsCreatedAt(route, created_at)))
 
     async def forget(self, memory_id: str) -> None:
         _ = self.control.post("/memory/delete", json={"memoryId": memory_id}).raise_for_status()
+
+
+class _SendsCreatedAt:
+    """The real route, with each memory Node answers carrying ``createdAt`` as the Node follow-up will send it."""
+
+    def __init__(self, route: AttemptRoute, created_at: object) -> None:
+        self._route = route
+        self._created_at = created_at
+
+    def log(self, name: str) -> HarnessLog:
+        return self._route.log(name)
+
+    async def get(self, path: str, **kwargs: Any) -> httpx.Response:  # noqa: ANN401 - passed through
+        response = await self._route.get(path, **kwargs)
+        body = response.json()
+        for item in body.get("memories", []):
+            item["createdAt"] = self._created_at
+        return httpx.Response(response.status_code, json=body)
 
 
 class TestNodeMemorySource(MemorySourceContract):
@@ -192,9 +218,10 @@ async def test_py5_the_pre_run_journals_what_it_recalled_without_content() -> No
     assert recalled_data({MEMORY_SLOT: {"text": "", "entries": []}}) is None
 
 
-def _run(memory: MemoryPinRef | None, *, shared: bool = False) -> Any:  # noqa: ANN401 - only the fields read
+def _run(memory: MemoryPinRef | None, timezone: str | None = None, *, shared: bool = False) -> Any:  # noqa: ANN401 - only the fields read
     return SimpleNamespace(
         memory=memory,
+        timezone=timezone,
         audience=SimpleNamespace() if shared else None,
         history_answers_only=False,
         history_pinned=False,
@@ -300,6 +327,53 @@ def test_cb3_with_the_compiler_flag_on_a_run_given_memories_compiles_through_the
     assert _context_host(shaper, None) is shaper
     monkeypatch.setenv("HARNESS_CONTEXT_COMPILER", "false")
     assert build_context_compiler(model, "scripted-1", _context_host(shaper, recalled)) is None
+
+
+DONE = RecalledMemory("mem-done", "user", "fact", "Is the CTO of PipesHub.", {"complete": True, "sources": []})
+
+
+async def test_node_s_learned_time_reaches_recall_and_search_and_a_node_that_does_not_send_it_still_serves(
+    node_server: _NodeServer,
+) -> None:
+    """Reader first: today's Node sends no ``createdAt`` and the memory is served undated; once it does, both reads carry it."""
+    plain = await _NodeWorld(node_server).source([DONE], ["user"])
+    assert [m.learned_at for m in await plain.recall()] == [None]
+    assert [m.learned_at for m in await plain.search("CTO")] == [None]
+    dated = await _NodeWorld(node_server).source([DONE], ["user"], created_at=1_797_811_199_999)
+    assert [m.learned_at for m in await dated.recall()] == [1_797_811_199_999]
+    assert [m.learned_at for m in await dated.search("CTO")] == [1_797_811_199_999]
+    bad = await _NodeWorld(node_server).source([DONE], ["user"], created_at="1797811199999")
+    assert [(m.memory_id, m.learned_at) for m in await bad.recall()] == [("mem-done", None)]
+
+
+# 2026-12-21T04:00Z: 20:00 on 2026-12-20 in Los Angeles.
+EVENING_IN_LA = 1_797_825_600_000
+
+
+async def test_every_reader_renders_the_learned_day_in_the_run_s_zone_and_utc_without_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run's zone, passed explicitly: the worker's own zone (Tokyo here, a day ahead of UTC) never decides it."""
+    try:
+        with monkeypatch.context() as m:
+            m.setenv("TZ", "Asia/Tokyo")
+            time.tzset()
+            kept = RecalledMemory("mem_la", "user", "fact", "Moved to Lisbon.", {"complete": True, "sources": []}, EVENING_IN_LA)
+            claim = cast("Any", SimpleNamespace(memories=InMemoryMemorySource([kept])))
+            pin = MemoryPinRef(recalled=("mem_la",))
+            for timezone, day in (("America/Los_Angeles", "2026-12-20"), (None, "2026-12-21"), ("Not/AZone", "2026-12-21")):
+                wired = run_memory(_run(pin, timezone), claim, LOG)
+                assert wired is not None
+                notes = memory_notes(wired, LOG)
+                assert notes is not None
+                note = await notes.resolve([memory_ref("mem_la")])
+                assert f'learned="{day}"' in note[memory_ref("mem_la")], timezone
+                labels: list[dict[str, Any]] = []
+                found = await RecallMemoriesTool(wired.source, labels, zone=wired.zone).execute(query="Lisbon")
+                assert f'learned="{day}"' in str(found.data), timezone
+                assert f'learned="{day}"' in (await engine_memory(_run(pin, timezone), claim, LOG)).text, timezone
+    finally:
+        time.tzset()
 
 
 def test_b3_no_after_turn_extraction_for_a_run_whose_memory_could_not_be_checked() -> None:

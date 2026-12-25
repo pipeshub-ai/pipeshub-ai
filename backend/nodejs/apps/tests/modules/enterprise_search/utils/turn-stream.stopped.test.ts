@@ -5,7 +5,7 @@ import { resetActiveRunsForTests, stopAllRuns } from '../../../../src/modules/en
 import { StreamedTranscript, stoppedAnswer } from '../../../../src/modules/enterprise_search/utils/turn-stream'
 import { MAX_SOURCES_READ } from '../../../../src/modules/agent-harness/domain/sources-read'
 import { settle } from '../controller/chat-test-harness'
-import { appConfig, delta, flows, RUN, startStream } from '../controller/streaming-flows'
+import { appConfig, delta, flows, RUN, startStream, overFailure } from '../controller/streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -241,7 +241,7 @@ describe('a stopped run keeps what it streamed', () => {
 
     for (const flow of flows) {
       it(`${flow.name}: stopped while a tool runs, the opening line and the step are saved, with no answer yet`, async () => {
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         run.ai.send('TEXT_MESSAGE_CONTENT', delta(OPENING))
         run.ai.send('TOOL_CALL_START', toolStart('c1'))
         await settle()
@@ -296,7 +296,7 @@ describe('a stopped run keeps what it streamed', () => {
       })
 
       it(`${flow.name}: stopped after a model call the AI backend discarded, saves only what replaced it`, async () => {
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('An abandoned attempt'))
         run.ai.send('CUSTOM', { runId: RUN, name: 'message_discarded', value: { messageId: 'm1' } })
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('Kept', { messageId: 'm2' }))

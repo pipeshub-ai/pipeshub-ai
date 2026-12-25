@@ -1358,3 +1358,58 @@ export const revokeSessionGrantSchema = z.object({
 export const revokeChatSessionGrantSchema = z.object({
   params: publicChatSessionParams.extend({ grantId }),
 });
+
+/** MEM-V2 V1.3: the memory projector's reads (worker credential). A partition is `person:<id>` or `team:<id>`. */
+const memoryPartitionKey = z
+  .string()
+  .max(160)
+  .regex(/^(person|team):[A-Za-z0-9._-]{1,128}$/);
+const memoryOrgParams = z.object({ orgId: boundedId }).strict();
+const contentKey = z.string().regex(/^[0-9a-f]{64}$/);
+
+export const memoryIndexOrgsSchema = z.object({
+  query: z.object({}).strict(),
+});
+
+export const memoryIndexPartitionsSchema = z.object({
+  params: memoryOrgParams,
+  query: z.object({}).strict(),
+});
+
+export const memoryIndexOwnersSchema = z.object({
+  params: memoryOrgParams,
+  body: z
+    .object({ partitionKeys: z.array(memoryPartitionKey).max(500) })
+    .strict(),
+});
+
+export const memoryIndexItemsSchema = z.object({
+  params: memoryOrgParams,
+  body: z
+    .object({
+      partitionKey: memoryPartitionKey,
+      itemIds: z.array(contentKey).max(500),
+    })
+    .strict(),
+});
+
+export const memoryIndexChangesSchema = z.object({
+  params: memoryOrgParams,
+  query: z
+    .object({
+      partitionKey: memoryPartitionKey,
+      after: z.coerce.number().int().nonnegative(),
+    })
+    .strict(),
+});
+
+export const memoryIndexListingSchema = z.object({
+  params: memoryOrgParams,
+  query: z
+    .object({
+      partitionKey: memoryPartitionKey,
+      cursor: contentKey.optional(),
+      limit: z.coerce.number().int().min(1).max(500).default(500),
+    })
+    .strict(),
+});

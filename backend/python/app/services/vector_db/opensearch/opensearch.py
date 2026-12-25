@@ -109,6 +109,7 @@ from app.services.vector_db.models import (
 )
 from app.services.vector_db.opensearch.config import OpenSearchConfig
 from app.services.vector_db.opensearch.errors import classify_opensearch_search_error
+from app.services.vector_db.opensearch.record_index import OpenSearchRecordIndexWriter
 from app.services.vector_db.opensearch.utils import (
     DEFAULT_MAX_TERMS_COUNT,
     PAGE_CONTENT_FIELD,
@@ -551,6 +552,14 @@ class OpenSearchService(IVectorDBService):
 
     def get_capabilities(self) -> VectorDBCapabilities:
         return _OS_CAPABILITIES
+
+    def record_index_writer(self) -> OpenSearchRecordIndexWriter:
+        def client() -> AsyncOpenSearch:
+            if (c := self.client) is None:
+                raise RuntimeError("OpenSearch config not loaded. Call connect() first.")
+            return c
+
+        return OpenSearchRecordIndexWriter(client)
 
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
         return classify_opensearch_search_error(error)
@@ -1000,6 +1009,7 @@ class OpenSearchService(IVectorDBService):
         must_not: Optional[Dict[str, FilterValue]] = None,
         min_should_match: Optional[int] = None,
         max_values: Optional[Dict[str, int]] = None,
+        ranges: Mapping[str, tuple[int | None, int | None]] | None = None,
         **kwargs: FilterValue,
     ) -> FilterExpression:
         from app.services.vector_db.filters import build_filter_expression
@@ -1010,7 +1020,7 @@ class OpenSearchService(IVectorDBService):
             should=should,
             must_not=must_not,
             min_should_match=min_should_match,
-            max_values=max_values,
+            max_values=max_values, ranges=ranges,
             extra_kwargs=kwargs or None,
             build_conditions=OpenSearchUtils.build_conditions,
         )
@@ -1836,8 +1846,10 @@ class OpenSearchService(IVectorDBService):
 
 
 def _mapping_type(field_name: str, field_schema: dict) -> str:
-    """The mapping type ``create_index`` gives a payload field (a ``parent.child`` field is keyword or text only)."""
+    """The mapping type ``create_index`` gives a payload field (a ``parent.child`` field is keyword, long or text)."""
     if len(field_name.split(".")) == 2:
+        if field_schema.get("type") == "integer":
+            return "long"
         return "keyword" if field_schema.get("type") == "keyword" else "text"
     return {"keyword": "keyword", "integer": "long"}.get(field_schema.get("type"), "text")
 

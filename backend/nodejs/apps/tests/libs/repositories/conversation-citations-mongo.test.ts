@@ -6,6 +6,7 @@ import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.
 import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import Citation from '../../../src/modules/enterprise_search/schema/citation.schema'
 import { ChatAnswerClosure } from '../../../src/modules/enterprise_search/schema/chat.answer.closure.schema'
+import { CitationVerificationModel } from '../../../src/modules/enterprise_search/schema/citation.verification.schema'
 import { asRequestUser } from '../../helpers/request-org-context'
 
 /** Runs `fn` as a request of `orgId` does: the store acts only for the org the call runs as. */
@@ -30,6 +31,7 @@ describe('Mongo conversation repository: citations of dropped rows', () => {
     sinon.stub(ChatSession, 'deleteOne').resolves({ deletedCount: 1 } as never)
     sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
     const drop = sinon.stub(Citation, 'deleteMany').resolves({ deletedCount: 1 } as never)
+    const rows = sinon.stub(CitationVerificationModel, 'deleteMany').resolves({ deletedCount: 1 } as never)
 
     await new MongoConversationRepository().discardSession(branch, ORG)
 
@@ -42,6 +44,8 @@ describe('Mongo conversation repository: citations of dropped rows', () => {
     const filter = drop.firstCall.args[0] as unknown as { _id: { $in: mongoose.Types.ObjectId[] }; 'metadata.orgId': string }
     expect(filter._id.$in.map(String)).to.deep.equal([own])
     expect(filter['metadata.orgId']).to.equal(ORG)
+    // CIT-3b: the dropped citation's verification row goes in the same unit, and only its
+    expect(rows.firstCall.args[0]).to.deep.equal({ _id: { $in: [`${ORG}:${own}`] }, orgId: ORG })
   })
 
   it("an erasure's discard removes nothing once the session was restored", async () => {
@@ -73,10 +77,12 @@ describe('Mongo conversation repository: citations of dropped rows', () => {
     sinon.stub(ChatSession, 'find').returns(lean([{ _id: session }]) as never)
     sinon.stub(ChatSessionMessage, 'find').returns(lean([]) as never)
     const drop = sinon.stub(Citation, 'deleteMany').resolves({ deletedCount: 1 } as never)
+    const rows = sinon.stub(CitationVerificationModel, 'deleteMany').resolves({ deletedCount: 1 } as never)
 
     await inOrg(ORG, () => new MongoConversationRepository().replaceMessage(message, ORG, { messageType: 'bot_response', content: 'new', ...cites(kept) } as never))
 
     expect((drop.firstCall.args[0] as unknown as { _id: { $in: unknown[] } })._id.$in.map(String)).to.deep.equal([old])
+    expect(rows.firstCall.args[0]).to.deep.equal({ _id: { $in: [`${ORG}:${old}`] }, orgId: ORG })
   })
 
   it('rows deleted by an edit take their citations; rows without citations cost no extra delete', async () => {
@@ -87,14 +93,17 @@ describe('Mongo conversation repository: citations of dropped rows', () => {
     sinon.stub(ChatSessionMessage, 'deleteMany').resolves({ deletedCount: 2 } as never)
     sinon.stub(ChatSession, 'find').returns(lean([{ _id: session }]) as never)
     const drop = sinon.stub(Citation, 'deleteMany').resolves({ deletedCount: 1 } as never)
+    const rows = sinon.stub(CitationVerificationModel, 'deleteMany').resolves({ deletedCount: 1 } as never)
 
     expect(await new MongoConversationRepository().deleteMessages([a, b], ORG, undefined, session)).to.equal(2)
     expect((drop.firstCall.args[0] as unknown as { _id: { $in: unknown[] } })._id.$in.map(String)).to.deep.equal([c])
+    expect(rows.firstCall.args[0]).to.deep.equal({ _id: { $in: [`${ORG}:${c}`] }, orgId: ORG })
 
     drop.resetHistory()
     messageFind.reset()
     messageFind.returns(lean([]) as never)
     await new MongoConversationRepository().deleteMessages([a], ORG, undefined, session)
     expect(drop.called).to.equal(false)
+    expect(rows.callCount).to.equal(1)
   })
 })
