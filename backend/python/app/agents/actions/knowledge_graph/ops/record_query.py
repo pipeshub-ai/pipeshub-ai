@@ -336,6 +336,8 @@ async def execute_find_records(
     query.anchor_time(anchor)
     if query.text is not None and not query.where and not sources:
         return await _text_only(state, query)
+    # Every answer from here on may tell of records it does not list: totals, groups, values, who a name is.
+    note_unnamed(state)
     _resolve_ids(query, state)
     by_id = _names_by_id(conditions)
     qid = uuid.uuid4().hex[:12]
@@ -491,9 +493,6 @@ async def _attribute_lines(
     if binding is not None and not result.total and not result.approximate:
         lines += await unmatched_value_lines(state, context, catalog, query, apps=apps, anchor=anchor,
                                              correlation_id=qid, deadline=deadline)
-    if lines:
-        # Values and their counts come from every record that holds one, not only from those the question matched.
-        note_unnamed(state)
     return lines
 
 
