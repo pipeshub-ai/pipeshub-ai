@@ -31,6 +31,8 @@ import {
 import { Container } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
 import { MailService } from '../services/mail.service';
+import { SetupTokenService } from '../services/setup-token.service';
+import { getOrgRepository } from '../../../libs/repositories/org';
 import { OrgController } from '../controller/org.controller';
 import { UserController } from '../controller/users.controller';
 import { ConfigurationManagerConfig } from '../../configuration_manager/config/config';
@@ -141,6 +143,16 @@ export class UserManagerContainer {
         .bind<KeyValueStoreService>('KeyValueStoreService')
         .toConstantValue(keyValueStoreService);
 
+      container
+        .bind<SetupTokenService>('SetupTokenService')
+        .toConstantValue(
+          new SetupTokenService(
+            keyValueStoreService,
+            container.get('Logger'),
+            async () => getOrgRepository().count(),
+          ),
+        );
+
       // Create broker-agnostic message producer
       const brokerConfig =
         messageBrokerFactory.resolveMessageBrokerConfig(appConfig);
@@ -197,10 +209,11 @@ export class UserManagerContainer {
         .toConstantValue(schedules);
       // And their governed memories (P7.3): deleteMany on a missing collection is a no-op.
       // ...with the parts layer's rows of their words (MEM-V2 V1.1).
+      const marks = createMemoryIndexMarks();
       const memories = withMemoryParts(
         createMemoryStore(),
-        createPartRegistry(),
-        createMemoryIndexMarks(),
+        createPartRegistry(marks),
+        marks,
       );
       container.bind<MemoryEraser>(MEMORY_ERASER).toConstantValue(memories);
       // Stores this build does not know of, if a binding before this container's adds one; none here.
