@@ -5,7 +5,7 @@ cannot look up, renders fresh ones. The etcd set is reissued when one is missing
 (_etcd_tls.tpl, R41OPS-FU-4).
 */ -}}
 {{- $fullname := include "pipeshub-ai.fullname" . }}
-{{- if .Values.etcd.enabled }}
+{{- if and .Values.etcd.enabled (not (include "pipeshub-ai.etcdTls.supplied" .)) }}
 {{- $names := include "pipeshub-ai.etcdTls.names" . | fromYaml }}
 {{- $state := include "pipeshub-ai.etcdTls.state" . | fromYaml }}
 {{- /* All or none (R41OPS-FU-4): a missing certificate, or one within a year of expiry, reissues the set under a new CA. */ -}}
