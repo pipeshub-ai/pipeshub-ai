@@ -57,6 +57,11 @@ class _KV:
         self.values[key] = value
         return True
 
+    async def create_config_if_absent(self, key: str, value: object, **_kw: object) -> bool:
+        if key in self.values:
+            return False
+        return await self.set_config(key, value)
+
     async def compare_and_set_config(self, key, expected, new) -> bool:
         # The connector processor keeps per-connector state by compare-and-set (SourceAccounts).
         if await self.get_config(key) != expected:
