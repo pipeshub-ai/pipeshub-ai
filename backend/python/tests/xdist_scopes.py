@@ -11,6 +11,10 @@ PER_TEST_FILES = frozenset({
     # on one worker they ran past the modules shard's job limit. The terminal prints a row of dots only when 72 tests have
     # finished, so the remaining few looked like a silent hang for nine minutes.
     "tests/unit/services/resource_governor/qa/test_record_concurrency_sim.py",
+    # Up to 55,000 orders of saves per test, each in a world of its own: about 30 min, nearly all of the links shard.
+    "tests/unit/connectors/core/links/test_link_interleavings.py",
+    # 4 to 10 min on one worker, and one of the messaging shard's last files to start: the shard waited for it alone.
+    "tests/unit/services/parsing/providers/test_pdfplumber_page_ocr.py",
 })
 
 

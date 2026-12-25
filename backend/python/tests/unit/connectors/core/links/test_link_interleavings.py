@@ -10,6 +10,7 @@ that holds before the reconciler runs too.
 from __future__ import annotations
 
 import contextlib
+import faulthandler
 
 import pytest
 
@@ -36,6 +37,13 @@ from tests.unit.connectors.core.links.link_world import (
 pytestmark = pytest.mark.timeout(900)
 
 MODES = [READ_COMMITTED, SNAPSHOT]
+
+
+@pytest.fixture(autouse=True)
+def _no_stack_dump() -> None:
+    """The slowest worlds can pass unit-test.yml's 300 s stack dump, which crashed a running worker; the limit above ends a hang."""
+    faulthandler.cancel_dump_traceback_later()
+
 
 SITE = "https://acme.atlassian.net"
 WIKI = f"{SITE}/wiki/spaces/ENG/pages/4242/Release+plan"
