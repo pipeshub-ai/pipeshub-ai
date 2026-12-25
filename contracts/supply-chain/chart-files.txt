@@ -16,6 +16,7 @@ templates/_etcd_tls.tpl
 templates/_helpers.tpl
 templates/_networkpolicy.tpl
 templates/_rename.tpl
+templates/_stores.tpl
 templates/arango-deployment.yaml
 templates/deployment.yaml
 templates/etcd-deployment.yaml
@@ -41,6 +42,7 @@ templates/secret.yaml
 templates/service.yaml
 templates/serviceaccount.yaml
 templates/store-auth.yaml
+templates/store-defaults.yaml
 templates/zookeeper-statefulset.yaml
 values-aks.yaml
 values-cloud.yaml
