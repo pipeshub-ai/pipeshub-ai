@@ -55,11 +55,11 @@ from app.services.graph_db.common.link_marks import OwedLinkHolder, OwedLinkKey
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-# How many orders a world runs. The unit tier runs a bounded share of a world's orders: every order of a small world, and
-# for a larger one the first ``MAX_ENUMERATED_ORDERS`` depth first plus ``SAMPLED_ORDERS`` seeded samples. Each order costs
-# a few milliseconds (more under coverage), and the worlds that exceed the bound have far more orders than any budget
-# covers, so a larger bound only made the suite slower: at 50,000 and 5,000 the file took 16 minutes without coverage.
-# ``LINK_ORDERS=full`` (a manual or scheduled soak) restores that budget.
+# How many orders a world runs. Each order costs a few milliseconds (more under coverage), so at 50,000 enumerated and 5,000
+# sampled orders per world the interleaving file took 16 minutes without coverage and its shard reached the job limit. The
+# per-pull-request tier therefore runs 2,000 enumerated and 500 sampled orders: a world with at most 2,000 orders is still
+# run in full, a larger one is its first 2,000 orders depth first plus a seeded sample. The full budget runs every night in
+# .github/workflows/harness-properties-nightly.yml (job link-interleavings-full) and by hand with ``LINK_ORDERS=full``.
 FULL_BUDGET = os.environ.get("LINK_ORDERS") == "full"
 MAX_ENUMERATED_ORDERS = 50_000 if FULL_BUDGET else 2_000
 SAMPLED_ORDERS = 5_000 if FULL_BUDGET else 500
