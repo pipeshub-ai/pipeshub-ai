@@ -1,0 +1,161 @@
+{
+  "description": "Every environment setting that picks a data store or a store-like backend. Each shipped deployment states all of 'stated', so that a new default in the application never moves an existing install to another, empty store. 'readers' are the lines that hold the code default: {} stands for 'code', 'changed' is another default, and 'values' maps an expression to what it amounts to on a deployment that states nothing. A new setting whose name looks like a store must be listed in 'stated' or, with the reason, in 'notStated'. Tests: backend/python/tests/cohesion/test_explicit_data_stores.py and deployment/helm/tests/test_explicit_stores.py. 'follows' holds the code lines that derive an unstated setting from a stated one.",
+  "stated": {
+    "DATA_STORE": {
+      "readers": [
+        {
+          "file": "backend/python/app/containers/container.py",
+          "line": "os.getenv(\"DATA_STORE\", \"{}\")",
+          "code": "arangodb",
+          "changed": "postgres"
+        },
+        {
+          "file": "backend/python/app/services/graph_db/graph_db_provider_factory.py",
+          "line": "os.getenv(\"DATA_STORE\", \"{}\")",
+          "code": "arangodb",
+          "changed": "postgres"
+        }
+      ]
+    },
+    "DOC_STORE": {
+      "readers": [
+        {
+          "file": "backend/nodejs/apps/src/libs/repositories/store-select.ts",
+          "line": "(env.DOC_STORE ?? '').trim().toLowerCase() || '{}'",
+          "code": "mongo",
+          "changed": "postgres"
+        }
+      ]
+    },
+    "VECTOR_DB_TYPE": {
+      "readers": [
+        {
+          "file": "backend/python/app/services/vector_db/vector_db_provider_factory.py",
+          "line": "os.getenv(\"VECTOR_DB_TYPE\", \"{}\")",
+          "code": "qdrant",
+          "changed": "pgvector"
+        }
+      ]
+    },
+    "KV_STORE_TYPE": {
+      "readers": [
+        {
+          "file": "backend/python/app/config/providers/encrypted_store.py",
+          "line": "os.getenv(\"KV_STORE_TYPE\", \"{}\")",
+          "code": "redis",
+          "changed": "postgres"
+        }
+      ]
+    },
+    "MESSAGE_BROKER": {
+      "readers": [
+        {
+          "file": "backend/python/app/services/messaging/config.py",
+          "line": "os.getenv(\"MESSAGE_BROKER\", MessageBrokerType.{}.value)",
+          "code": "REDIS",
+          "changed": "POSTGRES",
+          "values": {
+            "REDIS": "redis",
+            "POSTGRES": "postgres"
+          }
+        },
+        {
+          "file": "backend/nodejs/apps/src/libs/constants/messaging.constants.ts",
+          "line": "DEFAULT_MESSAGE_BROKER = MessageBrokerType.{};",
+          "code": "REDIS",
+          "changed": "POSTGRES",
+          "values": {
+            "REDIS": "redis",
+            "POSTGRES": "postgres"
+          }
+        }
+      ]
+    },
+    "REDIS_MODE": {
+      "readers": [
+        {
+          "file": "backend/python/app/services/redis/connection_provider_factory.py",
+          "line": "return \"postgres\"\n    return \"{}\"",
+          "code": "standalone",
+          "changed": "postgres"
+        },
+        {
+          "file": "backend/nodejs/apps/src/libs/services/redis/connectionProviderFactory.ts",
+          "line": "return 'postgres';\n  return '{}';",
+          "code": "standalone",
+          "changed": "postgres"
+        }
+      ]
+    },
+    "REDIS_DB": {
+      "needsRedis": true,
+      "readers": [
+        {
+          "file": "backend/python/app/config/providers/encrypted_store.py",
+          "line": "os.getenv(\"REDIS_DB\", \"{}\")",
+          "code": "0",
+          "changed": "1"
+        },
+        {
+          "file": "backend/nodejs/apps/src/modules/configuration_manager/config/config.ts",
+          "line": "process.env.REDIS_DB || '{}'",
+          "code": "0",
+          "changed": "1"
+        }
+      ]
+    },
+    "REDIS_KV_PREFIX": {
+      "needsRedis": true,
+      "readers": [
+        {
+          "file": "backend/python/app/config/providers/encrypted_store.py",
+          "line": "os.getenv(\"REDIS_KV_PREFIX\", \"{}\")",
+          "code": "pipeshub:kv:",
+          "changed": "other:"
+        },
+        {
+          "file": "backend/nodejs/apps/src/modules/configuration_manager/config/config.ts",
+          "line": "process.env.REDIS_KV_PREFIX || '{}'",
+          "code": "pipeshub:kv:",
+          "changed": "other:"
+        }
+      ]
+    }
+  },
+  "notStated": {
+    "CRAWL_SCHEDULER": "Follows REDIS_MODE, which is stated (see 'follows'). Stating it would overrule an install whose REDIS_MODE comes from .env or a values file.",
+    "VECTOR_COLLECTION_STRATEGY": "The first start saves it in the configuration store, and that saved value wins over any default; stating another one stops the start.",
+    "PIPESHUB_STORE": "A switch that fills in unset settings; it has no default store of its own.",
+    "VECTOR_REDIS_MODE": "Follows REDIS_MODE, and is read only with VECTOR_DB_TYPE=redis.",
+    "CONTROL_PLANE_POLICY_STORE": "Where admin policy documents are written during their move; 'dual' writes both places.",
+    "PIPESHUB_LOCAL_REPO_STORE": "A folder path.",
+    "PIPESHUB_RECORD_CACHE_BACKEND": "A cache that can be rebuilt.",
+    "PARSER_BACKEND": "A parsing library.",
+    "CELERY_RESULT_BACKEND": "A Redis address, empty unless given.",
+    "CONNECTOR_BACKEND": "A service address.",
+    "CONNECTOR_PUBLIC_BACKEND": "A service address.",
+    "DOCLING_BACKEND": "A service address.",
+    "EGRESS_PROXY_CONTROL_BACKEND": "A service address.",
+    "INDEXING_BACKEND": "A service address.",
+    "KH_READ_BACKEND": "A service address.",
+    "MODEL_GATEWAY_BACKEND": "A service address.",
+    "QUERY_BACKEND": "A service address.",
+    "SANDBOX_BROKER_BACKEND": "A service address.",
+    "TOOL_GATEWAY_BACKEND": "A service address."
+  },
+  "follows": {
+    "CRAWL_SCHEDULER": {
+      "setting": "REDIS_MODE",
+      "lines": [
+        {
+          "file": "backend/nodejs/apps/src/modules/crawling_manager/services/crawling_pg.ts",
+          "line": "if (forced === 'bullmq') return false;\n  return usesInProcessCache();"
+        },
+        {
+          "file": "backend/nodejs/apps/src/libs/services/redis.service.ts",
+          "line": "const mode = defaultRedisMode(env).toLowerCase();\n  return mode === 'inprocess' || mode === 'postgres';"
+        }
+      ]
+    }
+  }
+}

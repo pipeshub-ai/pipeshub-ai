@@ -543,6 +543,15 @@ label is read when a pod is created:
 kubectl label namespace <namespace> elbv2.k8s.aws/pod-readiness-gate-inject=enabled
 ```
 
+## Which stores a release uses
+
+The chart names every store to the app, so a new default in the application never moves a release to an empty store.
+The graph database, key-value store, broker and Redis mode are in the pods' `env`. The document store (`DOC_STORE`),
+vector store (`VECTOR_DB_TYPE`), `REDIS_DB` and `REDIS_KV_PREFIX` come from the `<fullname>-store-defaults`
+ConfigMap, which the pods read before `extraEnvFrom`: an `extraEnv` or `extraEnvFrom` entry of the same name wins.
+The crawl scheduler is not named: unless you set `CRAWL_SCHEDULER`, it follows `redis.mode`.
+Do not change which store a running release uses without moving its data first.
+
 ## Upgrading Qdrant
 
 The chart runs Qdrant `v1.20.2-unprivileged`. Qdrant converts its storage one minor release at a time and has no

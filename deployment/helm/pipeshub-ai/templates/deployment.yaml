@@ -47,6 +47,7 @@ spec:
       {{- with include "pipeshub-ai.etcdTls.podAnnotation" . | fromYaml }}
       {{- $podAnnotations = merge $podAnnotations . }}
       {{- end }}
+      {{- $_ := set $podAnnotations "checksum/store-defaults" (include (print $.Template.BasePath "/store-defaults.yaml") . | sha256sum) }}
       {{- if .Values.metrics.harness.enabled }}
       {{- $_ := set $podAnnotations "checksum/harness-metrics" (include (print $.Template.BasePath "/harness-metrics-agent.yaml") . | sha256sum) }}
       {{- end }}
@@ -272,10 +273,8 @@ spec:
             {{- end }}
             {{- end }}
           {{- with include "pipeshub-ai.hooks.appContainerEnv" . }}{{ . | trim | nindent 12 }}{{- end }}
-          {{- with .Values.extraEnvFrom }}
           envFrom:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- include "pipeshub-ai.appEnvFrom" . | nindent 12 }}
 
           resources:
             {{- toYaml .Values.resources | nindent 12 }}

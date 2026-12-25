@@ -129,6 +129,7 @@ spec:
       {{- with include "pipeshub-ai.etcdTls.podAnnotation" . | fromYaml }}
       {{- $podAnnotations = merge $podAnnotations . }}
       {{- end }}
+      {{- $_ := set $podAnnotations "checksum/store-defaults" (include (print $.Template.BasePath "/store-defaults.yaml") . | sha256sum) }}
       {{- with $podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
@@ -209,10 +210,8 @@ spec:
             {{- list . | toYaml | nindent 12 }}
             {{- end }}
             {{- end }}
-          {{- with .Values.extraEnvFrom }}
           envFrom:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- include "pipeshub-ai.appEnvFrom" . | nindent 12 }}
           resources:
             {{- toYaml .Values.parsing.resources | nindent 12 }}
           volumeMounts:
