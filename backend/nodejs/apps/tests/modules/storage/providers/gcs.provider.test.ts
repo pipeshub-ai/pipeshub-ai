@@ -1,15 +1,16 @@
 import 'reflect-metadata'
 import { createHash, generateKeyPairSync } from 'crypto'
-import { createServer, type Server } from 'http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import type { AddressInfo } from 'net'
 import { Writable } from 'stream'
 import { inspect } from 'util'
 import { expect } from 'chai'
 import sinon from 'sinon'
+import nock from 'nock'
 import { File, Storage } from '@google-cloud/storage'
 import { GoogleAuth, PassThroughClient } from 'google-auth-library'
 import GoogleCloudStorageAdapter from '../../../../src/modules/storage/providers/gcs.provider'
-import { gcsClient, gcsUploadRetry, parseServiceAccountKey, writeGcsObject } from '../../../../src/modules/storage/utils/gcs-client.util'
+import { gcsClient, gcsUploadRetry, parseServiceAccountKey, readGcsObject, writeGcsObject } from '../../../../src/modules/storage/utils/gcs-client.util'
 import { checkGcsAccess } from '../../../../src/modules/storage/utils/gcs-health-check.util'
 import {
   MultipartUploadError,
@@ -524,5 +525,166 @@ describe('GoogleCloudStorageAdapter with a customer-managed key', () => {
 
     expect((await adapter.statObject(documentAt(STORED)))?.etag).to.equal(md5Hex)
     expect(fetched.called).to.equal(false)
+  })
+})
+
+// The library waits for ever on its own, so each call is ended by ours: a request by a deadline, a transfer only
+// when its bytes stop.
+describe('Google Cloud Storage calls that are not answered', () => {
+  const IDLE_MS = 2000
+  let server: Server
+  let handle: (request: IncomingMessage, response: ServerResponse) => void
+
+  // Other files load nock, whose interceptor takes a whole request body at once: an upload would look finished
+  // however slowly the server took it. These need the real `http`.
+  let intercepting = false
+  before(() => {
+    intercepting = nock.isActive()
+    nock.restore()
+  })
+  after(() => {
+    if (intercepting) nock.activate()
+  })
+
+  beforeEach(async () => {
+    server = createServer((request, response) => handle(request, response))
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  })
+  afterEach(async () => {
+    sinon.restore()
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+  })
+
+  const object = () => {
+    const { port } = server.address() as AddressInfo
+    return new Storage({
+      apiEndpoint: `http://127.0.0.1:${port}`,
+      projectId: 'p',
+      authClient: new PassThroughClient(),
+      retryOptions: { autoRetry: false },
+    }).bucket('bucket').file('k')
+  }
+  const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  it('ends a metadata request', async () => {
+    handle = () => undefined
+
+    const error = (await rejection(writeGcsObject(object(), Buffer.from('x'), { resumable: false }, 100))) as Error
+
+    expect(error.name).to.equal('TimeoutError')
+  })
+
+  const download = (pieces: number, stallAfter?: number) => {
+    const body = Buffer.alloc(pieces * 1024, 'a')
+    const send = async (response: ServerResponse) => {
+      response.writeHead(200, {
+        'content-length': String(body.length),
+        'x-goog-hash': `md5=${createHash('md5').update(body).digest('base64')}`,
+      })
+      for (let i = 0; i < pieces && i !== stallAfter; i += 1) {
+        response.write(body.subarray(i * 1024, (i + 1) * 1024))
+        await later(IDLE_MS / 4)
+      }
+      if (stallAfter === undefined) response.end()
+    }
+    handle = (_request, response) => { void send(response) }
+    return body
+  }
+
+  it('reads a download that takes longer than the idle time but keeps coming', async () => {
+    const body = download(8)
+
+    expect((await readGcsObject(object(), IDLE_MS)).equals(body)).to.equal(true)
+  })
+
+  it('ends a download that stops partway', async () => {
+    download(8, 2)
+
+    const error = (await rejection(readGcsObject(object(), IDLE_MS))) as Error
+
+    expect(error.name).to.equal('TimeoutError')
+  })
+
+  const DATA = Buffer.alloc(24 * 1024 * 1024, 'u')
+  /** A resumable upload whose bytes are taken `perPause` at a time; with `stall` none are taken after the first. */
+  const upload = (stall: boolean) => {
+    handle = (request, response) => {
+      if (request.method === 'GET') {
+        response.writeHead(404, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ error: { code: 404, message: 'No such object: bucket/k' } }))
+        return
+      }
+      if (request.method === 'POST') {
+        request.resume()
+        const { port } = server.address() as AddressInfo
+        response.writeHead(200, { location: `http://127.0.0.1:${port}/session` })
+        response.end()
+        return
+      }
+      let sincePause = 0
+      request.on('data', (chunk: Buffer) => {
+        sincePause += chunk.length
+        if (stall) request.pause()
+        else if (sincePause >= 2 * 1024 * 1024) {
+          sincePause = 0
+          request.pause()
+          setTimeout(() => request.resume(), IDLE_MS / 6)
+        }
+      })
+      request.on('end', () => {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ name: 'k', bucket: 'bucket', size: String(DATA.length) }))
+      })
+    }
+    return writeGcsObject(object(), DATA, { resumable: true, validation: false }, IDLE_MS)
+  }
+
+  it('finishes an upload that takes longer than the idle time but keeps moving', async () => {
+    const started = process.hrtime.bigint()
+
+    await upload(false)
+
+    // A lower bound: the transfer really did outlast the idle time.
+    expect(Number(process.hrtime.bigint() - started) / 1e6).to.be.greaterThan(IDLE_MS)
+  })
+
+  it('ends an upload the other side stops taking', async () => {
+    const error = (await rejection(upload(true))) as Error
+
+    expect(error.name).to.equal('TimeoutError')
+  })
+
+  const never = () => sinon.stub().returns(new Promise(() => undefined))
+  for (const [name, call, file, bucket] of [
+    ['reading metadata', 'objectExists', { getMetadata: never() }, {}],
+    ['deleting', 'deleteObject', { delete: never() }, {}],
+  ] as const) {
+    it(`ends ${name} through the adapter`, async () => {
+      const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient(file, bucket).client)
+      adapter.callDeadlineMs = 20
+
+      expect(await rejection(adapter[call](documentAt(STORED)))).to.be.instanceOf(StorageError)
+    })
+  }
+
+  it('ends listing, copying and renaming through the adapter', async () => {
+    const stuck = new GoogleCloudStorageAdapter(SETTINGS, fakeClient({ copy: never() }, { getFiles: never() }).client)
+    stuck.callDeadlineMs = 20
+
+    for (const call of [
+      () => stuck.deleteTree('a'),
+      () => stuck.copyTree('a', 'b'),
+      () => stuck.copyObject('a', 'b'),
+      () => stuck.renameObject('a', 'b'),
+    ]) {
+      expect(await rejection(call())).to.be.instanceOf(StorageError)
+    }
+  })
+
+  it('refuses a key file whose private key is damaged', () => {
+    const damaged = JSON.stringify({ ...JSON.parse(KEY), private_key: privateKey.slice(0, 200) })
+
+    expect(parseServiceAccountKey(damaged)).to.equal(null)
   })
 })

@@ -396,7 +396,7 @@
       "azureUseAccountKey": "Použít klíč účtu",
       "azureUseIdentity": "Použít spravovanou identitu nebo identitu úlohy tohoto serveru (bez klíče)",
       "azureIdentityHint": "PipesHub se přihlašuje identitou serveru, na kterém běží. Přidělte této identitě u účtu úložiště roli Storage Blob Data Contributor. Uložením se odstraní dříve uložený klíč.",
-      "azureUploadNote": "Nahrávání do kolekcí v Azure Blob Storage vyžaduje verzi PipesHub, která posílá hlavičku typu blobu (pull request 5598). Bez této změny selže.",
+      "azureUploadNote": "Nahrávání do kolekcí v Azure Blob Storage vyžaduje verzi PipesHub, která posílá hlavičku typu blobu. Bez této změny selže.",
       "gcsUseKey": "Použít klíč servisního účtu",
       "gcsUseIdentity": "Použít výchozí přihlašovací údaje aplikace na tomto serveru (bez klíče)",
       "gcsIdentityHint": "PipesHub se přihlašuje jako servisní účet serveru, na kterém běží. Přidělte mu u bucketu roli Storage Object Admin a u něj samotného roli Service Account Token Creator, aby mohl podepisovat odkazy ke stažení. Uložením se odstraní dříve uložený klíč.",

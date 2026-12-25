@@ -8,6 +8,24 @@ const UNUSED_SECRET: Readonly<Record<string, string>> = {
   applicationDefault: 'serviceAccountJson',
 };
 
+/** The keyed `authMethod` of each provider that offers a choice: what a model saved without one uses. */
+const KEYED_SIGN_IN: Readonly<Record<string, string>> = {
+  azureOpenAI: 'apiKey',
+  vertexAI: 'serviceAccount',
+};
+
+/** `configuration` without an `authMethod` that says only what leaving it out says. */
+export function withoutDefaultSignIn(
+  provider: string,
+  configuration: Record<string, unknown>,
+): Record<string, unknown> {
+  if (configuration.authMethod !== KEYED_SIGN_IN[provider]) {
+    return configuration;
+  }
+  const { authMethod: _implied, ...rest } = configuration;
+  return rest;
+}
+
 export const KEYLESS_TAKES_NO_KEY =
   "This model signs in with this server's identity, so a key would not be used. " +
   'Remove the key, or choose a key as its authentication method.';

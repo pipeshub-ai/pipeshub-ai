@@ -92,6 +92,20 @@ describe('AzureBlobStorageAdapter with a managed identity', () => {
     expect(getKey.callCount).to.equal(2)
   })
 
+  it('gives up on a delegation key that is never answered, and asks again for the next link', async () => {
+    const getKey = sinon.stub(BlobServiceClient.prototype, 'getUserDelegationKey')
+    getKey.onFirstCall().returns(new Promise(() => undefined) as never)
+    getKey.resolves(delegationKey as never)
+    const adapter = new AzureBlobStorageAdapter(IDENTITY)
+    adapter.callDeadlineMs = 20
+
+    await adapter.getSignedUrl(document).then(() => expect.fail(), () => undefined)
+    const next = (await adapter.getSignedUrl(document)).data as string
+
+    expect(new URL(next).searchParams.get('skoid')).to.equal('o')
+    expect(getKey.firstCall.args[2]).to.have.property('abortSignal')
+  })
+
   for (const [name, extra] of [
     ['an account key', { accountKey: 'k' }],
     ['a connection string', { azureBlobConnectionString: 'c' }],

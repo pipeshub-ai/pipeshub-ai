@@ -237,9 +237,17 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
         wanted + DELEGATION_KEY_SPARE_MS,
         startsOn + DELEGATION_KEY_MAX_MS,
       );
-      const key = this.blobServiceClient.getUserDelegationKey(
-        new Date(startsOn),
-        new Date(expiresAt),
+      // Every later link waits on this one request, so it may not wait for ever: a failure or a
+      // timeout drops the entry below, and the next link asks again.
+      const deadlineMs = this.callDeadlineMs ?? PAID_RESULT_CALL_DEADLINE_MS;
+      const key = withDeadline(
+        this.blobServiceClient.getUserDelegationKey(
+          new Date(startsOn),
+          new Date(expiresAt),
+          { abortSignal: AbortSignal.timeout(deadlineMs) },
+        ),
+        deadlineMs,
+        'Azure user delegation key',
       );
       held = { expiresAt, key };
       delegationKeys.set(account, held);

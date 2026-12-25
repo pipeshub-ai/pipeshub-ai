@@ -40,6 +40,7 @@ import {
   gcsFailure,
   gcsStatusOf,
   isNoSuchObject,
+  readGcsObject,
   writeGcsObject,
 } from '../utils/gcs-client.util';
 import { normalizeEtag, type ObjectStat } from '../utils/storage-fingerprint';
@@ -80,7 +81,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
   private readonly bucketName: string;
   private readonly bucket: Bucket;
   private readonly maxLinkMs: number;
-  /** The deadline of each storage call this adapter makes on the paid-result sweep path (tests shorten it). */
+  /** How long one storage call may go unanswered, and a transfer may stand still (tests shorten it). */
   callDeadlineMs: number = PAID_RESULT_CALL_DEADLINE_MS;
   private readonly logger = Logger.getInstance({
     service: 'GoogleCloudStorageAdapter',
@@ -129,6 +130,23 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
     }
   }
 
+  private bounded<T>(call: Promise<T>, label: string): Promise<T> {
+    return withDeadline(
+      call,
+      this.callDeadlineMs,
+      `Google Cloud Storage ${label}`,
+    );
+  }
+
+  private remove(file: File): Promise<unknown> {
+    return this.bounded(file.delete({ ignoreNotFound: true }), 'delete');
+  }
+
+  private copy(source: File, destination: string): Promise<unknown> {
+    // Within one bucket and storage class Google copies in one request, whatever the size.
+    return this.bounded(source.copy(this.bucket.file(destination)), 'copy');
+  }
+
   /**
    * The ETag of the object `metadata` describes, as a signed GET reports it; '' when it could not be had for that
    * generation. An object under a customer-managed key (or a composite one) is asked with a one-byte signed read.
@@ -160,10 +178,15 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
     data: Buffer,
     contentType: string | undefined,
   ): Promise<string> {
-    await writeGcsObject(this.bucket.file(key), data, {
-      contentType: contentType ?? 'application/octet-stream',
-      resumable: data.length > RESUMABLE_ABOVE_BYTES,
-    });
+    await writeGcsObject(
+      this.bucket.file(key),
+      data,
+      {
+        contentType: contentType ?? 'application/octet-stream',
+        resumable: data.length > RESUMABLE_ABOVE_BYTES,
+      },
+      this.callDeadlineMs,
+    );
     return this.getObjectUrl(key);
   }
 
@@ -230,7 +253,10 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
       'Failed to read an object in Google Cloud Storage',
       async () => {
         try {
-          const [metadata] = await this.bucket.file(key).getMetadata();
+          const [metadata] = await this.bounded(
+            this.bucket.file(key).getMetadata(),
+            'metadata read',
+          );
           return metadata;
         } catch (error) {
           if (isNoSuchObject(error)) return null;
@@ -245,9 +271,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
       StorageUploadError,
       'Failed to delete object from Google Cloud Storage',
       () =>
-        this.bucket
-          .file(this.keyFromUrl(this.urlOf(document)))
-          .delete({ ignoreNotFound: true }),
+        this.remove(this.bucket.file(this.keyFromUrl(this.urlOf(document)))),
     );
   }
 
@@ -289,9 +313,10 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
       StorageDownloadError,
       'Failed to get document from Google Cloud Storage',
       async () => {
-        const [data] = await this.bucket
-          .file(this.keyFromUrl(this.urlOf(document, version)))
-          .download();
+        const data = await readGcsObject(
+          this.bucket.file(this.keyFromUrl(this.urlOf(document, version))),
+          this.callDeadlineMs,
+        );
         return { statusCode: 200, data };
       },
     );
@@ -513,7 +538,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
       'Failed to delete objects from Google Cloud Storage',
       () =>
         this.inBatches(storageKeys, (key) =>
-          this.bucket.file(key).delete({ ignoreNotFound: true }),
+          this.remove(this.bucket.file(key)),
         ),
     );
   }
@@ -556,8 +581,18 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
     return { changed };
   }
 
+  /** Every object under `prefix`, a page at a time so that each request has its own deadline. */
   private async filesUnder(prefix: string): Promise<File[]> {
-    const [files] = await this.bucket.getFiles({ prefix });
+    const files: File[] = [];
+    let pageToken: string | undefined;
+    do {
+      const [page, next] = await this.bounded(
+        this.bucket.getFiles({ prefix, pageToken, autoPaginate: false }),
+        'listing',
+      );
+      files.push(...page);
+      pageToken = (next as { pageToken?: string } | null)?.pageToken;
+    } while (pageToken);
     return files;
   }
 
@@ -567,19 +602,15 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
 
   private async removeTree(path: string): Promise<void> {
     const files = await this.filesUnder(this.asFolder(path));
-    await this.inBatches(files, (file) =>
-      file.delete({ ignoreNotFound: true }),
-    );
-    await this.bucket.file(path).delete({ ignoreNotFound: true });
+    await this.inBatches(files, (file) => this.remove(file));
+    await this.remove(this.bucket.file(path));
   }
 
   private async duplicateTree(from: string, to: string): Promise<void> {
     const source = this.asFolder(from);
     const target = this.asFolder(to);
     for (const file of await this.filesUnder(source)) {
-      await file.copy(
-        this.bucket.file(`${target}${file.name.substring(source.length)}`),
-      );
+      await this.copy(file, `${target}${file.name.substring(source.length)}`);
     }
   }
 
@@ -602,9 +633,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
       StorageUploadError,
       'Failed to copy object in Google Cloud Storage',
       async () => {
-        await this.bucket
-          .file(sourcePath)
-          .copy(this.bucket.file(destinationPath));
+        await this.copy(this.bucket.file(sourcePath), destinationPath);
         return { statusCode: 200, data: this.getObjectUrl(destinationPath) };
       },
     );
@@ -633,8 +662,8 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
       'Failed to rename object in Google Cloud Storage',
       async () => {
         const source = this.bucket.file(sourcePath);
-        await source.copy(this.bucket.file(destinationPath));
-        await source.delete({ ignoreNotFound: true });
+        await this.copy(source, destinationPath);
+        await this.remove(source);
         return { statusCode: 200, data: this.getObjectUrl(destinationPath) };
       },
     );

@@ -13,7 +13,7 @@ export const STORAGE_WRITE_FAILED_MESSAGE =
 
 // Azure takes a direct upload only with its blob type header; without it the storage settings are not at fault.
 export const AZURE_DIRECT_UPLOAD_HEADER_MESSAGE =
-  'Azure Blob Storage refused this upload because a header it requires for direct uploads was not sent. Your storage settings are not the cause: ask your admin to update PipesHub (pull request 5598 adds the header).';
+  'Azure Blob Storage refused this upload because a header it requires for direct uploads was not sent. Your storage settings are not the cause: ask your admin to update PipesHub to a version that sends it.';
 
 // The most one in-place write of a document's bytes (PUT /internal/:documentId/buffer) takes.
 export const BUFFER_WRITE_MAX_BYTES = 100 * 1024 * 1024;

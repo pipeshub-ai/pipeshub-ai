@@ -1,9 +1,10 @@
-import { createHash } from 'crypto';
-import { Readable } from 'stream';
+import { createHash, createPrivateKey } from 'crypto';
+import { Readable, Writable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { CreateWriteStreamOptions, File, Storage } from '@google-cloud/storage';
 import { GoogleAuth, JWT } from 'google-auth-library';
 import { isTemporaryStatus, vendorFailure } from '../providers/vendor-failure';
+import { PAID_RESULT_CALL_DEADLINE_MS, withDeadline } from './call-deadline';
 
 /** Sign in with this server's own Google identity (application default credentials). No key is stored. */
 export const GCS_APPLICATION_DEFAULT = 'applicationDefault';
@@ -47,6 +48,12 @@ export function parseServiceAccountKey(text: string): ServiceAccountKey | null {
     typeof secret !== 'string' ||
     secret === ''
   ) {
+    return null;
+  }
+  try {
+    createPrivateKey(secret);
+  } catch {
+    // A damaged key would fail only when first used, and look like Google being unreachable.
     return null;
   }
   return {
@@ -134,10 +141,118 @@ const keepSigningStatus = (client: Storage): Storage => {
 
 export const gcsUploadRetry = { attempts: 4, baseDelayMs: 200 };
 
-/** The object's generation now; 0 (Google's "does not exist yet") when there is none. */
-const generationOf = async (file: File): Promise<string | number> => {
+/*
+ * Google's client waits for an answer for ever, and its `timeout` option bounds a whole request, which would cut off a
+ * large transfer that is still moving. So a request for metadata has a deadline, and a transfer is ended only after
+ * that long with no bytes moving.
+ */
+const UPLOAD_PIECE_BYTES = 256 * 1024;
+/*
+ * Once the last piece is handed over, nothing more says whether bytes are moving: a one-request upload (sent only then)
+ * or the buffers of a resumable one may still be draining. So the answer is also allowed the time a link this slow
+ * needs to send what can be left, at most `UNSEEN_UPLOAD_BYTES`.
+ */
+const SLOWEST_UPLOAD_BYTES_PER_S = 64 * 1024;
+const UNSEEN_UPLOAD_BYTES = 8 * 1024 * 1024;
+
+const stalled = (what: string, ms: number): Error =>
+  Object.assign(new Error(`${what} did not progress in ${ms} ms`), {
+    name: 'TimeoutError',
+  });
+
+/** A signal that aborts after `ms` without a `moved()`. */
+const idleWatch = (
+  what: string,
+  ms: number,
+): {
+  signal: AbortSignal;
+  moved: (allowedMs?: number) => void;
+  stop: () => void;
+} => {
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const stop = (): void => clearTimeout(timer);
+  const moved = (allowedMs: number = ms): void => {
+    stop();
+    timer = setTimeout(
+      () => controller.abort(stalled(what, allowedMs)),
+      allowedMs,
+    );
+  };
+  moved();
+  return { signal: controller.signal, moved, stop };
+};
+
+/** A whole object, however long it takes, as long as its bytes keep coming. */
+export async function readGcsObject(
+  file: File,
+  idleMs: number = PAID_RESULT_CALL_DEADLINE_MS,
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  const watch = idleWatch('Google Cloud Storage download', idleMs);
   try {
-    const [metadata] = await file.getMetadata();
+    await pipeline(
+      file.createReadStream(),
+      new Writable({
+        write: (chunk: Buffer, _encoding, done) => {
+          watch.moved();
+          chunks.push(chunk);
+          done();
+        },
+      }),
+      { signal: watch.signal },
+    );
+  } catch (error) {
+    throw watch.signal.aborted ? (watch.signal.reason as Error) : error;
+  } finally {
+    watch.stop();
+  }
+  return Buffer.concat(chunks);
+}
+
+const upload = async (
+  file: File,
+  data: Buffer,
+  options: CreateWriteStreamOptions,
+  idleMs: number,
+): Promise<void> => {
+  const watch = idleWatch('Google Cloud Storage upload', idleMs);
+  const drainMs = Math.ceil(
+    (Math.min(data.length, UNSEEN_UPLOAD_BYTES) / SLOWEST_UPLOAD_BYTES_PER_S) *
+      1000,
+  );
+  // Handed over piece by piece, each one taken only as the last is sent on: that is the progress watched.
+  const pieces = function* (): Generator<Buffer> {
+    for (let at = 0; at < data.length; at += UPLOAD_PIECE_BYTES) {
+      watch.moved();
+      yield data.subarray(at, at + UPLOAD_PIECE_BYTES);
+    }
+    watch.moved(idleMs + drainMs);
+  };
+  try {
+    await pipeline(
+      Readable.from(pieces(), { objectMode: false }),
+      file.createWriteStream(options),
+      { signal: watch.signal },
+    );
+  } catch (error) {
+    throw watch.signal.aborted ? (watch.signal.reason as Error) : error;
+  } finally {
+    watch.stop();
+  }
+};
+
+/** The object's generation now; 0 (Google's "does not exist yet") when there is none. */
+const generationOf = async (
+  file: File,
+  deadlineMs: number,
+): Promise<string | number> => {
+  try {
+    const [metadata] = await withDeadline(
+      file.getMetadata(),
+      deadlineMs,
+      'Google Cloud Storage metadata read',
+    );
     return metadata.generation ?? 0;
   } catch (error) {
     if (isNoSuchObject(error)) return 0;
@@ -145,9 +260,17 @@ const generationOf = async (file: File): Promise<string | number> => {
   }
 };
 
-const holds = async (file: File, data: Buffer): Promise<boolean> => {
+const holds = async (
+  file: File,
+  data: Buffer,
+  deadlineMs: number,
+): Promise<boolean> => {
   try {
-    const [metadata] = await file.getMetadata();
+    const [metadata] = await withDeadline(
+      file.getMetadata(),
+      deadlineMs,
+      'Google Cloud Storage metadata read',
+    );
     return metadata.md5Hash === createHash('md5').update(data).digest('base64');
   } catch (error) {
     if (isNoSuchObject(error)) return false;
@@ -163,27 +286,27 @@ export async function writeGcsObject(
   file: File,
   data: Buffer,
   options: CreateWriteStreamOptions,
+  idleMs: number = PAID_RESULT_CALL_DEADLINE_MS,
 ): Promise<void> {
-  let generation = await generationOf(file);
+  let generation = await generationOf(file, idleMs);
   let mayHaveLanded = false;
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await pipeline(
-        Readable.from(data),
-        file.createWriteStream({
-          ...options,
-          preconditionOpts: { ifGenerationMatch: generation },
-        }),
+      await upload(
+        file,
+        data,
+        { ...options, preconditionOpts: { ifGenerationMatch: generation } },
+        idleMs,
       );
       return;
     } catch (error) {
       const lastAttempt = attempt >= gcsUploadRetry.attempts;
       if (gcsStatusOf(error) === 412) {
         // These bytes may be there already: our own, after a lost answer, or another writer's copy of them.
-        if (await holds(file, data)) return;
+        if (await holds(file, data, idleMs)) return;
         if (mayHaveLanded || lastAttempt) throw error;
         // Another writer got in before any attempt of ours could have: write over it, as an unconditional write does.
-        generation = await generationOf(file);
+        generation = await generationOf(file, idleMs);
         continue;
       }
       if (lastAttempt || !isTransient(error)) throw error;

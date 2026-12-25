@@ -3540,6 +3540,11 @@ export const createAIModelsConfig =
             entry.provider,
             entry.configuration,
           );
+          const configuration = entry.configuration as
+            Record<string, unknown> | undefined;
+          if (sendsUnusedSecret(configuration ?? {})) {
+            throw new BadRequestError(KEYLESS_TAKES_NO_KEY);
+          }
         }
       }
 

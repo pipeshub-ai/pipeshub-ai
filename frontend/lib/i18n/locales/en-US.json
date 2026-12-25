@@ -378,7 +378,7 @@
       "azureUseAccountKey": "Use an account key",
       "azureUseIdentity": "Use this server's managed or workload identity (no key)",
       "azureIdentityHint": "PipesHub signs in as the identity of the server it runs on. Give that identity the Storage Blob Data Contributor role on the storage account. Saving removes a key saved before.",
-      "azureUploadNote": "Collections uploads to Azure Blob Storage need a PipesHub version that sends Azure's blob type header (pull request 5598). Without that change they fail.",
+      "azureUploadNote": "Collections uploads to Azure Blob Storage need a PipesHub version that sends Azure's blob type header. Without that change they fail.",
       "gcsUseKey": "Use a service account key",
       "gcsUseIdentity": "Use this server's application default credentials (no key)",
       "gcsIdentityHint": "PipesHub signs in as the service account of the server it runs on. Give it the Storage Object Admin role on the bucket, and the Service Account Token Creator role on itself so it can sign download links. Saving removes a key saved before.",

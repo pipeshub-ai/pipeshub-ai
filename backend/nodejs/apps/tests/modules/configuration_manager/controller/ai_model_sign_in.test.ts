@@ -10,6 +10,7 @@ import * as encryptorModule from '../../../../src/libs/encryptor/encryptor'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import {
   addAIModelProvider,
+  createAIModelsConfig,
   updateAIModelProvider,
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
 import {
@@ -356,6 +357,20 @@ describe('AI models: signing in with the server\'s identity', () => {
 
     expect(store.snapshot().llm.map((entry: any) => entry.configuration.model)).to.deep.equal(['first'])
     expect(written.join('')).to.include('The connection changed while this model was being checked')
+  })
+
+  it('refuses a bulk save that carries a key for the server\'s identity', async () => {
+    const res = jsonResponse()
+    const next = sinon.stub()
+
+    await createAIModelsConfig(memoryStore() as any, events, appConfig)(
+      request({ llm: [{ provider: 'azureOpenAI', configuration: { ...AZURE.configuration, apiKey: 'k' } }] }),
+      res,
+      next,
+    )
+
+    expect(next.firstCall?.args[0]?.message).to.include('a key would not be used')
+    expect(execute.called).to.equal(false)
   })
 
   it('writes no rotated key when a member was switched to the identity during the check', async () => {

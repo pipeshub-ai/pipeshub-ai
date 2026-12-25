@@ -50,9 +50,9 @@ Testing a model (which saving it does) calls the provider as the server, so only
 
 ## Azure Blob Storage
 
-**Collections uploads need [pull request 5598](https://github.com/pipeshub-ai/pipeshub-ai/pull/5598).** Large files
+**Collections uploads need a PipesHub version that sends Azure's blob type header.** Large files
 go straight from PipesHub to Azure over a signed link, and Azure refuses such an upload without its blob type header.
-Without that change the settings save and check out, and the uploads fail with a message saying so. This applies to an
+Without it the settings save and check out, and the uploads fail with a message saying so. This applies to an
 account key as much as to an identity.
 
 Assign **Storage Blob Data Contributor** on the **storage account**. PipesHub reads and creates its container, reads,

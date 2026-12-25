@@ -378,7 +378,7 @@
       "azureUseAccountKey": "계정 키 사용",
       "azureUseIdentity": "이 서버의 관리 ID 또는 워크로드 ID 사용(키 없음)",
       "azureIdentityHint": "PipesHub는 실행 중인 서버의 ID로 로그인합니다. 해당 ID에 스토리지 계정의 Storage Blob Data Contributor 역할을 부여하세요. 저장하면 이전에 저장한 키가 삭제됩니다.",
-      "azureUploadNote": "Azure Blob Storage에 컬렉션을 업로드하려면 Azure의 blob 유형 헤더를 보내는 PipesHub 버전이 필요합니다(pull request 5598). 이 변경이 없으면 업로드가 실패합니다.",
+      "azureUploadNote": "Azure Blob Storage에 컬렉션을 업로드하려면 Azure의 blob 유형 헤더를 보내는 PipesHub 버전이 필요합니다. 이 변경이 없으면 업로드가 실패합니다.",
       "gcsUseKey": "서비스 계정 키 사용",
       "gcsUseIdentity": "이 서버의 애플리케이션 기본 사용자 인증 정보 사용(키 없음)",
       "gcsIdentityHint": "PipesHub는 실행 중인 서버의 서비스 계정으로 로그인합니다. 버킷에 Storage Object Admin 역할을 부여하고, 다운로드 링크에 서명할 수 있도록 자기 자신에 대한 Service Account Token Creator 역할을 부여하세요. 저장하면 이전에 저장한 키가 삭제됩니다.",

@@ -378,7 +378,7 @@
       "azureUseAccountKey": "使用账户密钥",
       "azureUseIdentity": "使用此服务器的托管身份或工作负载身份（无需密钥）",
       "azureIdentityHint": "PipesHub 使用其所在服务器的身份登录。请在存储账户上为该身份分配 Storage Blob Data Contributor 角色。保存后将删除之前保存的密钥。",
-      "azureUploadNote": "向 Azure Blob Storage 上传集合文件，需要能发送 Azure blob 类型请求头的 PipesHub 版本（pull request 5598）。没有该改动时上传会失败。",
+      "azureUploadNote": "向 Azure Blob Storage 上传集合文件，需要能发送 Azure blob 类型请求头的 PipesHub 版本。没有该改动时上传会失败。",
       "gcsUseKey": "使用服务账号密钥",
       "gcsUseIdentity": "使用此服务器的应用默认凭据（无需密钥）",
       "gcsIdentityHint": "PipesHub 使用其所在服务器的服务账号登录。请在存储桶上为其授予 Storage Object Admin 角色，并在该服务账号自身上授予 Service Account Token Creator 角色，以便签名下载链接。保存后将删除之前保存的密钥。",

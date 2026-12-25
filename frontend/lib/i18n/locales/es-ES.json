@@ -370,7 +370,7 @@
       "azureUseAccountKey": "Usar una clave de cuenta",
       "azureUseIdentity": "Usar la identidad administrada o de carga de trabajo de este servidor (sin clave)",
       "azureIdentityHint": "PipesHub inicia sesión con la identidad del servidor en el que se ejecuta. Asigne a esa identidad el rol Storage Blob Data Contributor en la cuenta de almacenamiento. Al guardar se elimina la clave guardada anteriormente.",
-      "azureUploadNote": "Las subidas a colecciones en Azure Blob Storage necesitan una versión de PipesHub que envíe el encabezado de tipo de blob de Azure (pull request 5598). Sin ese cambio fallan.",
+      "azureUploadNote": "Las subidas a colecciones en Azure Blob Storage necesitan una versión de PipesHub que envíe el encabezado de tipo de blob de Azure. Sin ese cambio fallan.",
       "gcsUseKey": "Usar una clave de cuenta de servicio",
       "gcsUseIdentity": "Usar las credenciales predeterminadas de aplicación de este servidor (sin clave)",
       "gcsIdentityHint": "PipesHub inicia sesión con la cuenta de servicio del servidor en el que se ejecuta. Asígnele el rol Storage Object Admin en el bucket y el rol Service Account Token Creator sobre sí misma para que pueda firmar enlaces de descarga. Al guardar se elimina la clave guardada anteriormente.",

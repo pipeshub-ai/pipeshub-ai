@@ -88688,8 +88688,8 @@ paths:
         small blob and asks Azure for a user delegation key, which download links are signed with,
         and only Azure's own blob endpoints over `https` are accepted.
 
-        Collections uploads that go straight to Azure Blob Storage need the change of pull request
-        5598, which sends Azure's blob type header; without it they fail after the settings save.
+        Collections uploads that go straight to Azure Blob Storage need a PipesHub version that sends
+        Azure's blob type header; without it they fail after the settings save.
 
         A Google Cloud Storage save is checked by writing, signing a link to and deleting one object
         under `paid-results-conditional-probe/`. Settings Google refuses, a server with no identity
