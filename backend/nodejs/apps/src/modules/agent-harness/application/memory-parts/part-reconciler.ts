@@ -172,6 +172,8 @@ export class PartReconciler {
             }),
           );
         }
+        // A stop inside the org's parts ends the pass here: its chat nodes are a traversal of their own, left to the next pass.
+        if (this.isStopping()) return total;
         // Apart from the parts: a registry that cannot be reached does not keep a deleted chat's node.
         await forEnumeratedOrg(orgId, 'memory-chat-nodes-reconcile', () =>
           this.reconcileChatNodes(orgId),
@@ -300,7 +302,7 @@ export class PartReconciler {
     let failure: { error: unknown } | undefined;
     let r: Awaited<ReturnType<typeof chatNodes.reconcileOrg>> | undefined;
     try {
-      r = await chatNodes.reconcileOrg(orgId);
+      r = await chatNodes.reconcileOrg(orgId, () => this.isStopping());
     } catch (error) {
       failure = { error };
     }
@@ -313,10 +315,12 @@ export class PartReconciler {
       failure ??= { error };
     }
     if (failure === undefined) {
-      this.deps.logger.info(
-        'memory_chat_nodes.reconciled',
-        harnessLogMeta('memory_chat_nodes.reconciled', { orgId, ...r }),
-      );
+      // A stopped pass wrote only part of the org: nothing is reported as reconciled.
+      if (r != null)
+        this.deps.logger.info(
+          'memory_chat_nodes.reconciled',
+          harnessLogMeta('memory_chat_nodes.reconciled', { orgId, ...r }),
+        );
       return;
     }
     const { error } = failure;

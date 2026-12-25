@@ -3,7 +3,6 @@
  * over a conversation store kept in memory. The same rules on MongoDB and PostgreSQL are the shared contract
  * `tests/stores/contract/memory-parts.contract.ts`.
  */
-import sinon from 'sinon';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import type {
@@ -758,7 +757,7 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
 
     describe('a stop during a pass, which comes before running answers are saved', () => {
       /** A pass over `a` and `b` that is held at `a` until `release`. */
-      const held = async () => {
+      const held = async (chatNodes?: ConstructorParameters<typeof PartReconciler>[0]['chatNodes']) => {
         store.sessions.set('a', { messages: turn('a', 1000) });
         store.sessions.set('b', { messages: turn('b', 2000) });
         const at: string[] = [];
@@ -780,11 +779,25 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
           lease: { ...ALWAYS, release: (name: string) => Promise.resolve(void released.push(name)) },
           holderId: 'h',
           logger: silentHarnessLogger,
+          chatNodes,
         });
         const pass = r.tick();
         for (let i = 0; i < 50 && at.length === 0; i += 1) await new Promise((x) => setImmediate(x));
         return { r, pass, at, release, released };
       };
+
+      it('starts no chat-node traversal for the org it stopped in: the next pass has it', async () => {
+        const traversed: string[] = [];
+        const { r, pass, release } = await held({
+          reconcileOrg: (org: string) => Promise.resolve((traversed.push(org), { put: 0, removed: 0 })),
+          eraseOrg: () => Promise.resolve(0),
+        });
+        const stopped = r.stop();
+        release();
+        await stopped;
+        await pass;
+        expect(traversed).to.deep.equal([]);
+      });
 
       it('ends after the conversation it is at, and starts no other pass', async () => {
         const { r, pass, at, release } = await held();
