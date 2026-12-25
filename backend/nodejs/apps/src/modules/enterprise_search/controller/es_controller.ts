@@ -169,7 +169,11 @@ import {
   type Reader,
   type ReaderSession,
 } from '../services/conversation/privacy/visibility';
-import { apiRecord, apiStoredRecords } from '../utils/internal-record-fields';
+import {
+  apiRecord,
+  apiStoredRecords,
+  SHOWN_WHEN_READ_FIELDS,
+} from '../utils/internal-record-fields';
 import {
   IUserDirectory,
   MongoUserDirectory,
@@ -5457,6 +5461,7 @@ export const search =
             apiRecord({ ...(record as Record<string, unknown>) }),
           );
           delete stored.linkedRecords;
+          for (const field of SHOWN_WHEN_READ_FIELDS) delete stored[field];
           // Convert the record object to a string since your schema expects Map<string, string>
           recordsMap.set(key, JSON.stringify(stored));
         });

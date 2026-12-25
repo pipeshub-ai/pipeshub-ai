@@ -20,6 +20,7 @@ import pytest
 from app.core.org_context import OrgContext, for_org, spawn_detached
 from app.modules.memory_index.index import MemoryIndex, Outcome, SaidRange
 from app.modules.memory_index.items import MemoryItem, PartitionKey
+from app.modules.memory_index.passages import PASSAGE_CHARS, passages
 from app.modules.memory_index.projector import MemoryProjector, PassResult
 from app.modules.memory_index.search import MemorySearch, SearchOutcome
 from app.modules.memory_index.wakeup import MemoryWakeUpHandler
@@ -29,7 +30,11 @@ from app.services.vector_db.collection_epoch import CollectionEpochs
 from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.collections import CollectionType
-from app.services.vector_db.models import CollectionConfig, HybridSearchRequest
+from app.services.vector_db.models import (
+    CollectionConfig,
+    HybridSearchRequest,
+    SparseVector,
+)
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from tests.support.embedding_config import config_service as kv_config_service
 from tests.support.log_capture import failure_line
@@ -943,6 +948,57 @@ class MemoryIndexContract:
         world.clock[0] += 7200
         again = await world.run(world.projector().reconcile(world.org, PERSON))
         assert (again.complete, again.projected) == (True, 0)  # a part whose spans are all there is current
+
+    # -- the wiring PR: passages and the point schema later slices filter on -----------------------------------
+
+    def _passage_item(self, n: int, text: str, speaker: str, **kw: object) -> MemoryItem:
+        return MemoryItem(f"item-{n}", PERSON, "part", "v1.p1", text, "personal", "active", said_at_ms=SAID_AT_MS + n,
+                          spans=passages(text), speaker=speaker, **kw)  # type: ignore[arg-type]
+
+    async def test_wire_a_long_part_is_passages_each_dated_and_marked_with_its_speaker_origin_and_part(self, world: World) -> None:
+        long = "".join(f"Sentence {i} about the Pune move and the budget. " for i in range(120))
+        world.authority.put(world.org, self._passage_item(1, long, "assistant"))
+        world.authority.put(world.org, self._passage_item(2, "I moved to Pune in March", "user",
+                                                          origins=((0, 8, "typed"), (8, 24, "pasted"))))
+        assert (await world.run(world.projector().catch_up(world.org, PERSON))).complete
+        points = await world.points(PERSON, "item-1")
+        assert len(points) == len(passages(long)) > 1
+        assert all(len(p["page_content"]) <= PASSAGE_CHARS for p in points)
+        for p in points:
+            m = p["metadata"]
+            assert (m["speaker"], m["keyKind"], m["partId"], m["saidAt"]) == ("assistant", "passage", "item-1", SAID_AT_MS + 1)
+            assert type(m["saidAt"]) is int and "origin" not in m
+        [short] = await world.points(PERSON, "item-2")
+        assert (short["metadata"]["speaker"], short["metadata"]["origin"]) == ("user", "mixed")
+        assert await world.held(PERSON) == {"item-1": "v1.p1", "item-2": "v1.p1"}
+
+    async def test_wire_a_filter_on_speaker_and_key_kind_finds_only_those_points(self, world: World) -> None:
+        world.authority.put(world.org, self._passage_item(1, "the person said this", "user"))
+        world.authority.put(world.org, self._passage_item(2, "the assistant said that", "assistant"))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.service.make_searchable(world.index.collection)
+            flt = await world.service.filter_collection(must={
+                "metadata.orgId": world.org, "metadata.partitionKey": str(PERSON),
+                "metadata.speaker": "assistant", "metadata.keyKind": "passage"})
+            page = await world.service.scroll(world.index.collection, flt, 100)
+        assert {p.payload["metadata"]["itemId"] for p in page.points} == {"item-2"}
+
+    async def test_wire_bm25_vectors_are_written_where_the_store_keeps_them(self, world: World) -> None:
+        asked: list[list[str]] = []
+
+        class StubSparse:
+            async def embed_documents(self, texts: list[str]) -> list[SparseVector]:
+                asked.append(list(texts))
+                return [SparseVector(indices=[7, 11], values=[1.0, 0.5]) for _ in texts]
+
+        world.authority.put(world.org, self._passage_item(1, "lexical leg words", "user"))
+        projector = MemoryProjector(world.index, world.authority, world.embedder, world.watermarks, logger,
+                                    clock=lambda: world.clock[0], sparse=StubSparse())
+        assert (await world.run(projector.catch_up(world.org, PERSON))).complete
+        keeps = world.service.get_capabilities().supports_sparse_vectors
+        assert asked == ([["lexical leg words"]] if keeps else [])
+        assert len(await world.points(PERSON, "item-1")) == 1
 
     async def test_ow17_every_point_carries_the_time_its_part_was_said_in_epoch_ms(self, world: World) -> None:
         world.authority.put(world.org, world.item(PERSON, 1, said_at_ms=SAID_AT_MS))

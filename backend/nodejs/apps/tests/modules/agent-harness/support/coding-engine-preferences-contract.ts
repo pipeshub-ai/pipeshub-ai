@@ -6,10 +6,13 @@
  */
 import { expect } from 'chai';
 import type { CodingEnginePreferences } from '../../../../src/modules/agent-harness/ports/coding-engines';
-import type { PersonalMemoryChoice } from '../../../../src/modules/agent-harness/ports/memory-store';
+import type {
+  PersonalAgentMemoryOptIns,
+  PersonalMemoryChoice,
+} from '../../../../src/modules/agent-harness/ports/memory-store';
 
 export interface PreferencesWorld {
-  store: CodingEnginePreferences & PersonalMemoryChoice;
+  store: CodingEnginePreferences & PersonalMemoryChoice & PersonalAgentMemoryOptIns;
   orgId: string;
   /** Two members of `orgId`. */
   users: [string, string];
@@ -120,6 +123,61 @@ export function describeCodingEnginePreferencesContract(
       await world.store.writeMemoryOff(world.orgId, colleague, true);
       expect(await world.store.eraseUser(world.orgId, colleague)).to.equal(1);
       expect(await world.store.memoryOff(world.orgId, colleague)).to.equal(false);
+    });
+
+    describe('CP-8 (memory v2): the agents a person let read their memory', () => {
+      // A real instant with milliseconds: stored and read back as the same integer, never a date string.
+      const AT = 1_766_484_000_123;
+      const AGENT = 'agent.with-dots:1';
+
+      it('none until the person says yes; their yes is theirs alone, for that agent, read back exactly', async () => {
+        const [me, colleague] = world.users;
+        expect(await world.store.agentMemoryOptIn(world.orgId, me, AGENT)).to.equal(null);
+        await world.store.writeAgentMemoryOptIn(world.orgId, me, AGENT, { definitionVersion: 3, grantedAt: AT });
+        const read = await world.store.agentMemoryOptIn(world.orgId, me, AGENT);
+        expect(read).to.deep.equal({ definitionVersion: 3, grantedAt: AT });
+        expect(Number.isInteger(read?.grantedAt)).to.equal(true);
+        expect(await world.store.agentMemoryOptIn(world.orgId, me, 'another-agent')).to.equal(null);
+        expect(await world.store.agentMemoryOptIn(world.orgId, colleague, AGENT)).to.equal(null);
+        expect(await world.store.agentMemoryOptIn(world.stranger.orgId, me, AGENT)).to.equal(null);
+        expect(await world.store.memoryOff(world.orgId, me), 'the switch is untouched').to.equal(false);
+      });
+
+      it('a new yes replaces the old one for that agent only; taking one back keeps the others', async () => {
+        const [me] = world.users;
+        await world.store.writeMemoryOff(world.orgId, me, true);
+        await world.store.writeAgentMemoryOptIn(world.orgId, me, AGENT, { definitionVersion: 3, grantedAt: AT });
+        await world.store.writeAgentMemoryOptIn(world.orgId, me, 'b', { definitionVersion: 1, grantedAt: AT + 1 });
+        await world.store.writeAgentMemoryOptIn(world.orgId, me, AGENT, { definitionVersion: 4, grantedAt: AT + 2 });
+        expect(await world.store.agentMemoryOptIn(world.orgId, me, AGENT)).to.deep.equal({ definitionVersion: 4, grantedAt: AT + 2 });
+        await world.store.writeAgentMemoryOptIn(world.orgId, me, AGENT, null);
+        expect(await world.store.agentMemoryOptIn(world.orgId, me, AGENT)).to.equal(null);
+        expect(await world.store.agentMemoryOptIn(world.orgId, me, 'b')).to.deep.equal({ definitionVersion: 1, grantedAt: AT + 1 });
+        await world.store.writeAgentMemoryOptIn(world.orgId, me, 'b', null);
+        await world.store.writeAgentMemoryOptIn(world.orgId, me, 'b', null);
+        expect(await world.store.agentMemoryOptIn(world.orgId, me, 'b')).to.equal(null);
+        expect(await world.store.memoryOff(world.orgId, me), 'the switch is kept').to.equal(true);
+      });
+
+      it('yeses for several agents written at once are all kept', async () => {
+        const [me] = world.users;
+        const agents = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'];
+        await Promise.all(
+          agents.map((agent, i) => world.store.writeAgentMemoryOptIn(world.orgId, me, agent, { definitionVersion: i + 1, grantedAt: AT + i })),
+        );
+        for (const [i, agent] of agents.entries()) {
+          expect(await world.store.agentMemoryOptIn(world.orgId, me, agent), agent).to.deep.equal({ definitionVersion: i + 1, grantedAt: AT + i });
+        }
+      });
+
+      it("erased with the person, and only theirs", async () => {
+        const [me, colleague] = world.users;
+        await world.store.writeAgentMemoryOptIn(world.orgId, me, AGENT, { definitionVersion: 1, grantedAt: AT });
+        await world.store.writeAgentMemoryOptIn(world.orgId, colleague, AGENT, { definitionVersion: 1, grantedAt: AT });
+        expect(await world.store.eraseUser(world.orgId, me)).to.equal(1);
+        expect(await world.store.agentMemoryOptIn(world.orgId, me, AGENT)).to.equal(null);
+        expect(await world.store.agentMemoryOptIn(world.orgId, colleague, AGENT)).to.deep.equal({ definitionVersion: 1, grantedAt: AT });
+      });
     });
 
     it("CP-6 (WP114-FU-ERASE): a conversation's erasure removes its choice, pin and repository only, once", async () => {
