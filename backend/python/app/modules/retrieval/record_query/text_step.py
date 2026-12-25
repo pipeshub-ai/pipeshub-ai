@@ -87,8 +87,14 @@ class Hits:
     state: str = "ok"
 
 
+class ScopeLookupRefused(Exception):
+    """A lookup over the user's whole scope that cannot be held to the turn's people or dates (the keyword index takes
+    neither): the phrase is not counted rather than counted over records outside them."""
+
+
 class TextSearcher(Protocol):
-    """The searches the step makes, all within the user's scope and permissions."""
+    """The searches the step makes, all within the user's scope and permissions. ``lexical`` with no virtual records
+    raises ``ScopeLookupRefused`` when the turn's people or dates cannot hold it."""
 
     def exact_cap(self) -> int: ...
 
@@ -200,6 +206,8 @@ async def _phrase(state: _Phrase, vrids: list[str] | None, searcher: TextSearche
             await _phrase_inside(state, word, vrids, searcher, part_size)
     except LexicalSearchUnavailableError:
         state.reason = "no_lexical_index"
+    except ScopeLookupRefused:
+        state.reason = "turn_filters"
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # a failed lookup leaves the count "at least"; the call still answers
@@ -337,6 +345,7 @@ async def run_text_step(
 
 
 __all__ = [
-    "MAX_PHRASE_LOOKUPS", "TEXT_DEADLINE_SECONDS", "TOP_PASSAGES_DEPTH", "Hits", "Match", "RankedWithin", "TextOutcome",
+    "MAX_PHRASE_LOOKUPS", "TEXT_DEADLINE_SECONDS", "TOP_PASSAGES_DEPTH", "Hits", "Match", "RankedWithin",
+    "ScopeLookupRefused", "TextOutcome",
     "TextSearcher", "TextStep", "run_text_step",
 ]

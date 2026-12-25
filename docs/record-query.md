@@ -922,7 +922,11 @@ after the engine, on the first page only).
   out and says so; the total stands.
 - **Text alone** (no `where`, no sources) ranks the records the user can open and is
   not a count; grouping, aggregates other than count, `describe` and
-  `cursor` are refused with it.
+  `cursor` are refused with it. The ranking keeps to the conversation's
+  people and dates, as the search tool does. A phrase lookup over every
+  record cannot (the keyword index takes neither), so under them a phrase is
+  not counted, and the answer says to add a condition. With a condition the
+  lookups are narrowed to the matches, which already keep to both.
 
 The total and each phrase count carry their class
 (`record_query/number_class.py`): `exact` (a filter's total), `contains` (a

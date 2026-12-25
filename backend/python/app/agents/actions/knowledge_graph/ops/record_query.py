@@ -107,11 +107,17 @@ from app.modules.retrieval.record_query.text_step import (
     Hits,
     Match,
     RankedWithin,
+    ScopeLookupRefused,
     TextOutcome,
     TextStep,
     run_text_step,
 )
-from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
+from app.modules.retrieval.turn_filters import (
+    TURN_TIME_RANGE_STATE_KEY,
+    token_user_id_of,
+    turn_record_filters,
+    turn_window,
+)
 from app.services.graph_db.common.record_query_rows import has_searchable_text
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.services.vector_db.errors import EXACT_BUSY, EXACT_TOO_MANY
@@ -219,6 +225,8 @@ _PHRASE_WHY = {
     "timeout": "the lookups timed out",
     "partial_matches": "the count of matches stopped, so only part of them were tested",
     "no_filter": "with no filter, a lookup cannot be checked to the end; each text is counted once",
+    "turn_filters": "a lookup over every record cannot keep to this conversation's people or dates; add a condition "
+                    "(a source, project or date) to count it",
 }
 # Ranked rows shown when the page asks for none (limit 0, totals only).
 _RANKED_WHEN_NO_PAGE = 10
@@ -459,7 +467,11 @@ async def _attribute_lines(
 
 class _TextSearcher:
     """The text step's searches: the search tool's retrieval calls, within the turn's scope and the knowledge reader's
-    permissions, the reader the access check admitted the matches under (``knowledge_user_id_of``)."""
+    permissions, the reader the access check admitted the matches under (``knowledge_user_id_of``).
+
+    A search narrowed to the matches is held to the turn's people and dates by the matches. One over the whole scope
+    carries them as the search tool does: the turn's people and dates in the hybrid search; a keyword lookup, which
+    takes neither, is refused under them (``ScopeLookupRefused``)."""
 
     def __init__(self, state: ChatState, org_id: str) -> None:
         self.retrieval = state.get("retrieval_service")
@@ -467,6 +479,9 @@ class _TextSearcher:
             raise RuntimeError("retrieval service not available")
         self.org_id, self.user_id = org_id, knowledge_user_id_of(state)
         self.groups = _search_groups(state)
+        self.people = {k: v for k, v in turn_record_filters(state.get("filters")).items() if v}
+        self.time_range = turn_window(state)
+        self.self_user_id = token_user_id_of(state)
 
     def exact_cap(self) -> int:
         return self.retrieval.vector_db_service.exact_search_max_points()
@@ -475,9 +490,13 @@ class _TextSearcher:
         return await self.retrieval.count_record_points(self.org_id, self.user_id, virtual_record_ids)
 
     async def hybrid(self, query: str, virtual_record_ids: list[str] | None, *, exact: bool, limit: int) -> Hits:
+        turn: dict[str, Any] = {} if virtual_record_ids is not None else {
+            "time_range": self.time_range, "people_self_user_id": self.self_user_id,
+        }
+        groups = {**self.groups, **(self.people if virtual_record_ids is None else {})}
         found = await self.retrieval.search_with_filters(
-            queries=[query], org_id=self.org_id, user_id=self.user_id, limit=limit, filter_groups=dict(self.groups),
-            virtual_record_ids_from_tool=virtual_record_ids, exact=exact,
+            queries=[query], org_id=self.org_id, user_id=self.user_id, limit=limit, filter_groups=groups,
+            virtual_record_ids_from_tool=virtual_record_ids, exact=exact, **turn,
         )
         if not isinstance(found, dict):
             return Hits([], "failed")
@@ -496,6 +515,8 @@ class _TextSearcher:
         return Hits(pairs)
 
     async def lexical(self, word: str, virtual_record_ids: list[str] | None) -> LexicalSearchResult:
+        if virtual_record_ids is None and (self.people or self.time_range):
+            raise ScopeLookupRefused
         return await self.retrieval.search_lexical(
             [word], self.user_id, self.org_id, filter_groups=dict(self.groups), limit=INDEX_CANDIDATE_CHUNKS,
             virtual_record_ids=virtual_record_ids,

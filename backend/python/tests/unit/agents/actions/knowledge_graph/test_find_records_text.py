@@ -24,6 +24,7 @@ from app.modules.retrieval.record_query.text_step import (
     TextOutcome,
     TextStep,
 )
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
 
 ROWS = [
@@ -234,6 +235,59 @@ async def test_text_alone_never_reports_a_phrase_count_as_complete(monkeypatch: 
     monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
     ok, text = await op.execute_find_records(state, text={"phrases": ["ERR_502"]})
     assert ok and ": at least 1 records you can open; with no filter" in text
+
+
+def _text_alone_state(monkeypatch: pytest.MonkeyPatch, **turn: Any) -> dict[str, Any]:  # noqa: ANN401
+    from app.modules.retrieval.lexical_search import LexicalHit, LexicalSearchResult
+
+    state = _state()
+    state.update(turn)
+    retrieval = _retrieval({"status": "success", "searchResults": []})
+    retrieval.search_lexical = AsyncMock(return_value=LexicalSearchResult(
+        hits=[[LexicalHit("v1", "gateway timeout seen", 1.0)]], capped=[False], empty_query=[False]))
+    retrieval.vector_db_service.exact_search_max_points = MagicMock(return_value=40_000)
+    state["retrieval_service"] = retrieval
+    monkeypatch.setattr(op, "load_entity_access_context",
+                        AsyncMock(return_value=MagicMock(org_id="org", row_scopes=(), app_names={})))
+    monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
+    return state
+
+
+DEC = {"source_created_after_ms": 1_796_083_200_000}  # 2026-12-01
+
+
+@pytest.mark.parametrize("turn", [
+    {"filters": {"people": [{"ids": ["ada"]}]}},
+    {TURN_TIME_RANGE_STATE_KEY: DEC},
+])
+async def test_text_alone_under_the_turns_people_or_dates_counts_no_phrase_over_every_record(
+    monkeypatch: pytest.MonkeyPatch, turn: dict[str, Any],
+) -> None:
+    # The keyword index takes neither people nor dates: a count over every record would count records outside them.
+    state = _text_alone_state(monkeypatch, **turn)
+    ok, text = await op.execute_find_records(state, text={"phrases": ["gateway timeout"]})
+    assert ok and ': not counted records you can open; a lookup over every record cannot keep to this' in text
+    state["retrieval_service"].search_lexical.assert_not_awaited()
+
+
+async def test_text_alone_ranks_inside_the_turns_people_and_dates(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = _text_alone_state(monkeypatch, filters={"people": [{"ids": ["ada"]}]}, user_id="user-1",
+                              **{TURN_TIME_RANGE_STATE_KEY: DEC})
+    await op.execute_find_records(state, text={"about": "gateway"})
+    kwargs = state["retrieval_service"].search_with_filters.await_args.kwargs
+    assert kwargs["time_range"] == DEC and kwargs["filter_groups"]["people"] == [{"ids": ["ada"]}]
+    assert kwargs["people_self_user_id"] == "user-1"
+
+
+async def test_a_search_narrowed_to_the_matches_takes_no_turn_filter_of_its_own() -> None:
+    state = _state()
+    state.update(filters={"people": [{"ids": ["ada"]}]}, user_id="user-1", **{TURN_TIME_RANGE_STATE_KEY: DEC})
+    state["retrieval_service"] = _retrieval({"status": "success", "searchResults": [HIT]})
+    searcher = op._TextSearcher(state, "org")
+    await searcher.hybrid("q", ["v1"], exact=True, limit=5)
+    kwargs = searcher.retrieval.search_with_filters.await_args.kwargs
+    assert "time_range" not in kwargs and "people" not in kwargs["filter_groups"]
+    assert await searcher.lexical("gateway", ["v1"]) == "lexical"
 
 
 async def test_sources_with_text_alone_rank_inside_the_sources(world: dict[str, Any]) -> None:
