@@ -64,14 +64,8 @@
   "_cypher_kh_tree_state": [
    "v"
   ],
-  "_cypher_log_deletion": [
-   "_DELETION_LOG_LABEL"
-  ],
   "_cypher_read_by_app": [
    "v"
-  ],
-  "_cypher_replace_keeping": [
-   "kept"
   ],
   "_declared_members": [
    "_cypher_by_ids(\"kh_g\", \"RecordGroup\", \"$groups\")",
@@ -86,18 +80,8 @@
    "rel_pattern",
    "self._kh_after_edge_delete(rel_pattern, \"r\", \"n\", \"o\", count_as=\"deleted_count\")"
   ],
-  "_delete_connector_with_its_delete_handles": [
-   "_cypher_log_deletion(\"a\")"
-  ],
-  "_delete_nodes_by_connector_id": [
-   "_cypher_log_deletion(\"n\")"
-  ],
   "_delete_nodes_by_keys": [
-   "_cypher_log_deletion(\"n\") if log_each else \"\"",
    "label"
-  ],
-  "_delete_records_with_their_types": [
-   "_cypher_log_deletion(\"v\")"
   ],
   "_edge_exists_cypher": [
    "' AND '.join(where)",
@@ -114,7 +98,6 @@
    "self._entity_candidate_order"
   ],
   "_generate_performance_indexes": [
-   "_DELETION_LOG_LABEL",
    "digest",
    "label",
    "label.lower()",
@@ -374,6 +357,9 @@
    "_cypher_by_id(\"rec\", \"Record\", \"$record_id\")",
    "fields"
   ],
+  "_record_query_attribute_kept": [
+   "name"
+  ],
   "_record_query_cypher": [
    "carry",
    "expanded[0]",
@@ -499,9 +485,6 @@
    "run_patch",
    "run_with"
   ],
-  "compare_and_set_nodes": [
-   "self._quoted(label)"
-  ],
   "compare_and_set_record_fields": [
    "run_patch",
    "run_with"
@@ -568,25 +551,17 @@
    "relationship_type",
    "self._kh_after_edge_delete(relationship_type, \"r\", \"from\", \"to\")"
   ],
-  "delete_kb_hub_app": [
-   "\"\"\" MATCH (hub:App {id: $hub_app_key}) \"\"\" + _cypher_log_deletion(\"hub\")",
-   "_cypher_log_deletion(\"hub\")"
-  ],
   "delete_node_if_match": [
-   "\" AND \".join(conditions)",
-   "_cypher_log_deletion(\"n\")"
+   "\" AND \".join(conditions)"
   ],
   "delete_nodes": [
-   "_cypher_log_deletion(\"n\")",
    "label"
   ],
   "delete_nodes_and_edges": [
-   "_cypher_log_deletion(\"n\")",
    "label"
   ],
   "delete_nodes_if": [
    "\" AND \".join(clauses) or \"true\"",
-   "_cypher_log_deletion(\"n\")",
    "self._quoted(collection_to_label(collection))"
   ],
   "delete_parent_child_edge_to_record": [
@@ -594,15 +569,6 @@
   ],
   "delete_record_entity_relations": [
    "to_label"
-  ],
-  "delete_records_and_relations": [
-   "_cypher_log_deletion(\"r\")"
-  ],
-  "delete_records_recursive": [
-   "clear_survivors + \"\"\" UNWIND $root_ids AS rid MATCH (root:Record {id: rid, connectorId: $connector_id}) WHERE coalesce(root.isDeleted, false) = false AND EXISTS { MATCH (:Record {id: $folder_id}) (()-[c:NODE_RELATION WHERE c.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']]->()){1,\"\"\" + str(CONTAINMENT_MAX_DEPTH) + \"\"\"} (root) } MATCH (root) (()-[c:NODE_RELATION WHERE c.relationshipType IN \"\"\" + traversal_types + \"\"\"]->(kh_n) WHERE kh_n.connectorId = $connector_id){0,\"\"\" + str(CONTAINMENT_MAX_DEPTH) + \"\"\"} (v:Record) WITH collect(DISTINCT root.id) AS root_ids, collect(DISTINCT v) AS vertices UNWIND vertices AS v OPTIONAL MATCH (v)-[:IS_OF_TYPE]->(t) WITH root_ids, v, properties(v) AS record, collect(t) AS linked, collect(properties(t)) AS type_docs \"\"\" + same_id + \"\"\" UNWIND linked + [\"\"\" + candidates + \"\"\"] AS candidate WITH root_ids, v, record, type_docs, collect(DISTINCT candidate) AS types FOREACH (t IN types | DETACH DELETE t) \"\"\" + _cypher_log_deletion(\"v\")"
-  ],
-  "delete_single_record": [
-   "_cypher_log_deletion('r')"
   ],
   "drop_redundant_group_edges": [
    "_cypher_kh_tree_refresh(\"NODE_RELATION|INHERIT_PERMISSIONS\", \"child\")",
@@ -801,9 +767,6 @@
    "return_expr",
    "where_clause"
   ],
-  "get_nodes_to_compare_and_set": [
-   "self._quoted(collection_to_label(collection))"
-  ],
   "get_nodes_updated_since": [
    "\" AND \".join(conditions)"
   ],
@@ -909,9 +872,6 @@
    "match",
    "target"
   ],
-  "log_scope_deletion": [
-   "_DELETION_LOG_LABEL"
-  ],
   "move_taxonomy_edges": [
    "label",
    "match",
@@ -947,15 +907,8 @@
    "has_child('node')",
    "node_stub"
   ],
-  "purge_deletion_log": [
-   "_DELETION_LOG_LABEL"
-  ],
-  "purge_trash_kept_record_groups": [
-   "_cypher_log_deletion(\"g\")"
-  ],
   "purge_trashed_records": [
-   "_cypher_by_id(\"r\", \"Record\", \"key\")",
-   "_cypher_log_deletion(\"r\")"
+   "_cypher_by_id(\"r\", \"Record\", \"key\")"
   ],
   "query": [
    "dates",
@@ -975,9 +928,6 @@
   "read_children": [
    "sorted_out"
   ],
-  "read_deletion_log": [
-   "_DELETION_LOG_LABEL"
-  ],
   "read_nodes": [
    "sorted_out"
   ],
@@ -985,7 +935,6 @@
    "_cypher_by_id(\"r\", \"Record\", \"key\")"
   ],
   "remove_nodes_by_field": [
-   "_cypher_log_deletion(\"n\")",
    "field_name",
    "label"
   ],
@@ -1041,9 +990,6 @@
    "run_patch",
    "run_with"
   ],
-  "trim_deletion_log": [
-   "_DELETION_LOG_LABEL"
-  ],
   "update_edge": [
    "from_label",
    "relationship_type",
@@ -1068,8 +1014,7 @@
    "unset_clause"
   ],
   "update_node_if_match": [
-   "\" AND \".join(conditions)",
-   "_cypher_replace_keeping(\"n\", label)"
+   "\" AND \".join(conditions)"
   ],
   "update_nodes_if": [
    "\" AND \".join(clauses)",

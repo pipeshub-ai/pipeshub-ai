@@ -36,7 +36,7 @@ LINK_KEY_SCHEMA = (
 )
 
 
-def _eligible(var: str) -> str:
+def _link_eligible(var: str) -> str:
     """A record that may be a link target: live, not a placeholder, not a ``LINK`` record."""
     return (f"({cypher_live_record(var)} AND coalesce({var}.isPlaceholder, false) = false "
             f"AND coalesce({var}.recordType, '') <> 'LINK')")
@@ -59,7 +59,7 @@ def eligibility_moves(records_var: str, *, live: bool) -> str:
     ``[orgId, key]`` pairs given a token. An eligibility writer appends it to its own statement, after its write, with
     ``link_mark_params()``."""
     src, dst = ("LIVED_AT", "LIVES_AT") if live else ("LIVES_AT", "LIVED_AT")
-    gate = f"WHERE {_eligible('link_r')}" if live else ""
+    gate = f"WHERE {_link_eligible('link_r')}" if live else ""
     return f"""
     CALL ({records_var}) {{
         UNWIND {records_var} AS link_r
@@ -165,7 +165,7 @@ class Neo4jLinkKeysMixin:
         WHERE row.expect IS NULL OR coalesce(r.linkKeysDigest, '') = coalesce(row.expect.digest, '')
         FOREACH (_ IN CASE WHEN unchanged THEN [] ELSE [1] END | SET r.linkKeysDigest = row.digest)
         WITH r, row, unchanged, CASE
-            WHEN {_eligible("r")} THEN 'LIVES_AT'
+            WHEN {_link_eligible("r")} THEN 'LIVES_AT'
             WHEN r.isDeleted = true AND coalesce(r.isPlaceholder, false) = false THEN 'LIVED_AT'
             ELSE null END AS kind
         WITH r, row, unchanged, kind, CASE WHEN kind IS NULL OR unchanged THEN [] ELSE row.keys END AS wanted
@@ -257,23 +257,23 @@ class Neo4jLinkKeysMixin:
             WITH s, h, ref, k,
                 COLLECT {{
                     MATCH (k)<-[l:LIVES_AT]-(t:Record)
-                    WHERE t.orgId = $org_id AND {_eligible("t")}
+                    WHERE t.orgId = $org_id AND {_link_eligible("t")}
                     RETURN t.id ORDER BY coalesce(l.dependent, false), t.id LIMIT 2
                 }} AS byAddress,
                 COLLECT {{
                     MATCH (k)<-[l:LIVES_AT]-(t:Record)
-                    WHERE t.orgId = $org_id AND {_eligible("t")} AND coalesce(l.dependent, false) = false
+                    WHERE t.orgId = $org_id AND {_link_eligible("t")} AND coalesce(l.dependent, false) = false
                       AND s.origin IS NOT NULL AND l.origin = s.origin
                     RETURN t.id ORDER BY t.id LIMIT 1
                 }} AS own,
                 COLLECT {{
                     MATCH (k)<-[l:LIVES_AT]-(t:Record)
-                    WHERE t.orgId = $org_id AND {_eligible("t")} AND coalesce(l.dependent, false) = false
+                    WHERE t.orgId = $org_id AND {_link_eligible("t")} AND coalesce(l.dependent, false) = false
                     RETURN DISTINCT coalesce(l.origin, '') AS site LIMIT 2
                 }} AS freeSites,
                 COLLECT {{
                     MATCH (k)<-[l:LIVES_AT]-(t:Record)
-                    WHERE t.orgId = $org_id AND {_eligible("t")} AND coalesce(l.dependent, false) = false
+                    WHERE t.orgId = $org_id AND {_link_eligible("t")} AND coalesce(l.dependent, false) = false
                     RETURN t.id ORDER BY t.id LIMIT 1
                 }} AS free
             // A bare key is ambiguous when two sites have it; two copies of the issue on one site are not.

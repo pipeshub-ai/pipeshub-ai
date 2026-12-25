@@ -13,7 +13,8 @@ PROVABLY CLOSED provenance, or it is a violation:
   * a conditional between closed branches (``" AND x" if flag else ""``: the test does not matter, there are two texts);
   * a local name every assignment of which is closed;
   * a parameter of the enclosing function when EVERY call site in the application passes a closed argument (or the default is closed,
-    where the call leaves it out). A parameter nothing in the application calls is unknown, so it is not closed;
+    where the call leaves it out). A parameter nothing in the application calls is unknown, so it is not closed. A call line that carries
+    the note below passes a closed argument;
   * a call of a function defined in the application whose every ``return`` is closed (its parameters resolved the same way), of
     ``clamp_hops`` (a bounded number), or a string method (``.join``, ``.lower`` ...) of closed text;
   * a lookup in a closed container, a closed comprehension, ``for x in <closed>``.
@@ -531,7 +532,7 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
         checked = True
         scope = _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), caller)
         if passed is not None:
-            if not _closed(passed, scope, seen, depth + 1):
+            if not _closed(passed, scope, seen, depth + 1) and not _has_pragma(_text(path).splitlines(), call.lineno):
                 return False
         elif defaults.get(name) is None or not _closed(defaults[name], _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), None), seen, depth + 1):
             return False
