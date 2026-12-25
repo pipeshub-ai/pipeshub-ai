@@ -122,21 +122,22 @@ session really holds it, and refuses (exit 2) when it does not, which is what ha
 Exit codes: 0 done, 1 a migration failed, 2 configuration, 3 lock wait timed out
 (`PG_MIGRATE_LOCK_TIMEOUT_S`, default 600; a waiting run polls the lock instead of waiting in a statement, so it holds no snapshot that a running
 `CREATE INDEX CONCURRENTLY` would wait for), 4 `kernel.rls_violations` not empty.
-5 and 6 are not used by `db.migrate` (they are `db.maintain`'s), 7 a lock the upgrade needs was still held at `PG_MIGRATE_DDL_WAIT_S`.
+5 and 6 are not used by `db.migrate` (they are `db.maintain`'s), 7 a lock or a deadlock still stopped the upgrade at `PG_MIGRATE_DDL_WAIT_S`.
 
 Each statement of a revision waits at most 1 s for a lock (`lock_timeout`, `ddl.LOCK_WAIT`; the online steps outside the upgrade's
 transaction wait as long). That is below the 2 s an application unit waits for one, so the readers and writers that queue behind a
 waiting DDL statement are held up at most that long. Readers of a table that an earlier statement of the same upgrade already locked still
-wait until the upgrade commits. A lock timeout rolls the attempt back (on an existing install the whole upgrade is one transaction),
-and the runner tries again after 1, 2, 4 ... 30 s until `PG_MIGRATE_DDL_WAIT_S` (default 360, at least 1) has passed. No attempt starts
-after it. It then exits 7. First it names the sessions that still hold the lock: those that `pg_blocking_pids` reported for the last
+wait until the upgrade commits. A lock timeout (SQLSTATE `55P03`) rolls the attempt back (on an existing install the whole upgrade is one
+transaction), and so does a deadlock the attempt lost to another session (`40P01`). For either the runner tries again after 1, 2, 4 ... 30 s
+until `PG_MIGRATE_DDL_WAIT_S` (default 360, at least 1) has passed. No attempt starts after it.
+It then exits 7. First it names the sessions that still hold the lock: those that `pg_blocking_pids` reported for the last
 attempt's last wait and that, in the same transaction, still hold a lock on its target in a mode that conflicts with the one it
 wanted (a `ROLLBACK TO SAVEPOINT` can let go of it; a blocker of an earlier wait of the same attempt is listed as seen earlier). Then, as seen blocking earlier, all the others. Each is given with its pid, login and application name, and how long it was seen blocking. A prepared
 transaction (`PREPARE TRANSACTION`) has no session: it is named by its gid and xid, and only if one of its locks conflicts with the
 mode wanted. The message then says what stays: on an installed database the upgrade was rolled back as a whole; on an empty database,
 where each revision commits on its own, it names the revision that waited, and the ones before it stay applied (the next run continues
 from it); in an online step it names the statement, and the upgrade had not started. A development `downgrade` retries its lock
-timeouts the same way; each of its revisions commits on its own. `current` does not read `PG_MIGRATE_DDL_WAIT_S`. The report is read on a session of its own (application name
+timeouts and deadlocks the same way; each of its revisions commits on its own. `current` does not read `PG_MIGRATE_DDL_WAIT_S`. The report is read on a session of its own (application name
 `db.migrate lock report`), handed each waiting statement in turn, whose statements stop after 3 s. It holds that session only while an
 attempt holds its own, so between attempts it never takes the connection the next one needs. If it has no answer within 2 s at the deadline, the run still stops: it then names nobody as still holding
 the lock and lists everything it saw as seen earlier. It never names the query or the runner's own sessions. A long transaction on a

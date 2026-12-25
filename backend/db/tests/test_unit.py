@@ -1075,9 +1075,9 @@ def test_the_deadline_message_says_what_stays_by_the_path_the_upgrade_took(monke
         migrate._upgrade_with_retries(cfg, "heads")
     text = str(excinfo.value)
     if installed:
-        assert "a lock the upgrade needs" in text and "runs as one transaction and was rolled back" in text, text
+        assert "still stopped the upgrade after" in text and "runs as one transaction and was rolled back" in text, text
     else:
-        waiting = re.search(r"a lock revision (\w+_\d{4}) needs", text)
+        waiting = re.search(r"still stopped revision (\w+_\d{4}) after", text)
         assert waiting and waiting[1] != "kernel_0001" and f"those before {waiting[1]} stay applied" in text, text
         assert "rolled back" not in text, text
     env = (Path(lint.__file__).parent / "env.py").read_text()

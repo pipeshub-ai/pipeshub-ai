@@ -543,7 +543,7 @@ def test_a_held_lock_ends_the_upgrade_at_its_deadline_and_names_the_holder(db, t
     out = r.stdout + r.stderr
     assert r.returncode == 7, out
     assert took < 6 + 15, took                                         # the deadline, one last attempt and the start-up of the runner
-    named = set(re.findall(r"pid (\d+) ", out.split("held after", 1)[-1]))
+    named = set(re.findall(r"pid (\d+) ", out.split("was held by", 1)[-1]))
     assert named == {str(pid)} and "login postgres" in out and "application lock-holder" in out, out   # only the holder: never the runner's own sessions
     assert "SELECT count(*)" not in out                                # no query text
     assert "runs as one transaction and was rolled back" in out, out   # an installed database: the whole upgrade or none of it
@@ -560,9 +560,9 @@ def test_on_an_empty_database_the_deadline_names_the_waiting_revision_and_the_ea
         r = run_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="4", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
         pid = h.info.backend_pid
     out = r.stdout + r.stderr
-    current, _, _ = out.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, _ = out.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert r.returncode == 7 and f"pid {pid} " in current, out
-    assert "a lock revision probe_0002 needs" in out and "those before probe_0002 stay applied" in out and "rolled back" not in out, out
+    assert "still stopped revision probe_0002 after" in out and "those before probe_0002 stay applied" in out and "rolled back" not in out, out
     with connect(cluster, name) as c:                                  # probe_0001 committed before probe_0002 waited
         assert c.execute("SELECT to_regclass('probe.t1') IS NOT NULL").fetchone()[0]
     assert run_migrate(cluster.url(name, MIGRATE), **env).returncode == 0
@@ -583,7 +583,7 @@ def test_at_the_deadline_a_holder_that_already_ended_is_named_only_as_seen_earli
             p.kill()
         early_pid, late_pid = early.info.backend_pid, late.info.backend_pid
     assert p.returncode == 7, out
-    current, _, earlier = out.split("held after", 1)[-1].partition("also seen blocking earlier")
+    current, _, earlier = out.split("was held by", 1)[-1].partition("also seen blocking earlier")
     assert f"pid {late_pid} " in current and "application late-holder" in current, out
     assert f"pid {early_pid} " not in current and "early-holder" not in current, out
     assert f"pid {early_pid} " in earlier and "application early-holder" in earlier, out
@@ -627,7 +627,7 @@ def test_a_blocker_report_whose_session_hangs_still_ends_the_upgrade_at_its_dead
     out = capsys.readouterr().out
     assert code == 7, out
     assert took < 4 + 12, (took, out)                                  # not the minute a hung read takes
-    current, _, earlier = out.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, earlier = out.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert f"pid {pid} " not in current and f"pid {pid} " in earlier, out
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'").fetchone()[0] == 0
@@ -657,7 +657,7 @@ def test_a_prepared_transaction_that_holds_the_lock_is_named_by_its_gid(db, tmp_
         r = run_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="4", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
     finally:
         _end_prepared(cluster, name, "pg14-held")
-    current, _, _ = r.stdout.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, _ = r.stdout.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert r.returncode == 7 and "prepared transaction 'pg14-held'" in current, r.stdout
 
 
@@ -678,7 +678,7 @@ def test_a_prepared_transaction_that_ended_before_the_deadline_is_only_seen_earl
             late_pid = late.info.backend_pid
     finally:
         _end_prepared(cluster, name, "pg14-gone")
-    current, _, earlier = out.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, earlier = out.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert p.returncode == 7 and f"pid {late_pid} " in current, out
     assert "prepared" not in current and "prepared transaction 'pg14-gone'" in earlier, out
 
@@ -694,7 +694,7 @@ def test_only_a_prepared_transaction_whose_lock_conflicts_is_named(db, tmp_path)
     finally:
         _end_prepared(cluster, name, "pg14-writer")
         _end_prepared(cluster, name, "pg14-reader")
-    current, _, _ = r.stdout.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, _ = r.stdout.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert r.returncode == 7 and "prepared transaction 'pg14-writer'" in current, r.stdout
     assert "pg14-reader" not in r.stdout, r.stdout
 
@@ -717,7 +717,7 @@ def test_a_holder_that_rolled_back_to_a_savepoint_before_the_deadline_is_only_se
             p.kill()
         pid = h.info.backend_pid
         h.rollback()
-    current, _, earlier = out.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, earlier = out.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert p.returncode == 7, out
     assert f"pid {pid} " not in current and f"pid {pid} " in earlier, out
 
@@ -731,9 +731,9 @@ def test_a_lock_held_past_the_online_steps_fixed_retries_ends_at_the_deadline_an
     with _holder(cluster, name) as h:
         r = run_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="15", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
         pid = h.info.backend_pid
-    current, _, _ = r.stdout.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, _ = r.stdout.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert r.returncode == 7 and f"pid {pid} " in current and "application lock-holder" in current, r.stdout
-    assert "the online step `ALTER TABLE probe.t1 ADD COLUMN IF NOT EXISTS c2 int` needs" in r.stdout, r.stdout     # the statement that waited
+    assert "still stopped the online step `ALTER TABLE probe.t1 ADD COLUMN IF NOT EXISTS c2 int` after" in r.stdout, r.stdout     # the statement that waited
     assert "The upgrade had not started" in r.stdout and "rolled back" not in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c2'").fetchone()[0] == 0
