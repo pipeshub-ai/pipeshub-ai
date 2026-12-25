@@ -255,8 +255,8 @@ def export_org(migrate: psycopg.Connection, backup: psycopg.Connection, org: str
     still loads the export. ``directory`` must be new or empty: a file of an earlier export left beside this one would pass for it."""
     if directory.exists() and (not directory.is_dir() or any(directory.iterdir())):
         raise Refused(f"{directory} is not an empty directory; export into a new or empty one")
-    tables = [r[0] for r in _org_tables(migrate)]
-    deps = {t: set() for t in tables}
+    names = {rel: sql.Identifier(schema, name) for rel, schema, name in _org_tables(migrate)}
+    deps = {t: set() for t in names}
     for child, parent in migrate.execute(
             "SELECT conrelid::regclass::text, confrelid::regclass::text FROM pg_constraint WHERE contype = 'f' AND conparentid = 0"):
         if child in deps and parent in deps and child != parent:
@@ -271,7 +271,7 @@ def export_org(migrate: psycopg.Connection, backup: psycopg.Connection, org: str
             del deps[t]
     # one snapshot for every table: derived rows (counters, term frequencies) must agree with the rows they are derived from
     with _backup_snapshot(migrate, backup, org):
-        ordered = [t for t in ordered if backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(sql.SQL(t)), (org,)).fetchone()]
+        ordered = [t for t in ordered if backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(names[t]), (org,)).fetchone()]
         if not ordered:
             raise Refused(f"{org} has no rows in any table; nothing to export")
         directory.mkdir(parents=True, exist_ok=True)
@@ -281,7 +281,7 @@ def export_org(migrate: psycopg.Connection, backup: psycopg.Connection, org: str
                                                  "AND attgenerated = '' ORDER BY attnum", (t,))]
             with (directory / f"{t}.csv").open("wb") as f, backup.cursor().copy(
                     sql.SQL("COPY (SELECT {} FROM {} WHERE org_id = {}) TO STDOUT (FORMAT csv, HEADER, NULL '\\N')").format(
-                        sql.SQL(", ").join(map(sql.Identifier, cols)), sql.SQL(t), sql.Literal(org))) as cp:
+                        sql.SQL(", ").join(map(sql.Identifier, cols)), names[t], sql.Literal(org))) as cp:
                 for chunk in cp:
                     f.write(bytes(chunk))
     (directory / "order.txt").write_text("\n".join(ordered) + "\n", encoding="utf-8")
@@ -296,8 +296,8 @@ def sole_org(migrate: psycopg.Connection, backup: psycopg.Connection) -> str:
     with _rule_unchanged(migrate) as rule:
         if rule[2].strip() != "SELECT true":
             raise Refused("the backup read rule (kernel.backup_allows) is not the default, so an org it hides would look absent; pass --org")
-        for rel, _, _ in _org_tables(migrate):
-            found |= {r[0] for r in backup.execute(sql.SQL("SELECT DISTINCT org_id FROM {} LIMIT 2").format(sql.SQL(rel))).fetchall()}
+        for _, schema, name in _org_tables(migrate):
+            found |= {r[0] for r in backup.execute(sql.SQL("SELECT DISTINCT org_id FROM {} LIMIT 2").format(sql.Identifier(schema, name))).fetchall()}
             if len(found) > 1:
                 raise Refused(f"more than one org has rows ({', '.join(sorted(found))}); pass --org")
     if not found:
