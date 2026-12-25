@@ -71,16 +71,14 @@ _CATCH_UP_PAGE = """/* pipeshub:graph.link_catchup_page */ SELECT r.id, r.doc->>
                            OR (h.doc->'isDeleted' = 'true'::jsonb AND (l.doc->>'deleteBatchId') IS NOT NULL
                                AND l.doc->>'deleteBatchId' = h.doc->>'deleteBatchId'))
                     ORDER BY l.id LIMIT $4) END AS "holderUrls",
-                (r.doc->'updatedAtTimestamp')::numeric AS "updatedAtTimestamp"
-            FROM graph.nodes r LEFT JOIN LATERAL (SELECT hn.id, hn.doc FROM graph.edges p
+                w.written_at::numeric AS "updatedAtTimestamp"
+            FROM graph.records_written_since($2, $3, $5, $6) w JOIN graph.nodes r ON r.org_id = $1 AND r.coll = 'records' AND r.id = w.node_id
+            LEFT JOIN LATERAL (SELECT hn.id, hn.doc FROM graph.edges p
                 JOIN graph.nodes hn ON hn.org_id = $1 AND hn.coll = 'records' AND hn.id = p.from_id
                 WHERE r.doc->>'recordType' = 'LINK' AND p.org_id = $1 AND p.coll = 'nodeRelations' AND p.to_coll = 'records'
                   AND p.to_id = r.id AND p.from_coll = 'records' AND p.doc->>'relationshipType' = 'PARENT_CHILD'
                 ORDER BY hn.id LIMIT 1) h ON true
-            WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2
-              AND jsonb_typeof(r.doc->'updatedAtTimestamp') = 'number'
-              AND (r.doc->'updatedAtTimestamp', r.id COLLATE ucs_basic) > (to_jsonb($3::numeric), $5::text COLLATE ucs_basic)
-            ORDER BY r.doc->>'connectorId', r.doc->'updatedAtTimestamp', r.id COLLATE ucs_basic LIMIT $6"""
+            ORDER BY w.written_at, w.node_id COLLATE ucs_basic"""
 
 
 def _number(value: Decimal) -> int | float:
@@ -448,7 +446,8 @@ class LinkKeysMixin:
 
     async def link_catchup_page(self, org_id: str, connector_id: str, since: int | float, after_id: str,
                                 limit: int) -> list[dict]:
-        # The predicates and the order are those of ``nodes_record_change`` (graph_0038): the page is an index range.
+        # The page is a range of ``nodes_record_change`` (graph_0038), through a vetted read: row-level security keeps a plain
+        # statement from that index.
         rows = await self._q(lambda tx: tx.fetch(
             _CATCH_UP_PAGE, org_id, connector_id, Decimal(str(since)), LINK_BACKFILL_HOLDER_URLS, after_id, limit), None)
         return [{**r, "updatedAtTimestamp": _number(r["updatedAtTimestamp"])} for r in map(dict, rows)]
