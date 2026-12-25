@@ -231,6 +231,8 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/modules/pipeline/fakes.py",
     # The people filter oracle: the graph suites write its worlds through each store.
     f"{PYTHON}/tests/unit/modules/retrieval/people_*.py",
+    # The record-query catalog doubles the Redis confirm suite drives (tests/integration/kv/test_catalog_confirm_redis_it.py).
+    f"{PYTHON}/tests/unit/modules/retrieval/test_record_query_attributes.py",
     f"{PYTHON}/tests/unit/modules/transformers/test_entity_vectorstore_delete.py",
     f"{PYTHON}/tests/unit/services/artifact_registry/fakes.py",
     f"{PYTHON}/tests/unit/services/principal_lifecycle/support.py",
