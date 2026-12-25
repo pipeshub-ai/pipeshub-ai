@@ -1,0 +1,24 @@
+{{- if .Values.parsing.enabled }}
+{{- /*
+The paid-call endpoint's Service. Its selector includes the pod label pipeshub.ai/paid-calls, which only the application
+pods of this release carry, so a pod of the previous release (rolling beside them) never receives a call. A pod that is Ready
+and labelled can still refuse connections while its endpoint restarts: the caller tries another address.
+*/ -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pipeshub-ai.paidCallsName" . }}
+  labels:
+    {{- include "pipeshub-ai.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ include "pipeshub-ai.paidCallsPort" . }}
+      targetPort: paid-calls
+      protocol: TCP
+      name: paid-calls
+  selector:
+    {{- include "pipeshub-ai.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: main
+    pipeshub.ai/paid-calls: "true"
+{{- end }}

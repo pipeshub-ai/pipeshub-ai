@@ -11,7 +11,7 @@ import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { getOrgExists } from '@/lib/api/org-exists-public';
 import type { OrgExistsAnswer } from './sign-up-notice';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
-import { apiErrorStatus } from '@/lib/api/caught-api-error';
+import { apiErrorBody, apiErrorStatus } from '@/lib/api/caught-api-error';
 import { fetchAndSetCurrentUser } from '@/lib/auth/hydrate-user';
 import { useAuthWideLayout } from '@/lib/hooks/use-breakpoint';
 import { useLanguageStore, type Language } from '@/lib/store/language-store';
@@ -38,6 +38,7 @@ export default function SignUpPage() {
 
   const [orgAllowsSignUp, setOrgAllowsSignUp] = useState(false);
 
+  const [setupToken, setSetupToken] = useState('');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [registeredName, setRegisteredName] = useState('');
@@ -79,6 +80,7 @@ export default function SignUpPage() {
   function validate(): boolean {
     const next: Record<string, string> = {};
 
+    if (!setupToken.trim()) next.setupToken = t('auth.signUp.errors.setupTokenRequired');
     if (!firstName.trim()) next.firstName = t('auth.signUp.errors.firstNameRequired');
     if (!lastName.trim()) next.lastName = t('auth.signUp.errors.lastNameRequired');
     if (!registeredName.trim()) next.registeredName = t('auth.signUp.errors.orgNameRequired');
@@ -126,6 +128,7 @@ export default function SignUpPage() {
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         registeredName: registeredName.trim(),
+        setupToken: setupToken.trim(),
         contactOptOut: notice.contactOptOut,
       });
     } catch (err: unknown) {
@@ -133,6 +136,11 @@ export default function SignUpPage() {
 
       toast.dismiss(toastId);
       toast.error(msg);
+
+      const reason = (apiErrorBody(err) as { error?: { reasonCode?: unknown } } | undefined)?.error?.reasonCode;
+      if (typeof reason === 'string' && reason.startsWith('setup_token_')) {
+        setErrors((prev) => ({ ...prev, setupToken: t('auth.signUp.errors.setupTokenInvalid') }));
+      }
 
       // 409 is the conflict status; the English check is the fallback for a duplicate refused with another one.
       if (
@@ -173,7 +181,7 @@ export default function SignUpPage() {
   }
 
   const isFormFilled =
-    firstName.trim() && lastName.trim() && registeredName.trim() && email.trim() && password && confirmPassword;
+    setupToken.trim() && firstName.trim() && lastName.trim() && registeredName.trim() && email.trim() && password && confirmPassword;
 
   return (
     <>
@@ -198,6 +206,49 @@ export default function SignUpPage() {
 
             <form onSubmit={handleFormSubmit}>
               <Flex direction="column" gap="4">
+                {/* Setup token */}
+                <Flex direction="column" gap="1">
+                  <Text
+                    as="label"
+                    htmlFor="signup-setup-token"
+                    size="2"
+                    style={{ color: 'var(--gray-12)', fontWeight: 500, lineHeight: '20px' }}
+                  >
+                    {t('auth.signUp.setupTokenLabel')}
+                  </Text>
+                  <TextField.Root
+                    id="signup-setup-token"
+                    type="text"
+                    value={setupToken}
+                    onChange={(e) => {
+                      setSetupToken(e.target.value);
+                      setErrors((prev) => ({ ...prev, setupToken: '' }));
+                    }}
+                    placeholder={t('auth.signUp.setupTokenPlaceholder')}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    autoFocus
+                    required
+                    disabled={loading}
+                    size="3"
+                    aria-describedby="signup-setup-token-hint"
+                    color={errors.setupToken ? 'red' : undefined}
+                    style={{
+                      width: '100%',
+                      outline: errors.setupToken ? '1px solid var(--red-8)' : undefined,
+                    }}
+                  />
+                  <Text id="signup-setup-token-hint" size="1" style={{ color: 'var(--gray-11)' }}>
+                    {t('auth.signUp.setupTokenHint')}
+                  </Text>
+                  {errors.setupToken && (
+                    <Text size="1" role="alert" style={{ color: 'var(--red-11)', fontWeight: 500 }}>
+                      {errors.setupToken}
+                    </Text>
+                  )}
+                </Flex>
+
                 {/* First Name */}
                 <Flex direction="column" gap="1">
                   <Text
@@ -222,7 +273,6 @@ export default function SignUpPage() {
                     }}
                     placeholder={t('auth.signUp.firstNamePlaceholder')}
                     autoComplete="given-name"
-                    autoFocus
                     required
                     disabled={loading}
                     size="3"

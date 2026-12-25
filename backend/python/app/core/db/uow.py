@@ -65,6 +65,7 @@ from app.core.db.errors import (
 from app.core.db.pool import connect_failure, create_pool, lost_state, went_silent
 from app.services.graph_db import attr_rev
 from app.utils import db_query_log, error_class, graph_call_metrics
+from app.utils.store_deadline import store_timeout
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -284,6 +285,10 @@ OrgLimitsHook = Callable[[str], Awaitable[OrgLimits | None]]
 
 
 _UNDO = "/* pipeshub:kernel.savepoint_undo */ "      # marks the rollback a discarded savepoint block owes (Tx.savepoint)
+_DEADLINE_SQL = "/* pipeshub:kernel.deadline */ SELECT set_config('statement_timeout', $1, true)"
+# Inside a store deadline a statement gets the time left as its limit once that is this much below the limit already set: a statement
+# that follows a slow one is held to the deadline, while one that follows a quick one costs no extra round trip.
+_DEADLINE_SLACK_MS = 25
 
 
 class Tx:
@@ -317,6 +322,7 @@ class Tx:
         self.access_known: Any = None  # the node info the check running in this unit has read (access._known), while it runs
         self.settings: Mapping[str, str] | None = None  # the ``settings`` the unit started under, until the read they are for ends (kg.reader.seeks)
         self.owed: tuple[str, tuple[object, ...]] | None = None  # puts planner settings back: sent before the next statement, never when the unit ends first
+        self.statement_limit_ms: int | None = None  # the statement_timeout in force; None when unknown (a savepoint rollback may have restored another)
         self._open = True
 
     @staticmethod
@@ -340,8 +346,11 @@ class Tx:
         if self.owed is not None:
             (back, values), self.owed = self.owed, None
             await self._run("execute", back, *values, internal=True)
-        if not internal and (hook := self._db.graph_write_hook) is not None and text.graph_dml:
-            hook(self, sql)  # may refuse (strict mode): before the statement runs
+        if not internal:
+            await self._hold_to_deadline()
+        # the hook may refuse (strict mode): before the statement runs. False: a writer the kg does not project, whose unit is
+        # projected only when the capture trigger marked it (kg.wrote)
+        if not internal and (hook := self._db.graph_write_hook) is not None and text.graph_dml and hook(self, sql) is not False:
             self.kg_dirty = True
         catalog.record(sql, args)
         site = text.site
@@ -378,6 +387,18 @@ class Tx:
         if not internal:
             self.completed += 1
         return result
+
+    async def _hold_to_deadline(self) -> None:
+        """Inside a store deadline, lower the statement_timeout to the time left before the next statement: the unit's limit was set
+        when it began, and a statement after a slow one would otherwise keep that whole limit."""
+        left = store_timeout(None)
+        if left is None:
+            return
+        left_ms = max(1, int(left * 1000))
+        if self.statement_limit_ms is not None and left_ms + _DEADLINE_SLACK_MS >= self.statement_limit_ms:
+            return
+        await self._run("execute", _DEADLINE_SQL, str(left_ms), internal=True)
+        self.statement_limit_ms = left_ms
 
     def _verify_in_transaction(self) -> None:
         """Protocol-level check behind the text guard: the server must still report an open transaction.
@@ -471,6 +492,7 @@ class Tx:
                 # settings the block changed are undone by this rollback; a nested block's own rollback goes first
                 nested = self._owed_rollback().removeprefix(_UNDO)
                 self.owed = (f"{_UNDO}{nested}ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name}", ())
+                self.statement_limit_ms = None  # the rollback undoes a limit set inside the block
                 del self.before_commit[mark:]
             else:
                 await self._roll_back_to(name, mark)      # a swallowed error included: the rollback recovers the unit
@@ -489,6 +511,7 @@ class Tx:
             self._record("rollback_to", "kernel.savepoint", t0, mapped, getattr(e, "sqlstate", None))
             raise mapped from e
         self.owed = None  # the settings it would put back are the savepoint's, which are gone
+        self.statement_limit_ms = None  # and a limit set inside the block is undone
         del self.before_commit[mark:]  # what the rolled-back block registered (an event of its write) is rolled back with it
         self.failed = False
 
@@ -657,7 +680,7 @@ class KernelDB:
         self.login: login_check.LoginCheck | None = None
         self.profile_epoch: int | None = None
         # set by app.services.graph_db.postgres.kg.flush.install: asked before a statement that writes the graph, and awaited before COMMIT of every write unit
-        self.graph_write_hook: Callable[[Tx, str], None] | None = None
+        self.graph_write_hook: Callable[[Tx, str], bool | None] | None = None
         self.pre_commit_hook: Callable[[Tx], Awaitable[None]] | None = None
 
     # ---- lifecycle ---------------------------------------------------------------------------------------------
@@ -774,6 +797,9 @@ class KernelDB:
                       idempotent: bool, jobs: bool, generic_plan: bool = False, pool_wait_ms: int | None = None,
                       settings: Mapping[str, str] | None = None) -> AsyncIterator[Tx]:
         _refuse_a_write(write=write)
+        left = store_timeout(None)
+        if left is not None and (not timeout_ms or left * 1000 < timeout_ms):  # only ever lowers the class's limit (``_open``)
+            timeout_ms = max(1, int(left * 1000))
         try:
             if jobs:
                 ctx = org_context.current_or_system()
@@ -920,6 +946,7 @@ class KernelDB:
             statement_ms = max(1, statement_ms - int(waited * 1000))
         tx = Tx(con, self, klass=klass, idempotent=idempotent, request_id=request_id)
         tx.org_id, tx.role = org_id, role
+        tx.statement_limit_ms = statement_ms
         tx.snapshot = isolation != "read_committed"
         tx.read_only = not write
         txn: asyncpg.transaction.Transaction | _SqlTxn = con.transaction(isolation=isolation, readonly=not write)

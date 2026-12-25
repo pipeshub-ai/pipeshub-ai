@@ -966,6 +966,50 @@ describe('Knowledge base page — inside a collection', () => {
     expect(await screen.findByRole('row', { name: 'spec.pdf' })).toBeTruthy();
   });
 
+  it('keeps the rows when Refresh fails, and says so in their place when another listing does', async () => {
+    await openEngineering();
+    const loaded = api.hub.loadFolderData.getMockImplementation();
+    api.hub.loadFolderData.mockClear();
+    api.hub.loadFolderData.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down', statusCode: 500 });
+
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+    await waitFor(() => expect(api.hub.loadFolderData).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('row', { name: 'spec.pdf' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    act(() => useKnowledgeBaseStore.getState().setSearchQuery('other'));
+    const retry = await screen.findByRole('button', { name: /Try again/ });
+    expect(screen.queryByRole('row', { name: 'spec.pdf' })).toBeNull();
+    api.hub.loadFolderData.mockImplementation(loaded!);
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it.each([
+    ['too large', 422],
+    ['no longer allowed', 403],
+  ])('refused as %s, the list of collections gives way to the reason, and a later failure does not bring it back', async (_why, statusCode) => {
+    let failure: object | null = null;
+    api.hub.getNavigationNodes.mockImplementation(async () => {
+      if (failure) throw failure;
+      return hubResponse([ENGINEERING, SALES]);
+    });
+    openAt('/knowledge-base');
+    await screen.findByRole('row', { name: 'Engineering' });
+
+    failure = { type: 'VALIDATION_ERROR', message: 'Refused.', statusCode };
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+    const retry = await screen.findByRole('button', { name: /Try again/ });
+    expect(screen.queryByRole('row', { name: 'Engineering' })).toBeNull();
+
+    failure = { type: 'SERVER_ERROR', message: 'down', statusCode: 500 };
+    const calls = api.hub.getNavigationNodes.mock.calls.length;
+    fireEvent.click(retry);
+    await waitFor(() => expect(api.hub.getNavigationNodes.mock.calls.length).toBeGreaterThan(calls));
+    expect(await screen.findByRole('button', { name: /Try again/ })).toBeTruthy();
+    expect(screen.queryByRole('row', { name: 'Engineering' })).toBeNull();
+  });
+
   it('loads the members of an open collection once, even as the tree fills in', async () => {
     await openEngineering();
     await waitFor(() => expect(share.getSharedMembers).toHaveBeenCalledTimes(1));
@@ -2508,6 +2552,26 @@ describe('Knowledge base page — All Records', () => {
 
     expect(await screen.findByRole('row', { name: 'Budget.xlsx' })).toBeTruthy();
     expect(screen.getByText('All records')).toBeTruthy();
+  });
+
+  it('keeps the rows when Refresh fails, but not once access is taken away', async () => {
+    withCollections();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([CONNECTOR_FILE]));
+    openAt('/knowledge-base?view=all-records');
+    await screen.findByRole('row', { name: 'Budget.xlsx' });
+    const refreshFailing = async (statusCode: number) => {
+      const calls = api.hub.getAllRootItems.mock.calls.length;
+      api.hub.getAllRootItems.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down', statusCode });
+      fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+      await waitFor(() => expect(api.hub.getAllRootItems.mock.calls.length).toBeGreaterThan(calls));
+    };
+
+    await refreshFailing(500);
+    expect(await screen.findByRole('row', { name: 'Budget.xlsx' })).toBeTruthy();
+    await refreshFailing(403);
+    expect(await screen.findByText('Failed to load records')).toBeTruthy();
+    expect(screen.queryByRole('row', { name: 'Budget.xlsx' })).toBeNull();
   });
 
   it("says the list is shorter than the connector's count only once the listing that link asked for has answered", async () => {
