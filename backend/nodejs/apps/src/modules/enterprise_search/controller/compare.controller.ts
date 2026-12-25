@@ -24,6 +24,7 @@ import {
   type ArtifactCopier,
 } from '../utils/fork-artifacts';
 import { MAX_COMPARE_MODELS } from '../utils/chat-compare-feature';
+import { isTemporarySession } from '../utils/temporary-chat';
 import { envFlag } from '../../../libs/utils/env-flags';
 import {
   assertOnlyOwnersRowsFrom,
@@ -255,6 +256,12 @@ export const createCompareBranchHandler =
       const { userMessageId } = req.body as { userMessageId: string };
       const parent = await loadParent(req);
       assertNotShared(parent);
+      // The branch is an ordinary chat: it would outlive the temporary one.
+      if (isTemporarySession(parent)) {
+        throw new BadRequestError(
+          'Compare models is not available in temporary chats',
+        );
+      }
       const question = await repo().findMessage(
         parent._id,
         parent.orgId,

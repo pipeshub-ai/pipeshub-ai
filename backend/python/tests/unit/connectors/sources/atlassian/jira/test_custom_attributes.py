@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.connectors.sources.atlassian.jira import custom_attributes as ca
 from app.models import entities
 from app.models.entities import TicketRecord, parse_source_attributes
+from app.modules.attributes.definition import Cardinality
 from app.modules.record_index.catalog import AttributeType
 
 _CT = "com.atlassian.jira.plugin.system.customfieldtypes:"
@@ -45,6 +46,13 @@ def test_filterable_custom_fields_become_attributes_and_the_rest_do_not() -> Non
     assert defs["customfield_4"].type is AttributeType.KEYWORD
     assert defs["customfield_1"].key == "jira-1/customfield_1" and defs["customfield_1"].label == "Story point estimate"
     assert "story_points" in defs["customfield_1"].aliases and "cf[1]" not in defs["customfield_1"].aliases
+
+
+def test_a_multi_select_holds_many_values_and_a_select_one() -> None:
+    defs = _defs()
+    assert defs["customfield_4"].cardinality is Cardinality.MANY
+    assert defs["customfield_3"].cardinality is Cardinality.ONE
+    assert defs["customfield_1"].cardinality is Cardinality.ONE
 
 
 def test_the_catalog_takes_every_filterable_field_and_only_its_bound_counts_one_out(monkeypatch) -> None:

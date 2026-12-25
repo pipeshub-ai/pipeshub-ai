@@ -118,9 +118,8 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     "app/modules/named_entities/resolution.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
     "app/modules/named_entities/strategies/agent/transport.py": Site(SiteClass.NOT_CHAT, 2, "indexing"),
     "app/modules/named_entities/strategies/single_call.py": Site(SiteClass.NOT_CHAT, 3, "indexing"),
-    "app/modules/parsers/csv/csv_parser.py": Site(SiteClass.NOT_CHAT, 3, "parsing"),
-    "app/modules/parsers/excel/excel_parser.py": Site(SiteClass.NOT_CHAT, 2, "parsing"),
     "app/modules/parsers/pdf/vlm_ocr_strategy.py": Site(SiteClass.NOT_CHAT, 1, "parsing"),
+    "app/services/paid_calls/table_sites.py": Site(SiteClass.NOT_CHAT, 2, "parsing: the table calls, made through core or in process"),
     "app/modules/transformers/document_extraction.py": Site(SiteClass.NOT_CHAT, 4, "indexing"),
     "app/modules/transformers/image_description.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
     "app/utils/indexing_helpers.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
@@ -136,6 +135,7 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     "app/connectors/sources/linear/connector.py": Site(SiteClass.NOT_MODEL, 8, "Linear API pagination"),
     "app/ee/permission_sync/linear.py": Site(SiteClass.NOT_MODEL, 2, "Linear API pagination"),
     "app/connectors/sources/linear/source_reconciler.py": Site(SiteClass.NOT_MODEL, 1, "Linear API pagination"),
+    "app/config/recover_main.py": Site(SiteClass.NOT_MODEL, 4, "completes a recovery audit record"),
     # docling_models.complete(directory, mode) checks that the model files are on disk; it sends nothing anywhere.
     "app/modules/parsers/pdf/docling_processor.py": Site(SiteClass.NOT_MODEL, 1, "a check that the Docling model files exist"),
     "app/ai_mode/prefetch.py": Site(SiteClass.NOT_MODEL, 2, "the same check, for the prefetch --check command"),

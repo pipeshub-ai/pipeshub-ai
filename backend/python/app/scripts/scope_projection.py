@@ -172,7 +172,7 @@ async def _main(argv: list[str]) -> int:
             sys.stderr.write(json.dumps({"error": f"the scope fields are off in this build; the {args.command} needs them on"}) + "\n")
             return EXIT_FAILED
         # The stamps this run writes carry the deployment's generation, which a service resolves at start; so does this process.
-        await register_scope_generation(container.config_service(), logger)
+        await register_scope_generation(container.config_service(), logger, serving_switch=False)
         if args.command == "sweep":
             return await _sweep(args, graph_provider, pipeline, logger)
         if args.command == "rewrite":
