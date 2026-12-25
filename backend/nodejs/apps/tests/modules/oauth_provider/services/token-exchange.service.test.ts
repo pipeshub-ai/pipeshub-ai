@@ -634,7 +634,7 @@ describe('TokenExchangeService', () => {
 
       // The error class prefixes and upper-cases its code.
       expect(code.toLowerCase()).to.contain('unsupported_grant_type')
-      expect(message).to.contain('Enterprise')
+      expect(message).to.contain('not available in this edition')
 
       // Nothing was looked up, so a hand-written allow-list row changes
       // nothing here.
