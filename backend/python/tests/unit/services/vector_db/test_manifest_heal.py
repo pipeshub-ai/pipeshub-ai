@@ -169,6 +169,34 @@ class TestProbe:
         result = await _probe(await _store(points))
         assert result.verdict is Verdict.PASS and result.sampled == 60
 
+    async def test_a_store_timeout_with_no_deadline_raises_instead_of_ending_the_scan(self) -> None:
+        vdb = await _store([_point(i, M3) for i in range(2_500)])
+        scroll, pages = vdb.scroll, []
+
+        async def second_page_times_out(*args, **kwargs):  # noqa: ANN202
+            pages.append(1)
+            if len(pages) == 2:
+                raise TimeoutError("the store timed out")
+            return await scroll(*args, **kwargs)
+
+        vdb.scroll = second_page_times_out
+        with pytest.raises(TimeoutError):
+            await _probe(vdb)
+
+    async def test_a_capped_scan_fetches_and_embeds_nothing(self) -> None:
+        vdb = await _store([_point(i, M3) for i in range(2_500)])
+        vdb.scroll_with_vectors = AsyncMock(side_effect=AssertionError("nothing is fetched after a capped scan"))
+        embedder = _Embedder(M3)
+        result = await probe_collection(vdb, "records", embedder, org_ids=[ORG], multimodal=False, max_scan=1_000)
+        assert result.verdict is Verdict.INCONCLUSIVE and result.reason == "scan_capped" and embedder.calls == []
+
+    async def test_many_points_without_ids_make_it_inconclusive(self) -> None:
+        points = [_point(i, M3) for i in range(100)]
+        for point in points[:10]:  # 10 % cannot be found again, and could be another model's
+            del point.payload["metadata"]["blockId"]
+        result = await _probe(await _store(points))
+        assert result.verdict is Verdict.INCONCLUSIVE and result.reason == "points_without_ids"
+
     async def test_a_bounded_scan_says_so(self) -> None:
         vdb = await _store([_point(i, M3) for i in range(2_500)])
         result = await probe_collection(vdb, "records", _Embedder(M3), org_ids=[ORG], multimodal=False, max_scan=1_000)
@@ -239,7 +267,7 @@ async def _stored_model(registry) -> str | None:
 
 
 async def _heal(registry, model: str = M3) -> list[str]:
-    return await registry.heal_unnamed_entries(_Embedder(model), model, org_ids=[ORG], multimodal=False)
+    return (await registry.heal_unnamed_entries(_Embedder(model), model, org_ids=[ORG], multimodal=False)).healed
 
 
 def _line(caplog, event: str) -> dict:
@@ -329,6 +357,26 @@ class TestHeal:
         assert await _heal(registry) == ["records"]
         assert await _stored_model(registry) == M3
 
+    async def test_a_label_another_replica_restored_first_counts_as_healed(self, caplog) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        store = registry.manifest_store
+        read, reads = store._read, []
+
+        async def the_other_replica_wins(**kwargs):  # noqa: ANN202
+            entries = await read(**kwargs)
+            reads.append(kwargs)
+            if len(reads) == 2:  # between this write's read and its write, the same heal lands from another replica
+                await store.config_service.set_config(
+                    "/services/vectordb/collection_manifest/records",
+                    asdict(ManagedCollection("records", "records", DIM, "single", M3)),
+                )
+            return entries
+
+        store._read = the_other_replica_wins
+        assert await _heal(registry) == ["records"]
+        store._read = read
+        assert not [r for r in caplog.records if r.getMessage() == "vector.manifest_heal.refused"]
+
     async def test_an_epoch_bound_to_another_model_during_the_scan_is_seen(self, caplog) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)])
         scroll = registry._vector_db_service.scroll
@@ -352,7 +400,7 @@ class TestHeal:
 
     async def test_no_org_to_scan_is_a_refusal_not_an_empty_index(self, caplog) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)])
-        assert await registry.heal_unnamed_entries(_Embedder(M3), M3, org_ids=[], multimodal=False) == []
+        assert (await registry.heal_unnamed_entries(_Embedder(M3), M3, org_ids=[], multimodal=False)).healed == []
         assert _line(caplog, "vector.manifest_heal.refused")["reason"] == "no_orgs"
 
     async def test_a_collection_past_the_scan_bound_is_left_to_the_command(self, caplog, monkeypatch) -> None:
@@ -375,7 +423,7 @@ class TestHeal:
     async def test_an_entry_that_names_a_model_is_left_alone(self) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)], model=LARGE)
         embedder = _Embedder(M3)
-        assert await registry.heal_unnamed_entries(embedder, M3, org_ids=[ORG], multimodal=False) == []
+        assert (await registry.heal_unnamed_entries(embedder, M3, org_ids=[ORG], multimodal=False)).healed == []
         assert await _stored_model(registry) == LARGE and embedder.calls == []
 
     async def test_an_entry_without_points_waits_for_its_first_write(self, caplog) -> None:
@@ -383,6 +431,57 @@ class TestHeal:
         assert await _heal(registry) == []
         assert await _stored_model(registry) is None
         assert _line(caplog, "vector.manifest_heal.empty")["collection"] == "records"
+
+
+class TestHealAtStartup:
+    @pytest.fixture(autouse=True)
+    def _setup(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        from app.services.vector_db import manifest_repair
+
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+        monkeypatch.setattr(manifest_repair, "HEAL_RETRY_WAITS", (0.0, 0.0))
+        self.embedder = _Embedder(M3)
+        monkeypatch.setattr(
+            manifest_repair, "configured_embedder", AsyncMock(return_value=Configured(self.embedder, None, M3, False)),
+        )
+        caplog.set_level(logging.DEBUG, logger="tests.manifest_heal")
+
+    @staticmethod
+    def _graph():  # noqa: ANN205
+        graph = MagicMock()
+        graph.get_all_orgs = AsyncMock(return_value=[{"_key": ORG}])
+        return graph
+
+    async def test_a_heal_a_failed_read_skipped_is_tried_again(self) -> None:
+        from app.services.vector_db.manifest_repair import heal_at_startup
+
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        scroll, calls = registry._vector_db_service.scroll, []
+
+        async def down_once(*args, **kwargs):  # noqa: ANN202
+            calls.append(1)
+            if len(calls) == 1:  # the store is still starting
+                raise ConnectionError("the vector store did not answer")
+            return await scroll(*args, **kwargs)
+
+        registry._vector_db_service.scroll = down_once
+        assert await heal_at_startup(registry, MagicMock(), self._graph(), logging.getLogger("tests.manifest_heal")) == ["records"]
+        assert await _stored_model(registry) == M3
+
+    async def test_a_refused_entry_is_not_probed_again_in_the_same_start(self) -> None:
+        from app.services.vector_db.manifest_repair import heal_at_startup
+
+        registry = await _registry([_point(i, LARGE) for i in range(100)])
+        assert await heal_at_startup(registry, MagicMock(), self._graph(), logging.getLogger("tests.manifest_heal")) == []
+        assert len(self.embedder.calls) == 1
+
+    async def test_retries_are_bounded(self) -> None:
+        from app.services.vector_db.manifest_repair import heal_at_startup
+
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        registry._vector_db_service.scroll = AsyncMock(side_effect=ConnectionError("the vector store did not answer"))
+        assert await heal_at_startup(registry, MagicMock(), self._graph(), logging.getLogger("tests.manifest_heal")) == []
+        assert registry._vector_db_service.scroll.await_count == 3
 
 
 # ---------------------------------------------------------------------------
@@ -471,6 +570,38 @@ async def _repair(registry, *, model: str | None = None, force: bool = False, co
     return code, out.getvalue()
 
 
+class TestRecordOnlyIfStill:
+    """The conditional write never replaces what it did not read: a tombstone or another writer's fresh entry."""
+
+    OWN = "/services/vectordb/collection_manifest/records"
+
+    async def _tombstoned(self):  # noqa: ANN202
+        config = _make_config_service()
+        unnamed = ManagedCollection("records", "records", DIM, "single")
+        await config.set_config(MANIFEST_CONFIG_KEY, {"records": asdict(unnamed)})  # the whole-map value names it
+        await config.set_config(self.OWN, {"forgotten": True})  # and its own key forgets it
+        return config, CollectionManifestStore(config, MagicMock()), unnamed
+
+    async def test_a_tombstoned_own_key_is_not_written(self) -> None:
+        config, store, unnamed = await self._tombstoned()
+        assert await store.record(ManagedCollection("records", "records", DIM, "single", M3), only_if_still=unnamed) is False
+        assert await config.get_config(self.OWN) == {"forgotten": True}
+
+    async def test_a_writer_that_lands_after_a_tombstone_read_keeps_its_entry(self) -> None:
+        config, store, unnamed = await self._tombstoned()
+        read = store._read
+        fresh = asdict(ManagedCollection("records", "records", DIM, "single", LARGE))
+
+        async def writer_after_the_read(**kwargs):  # noqa: ANN202
+            entries = await read(**kwargs)
+            await config.set_config(self.OWN, fresh)
+            return entries
+
+        store._read = writer_after_the_read
+        assert await store.record(ManagedCollection("records", "records", DIM, "single", M3), only_if_still=unnamed) is False
+        assert await config.get_config(self.OWN) == fresh
+
+
 class TestRepairCommand:
     @pytest.fixture(autouse=True)
     def _logs(self, caplog: pytest.LogCaptureFixture) -> None:
@@ -525,6 +656,36 @@ class TestRepairCommand:
         registry = await _registry([_point(i, LARGE) for i in range(100)])
         _, shown = await _repair(registry)
         assert "configure the model that built them" in shown and "reindex" in shown
+
+    async def test_a_store_timeout_mid_scan_writes_nothing(self) -> None:
+        # The oldest 1,000 points are of the configured model, the rest of another; the second page times out.
+        registry = await _registry([_point(i, M3 if i < 1_000 else LARGE) for i in range(10_000)])
+        scroll, pages = registry._vector_db_service.scroll, []
+
+        async def second_page_times_out(*args, **kwargs):  # noqa: ANN202
+            pages.append(1)
+            if len(pages) == 2:
+                raise TimeoutError("the store timed out")
+            return await scroll(*args, **kwargs)
+
+        registry._vector_db_service.scroll = second_page_times_out
+        with pytest.raises(TimeoutError):
+            await _repair(registry, model=M3)
+        assert await _stored_model(registry) is None
+
+    async def test_a_capped_probe_is_refused_without_force_and_shown(self, caplog, monkeypatch) -> None:
+        from app.services.vector_db import collection_registry
+
+        probe = collection_registry.probe_collection
+
+        async def capped(*args, **kwargs):  # noqa: ANN202
+            return await probe(*args, **{**kwargs, "max_scan": 50})
+
+        monkeypatch.setattr(collection_registry, "probe_collection", capped)
+        registry = await _registry([_point(i, M3) for i in range(2_500)])
+        code, shown = await _repair(registry, model=M3)
+        assert code == 1 and await _stored_model(registry) is None and "scan capped" in shown
+        assert _line(caplog, "vector.manifest_repair.refused")["reason"] == "scan_capped"
 
     async def test_force_still_refuses_another_dimension(self, caplog) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)])

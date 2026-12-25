@@ -41,7 +41,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 DIM = 64
 BUILT_WITH, OTHER = "stub:built-with", "stub:other"
-POINTS = 300
+# Past two scan pages (``embed_probe._PAGE``), five points to a block as a long block's sentence points are, so the
+# store's scan cursor (insertion order on pgvector) and the fetch's paging (``_FETCH_PAGE``, lowered below) both run.
+POINTS = 2_500
+PER_BLOCK = 5
 
 
 def _unit(seed: str) -> list[float]:
@@ -79,7 +82,10 @@ def _point(org: str, i: int) -> VectorPoint:
         dense_vector=_unit(f"{BUILT_WITH}|{text}"),
         payload={
             "page_content": text,
-            "metadata": {"orgId": org, "virtualRecordId": f"vr-{i // 3}", "blockId": f"b-{i}", "blockType": "text"},
+            "metadata": {
+                "orgId": org, "virtualRecordId": f"vr-{i // (PER_BLOCK * 2)}", "blockId": f"b-{i // PER_BLOCK}",
+                "blockType": "text",
+            },
             "connectorIds": ["conn"],
             "recordGroupIds": [],
         },
@@ -89,7 +95,12 @@ def _point(org: str, i: int) -> VectorPoint:
 class _ProbeContract:
     store: str
 
-    async def test_the_probe_tells_the_building_model_from_another(self, vector_service: IVectorDBService) -> None:
+    async def test_the_probe_tells_the_building_model_from_another(
+        self, vector_service: IVectorDBService, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from app.services.vector_db import embed_probe
+
+        monkeypatch.setattr(embed_probe, "_FETCH_PAGE", 40)  # below one fetch batch's points: the fetch pages
         org = uuid.uuid4().hex[:24]
         tag = f"ep_{uuid.uuid4().hex[:8]}"
         registry = CollectionRegistry(
@@ -100,7 +111,9 @@ class _ProbeContract:
         name = await _outside_org(registry.ensure_collection(RecordContext(org_id=org, embedding_model=BUILT_WITH), DIM))
         try:
             with for_org(org, job="test.embed_probe"):
-                await vector_service.upsert_points(name, [_point(org, i) for i in range(POINTS)])
+                points = [_point(org, i) for i in range(POINTS)]
+                for start in range(0, POINTS, 500):
+                    await vector_service.upsert_points(name, points[start:start + 500])
                 await vector_service.make_searchable(name)
                 same = await probe_collection(vector_service, name, _Embedder(BUILT_WITH), org_ids=[org], multimodal=False)
                 other = await probe_collection(vector_service, name, _Embedder(OTHER), org_ids=[org], multimodal=False)

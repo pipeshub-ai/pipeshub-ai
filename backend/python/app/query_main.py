@@ -439,6 +439,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         async def _heal_unnamed_collections() -> None:
             from app.services.vector_db.manifest_repair import heal_at_startup
 
+            # After the k-NN warm-up and the reconciles, whose listings can adopt a collection into an entry that names
+            # no model. asyncio.wait, not await: cancelling this task must not cancel them.
+            earlier = [t for t in (app.state.knn_warmup_task, app.state.lexical_reconcile_task) if t is not None]
+            if earlier:
+                await asyncio.wait(earlier)
             try:
                 async with call_scope(
                     service_principal("manifest_heal"), Workload.SYSTEM, config_service=container.config_service(), container=container,

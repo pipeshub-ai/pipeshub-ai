@@ -25,7 +25,7 @@ import logging
 import random
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from app.core.org_context import for_org, spawn_detached, spawn_in_request
 from app.exceptions.indexing_exceptions import VectorStoreError
@@ -113,6 +113,15 @@ class UnnamedAssessment:
     @property
     def restorable(self) -> bool:
         return self.probe is not None and self.probe.verdict is Verdict.PASS and not self.epoch_conflict
+
+
+@dataclass
+class HealReport:
+    """What one start-up heal did: the collections it named, and those a failed read skipped (worth another try)."""
+
+    healed: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    unreadable: bool = False  # the manifest itself could not be read: nothing was tried
 
 
 # The start-up heal's bound on one collection's scan; past it the repair command, which scans everything, decides.
@@ -922,23 +931,30 @@ class CollectionRegistry:
             if await self._reconcile_lexical(entry.name, entry.embedding_dimension)
         ]
 
-    async def heal_unnamed_entries(self, embedder, model: str, *, org_ids: list[str], multimodal: bool) -> list[str]:  # noqa: ANN001
+    async def heal_unnamed_entries(
+        self, embedder, model: str, *, org_ids: list[str], multimodal: bool, only: set[str] | None = None,  # noqa: ANN001
+    ) -> HealReport:
         """Give an entry that names no model the configured ``model``, only when its stored vectors prove ``model``
-        built them and the epoch binds no other model; never raises. Returns the collections it named.
+        built them and the epoch binds no other model; never raises. ``only``: just these collections (a retry).
 
         Meant for service startup, beside :meth:`reconcile_payload_indexes`. A Private floor refuses every search and
         write of such an entry. The scan is bounded (``HEAL_SCAN_MAX_POINTS``, ``HEAL_SCAN_MAX_SECONDS``): a collection
-        past the bound is left to the repair command, which scans all of it. A read that fails skips the entry: it
-        decides nothing, and the next start tries again.
+        that reaches the bound is left to the repair command, which scans all of it. A read that fails skips the entry
+        (``HealReport.skipped``, the caller may try again): it decides nothing.
+
+        A refused entry is probed again at the next start, not remembered as refused: a stored verdict could go stale
+        (another model configured, the collection written since) and would then keep search refused with nothing to
+        lift it, and while it stays refused on a Private install search is down, which one WARNING per start reports.
         """
+        report = HealReport()
         try:
             managed = await self._manifest_store.list(fresh=True, raise_if_unreadable=True)
         except Exception as e:
             log_failure(self._logger, "vector.manifest_heal.skipped", e, include_error_text=False)
-            return []
-        healed: list[str] = []
+            report.unreadable = True
+            return report
         for entry in managed:
-            if entry.embedding_model:
+            if entry.embedding_model or (only is not None and entry.name not in only):
                 continue
             try:
                 found = await self.assess_unnamed_entry(
@@ -952,6 +968,7 @@ class CollectionRegistry:
                 reason = _heal_refusal(found, org_ids) or await self.restore_model(entry, model)
             except Exception as e:
                 log_failure(self._logger, "vector.manifest_heal.skipped", e, include_error_text=False, collection=entry.name)
+                report.skipped.append(entry.name)
                 continue
             if reason is not None:
                 log_event(
@@ -971,8 +988,8 @@ class CollectionRegistry:
                 collection=entry.name, model=model, sampled=probe.sampled, median=probe.median, p5=probe.p5,
                 minimum=probe.minimum,
             )
-            healed.append(entry.name)
-        return healed
+            report.healed.append(entry.name)
+        return report
 
     async def assess_unnamed_entry(
         self, name: str, embedder, model: str, *, org_ids: list[str], multimodal: bool,  # noqa: ANN001
@@ -1000,9 +1017,13 @@ class CollectionRegistry:
             bound = await self._pins().epochs.bound_model(entry.name)
             if bound and not same_embedder(bound, model):
                 return "epoch_binds_another_model"
-        if not await self._manifest_store.record(replace(entry, embedding_model=model), only_if_still=entry):
-            return "entry_changed"
-        return None
+        if await self._manifest_store.record(replace(entry, embedding_model=model), only_if_still=entry):
+            return None
+        # Not written: another replica may have restored the same label first, which is a heal, not a refusal.
+        now = await self._manifest_store.get(entry.name, fresh=True, raise_if_unreadable=True)
+        if now is not None and now.embedding_model and same_embedder(now.embedding_model, model):
+            return None
+        return "entry_changed"
 
     async def _reconcile_lexical(self, name: str, dimension: int) -> bool:
         """Reconcile one collection at most once per process; never raises.

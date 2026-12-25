@@ -41,6 +41,8 @@ if TYPE_CHECKING:
     from app.services.vector_db.collection_registry import CollectionRegistry
 
 EXIT_REFUSED = 1
+# Waits before the start-up heal tries again what a failed read skipped.
+HEAL_RETRY_WAITS = (30.0, 120.0)
 _JOB = "vector_manifest_repair"
 
 
@@ -70,20 +72,33 @@ async def configured_embedder(config_service) -> Configured:  # noqa: ANN001
 
 
 async def heal_at_startup(registry: CollectionRegistry, config_service, graph_provider, logger) -> list[str]:  # noqa: ANN001
-    """The query service's start-up heal; never raises."""
+    """The query service's start-up heal; never raises. Returns the collections it named.
+
+    A heal a failed read skipped (the local embedding server still loading, a store not answering yet) is tried again,
+    at most ``len(HEAL_RETRY_WAITS)`` more times and only for what was skipped, so a refused entry is not probed
+    again in the same start. Cancelling the task stops it during a wait."""
     from app.core.org_jobs import all_org_ids
+    from app.utils.error_class import log_failure
 
-    try:
-        org_ids = await all_org_ids(graph_provider, "vector_manifest_heal")
-        configured = await configured_embedder(config_service)
-    except Exception as e:
-        from app.utils.error_class import log_failure
-
-        log_failure(logger, "vector.manifest_heal.skipped", e, include_error_text=False)
-        return []
-    return await registry.heal_unnamed_entries(
-        configured.embedder, configured.model, org_ids=org_ids, multimodal=configured.multimodal
-    )
+    healed: list[str] = []
+    only: set[str] | None = None
+    for wait in (0.0, *HEAL_RETRY_WAITS):
+        await asyncio.sleep(wait)
+        try:
+            org_ids = await all_org_ids(graph_provider, "vector_manifest_heal")
+            configured = await configured_embedder(config_service)
+        except Exception as e:
+            log_failure(logger, "vector.manifest_heal.skipped", e, include_error_text=False)
+            continue
+        report = await registry.heal_unnamed_entries(
+            configured.embedder, configured.model, org_ids=org_ids, multimodal=configured.multimodal, only=only,
+        )
+        healed += report.healed
+        if not report.unreadable:
+            if not report.skipped:
+                break
+            only = set(report.skipped)
+    return healed
 
 
 async def repair(
@@ -141,7 +156,8 @@ def _show(entry: ManagedCollection, legacy: object, found, configured: Configure
         lines.append("  probe:              the collection does not exist")
     else:
         numbers = f"median {probe.median} p5 {probe.p5} min {probe.minimum}" if probe.median is not None else probe.reason
-        lines.append(f"  probe (configured): {probe.verdict.value}, {probe.sampled} of {probe.scanned} points, {numbers}")
+        capped = " (scan capped: a part of the collection only)" if probe.scan_capped else ""
+        lines.append(f"  probe (configured): {probe.verdict.value}, {probe.sampled} of {probe.scanned} points, {numbers}{capped}")
         if probe.verdict is Verdict.FAIL:
             lines.append(
                 f"  -> the vectors are not of {configured.model}: configure the model that built them (one of the sources"
@@ -176,6 +192,8 @@ async def _apply(
     if probe.verdict is Verdict.FAIL:
         return refuse("probe_failed", f"the stored vectors are not of {model}")
     if not force:
+        if probe.scan_capped:
+            return refuse("scan_capped", "the scan stopped at its bound, so the probe saw a part of the collection only")
         if found.epoch_conflict:
             return refuse("epoch_binds_another_model", f"the epoch is bound to {found.epoch_model}")
         if probe.verdict is not Verdict.PASS:

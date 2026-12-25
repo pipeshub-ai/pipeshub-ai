@@ -18,7 +18,6 @@ import asyncio
 import math
 import random
 import statistics
-import time
 from collections import Counter
 from dataclasses import dataclass, field
 from enum import Enum
@@ -45,6 +44,9 @@ _PAGE = 1000
 _FETCH_PAGE = 1000
 # Chosen points fetched whole per read, by their records and blocks.
 _FETCH_BATCH = 32
+# Points the scan cannot find again (no record or block id) are never sampled: past this share of the scan they could
+# hide another model's points, the share the pass rule is built to catch, so the probe is inconclusive.
+_UNLOCATABLE_SHARE = 0.05
 # Stores keep half-precision originals (pgvector halfvec, Redis FLOAT16): a norm off by more than this is not a unit vector.
 _NORM_TOLERANCE = 0.01
 _SCAN_FIELDS = ["metadata.virtualRecordId", "metadata.blockId", "metadata.blockType"]
@@ -89,6 +91,7 @@ def verdict_of(cosines: list[float]) -> tuple[Verdict, float, float]:
 @dataclass
 class _Scan:
     seen: int = 0
+    unlocatable: int = 0
     capped: bool = False
 
 
@@ -107,14 +110,21 @@ async def probe_collection(
 
     The sample is drawn uniformly over every org's points (each store scans one org at a time, and pgvector pages in
     insertion order, so the first page alone would be the oldest points). ``max_scan`` / ``max_scan_seconds`` bound
-    the scan; a bounded scan says so in ``scan_capped``. On a multimodal embedder an image point's vector came from
-    the image, not its text, so image points are left out. A store failure raises: an outage is never a verdict.
+    the scan; a scan that reaches its bound ends the probe there, inconclusive with ``scan_capped`` (a part of the
+    collection is no sample of it), before any point is fetched or embedded. On a multimodal embedder an image point's
+    vector came from the image, not its text, so image points are left out. Points with no record or block id cannot
+    be found again and are not sampled; when they are more than 5 % of the scan the probe is inconclusive. A store
+    failure raises, a timeout of the store's own included: an outage is never a verdict.
     """
     rng = rng or random.Random()
     scan = _Scan()
     candidates = await _draw(vector_db, collection, org_ids, scan, multimodal=multimodal, rng=rng,
                              max_scan=max_scan, max_scan_seconds=max_scan_seconds)
     base = {"scanned": scan.seen, "scan_capped": scan.capped}
+    if scan.capped:
+        return ProbeResult(Verdict.INCONCLUSIVE, 0, reason="scan_capped", **base)
+    if scan.seen and scan.unlocatable / scan.seen > _UNLOCATABLE_SHARE:
+        return ProbeResult(Verdict.INCONCLUSIVE, 0, reason="points_without_ids", **base)
     try:
         points = await _fetch(vector_db, collection, candidates)
     except VectorsNotFetchable:
@@ -145,26 +155,31 @@ async def _draw(
 ) -> list[tuple[str, VectorPoint]]:
     """A uniform random draw (reservoir sampling) over every org's points, reading only the fields that find a point again."""
     reservoir: list[tuple[str, VectorPoint]] = []
-    deadline = None if max_scan_seconds is None else time.monotonic() + max_scan_seconds
+    clock = asyncio.get_running_loop().time
+    deadline = None if max_scan_seconds is None else clock() + max_scan_seconds
     eligible = 0
     for org in org_ids:
         scan_filter = await vector_db.filter_collection(must={"orgId": org})
         offset = None
         while True:
-            if (max_scan is not None and scan.seen >= max_scan) or (deadline is not None and time.monotonic() >= deadline):
+            if (max_scan is not None and scan.seen >= max_scan) or (deadline is not None and clock() >= deadline):
                 scan.capped = True
                 break
-            read = vector_db.scroll(collection, scan_filter, _PAGE, offset, with_payload=_SCAN_FIELDS)
+            # Bounded in flight too: a page still being read at the deadline is not waited for (Redis runs it untimed).
+            bound = asyncio.timeout_at(deadline)
             try:
-                # Bounded in flight too: a page still being read at the deadline is not waited for (Redis runs it untimed).
-                page = await (read if deadline is None else asyncio.wait_for(read, deadline - time.monotonic()))
+                async with bound:
+                    page = await vector_db.scroll(collection, scan_filter, _PAGE, offset, with_payload=_SCAN_FIELDS)
             except TimeoutError:
+                if not bound.expired():
+                    raise  # the store's own timeout, not the scan's bound
                 scan.capped = True
                 break
             for point in page.points:
                 scan.seen += 1
                 meta = point.payload.get("metadata") or {}
                 if not meta.get("virtualRecordId") or not meta.get("blockId"):
+                    scan.unlocatable += 1
                     continue
                 if multimodal and meta.get("blockType") == BlockType.IMAGE.value:
                     continue
