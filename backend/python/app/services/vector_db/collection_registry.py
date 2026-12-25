@@ -414,6 +414,8 @@ class CollectionRegistry:
             only_if_absent=True,
         )
         if not added:
+            # The entry was there after all: the empty manifest that led here was a read that failed or was stale.
+            self._logger.debug("Collection '%s' is already in the manifest; adoption left its entry as it is", name)
             return
         self._logger.info(
             "Adopted pre-existing collection '%s' (dimension %s) into the manifest",

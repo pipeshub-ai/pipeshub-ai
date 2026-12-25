@@ -9,6 +9,7 @@ forever to a caller about to drop collections.
 
 import asyncio
 import copy
+from dataclasses import asdict
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -661,3 +662,38 @@ class TestReadModifyWriteNeverClobbers:
 
         assert kv.names() == {"c"}
         assert [e.name for e in await _store(kv).list(fresh=True, strict=True)] == ["c"]
+
+
+class TestAddingOnlyIfAbsent:
+    """Adoption adds an entry only where the manifest has none, and never replaces one recorded meanwhile."""
+
+    @pytest.mark.asyncio
+    async def test_it_answers_whether_it_wrote(self) -> None:
+        kv = FakeKV()
+        store = _store(kv)
+        assert await store.record(_entry("a")) is True
+        assert await store.record(_entry("a")) is False  # identical: nothing written
+        assert await store.record(_entry("a", dimension=768), only_if_absent=True) is False
+        assert (await _store(kv).get("a", fresh=True)).embedding_dimension == 1024
+
+    @pytest.mark.asyncio
+    async def test_over_a_forgotten_entry_a_writer_that_recorded_it_meanwhile_is_kept(self) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_CONFIG_KEY] = {"a": asdict(_entry("a"))}  # an earlier release's whole-map value names it
+        await _store(kv).forget("a")  # so its own key now holds a tombstone
+        assert kv.data[MANIFEST_ENTRY_PREFIX + "a"] == {"forgotten": True}
+        writer = asdict(ManagedCollection("a", "records", 1024, "single", "BAAI/bge-m3"))
+        adopter = kv.as_config_service()
+        put = adopter.update_config
+
+        async def writer_first(key, *args, **kwargs):  # noqa: ANN202
+            # Another process records the collection, with its model, after the adopter read the tombstone.
+            if key == MANIFEST_ENTRY_PREFIX + "a" and kv.data[key] == {"forgotten": True}:
+                kv.data[key] = writer
+            return await put(key, *args, **kwargs)
+
+        adopter.update_config = writer_first
+        added = await CollectionManifestStore(adopter, MagicMock()).record(_entry("a"), only_if_absent=True)
+
+        assert added is False
+        assert kv.data[MANIFEST_ENTRY_PREFIX + "a"] == writer

@@ -34,7 +34,7 @@ import asyncio
 import time
 from dataclasses import asdict, dataclass
 
-from app.config.configuration_service import delete_config_or_raise
+from app.config.configuration_service import NO_CHANGE, delete_config_or_raise
 from app.core.org_context import spawn_in_request
 
 # The whole-map value of earlier releases: read, never written.
@@ -159,7 +159,10 @@ class CollectionManifestStore:
                         self._remember(entry.name, entry)
                         return True
                     continue
-                await self._put(key, asdict(entry))
+                # Its own key holds no usable entry (a tombstone or a malformed value) at the read. Adoption writes
+                # only while it still holds that: a writer that recorded the collection since must not be replaced.
+                if not await self._put(key, asdict(entry), only_if=seen.own_raw[entry.name] if only_if_absent else None):
+                    continue
                 self._remember(entry.name, entry)
                 return True
             raise RuntimeError(
@@ -182,15 +185,27 @@ class CollectionManifestStore:
                 await delete_config_or_raise(self._config_service, key)
             self._remember(name, None)
 
-    async def _put(self, key: str, value: dict) -> None:
+    async def _put(self, key: str, value: dict, *, only_if: dict | None = None) -> bool:
+        """Write ``value``; with ``only_if``, only while the key still holds exactly that. Answers whether it wrote.
+
+        ``update_config`` is a compare-and-set on the stored bytes on every store, across processes, so the check and
+        the write cannot be split by another writer."""
+        wrote = True
+
+        def mutate(current: object) -> object:
+            nonlocal wrote
+            wrote = only_if is None or current == only_if
+            return value if wrote else NO_CHANGE
+
         # set_config answers False on any store failure rather than raising. Ignoring it made record()
         # succeed while nothing was stored, and left the cache claiming the new state: a collection in
         # use that the manifest does not list, which is what makes a delete miss its points.
-        if await self._config_service.update_config(key, lambda _current: value) is False:
+        if await self._config_service.update_config(key, mutate) is False:
             raise RuntimeError(
                 f"Could not save the collection manifest entry {key}; "
                 "the configuration store rejected the write. It will be retried."
             )
+        return wrote
 
     def _seen(self) -> "_Seen":
         return _Seen(dict(self._own_raw), set(self._legacy_names), self._legacy_unusable, dict(self._malformed))
