@@ -469,11 +469,23 @@ def unresolved_entity_ids(state: "ChatState", entity_ids: list[str] | None) -> l
     ]
 
 
+def _with_gap(incomplete: str | None, answer: dict[str, Any]) -> str | None:
+    """``incomplete`` joined with what ``answer`` could not search: its ``searchIncomplete``, and storage loss read from
+    the structured flag (an empty answer storage left incomplete may carry no ``searchIncomplete``)."""
+    gap = incomplete or answer.get("searchIncomplete") or None
+    if answer.get(degraded_notice.STORAGE_INCOMPLETE_FLAG) is True and not (gap or "").startswith(
+        degraded_notice.STORAGE_INCOMPLETE_MESSAGE,
+    ):
+        gap = f"{degraded_notice.STORAGE_INCOMPLETE_MESSAGE} {gap}" if gap else degraded_notice.STORAGE_INCOMPLETE_MESSAGE
+    return gap
+
+
 def _entity_notes(
     *,
     unknown_entity_ids: list[str],
     filter_dropped: bool,
     record_scope_applied: bool,
+    filter_search_gap: str | None = None,
     scope_truncated: bool,
     entities_skipped: int = 0,
     selection_named: bool = False,
@@ -488,10 +500,17 @@ def _entity_notes(
         scope_left = (
             " The record group/subcategory/person/organization scope still applies." if record_scope_applied else ""
         )
-        notes.append(
-            "Note: nothing matched inside the requested department/category/topic/"
-            f"language, so these results are NOT limited to it.{scope_left}"
-        )
+        if filter_search_gap:
+            # That search was incomplete: "nothing matched" is not known, and the model must not read it so.
+            notes.append(
+                f"Note: the search inside the requested department/category/topic/language found nothing it could "
+                f"read ({filter_search_gap}), so these results are NOT limited to it.{scope_left}"
+            )
+        else:
+            notes.append(
+                "Note: nothing matched inside the requested department/category/topic/"
+                f"language, so these results are NOT limited to it.{scope_left}"
+            )
     if scope_truncated:
         notes.append(
             "Note: the requested record group/subcategory/person/organization has more records than one "
@@ -1188,7 +1207,7 @@ async def _execute_search(
                         error_message = raw.get("message", error_message)
                         continue
                     any_success = True
-                    incomplete = incomplete or raw.get("searchIncomplete") or None
+                    incomplete = _with_gap(incomplete, raw)
                     hits = raw.get("searchResults", [])
                     per_source.append(CollectionResults(
                         collection_name=f"source-{len(per_source)}",
@@ -1219,11 +1238,13 @@ async def _execute_search(
                     "status_code": status_code,
                     "message": results.get("message", "Retrieval service unavailable"),
                 })
-            incomplete = results.get("searchIncomplete") or None
+            incomplete = _with_gap(None, results)
             _keep_gaps()
             return results.get("searchResults", []), results.get("virtual_to_record_map", {}), None
 
         entity_filter_dropped = False
+        # What kept the entity-filtered search from being a full negative, when its retry's results are shown instead.
+        entity_search_gap: str | None = None
 
         def _search_without_dates(entity_fg: dict[str, list[str]]) -> asyncio.Task[Any]:
             """The same search without its dates, with the entity filter of the
@@ -1268,6 +1289,7 @@ async def _execute_search(
             if fallback_results:
                 search_results, virtual_to_record_map = fallback_results, fallback_map
                 entity_filter_dropped = True
+                entity_search_gap = first_gaps[1]
                 if outside_dates_task is not None:
                     # The results shown dropped the entity filter, so the
                     # search without dates drops it too.
@@ -1463,6 +1485,7 @@ async def _execute_search(
             unknown_entity_ids=unknown_entity_ids,
             selection_named=selection_named,
             filter_dropped=entity_filter_dropped,
+            filter_search_gap=entity_search_gap,
             record_scope_applied=bool(virtual_record_ids_from_tool),
             scope_truncated=entity_scope_truncated,
             entities_skipped=entities_skipped,

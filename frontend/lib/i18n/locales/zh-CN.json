@@ -2199,6 +2199,7 @@
       "paragraph": "第 {{paragraph}} 段"
     },
     "searchDegraded": "结果可能不完整。",
+    "searchStorageIncompleteEmpty": "部分来源暂时无法读取，因此这里没有找到结果并不代表没有匹配内容。请一分钟后重试。",
     "compare": {
       "toggle": "对比模型",
       "pickTwo": "选择 {{max}} 个模型进行对比。",

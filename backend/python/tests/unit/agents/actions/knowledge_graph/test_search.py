@@ -1436,6 +1436,66 @@ class TestExecuteSearchEntityFilters:
         assert parsed["status"] == "error" and parsed["message"].startswith(notice)
 
 
+    @pytest.mark.asyncio
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_an_empty_answer_storage_left_incomplete_is_never_no_results(self, mock_parse) -> None:
+        """The structured flag alone says storage could not read matches; the tool does not need the words."""
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.return_value = {
+            "status_code": 200, "searchResults": [], "virtual_to_record_map": {}, "storageIncomplete": True,
+        }
+        parsed = json.loads(await execute_search(_entity_search_state(retrieval), "context graph"))
+        assert parsed["status"] == "error"
+        assert parsed["message"].startswith("Some sources couldn't be read just now, so these results are incomplete.")
+
+    @pytest.mark.asyncio
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_a_retry_with_results_does_not_say_nothing_matched_where_storage_could_not_read(
+        self, mock_parse,
+    ) -> None:
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.side_effect = [
+            {"status_code": 200, "searchResults": [], "virtual_to_record_map": {}, "storageIncomplete": True},
+            {
+                "status_code": 200,
+                "searchResults": [{"virtual_record_id": "vr1", "block_index": 0}],
+                "virtual_to_record_map": {"vr1": {"id": "r1"}},
+            },
+        ]
+        state = _entity_search_state(
+            retrieval, _kg_entity_id_filter_key={"t1": ("topics", "Context graph governance")},
+        )
+        with patch(
+            "app.modules.retrieval.context.builder.get_flattened_results",
+            new_callable=AsyncMock,
+        ) as mock_flatten, patch(
+            "app.modules.retrieval.context.builder.enrich_records_with_graph_context",
+            new_callable=AsyncMock,
+        ), patch(
+            "app.modules.retrieval.context.renderer.build_message_content_array",
+        ) as mock_build_content, patch(
+            "app.agents.actions.knowledge_graph.ops.search.get_record_id_shortener_if_enabled",
+            return_value=None,
+        ), patch("app.agents.actions.knowledge_graph.ops.search.BlobStorage"), patch(
+            "app.modules.agents.record_escalation.build_candidates",
+        ) as mock_build_cands, patch(
+            "app.agents.actions.knowledge_graph.ops.search.dedupe_append_final_results",
+            side_effect=lambda old, new: old + new,
+        ):
+            mock_flatten.side_effect = _flatten_into(
+                {"vr1": {"id": "r1"}}, [{"virtual_record_id": "vr1", "block_index": 0}],
+            )
+            mock_build_content.return_value = ([[{"type": "text", "text": "Fallback content"}]], MagicMock())
+            plan = MagicMock()
+            plan.has_candidates = False
+            mock_build_cands.return_value = plan
+            result = await execute_search(state, "context graph", entity_ids=["t1"])
+
+        assert "Fallback content" in result and "NOT limited to it" in result
+        assert "nothing matched inside" not in result
+        assert "couldn't be read" in result
+
+
 # ---------------------------------------------------------------------------
 # resolve_record_scoped_entities + execute_search record-scoped entities
 # ---------------------------------------------------------------------------

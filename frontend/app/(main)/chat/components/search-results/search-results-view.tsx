@@ -132,6 +132,8 @@ export function SearchResultsView() {
   const syncing = accessNotices.find((n) => n.code === 'connector_syncing' && n.firstSync === true);
   const showsEmptyState =
     !isSearching && !searchError && searchResults.length === 0 && unindexedMatches.length === 0 && !!searchQuery;
+  // Storage could not read some matches: an empty answer is not "nothing matched", so no no-match copy is shown for it.
+  const storageIncomplete = responseNow?.storageIncomplete === true;
   const setMode = useChatStore((s) => s.setMode);
   const { onPreview } = useCitationActions();
 
@@ -409,7 +411,7 @@ export function SearchResultsView() {
         }}
       >
         {/* Storage that could not read some matches is said too: an empty answer then is not "nothing matched". */}
-        {!isSearching && !searchError && (responseNow?.searchDegraded === true || responseNow?.storageIncomplete === true) && (
+        {!isSearching && !searchError && (responseNow?.searchDegraded === true || storageIncomplete) && (
             <SearchDegradedNote />
           )}
 
@@ -458,7 +460,9 @@ export function SearchResultsView() {
             <Text size="2" style={{ color: 'var(--slate-11)' }}>
               {syncing
                 ? t(syncing.connectorName ? 'accessNotice.emptySyncing' : 'accessNotice.emptySyncing_unnamed', { name: syncing.connectorName })
-                : serverEmptyMessage || t('chat.noResultsFor', { query: searchQuery })}
+                : storageIncomplete
+                  ? t('chat.searchStorageIncompleteEmpty')
+                  : serverEmptyMessage || t('chat.noResultsFor', { query: searchQuery })}
             </Text>
             {syncing ? <Text size="1" style={{ color: 'var(--slate-11)' }}>{t('accessNotice.noAccess.justGotAccess')}</Text> : null}
           </Flex>
@@ -500,12 +504,20 @@ export function SearchResultsView() {
             role="status"
             style={{ padding: 'var(--space-6) var(--space-4)', textAlign: 'center' }}
           >
-            <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-              {t('search.filters.noneTitle')}
-            </Text>
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
-              {widenedNow ? t('search.filters.noneBodySearchedEverything') : t('search.filters.noneBody')}
-            </Text>
+            {widenedNow && storageIncomplete ? (
+              <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                {t('chat.searchStorageIncompleteEmpty')}
+              </Text>
+            ) : (
+              <>
+                <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+                  {t('search.filters.noneTitle')}
+                </Text>
+                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                  {widenedNow ? t('search.filters.noneBodySearchedEverything') : t('search.filters.noneBody')}
+                </Text>
+              </>
+            )}
           </Flex>
         )}
 

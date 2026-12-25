@@ -2279,6 +2279,7 @@
       "paragraph": "Odstavec {{paragraph}}"
     },
     "searchDegraded": "Výsledky mohou být neúplné.",
+    "searchStorageIncompleteEmpty": "Některé zdroje teď nešlo přečíst, takže to, že se tu nic nenašlo, neznamená, že nic neodpovídá. Zkuste to znovu za minutu.",
     "compare": {
       "toggle": "Porovnat modely",
       "pickTwo": "Vyberte {{max}} modely k porovnání.",
