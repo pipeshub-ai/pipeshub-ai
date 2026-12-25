@@ -37,6 +37,8 @@ const onlyEnd = (): Rec => {
 }
 /** A project bump another case left running can still warn while this one runs; it is no report of the stream's. */
 const UNRELATED = new Set(['Failed to bump project lastActivityAt'])
+/** Opening a chat checks its citations in the background, and a stream never opens one: this warning is an earlier file's. */
+const LATE_VIEW_CHECK = 'citation_verify.view_check_failed'
 const atLeastWarn = (): Rec[] =>
   recs.filter((r) => (r.level === 'warn' || r.level === 'error') && !UNRELATED.has(r.message))
 
@@ -57,7 +59,7 @@ describe('N3: chat stream end line', () => {
     sinon.stub(ProjectService, 'touchActivity').resolves()
     for (const level of ['error', 'warn', 'info', 'debug'] as const) {
       sinon.stub(Logger.prototype, level).callsFake(function (message: string, meta?: unknown) {
-        recs.push({ level, message, meta: (meta ?? {}) as Record<string, unknown> })
+        if (message !== LATE_VIEW_CHECK) recs.push({ level, message, meta: (meta ?? {}) as Record<string, unknown> })
       } as never)
     }
   })
