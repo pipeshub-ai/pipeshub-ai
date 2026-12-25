@@ -57,6 +57,13 @@ async def make_store(pg_provider, pg_db, org_ctx) -> AsyncIterator[Callable[[], 
     async def purge(_org_id: str, _ids: list[str]) -> None:
         return None
 
+    async def key_edges(org_id: str, rid: str) -> list:
+        # xmin moves with every write of the row, an update that sets the same values included.
+        rows = await pg_db.run(lambda tx: tx.fetch(
+            "SELECT ctid::text AS c, xmin::text AS x, to_id, ekey FROM graph.edges WHERE org_id = $1 AND coll = 'linkRefs' "
+            "AND from_coll = 'records' AND from_id = $2 ORDER BY to_id, ekey", org_id, rid))
+        return [(r["to_id"], r["ekey"], r["c"], r["x"]) for r in rows]
+
     async def make() -> cases.LinkStore:
         org = uuid.uuid4().hex[:24]  # the store holds an org id of the platform's shape
         made.append(org)
@@ -69,7 +76,7 @@ async def make_store(pg_provider, pg_db, org_ctx) -> AsyncIterator[Callable[[], 
         scope = org_ctx(org)
         scope.__enter__()
         held.append(scope)
-        return cases.LinkStore(pg_provider, org, edges, purge)
+        return cases.LinkStore(pg_provider, org, edges, purge, key_edges)
 
     try:
         yield make
@@ -122,6 +129,22 @@ async def test_a_short_link_of_a_root_or_custom_context_site_joins_the_page(make
 
 async def test_a_stale_copy_upserted_after_a_newer_save_keeps_its_link_digest(make_store) -> None:
     await cases.case_a_stale_copy_keeps_the_newer_link_digest(await make_store())
+
+
+async def test_a_save_from_a_stale_copy_keeps_the_address_it_wrote(make_store) -> None:
+    await cases.case_a_save_from_a_stale_copy_keeps_its_own_address(await make_store())
+
+
+async def test_a_save_from_a_stale_copy_keeps_the_references_it_wrote(make_store) -> None:
+    await cases.case_a_save_from_a_stale_copy_keeps_its_own_references(await make_store())
+
+
+async def test_an_unchanged_save_owes_no_work_and_rewrites_no_link_edge(make_store) -> None:
+    await cases.case_an_unchanged_save_owes_and_rewrites_nothing(await make_store())
+
+
+async def test_a_bare_key_one_site_holds_twice_joins_that_sites_first_copy(make_store) -> None:
+    await cases.case_a_bare_key_one_site_holds_twice_joins_its_first_copy(await make_store())
 
 
 async def test_two_hundred_overlapping_worlds_all_join(make_store) -> None:

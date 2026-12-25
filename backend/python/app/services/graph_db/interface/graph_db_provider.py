@@ -4325,9 +4325,13 @@ class IGraphDBProvider(ABC):
         object when it has a reference or ``ensureState`` is set, and sets its ``work`` to ``token`` and ``workAt`` to
         ``now_ms``. Reads no other record's link facts.
 
-        A row with ``"expect": {"digest": d}`` (a writer that planned from rows read before its transaction, such as
-        the backfill) is written only while the record's ``linkRefsDigest`` is still ``d`` (None: unset), checked under
-        the record's write lock; otherwise it is skipped whole, and a newer save's facts stay.
+        Whether a row is written is decided by the record's stored ``linkRefsDigest``, read under the record's write
+        lock in this statement (on ArangoDB, in the transaction's snapshot, which a later commit turns into a write
+        conflict). A row whose ``digest`` is stored already is skipped whole: no record field, edge or ``work`` is
+        written, so an unchanged record costs no write, and a save that read the record before another save of it
+        committed still writes its own references. A row with ``"expect": {"digest": d}`` (a writer that planned from
+        rows read before its transaction, such as the backfill) is written only while the stored digest is still
+        ``d`` (None: unset); otherwise it is skipped whole, and a newer save's facts stay.
 
         Returns the holder ids whose work was set. Raises on a failure."""
 
@@ -4344,8 +4348,11 @@ class IGraphDBProvider(ABC):
         placeholder or ``LINK`` record gets none. Sets ``token`` on every key whose ``LIVES_AT`` it adds, removes or
         changes (``dependent``, ``origin``), and clears that key's cursor. Writes ``origin`` on the record's link state
         object when it has one, and sets its ``work`` to ``token`` when its keys or origin changed.
-        A row with ``"expect": {"digest": d}`` is written only while the record's ``linkKeysDigest`` is still ``d``,
-        as for ``replace_record_refs``.
+        A row whose ``digest`` is the stored ``linkKeysDigest``, compared under the record's lock as for
+        ``replace_record_refs``, writes no record field, edge or token; only the link state's origin is still checked
+        (a reference write in the same transaction may have just created the state). A row with
+        ``"expect": {"digest": d}`` is written only while the record's ``linkKeysDigest`` is still ``d``, as for
+        ``replace_record_refs``.
 
         Returns ``{"keys": [...], "holders": [...]}``: the keys given a token and the holders given work."""
 
@@ -4366,9 +4373,10 @@ class IGraphDBProvider(ABC):
         """Phase 2 for these holders (id -> the work token it was started for, or None), one unit.
 
         Takes each holder's link state lock in ascending id order (a write of ``rev``), and only then reads the
-        holder's ``REFERS_TO`` keys and, per key, the best target: at most two ``LIVES_AT`` rows in best-target order
-        (address key: not dependent first, then id; bare key: the row on the holder's own origin, else the one row
-        when exactly one is not dependent), live, not a placeholder, not ``LINK``, never the holder itself. Upserts the
+        holder's ``REFERS_TO`` keys and, per key, the best target, from bounded reads of its ``LIVES_AT`` rows (address
+        key: not dependent first, then id; bare key: the lowest id on the holder's own origin, else the lowest id
+        not dependent when those rows are all on one origin, so two sites with the key are ambiguous and two copies
+        on one site are not), live, not a placeholder, not ``LINK``, never the holder itself. Upserts the
         missing address-matched ``LINKED_TO`` edges, deletes the address-matched edges no reference gives (never an
         edge without ``matchedBy``), clears ``work`` where it still equals the token given, and removes the state
         object of a holder left with no reference, no address-matched edge and no work. A holder whose state object is

@@ -1,14 +1,15 @@
 """Phase 1 of the link work: inside the save's transaction, store what a record refers to and where it lives.
 
-A save compares the record's two link digests with the stored ones and writes facts only for what changed, so an
-unchanged record costs no link write. The facts of a whole transaction go in two batched statements at its end, with
-the owed-work marks (a holder's ``work``, a key's ``token``) in those same statements. Phase 1 reads no other record's
-link facts; phase 2 (``link_phase2``) derives the links after the commit.
+A save queues the record's key row, and its reference row when it read the record's links, each with the digest of
+its facts. The store compares that digest with the stored one under the record's lock, in the statement that writes,
+and skips a row whose digest matches: an unchanged record costs no link write, and a save that read the record before
+another save of it committed still writes its own facts. The rows of a whole transaction go in two batched statements
+at its end, with the owed-work marks (a holder's ``work``, a key's ``token``) in those same statements. Phase 1 reads
+no other record's link facts; phase 2 (``link_phase2``) derives the links after the commit.
 
 The digests and the facts they describe are written by the same statement, never by the record's upsert: a digest
-committed over a failed fact write would make every later save skip the write, and one written by a save that read the
-stored digest before another save of the record committed would describe facts that save never wrote. The upsert
-leaves the stored digests alone.
+committed over a failed fact write would make every later save skip the write. The upsert leaves the stored digests
+alone.
 """
 
 from __future__ import annotations
@@ -64,11 +65,13 @@ def collecting_link_facts(org_id: str) -> Iterator[PendingLinkFacts]:
 
 
 def prepare_record_links(record: Record, existing: Record | None, *, reads_links: bool = True) -> None:
-    """Queue the link facts of ``record`` whose digests differ from the stored ones (``existing``).
+    """Queue the link rows of ``record``; ``existing`` is the stored copy the save read, or None for a new record.
 
-    ``reads_links`` false (a record of a kind that holds no links), or ``record.related_external_records`` None (the
-    connector did not read the record's links on this save): its references are kept as stored. Outside a collecting transaction nothing is queued, and the next save that collects
-    writes the facts. The record's digest fields are cleared, so its upsert keeps the stored ones.
+    The key row is always queued. The reference row is queued unless ``reads_links`` is false (a record of a kind that
+    holds no links) or ``record.related_external_records`` is None (the connector did not read the record's links on
+    this save): then its references are kept as stored. Whether a row is written is decided by the store, under the
+    record's lock: ``existing`` was read without it. Outside a collecting transaction nothing is queued, and the next
+    save that collects writes the facts. The record's digest fields are cleared, so its upsert keeps the stored ones.
     """
     stored_keys = existing.link_keys_digest if existing is not None else None
     stored_refs = existing.link_refs_digest if existing is not None else None
@@ -77,36 +80,23 @@ def prepare_record_links(record: Record, existing: Record | None, *, reads_links
     facts = _PENDING_LINK_FACTS.get()
     if facts is None:
         return
-    # A placeholder lives at no key: one that never had keys owes nothing, and a record turned into one leaves its keys.
+    # A placeholder lives at no key: a new one, or one that never had keys, owes nothing.
     if record.is_placeholder and stored_keys is None:
         return
     org_id = facts.org_id
     keys = keys_of(org_id, record)
-    new_keys = keys_digest(keys)
-    # Compared with what is stored, not with what an earlier save in this transaction queued: a later save of the
-    # same record that puts the stored value back drops the queued write.
-    if new_keys != stored_keys:
-        facts.attach[record.id] = _attach_row(record.id, keys, new_keys)
-    else:
-        facts.attach.pop(record.id, None)
+    # A later save of the same record in this transaction replaces the row: the last save's facts are the ones written.
+    facts.attach[record.id] = _attach_row(record.id, keys, keys_digest(keys))
     if record.is_placeholder or not reads_links or record.related_external_records is None:
         return
     refs = references_of(org_id, record.related_external_records)
-    new_refs = refs_digest(refs)
     # A record saved before link keys existed has address-matched edges and no stored reference: its first save that
     # reads its links owes a materialise even with no reference, which owns those edges from then on.
     legacy = existing is not None and stored_refs is None
-    if new_refs == stored_refs:
-        facts.refs.pop(record.id, None)
-        return
     facts.refs[record.id] = {
         "id": record.id, "part": SYNC_PART, "refs": [r.as_row() for r in refs], "ensureState": legacy,
-        "digest": new_refs,
+        "digest": refs_digest(refs),
     }
-    # The holder's link state may be created by this reference write: the key write after it gives the state the
-    # record's origin, which a bare-key reference is resolved against, even when the record's keys did not change.
-    if keys.origin is not None and record.id not in facts.attach:
-        facts.attach[record.id] = _attach_row(record.id, keys, new_keys)
 
 
 def _attach_row(record_id: str, keys: RecordKeys, digest: str) -> dict:

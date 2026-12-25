@@ -113,17 +113,21 @@ class LinkKeysMixin:
                  for row in rows for ref in row["refs"]]
 
         async def body(tx: Tx) -> list[str]:
-            await _ensure_keys(tx, org_id, [e["key"] for e in edges])
-            # A row that names the digest it expects is written only while the record still holds it: the UPDATE
-            # re-reads a row a concurrent save changed once that save's lock is released.
+            # The digest decides under the record's row lock: the UPDATE re-reads a row a concurrent save changed once
+            # that save's lock is released. A row whose digest is stored already is skipped whole (no edge, no work);
+            # a row that names the digest it expects is written only while the record still holds that one.
             stored = await tx.fetch("""/* pipeshub:graph.link_refs_digest */ UPDATE graph.nodes n
                 SET doc = n.doc || jsonb_build_object('linkRefsDigest', x.digest)
                 FROM jsonb_to_recordset($2::jsonb) AS x(id text, digest text, conditional boolean, expect text)
                 WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = x.id
-                  AND (NOT x.conditional OR (n.doc->>'linkRefsDigest') IS NOT DISTINCT FROM x.expect) RETURNING n.id""",
+                  AND CASE WHEN x.conditional THEN (n.doc->>'linkRefsDigest') IS NOT DISTINCT FROM x.expect
+                           ELSE (n.doc->>'linkRefsDigest') IS DISTINCT FROM x.digest END RETURNING n.id""",
                 org_id, _j([{"id": r["id"], "digest": r["digest"], "conditional": r.get("expect") is not None,
                              "expect": (r.get("expect") or {}).get("digest")} for r in rows]))
             present = {r["id"] for r in stored}
+            if not present:
+                return []
+            await _ensure_keys(tx, org_id, [e["key"] for e in edges if e["id"] in present])
             await tx.execute("""/* pipeshub:graph.link_refs_clear */ DELETE FROM graph.edges e
                 USING jsonb_to_recordset($2::jsonb) AS x(id text, part text)
                 WHERE e.org_id = $1 AND e.coll = 'linkRefs' AND e.from_coll = 'records' AND e.from_id = x.id
@@ -164,8 +168,14 @@ class LinkKeysMixin:
                     END AS kind
                 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[])
                 ORDER BY n.id FOR UPDATE""", org_id, [r["id"] for r in rows])
+            # Decided under the row lock just taken: a row whose digest is stored already writes nothing of the
+            # record (its link state's origin is still checked below); a row that names the digest it expects is
+            # written only while the record still holds that one.
             expected = {r["id"]: r["expect"].get("digest") for r in rows if r.get("expect") is not None}
-            kinds = {r["id"]: r["kind"] for r in stored if r["id"] not in expected or r["digest"] == expected[r["id"]]}
+            digests = {r["id"]: r["digest"] for r in rows}
+            kinds = {r["id"]: r["kind"] for r in stored if (r["digest"] == expected[r["id"]] if r["id"] in expected
+                                                              else r["digest"] != digests[r["id"]])}
+            unchanged = {r["id"] for r in stored if r["id"] not in expected and r["digest"] == digests[r["id"]]}
             have_rows = await tx.fetch("""/* pipeshub:graph.link_attach_have */ SELECT e.from_id, e.to_id, e.doc FROM graph.edges e
                 WHERE e.org_id = $1 AND e.coll = 'linkRefs' AND e.from_coll = 'records' AND e.from_id = ANY($2::text[]) AND e.ekey = 'at'""",
                 org_id, list(kinds))
@@ -217,7 +227,7 @@ class LinkKeysMixin:
                     org_id, _j(fresh))
             await _token_keys(tx, org_id, sorted(tokened), token, now_ms)
             origins = [{"id": r["id"], "origin": r.get("origin"), "changed": r["id"] in changed}
-                       for r in rows if r["id"] in kinds]
+                       for r in rows if r["id"] in kinds or r["id"] in unchanged]
             worked = await tx.fetch("""/* pipeshub:graph.link_attach_state */ UPDATE graph.nodes n
                 SET doc = (n.doc - 'origin') || jsonb_strip_nulls(jsonb_build_object('origin', x.origin))
                           || jsonb_build_object('work', $3::text, 'workAt', $4::bigint)
@@ -267,12 +277,18 @@ class LinkKeysMixin:
                                   AND coalesce(l.doc->'dependent', 'false'::jsonb) <> 'true'::jsonb
                                   AND st.doc->>'origin' IS NOT NULL AND l.doc->>'origin' = st.doc->>'origin'
                                 ORDER BY t.id LIMIT 1) c),
-                            (SELECT CASE WHEN count(*) = 1 THEN min(f.id) END FROM (SELECT t.id FROM graph.edges l
+                            -- A bare key is ambiguous when two sites have it; two copies of the issue on one site are not.
+                            (SELECT CASE WHEN (SELECT count(*) FROM (SELECT DISTINCT coalesce(l.doc->>'origin', '') FROM graph.edges l
                                 JOIN graph.nodes t ON t.org_id = $1 AND t.coll = 'records' AND t.id = l.from_id
                                 WHERE l.org_id = $1 AND l.coll = 'linkRefs' AND l.to_id = ref.to_id AND l.ekey = 'at'
                                   AND l.doc->>'kind' = 'LIVES_AT' AND (coalesce(t.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb AND coalesce(t.doc->'isPlaceholder', 'false'::jsonb) <> 'true'::jsonb AND coalesce(t.doc->>'recordType', '') <> 'LINK')
                                   AND coalesce(l.doc->'dependent', 'false'::jsonb) <> 'true'::jsonb
-                                ORDER BY t.id LIMIT 2) f))
+                                LIMIT 2) s) = 1 THEN (SELECT t.id FROM graph.edges l
+                                JOIN graph.nodes t ON t.org_id = $1 AND t.coll = 'records' AND t.id = l.from_id
+                                WHERE l.org_id = $1 AND l.coll = 'linkRefs' AND l.to_id = ref.to_id AND l.ekey = 'at'
+                                  AND l.doc->>'kind' = 'LIVES_AT' AND (coalesce(t.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb AND coalesce(t.doc->'isPlaceholder', 'false'::jsonb) <> 'true'::jsonb AND coalesce(t.doc->>'recordType', '') <> 'LINK')
+                                  AND coalesce(l.doc->'dependent', 'false'::jsonb) <> 'true'::jsonb
+                                ORDER BY t.id LIMIT 1) END))
                         ELSE (SELECT t.id FROM graph.edges l
                                 JOIN graph.nodes t ON t.org_id = $1 AND t.coll = 'records' AND t.id = l.from_id
                                 WHERE l.org_id = $1 AND l.coll = 'linkRefs' AND l.to_id = ref.to_id AND l.ekey = 'at'

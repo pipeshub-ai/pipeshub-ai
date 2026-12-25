@@ -121,7 +121,8 @@ class Neo4jLinkKeysMixin:
         MATCH (h:Record {{id: row.id}}) WHERE h.orgId = $org_id
         SET h.{_DIGEST_LOCK} = true
         REMOVE h.{_DIGEST_LOCK}
-        WITH h, row WHERE row.expect IS NULL OR coalesce(h.linkRefsDigest, '') = coalesce(row.expect.digest, '')
+        WITH h, row WHERE CASE WHEN row.expect IS NULL THEN coalesce(h.linkRefsDigest, '') <> row.digest
+                               ELSE coalesce(h.linkRefsDigest, '') = coalesce(row.expect.digest, '') END
         SET h.linkRefsDigest = row.digest
         WITH h, row
         CALL (h, row) {{
@@ -160,15 +161,16 @@ class Neo4jLinkKeysMixin:
         MATCH (r:Record {{id: row.id}}) WHERE r.orgId = $org_id
         SET r.{_DIGEST_LOCK} = true
         REMOVE r.{_DIGEST_LOCK}
-        WITH r, row WHERE row.expect IS NULL OR coalesce(r.linkKeysDigest, '') = coalesce(row.expect.digest, '')
-        SET r.linkKeysDigest = row.digest
-        WITH r, row, CASE
+        WITH r, row, row.expect IS NULL AND coalesce(r.linkKeysDigest, '') = row.digest AS unchanged
+        WHERE row.expect IS NULL OR coalesce(r.linkKeysDigest, '') = coalesce(row.expect.digest, '')
+        FOREACH (_ IN CASE WHEN unchanged THEN [] ELSE [1] END | SET r.linkKeysDigest = row.digest)
+        WITH r, row, unchanged, CASE
             WHEN {_eligible("r")} THEN 'LIVES_AT'
             WHEN r.isDeleted = true AND coalesce(r.isPlaceholder, false) = false THEN 'LIVED_AT'
             ELSE null END AS kind
-        WITH r, row, kind, CASE WHEN kind IS NULL THEN [] ELSE row.keys END AS wanted
-        CALL (r, row, kind, wanted) {{
-            OPTIONAL MATCH (r)-[e:LIVES_AT|LIVED_AT]->(k:{LINK_KEY_LABEL})
+        WITH r, row, unchanged, kind, CASE WHEN kind IS NULL OR unchanged THEN [] ELSE row.keys END AS wanted
+        CALL (r, row, unchanged, kind, wanted) {{
+            OPTIONAL MATCH (r)-[e:LIVES_AT|LIVED_AT]->(k:{LINK_KEY_LABEL}) WHERE NOT unchanged
             WITH e, k, type(e) AS was, [w IN wanted WHERE w.key = k.id][0] AS w
             WITH e, k, was WHERE e IS NOT NULL AND NOT (
                 w IS NOT NULL AND was = kind AND coalesce(e.origin, '') = coalesce(w.origin, '')
@@ -267,12 +269,18 @@ class Neo4jLinkKeysMixin:
                 COLLECT {{
                     MATCH (k)<-[l:LIVES_AT]-(t:Record)
                     WHERE t.orgId = $org_id AND {_eligible("t")} AND coalesce(l.dependent, false) = false
-                    RETURN t.id ORDER BY t.id LIMIT 2
+                    RETURN DISTINCT coalesce(l.origin, '') AS site LIMIT 2
+                }} AS freeSites,
+                COLLECT {{
+                    MATCH (k)<-[l:LIVES_AT]-(t:Record)
+                    WHERE t.orgId = $org_id AND {_eligible("t")} AND coalesce(l.dependent, false) = false
+                    RETURN t.id ORDER BY t.id LIMIT 1
                 }} AS free
+            // A bare key is ambiguous when two sites have it; two copies of the issue on one site are not.
             WITH ref, CASE
                 WHEN ref.matchedBy = 'key' THEN CASE
                     WHEN size(own) > 0 THEN own[0]
-                    WHEN size(free) = 1 THEN free[0]
+                    WHEN size(freeSites) = 1 THEN free[0]
                     ELSE null END
                 ELSE byAddress[0] END AS best, h
             WITH ref, best WHERE best IS NOT NULL AND best <> h.id

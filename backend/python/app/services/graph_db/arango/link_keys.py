@@ -155,16 +155,21 @@ class ArangoLinkKeysMixin:
 
         async def body(txn: str) -> list[str]:
             nonlocal rows
-            if any(row.get("expect") is not None for row in rows):
-                # Read in the transaction's snapshot: a save that commits after it conflicts with the writes below.
-                current = set(await self._aql(f"""
-                    FOR row IN @rows
-                        LET r = DOCUMENT('{RECORDS}', row.id)
-                        FILTER r != null AND r.orgId == @org
-                        FILTER row.expect == null OR NOT_NULL(r.linkRefsDigest, '') == NOT_NULL(row.expect.digest, '')
-                        RETURN row.id
-                    """, {"rows": [{"id": r["id"], "expect": r.get("expect")} for r in rows], "org": org_id}, txn))
-                rows = [row for row in rows if row["id"] in current]
+            # Read in the transaction's snapshot: a save that commits after it conflicts with the writes below. A row
+            # whose digest is stored already is skipped whole (no edge, no work); a row that names the digest it
+            # expects is written only while the record still holds that one.
+            current = set(await self._aql(f"""
+                FOR row IN @rows
+                    LET r = DOCUMENT('{RECORDS}', row.id)
+                    FILTER r != null AND r.orgId == @org
+                    FILTER row.expect == null ? NOT_NULL(r.linkRefsDigest, '') != row.digest
+                        : NOT_NULL(r.linkRefsDigest, '') == NOT_NULL(row.expect.digest, '')
+                    RETURN row.id
+                """, {"rows": [{"id": r["id"], "digest": r["digest"], "expect": r.get("expect")} for r in rows],
+                      "org": org_id}, txn))
+            rows = [row for row in rows if row["id"] in current]
+            if not rows:
+                return []
             keys = sorted({ref["key"] for row in rows for ref in row["refs"]})
             await self._aql(f"""
                 FOR k IN @keys
@@ -220,25 +225,30 @@ class ArangoLinkKeysMixin:
                     LET r = DOCUMENT('{RECORDS}', row.id)
                     FILTER r != null AND r.orgId == @org
                     FILTER row.expect == null OR NOT_NULL(r.linkKeysDigest, '') == NOT_NULL(row.expect.digest, '')
+                    LET unchanged = row.expect == null AND NOT_NULL(r.linkKeysDigest, '') == row.digest
                     LET kind = {_eligible("r")} ? 'LIVES_AT'
                         : (r.isDeleted == true AND r.isPlaceholder != true ? 'LIVED_AT' : null)
                     LET wanted = kind == null ? [] : row.keys
-                    LET have = (FOR e IN {LINK_REFS} FILTER e._from == r._id AND e.kind IN ['LIVES_AT', 'LIVED_AT']
+                    LET have = unchanged ? [] : (FOR e IN {LINK_REFS} FILTER e._from == r._id
+                                AND e.kind IN ['LIVES_AT', 'LIVED_AT']
                                 RETURN {{_key: e._key, key: PARSE_IDENTIFIER(e._to).key, kind: e.kind,
                                          origin: e.origin, dependent: e.dependent}})
                     LET stale = (FOR h IN have
                         LET w = FIRST(FOR x IN wanted FILTER x.key == h.key RETURN x)
                         FILTER w == null OR h.kind != kind OR h.origin != w.origin OR h.dependent != row.dependent
                         RETURN h)
-                    LET fresh = (FOR w IN wanted
+                    LET fresh = unchanged ? [] : (FOR w IN wanted
                         FILTER LENGTH(FOR h IN have FILTER h.key == w.key AND h.kind == kind AND h.origin == w.origin
                                       AND h.dependent == row.dependent RETURN 1) == 0
                         RETURN w)
                     RETURN {{id: row.id, kind, stale, fresh, digest: row.digest, origin: row.origin,
-                             dependent: row.dependent}}
+                             dependent: row.dependent, unchanged}}
                 """, {"rows": prepared, "org": org_id}, txn)
+            # A row whose digest is stored already writes nothing of the record; its link state's origin is still
+            # checked below.
             await self._aql(f"""
                 FOR p IN @plan
+                    FILTER NOT p.unchanged
                     UPDATE {{_key: p.id}} WITH {{linkKeysDigest: p.digest}} IN {RECORDS}
                 """, {"plan": plan}, txn)
             await self._aql(f"""
@@ -314,7 +324,7 @@ class ArangoLinkKeysMixin:
                     LET wanted = (
                         FOR ref IN {LINK_REFS}
                             FILTER ref._from == h AND ref.kind == 'REFERS_TO'
-                            // Three bounded lookups, as on the other stores: a key can have any number of targets.
+                            // Bounded lookups, as on the other stores: a key can have any number of targets.
                             LET first = FIRST(
                                 FOR l IN {LINK_REFS}
                                     FILTER l._to == ref._to AND l.kind == 'LIVES_AT'
@@ -330,15 +340,25 @@ class ArangoLinkKeysMixin:
                                     FILTER t != null AND t.orgId == @org AND {_eligible("t")}
                                     SORT t._key LIMIT 1
                                     RETURN t._key)
-                            LET free = (
+                            // A bare key is ambiguous when two sites have it; two copies of the issue on one
+                            // site are not.
+                            LET freeSites = (
                                 FOR l IN {LINK_REFS}
                                     FILTER l._to == ref._to AND l.kind == 'LIVES_AT' AND l.dependent != true
                                     LET t = DOCUMENT(l._from)
                                     FILTER t != null AND t.orgId == @org AND {_eligible("t")}
-                                    SORT t._key LIMIT 2
+                                    COLLECT site = NOT_NULL(l.origin, '')
+                                    LIMIT 2
+                                    RETURN site)
+                            LET free = FIRST(
+                                FOR l IN {LINK_REFS}
+                                    FILTER l._to == ref._to AND l.kind == 'LIVES_AT' AND l.dependent != true
+                                    LET t = DOCUMENT(l._from)
+                                    FILTER t != null AND t.orgId == @org AND {_eligible("t")}
+                                    SORT t._key LIMIT 1
                                     RETURN t._key)
                             LET best = ref.matchedBy == 'key'
-                                ? (own != null ? own : (LENGTH(free) == 1 ? free[0] : null))
+                                ? (own != null ? own : (LENGTH(freeSites) == 1 ? free : null))
                                 : first
                             FILTER best != null AND best != g.id
                             COLLECT target = best, relation = ref.relation INTO by

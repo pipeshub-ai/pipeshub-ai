@@ -1,8 +1,11 @@
 """The save-side link facts and the reconciler's budgets, at the edges the interleaving worlds do not reach.
 
 - A record saved twice in one transaction keeps the facts of its last save.
+- A save that read the record before a newer save committed writes its own facts: the store compares the digests.
+- An unchanged save owes no work and writes no link fact.
 - A record turned into a placeholder leaves the keys it lived at.
 - A holder whose first reference arrives without a change of address still resolves a bare key on its own site.
+- A bare key is ambiguous only when two sites have it, not when one site stores two copies of the issue.
 - A backfill write planned from a page read before a save never overwrites that save's facts.
 - The key lane and the backfill keep to their per-tick page budgets across keys and orgs.
 - The owed-work reads answer typed rows whose mark times feed the lag events on every store.
@@ -45,6 +48,7 @@ from tests.unit.connectors.core.links.link_world import (
 
 SITE = "https://acme.atlassian.net"
 OTHER_SITE = "https://beta.atlassian.net"
+THIRD_SITE = "https://gamma.atlassian.net"
 WIKI = f"{SITE}/wiki/spaces/ENG/pages/4242/Release+plan"
 WIKI_MOVED = f"{SITE}/wiki/spaces/ENG/pages/5151/Moved"
 ISSUE_A = f"{SITE}/browse/PA-1"
@@ -79,18 +83,80 @@ def test_a_record_read_from_the_store_writes_back_no_link_digest() -> None:
     assert "linkRefsDigest" not in written
 
 
-def test_a_later_save_that_puts_the_stored_facts_back_drops_the_queued_write() -> None:
+def test_an_unchanged_record_queues_its_rows_for_the_store_to_compare() -> None:
+    """Phase 1 compares with nothing: the store compares each row's digest with the stored one under the record's
+    lock. A save that puts the stored facts back in the same transaction replaces the queued rows with its own."""
     stored = _page(mentions=[ISSUE_A])
-    existing = _stored(stored, keys_digest(keys_of(ORG, stored.record())),
-                       refs_digest(references_of(ORG, stored.record().related_external_records)))
+    stored_keys = keys_digest(keys_of(ORG, stored.record()))
+    stored_refs = refs_digest(references_of(ORG, stored.record().related_external_records))
+    existing = _stored(stored, stored_keys, stored_refs)
     with collecting_link_facts(ORG) as facts:
         prepare_record_links(_page(url=WIKI_MOVED, mentions=[]).record(), existing)
-        assert set(facts.attach) == {"page-b"}
-        assert set(facts.refs) == {"page-b"}
-        # The same transaction saves the record again, as it is stored: nothing of the first save may be written.
+        assert facts.attach["page-b"]["digest"] != stored_keys
+        assert facts.refs["page-b"]["digest"] != stored_refs
         prepare_record_links(stored.record(), existing)
-        assert facts.refs == {}
-        assert facts.attach == {}
+        assert facts.attach["page-b"]["digest"] == stored_keys
+        assert facts.refs["page-b"]["digest"] == stored_refs
+
+
+def test_a_save_that_did_not_read_the_links_queues_no_reference_row() -> None:
+    stored = _page(mentions=[ISSUE_A])
+    with collecting_link_facts(ORG) as facts:
+        prepare_record_links(_page(mentions=[ISSUE_A], reads_links=False).record(), _stored(stored, "k", "r"))
+    assert set(facts.attach) == {"page-b"}
+    assert facts.refs == {}
+
+
+@pytest.mark.parametrize("mode", [READ_COMMITTED, SNAPSHOT])
+async def test_a_save_from_a_stale_copy_keeps_the_address_it_wrote(mode: str) -> None:
+    """The save read the record at its old address, a newer save moved it and committed, then this save commits the
+    old address. The digest it read equals the one it computes; the store's, read under the lock, does not."""
+    world = World(mode, [])
+    await world.save(_page())
+    stale = dict(world.double.record("page-b"))
+    await world.save(_page(url=WIKI_MOVED))
+
+    await world.save(_page(), read=stale)
+
+    assert world.double.record("page-b")["linkKeysDigest"] == stale["linkKeysDigest"]
+    await world.save(Spec("names-old", ISSUE_A, [WIKI]))
+    await world.save(Spec("names-new", f"{SITE}/browse/PA-2", [WIKI_MOVED]))
+    await world.reconcile()
+    assert {(a, b) for a, b, _ in world.double.links()} == {("names-old", "page-b")}
+
+
+@pytest.mark.parametrize("mode", [READ_COMMITTED, SNAPSHOT])
+async def test_a_save_from_a_stale_copy_keeps_the_references_it_wrote(mode: str) -> None:
+    world = World(mode, [])
+    await world.save(_page())
+    await world.save(_page("page-c", WIKI_MOVED))
+    await world.save(Spec("issue-a", ISSUE_A, [WIKI]))
+    stale = dict(world.double.record("issue-a"))
+    await world.save(Spec("issue-a", ISSUE_A, [WIKI, WIKI_MOVED]))
+
+    await world.save(Spec("issue-a", ISSUE_A, [WIKI]), read=stale)
+
+    assert world.double.record("issue-a")["linkRefsDigest"] == stale["linkRefsDigest"]
+    await world.reconcile()
+    assert {(a, b) for a, b, _ in world.double.links()} == {("issue-a", "page-b")}
+
+
+@pytest.mark.parametrize("mode", [READ_COMMITTED, SNAPSHOT])
+async def test_an_unchanged_save_owes_no_work_and_writes_no_link_fact(mode: str) -> None:
+    world = World(mode, [])
+    await world.save(_page())
+    await world.save(Spec("issue-a", ISSUE_A, [WIKI]))
+    await world.reconcile()
+    facts = ("states", "keys", "refers", "lives")
+    before = {doc: len(h) for doc, h in world.double.history.items() if doc[0] in facts}
+
+    await world.save(Spec("issue-a", ISSUE_A, [WIKI]))
+    assert not world.last_owed
+    await world.save(_page())
+    assert not world.last_owed
+
+    assert {doc: len(h) for doc, h in world.double.history.items() if doc[0] in facts} == before
+    assert world.double.owed() == ([], [])
 
 
 def test_a_record_turned_into_a_placeholder_leaves_its_keys_and_keeps_its_references() -> None:
@@ -145,6 +211,24 @@ async def test_a_page_turned_into_a_placeholder_is_no_longer_a_link_target(mode:
         assert any(b == "page-b" for _, b, _ in world.double.links())
 
     await run_world(mode, [], lambda w: {"page": lambda: w.save(_page(placeholder=True))}, setup=setup)
+
+
+@pytest.mark.parametrize("mode", [READ_COMMITTED, SNAPSHOT])
+async def test_a_bare_key_one_site_holds_twice_joins_that_sites_first_copy(mode: str) -> None:
+    """Two connectors store the same issue of one site; a holder on another site names its bare key. One site has the
+    key, so the key is not ambiguous: the link goes to that site's copy with the lowest id, as an address does."""
+    world = World(mode, [])
+    await world.save(Spec("pb-acme-1", f"{SITE}/browse/PB-2"))
+    await world.save(Spec("pb-acme-2", f"{SITE}/browse/PB-2"))
+    await world.save(Spec("issue-c", f"{THIRD_SITE}/browse/PC-1", ["PB-2"]))
+    await world.reconcile()
+    world.assert_all_present()
+    assert ("issue-c", "pb-acme-1") in {(a, b) for a, b, _ in world.double.links()}
+
+    await world.save(Spec("pb-beta", f"{OTHER_SITE}/browse/PB-2"))
+    await world.reconcile()
+    world.assert_all_present()
+    assert not any(a == "issue-c" for a, _, _ in world.double.links())
 
 
 # ---------------------------------------------------------------------------------------------------------------------

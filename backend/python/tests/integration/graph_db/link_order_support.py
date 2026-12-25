@@ -67,6 +67,10 @@ SAVE_ATTEMPTS = 8
 WAIT_FOR_A_LOCK_S = 2.0
 
 
+# ``LinkStore.write`` reads the stored copy itself unless one is handed in.
+_READ = object()
+
+
 @dataclass
 class _Saver:
     """What the save path's retry reads a failure against: the data store it writes through."""
@@ -97,6 +101,8 @@ class LinkStore:
     org_id: str
     edges: Callable[[str, list[str]], Awaitable[list[tuple[str, str]]]]
     purge: Callable[[str, list[str]], Awaitable[None]]
+    # The identities of a record's key and reference edges, each changed by any write of the edge (org, record id).
+    key_edges: Callable[[str, str], Awaitable[list]] | None = None
     run: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     connector_id: str = field(default_factory=lambda: f"conn-{uuid.uuid4().hex[:8]}")
     made: list[str] = field(default_factory=list)
@@ -117,15 +123,23 @@ class LinkStore:
             connector_name=Connectors.GOOGLE_DRIVE, connector_id=self.connector_id, mime_type="text/html",
             weburl=url, is_file=True, **extra,
         )
+        # A mention that is not an address is a bare issue key.
         record.related_external_records = None if mentions is None else [
             RelatedExternalRecord(external_record_id=u, record_type=RecordType.WEBPAGE, relation_type=LINKED_TO,
-                                  weburl=u)
+                                  weburl=u) if u.startswith("http") else
+            RelatedExternalRecord(external_record_id=u, record_type=RecordType.TICKET, relation_type=LINKED_TO,
+                                  issue_key=u)
             for u in mentions
         ]
         return record
 
     async def stored(self, name: str) -> dict | None:
         return await self.graph.get_document(self.rid(name), CollectionNames.RECORDS.value)
+
+    async def stored_copy(self, name: str) -> Record | None:
+        """The stored copy a save reads before its write: kept, it is what a save that read before a newer one
+        committed compares with."""
+        return await self._existing(name)
 
     async def _existing(self, name: str) -> Record | None:
         doc = await self.stored(name)
@@ -135,10 +149,12 @@ class LinkStore:
                                       link_refs_digest=doc.get("linkRefsDigest"))
 
     async def write(self, name: str, url: str, mentions: list[str] | None = None, *, txn: str | None,
-                    **extra: object) -> LinkWork:
-        """Phase 1 of one save inside ``txn``: the record, then its link facts. Returns the work it owes."""
+                    existing: Record | None | object = _READ, **extra: object) -> LinkWork:
+        """Phase 1 of one save inside ``txn``: the record, then its link facts. Returns the work it owes. ``existing``
+        is the stored copy the save compares with (default: read now)."""
         record = self._record(name, url, mentions=mentions, **extra)
-        existing = await self._existing(name)
+        if existing is _READ:
+            existing = await self._existing(name)
         with collecting_link_facts(self.org_id) as facts:
             prepare_record_links(record, existing)
             await self.graph.batch_upsert_records([record], transaction=txn)
@@ -146,12 +162,12 @@ class LinkStore:
             return await flush_link_facts(facts, _Tx(self.graph, txn))
 
     async def save(self, name: str, url: str, mentions: list[str] | None = None, *, phase2: bool = True,
-                   explicit: bool = True, **extra: object) -> LinkWork:
+                   explicit: bool = True, existing: Record | None | object = _READ, **extra: object) -> LinkWork:
         """One save, run again on a deadlock or write conflict as the connector's save path does."""
         for attempt in range(SAVE_ATTEMPTS):
             txn = await self.graph.begin_transaction(read=read_collections, write=write_collections, explicit=explicit)
             try:
-                work = await self.write(name, url, mentions, txn=txn, **extra)
+                work = await self.write(name, url, mentions, txn=txn, existing=existing, **extra)
                 await self.graph.commit_transaction(txn)
                 break
             except Exception as exc:
@@ -463,7 +479,10 @@ async def case_a_stale_copy_keeps_the_newer_link_digest(store: LinkStore) -> Non
     a, b = f"{SITE}/wiki/spaces/ENG/pages/61/A", f"{SITE}/wiki/spaces/ENG/pages/62/B"
     await store.save("page", f"{SITE}/browse/PS-1", [a])
     first = await store.stored("page")
-    stale = Record.from_arango_base_record(first)
+    # The copy a reader holds: the record as stored, its digests loaded as ``from_arango_base_record`` loads them,
+    # never passed through the link write path. The upsert needs the record's concrete type.
+    stale = store._record("page", f"{SITE}/browse/PS-1", mentions=None)
+    stale.link_keys_digest, stale.link_refs_digest = first["linkKeysDigest"], first["linkRefsDigest"]
     await store.save("page", f"{SITE}/browse/PS-1", [a, b])
     second = (await store.stored("page"))["linkRefsDigest"]
     assert second and second != first["linkRefsDigest"]
@@ -475,6 +494,84 @@ async def case_a_stale_copy_keeps_the_newer_link_digest(store: LinkStore) -> Non
     assert stored["mimeType"] == "text/plain"
     assert stored["linkRefsDigest"] == second
     assert stored["linkKeysDigest"] == first["linkKeysDigest"]
+
+
+async def case_a_save_from_a_stale_copy_keeps_its_own_address(store: LinkStore) -> None:
+    """A save that read the record before a newer save moved it, and commits after that save: the record keeps the
+    address this save wrote, and lives at that address's keys. The sequential form is the race exactly: the stale
+    copy is read before the newer save commits, and the write comes after it."""
+    old, new = f"{SITE}/wiki/spaces/ENG/pages/71/Old", f"{SITE}/wiki/spaces/ENG/pages/72/New"
+    await store.save("page", old)
+    stale = await store.stored_copy("page")
+    old_digest = stale.link_keys_digest
+    await store.save("page", new)
+    assert (await store.stored("page"))["linkKeysDigest"] != old_digest
+
+    await store.save("page", old, existing=stale)
+
+    stored = await store.stored("page")
+    assert stored["webUrl"] == old
+    assert stored["linkKeysDigest"] == old_digest
+    await store.save("names-old", f"{SITE}/browse/PO-1", [old])
+    await store.save("names-new", f"{SITE}/browse/PO-2", [new])
+    await store.reconcile()
+    assert await store.links() == {("names-old", "page")}
+    assert await store.owed() == ([], [])
+
+
+async def case_a_save_from_a_stale_copy_keeps_its_own_references(store: LinkStore) -> None:
+    """The references twin: a save that read [a], committed after a save of [a, b], leaves [a] and no link to b."""
+    a, b = f"{SITE}/wiki/spaces/ENG/pages/81/A", f"{SITE}/wiki/spaces/ENG/pages/82/B"
+    await store.save("target-a", a)
+    await store.save("target-b", b)
+    await store.save("holder", f"{SITE}/browse/PR-1", [a])
+    stale = await store.stored_copy("holder")
+    first = stale.link_refs_digest
+    await store.save("holder", f"{SITE}/browse/PR-1", [a, b])
+    assert await store.links() == {("holder", "target-a"), ("holder", "target-b")}
+
+    await store.save("holder", f"{SITE}/browse/PR-1", [a], existing=stale)
+
+    assert (await store.stored("holder"))["linkRefsDigest"] == first
+    await store.reconcile()
+    assert await store.links() == {("holder", "target-a")}
+    assert await store.owed() == ([], [])
+
+
+async def case_an_unchanged_save_owes_and_rewrites_nothing(store: LinkStore) -> None:
+    """The store skips a row whose stored digest equals the row's: a re-save of an unchanged record returns no owed
+    work and leaves the keys' tokens, the holder's work mark and its key and reference edges as they were."""
+    a = f"{SITE}/wiki/spaces/ENG/pages/91/A"
+    await store.save("target", a)
+    await store.save("holder", f"{SITE}/browse/PU-1", [a])
+    await store.reconcile()
+    assert await store.links() == {("holder", "target")}
+    assert await store.owed() == ([], [])
+    before = {name: await store.key_edges(store.org_id, store.rid(name)) for name in ("holder", "target")}
+    assert all(before.values()), before
+
+    work = await store.save("holder", f"{SITE}/browse/PU-1", [a], phase2=False)
+    work.merge(await store.save("target", a, phase2=False))
+
+    assert not work, work
+    assert await store.owed() == ([], [])
+    assert {name: await store.key_edges(store.org_id, store.rid(name)) for name in before} == before
+    assert await store.links() == {("holder", "target")}
+
+
+async def case_a_bare_key_one_site_holds_twice_joins_its_first_copy(store: LinkStore) -> None:
+    """Two connectors store the same issue of one site; a ticket on another site names its bare key. One site has the
+    key, so it joins that site's copy with the lowest id. Once a second site has the key too, it joins nothing."""
+    await store.save("copy-1", f"{SITE}/browse/PB-7")
+    await store.save("copy-2", f"{SITE}/browse/PB-7")
+    await store.save("holder", "https://gamma.atlassian.net/browse/PC-1", ["PB-7"])
+    await store.reconcile()
+    assert await store.links() == {("holder", "copy-1")}
+
+    await store.save("other-site", "https://beta.atlassian.net/browse/PB-7")
+    await store.reconcile()
+    assert await store.links() == set()
+    assert await store.owed() == ([], [])
 
 
 async def case_concurrent_worlds(make_store: Callable[[], Awaitable[LinkStore]]) -> None:

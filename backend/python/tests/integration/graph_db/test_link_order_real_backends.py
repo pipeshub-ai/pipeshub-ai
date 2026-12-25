@@ -60,7 +60,14 @@ def _arango_hooks(graph: object) -> tuple:
             await graph.http_client.execute_aql(
                 f"FOR e IN {coll} FILTER PARSE_IDENTIFIER(e._from).key IN @ids REMOVE e IN {coll}", {"ids": ids})
 
-    return edges, purge
+    async def key_edges(_org_id: str, rid: str) -> list:
+        rows = await graph.http_client.execute_aql(
+            "FOR e IN linkRefs FILTER e._from == CONCAT('records/', @id) SORT e._key RETURN [e._key, e._rev]",
+            {"id": rid},
+        )
+        return [tuple(r) for r in rows]
+
+    return edges, purge, key_edges
 
 
 @pytest.fixture(params=["neo4j", "arango"])
@@ -78,11 +85,11 @@ async def make_store(
                        else connect_arango(log, "link_order_qa"))
     except Exception as exc:
         backend_unavailable(request.param, exc)
-    edges, purge = (_neo4j_hooks if request.param == "neo4j" else _arango_hooks)(graph)
+    edges, purge, key_edges = (_neo4j_hooks if request.param == "neo4j" else _arango_hooks)(graph)
     made: list[cases.LinkStore] = []
 
     async def make() -> cases.LinkStore:
-        store = cases.LinkStore(graph, f"org-lo-{uuid.uuid4().hex[:10]}", edges, purge)
+        store = cases.LinkStore(graph, f"org-lo-{uuid.uuid4().hex[:10]}", edges, purge, key_edges)
         made.append(store)
         return store
 
@@ -139,6 +146,22 @@ async def test_a_short_link_of_a_root_or_custom_context_site_joins_the_page(make
 
 async def test_a_stale_copy_upserted_after_a_newer_save_keeps_its_link_digest(make_store) -> None:
     await cases.case_a_stale_copy_keeps_the_newer_link_digest(await make_store())
+
+
+async def test_a_save_from_a_stale_copy_keeps_the_address_it_wrote(make_store) -> None:
+    await cases.case_a_save_from_a_stale_copy_keeps_its_own_address(await make_store())
+
+
+async def test_a_save_from_a_stale_copy_keeps_the_references_it_wrote(make_store) -> None:
+    await cases.case_a_save_from_a_stale_copy_keeps_its_own_references(await make_store())
+
+
+async def test_an_unchanged_save_owes_no_work_and_rewrites_no_link_edge(make_store) -> None:
+    await cases.case_an_unchanged_save_owes_and_rewrites_nothing(await make_store())
+
+
+async def test_a_bare_key_one_site_holds_twice_joins_that_sites_first_copy(make_store) -> None:
+    await cases.case_a_bare_key_one_site_holds_twice_joins_its_first_copy(await make_store())
 
 
 async def test_two_hundred_overlapping_worlds_all_join(make_store) -> None:

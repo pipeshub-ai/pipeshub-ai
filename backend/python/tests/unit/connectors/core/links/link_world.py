@@ -460,19 +460,21 @@ class LinkDouble:
         await unit.put(_RECORDS, rid, None)
         return touched
 
-    async def _still_expected(self, unit: Unit, row: dict, field: str) -> bool:
-        """A row that names the digest it expects is written only while the record holds it, read under its lock."""
-        if row.get("expect") is None:
-            return True
+    async def _decide(self, unit: Unit, row: dict, field: str) -> str:
+        """``write``, ``unchanged`` (the stored digest is the row's) or ``refused`` (a row that names the digest it
+        expects, and the record no longer holds it), read under the record's lock."""
         await self.lock(unit, (_RECORDS, row["id"]))
         record = unit.get(_RECORDS, row["id"])
-        return record is not None and record.get(field) == row["expect"].get("digest")
+        stored = None if record is None else record.get(field)
+        if row.get("expect") is not None:
+            return "write" if record is not None and stored == row["expect"].get("digest") else "refused"
+        return "unchanged" if record is not None and stored == row["digest"] else "write"
 
     # -- the provider's link methods (transaction store side) ----------------------------------------------------------
     async def replace_record_refs(self, unit: Unit, org_id: str, rows: list[dict], token: str, now: int) -> list[str]:
         holders = []
         for row in sorted(rows, key=lambda r: r["id"]):
-            if not await self._still_expected(unit, row, "linkRefsDigest"):
+            if await self._decide(unit, row, "linkRefsDigest") != "write":
                 continue
             for ref in sorted(row["refs"], key=lambda r: r["key"]):
                 if unit.get(_KEYS, ref["key"]) is None:
@@ -498,7 +500,16 @@ class LinkDouble:
         owed_keys: set[str] = set()
         holders = []
         for row in sorted(rows, key=lambda r: r["id"]):
-            if not await self._still_expected(unit, row, "linkKeysDigest"):
+            decided = await self._decide(unit, row, "linkKeysDigest")
+            if decided == "refused":
+                continue
+            if decided == "unchanged":
+                # Nothing of the record is written; a link state another write created still learns its origin.
+                state = unit.get(_STATES, row["id"])
+                if state is not None and state.get("origin") != row.get("origin"):
+                    await unit.put(_STATES, row["id"], {**state, "origin": row.get("origin"), "work": token,
+                                                        "workAt": now})
+                    holders.append(row["id"])
                 continue
             record = await unit.update(_RECORDS, row["id"], lambda r, d=row["digest"]: {**r, "linkKeysDigest": d})
             if record is None:
@@ -556,8 +567,8 @@ class LinkDouble:
             if own:
                 best = own[0]["record"]
             else:
-                capped = free[:2]
-                best = capped[0]["record"] if len(capped) == 1 else None
+                sites = list(dict.fromkeys(e.get("origin") for e in free))[:2]
+                best = free[0]["record"] if len(sites) == 1 else None
         else:
             capped = rows[:2]
             best = capped[0]["record"] if capped else None
@@ -799,7 +810,7 @@ def all_present(specs: dict[str, Spec], deleted: set[str]) -> set[tuple[str, str
             if ref.matched_by == "key":
                 free = [r for r in rows if not r[0]]
                 own = [r for r in free if origin is not None and r[2] == origin]
-                best = own[0][1] if own else (free[0][1] if len(free) == 1 else None)
+                best = own[0][1] if own else (free[0][1] if len({r[2] for r in free}) == 1 else None)
             else:
                 best = rows[0][1] if rows else None
             if best is not None and best != rid:
@@ -822,6 +833,7 @@ class World:
         self.deleted: set[str] = set()
         self.clock = 1_000
         self.crashed = False
+        self.last_owed = LinkWork()
 
     def now(self) -> int:
         self.clock += 1
@@ -854,16 +866,18 @@ class World:
                     await self.scheduler.wait_closed(conflict.blocker)
                     continue
                 owed = LinkWork() if early else LinkWork(dict(pending.holders), set(pending.keys))
+            self.last_owed = LinkWork(dict(owed.holders), set(owed.keys))
             if crash:
                 self.crashed = True
             await self._after_commit(owed, crash=crash)
             return
 
-    async def save(self, spec: Spec, *, crash: bool = False) -> None:
+    async def save(self, spec: Spec, *, crash: bool = False, read: dict | None = None) -> None:
+        """``read``: the stored row the save compares with, when it read the record before a newer save committed."""
         self.specs[spec.rid] = spec
 
         async def write(tx: _TxStore) -> LinkWork:
-            stored = tx.unit.get(_RECORDS, spec.rid)
+            stored = read if read is not None else tx.unit.get(_RECORDS, spec.rid)
             existing = None
             if stored is not None:
                 existing = spec.record()
