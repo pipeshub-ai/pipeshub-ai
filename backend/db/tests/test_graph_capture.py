@@ -1,7 +1,8 @@
 """The graph write capture tables (migration_0001): while a graph store is moved to PostgreSQL, each process that writes the graph
-records the keys it is about to write, under its org, in a log it can only append to; it heartbeats its own row; one switch, written
-only by the migrate role, says whether capture is on; the copy (the import role) reads every row in (txid, seq) order, below the
-snapshot's xmin, and keeps a durable cursor."""
+records the keys it is about to write, under its org, in a log it can only append to, and only while capture is armed at the row's
+epoch; it heartbeats a row of its own that the database numbers; one switch, written only by the migrate role, says whether capture is
+on; the copy reads every row as the import role, in (txid, seq) order, below the snapshot's xmin, and keeps a durable cursor per epoch
+as the migrate role (migration_0003)."""
 import psycopg
 import pytest
 
@@ -13,7 +14,8 @@ OTHER = "b" * 24      # used only to show that a write for another org is refuse
 INTENT = "INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', %s) RETURNING seq, txid"
 MARKER = "INSERT INTO migration.capture_marker (epoch, pod, coll, reason) VALUES (1, 'p1', 'records', 'org_unresolved') RETURNING seq"
 BEAT = ("INSERT INTO migration.capture_heartbeat (pod, service, build, host, pid, epoch, floor_seq, seen_at) VALUES (%s, 'svc', 'b1', 'h', 1, 0, 1, now()) "
-        "ON CONFLICT (owner_role, pod) DO UPDATE SET seen_at = now(), epoch = excluded.epoch")
+        "RETURNING instance")
+CURSOR = "INSERT INTO migration.capture_cursor (epoch, consumer, upto_txid, upto_seq) VALUES (%s, 'graph', 0, 0)"
 XMIN = "pg_snapshot_xmin(pg_current_snapshot())::text::bigint"
 # The copy's read: after a (txid, seq) cursor, and only transactions below the snapshot's xmin, which have all finished.
 TXID_READ = f"SELECT txid, seq FROM migration.graph_capture WHERE (txid, seq) > (%s, %s) AND txid < {XMIN} ORDER BY txid, seq"
@@ -33,8 +35,20 @@ def as_role(c, role):
     c.execute(f"SET ROLE {role}")
 
 
-def test_an_intent_is_appended_under_its_org_and_returns_its_position_and_transaction(rdb):
-    cluster, name = rdb
+def set_control(cluster, name, state, epoch):
+    with connect(cluster, name, "pipeshub_migrate") as m:
+        m.execute("UPDATE migration.capture_control SET state = %s, epoch = %s, changed_at = clock_timestamp()", (state, epoch))
+
+
+@pytest.fixture
+def armed(rdb):
+    """A database migrated to the heads with capture armed at epoch 1, the epoch every intent and marker here carries."""
+    set_control(*rdb, "armed", 1)
+    return rdb
+
+
+def test_an_intent_is_appended_under_its_org_and_returns_its_position_and_transaction(armed):
+    cluster, name = armed
     with connect(cluster, name) as c:
         as_service(c)
         with c.transaction():
@@ -44,8 +58,8 @@ def test_an_intent_is_appended_under_its_org_and_returns_its_position_and_transa
         assert s2 == s1 + 1
 
 
-def test_a_writer_cannot_choose_its_position_transaction_or_time(rdb):
-    cluster, name = rdb
+def test_a_writer_cannot_choose_its_position_transaction_or_time(armed):
+    cluster, name = armed
     with connect(cluster, name) as c:
         as_service(c)
         last = c.execute(INTENT, (ORG, "r0")).fetchone()[0]
@@ -57,8 +71,8 @@ def test_a_writer_cannot_choose_its_position_transaction_or_time(rdb):
         assert c.execute("INSERT INTO migration.capture_marker (epoch, pod, coll, reason, seq) VALUES (1, 'p1', 'records', 'ddl', 1) RETURNING seq").fetchone()[0] == last + 2
 
 
-def test_an_intent_for_another_org_is_refused_and_another_orgs_intents_are_invisible(rdb):
-    cluster, name = rdb
+def test_an_intent_for_another_org_is_refused_and_another_orgs_intents_are_invisible(armed):
+    cluster, name = armed
     with connect(cluster, name) as c:
         as_service(c, org=ORG)
         c.execute(INTENT, (ORG, "r1"))
@@ -88,8 +102,8 @@ def test_the_application_can_only_append_and_cannot_switch_capture(rdb, stmt):
     ("E", {"edge_coll": "permission", "direction": "o"}, True), ("E", {}, False), ("E", {"direction": "o"}, False), ("N", {"direction": "o"}, False),
     ("F", {"field": "connectorId"}, True), ("F", {}, False), ("X", {}, False),
 ])
-def test_each_operation_carries_exactly_the_fields_it_needs(rdb, op, extra, ok):
-    cluster, name = rdb
+def test_each_operation_carries_exactly_the_fields_it_needs(armed, op, extra, ok):
+    cluster, name = armed
     row = {"key": "k", **extra}
     cols = ", ".join(row)
     with connect(cluster, name) as c:
@@ -102,8 +116,8 @@ def test_each_operation_carries_exactly_the_fields_it_needs(rdb, op, extra, ok):
                 c.execute(stmt, (ORG, op, *row.values()))
 
 
-def test_markers_and_intents_share_one_position_sequence_that_allocates_one_value_at_a_time(rdb):
-    cluster, name = rdb
+def test_markers_and_intents_share_one_position_sequence_that_allocates_one_value_at_a_time(armed):
+    cluster, name = armed
     with connect(cluster, name) as c:
         as_service(c)
         a = c.execute(INTENT, (ORG, "r1")).fetchone()[0]
@@ -120,8 +134,8 @@ def test_markers_and_intents_share_one_position_sequence_that_allocates_one_valu
         assert c.execute("SELECT last_value FROM migration.capture_seq").fetchone()[0] == b
 
 
-def test_the_backlog_is_read_by_the_import_role_and_never_reads_zero_on_a_login_that_cannot_see_the_rows(rdb):
-    cluster, name = rdb
+def test_the_backlog_is_read_by_the_import_role_and_never_reads_zero_on_a_login_that_cannot_see_the_rows(armed):
+    cluster, name = armed
     with connect(cluster, name) as c:
         as_service(c)
         first, first_txid = c.execute(INTENT, (ORG, "r1")).fetchone()
@@ -137,9 +151,6 @@ def test_the_backlog_is_read_by_the_import_role_and_never_reads_zero_on_a_login_
         assert tuple(c.execute("SELECT pending, first_txid, markers FROM migration.capture_backlog(0, 0)").fetchone()) == (2, first_txid, 1)
         assert tuple(c.execute("SELECT pending, markers FROM migration.capture_backlog(%s, %s)", (first_txid, first)).fetchone()) == (1, 1)
         assert c.execute("SELECT count(*) FROM migration.graph_capture").fetchone()[0] == 2
-        # the import role reads and keeps its cursor, and deletes nothing before retire
-        c.execute("INSERT INTO migration.capture_cursor (consumer, upto_txid, upto_seq) VALUES ('graph', %s, %s) "
-                  "ON CONFLICT (consumer) DO UPDATE SET upto_txid = excluded.upto_txid, upto_seq = excluded.upto_seq", (first_txid, first))
         # it neither deletes nor writes an intent: its table privilege is SELECT, whatever its row policy allows
         for stmt in ("DELETE FROM migration.graph_capture", "UPDATE migration.graph_capture SET key = 'x'",
                      f"INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES ('{ORG}', 1, 'p1', 'N', 'records', 'r9')"):
@@ -157,18 +168,17 @@ def test_a_heartbeat_row_is_written_only_by_its_own_role_at_the_database_clock(r
     cluster, name = rdb
     with connect(cluster, name) as c:
         as_service(c, "pipeshub_connectors")
-        c.execute(BEAT, ("p1",))
+        mine = c.execute(BEAT, ("p1",)).fetchone()[0]
         assert c.execute("SELECT owner_role FROM migration.capture_heartbeat").fetchone()[0] == "pipeshub_connectors"
         with pytest.raises(psycopg.errors.InsufficientPrivilege):          # a seen_at that is not the database's clock
-            c.execute("UPDATE migration.capture_heartbeat SET seen_at = now() + interval '1 hour' WHERE pod = 'p1'")
+            c.execute("UPDATE migration.capture_heartbeat SET seen_at = now() + interval '1 hour' WHERE instance = %s", (mine,))
         as_service(c, "pipeshub_indexing")
         assert c.execute("SELECT count(*) FROM migration.capture_heartbeat").fetchone()[0] == 0
-        assert c.execute("UPDATE migration.capture_heartbeat SET epoch = 9 WHERE pod = 'p1'").rowcount == 0
-        assert c.execute("DELETE FROM migration.capture_heartbeat WHERE pod = 'p1'").rowcount == 0
+        assert c.execute("UPDATE migration.capture_heartbeat SET epoch = 9 WHERE instance = %s", (mine,)).rowcount == 0
         with pytest.raises(psycopg.errors.InsufficientPrivilege):          # nor write a row in another role's name
             c.execute("INSERT INTO migration.capture_heartbeat (pod, owner_role, service, build, host, pid, epoch, floor_seq, seen_at) "
                       "VALUES ('p2', 'pipeshub_connectors', 's', 'b', 'h', 1, 0, 1, now())")
-        # a pod name another role holds does not block this role: the key is (role, pod), and the other row is untouched
+        # a pod name another role uses does not block this role, and the other row is untouched
         c.execute(BEAT, ("p1",))
         c.execute(BEAT, ("p2",))
         as_role(c, "pipeshub_import")
@@ -176,7 +186,98 @@ def test_a_heartbeat_row_is_written_only_by_its_own_role_at_the_database_clock(r
             ("pipeshub_connectors", "p1", 0), ("pipeshub_indexing", "p1", 0), ("pipeshub_indexing", "p2", 0)]
     with connect(cluster, name, "pipeshub_migrate") as m:   # the orchestrator sees every row and forgets a dead one
         assert m.execute("SELECT count(*) FROM migration.capture_heartbeat").fetchone()[0] == 3
-        assert m.execute("DELETE FROM migration.capture_heartbeat WHERE pod = 'p2'").rowcount == 1
+        assert m.execute("DELETE FROM migration.capture_heartbeat WHERE owner_role = 'pipeshub_connectors' AND instance = %s", (mine,)).rowcount == 1
+
+
+def test_a_replacement_process_adds_its_own_heartbeat_row_and_never_overwrites_its_predecessor(rdb):
+    """The database numbers each row: a process that reuses a pod name (a restarted pod) adds a row and leaves its predecessor's floor in
+    place. A role may still send OVERRIDING SYSTEM VALUE; the key is per role, so the values it takes block no other role's rows."""
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        as_service(c, "pipeshub_indexing")
+        theirs = c.execute(BEAT, ("p1",)).fetchone()[0]
+        as_service(c, "pipeshub_connectors")
+        first = c.execute(BEAT, ("p1",)).fetchone()[0]
+        second = c.execute(BEAT, ("p1",)).fetchone()[0]
+        assert len({theirs, first, second}) == 3
+        with pytest.raises(psycopg.errors.GeneratedAlways):               # a process cannot choose its instance
+            c.execute("INSERT INTO migration.capture_heartbeat (instance, pod, service, build, host, pid, epoch, floor_seq) "
+                      "VALUES (%s, 'p1', 's', 'b', 'h', 1, 0, 1)", (second + 1,))
+        squat = [theirs, second + 1, second + 2, second + 3]              # another role's row and the next values the database hands out
+        for v in squat:
+            c.execute("INSERT INTO migration.capture_heartbeat (instance, pod, service, build, host, pid, epoch, floor_seq) OVERRIDING SYSTEM VALUE "
+                      "VALUES (%s, 'p9', 's', 'b', 'h', 1, 0, 7)", (v,))
+        as_service(c, "pipeshub_indexing")
+        assert [c.execute(BEAT, ("p1",)).fetchone()[0] for _ in range(3)] == squat[1:]
+        assert tuple(c.execute("SELECT pod, floor_seq FROM migration.capture_heartbeat WHERE instance = %s", (theirs,)).fetchone()) == ("p1", 1)
+    with connect(cluster, name, "pipeshub_migrate") as m:
+        assert m.execute("SELECT count(*) FROM migration.capture_heartbeat WHERE pod = 'p1' AND owner_role = 'pipeshub_connectors'").fetchone()[0] == 2
+        assert m.execute("SELECT count(*) FROM migration.capture_heartbeat").fetchone()[0] == 10
+
+
+def test_no_service_role_can_delete_a_heartbeat_row_and_the_migrate_role_can(rdb):
+    cluster, name = rdb
+    rows = {}
+    with connect(cluster, name) as c:
+        for role in ("pipeshub_connectors", "pipeshub_indexing", "pipeshub_query"):
+            as_service(c, role)
+            rows[role] = c.execute(BEAT, ("p1",)).fetchone()[0]
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):      # not even its own row: a replacement could drop its predecessor's floor
+                c.execute("DELETE FROM migration.capture_heartbeat WHERE instance = %s", (rows[role],))
+    with connect(cluster, name, "pipeshub_migrate") as m:
+        for role, instance in rows.items():
+            assert m.execute("DELETE FROM migration.capture_heartbeat WHERE owner_role = %s AND instance = %s", (role, instance)).rowcount == 1
+
+
+def test_the_import_role_reads_the_capture_but_cannot_move_the_cursor(armed):
+    """The copy's checkpoint decides which intents it never reads again: it is written by the migrate login, not by the login the
+    document-store import also uses."""
+    cluster, name = armed
+    with connect(cluster, name) as c:
+        as_service(c)
+        c.execute(INTENT, (ORG, "r1"))
+        c.execute(MARKER)
+        c.execute(BEAT, ("p1",))
+    with connect(cluster, name, "pipeshub_migrate") as m:
+        m.execute(CURSOR, (1,))
+    with connect(cluster, name) as c:
+        as_role(c, "pipeshub_import")
+        for table, n in (("graph_capture", 1), ("capture_marker", 1), ("capture_heartbeat", 1), ("capture_control", 1), ("capture_cursor", 1)):
+            assert c.execute(f"SELECT count(*) FROM migration.{table}").fetchone()[0] == n
+        for stmt, args in ((CURSOR, (2,)), ("UPDATE migration.capture_cursor SET upto_seq = 99", ()),
+                           ("DELETE FROM migration.capture_cursor", ())):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                c.execute(stmt, args)
+
+
+def test_a_cursor_row_belongs_to_one_epoch(rdb):
+    cluster, name = rdb
+    with connect(cluster, name, "pipeshub_migrate") as m:
+        m.execute(CURSOR, (1,))
+        m.execute(CURSOR, (2,))                                          # the same consumer in the next epoch starts its own row
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            m.execute(CURSOR, (1,))
+        with pytest.raises(psycopg.errors.NotNullViolation):
+            m.execute("INSERT INTO migration.capture_cursor (consumer, upto_txid, upto_seq) VALUES ('other', 0, 0)")
+        assert sorted(tuple(r) for r in m.execute("SELECT epoch, consumer FROM migration.capture_cursor")) == [(1, "graph"), (2, "graph")]
+
+
+@pytest.mark.parametrize("state, epoch, ok", [("off", 0, False), ("planned", 1, False), ("retired", 1, False), ("armed", 2, False), ("armed", 1, True)],
+                         ids=["off", "planned", "retired", "armed-at-another-epoch", "armed"])
+def test_an_intent_or_marker_is_refused_unless_capture_is_armed_at_its_epoch(rdb, state, epoch, ok):
+    """Every intent and marker here carries epoch 1."""
+    cluster, name = rdb
+    set_control(cluster, name, state, epoch)
+    with connect(cluster, name) as c:
+        as_service(c)
+        for stmt, args in ((INTENT, (ORG, "r1")), (MARKER, ())):
+            if ok:
+                c.execute(stmt, args)
+            else:
+                with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState, match="not armed"):
+                    c.execute(stmt, args)
+        as_role(c, "pipeshub_import")
+        assert c.execute("SELECT (SELECT count(*) FROM migration.graph_capture) + (SELECT count(*) FROM migration.capture_marker)").fetchone()[0] == (2 if ok else 0)
 
 
 def read_by_txid(c, cursor):
@@ -211,8 +312,8 @@ def interleave(cluster, name, t2_xid_first, read):
 
 
 @pytest.mark.parametrize("t2_xid_first", [False, True], ids=["t1-lower-txid", "t2-lower-txid"])
-def test_a_txid_cursor_below_the_snapshot_xmin_skips_no_row_that_commits_after_a_higher_seq(rdb, t2_xid_first):
-    cluster, name = rdb
+def test_a_txid_cursor_below_the_snapshot_xmin_skips_no_row_that_commits_after_a_higher_seq(armed, t2_xid_first):
+    cluster, name = armed
     r1, r2, while_open, seen = interleave(cluster, name, t2_xid_first, read_by_txid)
     if not t2_xid_first:
         assert while_open == []          # T2's row waits behind the open T1, which holds the lower txid
@@ -223,10 +324,10 @@ def test_a_txid_cursor_below_the_snapshot_xmin_skips_no_row_that_commits_after_a
         assert "graph_capture_by_txid" in "\n".join(x[0] for x in c.execute("EXPLAIN " + TXID_READ, (0, 0)))
 
 
-def test_a_seq_cursor_with_the_same_xmin_bound_skips_a_lower_seq_that_commits_late(rdb):
+def test_a_seq_cursor_with_the_same_xmin_bound_skips_a_lower_seq_that_commits_late(armed):
     """Why the cursor is (txid, seq): T2 holds the lower txid and the higher seq and commits first; xmin is then T1's txid, so a seq
     cursor reads T2's row, moves past T1's seq, and never returns T1's row."""
-    cluster, name = rdb
+    cluster, name = armed
     r1, r2, _, seen = interleave(cluster, name, True, read_by_seq)
     assert r2 in seen and r1 not in seen
 
@@ -240,11 +341,11 @@ def test_a_heartbeat_always_reports_a_floor(rdb):
         with pytest.raises(psycopg.errors.NotNullViolation):
             c.execute("INSERT INTO migration.capture_heartbeat (pod, service, build, host, pid, epoch, seen_at) "
                       "VALUES ('p1', 'svc', 'b1', 'h', 1, 0, now())")
-        c.execute(BEAT, ("p1",))
+        mine = c.execute(BEAT, ("p1",)).fetchone()[0]
         with pytest.raises(psycopg.errors.NotNullViolation):
-            c.execute("UPDATE migration.capture_heartbeat SET floor_seq = NULL, seen_at = now() WHERE pod = 'p1'")
+            c.execute("UPDATE migration.capture_heartbeat SET floor_seq = NULL, seen_at = now() WHERE instance = %s", (mine,))
         with pytest.raises(psycopg.errors.CheckViolation):
-            c.execute("UPDATE migration.capture_heartbeat SET floor_seq = -1, seen_at = now() WHERE pod = 'p1'")
+            c.execute("UPDATE migration.capture_heartbeat SET floor_seq = -1, seen_at = now() WHERE instance = %s", (mine,))
 
 
 def test_capture_starts_off_and_only_the_migrate_role_switches_it(rdb):
@@ -269,4 +370,30 @@ def test_the_module_downgrades_to_a_clean_catalog_and_upgrades_again(db):
     with connect(cluster, name) as c:
         assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
         assert c.execute("SELECT count(*) FROM pg_namespace WHERE nspname = 'migration'").fetchone()[0] == 0
+    assert (r := run_migrate(url)).returncode == 0, r.stdout
+
+
+def test_the_capture_trust_revision_refuses_an_install_where_capture_ran(db):
+    """migration_0003 rekeys the heartbeat and the cursor and changes who may write them. It runs only where capture never ran: the
+    control still ('off', 0) and the heartbeat, cursor and marker tables empty. Otherwise it refuses, names the remedy, and changes nothing."""
+    cluster, name = db
+    url = cluster.url(name, "pipeshub_migrate")
+    assert (r := run_migrate(url)).returncode == 0, r.stdout
+    assert (r := run_migrate(url, "downgrade", "migration_0002", PG_MIGRATE_ALLOW_DOWNGRADE="1")).returncode == 0, r.stdout
+    for dirty, undo in (
+        ("UPDATE migration.capture_control SET state = 'planned', epoch = 1", "UPDATE migration.capture_control SET state = 'off', epoch = 0"),
+        ("UPDATE migration.capture_control SET epoch = 1", "UPDATE migration.capture_control SET epoch = 0"),
+        ("INSERT INTO migration.capture_heartbeat (pod, service, build, host, pid, epoch, floor_seq) VALUES ('p1', 's', 'b', 'h', 1, 0, 1)",
+         "DELETE FROM migration.capture_heartbeat"),
+        ("INSERT INTO migration.capture_cursor (consumer, upto_txid, upto_seq) VALUES ('graph', 0, 0)", "DELETE FROM migration.capture_cursor"),
+        ("INSERT INTO migration.capture_marker (epoch, pod, coll, reason) VALUES (0, 'p1', 'records', 'ddl')", "DELETE FROM migration.capture_marker"),
+    ):
+        with connect(cluster, name, "pipeshub_migrate") as m:
+            m.execute(dirty)
+        r = run_migrate(url)
+        assert r.returncode != 0 and "set the control to ('off', 0)" in r.stdout + r.stderr, (dirty, r.stdout, r.stderr)
+        with connect(cluster, name) as c:
+            assert c.execute("SELECT count(*) FROM pg_attribute WHERE attrelid = 'migration.capture_heartbeat'::regclass AND attname = 'instance'").fetchone()[0] == 0
+        with connect(cluster, name, "pipeshub_migrate") as m:
+            m.execute(undo)
     assert (r := run_migrate(url)).returncode == 0, r.stdout
