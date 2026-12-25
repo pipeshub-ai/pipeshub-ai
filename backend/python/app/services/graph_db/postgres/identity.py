@@ -1224,10 +1224,13 @@ class IdentityMixin(PgBase):
         return out
 
     async def get_team_owner_removal_info(self, team_id: str, user_ids: list[str], transaction: str | None = None) -> dict[str, Any]:
-        rows = await self._id_rows("""/* pipeshub:graph.get_team_owner_removal_info */ SELECT array_agg(p.from_id) FILTER (WHERE p.from_coll = 'users' AND p.from_id = ANY($3::text[])) AS removing,
-              count(*) AS total FROM graph.edges p WHERE p.org_id = $1 AND p.coll = 'permission' AND p.to_coll = 'teams' AND p.to_id = $2 AND p.doc->>'role' = 'OWNER'""",
+        rows = await self._id_rows("""/* pipeshub:graph.get_team_owner_removal_info */ SELECT array_agg(DISTINCT u.id) FILTER (WHERE u.id = ANY($3::text[])) AS removing,
+              array_agg(DISTINCT u.id) FILTER (WHERE u.id = ANY($3::text[]) AND NOT (u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true')) AS inactive, count(DISTINCT u.id) FILTER (WHERE (u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true')) AS total
+              FROM graph.edges p JOIN graph.nodes u ON u.org_id = p.org_id AND u.coll = 'users' AND u.id = p.from_id
+              WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.to_coll = 'teams' AND p.to_id = $2 AND p.doc->>'role' = 'OWNER'""",
                                 [current_org_id(), team_id, list(user_ids)], transaction)
-        return {"owners_being_removed": list(rows[0]["removing"] or []), "total_owner_count": rows[0]["total"]}
+        return {"owners_being_removed": list(rows[0]["removing"] or []), "total_owner_count": rows[0]["total"],
+                "inactive_owners": list(rows[0]["inactive"] or [])}
 
     # ---- knowledge bases: the collection itself ------------------------------------------------------------------
     async def get_knowledge_base(self, kb_id: str, user_id: str, transaction: str | None = None) -> dict | None:

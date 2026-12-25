@@ -5,6 +5,7 @@ import re
 import uuid
 import weakref
 from collections.abc import Mapping
+from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Literal, Optional, Union
 
@@ -2558,6 +2559,30 @@ class KnowledgeBaseService:
             self.logger.error(f"❌ Failed to create KB permissions: {str(e)}")
             return _failed(e, action_failed("share this knowledge base"))
 
+    async def _last_owner_refusal(
+        self, kb_id: str, owners: list[str], transaction: str | None = None,
+    ) -> dict | None:
+        """The refusal when no active owner is left once ``owners`` (graph keys) lose the role; else None."""
+        if await self.graph_provider.count_kb_owners(kb_id, transaction, besides=owners) > 0:
+            return None
+        return {
+            "success": False,
+            "reason": "Cannot remove all owners from the knowledge base. At least one owner must remain.",
+            "code": 400,
+        }
+
+    async def _write_if_an_owner_remains(
+        self, kb_id: str, owners: list[str], write: Callable[[str | None], Awaitable[object]],
+    ) -> object:
+        """What ``write`` answers, or a refusal. Changes of owners take the collection's write lock in turn and
+        count again under it: two owners who step down at once would else each see the other stay."""
+        async def change(tx_store: "TransactionStore") -> object:
+            if not await tx_store.lock_app_if_unchanged(kb_id, {"type": Connectors.KNOWLEDGE_BASE.value}, write_back=True):
+                return {"success": False, "reason": "KB not found", "code": 404}
+            return await self._last_owner_refusal(kb_id, owners, tx_store.txn) or await write(tx_store.txn)
+
+        return await self.graph_data_store.execute_idempotent_in_transaction(change, explicit=True)
+
     async def update_kb_permission(
         self,
         kb_id: str,
@@ -2620,9 +2645,6 @@ class KnowledgeBaseService:
                 user_ids=graph_user_ids,
                 team_ids=team_ids
             )
-
-            # Get owner count for the KB
-            total_owner_count = await self.graph_provider.count_kb_owners(kb_id=kb_id)
 
             # Filter out users/teams that don't have permissions (skip them instead of erroring)
             valid_user_ids = []
@@ -2748,27 +2770,31 @@ class KnowledgeBaseService:
             if len(owners_being_updated) == 1 and len(valid_user_ids) == 1:
                 owner_user_id = owners_being_updated[0]
                 if new_role != "OWNER":
-                    # Owner is being downgraded - check minimum requirement using already fetched count
-                    if total_owner_count <= 1:
-                        return {
-                            "success": False,
-                            "reason": "Cannot remove all owners from the knowledge base. At least one owner must remain.",
-                            "code": 400
-                        }
-                    self.logger.info(f"⚠️ Downgrading Owner {owner_user_id} to {new_role} on KB {kb_id} (remaining owners: {total_owner_count - 1})")
+                    # Owner is being downgraded - an active owner must remain
+                    refusal = await self._last_owner_refusal(kb_id, owners_being_updated)
+                    if refusal:
+                        return refusal
+                    self.logger.info(f"⚠️ Downgrading Owner {owner_user_id} to {new_role} on KB {kb_id}")
                 # If new_role == "OWNER", it's a no-op (no change), which is fine
 
             if validate_only:
                 return {"success": True}
 
             # Update permissions using batch update method for valid entities only
-            result = await self.graph_provider.update_kb_permission(
+            write = partial(
+                self.graph_provider.update_kb_permission,
                 kb_id=kb_id,
                 requester_id=requester_key,
                 user_ids=valid_user_ids,
                 team_ids=valid_team_ids,
-                new_role=new_role
+                new_role=new_role,
             )
+            if owners_being_updated and new_role != "OWNER":
+                result = await self._write_if_an_owner_remains(
+                    kb_id, owners_being_updated, lambda txn: write(transaction=txn),
+                )
+            else:
+                result = await write()
 
             if _mutation_succeeded(result):
                 success_msg = f"✅ Permission updated successfully for {len(valid_user_ids)} users and {len(valid_team_ids)} teams"
@@ -2947,22 +2973,24 @@ class KnowledgeBaseService:
                             "owner_users": other_owners_to_remove
                         }
 
-                # Count total owners in the KB
-                owner_count = await self.graph_provider.count_kb_owners(kb_id)
-                if owner_count <= len(owner_users_to_remove):
-                    return {
-                        "success": False,
-                        "reason": "Cannot remove all owners from the knowledge base. At least one owner must remain.",
-                        "code": 400,
-                        "owner_users": owner_users_to_remove
-                    }
+                # An active owner must remain
+                refusal = await self._last_owner_refusal(kb_id, owner_users_to_remove)
+                if refusal:
+                    return {**refusal, "owner_users": owner_users_to_remove}
 
             # Remove permissions using batch remove method for valid entities only
-            result = await self.graph_provider.remove_kb_permission(
+            write = partial(
+                self.graph_provider.remove_kb_permission,
                 kb_id=kb_id,
                 user_ids=valid_user_ids,
-                team_ids=valid_team_ids
+                team_ids=valid_team_ids,
             )
+            if owner_users_to_remove:
+                result = await self._write_if_an_owner_remains(
+                    kb_id, owner_users_to_remove, lambda txn: write(transaction=txn),
+                )
+            else:
+                result = await write()
 
             if _mutation_succeeded(result):
                 success_msg = f"✅ Permission removed successfully for {len(valid_user_ids)} users and {len(valid_team_ids)} teams"

@@ -10119,18 +10119,17 @@ class TestRemoveKbPermission:
             result = await connected_provider.remove_kb_permission(
                 "kb1", ["u1"], []
             )
-            assert result is False
+            assert result is True  # another request removed it first
 
     @pytest.mark.asyncio
-    async def test_exception_returns_false(self, connected_provider):
+    async def test_exception_raises(self, connected_provider):
         with patch.object(
             connected_provider, "execute_query",
             new_callable=AsyncMock, side_effect=Exception("fail")
         ):
-            result = await connected_provider.remove_kb_permission(
-                "kb1", ["u1"], []
-            )
-            assert result is False
+            # The grant lock's own transaction ends with the error, so a conflict begins again.
+            with pytest.raises(Exception, match="fail"):
+                await connected_provider.remove_kb_permission("kb1", ["u1"], [])
 
 
 # ---------------------------------------------------------------------------
@@ -10240,6 +10239,20 @@ class TestUpdateKbPermission:
         )
         assert result["success"] is False
         assert result["code"] == 500
+
+
+async def test_a_role_change_reads_the_collection_in_another_statement_than_its_lock(connected_provider) -> None:
+    """AQL refuses a read of ``apps`` after a write to it in one statement, and the lock writes the collection's document."""
+    aql = connected_provider.http_client.execute_aql
+    aql.side_effect = lambda query, *_a, **_k: (
+        [{"rows": [], "locked": []}] if "REPLACE d WITH" in query else [{"current_permissions": [], "updated_permissions": []}]
+    )
+    result = await connected_provider.update_kb_permission("kb1", "u1", ["u2"], [], "WRITER", transaction="t1")
+    assert result["success"] is True
+    lock, change = (call.args[0] for call in aql.await_args_list)
+    assert "REPLACE d WITH" in lock and "DOCUMENT(CONCAT('apps/', @kb_id))" not in lock
+    assert "DOCUMENT(CONCAT('apps/', @kb_id))" in change and "REPLACE d WITH" not in change
+    assert [call.kwargs["txn_id"] for call in aql.await_args_list] == ["t1", "t1"]
 
 
 # ---------------------------------------------------------------------------
@@ -11969,13 +11982,13 @@ class TestRemoveKbPermissionExtended:
     async def test_no_results(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=[])
         result = await connected_provider.remove_kb_permission("kb1", ["u1"], [])
-        assert result is False
+        assert result is True
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         connected_provider.execute_query = AsyncMock(side_effect=Exception("fail"))
-        result = await connected_provider.remove_kb_permission("kb1", ["u1"], [])
-        assert result is False
+        with pytest.raises(Exception, match="fail"):
+            await connected_provider.remove_kb_permission("kb1", ["u1"], [])
 
 
 # ---------------------------------------------------------------------------

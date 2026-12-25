@@ -45875,7 +45875,8 @@ paths:
           description: |
             `VALIDATION_ERROR` when the path or body fails validation. `HTTP_BAD_REQUEST` when a
             member `userId` names no user of this organization, or when the change would leave
-            the team without an OWNER (removing or demoting its last owner). A `teamId` holding an
+            the team without an active OWNER (removing or demoting its last active owner; a removed or
+            deactivated one does not count). A `teamId` holding an
             unsafe character (`/`, `\`, `?`, `#`, `%`, a control character) or one that is `.` or
             `..` is refused earlier, by the path guard, with `HTTP_BAD_REQUEST`.
 
@@ -56214,7 +56215,7 @@ paths:
         is refused with `400`). Other body fields and any query parameter are ignored.
 
         Users without an existing permission on the KB are skipped. If none of the supplied users have a permission to update, the request returns **404**.
-        Changing the role of the last OWNER, or of an OWNER together with other users, is
+        Changing the role of the last active OWNER, or of an OWNER together with other users, is
         refused with `400`.
       operationId: updateKBPermissions
       security:
@@ -56273,7 +56274,7 @@ paths:
             - A user id that is not the Mongo id of a user of this organization (a graph id, an
               unknown id): `Some people you picked are no longer in this workspace. ...`
             - Bulk update involving OWNER permissions (owners must be updated one at a time)
-            - Attempt to remove the last OWNER from the knowledge base
+            - Attempt to remove the last active OWNER from the knowledge base
             - `kbId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
               `#`, `%`, a control character) or is `.` or `..` (`HTTP_BAD_REQUEST`)
 
@@ -56423,7 +56424,7 @@ paths:
               (`HTTP_BAD_REQUEST`)
             - A user id that is not the Mongo id of a user of this organization (a graph id, an
               unknown id): `Some people you picked are no longer in this workspace. ...`
-            - Attempt to remove the last OWNER from the knowledge base
+            - Attempt to remove the last active OWNER from the knowledge base
             - `kbId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
               `#`, `%`, a control character) or is `.` or `..` (`HTTP_BAD_REQUEST`)
 
