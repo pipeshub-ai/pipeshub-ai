@@ -2356,6 +2356,7 @@
         "backend/python/tests/unit/harness/assembly/test_mcpuse_connected_sources.py",
         "backend/python/tests/unit/harness/assembly/test_lazy_known_sources.py",
         "backend/python/tests/unit/harness/assembly/test_lazy_first_use.py",
+        "backend/python/tests/unit/harness/assembly/test_unusable_mcp_servers.py",
         "backend/python/tests/unit/agents/test_lazy_admission.py",
         "backend/python/tests/unit/harness/engines/test_lazy_engine_first_use.py",
         "integration-tests/harness/e2e/test_mcplazy_first_use.py",
