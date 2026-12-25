@@ -2,7 +2,7 @@
 (its licence lapsed). A peer's claim meets ``lapsed``; the row shows a LIVE run whose start is on a pod clock. A pod-clock start
 never serves an always-owed resume (``_serves_the_resume``), and neither does it in the lapsed branch (``_start_visible``): the dead holder's
 licence is not confirmed over it, and the catch-up is recorded on the run's row. Compared with a store-clock start that began before the boot."""
-# ruff: noqa: ANN201, ANN202, ANN204
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import asyncio
@@ -12,7 +12,13 @@ from types import SimpleNamespace
 import pytest
 
 from app.connectors.core.sync import resume_claim as rc
-from app.connectors.core.sync.resume_claim import OWED_ALWAYS, ClaimResult, ResumeClaim, ResumeJob, StartOutcome
+from app.connectors.core.sync.resume_claim import (
+    OWED_ALWAYS,
+    ClaimResult,
+    ResumeClaim,
+    ResumeJob,
+    StartOutcome,
+)
 
 LOG = logging.getLogger("takeover_unknown_start")
 BOOT = 10_000_000
