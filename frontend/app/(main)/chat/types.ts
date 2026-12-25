@@ -2577,7 +2577,8 @@ export interface UnindexedMatch {
 }
 
 export interface SearchResponse {
-  searchId: string;
+  /** Absent when nothing was saved: `saveHistory: false`, or a name-only answer storage left incomplete. */
+  searchId?: string;
   searchResponse: {
     searchResults: SearchResultItem[];
     /** The search store answered with less than its full search (e.g. it was busy). */

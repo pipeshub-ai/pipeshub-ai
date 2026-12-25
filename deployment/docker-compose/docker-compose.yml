@@ -460,6 +460,7 @@ services:
 
       # Security
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
+      # true hides members' emails from other users, in the API (Node) and in agent answers (Python).
       - HIDE_EMAIL=${HIDE_EMAIL:-}
 
       # Data of deleted organizations: "false" erases it after the waiting period, blank only logs it
