@@ -57,7 +57,7 @@ describe('FG2: the history label today\'s loop decides from', () => {
 
   it('the request says which records the answers in the history used, for agent and assistant turns alike', () => {
     for (const target of [{ kind: 'assistant' as const }, { kind: 'agent' as const, agentKey: 'agent-1' }]) {
-      const context = { previousConversations: [{ role: 'user_query', content: 'q1' }], isNewConversation: false };
+      const context = { previousConversations: [{ role: 'user_query', content: 'q1' }], isNewConversation: false, measurementFrames: false };
       const told = buildAiChatRequest(target, { query: 'q' }, { ...context, sourcesGiven: { recordIds: ['r2'], read: ['r1'], complete: true } });
       // What the answers used goes first: it is kept where there are too many.
       expect(told.payload['sourcesGiven']).to.deep.equal({ recordIds: ['r2', 'r1'], complete: true });
