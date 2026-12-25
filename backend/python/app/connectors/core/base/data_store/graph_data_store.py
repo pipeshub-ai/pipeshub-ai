@@ -1095,11 +1095,12 @@ class GraphTransactionStore(TransactionStore):
         relationship_types: list[str],
         *,
         raise_on_error: bool = False,
+        keep_address_matched: bool = False,
     ) -> int:
         """Delete edges by relationship types from a record."""
         return await self.graph_provider.delete_edges_by_relationship_types(
             from_id, from_collection, collection, relationship_types, transaction=self.txn,
-            raise_on_error=raise_on_error,
+            raise_on_error=raise_on_error, keep_address_matched=keep_address_matched,
         )
 
     async def delete_nodes_and_edges(self, keys: list[str], collection: str) -> None:
@@ -1449,6 +1450,12 @@ class GraphTransactionStore(TransactionStore):
 
     async def get_issue_sites(self, org_id: str, connector_names: list[str]) -> list[str]:
         return await self.graph_provider.get_issue_sites(org_id, connector_names, transaction=self.txn)
+
+    async def replace_record_refs(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> list[str]:
+        return await self.graph_provider.replace_record_refs(org_id, rows, token, now_ms, transaction=self.txn)
+
+    async def attach_link_keys(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> dict[str, list[str]]:
+        return await self.graph_provider.attach_link_keys(org_id, rows, token, now_ms, transaction=self.txn)
 
     async def get_records_linking_to_weburls(
         self,
@@ -2572,6 +2579,8 @@ _HARMLESS_WRITERS = frozenset({
     "set_app_model_under_limit",
     # an empty write that only locks a record document
     "lock_record_if_present",
+    # a record's link references and the keys it can be found at: link keys, their edges and the record's digests
+    "replace_record_refs", "attach_link_keys",
 })
 CLASSIFIED_WRITERS = (
     frozenset(_STRUCTURAL_WRITERS) | frozenset(_CONNECTOR_WRITERS) | frozenset(_CONNECTOR_WRITERS_WHEN_REMOVED) | _HARMLESS_WRITERS

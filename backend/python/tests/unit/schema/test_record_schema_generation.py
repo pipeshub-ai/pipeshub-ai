@@ -71,6 +71,11 @@ PINNED = {
     # b4a9df948af02c3e07e9d06ac46ba320090acfc9280f76793b3d9e536f703923), which collide with main's 20 and 21 above and are recorded
     # here only; 22 is above both.
     22: "aa3d6c91a2a2336164a9caa4d42542a77bcbab09f039180115c85f0f168729aa",  # 21 + the claim fields (extractedAttributes, valuesAsOf, sourceVersion, attrRev, changedAt) and the resolved values (rv_*, rvFence, rvHash)
+    # Builds of the link-keys change stamped 19 (18 + linkKeysDigest, linkRefsDigest, linksJoinPending:
+    # 1550aa824f9aa348d3ec902bac32512c66c80743b6a704629782150e1baf3385) and 22 (21 + the same fields:
+    # c2c20029add58880d23602f434ab2236460785b7ccefd526daf7d5d1c218e28e), which collide with main's 19 and 22 above and are
+    # recorded here only; 23 is above both.
+    23: "876d5d04fc9de6cd32872b66ea9f91d0b1cc4ce4e3aea88f427034f078e8b857",  # 22 + linkKeysDigest, linkRefsDigest, linksJoinPending (links between records of different connectors)
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {

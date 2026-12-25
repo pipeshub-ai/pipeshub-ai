@@ -486,6 +486,11 @@ record_schema = {
             "purgeLastFailedAt": {"type": ["number", "null"]},
             # The source id a trashed record gave up when a live record moved onto it.
             "trashedExternalRecordId": {"type": ["string", "null"]},
+            # Link keys (internal; never returned by the API): digests of where the record lives and what it refers
+            # to, and the flag a key probe that could not finish inline sets on the record its referrers point at.
+            "linkKeysDigest": {"type": ["string", "null"]},
+            "linkRefsDigest": {"type": ["string", "null"]},
+            "linksJoinPending": {"type": ["boolean", "null"]},
             # When a restore brought the record back; see RESTORED_AT_FIELD.
             "restoredAtTimestamp": {"type": ["number", "null"]},
             "processingStartedAt": {"type": ["number", "null"]},
@@ -700,7 +705,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 22
+RECORD_SCHEMA_GENERATION = 23
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 

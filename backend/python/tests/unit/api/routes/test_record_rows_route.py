@@ -320,6 +320,20 @@ def test_a_crowd_under_a_granted_container_changes_neither_kind_nor_time_of_a_fa
         assert_at_the_deadline(small_deadline, elapsed, offset, what)
 
 
+def test_every_store_read_ends_on_the_store_at_the_deadline() -> None:
+    """Each read of a rows answer carries the time left before the route's deadline as its server-side limit, so a
+    read the route stopped waiting for does not run on: the demo-app, user, app, reach, copies, check and projection reads
+    alike."""
+    graph = RowsGraph(WORLD)
+    response = _post(_client(graph), "session", {"groupBy": ["connector"]})
+    assert response.status_code == 200
+    names = {name for name, _ in graph.calls}
+    assert {"record_filter_readable", "get_vrid_copies", "check_access_rows", "get_records_by_record_ids", "get_org_apps",
+            "get_user_by_user_id"} <= names, names
+    limits = [kw["store_limit"] for _, kw in graph.calls]
+    assert all(limit is not None and 0 < limit <= route.DEADLINE_SECONDS for limit in limits), graph.calls
+
+
 def test_an_unknown_user_reads_nothing_and_no_store_is_asked_for_their_records() -> None:
     graph = RowsGraph(WORLD)
     users = _users(graph)

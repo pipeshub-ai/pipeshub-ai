@@ -5401,7 +5401,8 @@
           "applies": "此更改会在 30 秒内应用于搜索。",
           "blocker": {
             "serving_off": "此部署已关闭更快的搜索。",
-            "store_unsupported": "此部署的向量存储不支持更快的搜索。"
+            "store_unsupported": "此部署的向量存储不支持更快的搜索。",
+            "switch_again": "更快的搜索尚未重新开启。请先切换到经典检查，再切换回更快的搜索。"
           },
           "saveError": "无法更改此设置。请重试。"
         },

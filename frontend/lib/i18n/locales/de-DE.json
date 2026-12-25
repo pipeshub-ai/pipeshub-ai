@@ -5326,7 +5326,8 @@
           "applies": "Diese Änderung wirkt sich innerhalb von 30 Sekunden auf die Suche aus.",
           "blocker": {
             "serving_off": "Die schnellere Suche ist für diese Bereitstellung ausgeschaltet.",
-            "store_unsupported": "Der Vektorspeicher dieser Bereitstellung unterstützt die schnellere Suche nicht."
+            "store_unsupported": "Der Vektorspeicher dieser Bereitstellung unterstützt die schnellere Suche nicht.",
+            "switch_again": "Die schnellere Suche wurde nicht neu eingeschaltet. Wechseln Sie zur klassischen Prüfung und dann zurück zur schnelleren Suche."
           },
           "saveError": "Diese Einstellung konnte nicht geändert werden. Versuchen Sie es erneut."
         },
