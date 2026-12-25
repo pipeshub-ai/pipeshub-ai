@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.routes import knowledge_publications as routes
+from app.harness.knowledge.directory import GraphPublicationDirectory
 from app.harness.knowledge.service import Caller, Container, KnowledgePublications
 from harness_core.knowledge.memory import InMemoryPublicationDirectory
 
@@ -166,3 +167,16 @@ def test_rt3_flag_off_every_route_is_404(client: TestClient, directory: InMemory
 
 def test_rt_unauthenticated_is_401(client: TestClient) -> None:
     assert client.post("/api/v1/knowledge/publications", json=BODY).status_code in (401, 403)
+
+
+def test_a_failed_read_of_the_list_is_503_not_an_empty_list(client: TestClient) -> None:
+    graph = SimpleNamespace(get_nodes_by_filters=AsyncMock(side_effect=ConnectionError("graph unavailable")))
+    with patch.object(routes, "KnowledgePublications", lambda *_: _Publications(GraphPublicationDirectory(graph))):  # type: ignore[arg-type]
+        answer = client.get(
+            "/api/v1/knowledge/publications",
+            params={"containerKind": "kb", "containerId": "kb-hr"},
+            headers={"x-test-user": "owner"},
+        )
+    assert answer.status_code == 503
+    assert answer.json()["detail"]["code"] == "publications_unavailable"
+    assert "graph unavailable" not in answer.text

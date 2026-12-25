@@ -192,3 +192,30 @@ async def test_rb_a_failed_user_read_raises_rather_than_reading_as_no_access() -
     gate = RecordReadGate(UserReadFails(access={(READER, "r1")}), ORG, READER, publications=OffPublications())  # type: ignore[arg-type]
     with pytest.raises(ConnectionError):
         await gate.decide_many(["r1"])
+
+
+def _failing_principal(service: KnowledgePublications) -> None:
+    async def principal(user_id: str | None, org_id: str) -> None:
+        raise ConnectionError("graph unavailable")
+
+    service.principal = principal  # type: ignore[method-assign]
+
+
+async def test_rb_unread_publications_leave_the_readers_own_records_and_open_no_other() -> None:
+    graph = CountingGraph(access={(READER, "mine")})
+    service = _publications(graph, {KB: {"shared"}})
+    await _publish(service, KB, {READER}, "full", pid="p1")
+    _failing_principal(service)
+    gate = RecordReadGate(graph, ORG, READER, publications=service)  # type: ignore[arg-type]
+    assert await gate.decide_many(["mine", "shared"]) == {"mine": "own", "shared": "denied"}
+    # Nothing of their own among the ids: the read failed, which is not "you may not see it".
+    with pytest.raises(ConnectionError):
+        await gate.decide_many(["shared"])
+
+
+async def test_rb_unread_publications_never_open_the_creators_records_to_the_caller() -> None:
+    graph = CountingGraph(access={(CREATOR, "both"), (CREATOR, "creators"), (CALLER, "both")})
+    service = _publications(graph, {})
+    _failing_principal(service)
+    gate = RecordReadGate(graph, ORG, CREATOR, caller_user_id=CALLER, publications=service)  # type: ignore[arg-type]
+    assert await gate.decide_many(["both", "creators"]) == {"both": "own", "creators": "denied"}

@@ -365,14 +365,27 @@ class KnowledgePublications:
     ) -> dict[str, ReadGrant]:
         """``read_decisions`` with the publication that decided each (H4: a record served through it carries it).
         The principal, its live publications and each one's container records are read once for all of them, not
-        once per record."""
+        once per record. When the publications cannot be read, the reader's own records stay readable and the others
+        are denied; with none of their own among the ids, the failure is raised."""
         grants: dict[str, ReadGrant] = {rid: ReadGrant("own") for rid in record_ids if rid in own}
         rest = [rid for rid in record_ids if rid not in own]
         if not rest:
             return grants
+        try:
+            return grants | await self._published_grants(user_id, org_id, rest)
+        except Exception as error:
+            if not grants:
+                raise
+            logger.warning(
+                "publications.read_failed orgId=%s errorType=%s choice=own_access_only", org_id, type(error).__name__
+            )
+            return grants | {rid: ReadGrant("denied") for rid in rest}
+
+    async def _published_grants(self, user_id: str | None, org_id: str, rest: list[str]) -> dict[str, ReadGrant]:
+        """The decision of each record the reader holds no access of their own to."""
         principal = await self.principal(user_id, org_id)
         if principal is None:
-            return grants | {rid: ReadGrant("denied") for rid in rest}
+            return {rid: ReadGrant("denied") for rid in rest}
         held: list[tuple[Publication, frozenset[str]]] = []
         for publication in await self.admitting(principal):
             container = await self.container(org_id, publication.container_id)
@@ -380,10 +393,12 @@ class KnowledgePublications:
                 records = await self.published_records(org_id, publication, container, MAX_PUBLISHED_RECORDS)
                 held.append((publication, frozenset(records.values())))
         now = self._now()
-        for rid in rest:
-            covering = [publication for publication, records in held if rid in records]
-            grants[rid] = grant_read(own=False, covering=covering, principal=principal, now_ms=now)
-        return grants
+        return {
+            rid: grant_read(
+                own=False, covering=[p for p, records in held if rid in records], principal=principal, now_ms=now
+            )
+            for rid in rest
+        }
 
     async def readable_through(self, principal: Principal, sources: list[tuple[str, str]]) -> set[tuple[str, str]]:
         """The ``(record_id, publication_id)`` pairs a label or citation names that the publication still discloses
