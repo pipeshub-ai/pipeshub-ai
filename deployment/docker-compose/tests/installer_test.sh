@@ -5492,6 +5492,11 @@ PY
     sh -c "${script//\/run\/secrets\/local_llm_api_key/$work/key}" llama-server 2>&1 | sed -n 1p
   }
   script="${script//exec \/app\/llama-server/echo started}"
+  # The swap watch runs in the background for the server's lifetime and holds the output pipe open, so the pipe
+  # below would never end: run its loop zero times here. Checked first, so a changed watch fails rather than hangs.
+  [[ "$script" == *"while sleep 300; do"* ]] && pass "the entrypoint's swap watch is found" \
+    || fail "the entrypoint's swap watch is found"
+  script="${script//while sleep 300; do/while false; do}"
   check_exact "a generated key starts the server" "$(starts '0123456789abcdef0123456789abcdef\n')" "started"
   check_exact "a key without a newline starts it" "$(starts 'k3y')" "started"
   check_exact "a key after a comment and a blank line starts it" "$(starts '# rotated\n\nk3y\n')" "started"
