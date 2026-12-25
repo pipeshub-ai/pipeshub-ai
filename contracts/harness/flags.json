@@ -1455,7 +1455,11 @@
               "values-local.yaml": "majority",
               "values-cloud.yaml": "majority",
               "values-eks.yaml": "majority",
-              "values-eks.yaml + values-eks-single-az.yaml": "majority"
+              "values-eks.yaml + values-eks-single-az.yaml": "majority",
+              "values-aks.yaml": "majority",
+              "values-gke.yaml": "majority",
+              "values-k3s.yaml": "majority",
+              "values-openshift.yaml": "arbiter"
             }
           }
         },

@@ -3,13 +3,17 @@ import { randomUUID } from 'crypto';
 import { activeOrgIds } from '../../../libs/repositories/agent-harness/active-orgs';
 import { createLeaderLease } from '../../../libs/repositories/agent-harness/leader-lease';
 import { createPartRegistry } from '../../../libs/repositories/agent-harness/memory-parts';
+import { createMemoryIndexFeed } from '../../../libs/repositories/agent-harness/memory-index-feed';
+import { getOutboxRepository } from '../../../libs/repositories/outbox';
+import { IndexedPartIngestion } from '../application/memory-index/indexed-part-ingestion';
+import { MemoryIndexAuthority } from '../application/memory-index/memory-index-authority';
+import { MemoryIndexMarks } from '../application/memory-index/memory-index-marks';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getOrgRepository } from '../../../libs/repositories/org';
 import { getUserRepository } from '../../../libs/repositories/user';
 import type { UserRepository } from '../../../libs/repositories/user/types';
 import { silentHarnessLogger } from '../application/harness-log';
 import { PartChangeConsumer } from '../application/memory-parts/part-change-consumer';
-import { PartIngestion } from '../application/memory-parts/part-ingestion';
 import { PartReconciler } from '../application/memory-parts/part-reconciler';
 import { ChatNodeReconciler } from '../application/memory-parts/chat-node-reconciler';
 import { chatMemoryAllowance } from '../application/chat-records';
@@ -34,10 +38,18 @@ export const erasedAuthorsVia =
     return new Set(people.filter((id) => !live.has(id)));
   };
 
-/** The parts layer's background work: the change consumer and the hourly reconciler. Started with the harness. */
+/** The memory index's marks over the deployment's feed and outbox (MEM-V2 V1.3). */
+export const createMemoryIndexMarks = (): MemoryIndexMarks =>
+  new MemoryIndexMarks(createMemoryIndexFeed(), getOutboxRepository());
+
+/**
+ * The parts layer's background work (the change consumer and the hourly reconciler, started with the harness) and the
+ * memory index's authority, read by the projector through the worker-only routes.
+ */
 export interface MemoryPartServices {
   consumer: PartChangeConsumer;
   reconciler: PartReconciler;
+  index: MemoryIndexAuthority;
 }
 
 export const bindMemoryParts: HarnessBinder = ({
@@ -53,10 +65,13 @@ export const bindMemoryParts: HarnessBinder = ({
     .toDynamicValue(() => {
       const registry = createPartRegistry();
       const conversations = getConversationRepository();
-      const ingestion = new PartIngestion(
+      const feed = createMemoryIndexFeed();
+      const erasedAuthors = erasedAuthorsVia(getUserRepository);
+      const ingestion = new IndexedPartIngestion(
         conversations,
         registry,
-        erasedAuthorsVia(getUserRepository),
+        erasedAuthors,
+        new MemoryIndexMarks(feed, getOutboxRepository()),
       );
       const log = logger ?? silentHarnessLogger;
       const chatNodes =
@@ -93,6 +108,12 @@ export const bindMemoryParts: HarnessBinder = ({
           holderId: `${hostname()}:${String(process.pid)}:${randomUUID()}`,
           logger: log,
           ...(chatNodes !== undefined ? { chatNodes } : {}),
+        }),
+        index: new MemoryIndexAuthority({
+          registry,
+          conversations,
+          feed,
+          erasedAuthors,
         }),
       };
     })

@@ -825,11 +825,14 @@ class Record(StampedOnce):
 
         if self.edition_fields:
             # Imported here: that module imports this one.
-            from app.connectors.core.base.source_metadata import source_metadata
+            from app.connectors.core.base.source_metadata import (
+                shown_edition_fields,
+                source_metadata,
+            )
 
             # Each on one line here too: the values are the source's words, and a line break in one would start a header line.
             # NEL as well, which ``str.splitlines`` breaks a line on.
-            reader_lines = source_metadata().context_lines(self.edition_fields)
+            reader_lines = source_metadata().context_lines(shown_edition_fields(self.edition_fields, self.org_id))
             lines.extend(one_line(line).replace("\x85", "\\x85") for line in reader_lines)
 
         if self.semantic_metadata:
