@@ -35,6 +35,7 @@ from app.services.vector_db.strategy import QueryContext, RecordContext
 from app.utils import user_errors
 from app.utils.logger import log_record_fields
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
+from tests.support.log_capture import assert_not_logged, failure_line, logged_line
 from tests.unit.services.vector_db.test_collection_registry import _make_config_service
 
 ORG = "org-1"
@@ -270,10 +271,9 @@ async def _heal(registry, model: str = M3) -> list[str]:
     return (await registry.heal_unnamed_entries(_Embedder(model), model, org_ids=[ORG], multimodal=False)).healed
 
 
-def _line(caplog, event: str) -> dict:
-    lines = [r for r in caplog.records if r.getMessage() == event]
-    assert len(lines) == 1, [r.getMessage() for r in caplog.records]
-    return log_record_fields(lines[0])
+def _line(caplog, event: str, level: int = logging.WARNING) -> dict:
+    """The fields of the one ``event`` line at ``level``."""
+    return log_record_fields(logged_line(caplog.records, level, event))
 
 
 class TestHeal:
@@ -290,7 +290,7 @@ class TestHeal:
         assert await _heal(registry) == ["records"]
 
         assert await _stored_model(registry) == M3
-        assert _line(caplog, "vector.manifest_heal.healed")["model"] == M3
+        assert _line(caplog, "vector.manifest_heal.healed", logging.INFO)["model"] == M3
         assert await registry.resolve_for_query(QueryContext(org_id=ORG, embedding_model=M3)) == ["records"]
 
     @pytest.mark.parametrize(
@@ -325,7 +325,7 @@ class TestHeal:
         registry = await _registry([_point(i, M3) for i in range(100)])
         registry.manifest_store.config_service.list_keys_in_directory.side_effect = ConnectionError("KV store down")
         assert await _heal(registry) == []
-        assert _line(caplog, "vector.manifest_heal.skipped")["outcome"] == "failure"
+        failure_line(caplog.records, "vector.manifest_heal.skipped", "unavailable", logging.WARNING, "KV store down")
 
     async def test_a_model_recorded_while_the_heal_ran_is_never_replaced(self) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)])
@@ -375,7 +375,7 @@ class TestHeal:
         store._read = the_other_replica_wins
         assert await _heal(registry) == ["records"]
         store._read = read
-        assert not [r for r in caplog.records if r.getMessage() == "vector.manifest_heal.refused"]
+        assert_not_logged(caplog.records, "vector.manifest_heal.refused")
 
     async def test_an_epoch_bound_to_another_model_during_the_scan_is_seen(self, caplog) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)])
@@ -395,8 +395,7 @@ class TestHeal:
         registry = await _registry([_point(i, M3) for i in range(100)])
         registry._vector_db_service.scroll_with_vectors = AsyncMock(side_effect=VectorsNotFetchable("too many matches"))
         assert await _heal(registry) == []
-        line = [r for r in caplog.records if r.getMessage() == "vector.manifest_heal.refused"]
-        assert line[0].levelno == logging.WARNING and log_record_fields(line[0])["reason"] == "vectors_not_fetchable"
+        assert _line(caplog, "vector.manifest_heal.refused")["reason"] == "vectors_not_fetchable"
 
     async def test_no_org_to_scan_is_a_refusal_not_an_empty_index(self, caplog) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)])
@@ -418,7 +417,10 @@ class TestHeal:
         registry._vector_db_service.scroll = AsyncMock(side_effect=ConnectionError("the vector store did not answer"))
         assert await _heal(registry) == []
         assert await _stored_model(registry) is None
-        assert _line(caplog, "vector.manifest_heal.skipped")["collection"] == "records"
+        fields = failure_line(
+            caplog.records, "vector.manifest_heal.skipped", "unavailable", logging.WARNING, "the vector store did not answer",
+        )
+        assert fields["collection"] == "records"
 
     async def test_an_entry_that_names_a_model_is_left_alone(self) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)], model=LARGE)
@@ -430,7 +432,7 @@ class TestHeal:
         registry = await _registry([])
         assert await _heal(registry) == []
         assert await _stored_model(registry) is None
-        assert _line(caplog, "vector.manifest_heal.empty")["collection"] == "records"
+        assert _line(caplog, "vector.manifest_heal.empty", logging.DEBUG)["collection"] == "records"
 
 
 class TestHealAtStartup:
@@ -623,7 +625,7 @@ class TestRepairCommand:
         registry = await _registry([_point(i, M3) for i in range(100)])
         code, shown = await _repair(registry, model="bge-m3")
         assert code == 0 and await _stored_model(registry) == M3 and "written" in shown
-        assert _line(caplog, "vector.manifest_repair.applied")["forced"] is False
+        assert _line(caplog, "vector.manifest_repair.applied", logging.INFO)["forced"] is False
 
     @pytest.mark.parametrize("model", [LARGE, M3], ids=["another model than configured", "probe fails"])
     async def test_apply_refuses_without_a_pass_for_the_configured_model(self, caplog, model) -> None:
@@ -649,8 +651,7 @@ class TestRepairCommand:
         registry = await _registry([_point(i, LARGE if i % 4 == 0 else M3) for i in range(100)])
         code, shown = await _repair(registry, model=M3, force=True)
         assert code == 0 and await _stored_model(registry) == M3 and "(forced)" in shown
-        line = [r for r in caplog.records if r.getMessage() == "vector.manifest_repair.applied"]
-        assert line[0].levelno == logging.WARNING and log_record_fields(line[0])["forced"] is True
+        assert _line(caplog, "vector.manifest_repair.applied")["forced"] is True  # at WARNING
 
     async def test_a_failed_probe_says_what_to_do(self) -> None:
         registry = await _registry([_point(i, LARGE) for i in range(100)])
