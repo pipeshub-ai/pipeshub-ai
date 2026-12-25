@@ -193,3 +193,18 @@ async def test_a_member_with_no_readable_record_is_not_named_through_a_person_of
 async def test_the_one_reachable_namesake_is_found_among_more_than_twenty(world) -> None:
     text = await _ask(world, "Common Name")
     assert "Doc common" in text and "(not a member)" in text
+
+
+async def test_with_emails_hidden_a_members_email_is_no_match_key(world) -> None:
+    provider, org = world["state"]["graph_provider"], world["state"]["org_id"]
+    assert {u["id"] for u in await provider.find_users(org, "mia@acme.test")} == {f"{org}-mia"}
+    assert await provider.find_users(org, "mia@acme.test", match_email=False) == []
+    # The name still matches; the same-email nodes still come back together.
+    assert {u["id"] for u in await provider.find_users(org, "Mia Member", match_email=False)} == {f"{org}-mia"}
+
+
+async def test_with_emails_hidden_a_member_is_named_without_their_email(world, monkeypatch) -> None:
+    monkeypatch.setenv("HIDE_EMAIL", "true")
+    text = await _ask(world, "Mia Member")
+    assert text.startswith("Records linked to Mia Member ") and "@" not in text
+

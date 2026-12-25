@@ -7,6 +7,7 @@ import {
   FileProcessingType,
   FileRejectionReason,
 } from '../../../../src/libs/middlewares/file_processor/fp.constant'
+import { extensionToMimeType } from '../../../../src/modules/storage/mimetypes/mimetypes'
 import { Logger } from '../../../../src/libs/services/logger.service'
 
 // ---------------------------------------------------------------------------
@@ -657,6 +658,37 @@ describe('FileProcessorService - partial upload content signature check', () => 
     expect(next.firstCall.args).to.have.length(0)
     return req
   }
+
+  it('checks a macro-enabled or template Office file like the plain one', () => {
+    const service = new FileProcessorService(createPartialConfig({
+      allowedExtensions: Object.keys(extensionToMimeType),
+      allowedMimeTypes: Object.values(extensionToMimeType),
+      resolveMimeType: (ext: string) => extensionToMimeType[ext],
+      checkContent: true,
+    }))
+    const zip = Buffer.from('504b030414000600', 'hex')
+    const withPassword = Buffer.concat([
+      Buffer.from('d0cf11e0a1b11ae1', 'hex'),
+      Buffer.from('EncryptedPackage', 'utf16le'),
+    ])
+    for (const ext of ['pptm', 'xlsm', 'docm', 'potx', 'dotx']) {
+      const type = extensionToMimeType[ext] as string
+      const files = [
+        file(`good.${ext}`, zip, type.toLowerCase()),
+        // indexing tells the person that it needs the password
+        file(`locked.${ext}`, withPassword, type.toLowerCase()),
+        file(`script.${ext}`, PHP, type.toLowerCase()),
+        file(`old.${ext}`, Buffer.from('d0cf11e0a1b11ae1', 'hex'), 'application/octet-stream'),
+      ]
+      const req = createMockRequest({ files })
+      void service.processFiles()(req, createMockResponse(), createMockNext())
+      expect(req.body.fileBuffers.map((f: any) => [f.originalname, f.mimetype])).to.deep.equal([
+        [`good.${ext}`, type],
+        [`locked.${ext}`, type],
+      ])
+      expect(req.body.rejectedFiles.map((f: any) => f.originalname)).to.deep.equal([`script.${ext}`, `old.${ext}`])
+    }
+  })
 
   it('keeps files whose bytes match their type, and files of types with no signature', () => {
     const req = run([

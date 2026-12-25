@@ -102,6 +102,7 @@ import EnterpriseSemanticSearch from '../../../../src/modules/enterprise_search/
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { CitationVerificationModel } from '../../../../src/modules/enterprise_search/schema/citation.verification.schema'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
+import { getUserRepository } from '../../../../src/libs/repositories/user'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
@@ -1596,6 +1597,19 @@ describe('Enterprise Search Controller', () => {
           ],
         },
       ])
+      // Who attached a cited file is read from all of the chat's messages.
+      sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves([
+        { messageType: 'user_query', senderId: VALID_OID, attachments: [{ recordId: 'att-chip' }], citations: [] },
+        {
+          messageType: 'bot_response',
+          requestedBy: VALID_OID,
+          attachments: [],
+          citations: [
+            { citationId: { metadata: { recordId: 'att-cite', connector: 'ATTACHMENTS' } } },
+            { citationId: { metadata: { recordId: 'kb-doc', connector: 'KNOWLEDGE_BASE' } } },
+          ],
+        },
+      ])
       stubUsersFindForSharedBy()
 
       useConversationExtensions({ acl: testAcl })
@@ -1647,13 +1661,15 @@ describe('Enterprise Search Controller', () => {
       sinon.stub(ChatSession, 'findOne').returns(findOneChain as any)
       restoreIfStubbed(ChatSessionMessage, 'countDocuments')
       sinon.stub(ChatSessionMessage, 'countDocuments').resolves(40)
-      stubGetMessages(ChatSessionMessage, [
+      const messages = [
         {
           messageType: 'user_query',
           content: 'old ss',
           attachments: [{ recordId: 'att-old' }],
         },
-      ])
+      ]
+      stubGetMessages(ChatSessionMessage, messages)
+      sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves(messages)
       stubUsersFindForSharedBy()
 
       useConversationExtensions({ acl: testAcl })
@@ -3360,6 +3376,27 @@ describe('Enterprise Search Controller', () => {
       expect(response).to.not.have.property('searchId')
       expect(response.searchResponse.searchResults).to.have.length(1)
       expect(response.searchResponse.records[0]).to.include({ _key: 'r1' })
+    })
+
+    it('saves no history for a name-only answer storage left incomplete: the saved copy would keep neither', async () => {
+      const handler = search(createMockAppConfig())
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: {
+          searchResults: [], records: [], status: 'success', storageIncomplete: true,
+          unindexedMatches: [{ recordId: 'r1', recordName: 'Runbook' }],
+        },
+      } as any)
+      const saveStub = sinon.stub(EnterpriseSemanticSearch.prototype, 'save')
+      const res = createMockResponse()
+      await handler(
+        createMockRequest({ body: { query: 'q', limit: 10 }, user: { userId: VALID_OID, orgId: VALID_OID2 } }),
+        res, createMockNext(),
+      )
+      expect(saveStub.called).to.be.false
+      const response = res.json.firstCall.args[0]
+      expect(response).to.not.have.property('searchId')
+      expect(response.searchResponse.unindexedMatches).to.have.length(1)
     })
 
     it('forwards the date bounds a caller set, and only those', async () => {
@@ -15732,26 +15769,125 @@ describe('Enterprise Search Controller', () => {
     })
   })
 
+
+  // The run's measurement frames (`includeRetrievalContext`) carry per-call cache counts: each legacy chat controller sends
+  // the flag to the AI backend for an admin (stored role) and drops a member's.
+  describe('measurement frames on the legacy chat controllers', () => {
+
+    const asStored = (role: 'admin' | 'member') =>
+      sinon.stub(getUserRepository(), 'getRoleSnapshot').resolves({ role, kind: 'person' } as never)
+    const person = () => ({ userId: new mongoose.Types.ObjectId(VALID_OID), orgId: new mongoose.Types.ObjectId(VALID_OID2) })
+
+    const nonStreaming = async (): Promise<any> => {
+      const handler = createConversation(createMockAppConfig(), turnDeps())
+      const mockDoc = createMockConversationDoc({ messages: [{ messageType: 'user_query', content: 'hello' }] })
+      mockDoc.save.resolves(mockDoc)
+      mockDoc.toObject.returns({ _id: mockDoc._id, title: 'hello', messages: [] })
+      sinon.stub(ChatSession.prototype, 'save').resolves(mockDoc)
+      stubAppendMessages()
+      let captured: any
+      sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: any) {
+        captured = JSON.parse(this.body)
+        return Promise.resolve({ statusCode: 200, data: { answer: 'a', citations: [], followUpQuestions: [] } } as any)
+      })
+      await handler(createMockRequest({ body: { query: 'hello', includeRetrievalContext: true }, user: person() }), createMockResponse(), createMockNext())
+      return captured
+    }
+
+    const firstSend = async (): Promise<any> => {
+      const handler = streamChat(createMockAppConfig(), turnDeps())
+      sinon.stub(ChatSession.prototype, 'save').resolves(createMockConversationDoc({ messages: [{ messageType: 'user_query', content: 'hello' }] }))
+      const stream = createMockStream()
+      let captured: any
+      let requested!: () => void
+      const asked = new Promise<void>((resolve) => { requested = resolve })
+      sinon.stub(AIServiceCommand.prototype, 'executeStream').callsFake(function (this: any) {
+        captured = JSON.parse(this.body)
+        requested()
+        return Promise.resolve(stream) as any
+      })
+      const res = createMockResponse()
+      res.flush = sinon.stub()
+      void handler(createMockRequest({ body: { query: 'hello', includeRetrievalContext: true }, user: person() }), res)
+      await asked
+      stream.emit('end')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      return captured
+    }
+
+    const followUp = async (): Promise<any> => {
+      const handler = addMessageStream(createMockAppConfig(), turnDeps())
+      const mockDoc = createMockConversationDoc({
+        messages: [{ messageType: 'user_query', content: 'prev' }, { messageType: 'bot_response', content: 'resp' }],
+        modelInfo: {},
+      })
+      mockDoc.messages = [...mockDoc.messages]
+      sinon.stub(ChatSession, 'findOne').returns({ then: (resolve: any) => resolve(mockDoc) } as any)
+      const stream = createMockStream()
+      let captured: any
+      let requested!: () => void
+      const asked = new Promise<void>((resolve) => { requested = resolve })
+      sinon.stub(AIServiceCommand.prototype, 'executeStream').callsFake(function (this: any) {
+        captured = JSON.parse(this.body)
+        requested()
+        return Promise.resolve(stream) as any
+      })
+      const res = createMockResponse()
+      res.flush = sinon.stub()
+      void handler(createMockRequest({ params: { conversationId: VALID_OID }, body: { query: 'follow up', includeRetrievalContext: true }, user: person() }), res)
+      await asked
+      stream.emit('end')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      return captured
+    }
+
+    for (const [name, send] of [['non-streaming chat', nonStreaming], ['first send (stream)', firstSend], ['follow-up (stream)', followUp]] as const) {
+      it(`${name}: drops a member's flag`, async () => {
+        asStored('member')
+        const body = await send()
+        expect(body, 'the AI backend was called').to.be.an('object')
+        expect(body).to.not.have.property('includeRetrievalContext')
+      })
+
+      it(`${name}: sends an admin's flag`, async () => {
+        asStored('admin')
+        expect((await send()).includeRetrievalContext).to.equal(true)
+      })
+
+      it(`${name}: still answers, without the flag, when the role cannot be read`, async () => {
+        sinon.stub(getUserRepository(), 'getRoleSnapshot').rejects(new Error('store down'))
+        const body = await send()
+        expect(body, 'the AI backend was called').to.be.an('object')
+        expect(body).to.not.have.property('includeRetrievalContext')
+      })
+    }
+  })
 })
 
 describe('assignRetrievalContextToPayload', () => {
-  it('forwards the flag when true', () => {
+  it('forwards the flag when true for a caller who may have it', () => {
     const payload: Record<string, unknown> = {}
-    assignRetrievalContextToPayload(payload, { includeRetrievalContext: true })
+    assignRetrievalContextToPayload(payload, { includeRetrievalContext: true }, true)
     expect(payload.includeRetrievalContext).to.equal(true)
+  })
+
+  it("drops a member's flag", () => {
+    const payload: Record<string, unknown> = {}
+    assignRetrievalContextToPayload(payload, { includeRetrievalContext: true }, false)
+    expect(payload).to.not.have.property('includeRetrievalContext')
   })
 
   it('omits the key entirely when absent or false', () => {
     for (const body of [{}, { includeRetrievalContext: false }]) {
       const payload: Record<string, unknown> = {}
-      assignRetrievalContextToPayload(payload, body)
+      assignRetrievalContextToPayload(payload, body, true)
       expect(payload).to.not.have.property('includeRetrievalContext')
     }
   })
 
   it('ignores non-boolean truthy values', () => {
     const payload: Record<string, unknown> = {}
-    assignRetrievalContextToPayload(payload, { includeRetrievalContext: 'yes' })
+    assignRetrievalContextToPayload(payload, { includeRetrievalContext: 'yes' }, true)
     expect(payload).to.not.have.property('includeRetrievalContext')
   })
 
