@@ -331,3 +331,20 @@ async def test_a_stamp_in_a_skipped_org_clears_its_wait(arango) -> None:
 
 async def test_many_orgs_beside_a_skipped_org_cost_no_store_wide_read(arango, monkeypatch) -> None:
     await world_of.many_orgs_beside_a_skipped_org_cost_no_store_wide_read(arango, LOG, monkeypatch, lambda org: _strip_scope(arango, org))
+
+
+async def test_the_backfill_bumps_the_record_of_each_code_file_it_fills(arango, monkeypatch) -> None:
+    # the code file is the record's type row: its write bumps the record, as every type-row write does
+    from app.services.graph_db import attr_rev
+
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+    await arango.http_client.ensure_computed_values(CollectionNames.RECORDS.value, attr_rev.ATTR_REV_COMPUTED_VALUES)
+    org, connector = _new_org()
+    with for_org(org, job="code-path-scope-test"):
+        world = await world_of.write_world(arango, org, connector, 2)
+    await _strip_scope(arango, org)
+    revs = {d["_key"]: d.get("attrRev") for d in await arango.get_nodes_by_field_in("records", "_key", world["records"], raise_on_error=True)}
+    with for_org(org, job="code-path-scope-test"):
+        assert await arango.backfill_code_path_scope(org_id=org, cursor=None) > 0
+    after = {d["_key"]: d.get("attrRev") for d in await arango.get_nodes_by_field_in("records", "_key", world["records"], raise_on_error=True)}
+    assert {k: after[k] - revs[k] for k in revs} == dict.fromkeys(revs, 1)

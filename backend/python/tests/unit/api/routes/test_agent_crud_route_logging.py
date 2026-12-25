@@ -504,6 +504,7 @@ def test_a_service_agents_credentials_that_cannot_be_removed_leave_the_delete_do
 
 def test_a_knowledge_limit_that_cannot_be_sized_does_not_block_the_create(graph: InMemoryGraph, caplog) -> None:
     graph.add_apps("c1")
+    graph.let_open("alice", "r1")
     graph.get_selection_nodes = AsyncMock(side_effect=ConnectionError(SENTINEL))
 
     response = _client(graph).post(f"{BASE}/create", headers=as_user("alice"), json={

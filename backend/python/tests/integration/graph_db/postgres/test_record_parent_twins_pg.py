@@ -138,3 +138,10 @@ async def test_a_source_name_that_is_not_the_apps_keeps_no_link(stores, org, sha
 async def test_a_record_group_written_back_keeps_a_missing_source_name(stores, org) -> None:
     with _in(org):
         await twins.case_group_write_back_keeps_the_source_name(*stores, org)
+
+
+# The census: no surface that answers record documents names a container the reader cannot open.
+@pytest.mark.parametrize("shape", [*SHAPES, *sorted(twins.EXTRA_SHAPES)])
+async def test_no_surface_names_a_container_the_reader_cannot_open(stores, org, shape: str) -> None:
+    with _in(org):
+        await twins.case_census(*stores, org, shape)

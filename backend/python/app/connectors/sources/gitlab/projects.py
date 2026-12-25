@@ -88,6 +88,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
         if not projects:
             self.logger.warning("No projects to sync after applying filters")
             return
+        self.c.progress.set_units("project", 0, len(projects))
         incomplete: list[str] = []
         for project in projects:
             project_id: int = project.id
@@ -130,6 +131,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                         step_name, project_id, project_path, e,
                     )
                     self.c.note_sync_problem(f"{step_name} of project {project_path}: {e}")
+            self.c.progress.advance_units("project")
             if len(self.c.sync_problems) > problems_before:
                 incomplete.append(project_path)
         self.c.run_state.raise_if_rejected()

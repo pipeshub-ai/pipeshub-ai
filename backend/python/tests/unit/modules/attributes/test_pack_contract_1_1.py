@@ -23,6 +23,7 @@ from app.modules.record_index.relations import (
     UnknownRelation,
     resolve_relation,
 )
+from tests.support.log_capture import failure_line, logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -80,7 +81,7 @@ def test_a_1_0_bare_key_still_loads_and_one_that_names_a_core_key_yields_to_the_
         keys = [a.key for a in registry.attributes("org")]
         registry.attributes("org")
     assert keys == ["*/severity", "*/matter_phase", "*/legacy.own"]
-    assert caplog.text.count("is a core key") == 1
+    logged_line(caplog.records, logging.WARNING, "*/severity", "is a core key")
 
 
 def test_a_pack_key_that_names_a_core_key_is_answered_with_the_core_definition_once() -> None:
@@ -152,3 +153,50 @@ def test_the_core_runs_a_pack_relation_through_the_view_and_cuts_what_the_asker_
         asyncio.run(resolve_relation(registry, "support.none", ["case-1"], view))
     with pytest.raises(ValueError, match="at most"):
         asyncio.run(resolve_relation(registry, "support.linked", ["x"] * (MAX_RELATION_INPUT + 1), view))
+
+
+class _Raising:
+    async def resolve(self, record_ids: Sequence[str], graph: object) -> set[str]:
+        raise RuntimeError("pack bug")
+
+
+class _Unreachable:
+    async def resolve(self, record_ids: Sequence[str], graph: object) -> set[str]:
+        raise ConnectionError("pack backend down")
+
+
+def test_a_resolver_failure_is_one_text_free_failure_line_of_its_class(caplog: pytest.LogCaptureFixture) -> None:
+    registry = packs.PackRegistry()
+    registry.register(_Pack("support", [], resolver=_Unreachable()))  # type: ignore[arg-type]
+    view = AccessCheckedGraphView(_Reader({"case-1": {"bug-7"}}), _admit({"case-1", "bug-7"}))
+    with caplog.at_level(logging.DEBUG):
+        assert asyncio.run(resolve_relation(registry, "support.linked", ["case-1"], view)) == set()
+    failure_line(caplog.records, "pack_relation.failed", "unavailable", logging.WARNING, "pack backend down",
+                 handler="resolve_relation")
+
+
+class _Walks:
+    async def resolve(self, record_ids: Sequence[str], graph: object) -> set[str]:
+        try:
+            await graph.linked(record_ids)  # type: ignore[attr-defined]
+        except Exception:
+            return set()
+        return {"never"}
+
+
+class _ReaderDown:
+    async def linked(self, record_ids: Sequence[str], relations: Sequence[str]) -> Mapping[str, frozenset[str]]:
+        raise ConnectionError("graph down")
+
+
+def test_a_resolver_that_raises_contributes_nothing_and_an_outage_of_the_view_is_still_raised() -> None:
+    registry = packs.PackRegistry()
+    registry.register(_Pack("support", [], resolver=_Raising()))  # type: ignore[arg-type]
+    view = AccessCheckedGraphView(_Reader({"case-1": {"bug-7"}}), _admit({"case-1", "bug-7"}))
+    assert asyncio.run(resolve_relation(registry, "support.linked", ["case-1"], view)) == set()
+    # a resolver that swallows the view's outage cannot make it read as no related records
+    walking = packs.PackRegistry()
+    walking.register(_Pack("support", [], resolver=_Walks()))  # type: ignore[arg-type]
+    down = AccessCheckedGraphView(_ReaderDown(), _admit({"case-1"}))  # type: ignore[arg-type]
+    with pytest.raises(ConnectionError):
+        asyncio.run(resolve_relation(walking, "support.linked", ["case-1"], down))

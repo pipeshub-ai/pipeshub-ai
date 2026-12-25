@@ -209,7 +209,7 @@ async def test_a_summary_the_model_could_not_write_states_each_blocks_row_count(
     detect = AsyncMock(return_value=HEADERLESS)
     with patch.object(parser, "detect_headers_with_llm", detect), \
          patch.object(parser, "generate_headers_with_llm", AsyncMock(side_effect=lambda s, n, llm: ["a", "b"])), \
-         patch.object(parser, "_call_llm", AsyncMock(side_effect=RuntimeError("model down"))), \
+         patch("app.services.paid_calls.table_sites.call_summary_model", AsyncMock(side_effect=RuntimeError("model down"))), \
          patch.object(parser, "get_rows_text", AsyncMock(side_effect=lambda llm, rows, *a, **k: ["t"] * len(rows))):
         container = await parser.get_blocks_from_csv_with_multiple_tables(find_tables(rows), AsyncMock())
 
