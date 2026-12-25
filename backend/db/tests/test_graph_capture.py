@@ -35,6 +35,11 @@ def as_role(c, role):
     c.execute(f"SET ROLE {role}")
 
 
+def as_instance(c, instance):
+    """A process names its own heartbeat row, for the transaction, before it updates it (migration_0003)."""
+    c.execute("SELECT set_config('app.capture_instance', %s, true)", (str(instance),))
+
+
 def set_control(cluster, name, state, epoch):
     with connect(cluster, name, "pipeshub_migrate") as m:
         m.execute("UPDATE migration.capture_control SET state = %s, epoch = %s, changed_at = clock_timestamp()", (state, epoch))
@@ -170,11 +175,14 @@ def test_a_heartbeat_row_is_written_only_by_its_own_role_at_the_database_clock(r
         as_service(c, "pipeshub_connectors")
         mine = c.execute(BEAT, ("p1",)).fetchone()[0]
         assert c.execute("SELECT owner_role FROM migration.capture_heartbeat").fetchone()[0] == "pipeshub_connectors"
-        with pytest.raises(psycopg.errors.InsufficientPrivilege):          # a seen_at that is not the database's clock
+        with c.transaction(), pytest.raises(psycopg.errors.InsufficientPrivilege):    # a seen_at that is not the database's clock
+            as_instance(c, mine)
             c.execute("UPDATE migration.capture_heartbeat SET seen_at = now() + interval '1 hour' WHERE instance = %s", (mine,))
         as_service(c, "pipeshub_indexing")
         assert c.execute("SELECT count(*) FROM migration.capture_heartbeat").fetchone()[0] == 0
-        assert c.execute("UPDATE migration.capture_heartbeat SET epoch = 9 WHERE instance = %s", (mine,)).rowcount == 0
+        with c.transaction():
+            as_instance(c, mine)
+            assert c.execute("UPDATE migration.capture_heartbeat SET epoch = 9 WHERE instance = %s", (mine,)).rowcount == 0
         with pytest.raises(psycopg.errors.InsufficientPrivilege):          # nor write a row in another role's name
             c.execute("INSERT INTO migration.capture_heartbeat (pod, owner_role, service, build, host, pid, epoch, floor_seq, seen_at) "
                       "VALUES ('p2', 'pipeshub_connectors', 's', 'b', 'h', 1, 0, 1, now())")
@@ -227,6 +235,26 @@ def test_no_service_role_can_delete_a_heartbeat_row_and_the_migrate_role_can(rdb
     with connect(cluster, name, "pipeshub_migrate") as m:
         for role, instance in rows.items():
             assert m.execute("DELETE FROM migration.capture_heartbeat WHERE owner_role = %s AND instance = %s", (role, instance)).rowcount == 1
+
+
+def test_a_process_updates_only_the_heartbeat_row_it_names_so_a_replacement_cannot_raise_its_predecessors_floor(rdb):
+    """Two processes of one role under one pod name (a restarted pod): an update by pod name moves only the row of the process that
+    sent it, the one its transaction names (app.capture_instance); with none named it moves no row."""
+    cluster, name = rdb
+    with connect(cluster, name) as old, connect(cluster, name) as new:
+        as_service(old)
+        as_service(new)
+        before = old.execute(BEAT, ("p1",)).fetchone()[0]
+        after = new.execute(BEAT, ("p1",)).fetchone()[0]
+        raise_floor = "UPDATE migration.capture_heartbeat SET floor_seq = 99, seen_at = now() WHERE pod = 'p1' RETURNING instance"
+        assert new.execute(raise_floor).fetchall() == []
+        with new.transaction():
+            as_instance(new, after)
+            assert new.execute(raise_floor).fetchall() == [(after,)]
+        with new.transaction():                                          # a name that is no row moves none, and is not an error
+            as_instance(new, "x")
+            assert new.execute(raise_floor).fetchall() == []
+        assert sorted(tuple(r) for r in old.execute("SELECT instance, floor_seq FROM migration.capture_heartbeat")) == [(before, 1), (after, 99)]
 
 
 def test_the_import_role_reads_the_capture_but_cannot_move_the_cursor(armed):
@@ -342,9 +370,11 @@ def test_a_heartbeat_always_reports_a_floor(rdb):
             c.execute("INSERT INTO migration.capture_heartbeat (pod, service, build, host, pid, epoch, seen_at) "
                       "VALUES ('p1', 'svc', 'b1', 'h', 1, 0, now())")
         mine = c.execute(BEAT, ("p1",)).fetchone()[0]
-        with pytest.raises(psycopg.errors.NotNullViolation):
+        with c.transaction(), pytest.raises(psycopg.errors.NotNullViolation):
+            as_instance(c, mine)
             c.execute("UPDATE migration.capture_heartbeat SET floor_seq = NULL, seen_at = now() WHERE instance = %s", (mine,))
-        with pytest.raises(psycopg.errors.CheckViolation):
+        with c.transaction(), pytest.raises(psycopg.errors.CheckViolation):
+            as_instance(c, mine)
             c.execute("UPDATE migration.capture_heartbeat SET floor_seq = -1, seen_at = now() WHERE instance = %s", (mine,))
 
 
@@ -375,12 +405,18 @@ def test_the_module_downgrades_to_a_clean_catalog_and_upgrades_again(db):
 
 def test_the_capture_trust_revision_refuses_an_install_where_capture_ran(db):
     """migration_0003 rekeys the heartbeat and the cursor and changes who may write them. It runs only where capture never ran: the
-    control still ('off', 0) and the heartbeat, cursor and marker tables empty. Otherwise it refuses, names the remedy, and changes nothing."""
+    control still ('off', 0) and the heartbeat, cursor, marker and intent tables empty (intents could be recorded while the control was off
+    before it). Otherwise it refuses, names the remedy, and changes nothing; the remedy works as the migrate login."""
     cluster, name = db
     url = cluster.url(name, "pipeshub_migrate")
     assert (r := run_migrate(url)).returncode == 0, r.stdout
     assert (r := run_migrate(url, "downgrade", "migration_0002", PG_MIGRATE_ALLOW_DOWNGRADE="1")).returncode == 0, r.stdout
+    def intent_while_off(c):                                              # migration_0002's stamp records it while the control is off
+        as_service(c)
+        c.execute("INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', 'r1')", (ORG,))
+
     for dirty, undo in (
+        (intent_while_off, "TRUNCATE migration.graph_capture"),   # the migrate login reads none of its rows under forced row security
         ("UPDATE migration.capture_control SET state = 'planned', epoch = 1", "UPDATE migration.capture_control SET state = 'off', epoch = 0"),
         ("UPDATE migration.capture_control SET epoch = 1", "UPDATE migration.capture_control SET epoch = 0"),
         ("INSERT INTO migration.capture_heartbeat (pod, service, build, host, pid, epoch, floor_seq) VALUES ('p1', 's', 'b', 'h', 1, 0, 1)",
@@ -388,12 +424,43 @@ def test_the_capture_trust_revision_refuses_an_install_where_capture_ran(db):
         ("INSERT INTO migration.capture_cursor (consumer, upto_txid, upto_seq) VALUES ('graph', 0, 0)", "DELETE FROM migration.capture_cursor"),
         ("INSERT INTO migration.capture_marker (epoch, pod, coll, reason) VALUES (0, 'p1', 'records', 'ddl')", "DELETE FROM migration.capture_marker"),
     ):
-        with connect(cluster, name, "pipeshub_migrate") as m:
-            m.execute(dirty)
+        if callable(dirty):
+            with connect(cluster, name) as c:
+                dirty(c)
+        else:
+            with connect(cluster, name, "pipeshub_migrate") as m:
+                m.execute(dirty)
         r = run_migrate(url)
         assert r.returncode != 0 and "set the control to ('off', 0)" in r.stdout + r.stderr, (dirty, r.stdout, r.stderr)
+        assert "migration.graph_capture" in r.stdout + r.stderr
         with connect(cluster, name) as c:
             assert c.execute("SELECT count(*) FROM pg_attribute WHERE attrelid = 'migration.capture_heartbeat'::regclass AND attname = 'instance'").fetchone()[0] == 0
         with connect(cluster, name, "pipeshub_migrate") as m:
             m.execute(undo)
+    assert (r := run_migrate(url)).returncode == 0, r.stdout
+
+
+def test_the_capture_trust_downgrade_refuses_rows_the_old_keys_cannot_hold(db):
+    """migration_0002 keys a heartbeat by (owner_role, pod) and a cursor by consumer. Two processes under one pod name, or one consumer's
+    cursor in two epochs, do not fit those keys: the downgrade names the table and the remedy, and merges or deletes nothing."""
+    cluster, name = db
+    url = cluster.url(name, "pipeshub_migrate")
+    assert (r := run_migrate(url)).returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        as_service(c)
+        c.execute(BEAT, ("p1",))
+        c.execute(BEAT, ("p1",))
+    with connect(cluster, name, "pipeshub_migrate") as m:
+        m.execute(CURSOR, (1,))
+        m.execute(CURSOR, (2,))
+    for table, undo in (("migration.capture_heartbeat", "DELETE FROM migration.capture_heartbeat"),
+                        ("migration.capture_cursor", "DELETE FROM migration.capture_cursor")):
+        r = run_migrate(url, "downgrade", "migration_0002", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+        out = r.stdout + r.stderr
+        assert r.returncode != 0 and table in out and "stop graph write capture" in out, (table, out)
+        with connect(cluster, name, "pipeshub_migrate") as m:
+            assert m.execute("SELECT (SELECT count(*) FROM migration.capture_heartbeat) + (SELECT count(*) FROM migration.capture_cursor)").fetchone()[0] == (
+                4 if table.endswith("heartbeat") else 2)
+            m.execute(undo)
+    assert (r := run_migrate(url, "downgrade", "migration_0002", PG_MIGRATE_ALLOW_DOWNGRADE="1")).returncode == 0, r.stdout
     assert (r := run_migrate(url)).returncode == 0, r.stdout

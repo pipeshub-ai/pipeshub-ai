@@ -673,7 +673,7 @@ def test_an_org_export_leaves_the_graph_move_bookkeeping_out_and_sequences_still
 def test_the_restore_login_cannot_write_capture_or_rollback_log_rows(conns):
     """A restored position would come from the restore input, and the next writer would be handed positions after it: a seq near the
     top leaves none. So the restore login writes no intent, marker or log row, even inside its window and while capture is armed, and
-    the database refuses it by rule, not by a grant that could be added later. Neither sequence moves."""
+    the database refuses it by rule, not by a grant that could be added later. Neither sequence moves, with or without a seq given."""
     org_db, admin, migrate, backup = conns
     seqs = ("migration.capture_seq", admin.execute("SELECT pg_get_serial_sequence('migration.graph_rollback_log', 'seq')").fetchone()[0])
     before = [admin.execute(f"SELECT last_value, is_called FROM {s}").fetchone() for s in seqs]
@@ -687,6 +687,11 @@ def test_the_restore_login_cannot_write_capture_or_rollback_log_rows(conns):
             ("INSERT INTO migration.graph_rollback_log (org_id, seq, txid, epoch, kind, coll, keys, at) OVERRIDING SYSTEM VALUE "
              "VALUES (%s, %s, txid_current(), 1, 'N', 'records', '[\"r9\"]', now())", (NEW_ORG, top), "a restore writes none of its rows"),
             ("INSERT INTO migration.capture_marker (seq, epoch, pod, coll, reason) VALUES (%s, 1, 'p1', 'records', 'ddl')", (top,), "permission denied"),
+            # no seq: a column default or identity is taken before a row trigger runs, so the refusal must come before any row is formed
+            ("INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', 'r9')",
+             (NEW_ORG,), "a restore writes none of its rows"),
+            ("INSERT INTO migration.graph_rollback_log (org_id, txid, epoch, kind, coll, keys, at) "
+             "VALUES (%s, txid_current(), 1, 'N', 'records', '[\"r9\"]', now())", (NEW_ORG,), "a restore writes none of its rows"),
         ):
             with as_restore(org_db) as r, pytest.raises(psycopg.errors.InsufficientPrivilege, match=refusal):
                 r.execute(stmt, args)
