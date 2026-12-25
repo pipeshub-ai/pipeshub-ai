@@ -5,6 +5,7 @@ import { getActivityRepository } from '../../../libs/repositories/activity';
 import { activeOrgIds } from '../../../libs/repositories/agent-harness/active-orgs';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getCredentialRepository } from '../../../libs/repositories/credential';
+import { getOAuthTokenRepository } from '../../../libs/repositories/oauth-token';
 import { getPictureRepository } from '../../../libs/repositories/picture';
 import { getResetLinkRepository } from '../../../libs/repositories/reset-link';
 import { getSemanticSearchRepository } from '../../../libs/repositories/semantic-search';
@@ -132,7 +133,7 @@ export interface UserPurgeDeps {
 export const PASSED_ON_CHATS_MAX = 20_000;
 
 /** Chats and search history go to their own purge, then activities, the calls made with their tokens, used reset links,
- * sign-ins (refresh-token families), picture and Slack links. */
+ * their revoked access tokens, sign-ins (refresh-token families), picture and Slack links. */
 export async function eraseUserDocs(
   user: UserDto,
   deletedAt: Date,
@@ -169,6 +170,8 @@ export async function eraseUserDocs(
   await eraseAgentCallsForUser(orgId, userId);
   stillOurs();
   await getResetLinkRepository().deleteForUser(orgId, userId);
+  stillOurs();
+  await getOAuthTokenRepository().deleteRevokedAccessForUser(orgId, userId);
   stillOurs();
   await getSessionFamilyRepository().deleteForUser(orgId, userId);
   stillOurs();
