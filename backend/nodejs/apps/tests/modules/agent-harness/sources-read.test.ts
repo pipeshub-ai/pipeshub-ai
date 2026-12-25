@@ -351,7 +351,6 @@ describe('sourcesRead: what a durable run read', () => {
       if (queued.length > 0)
         await backend.journal.append(
           await journals.prepare({ orgId: run.orgId, sessionId: run.sessionId, streamId: journalStreamId(run), runId: RUN_ID, writer: 'node', events: queued }),
-          undefined as never,
         );
       await service.commit({
           commandId: 'commit-0',
