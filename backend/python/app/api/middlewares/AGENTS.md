@@ -24,7 +24,7 @@ flowchart LR
 | --- | --- |
 | `request_log.py` | `install_request_logging`, `RequestLogMiddleware`, `mark_request_failure`, `bind_request_log_fields`, `add_request_log_fields`, `path_log_fields` |
 | `request_context.py` | `RequestContextMiddleware`: sanitises `X-Request-ID` and binds it for the request |
-| `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES`; `confirmed_role`: wrap `fetch_caller_role` with it in any role check made after sign-in, so no answer from Node is the sign-in 503, never "not an administrator" |
+| `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES`; `confirmed_role`: wrap `fetch_caller_role` with it in any role check made after sign-in, so no answer from Node is the sign-in 503, never "not an administrator". The one exception is `may_receive_measurement_frames`: it gates optional fields of an answer, not the answer, so no answer from Node within `MEASUREMENT_ROLE_TIMEOUT_S` drops the fields and the turn goes on (a refused token is still 401) |
 | `token_policy.py` | Regular vs service tokens, `ACCEPTED_SERVICE_SCOPES` |
 | `caller_role.py` | `fetch_caller_role`: asks Node whether a token is still live and what role the caller has; `CallerRoleCache` |
 | `admin_gate.py` | `require_admin_caller`: a dependency that lets only org admins through; no answer from Node is the sign-in 503, as at sign-in |

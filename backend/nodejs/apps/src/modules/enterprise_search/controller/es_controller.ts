@@ -53,6 +53,7 @@ import {
   type ConversationRepository,
   type SessionScope,
 } from '../../../libs/repositories/conversation';
+import { earlierOwnersOf } from '../../../libs/repositories/conversation/chat-files';
 import { idOf, isValidId, newObjectId } from '../../../libs/repositories/ids';
 import {
   getSemanticSearchRepository,
@@ -98,6 +99,7 @@ import {
   AiSearchResponse,
   IAgentConversation,
   IAIResponse,
+  FilePutBy,
   IChatAttachmentRef,
   IChatSessionDocument,
   IMessage,
@@ -165,7 +167,11 @@ import {
   type Reader,
   type ReaderSession,
 } from '../services/conversation/privacy/visibility';
-import { apiRecord, apiStoredRecords } from '../utils/internal-record-fields';
+import {
+  apiRecord,
+  apiStoredRecords,
+  SHOWN_WHEN_READ_FIELDS,
+} from '../utils/internal-record-fields';
 import {
   IUserDirectory,
   MongoUserDirectory,
@@ -191,6 +197,7 @@ import {
   ConversationExtensions,
   conversationExtensions,
   type ProjectPlacement,
+  viewWriters,
 } from '../services/conversation/conversation-extensions';
 import { attachUpstreamAbort, runGuarded } from '../utils/stream-lifecycle';
 import { ChatStreamRun, type StreamEnd } from '../utils/chat-stream-run';
@@ -1791,6 +1798,7 @@ export const getConversationById =
         appConfig,
         conversationId: sessionId,
         ownerId: session.initiator ?? '',
+        earlierOwnerIds: earlierOwnersOf(session),
         viewerId: String(userId),
         orgId: String(orgId),
         page,
@@ -1875,7 +1883,7 @@ export const getConversationById =
         ),
       );
       conversationResponse.messages = sortMessages(
-        redacted as unknown as IMessageDocument[],
+        viewWriters(redacted, String(userId)) as unknown as IMessageDocument[],
         messageSortOptions as { field: keyof IMessage },
       ) as unknown as typeof redacted;
 
@@ -3370,6 +3378,7 @@ async function regenerateAnswersInternal(
       turnQuery !== null && cardEdit ? cardEdit.intermediateIds : [];
     const originalTitle = existingConversation.title;
     let editedQuestionSaved = false;
+    let filesBeforeEdit: FilePutBy[] = [];
     let answersReplaced = false;
     /** Set once the new answer stands for the turn, so the rows it replaced may go. */
     let turnAnswered = false;
@@ -3379,13 +3388,23 @@ async function regenerateAnswersInternal(
         turnAnswered = true;
         return;
       }
+      if (editedAttachments) {
+        filesBeforeEdit = await getConversationRepository().whoPutQuestionFiles(
+          String(existingConversation.orgId),
+          String(existingConversation._id),
+          shownQuestion._id,
+        );
+      }
       const editedRow = await updateUserQueryContent(
         shownQuestion._id,
         editedQuery,
         existingConversation._id,
         existingConversation.orgId,
         session,
-        editedAttachments,
+        editedAttachments && {
+          attachments: editedAttachments,
+          putBy: String(userId),
+        },
       );
       if (!editedRow) {
         throw new InternalServerError('Failed to save the edited question');
@@ -3430,7 +3449,10 @@ async function regenerateAnswersInternal(
           existingConversation._id,
           existingConversation.orgId,
           session,
-          editedAttachments ? (shownQuestion.attachments ?? []) : undefined,
+          editedAttachments && {
+            attachments: shownQuestion.attachments ?? [],
+            putBy: filesBeforeEdit,
+          },
         );
       } catch (err: unknown) {
         logger.error('Failed to put the original question back', {
@@ -5005,7 +5027,7 @@ export const listAllArchivesConversation =
         storedMessages,
       );
       const messagesBySession = new Map<string, any[]>();
-      for (const message of allMessages) {
+      for (const message of viewWriters(allMessages, String(userId))) {
         const key = message.sessionId;
         const bucket = messagesBySession.get(key);
         if (bucket) {
@@ -5336,7 +5358,13 @@ export const search =
 
       // An agent searching on a user's behalf sends false: its searches are not
       // the user's history, and saving one stores a citation for every hit.
-      if (body.saveHistory === false) {
+      // Not saved by design: an answer with no searchResults that storage left incomplete (records matched by name
+      // only). A saved copy keeps neither the flag nor the name-only matches, so it would read back as a search that
+      // matched nothing, and a faithful copy would be a snapshot of an outage that is stale when read.
+      const storageLeftNothing =
+        (aiResponse.data as AiSearchResponse & { storageIncomplete?: unknown }).storageIncomplete === true &&
+        !aiResponse.data.searchResults?.length;
+      if (body.saveHistory === false || storageLeftNothing) {
         res.status(HTTP_STATUS.OK).json({
           searchResponse: buildSearchResponseForClient(
             aiResponse.data as AiSearchResponse & Record<string, unknown>,
@@ -5376,6 +5404,7 @@ export const search =
             apiRecord({ ...(record as Record<string, unknown>) }),
           );
           delete stored.linkedRecords;
+          for (const field of SHOWN_WHEN_READ_FIELDS) delete stored[field];
           // Convert the record object to a string since your schema expects Map<string, string>
           recordsMap.set(key, JSON.stringify(stored));
         });
@@ -7358,6 +7387,7 @@ export const getAgentConversationById =
         appConfig,
         conversationId: sessionId,
         ownerId: initiatorId,
+        earlierOwnerIds: earlierOwnersOf(session),
         viewerId: String(userId),
         orgId: String(orgId),
         page,
@@ -7448,7 +7478,7 @@ export const getAgentConversationById =
         ),
       );
       conversationResponse.messages = sortMessages(
-        redacted as unknown as IMessageDocument[],
+        viewWriters(redacted, String(userId)) as unknown as IMessageDocument[],
         messageSortOptions as { field: keyof IMessage },
       ) as unknown as typeof redacted;
 

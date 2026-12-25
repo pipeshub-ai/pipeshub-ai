@@ -1,8 +1,10 @@
-import type {
-  ConversationRepository,
-  HarnessSessionRow,
-  MessageDto,
-  SessionStateDto,
+import {
+  PartVersionsUnsettledError,
+  type ConversationRepository,
+  type HarnessSessionRow,
+  type MessageDto,
+  type PartVersionDto,
+  type SessionStateDto,
 } from '../../../libs/repositories/conversation/types';
 import {
   CHAT_RECORD_TYPE,
@@ -214,32 +216,44 @@ export class ChatRecords {
    * One block per current part, each id and hash from the same version: the text is read between two revision reads.
    * A part whose revision moved meanwhile, or that appeared meanwhile, is not settled: the parts are read again, and
    * one still unsettled after the last read is left out (counted), never failing the record. So is a part whose text
-   * canonical JSON refuses (PR 3 parks it the same way).
+   * canonical JSON refuses (PR 3 parks it the same way). A part whose revision the store itself could not pin
+   * (`PartVersionsUnsettledError`) is unsettled the same way; any other failed read raises.
    */
   private async readBlocks(
     orgId: string,
     sessionId: string,
   ): Promise<Pick<ChatRecord, 'blocks' | 'omitted'>> {
+    // null: the store could not pin this part's revision.
     const revisionsOf = async (
       messages: readonly MessageDto[],
-    ): Promise<Map<string, number>> =>
-      new Map(
-        (
-          await this.conversations.currentPartVersions(
-            orgId,
-            messages.map((m) => m._id),
-          )
-        )
+    ): Promise<Map<string, number | null>> => {
+      let versions: PartVersionDto[];
+      let unpinned: string[] = [];
+      try {
+        versions = await this.conversations.currentPartVersions(
+          orgId,
+          messages.map((m) => m._id),
+        );
+      } catch (error) {
+        if (!(error instanceof PartVersionsUnsettledError)) throw error;
+        versions = error.settled;
+        unpinned = error.unsettledIds;
+      }
+      return new Map<string, number | null>([
+        ...versions
           .filter((v) => v.sessionId === sessionId && !v.removed)
-          .map((v) => [v.messageId, v.contentRev]),
-      );
+          .map((v): [string, number] => [v.messageId, v.contentRev]),
+        ...unpinned.map((id): [string, null] => [id, null]),
+      ]);
+    };
     let before = await revisionsOf(await this.readParts(orgId, sessionId));
     for (let attempt = 1; ; attempt += 1) {
       const parts = await this.readParts(orgId, sessionId);
       const after = await revisionsOf(parts);
       // A part gone from the second read (retired, deleted) is simply no block.
       const settled = (m: MessageDto): boolean =>
-        !after.has(m._id) || before.get(m._id) === after.get(m._id);
+        !after.has(m._id) ||
+        (after.get(m._id) !== null && before.get(m._id) === after.get(m._id));
       const unsettled = parts.filter((m) => !settled(m)).length;
       if (unsettled > 0 && attempt < STABLE_READS) {
         before = after;
@@ -253,7 +267,7 @@ export class ChatRecords {
         if (
           !settled(m) ||
           kind === null ||
-          contentRev === undefined ||
+          contentRev == null ||
           m.foreignTurn === true
         ) {
           continue;
