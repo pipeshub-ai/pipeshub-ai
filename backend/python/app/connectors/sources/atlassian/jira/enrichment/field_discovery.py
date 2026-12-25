@@ -1,15 +1,28 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import time
-from typing import Any
+from enum import Enum
+from typing import TYPE_CHECKING, Any
+
+import httpx
 
 from app.connectors.sources.atlassian.jira.enrichment.field_registry import (
     CUSTOM_FIELD_SCHEMAS,
     SKIPPED_CUSTOM_SCHEMAS,
 )
+from app.connectors.sources.atlassian.jira.enrichment.site_fields import (
+    forget_site_fields,
+    remember_site_fields,
+)
 from app.config.constants.http_status_code import HttpStatusCode
+from app.sources.client.http.address_guard import AddressNotAllowedError
 from app.sources.external.jira.jira import JiraDataSource
 from app.utils.logger import create_logger
+
+if TYPE_CHECKING:
+    from app.sources.client.http.http_response import HTTPResponse
 
 logger = create_logger("jira_field_discovery")
 
@@ -17,6 +30,14 @@ logger = create_logger("jira_field_discovery")
 # recreated fields are picked up without a restart.
 _discovery_cache: dict[str, tuple[float, dict[str, list[str]]]] = {}
 DISCOVERY_TTL_S = 24 * 3600.0
+#: How long reading a list takes at most, the account check included.
+READ_LIMIT_S = 30.0
+#: How long a confirmed account answers for a check that is slow.
+ACCOUNT_REMEMBERED_S = 600.0
+# The time stored with a list whose account was not confirmed: older than any.
+_UNCONFIRMED = float("-inf")
+# connector_id -> when Jira last confirmed its account
+_confirmed_at: dict[str, float] = {}
 
 
 def _field_schema_custom(field_def: dict[str, Any]) -> str | None:
@@ -44,6 +65,104 @@ def _parse_fields_response(payload: Any) -> list[dict[str, Any]]:
     return []
 
 
+class FieldListNotRead(Exception):
+    """Jira answered, but not with this site's field list for the connector's account."""
+
+
+class Account(Enum):
+    """Whose answer it is. Cloud answers an expired or revoked token as an anonymous visitor: every private issue looks
+    gone, and the field list holds only what public projects use."""
+
+    CONFIRMED = "confirmed"
+    SIGNED_OUT = "signed out"
+    UNKNOWN = "unknown"
+
+
+def _account_of(response: HTTPResponse) -> Account:
+    """The account an answer names itself: Cloud its id in ``X-AAccountId``, Data Center the name, or ``anonymous``, in
+    ``X-AUSERNAME``. A proxy may drop either."""
+    headers = response.headers
+    named = [headers.get(name) for name in ("x-aaccountid", "x-ausername")] if isinstance(headers, dict) else []
+    named = [value.strip().lower() for value in named if isinstance(value, str) and value.strip()]
+    if not named:
+        return Account.UNKNOWN
+    return Account.SIGNED_OUT if "anonymous" in named else Account.CONFIRMED
+
+
+async def check_account(data_source: JiraDataSource, *, is_cloud: bool, connector_id: str) -> Account:
+    """Ask Jira whose account the connector uses. Only a 401 says it is signed out: a site can refuse this read to an
+    account that is not, or leave it unanswered."""
+    try:
+        async with asyncio.timeout(READ_LIMIT_S):
+            response = await (data_source.get_current_user() if is_cloud else data_source.get_current_user_v2())
+        account = Account.UNKNOWN
+        if response.status == HttpStatusCode.UNAUTHORIZED.value:
+            # A live token without the scope for this read also gets a 401.
+            account = Account.CONFIRMED if "scope" in response.text().lower() else Account.SIGNED_OUT
+        elif response.status == HttpStatusCode.OK.value:
+            profile = response.json()
+            if isinstance(profile, dict) and any(profile.get(k) for k in ("accountId", "key", "name")):
+                account = Account.CONFIRMED
+    except Exception as exc:
+        logger.warning("Could not ask Jira which account the connector uses: %s", exc or type(exc).__name__)
+        return Account.UNKNOWN
+    _note_account(connector_id, account)
+    return account
+
+
+def _note_account(connector_id: str, account: Account) -> None:
+    if account is Account.CONFIRMED:
+        _confirmed_at[connector_id] = time.monotonic()
+    elif account is Account.SIGNED_OUT:
+        _confirmed_at.pop(connector_id, None)
+
+
+def account_confirmed_lately(connector_id: str) -> bool:
+    return time.monotonic() - _confirmed_at.get(connector_id, float("-inf")) < ACCOUNT_REMEMBERED_S
+
+
+async def _read_field_list(
+    data_source: JiraDataSource, *, is_cloud: bool, connector_id: str,
+) -> tuple[list[dict[str, Any]], Account]:
+    """The site's fields and whose answer they are, asked of ``GET /myself`` when the answer does not say."""
+    deadline = asyncio.get_running_loop().time() + READ_LIMIT_S
+    async with asyncio.timeout_at(deadline):
+        response = await (data_source.get_fields() if is_cloud else data_source.get_fields_v2())
+    if response.status != HttpStatusCode.OK.value:
+        raise FieldListNotRead(f"HTTP {response.status}")
+    fields_list = _parse_fields_response(response.json())
+    if not fields_list:
+        raise FieldListNotRead("no fields in the answer")
+    account = _account_of(response)
+    _note_account(connector_id, account)
+    if account is Account.UNKNOWN:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout_at(deadline):
+                account = await check_account(data_source, is_cloud=is_cloud, connector_id=connector_id)
+    if account is Account.SIGNED_OUT:
+        if list_is_unconfirmed(connector_id):  # then it was read signed out as well
+            _discovery_cache.pop(connector_id, None)
+            forget_site_fields(connector_id)
+        raise FieldListNotRead("the connector is signed out")
+    return fields_list, account
+
+
+def known_field_ids(connector_id: str) -> dict[str, list[str]] | None:
+    """The ids from the last list kept, however old; None when there is none."""
+    cached = _discovery_cache.get(connector_id)
+    return cached[1] if cached is not None else None
+
+
+def list_is_fresh(connector_id: str) -> bool:
+    cached = _discovery_cache.get(connector_id)
+    return cached is not None and time.monotonic() - cached[0] < DISCOVERY_TTL_S
+
+
+def list_is_unconfirmed(connector_id: str) -> bool:
+    """Whether the list known may be an anonymous visitor's, and so incomplete."""
+    return _discovery_cache.get(connector_id, (0.0,))[0] == _UNCONFIRMED
+
+
 async def discover_custom_field_ids(
     data_source: JiraDataSource,
     *,
@@ -52,29 +171,30 @@ async def discover_custom_field_ids(
 ) -> dict[str, list[str]]:
     """Map CUSTOM_FIELD_SCHEMAS keys to every matching ``customfield_XXXXX`` id for this connector.
 
-    ``filled_field_ids`` picks the one an issue fills."""
+    ``filled_field_ids`` picks the one an issue fills. A list from a confirmed account is kept for a day, and used until a
+    newer one is read. One from an account that could not be confirmed is kept only while there is no other, and is due
+    at once. One read signed out is never kept."""
     cached = _discovery_cache.get(connector_id)
-    if cached is not None and time.monotonic() - cached[0] < DISCOVERY_TTL_S:
+    if cached is not None and list_is_fresh(connector_id):
         return cached[1]
 
-    if is_cloud:
-        response = await data_source.get_fields()
-    else:
-        response = await data_source.get_fields_v2()
-
-    if response.status != HttpStatusCode.OK.value:
-        logger.warning(
-            "Jira field discovery failed for connector %s: HTTP %s",
-            connector_id,
-            response.status,
-        )
+    try:
+        fields_list, account = await _read_field_list(data_source, is_cloud=is_cloud, connector_id=connector_id)
+    except AddressNotAllowedError:
+        raise
+    except Exception as exc:
+        if cached is None and isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+            raise  # Jira is not answering, and a search would wait as long again
+        logger.warning("Jira field discovery failed for connector %s: %s", connector_id, exc or type(exc).__name__)
         # Keep the stale mapping (timestamp untouched, so the next call retries).
-        return cached[1] if cached is not None else {}
+        return known_field_ids(connector_id) or {}
 
-    fields_list = _parse_fields_response(response.json())
     discovered = custom_field_ids_by_key(fields_list)
 
-    _discovery_cache[connector_id] = (time.monotonic(), discovered)
+    if account is Account.CONFIRMED or cached is None or list_is_unconfirmed(connector_id):
+        stored = time.monotonic() if account is Account.CONFIRMED else _UNCONFIRMED
+        _discovery_cache[connector_id] = (stored, discovered)
+        remember_site_fields(connector_id, fields_list)
     return discovered
 
 

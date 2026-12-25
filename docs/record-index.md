@@ -217,6 +217,41 @@ by field id (a field added later has a higher id, so it never pushes out one alr
 ticket; until then it asks for none, since each asked field is a field in every issue of every page. A sync that cannot
 read the field list keeps the values a ticket holds. Jira has no per-user field security, so its attributes are `record`.
 
+An opened Jira ticket (Cloud or Data Center) shows its custom fields without the catalog or stored values: the live read
+that opening makes also asks for the site's own fields and prints the filled ones under `Custom Fields:`, with the site's
+names (`app/connectors/sources/atlassian/jira/enrichment/site_fields.py`).
+
+- **What is shown.** Jira's standard value types (selects, numbers, dates, people, text, labels, versions, URLs). A type that
+  points at a project, and any type an app defines, is never shown: what it names could not be checked against what the
+  reader may open. Text a person typed is shown as the description is.
+- **Bounds.** 40 fields, 300 characters a value and 4,000 characters in all. Choices, numbers and dates come first, then
+  lists, people and short text, then links and long text; within each, by field id. A last line counts the filled fields
+  left out. Up to 500 fields are asked for, in the same order; a site with more is told how many were not looked up.
+- **Two fields of one name.** Equal values print once; different ones both print, the later with its field id. The name is
+  the one shown, so a site's `Story Points` is told apart from a `Story point estimate` shown as Story Points.
+- **Text.** A name or value stays on its own line. A dot is put inside what the app would read as its own tag or citation
+  (`<·record>`, `[7|ref·1]`; `app/utils/inert_text.py`); other text is unchanged. A person without a name or an option
+  without a value is not shown.
+- **Requests.** Opening a ticket makes one search. The field list is read once a day per connector and process, by one
+  shared read beside the opens (`field_lists.py`), which ends after 30 seconds. One that fails, or whose account is not
+  confirmed, is tried again by an open after 10 minutes, or at once with a new OAuth token. While there is no list yet the
+  wait is 5 seconds, doubling to 1 minute as it goes on failing.
+- **Waits.** With a list, however old, an open waits for its search only. The first open of a connector also waits for the
+  list, and opens at the same time share that read; if it fails, later ones do not wait for the next. The live read ends
+  after 30 seconds in all. When the process stops, its event loop cancels a read in progress and waits for it.
+- **Whose list it is.** Cloud answers an expired token as an anonymous visitor, who is listed only what public projects
+  use. The answer names its account in a header (`X-AAccountId`, or `X-AUSERNAME` on Data Center); without one, `GET
+  /myself` is asked. A list read signed out (`anonymous`, or a 401 that names no missing scope) is never kept. When neither
+  tells (a 403, a timeout), the list is used only while there is no confirmed one, and a line says the ticket may have more
+  fields.
+- **Failed reads.** A list is kept when a later read fails: an error, a timeout, or an answer that holds no fields. If there
+  is none, or the section fails, a line says so, so a missing field is not taken for an empty one. The same line ends the
+  stored text when the issue itself could not be read. A ticket with no Jira to ask (no client, or an address that is not
+  allowed) gets none.
+- **An issue Jira no longer returns** (deleted, or hidden from the connector) gets a line of its own, once `GET /myself`
+  confirms the account. An open waits half a second for that; a slower answer counts for the next 10 minutes. Without
+  one, the issue counts as not read.
+
 Jira Data Center and the other sources (Linear, GitHub, Salesforce) register no custom fields: each needs its own adapter
 and field-list read, like Jira Cloud's.
 
