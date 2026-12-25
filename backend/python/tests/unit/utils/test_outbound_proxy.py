@@ -1003,6 +1003,7 @@ async def test_a_hanging_lookup_counts_as_no_answer_after_the_connect_timeout(
                 answer = (await client.get(url)).text
     except httpx.ConnectError as e:
         answer = f"error: {e}"
+    # wall-clock-ok: the lookup hangs for 20 s, the connect timeout is 0.5 s
     assert time.monotonic() - started < 10
     assert answer == "ok" if listed else "can't be looked up" in answer
     assert hanging_dns.seen == ([f"GET {url} HTTP/1.1"] if listed else [])
@@ -1018,6 +1019,23 @@ def test_requests_waiting_on_one_hanging_name_share_one_lookup(hanging_dns: _Pro
     assert threading.active_count() == before + 1
 
 
+def test_a_lookup_thread_that_cannot_start_does_not_break_later_requests(
+    behind_proxy: _Proxy, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = httpx.Client(timeout=5)
+    guard_httpx_client(client, "http://no-thread.test/v1")
+
+    def no_thread(_self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as full:
+        full.setattr(threading.Thread, "start", no_thread)
+        with pytest.raises(RuntimeError, match="can't start new thread"):
+            client.get("http://no-thread.test/v1")
+    with pytest.raises(httpx.ConnectError, match="can't be looked up"):
+        client.get("http://no-thread.test/v1")
+
+
 def test_bedrock_does_not_wait_for_a_hanging_lookup(hanging_dns: _Proxy) -> None:
     url = "http://model.slow.test"
     client = boto3.client(
@@ -1028,6 +1046,7 @@ def test_bedrock_does_not_wait_for_a_hanging_lookup(hanging_dns: _Proxy) -> None
     started = time.monotonic()
     with pytest.raises(EndpointRefused, match="can't be looked up"):
         client.invoke_model(modelId="m", body=b"{}")
+    # wall-clock-ok: the lookup hangs for 20 s, the connect timeout is 0.5 s
     assert time.monotonic() - started < 10
     assert hanging_dns.seen == []
 

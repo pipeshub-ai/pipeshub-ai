@@ -279,8 +279,9 @@ def _lookup_within(host: str, seconds: float | None) -> list[tuple[Any, ...]] | 
             worker, found = _pending_lookups[host]
         else:
             # getaddrinfo cannot be interrupted: a daemon thread is left behind rather than waited for.
-            worker, found = _pending_lookups[host] = threading.Thread(target=resolve, daemon=True), []
-            worker.start()
+            worker, found = threading.Thread(target=resolve, daemon=True), []
+            worker.start()  # before it is stored: a thread that cannot start must not be waited for later
+            _pending_lookups[host] = worker, found
     worker.join(seconds)
     return found[0] if found else None
 
