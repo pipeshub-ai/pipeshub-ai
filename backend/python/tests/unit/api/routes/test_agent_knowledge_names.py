@@ -366,6 +366,7 @@ def test_a_refused_editor_who_adds_a_node_keeps_the_stored_titles(graph: InMemor
         filters = _by_alice(body)
         filters["recordGroups"].append("rg-new")
         filters["nodes"].append({"id": "rg-new", "name": "New folder", "nodeType": "recordGroup"})
+    graph.let_open("bob", "rg-new")
     _save(graph, "bob", add)
     saved = _stored_filters(graph, "byAlice")
     assert _titles(saved) == {"rg-board": TITLE, "rg-new": "New folder"}

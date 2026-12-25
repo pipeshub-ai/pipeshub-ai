@@ -633,7 +633,7 @@ check "uninstall enables all profiles" "$uninstall_profiles_block" 'COMPOSE_PROF
 _all_profiles="$(sed -n 's/^ALL_COMPOSE_PROFILES="\(.*\)"$/\1/p' "$INNER_INSTALLER" | tr ',' '\n' | sort -u)"
 _compose_profiles="$({ for f in "$COMPOSE_DIR"/docker-compose*.yml; do
     [[ "$(basename "$f")" == docker-compose.build.* ]] && continue
-    sed -n 's/^ *profiles: *\[\(.*\)\].*/\1/p' "$f"
+    sed -En 's/^ *profiles: *(!override )?\[(.*)\].*/\2/p' "$f"
   done; echo otel; } | tr ',' '\n' | tr -d ' "' | sed '/^$/d' | sort -u)"
 check_exact "stop and uninstall enable every profile of the Compose files" "$_all_profiles" "$_compose_profiles"
 check "stop removes orphans" "$stop_block" "down --remove-orphans"
@@ -737,6 +737,103 @@ check "repairs stale 'kafka' to real profiles" "$(dp arangodb redis kafka)" "gra
 # the installer hard-validates DATA_STORE before launch.
 check "missing DATA_STORE yields no graph profile" "$(dp '' redis kafka)" "broker-kafka,sandbox"
 if [[ "$(dp '' redis kafka)" == *"graph-"* ]]; then fail "must not invent a graph profile"; else pass "no graph profile when DATA_STORE empty"; fi
+
+echo "== In-tree installer: the setup token for the first account (real function) =="
+eval "$(extract_fn gen_secret "$INNER_INSTALLER")"
+eval "$(grep '^env_value_storable()' "$INNER_INSTALLER")"
+eval "$(extract_fn setup_token "$INNER_INSTALLER")"
+eval "$(extract_fn setup_token_strip "$INNER_INSTALLER")"
+eval "$(extract_fn setup_token_fault "$INNER_INSTALLER")"
+(
+  unset PIPESHUB_SETUP_TOKEN
+  ENV_FILE="$TMP_ROOT/env_setup_token"; BOLD=""; RESET=""; DIM=""; ENV_STORABLE_HINT="not storable"
+  die() { echo "die: $*"; exit 1; }
+  saved() { sed -n 's/^PIPESHUB_SETUP_TOKEN=//p' "$ENV_FILE"; }
+  printf 'SECRET_KEY=abc\nPIPESHUB_SETUP_TOKEN=\n' >"$ENV_FILE"
+  setup_token ensure
+  first="$(saved)"
+  [[ "$first" =~ ^[0-9a-f]{32}$ ]] && pass "a blank token is filled with 128 random bits" || fail "a blank token is filled with 128 random bits"
+  setup_token ensure
+  check_exact "a saved token is kept" "$(saved)" "$first"
+  printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
+  PIPESHUB_SETUP_TOKEN=chosen-by-the-operator setup_token ensure
+  check_exact "an exported token is the one saved" "$(saved)" "chosen-by-the-operator"
+  : >"$TMP_ROOT/env_setup_bad"
+  if ( PIPESHUB_SETUP_TOKEN='aaaaaaaa$bbbbbbbb' ENV_FILE="$TMP_ROOT/env_setup_bad" setup_token ensure ) >"$TMP_ROOT/bad.out" 2>&1; then
+    fail "a token .env cannot hold stops the install"
+  elif grep -q 'not storable' "$TMP_ROOT/bad.out" && [[ ! -s "$TMP_ROOT/env_setup_bad" ]]; then
+    pass "a token .env cannot hold stops the install"
+  else
+    fail "a token .env cannot hold stops the install"
+  fi
+  printf 'PIPESHUB_SETUP_TOKEN=\n' >"$ENV_FILE"
+  (
+    export PIPESHUB_SETUP_TOKEN=exported-before-env-was-read
+    eval "$(grep '^SETUP_TOKEN_EXPORTED=' "$INNER_INSTALLER")"
+    set -a; . "$ENV_FILE"; set +a
+    setup_token ensure
+  )
+  check_exact "an exported token survives a blank line in .env" "$(saved)" "exported-before-env-was-read"
+  printf 'PIPESHUB_SETUP_TOKEN=\n' >"$ENV_FILE"
+  PIPESHUB_SETUP_TOKEN='  padded-token-0123456789  ' setup_token ensure
+  check_exact "an exported token is saved trimmed, as the app reads it" "$(saved)" "padded-token-0123456789"
+  printf "PIPESHUB_SETUP_TOKEN='               a'\n" >"$ENV_FILE"
+  if ( setup_token ensure ) >"$TMP_ROOT/pad.out" 2>&1; then
+    fail "a saved token that is short once trimmed stops the install"
+  else
+    check "a saved token that is short once trimmed stops the install" "$(cat "$TMP_ROOT/pad.out")" "shorter than 16"
+  fi
+  printf "PIPESHUB_SETUP_TOKEN='                    '\n" >"$ENV_FILE"
+  setup_token ensure
+  [[ "$(saved)" =~ ^[0-9a-f]{32}$ ]] && pass "a blank saved token is replaced by a generated one" || fail "a blank saved token is replaced by a generated one"
+  refused() { ( "$@" ) >"$TMP_ROOT/refused.out" 2>&1 && return 1; grep -q 'shorter than 16' "$TMP_ROOT/refused.out"; }
+  printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
+  if PIPESHUB_SETUP_TOKEN=abc refused setup_token ensure && [[ -z "$(saved)" ]]; then
+    pass "a short exported token stops the install and is not saved"
+  else
+    fail "a short exported token stops the install and is not saved"
+  fi
+  printf 'PIPESHUB_SETUP_TOKEN=abc\n' >"$ENV_FILE"
+  if PIPESHUB_SETUP_TOKEN=a-good-token-0123456789 refused setup_token ensure; then
+    pass "a short saved token stops the install"
+  else
+    fail "a short saved token stops the install"
+  fi
+  # The cases the app and the chart are tested with. A value the app takes may still be one .env cannot hold.
+  while IFS= read -r -d '' name && IFS= read -r -d '' value && IFS= read -r -d '' fault; do
+    printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
+    wanted="$fault"
+    trim="${value#"${value%%[!$' \t\n\v\f\r']*}"}"; trim="${trim%"${trim##*[!$' \t\n\v\f\r']}"}"
+    if [[ -z "$wanted" ]] && ! env_value_storable "$trim"; then wanted="not storable"; fi
+    if ( PIPESHUB_SETUP_TOKEN="$value" setup_token ensure ) >"$TMP_ROOT/case.out" 2>&1; then
+      [[ -z "$wanted" && "$(saved)" == "$trim" ]] && pass "installer, exported: $name" || fail "installer, exported: $name"
+    elif [[ -n "$wanted" ]] && grep -q "$wanted" "$TMP_ROOT/case.out" && [[ -z "$(saved)" ]]; then
+      pass "installer, exported: $name"
+    else
+      fail "installer, exported: $name"
+    fi
+    # One already in .env, on a line of its own.
+    if [[ -n "$fault" && "$value" != *$'\n'* ]]; then
+      printf "PIPESHUB_SETUP_TOKEN='%s'\n" "$value" >"$ENV_FILE"
+      if ( setup_token ensure ) >"$TMP_ROOT/case.out" 2>&1; then
+        fail "installer, saved: $name"
+      else
+        check "installer, saved: $name" "$(cat "$TMP_ROOT/case.out")" "$fault"
+      fi
+    fi
+  done < <(python3 -I -c 'import json,sys
+for c in json.load(open(sys.argv[1], encoding="utf-8")):
+    sys.stdout.buffer.write("".join(c[k] + "\0" for k in ("name", "value", "fault")).encode())' "$(dirname "$INNER_INSTALLER")/../tests/setup-token-cases.json")
+  printf 'PIPESHUB_SETUP_TOKEN=chosen-by-the-operator\n' >"$ENV_FILE"
+  compose_app_exec() { printf '{"exists":false}'; }
+  check "shown while there is no organisation" "$(setup_token show)" "chosen-by-the-operator"
+  compose_app_exec() { return 1; }
+  check "shown when the app cannot be asked" "$(setup_token show)" "chosen-by-the-operator"
+  compose_app_exec() { printf '{"exists":true}'; }
+  check_exact "not shown once the organisation exists" "$(setup_token show)" ""
+)
+grep -qx 'setup_token ensure' "$INNER_INSTALLER" && grep -qx 'setup_token show' "$INNER_INSTALLER" \
+  && pass "the installer saves the token and shows it at the end" || fail "the installer saves the token and shows it at the end"
 
 echo "== In-tree installer: persist_env_var replaces in place =="
 (
@@ -1007,6 +1104,285 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml\n' >"$work/.env"
   (cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
   check "the override alone brings both profiles" ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)," ",postgres,postgres-migrate,"
+)
+
+# A Docker that passes the installer's prerequisite checks: the print-only runs below need no Docker on this machine.
+PREREQ_BIN="$TMP_ROOT/prereq-docker"; mkdir -p "$PREREQ_BIN"
+printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$PREREQ_BIN/docker"; chmod +x "$PREREQ_BIN/docker"
+
+# With an external Redis the sandbox broker cannot run (docker-compose.external-redis.yml removes the service it starts
+# after), so a hardened install must stay on SANDBOX_MODE=docker and the project must still render.
+(
+  work="$TMP_ROOT/external-redis"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.external-redis.yml" "$COMPOSE_DIR/env.template" "$work/"
+  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nQDRANT_API_KEY=q\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nPIPESHUB_HARDENED=true\nREDIS_HOST=redis.example.com\nREDIS_TLS_ENABLED=true\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml\n'
+  for case in "on docker:SANDBOX_MODE=docker" "on the broker:SANDBOX_MODE=broker" "without SANDBOX_MODE:"; do
+    for mode in "" --reconfigure; do
+      printf "$base"'COMPOSE_PROFILES=graph-neo4j,sandbox\n%s\n' "${case#*:}" >"$work/.env"
+      name="external Redis, ${case%%:*} ${mode:-reuse}"
+      status=0
+      (cd "$work" && PATH="$PREREQ_BIN:$PATH" PIPESHUB_IMAGE_CAPABILITIES=sandbox-broker,agent-harness bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1) || status=$?
+      check_exact "$name exits 0" "$status" "0"
+      check_exact "$name runs code on docker" "$(grep '^SANDBOX_MODE=' "$work/.env")" "SANDBOX_MODE=docker"
+      check_exact "$name starts no broker" "$(grep '^COMPOSE_PROFILES=' "$work/.env" | grep -c sandbox-broker)" "0"
+    done
+  done
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    (cd "$work" && docker compose --env-file .env -f docker-compose.yml -f docker-compose.external-redis.yml config -q 2>&1) \
+      && pass "the external Redis project renders" || fail "the external Redis project renders"
+  else
+    pass "the external Redis project renders (skipped: no docker compose here)"
+  fi
+  eval "$(extract_fn no_broker_override "$INNER_INSTALLER")"
+  eval "$(extract_fn pg_only_override "$INNER_INSTALLER")"
+  eval "$(extract_fn image_can "$INNER_INSTALLER")"
+  eval "$(extract_fn engines_unsupported_reason "$INNER_INSTALLER")"
+  check "external Redis refuses coding engines" \
+    "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml engines_unsupported_reason sandbox-broker,agent-harness true slim docker)" "coding engines need the sandbox broker"
+  check_exact "and the bundled Redis does not" "$(PIPESHUB_COMPOSE_OVERRIDES= engines_unsupported_reason sandbox-broker,agent-harness true slim docker)" ""
+)
+
+# A file named on a later run is added to the saved ones, not put in their place: adding HTTPS to an install with an
+# external Redis must not bring the bundled stores back, and the next plain run must still have both.
+(
+  work="$TMP_ROOT/add-override"; mkdir -p "$work"
+  PATH="$PREREQ_BIN:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.external-redis.yml" \
+    "$COMPOSE_DIR/docker-compose.https.yml" "$COMPOSE_DIR/env.template" "$work/"
+  both="docker-compose.external-redis.yml:docker-compose.https.yml"
+  for mode in "" --upgrade --reconfigure; do
+    name="adding HTTPS ${mode:-on reuse}"
+    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml\n' >"$work/.env"
+    out="$(cd "$work" && PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml bash ./install.sh $mode --yes --print-env-only 2>&1)"
+    check "$name runs with both files" "$out" "-f docker-compose.external-redis.yml -f docker-compose.https.yml"
+    check_exact "$name saves both" "$(grep '^PIPESHUB_COMPOSE_OVERRIDES=' "$work/.env")" "PIPESHUB_COMPOSE_OVERRIDES=$both"
+    out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES bash ./install.sh --yes --print-env-only 2>&1)"
+    check "the plain run after $name keeps both" "$out" "-f docker-compose.external-redis.yml -f docker-compose.https.yml"
+  done
+  for fn in override_key override_keys saved_overrides_not_given merge_compose_overrides; do
+    eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
+  done
+  check_exact "a full list is taken in the order given" "$(merge_compose_overrides b.yml a.yml:b.yml)" "a.yml:b.yml"
+  check_exact "a new file goes after the saved ones" "$(merge_compose_overrides a.yml:b.yml c.yml:a.yml)" "a.yml:b.yml:c.yml"
+  check_exact "the base file is not listed" "$(merge_compose_overrides a.yml docker-compose.yml)" "a.yml"
+  check_exact "nothing saved, nothing given" "$(merge_compose_overrides '' '')" ""
+)
+
+# Saved files a run did not name are said, can be replaced on purpose, are one file however their path is written, and a
+# missing one neither hides where it is listed nor keeps the stack from stopping.
+(
+  work="$TMP_ROOT/replace-override"; mkdir -p "$work"
+  PATH="$PREREQ_BIN:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.external-redis.yml" \
+    "$COMPOSE_DIR/docker-compose.https.yml" "$COMPOSE_DIR/docker-compose.parsing.yml" "$COMPOSE_DIR/env.template" "$work/"
+  saved_env() { printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nPIPESHUB_COMPOSE_OVERRIDES=%s\n' "$1" >"$work/.env"; }
+  saved_line() { grep '^PIPESHUB_COMPOSE_OVERRIDES=' "$work/.env"; }
+  run() { (cd "$work" && PIPESHUB_COMPOSE_OVERRIDES="$1" bash ./install.sh "${@:2}" 2>&1); }
+
+  saved_env docker-compose.external-redis.yml
+  out="$(run docker-compose.https.yml --upgrade --yes --print-env-only)"
+  check "a run says which saved files it added" "$out" "Added from .env: docker-compose.external-redis.yml"
+  check "and how to leave them out" "$out" "--replace-overrides"
+  out="$(run docker-compose.external-redis.yml:docker-compose.https.yml --yes --print-env-only)"
+  check_exact "and nothing when the list names them all" "$(printf '%s' "$out" | grep -c 'Added from .env')" "0"
+
+  for mode in "" --upgrade --reconfigure; do
+    saved_env docker-compose.external-redis.yml
+    out="$(run docker-compose.https.yml $mode --yes --print-env-only --replace-overrides)"
+    check_exact "--replace-overrides ${mode:-on reuse} saves only the given file" "$(saved_line)" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml"
+    check_exact "--replace-overrides ${mode:-on reuse} launches only the given file" "$(printf '%s' "$out" | grep -c -- '-f docker-compose.external-redis.yml')" "0"
+    saved_env docker-compose.external-redis.yml
+    run "" $mode --yes --print-env-only --replace-overrides >/dev/null
+    check_exact "an empty list with --replace-overrides ${mode:-on reuse} leaves none" "$(saved_line | cut -d= -f2- | tr -d "'")" ""
+  done
+  saved_env docker-compose.external-redis.yml
+  status=0; out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES bash ./install.sh --yes --print-env-only --replace-overrides 2>&1)" || status=$?
+  check "--replace-overrides without a list is refused" "$status:$out" "PIPESHUB_COMPOSE_OVERRIDES"
+  check_exact "and keeps the saved one" "$(saved_line)" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml"
+  for flag in --stop --uninstall; do
+    status=0; out="$(run docker-compose.https.yml $flag --yes --replace-overrides)" || status=$?
+    check "--replace-overrides with $flag is refused" "$status:$out" "1:"
+    check "and says why ($flag)" "$out" "--replace-overrides saves a new list"
+  done
+
+  # On a fresh install the engine flags start the stack too; the two together stop the run just after that check.
+  rm -f "$work/.env"
+  out="$(run '' --yes --replace-overrides --enable-engines --disable-engines)"
+  check "--replace-overrides goes with a fresh install that asks for engines" "$out" "cannot be combined"
+  check_exact "and is not refused" "$(printf '%s' "$out" | grep -c 'saves a new list')" "0"
+  saved_env docker-compose.external-redis.yml
+  out="$(run docker-compose.https.yml --yes --replace-overrides --enable-engines)" || true
+  check "but not with the engine steps alone" "$out" "--replace-overrides saves a new list"
+
+  saved_env docker-compose.https.yml
+  out="$(run "$work/docker-compose.https.yml" --yes --print-env-only)"
+  check_exact "an absolute path of a saved file is the same file" "$(printf '%s' "$out" | awk '/docker compose .*-f/ && !seen++' | grep -o 'docker-compose.https.yml' | wc -l | tr -d ' ')" "1"
+  saved_env "$work/docker-compose.https.yml"
+  out="$(run docker-compose.https.yml --yes --print-env-only)"
+  check_exact "and a relative path of a saved absolute one" "$(printf '%s' "$out" | awk '/docker compose .*-f/ && !seen++' | grep -o 'docker-compose.https.yml' | wc -l | tr -d ' ')" "1"
+
+  saved_env docker-compose.gone.yml
+  status=0; out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES bash ./install.sh --upgrade --yes --print-env-only 2>&1)" || status=$?
+  check "a missing saved file stops the run" "$status:$out" "1:"
+  check "and names the line of .env to edit" "$out" "PIPESHUB_COMPOSE_OVERRIDES line of ${work}/.env"
+  out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_UPDATE_HELPER=off bash -c 'docker() { echo "docker $*"; }; export -f docker; bash ./install.sh --stop' 2>&1)"
+  check "--stop still stops without it" "$out" "down --remove-orphans"
+  check_exact "and passes no missing file" "$(printf '%s' "$out" | grep '^docker compose' | grep -c gone)" "0"
+
+  # A value the files require and .env does not have: Compose's own message, and nothing about pulling images.
+  saved_env docker-compose.external-redis.yml
+  printf 'REDIS_HOST=redis.example.com\n' >>"$work/.env"
+  # A recording Docker: it passes the prerequisite checks and refuses the configuration as Compose does.
+  mkdir -p "$work/bin"
+  cat >"$work/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$DOCKER_LOG"
+case "$*" in
+  "compose version --short") echo 2.34.0 ;;
+  compose*"config -q"*) echo "required variable REDIS_TLS_ENABLED is missing a value: Set REDIS_TLS_ENABLED in .env to true, or to false for a Redis without TLS" >&2; exit 15 ;;
+  "volume inspect"*|"image inspect"*) exit 1 ;;
+esac
+exit 0
+STUB
+  chmod +x "$work/bin/docker"; : >"$work/docker.log"
+  status=0; out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" DOCKER_LOG="$work/docker.log" PIPESHUB_UPDATE_HELPER=off PIPESHUB_GVISOR=skip bash ./install.sh --upgrade --yes 2>&1)" || status=$?
+  check "a missing required value stops the run" "$status:$out" "1:"
+  check "with Compose's own message" "$out" "Set REDIS_TLS_ENABLED in .env"
+  check_exact "and no word about pulling images" "$(printf '%s' "$out" | grep -c 'could not be pulled')" "0"
+  check_exact "Compose was asked" "$(grep -c 'config -q' "$work/docker.log")" "1"
+  check_exact "and nothing was pulled, built or started" "$(grep -cE '^compose .* (pull|build|up)( |$)' "$work/docker.log")" "0"
+)
+
+# A store on the operator's own server gets none of the bundled store's maintenance, even with its old volume still
+# there: the conversion would start the bundled MongoDB, the Qdrant walk the bundled Qdrant.
+(
+  log="$TMP_ROOT/external-maintenance.log"
+  PROJECT_NAME=testproj COMPOSE_FILES=(-f docker-compose.yml) ENV_FILE=/dev/null COMPOSE_FILE=docker-compose.yml
+  info() { :; }; warn() { :; }; success() { :; }; die() { exit 1; }
+  volume_exists() { return 0; }
+  mongo_container_ids() { echo abc; }
+  mongo_probe_name() { echo probe; }
+  start_mongo_probe() { return 1; }
+  stop_mongo_probe() { :; }
+  acquire_qdrant_lock() { echo lock >>"$log"; exit 1; }
+  qdrant_volume_release() { return 1; }
+  docker() {
+    echo "$*" >>"$log"
+    case "$*" in
+      *"config --images mongodb"*) echo mongo:8 ;;
+      *"config --images qdrant"*) echo qdrant/qdrant:v1.19.2 ;;
+    esac
+  }
+  for fn in external_store_override migrate_mongo_to_replset upgrade_qdrant_storage_locked qdrant_image_version qdrant_minor; do
+    eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
+  done
+  PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml:docker-compose.external-mongodb.yml
+  : >"$log"; (migrate_mongo_to_replset) >/dev/null 2>&1
+  check_exact "an external MongoDB: the old bundled volume is left alone" "$(wc -l <"$log" | tr -d ' ')" "0"
+  PIPESHUB_COMPOSE_OVERRIDES= MONGO_URI=mongodb://admin:x@mongodb:27017/
+  : >"$log"; (migrate_mongo_to_replset) >/dev/null 2>&1
+  check "the bundled MongoDB is still converted when .env only names an address" "$(cat "$log")" "stop pipeshub-ai mongodb"
+  PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-qdrant.yml QDRANT_TARGET_VERSION=""
+  : >"$log"; (upgrade_qdrant_storage_locked; printf 'target=[%s]\n' "$QDRANT_TARGET_VERSION" >>"$log") >/dev/null 2>&1
+  check_exact "an external Qdrant: no walk and nothing to record afterwards" "$(cat "$log")" "target=[]"
+  PIPESHUB_COMPOSE_OVERRIDES=
+  : >"$log"; (upgrade_qdrant_storage_locked) >/dev/null 2>&1
+  check "the bundled Qdrant is still walked" "$(cat "$log")" "lock"
+)
+
+# A service this run's files no longer run still has the container an earlier run started (the HTTPS proxy on 80 and
+# 443, the sandbox broker after a move to an external Redis): `up` leaves it, so the installer removes it.
+(
+  log="$TMP_ROOT/withdrawn.log"
+  PROJECT_NAME=testproj COMPOSE_FILES=(-f docker-compose.yml) ENV_FILE=/dev/null
+  info() { echo "info $*" >>"$log"; }; warn() { echo "warn $*" >>"$log"; }
+  docker() {
+    case "$*" in
+      *"config --services"*) [[ "$listed" == fail ]] && return 1; printf '%s\n' $listed ;;
+      "ps -a "*) local svc="$*"; svc="${svc##*compose.service=}"; echo "id-${svc%% *} $made_by" ;;
+      "rm -f"*) echo "$*" >>"$log" ;;
+    esac
+  }
+  for fn in pg_only_override no_broker_override remove_withdrawn_containers; do
+    eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
+  done
+  removed() { PIPESHUB_COMPOSE_OVERRIDES="$1" listed="$2"; : >"$log"; remove_withdrawn_containers; grep '^rm' "$log" | tr '\n' ' '; }
+  made_by=/srv/pipeshub/docker-compose.yml,/srv/pipeshub/docker-compose.https.yml
+  check_exact "the proxy goes when its file does" "$(removed '' 'pipeshub-ai redis')" "rm -f id-caddy "
+  check_exact "and stays with it" "$(removed docker-compose.https.yml 'pipeshub-ai caddy')" ""
+  check_exact "an external Redis also retires the broker and egress proxy" \
+    "$(removed docker-compose.external-redis.yml:docker-compose.https.yml 'pipeshub-ai caddy')" "rm -f id-sandbox-broker rm -f id-egress-proxy "
+  check_exact "a caddy of the operator's own stays" "$(made_by=/srv/proxy/compose.yml; removed '' 'pipeshub-ai redis')" ""
+  check_exact "nothing goes when Compose cannot list the services" "$(removed '' fail)" ""
+  check_exact "the installer does it after the start" \
+    "$(awk '/compose_up_with_mongo_heal "up/{up=NR} /^remove_withdrawn_containers$/{at=NR} END{print (up && at>up) ? "yes" : "no"}' "$INNER_INSTALLER")" "yes"
+)
+
+# A withdrawn HTTPS proxy still holds 80 and 443: when the new files publish one of them it has to go before the start,
+# which would otherwise fail on it on every run. The whole installer, against a Docker that refuses the bind as the daemon does.
+(
+  for case in "prebuilt:80" "build:443" "elsewhere:3000"; do
+    mode="${case%%:*}"; port="${case#*:}"
+    work="$TMP_ROOT/withdrawn-port-$mode"; mkdir -p "$work/bin" "$work/deployment/docker-compose"; dir="$work/deployment/docker-compose"
+    cp "$INNER_INSTALLER" "$dir/install.sh"; cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$dir/"
+    cat >"$work/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$STATE/log"
+case "$*" in
+  "compose version --short") echo 2.34.0 ;;
+  compose*"config --services"*) echo pipeshub-ai ;;
+  compose*" config") printf '    ports:\n      - mode: ingress\n        published: "%s"\n' "$PUBLISHED" ;;
+  ps*"service=caddy"*) [[ ! -e "$STATE/caddy" ]] || echo "c4ddy /x/docker-compose.yml,/x/docker-compose.https.yml" ;;
+  "port c4ddy") printf '80/tcp -> 0.0.0.0:80\n443/tcp -> [::]:443\n' ;;
+  "rm -f c4ddy") rm -f "$STATE/caddy" ;;
+  compose*" up -d"*)
+    if [[ -e "$STATE/caddy" && ( "$PUBLISHED" == 80 || "$PUBLISHED" == 443 ) ]]; then echo "port is already allocated" >&2; exit 1; fi
+    [[ -z "${UP_FAILS:-}" ]] || exit 1 ;;
+  "volume inspect"*) exit 1 ;;
+esac
+exit 0
+STUB
+    chmod +x "$work/bin/docker"; : >"$work/Dockerfile"  # what --build looks for
+    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=%s\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' "$port" >"$dir/.env"
+    flags=(--upgrade --yes); [[ "$mode" != build ]] || flags+=(--build)
+    launch() { (cd "$dir" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" STATE="$work" PUBLISHED="$port" PIPESHUB_UPDATE_HELPER=off PIPESHUB_GVISOR=skip PIPESHUB_IMAGE_VERIFY=off HEALTH_WAIT_SECS=1 "$@" bash ./install.sh "${flags[@]}" 2>&1 </dev/null); }
+    : >"$work/caddy"; : >"$work/log"
+    out="$(launch UP_FAILS=1)"
+    if [[ "$mode" == elsewhere ]]; then
+      check_exact "a proxy holding no needed port survives a failed start" "$([[ -e "$work/caddy" ]] && echo kept || echo gone)" "kept"
+    else
+      check "a failed start after freeing port $port says HTTPS is off ($mode)" "$out" "HTTPS is off"
+      out="$(launch)"
+      check_exact "and no second run trips over the proxy ($mode)" "$(printf '%s' "$out" | grep -c 'already allocated')" "0"
+    fi
+    : >"$work/caddy"; : >"$work/log"
+    out="$(launch)"
+    check_exact "moving from HTTPS to port $port starts ($mode)" "$(printf '%s' "$out" | grep -cE 'already allocated|docker compose up.*failed')" "0"
+    check_exact "and the proxy is gone ($mode)" "$([[ -e "$work/caddy" ]] && echo kept || echo gone)" "gone"
+    [[ "$mode" != build ]] || check_exact "the images are built before the proxy goes" \
+      "$(awk '/^compose .* build/ && !b {b=NR} /^rm -f c4ddy/ {r=NR} END {print (b && r>b) ? "yes" : "no"}' "$work/log")" "yes"
+  done
+)
+
+# Coding engines run only in the broker's sandboxes: an install moved to files without it stops saying they are on.
+(
+  work="$TMP_ROOT/engines-external-redis"; mkdir -p "$work"
+  PATH="$PREREQ_BIN:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.external-redis.yml" "$COMPOSE_DIR/env.template" "$work/"
+  for mode in "" --upgrade; do
+    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nSANDBOX_MODE=broker\nHARNESS_ENGINE_RUNS=true\nPIPESHUB_ENGINES=on\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml\n' >"$work/.env"
+    out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_IMAGE_CAPABILITIES=sandbox-broker,agent-harness bash ./install.sh $mode --yes --print-env-only 2>&1)"
+    check "external Redis ${mode:-on reuse} says engines are off" "$out" "Coding engines are off: they need the sandbox broker"
+    check_exact "and ${mode:-reuse} saves it" "$(grep -E '^(HARNESS_ENGINE_RUNS|PIPESHUB_ENGINES)=' "$work/.env" | sort | tr '\n' ' ')" "HARNESS_ENGINE_RUNS=false PIPESHUB_ENGINES=off "
+  done
+  sed -e '/^HARNESS_ENGINE_RUNS=/d' -e '/^PIPESHUB_ENGINES=/d' "$work/.env" >"$work/.env.new" && mv "$work/.env.new" "$work/.env"
+  out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES HARNESS_ENGINE_RUNS=true PIPESHUB_IMAGE_CAPABILITIES=sandbox-broker,agent-harness bash ./install.sh --upgrade --yes --print-env-only 2>&1)"
+  check "external Redis turns off a switch that is only exported" "$out" "Coding engines are off: they need the sandbox broker"
+  check_exact "and .env says so, which Compose reads once the export is gone" "$(grep '^HARNESS_ENGINE_RUNS=' "$work/.env")" "HARNESS_ENGINE_RUNS=false"
 )
 
 # --reconfigure rewrites .env in full; keys the operator added by hand (SEARXNG_SECRET, CRAWL4AI_API_TOKEN, ...) must
@@ -1326,6 +1702,21 @@ STUB
   printf "$base" >"$work/.env"
   (cd "$work" && PG_MONITOR_PASSWORD=exportedmonitor bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
   check_exact "--reconfigure takes the exported monitoring password" "$(bash_reads)" "exportedmonitor"
+  # The saved setup token wins over an exported one, also when the wizard rewrites .env; one line says so.
+  kept() { sed -n 's/^PIPESHUB_SETUP_TOKEN=//p' "$work/.env"; }
+  for mode in "" --upgrade --reconfigure; do
+    printf "${base}PIPESHUB_SETUP_TOKEN=saved-token-0123456789\n" >"$work/.env"
+    out="$(cd "$work" && PIPESHUB_SETUP_TOKEN=exported-token-0123456789 bash ./install.sh $mode --yes --print-env-only 2>&1)"
+    check_exact "the saved setup token wins over an exported one ${mode:-on reuse}" "$(kept)" "saved-token-0123456789"
+    check_exact "the ignored export is said once ${mode:-on reuse}" "$(grep -c 'exported PIPESHUB_SETUP_TOKEN is ignored' <<<"$out")" "1"
+    check_exact "neither token is printed for that ${mode:-on reuse}" "$(grep 'is ignored' <<<"$out" | grep -c -- '-token-0123456789')" "0"
+    out="$(cd "$work" && env -u PIPESHUB_SETUP_TOKEN bash ./install.sh $mode --yes --print-env-only 2>&1)"
+    check_exact "without an export the saved setup token is kept ${mode:-on reuse}" "$(kept)" "saved-token-0123456789"
+    check_exact "and nothing is said about one ${mode:-on reuse}" "$(grep -c 'is ignored' <<<"$out")" "0"
+    printf "${base}PIPESHUB_SETUP_TOKEN=\n" >"$work/.env"
+    (cd "$work" && PIPESHUB_SETUP_TOKEN=exported-token-0123456789 bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    check_exact "an empty saved setup token takes the exported one ${mode:-on reuse}" "$(kept)" "exported-token-0123456789"
+  done
   # An empty PG_MONITOR_PASSWORD= line is no saved value: sourcing .env must not drop the exported one.
   for mode in "" --upgrade; do
     printf "${base}PG_MONITOR_PASSWORD=\n" >"$work/.env"
@@ -3215,6 +3606,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   eval "$(extract_fn _unquote "$INNER_INSTALLER")"
   eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
   eval "$(awk '/^# Qdrant converts its storage one minor/{g=1} g&&/^record_qdrant_storage_version\(\) \{/{exit} g{print}' "$INNER_INSTALLER")"
+  eval "$(extract_fn external_store_override "$INNER_INSTALLER")"
   info() { :; }; success() { echo "OK $*"; }; warn() { echo "WARN $*"; }; error() { echo "ERR $*"; }
   die() { echo "DIE $*"; exit 1; }
   volume_exists() { true; }
