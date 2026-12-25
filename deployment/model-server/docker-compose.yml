@@ -86,7 +86,7 @@ services:
     <<: *llama
     profiles: ["cpu"]
     image: ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
-    entrypoint: ["/bin/sh", "-c", '( while sleep 300; do m=$$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null) && c=$$(cat /sys/fs/cgroup/memory.swap.current 2>/dev/null) && [ "$$m" != 0 ] && [ "$$c" -gt 0 ] 2>/dev/null && echo "model_server.swapped swap_bytes=$$c swap_max=$$m: part of the model is in swap and answers will stall; restart this service to apply its no-swap limit again" >&2; done ) & exec /app/llama-server "$$@"', "llama-server"]
+    entrypoint: ["/bin/sh", "-c", '( while sleep 300; do m=$$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null) && c=$$(cat /sys/fs/cgroup/memory.swap.current 2>/dev/null) && [ "$$m" != 0 ] && [ "$$c" -gt 0 ] 2>/dev/null && echo "model_server.swapped swap_bytes=$$c swap_max=$$m: part of the model is in swap and answers will stall; restart this service to apply its no-swap limit again; if this repeats after a restart, the service runs with no memory limit, so it has no swap limit either" >&2; done ) & exec /app/llama-server "$$@"', "llama-server"]
     command: *flags
 
   llama-gpu:
@@ -95,7 +95,7 @@ services:
     # server-cuda-b12921
     image: ghcr.io/ggml-org/llama.cpp@sha256:748b8561f64c23e7314af553d51d072831822e4856c75abac3647e5988fdb366
     # The CPU flags plus every layer on the GPU.
-    entrypoint: ["/bin/sh", "-c", '( while sleep 300; do m=$$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null) && c=$$(cat /sys/fs/cgroup/memory.swap.current 2>/dev/null) && [ "$$m" != 0 ] && [ "$$c" -gt 0 ] 2>/dev/null && echo "model_server.swapped swap_bytes=$$c swap_max=$$m: part of the model is in swap and answers will stall; restart this service to apply its no-swap limit again" >&2; done ) & exec /app/llama-server -ngl 999 "$$@"', "llama-server"]
+    entrypoint: ["/bin/sh", "-c", '( while sleep 300; do m=$$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null) && c=$$(cat /sys/fs/cgroup/memory.swap.current 2>/dev/null) && [ "$$m" != 0 ] && [ "$$c" -gt 0 ] 2>/dev/null && echo "model_server.swapped swap_bytes=$$c swap_max=$$m: part of the model is in swap and answers will stall; restart this service to apply its no-swap limit again; if this repeats after a restart, the service runs with no memory limit, so it has no swap limit either" >&2; done ) & exec /app/llama-server -ngl 999 "$$@"', "llama-server"]
     command: *flags
     deploy:
       resources:
