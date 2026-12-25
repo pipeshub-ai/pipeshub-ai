@@ -1070,7 +1070,7 @@ describe('ProjectKnowledgeBaseService', () => {
             else if (RANK[role]! > RANK[most]!) { users.set(id, most); lowered += 1; }
           }
           for (const id of [...teams]) if (!body.teamIds.includes(id)) closed += Number(teams.delete(id));
-          return respond(200, { found: true, closed, lowered, ownersLeft, owned });
+          return respond(200, { found: true, closed, lowered, ownersLeft: body.ownerGone ? 0 : ownersLeft, owned });
         });
       });
 
@@ -1226,7 +1226,7 @@ describe('ProjectKnowledgeBaseService', () => {
         clock.tick(MINUTE);
         ownersLeft = 1;
         await check();
-        expect(mark).to.equal(`wait:${Date.now() + 2 * MINUTE}:1:${noted}`);
+        expect(mark).to.equal(`wait:${Date.now() + 2 * MINUTE}:0:${noted}`);
         ownersLeft = 0;
         await check();
         expect(mark).to.equal('');
@@ -1302,9 +1302,37 @@ describe('ProjectKnowledgeBaseService', () => {
           await check();
           expect(limits).to.have.length(1);
           expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
-          expect(mark).to.equal(`wait:${Date.now() + 2 * MINUTE}:1:0:`);
+          expect(mark).to.equal(`wait:${Date.now() + 2 * MINUTE}:0:0:`);
           expect(warn.firstCall.args[1]).to.deep.equal({ projectId: PROJECT_ID, statusCode });
         });
+      });
+
+      it('waits no longer each time while another owner is left, and does once nobody holds the role', async () => {
+        stored = project({ userId: 'next' });
+        unknown.add('next');
+        sinon.stub(Logger.prototype, 'warn');
+        const waits: number[] = [];
+        const again = async () => {
+          clock.tick(Math.max(0, Number(mark?.split(':')[1]) - Date.now()) || 0);
+          await check();
+          waits.push((Number(mark!.split(':')[1]) - Date.now()) / MINUTE);
+        };
+        for (let i = 0; i < 3; i++) await again();
+        expect(waits).to.deep.equal([2, 2, 2]);
+        users.clear();
+        ownersLeft = 0;
+        for (let i = 0; i < 3; i++) await again();
+        expect(waits.slice(3)).to.deep.equal([2, 4, 8]);
+      });
+
+      it('ends the wait that a check stores while the person returns', async () => {
+        sinon.stub(getProjectRepository(), 'list').resolves({ total: 1, rows: [project()] } as any);
+        mark = `checking:${Date.now()}:wait:5:3:0:`;
+        const soon = checkOwnedSoon(ORG_ID, OWNER_ID);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        mark = `wait:${Date.now() + MINUTE}:4:0:`;
+        await soon;
+        expect(mark).to.equal('0:');
       });
 
       it('is not done with files that have no owner, and the next save ends the wait', async () => {
@@ -1352,7 +1380,7 @@ describe('ProjectKnowledgeBaseService', () => {
         execute.onCall(0).resolves(respond(200, { found: true, closed: 0, lowered: 0, ownersLeft: 1 }));
         await check();
         expect(gifts).to.have.length(0);
-        expect(mark).to.match(/^wait:\d+:1:0:$/);
+        expect(mark).to.match(/^wait:\d+:0:0:$/);
       });
 
       it('sends no grant when another save or check has noted the project meanwhile', async () => {
