@@ -74,6 +74,19 @@ describe('the store record follows a move of the documents', () => {
     expect(starts('mongo')).to.equal(false)
   })
 
+  it('a move leaves a record that names an unknown store, and does not promise a code', async () => {
+    const later = 'format=1\ndocuments=mongo\nvectors=milvus\nchanges=2\n'
+    fs.writeFileSync(path.join(dir, 'stores.record'), later)
+    sinon.stub(offline, 'migrateOffline').resolves({ ok: true } as never)
+    const stderr = sinon.stub(process.stderr, 'write').returns(true)
+    const code = await run(['migrate', '--offline'])
+    const said = stderr.getCalls().map((c) => String(c.args[0])).join('')
+    stderr.restore()
+    expect(code).to.equal(0)
+    expect(fs.readFileSync(path.join(dir, 'stores.record'), 'utf8')).to.equal(later)
+    expect(said).to.contain('vectors=milvus').and.not.contain('code to set')
+  })
+
   it('a dry run or a refused move changes nothing', async () => {
     sinon.stub(offline, 'migrateOffline').resolves({ ok: true } as never)
     sinon.stub(online, 'cutover').resolves({ ok: false, stage: 'F0', steps: [] })

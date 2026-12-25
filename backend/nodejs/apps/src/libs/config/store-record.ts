@@ -83,7 +83,7 @@ export const recordPath = (env: NodeJS.ProcessEnv): string =>
 export type StoreRecord =
   | { state: 'none' }
   | { state: 'unreadable'; why: string }
-  | { state: 'newer'; format: number }
+  | { state: 'newer'; why: string }
   | { state: 'ok'; fields: Map<string, string> };
 
 export function readRecord(file: string): StoreRecord {
@@ -104,18 +104,23 @@ export function readRecord(file: string): StoreRecord {
   const format = /^format=(\d+)\s*$/.exec(first);
   if (!format) return { state: 'unreadable', why: 'it has no format line' };
   if (Number(format[1]) > RECORD_FORMAT)
-    return { state: 'newer', format: Number(format[1]) };
+    return { state: 'newer', why: `format ${Number(format[1])}` };
   const fields = new Map<string, string>();
   for (const line of rest) {
     const at = line.indexOf('=');
     if (at > 0) fields.set(line.slice(0, at).trim(), line.slice(at + 1).trim());
   }
-  const bad = ALL.find((k) => {
+  const bad = ALL.filter((k) => {
     const v = fields.get(k);
     return v !== undefined && !KINDS[k].names.includes(v);
   });
-  return bad
-    ? { state: 'unreadable', why: `its ${bad} value names no store` }
+  // A name in a whole record is a store a later release knows, met after a rollback. Rewritten here, the record would
+  // lose its count of moves and a used code would work again. Anything else is damage.
+  const later = bad.find((k) => /^[a-z][a-z0-9_-]*$/.test(fields.get(k) ?? ''));
+  if (later)
+    return { state: 'newer', why: `${later}=${fields.get(later) ?? ''}` };
+  return bad.length
+    ? { state: 'unreadable', why: `its ${bad[0]} value names no store` }
     : { state: 'ok', fields };
 }
 
@@ -270,7 +275,7 @@ export function checkStores(env: NodeJS.ProcessEnv): StoreCheck {
     };
   if (record.state === 'newer')
     return {
-      warning: `${file} was written by a newer release (format ${record.format}); the stores were not checked`,
+      warning: `${file} was written by a newer release (${record.why}); it is left as it is and the stores were not checked`,
     };
   const now = configuredStores(env);
   // a set ETCD_URL only lets the copy be tried: preInitMigration stops the start unless it happened
@@ -355,8 +360,9 @@ function recordMoved(
   const record = readRecord(file);
   if (record.state === 'none') return undefined;
   const manual = `After switching ${KINDS[kind].setting}, the start will print the ${CHANGE_ENV} code to set.`;
+  // a start does not check the stores against such a record, so it prints no code
   if (record.state !== 'ok')
-    return `The store record ${file} was left as it is. ${manual}`;
+    return `The store record ${file} was left as it is (${record.why}); a start does not check the stores against it.`;
   try {
     if (record.fields.get(kind) === to) return undefined;
     setKind(record.fields, kind, to);

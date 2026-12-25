@@ -159,7 +159,6 @@ describe('store record', () => {
     for (const [name, damaged] of [
       ['a value cut short', 'format=1\ndocuments=mongo\ngraph=ne'],
       ['an empty value', 'format=1\ngraph=\n'],
-      ['a name that is no store', 'format=1\ngraph=ne\n'],
       ['zeros in a value', 'format=1\ngraph=neo4j\0\0\n'],
       ['a last line cut before its end', 'format=1\ngraph=arangodb'],
     ] as const)
@@ -213,6 +212,18 @@ describe('store record', () => {
       expect(result.warning).to.contain('newer release')
       await recordStores(base(), yes)
       expect(text()).to.equal(newer)
+    })
+
+    // what a later release writes, read after a rollback: rewritten, it would lose its count and let a used code work again
+    it('leaves a record that names an unknown store untouched', async () => {
+      const later = 'format=1\ndocuments=mongo\ngraph=neo4j\nvectors=milvus\nkey-value=redis\nchanges=2\n'
+      fs.writeFileSync(file(), later)
+      const result = checkStores(base())
+      expect(result.refusal).to.equal(undefined)
+      expect(result.warning).to.contain('vectors=milvus').and.contain('left as it is')
+      expect(await recordStores(base(), yes)).to.equal(undefined)
+      recordEtcdCopy(base())
+      expect(text()).to.equal(later)
     })
 
     it('starts when the volume cannot be written', async function () {
