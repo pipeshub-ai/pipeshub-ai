@@ -1082,16 +1082,34 @@ def test_a_check_picked_when_it_is_called_is_followed(tmp_path: Path) -> None:
         async def fetch_either(request, load=None):
             return await (load or load_default)(request)
 
+        async def either_is_admin(request, own=None):
+            return bool(await (own if own else _check_user_is_admin)(request))
+
+        async def load_when_a_check_is_set(request):
+            return await (load_one if _check_user_is_admin is not None else load_default)(request)
+
         @router.post("/picked")
         async def picked(request):
             if not await setter_is_admin(request):
                 raise HTTPException(status_code=403)
 
+        @router.post("/picked-by-a-condition")
+        async def picked_by_a_condition(request):
+            if not await either_is_admin(request):
+                raise HTTPException(status_code=403)
+
         @router.get("/no-check")
         async def no_check(request):
             return await fetch_either(request)
+
+        @router.get("/only-in-the-condition")
+        async def only_in_the_condition(request):
+            return await load_when_a_check_is_set(request)
     """)
-    assert discover_python_admin_handlers(tmp_path) == {"routes.py::picked": "POST /picked"}
+    assert discover_python_admin_handlers(tmp_path) == {
+        "routes.py::picked": "POST /picked",
+        "routes.py::picked_by_a_condition": "POST /picked-by-a-condition",
+    }
 
 
 def test_the_reader_finds_inline_and_router_wide_admin_checks(tmp_path: Path) -> None:
