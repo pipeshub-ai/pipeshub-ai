@@ -3593,11 +3593,18 @@ port_in_use() {
   return 1
 }
 
-# Return 0 if $1 >= $2 as semver. Uses sort -V (GNU coreutils / macOS Ventura+).
-# NOTE: sort -V is not POSIX; on unsupported systems this silently passes — acceptable
-# because the version check is warn-only (not a hard requirement).
+# Return 0 if version $1 is $2 or later. Compared here, since `sort -V -C` is missing on BusyBox and older macOS, where it
+# read as "older". A version that is not made of numbers (a source build) counts as later.
 semver_gte() {
-  printf '%s\n%s\n' "$2" "$1" | sort -V -C 2>/dev/null
+  local a="${1#v}" b="${2#v}" i x y
+  local -a have want
+  IFS=. read -r -a have <<<"${a%%[-+]*}"
+  IFS=. read -r -a want <<<"${b%%[-+]*}"
+  for i in 0 1 2; do
+    x="${have[i]:-0}" y="${want[i]:-0}"
+    [[ "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ ]] || return 0
+    if (( 10#$x != 10#$y )); then (( 10#$x > 10#$y )); return; fi
+  done
 }
 
 # prompt_choice VAR "Question?" "default" opt1 opt2 ...

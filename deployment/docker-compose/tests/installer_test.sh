@@ -1416,6 +1416,19 @@ STUB
   check_exact "a file first named on this run, with no app container, is said" "$(said)" "1"
 )
 
+# The version comparison needs no `sort -V -C`: BusyBox has none, and a current Compose was refused there.
+(
+  sort() { return 2; }
+  eval "$(extract_fn semver_gte "$INNER_INSTALLER")"
+  got=""
+  for pair in "2.34.0 2.24.4" "2.24.4 2.24.4" "v2.24.4-desktop.1 2.24.4" "2.24.10 2.24.4" "5.0 2.24.4" "2.08.0 2.7.9" "dev 2.24.4" \
+      "2.24.3 2.24.4" "2.9.9 2.24.4" "1.29.2 2.20.0"; do
+    # shellcheck disable=SC2086 # two arguments
+    if semver_gte $pair; then got+="y"; else got+="n"; fi
+  done
+  check_exact "versions compare without sort" "$got" "yyyyyyynnn"
+)
+
 # Only the HTTPS proxy's removal takes HTTPS away, and a Redis repair is for the bundled one.
 (
   log="$TMP_ROOT/neutral.log"; : >"$log"
