@@ -601,7 +601,9 @@ class BaseConnector(ABC):
                 self.connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True},
             )
             return
-        spec = SyncSpec(connector_id=self.connector_id, connector_name=self.connector_name.value, org_id=org_id)
+        # A few connectors keep the name as its plain value, not the enum member.
+        connector_name = getattr(self.connector_name, "value", self.connector_name)
+        spec = SyncSpec(connector_id=self.connector_id, connector_name=connector_name, org_id=org_id)
         result = await dispatcher.submit(spec)
         if result is SubmitResult.DECLINED_RUNNING:
             # The running sync may have read the source before this change; its finalizer re-issues the request.

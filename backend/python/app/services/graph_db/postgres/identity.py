@@ -53,6 +53,8 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    release_addresses,
+    split_stub_peers,
 )
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -1166,14 +1168,14 @@ class IdentityMixin(PgBase):
         await self._enrich_created_by(teams, transaction)
         return teams, (rows[0]["total"] if rows else 0)
 
-    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
         """The user's teams of the org with their role, by team key. Not soft: an unreadable membership raises, never reads as none."""
         if not self._named_org(org_id):
             return []
         rows = await self._id_rows("""/* pipeshub:graph.get_user_team_roles */ SELECT t.id AS "teamId", p.doc->>'role' AS role FROM graph.edges p
             JOIN graph.nodes t ON t.org_id = p.org_id AND t.coll = 'teams' AND t.id = p.to_id AND t.doc->>'orgId' = $2
             WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = $3 AND p.to_coll = 'teams' ORDER BY t.id""",
-                                   [current_org_id(), org_id, user_key], None)
+                                   [current_org_id(), org_id, user_key], transaction)
         return [dict(r) for r in rows]
 
     async def _team_view(self, team_id: str, org_id: str, user_key: str, search: str | None, offset: int | None, limit: int | None,
@@ -1330,14 +1332,16 @@ class IdentityMixin(PgBase):
             if not keep_key:
                 return None
             peers = [_arango(_doc(r["doc"]), "users") for r in await self._verified_email_peers(org, email, tid)]
-            stubs: list[str] = []
+            stub_peers: list[dict] = []
             for peer in peers:
                 kind = classify_email_peer(user_id, keep_key, peer)
                 if kind == "login":
                     raise GraphUserEmailConflictError("Email already belongs to another login user in the graph", conflicting_user_id=str(peer.get("userId") or ""))
-                if kind == "stub" and (key := graph_user_key(peer)):
-                    stubs.append(key)
+                if kind == "stub":
+                    stub_peers.append(peer)
+            stubs, released = await split_stub_peers(self, org, stub_peers, tid)
             connector_ids = await connector_ids_of_users(self, stubs, transaction=tid)
+            await release_addresses(self, stub_peers, released, tid)
             for stub in stubs:
                 await self._absorb_user_stub(keep_key, stub, tid)
             await self.batch_upsert_nodes([{"id": keep_key, "userId": user_id, "orgId": org, "email": email, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}], "users", tid)

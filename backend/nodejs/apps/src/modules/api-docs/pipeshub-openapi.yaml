@@ -8688,6 +8688,7 @@ components:
           required:
             - userId
             - ownerDeleted
+            - isRevoked
           properties:
             userId:
               type: string
@@ -8708,6 +8709,12 @@ components:
                 longer resolves at all). The token still appears — a deleted
                 user's tokens stop authenticating automatically, but stay
                 visible here so an admin can audit/clean them up.
+            isRevoked:
+              type: boolean
+              description: |
+                True for a token that stopped authenticating when its owner was
+                removed from the org. It is listed until it expires or an
+                admin revokes it here. Every other listed token is `false`.
     AdminPatListResponse:
       type: object
       description: |
@@ -14260,6 +14267,11 @@ components:
         mentioned:
           type: boolean
           description: True when the node was picked with an @ mention in the message
+        picked:
+          type: boolean
+          description: |
+            True when a node named with @ (`mentioned`) was also part of the chat's own selection, so a reopened chat
+            goes on with it. Never used for retrieval. Absent otherwise and on older messages.
         deleted:
           type: boolean
           readOnly: true
@@ -14320,7 +14332,7 @@ components:
           description: |
             Project chats only: whether the chat's sources were narrowed when the question was asked. A reopened chat
             goes on with the project's own sources when `false`, and with the lists here, less the sources the question
-            named (`mentioned`), when `true`. Never used for retrieval. Absent on older messages and in other chats.
+            named with @ only (`mentioned` without `picked`), when `true`. Never used for retrieval. Absent on older messages and in other chats.
         people:
           type: array
           maxItems: 5
@@ -17503,12 +17515,14 @@ components:
         `appliedFilters` as the caller is sent it. A source's name is sent only when the caller can open
         that source now, by the same access check as search, asked once for every source in the answer
         (the list, the project, and the answers to an update, archive, unarchive, pin and unpin). This
-        holds for the owner too. The answer to a create repeats the names its caller just sent. A source
-        the caller can't open keeps its `id`, `nodeType` and `connector`, so it still shows and can be
-        removed, with an empty `name` and `unavailable: true`. A caller's answer for a source stands for
-        as long as the access check says it holds (30 s), so a change of access shows within that time.
-        When the access check can't answer (it fails, or takes longer than 3 s), every name it did not
-        answer for is empty and no such source is marked `unavailable`: nothing is known either way.
+        holds for the owner too. The answer to a create repeats what its caller just sent. A source
+        the caller can't open is sent as a stand-in, here and in `knowledgeScope`, always in `records`:
+        its `id` starts with `hidden-` and is the same on every read of this project, its `nodeType` is
+        `hidden`, its `name` and `connector` are empty and `unavailable` is true. It still shows and can
+        be removed (`removeSources`), and nothing says what it is. A caller's answer for a source stands
+        for as long as the access check says it holds (30 s), so a change of access shows within that time.
+        When the access check can't answer (it fails, or takes longer than 3 s), every source it did not
+        answer for is a stand-in without `unavailable`: nothing is known either way.
       properties:
         apps:
           type: array
@@ -17544,6 +17558,7 @@ components:
         nodeType:
           type: string
           minLength: 1
+          description: "`hidden` for a stand-in."
         connector:
           type: string
         unavailable:
@@ -17554,9 +17569,10 @@ components:
       type: object
       additionalProperties: false
       description: |
-        `appliedFilters` on an update. A source sent back with an empty `name` (as a caller who can't
-        open it was sent it) keeps the name already saved for that `id`. A source not saved before needs
-        a name: an empty one is refused with `400`. `unavailable` is the server's to say and is not stored.
+        `appliedFilters` on an update. A stand-in sent back keeps the source it stands for as it is saved.
+        A source sent with an empty `name` keeps the name already saved for that `id`. A source not saved
+        before needs a name: an empty one is refused with `400`. `unavailable` is the server's to say and
+        is not stored.
       properties:
         apps:
           type: array
@@ -17684,6 +17700,9 @@ components:
             Tool fullNames (toolset + MCP tools, same format as the
             composer's `agentStreamTools`) this project's agent-mode chats
             may use. Empty means no tools beyond the project's own files.
+            An MCP tool that is not among the caller's own (`GET /mcp-servers/my-mcp-servers`) is sent as a
+            stand-in (`hidden-...`, the same on every read of this project), which says nothing about it.
+            Every MCP tool is one while the caller's own can't be listed.
         linkedKnowledgeBaseId:
           type: string
           nullable: true
@@ -17830,6 +17849,9 @@ components:
             minLength: 1
             maxLength: 200
           maxItems: 200
+          description: |
+            An MCP tool that is not among the caller's own is left out. A tool of a personal server of the
+            caller is stored with that server's id in front (`<server id>:<name>`).
     UpdateProjectRequest:
       type: object
       additionalProperties: false
@@ -17842,6 +17864,12 @@ components:
         schemas would reject `visibility`/`chatSharing` on every real update.
         Fields not listed here are not refused: the validator drops them, at any
         depth, and they change nothing.
+
+        `knowledgeScope` and `appliedFilters` replace only the sources the caller can open. A saved source
+        they can't open stays, sent or not, until its stand-in is named in `removeSources`; one whose
+        stand-in is sent stays too when it has opened since. An id the caller can't open changes nothing
+        and is listed in `ignoredSources` of the answer, the same whether the project holds it, it exists
+        elsewhere or it does not exist.
       properties:
         name:
           type: string
@@ -17872,6 +17900,28 @@ components:
             minLength: 1
             maxLength: 200
           maxItems: 200
+          description: |
+            Replaces the tools the caller can see. A saved tool that is a stand-in to them stays, sent or
+            not, until it is named in `removeTools`, and one whose stand-in is sent stays too when they can
+            see it by now. An MCP tool that is not among the caller's own is not added, whether the project holds it or not. A tool of a
+            personal server of the caller is stored with that server's id in front (`<server id>:<name>`).
+        removeSources:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+          description: |
+            Stand-ins (`hidden-...`) of the sources to remove that the caller can't open.
+        removeTools:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+          maxItems: 200
+          description: |
+            Stand-ins (`hidden-...`) of the tools to remove that are not among the caller's own.
         visibility:
           type: string
           enum: [private, org]
@@ -19135,11 +19185,8 @@ components:
             be searched, so this search may have missed documents.`, or `Some sources
             couldn't be read just now, so these results are incomplete.` when storage could
             not read some matching documents (they are left out of `searchResults` and
-            `records`, and `message` says the same). When storage could read none of them,
-            the search answers `503` instead, except for a search run in parts (a filter
-            naming more records than one query takes): there a part whose matches storage
-            could not read beside parts that found nothing gives an empty, incomplete answer
-            rather than a `503`, so read this field even when `searchResults` is empty.
+            `records`, and `message` says the same). When storage lost some and
+            nothing is left to show, the search answers `503` instead.
     AccessNotices:
       type: array
       description: |
@@ -22849,8 +22896,9 @@ components:
       additionalProperties: false
       description: |
         Message pagination returned inside the `conversation` object. The
-        handler paginates backwards from the end of the stored message array,
-        then sorts the selected page in memory before serialization.
+        handler paginates backwards from the end of the stored message array.
+        The selected page keeps the stored order, unless `sortBy` names
+        `messageType` or `content`, which sorts the page by that field.
       required:
         - page
         - limit
@@ -31584,7 +31632,7 @@ components:
             reason:
               type: string
               description: Why it is unavailable, as a code (for example `arbiter` or `standalone`).
-              enum: [standalone, arbiter, majority_unavailable, probe_failed, preparation_failed]
+              enum: [standalone, arbiter, passive_member, majority_unavailable, probe_failed, preparation_failed]
             detail:
               type: string
               description: The same, in plain words for the operator.
@@ -39279,7 +39327,8 @@ paths:
       summary: 'Admin: list every active personal access token in the org'
       description: |
         Lists every active personal access token across every member of the
-        org, paginated, with each token's owner attached (including owners
+        org, and the unexpired ones that stopped working when their owner was
+        removed (`isRevoked: true`), paginated, with each token's owner attached (including owners
         who've since been deleted from the org — see `ownerDeleted` on
         `AdminPatListItem`). For incident response: a departed employee or a
         compromised laptop, where only the token's own creator could
@@ -39318,7 +39367,7 @@ paths:
           description: Items per page (defaults to `100` when omitted or empty; max 100)
       responses:
         '200':
-          description: Every active personal access token in the org
+          description: Every active personal access token in the org, and the unexpired ones of removed members
           content:
             application/json:
               schema:
@@ -39366,6 +39415,9 @@ paths:
         `DELETE /personal-access-tokens/{tokenId}`. Requires org-admin
         privileges (`userAdminCheck`); a non-admin caller gets `403`
         (`ForbiddenError`), same as `GET /personal-access-tokens/admin`.
+
+        A token that stopped working when its owner was removed (`isRevoked: true`
+        in that list) leaves the list.
 
         Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: adminRevokePersonalAccessToken
@@ -39428,7 +39480,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Token not found in this org, already revoked, or the org has no PAT app yet
+          description: Token not found in this org, already revoked (other than by the removal of its owner), or the org has no PAT app yet
           content:
             application/json:
               schema:
@@ -42899,7 +42951,8 @@ paths:
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
-            (`All provided emails already have active accounts`).
+            (`All provided emails already have active accounts`), or one of them belongs to a removed account
+            that is being permanently deleted (`This account is being permanently deleted; try again later.`).
           content:
             application/json:
               schema:
@@ -42999,14 +43052,14 @@ paths:
     post:
       tags:
         - Users
-      summary: Check which addresses already belong to the organization
+      summary: Check which addresses already have an account in the organization
       description: |
-        Tells an invite form which of the given addresses are already in the organization, before
-        anything is sent. Nothing is created or changed, and no email is sent.
+        Tells an invite form which of the given addresses already have an account in the organization,
+        before anything is sent. An organization admin is also told which belong to a removed account. Nothing is created or changed, and no email is sent.
 
         Addresses are trimmed and lower-cased before they are matched. Addresses that are not valid,
-        that belong to a service account, or that would receive a fresh invitation are left out of
-        the answer. A deleted account counts as new (an invitation restores it).
+        that belong to a service account, or that would get a new account are left out of
+        the answer. So are removed accounts when the caller is not an organization admin.
 
         An organization admin or a member may call it, on the same terms as `POST /users/bulk/invite`.
       operationId: checkBulkInvite
@@ -43029,7 +43082,7 @@ paths:
                     maxLength: 320
       responses:
         '200':
-          description: The addresses that already belong to the organization
+          description: The addresses that already have an account in the organization
           content:
             application/json:
               schema:
@@ -43048,9 +43101,12 @@ paths:
                           type: string
                         status:
                           type: string
-                          enum: [member, invited]
+                          enum: [member, invited, removed, erasing]
                           description: |
                             `member` has signed in; `invited` has an invitation that is still pending.
+                            The other two are for organization admins only. `removed` was removed: an invitation restores that account and the data still kept
+                            for it. `erasing` was removed and is being permanently deleted: an invitation that
+                            includes it is refused with `409`.
         '400':
           description: Invalid request (`emails` missing, not an array, or over 1000 entries)
           content:
@@ -47274,6 +47330,15 @@ paths:
         **Security:**
 
         - This endpoint only works if no organization exists
+        - It needs the setup token in `setupToken`, which only the person running the server can read: it is
+          the value of the `PIPESHUB_SETUP_TOKEN` environment variable (the installer shows it), or else the
+          application generates one and prints it to its log: at start-up while no organization exists, and
+          on an attempt to create one if start-up could not
+        - A generated token is valid only until an organization is made with it: deleting that organization
+          later brings a new token, not the old one. A configured token keeps its value, and works again
+          after a deletion until the operator changes it
+        - Attempts are limited to 10 a minute per address, in fixed windows (up to twice that across a window
+          boundary), and counted per replica while the shared cache is unavailable
         - Password must meet complexity requirements (min 8 characters, uppercase, lowercase, number, and special character)
       operationId: createOrganization
       security: []
@@ -47289,6 +47354,12 @@ paths:
                 Fields outside this list (top level or inside `permanentAddress`) are dropped by the
                 validator without an error.
               properties:
+                setupToken:
+                  type: string
+                  description: |
+                    The setup token of this install. Needed to create the organization: without it,
+                    or with a wrong one, the answer is `403`. It is not stored with the organization.
+                  example: "3f9c2a7e51d04b8ba6c1e0f4a9d27b16"
                 accountType:
                   type: string
                   enum: [individual, business]
@@ -47360,6 +47431,7 @@ paths:
                     postCode:
                       type: string
               required:
+                - setupToken
                 - accountType
                 - contactEmail
                 - adminFullName
@@ -47397,6 +47469,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The setup token is missing (`reasonCode` `setup_token_required`) or wrong (`setup_token_invalid`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error. Possible reasons:
@@ -59680,8 +59761,9 @@ paths:
 
         - `page`: Page number (default: 1)
         - `limit`: Messages per page (default: 20)
-        - `sortBy`: Sort field (default: createdAt)
-        - `sortOrder`: 'asc' or 'desc' (default: desc)
+        - `sortBy`: `createdAt` (default) keeps the order the messages are
+          stored in; `messageType` or `content` sorts the page by that field
+        - `sortOrder`: accepted, but it does not reorder the page
 
         **Access Control:**
 
@@ -59723,14 +59805,24 @@ paths:
             default: 20
         - name: sortBy
           in: query
-          description: Field to sort messages by
+          description: |
+            How the page's messages are ordered. `createdAt`, the default,
+            keeps the order the messages are stored in, which is the order of
+            the conversation. Their timestamps are not compared: in a private
+            copy of a shared chat, the stand-in for another person's turn
+            carries the time of the copy. `messageType` and `content` sort
+            the page by that field.
           schema:
             type: string
             enum: [createdAt, messageType, content]
             default: createdAt
         - name: sortOrder
           in: query
-          description: Sort direction
+          description: |
+            Accepted, and returned in the response's `filters`, but it does not
+            change the order of the page: `createdAt` keeps the stored order
+            whichever direction is asked for, and `messageType` and `content`
+            sort ascending.
           schema:
             type: string
             enum: [asc, desc]
@@ -59858,6 +59950,11 @@ paths:
                         description: |
                           The conversation runs on the durable agent harness. A client reads
                           which harness the chat is on from this, not from its latest answer.
+                      isTemporary:
+                        type: boolean
+                        description: |
+                          `true` on a temporary chat: it is in no list, and once it is a day old the
+                          server's clean-up deletes it. Absent on any other conversation.
                       forkedFrom:
                         $ref: '#/components/schemas/ConversationForkOrigin'
                       forks:
@@ -59869,7 +59966,9 @@ paths:
                         $ref: '#/components/schemas/ConversationScheduleOrigin'
                       messages:
                         type: array
-                        description: Page of messages, sliced by `pagination` and ordered by `sortingMessages`
+                        description: |
+                          Page of messages, sliced by `pagination`. In the order they are
+                          stored, unless `sortBy` names `messageType` or `content`.
                         items:
                           type: object
                           additionalProperties: false
@@ -60555,8 +60654,8 @@ paths:
       description: |
         Hard-deletes a temporary chat the caller owns: the session, its
         messages, its citations, its artifacts and the files its messages
-        carry. A file another conversation still carries stays, and so does
-        one that cannot be shown to be the caller's upload. A file uploaded
+        carry. A file that another conversation, not deleted, still carries
+        stays, and so does one that cannot be shown to be the caller's upload. A file uploaded
         but never sent is removed by a separate clean-up. A normal
         conversation answers `400`. Used when the user leaves a temporary
         chat. The request asks for an answer still being written to stop and
@@ -61939,7 +62038,8 @@ paths:
         using the second model. The branch has the owner, organization and project of
         the conversation, is never shared, and never appears in any list or search; it
         can be opened by id by its owner. A branch from an earlier try is deleted first.
-        Requires the `ENABLE_CHAT_COMPARE` feature flag; owner only.
+        Requires the `ENABLE_CHAT_COMPARE` feature flag; owner only. Refused with 400 for a
+        temporary chat.
       operationId: createCompareBranch
       security:
         - bearerAuth: []
@@ -63183,6 +63283,8 @@ paths:
                     $ref: '#/components/schemas/Project'
         '400':
           description: |
+            A source the caller can't open, or that does not exist ("Source(s) not found: ...").
+
             The body failed validation (`VALIDATION_ERROR`, one entry per field in
             `error.metadata.errors`): `name` missing, not a string, blank after trimming or longer
             than 100 characters; `description`, `icon`, `color` or `instructions` over its length
@@ -63208,6 +63310,12 @@ paths:
           description: |
             The token is an OAuth access token without the `project:write` scope
             (`Insufficient scope. Required: project:write`). Checked before the request is validated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The access check for the sources sent, or the list of the caller's MCP tools, could not answer; nothing was saved. Try again.
           content:
             application/json:
               schema:
@@ -63544,6 +63652,13 @@ paths:
                 properties:
                   project:
                     $ref: '#/components/schemas/Project'
+                  ignoredSources:
+                    type: array
+                    items:
+                      type: string
+                    description: |
+                      Source ids sent that the caller can't open (no access, or no such source), so they
+                      changed nothing. Left out when there is none.
         '400':
           description: |
             `projectId` is not a 24-character hex id, or the body failed validation
@@ -63551,8 +63666,9 @@ paths:
             than 100 characters; a field of the wrong type or over its length limit; a tool or
             `knowledgeScope` id that is empty or longer than 200 characters; more than 200
             `knowledgeScope` ids across its four lists ("A project may list at most 200
-            sources"); an `appliedFilters` node without `id`, `name`, `nodeType` or `connector`,
-            or with an empty `id`, `name` or `nodeType`; `visibility` or `chatSharing` not one of
+            sources"), where a stand-in counts only as what it keeps stored; more than 200 tools with
+            those kept for stand-ins ("A project may list at most 200 tools"); an `appliedFilters`
+            node without `id`, `name`, `nodeType` or `connector`, or with an empty `id`, `name` or `nodeType`; `visibility` or `chatSharing` not one of
             its values.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -63567,7 +63683,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The project is archived (`HTTP_CONFLICT`); unarchive it first.
+          description: |
+            The project is archived; unarchive it first. Or its sources or tools were changed by someone
+            else while this save was checked; read the project again and retry. (`HTTP_CONFLICT`)
           content:
             application/json:
               schema:
@@ -63577,12 +63695,23 @@ paths:
             Caller can see the project but has only viewer access, or has editor (not owner)
             access and the request includes `visibility` or `chatSharing` (`HTTP_FORBIDDEN`). Also
             returned when the token is an OAuth access token without the `project:write` scope. Also when `visibility` changes on a project with a knowledge base and the OAuth token lacks `kb:write` (`org`) or `kb:delete` (`private`); the project is already saved by then.
+            Also when a token limited to some sources sends `removeSources`.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Project not found, deleted, or not visible to the caller (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The access check for the sources sent could not answer, or the caller's MCP tools could not be
+            listed for a save of `tools`; nothing was saved. Try again.
+            Also when `visibility: private` was saved but the organization's access to the project's files
+            could not be removed; send `visibility: private` again.
           content:
             application/json:
               schema:
@@ -64968,10 +65097,10 @@ paths:
             storage could not read any of the matching documents ("The matching
             documents couldn't be read from storage just now, so no results are
             shown. ..."): an outage, not "nothing matched". A search run in parts
-            (a filter naming more records than one query takes) answers this only
-            when storage could read nothing in every part; when the other parts
-            found nothing, the answer is a `200` with no `chunks`,
-            `incomplete: true`, and a `message` that says it is incomplete.
+            (a filter naming more records than one query takes) also answers this
+            when storage could read nothing in one part and the other parts found
+            nothing. When any part has a readable match, the answer is a `200` with
+            those `chunks`, `incomplete: true`, and a `message` that says why.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -65130,7 +65259,8 @@ paths:
             `searchResponse.unindexedMatches`), or
             none remains inside the scope set by `filters`, or nothing
             selected below app level exists or is readable by the caller
-            ("Nothing in your selection is available to search"). The
+            ("Nothing in your selection is available to search"; in a project
+            also when only stand-ins, `hidden-...`, were selected). The
             search is not persisted in this case.
             Also returned, before any search runs, for a `projectId` the caller
             cannot see (`Project not found`).
@@ -65191,11 +65321,11 @@ paths:
             Also returned when storage could not read any of the matching documents (an outage, not
             "nothing matched"). When it could read some, the answer is a `200` whose `searchIncomplete`
             and `message` say the results are incomplete. A search run in parts (a filter naming more
-            records than one query takes) answers this only when storage could read nothing in every
-            part; when the other parts found nothing, the answer is empty and its `searchIncomplete` and
-            `message` say it is incomplete.
-            When records matched by name, the answer is also a `200` that says it is incomplete, with
-            those records.
+            records than one query takes, or the periods of a timeline) also answers this when storage
+            could read nothing in one part and the other parts found nothing.
+            When records matched by name, the answer is instead a `200` that says it is incomplete, with
+            those records: an indexed record storage could read passages of is in `searchResults` and
+            `records`, and a record whose content is not indexed yet is in `unindexedMatches`.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -66424,7 +66554,10 @@ paths:
             service account: a personal connector is refused (`HTTP_BAD_REQUEST`,
             `Personal sources (...) can't be attached to an agent that runs as a service account.`),
             and so is a collection unless `serviceAccountUserId` binds the agent to a service account.
-            A knowledge source that is not one of the organization's is refused too.
+            Every agent's knowledge source, and every folder, record group or record it is limited
+            to, must be one the caller can open. One that is not and one that does not exist are
+            refused in the same words (`Knowledge source(s) not found: ...`, `Folder(s) or item(s)
+            not found: ...`).
           content:
             application/json:
               schema:
@@ -66659,6 +66792,9 @@ paths:
             service account, or a source that is not the organization's (the same
             rule as on create, checked when `knowledge`, `isServiceAccount` or
             `serviceAccountUserId` changes).
+            A source, folder, record group or record this save adds must be one the
+            caller can open; one that is not and one that does not exist are refused
+            in the same words. What the agent already has is kept.
           content:
             application/json:
               schema:
@@ -66922,7 +67058,9 @@ paths:
         the next version (OWD-14). History only grows, and a run that
         recorded a later version still names what it ran. Chats run it at once. The draft is
         written before anything is published: a failure part-way leaves the live version as it
-        was, and trying again finishes the rollback. Only the agent's editors.
+        was, and trying again finishes the rollback. A version that searches a source that is
+        gone or that the caller cannot open, and that is not on the agent now, is refused with
+        400. Only the agent's editors.
       operationId: rollbackAgentVersion
       security:
         - bearerAuth: []
@@ -66950,6 +67088,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
+        '400': { description: "The version searches a source that is gone or that the caller cannot open; nothing was changed" }
         '401': { description: Not authenticated }
         '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
         '404': { description: "No such agent or version, or the caller cannot read the agent" }
@@ -67953,6 +68092,92 @@ paths:
           description: The body is not a list of 1 to 200 record ids.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:attachment-refs`.
+
+  /conversations/internal/files/readable:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Which chat files a person may open now through a chat (service-to-service)
+      description: |
+        Of the given chat attachments and files made in a chat, answers which ones `readerId` may open now
+        through a chat that holds them, in the org named by the scoped token. The Python services' access
+        check calls it. Not callable with a user's bearer token.
+      operationId: internalReadableChatFiles
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - readerId
+                - teamIds
+                - files
+              properties:
+                readerId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                teamIds:
+                  type: array
+                  description: The reader's teams, which may open a project's chats to them.
+                  maxItems: 10000
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                files:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - recordId
+                      - ownerId
+                    properties:
+                      recordId:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                      ownerId:
+                        type: string
+                        description: The user id of the file's owner.
+                        minLength: 1
+                        maxLength: 128
+                      conversationId:
+                        type: string
+                        description: For a file made in a chat, that chat's id.
+                        minLength: 1
+                        maxLength: 128
+      responses:
+        '200':
+          description: The files a chat opens to the reader, and those that could not be decided.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - readable
+                  - undecided
+                properties:
+                  readable:
+                    type: array
+                    items:
+                      type: string
+                  undecided:
+                    type: array
+                    description: Files held by more chats than are looked at, none of which opened them.
+                    items:
+                      type: string
+        '400':
+          description: The body is not valid, or the token names no org.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:file-readers`.
 
   /agents/{agentKey}/conversations/attachments/{recordId}:
     delete:
@@ -70044,7 +70269,7 @@ paths:
         - Agents
       summary: Get agent conversation by ID
       description: |
-        Returns the conversation with paginated/sorted messages and filter metadata.
+        Returns the conversation with one page of its messages and filter metadata.
 
         **Message Pagination:**
 
@@ -70091,7 +70316,13 @@ paths:
             default: 20
         - name: sortBy
           in: query
-          description: Field to sort messages by
+          description: |
+            How the page's messages are ordered. `createdAt`, the default,
+            keeps the order the messages are stored in, which is the order of
+            the conversation. Their timestamps are not compared: in a private
+            copy of a shared chat, the stand-in for another person's turn
+            carries the time of the copy. `messageType` and `content` sort
+            the page by that field.
           schema:
             type: string
             enum: [createdAt, messageType, content]
@@ -70099,8 +70330,11 @@ paths:
         - name: sortOrder
           in: query
           description: |
-            Sort direction. `asc` sorts ascending; any other value, including
-            an unrecognised one, is read as `desc` and is not refused.
+            Accepted, and returned in the response's `filters`, where any value
+            other than `asc`, including an unrecognised one, is read as `desc`
+            and is not refused. It does not change the order of the page:
+            `createdAt` keeps the stored order whichever direction is asked
+            for, and `messageType` and `content` sort ascending.
           schema:
             type: string
             default: desc
@@ -100864,8 +101098,8 @@ paths:
         Requires the attempt token of the attempt that owns the run (ADR-MEM-04 D3). Forgets the memory
         only when the run's journal holds the run's person's own approval of exactly this call (never an
         approver for them, a held grant or an org rule), and only a memory the run may forget. As the
-        Memories page deletes, the memory is deleted and its fact buried, so a later mention waits for
-        review. A memory already gone answers `forgotten: false, reason: gone`.
+        Memories page deletes, the memory is deleted and its fact buried, so the same words proposed
+        again wait for review. A memory already gone answers `forgotten: false, reason: gone`.
       security:
         - harnessAttemptToken: []
       parameters:

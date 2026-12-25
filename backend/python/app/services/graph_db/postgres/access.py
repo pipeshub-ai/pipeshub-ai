@@ -114,7 +114,7 @@ async def _declared_groups(tx: Tx, org: str, app_id: str) -> list[str]:
 
 
 # The access check reads these keys of a target's document, and only these: the statements below send them, not the whole document, which Python would decode
-_VRID_SQL = ("/* pipeshub:graph.records_by_virtual_id */ SELECT node_id, jsonb_build_object('accessRule', doc->'accessRule', 'connectorId', doc->'connectorId', 'isDeleted', doc->'isDeleted', 'isDeletedAtSource', doc->'isDeletedAtSource', 'isPlaceholder', doc->'isPlaceholder', 'origin', doc->'origin', 'virtualRecordId', doc->'virtualRecordId', 'indexingStatus', doc->'indexingStatus', 'hasIndexedCopy', doc->'hasIndexedCopy', 'isInternal', doc->'isInternal') AS doc, doc->>'connectorId' AS app_id, "
+_VRID_SQL = ("/* pipeshub:graph.records_by_virtual_id */ SELECT node_id, jsonb_build_object('accessRule', doc->'accessRule', 'connectorId', doc->'connectorId', 'isDeleted', doc->'isDeleted', 'isDeletedAtSource', doc->'isDeletedAtSource', 'isPlaceholder', doc->'isPlaceholder', 'origin', doc->'origin', 'virtualRecordId', doc->'virtualRecordId', 'indexingStatus', doc->'indexingStatus', 'hasIndexedCopy', doc->'hasIndexedCopy', 'isInternal', doc->'isInternal', 'connectorName', doc->'connectorName', 'recordType', doc->'recordType') AS doc, doc->>'connectorId' AS app_id, "
              "ARRAY(SELECT e.to_id FROM graph.edges e WHERE e.org_id = $2 AND e.coll = 'belongsTo' AND e.from_coll = 'records' AND e.from_id = r.node_id AND e.to_coll = 'recordGroups') AS groups "
              "FROM graph.records_by_virtual_id($1::text[]) r")       # the vetted read of graph_0004
 _VRID_PAGE = 5000
@@ -138,7 +138,7 @@ async def record_ids_by_virtual_id(tx: Tx, vrids: Sequence[str]) -> list[str] | 
     return sorted(ids)
 
 
-_TARGETS_SQL = """/* pipeshub:graph.access_targets */ SELECT t.coll, t.id, jsonb_build_object('accessRule', t.doc->'accessRule', 'connectorId', t.doc->'connectorId', 'isDeleted', t.doc->'isDeleted', 'isPlaceholder', t.doc->'isPlaceholder', 'origin', t.doc->'origin', 'virtualRecordId', t.doc->'virtualRecordId', 'indexingStatus', t.doc->'indexingStatus', 'hasIndexedCopy', t.doc->'hasIndexedCopy', 'isInternal', t.doc->'isInternal') AS doc, CASE WHEN t.coll = 'apps' THEN t.id ELSE t.doc->>'connectorId' END AS app_id__GROUPS__
+_TARGETS_SQL = """/* pipeshub:graph.access_targets */ SELECT t.coll, t.id, jsonb_build_object('accessRule', t.doc->'accessRule', 'connectorId', t.doc->'connectorId', 'isDeleted', t.doc->'isDeleted', 'isPlaceholder', t.doc->'isPlaceholder', 'origin', t.doc->'origin', 'virtualRecordId', t.doc->'virtualRecordId', 'indexingStatus', t.doc->'indexingStatus', 'hasIndexedCopy', t.doc->'hasIndexedCopy', 'isInternal', t.doc->'isInternal', 'connectorName', t.doc->'connectorName', 'recordType', t.doc->'recordType') AS doc, CASE WHEN t.coll = 'apps' THEN t.id ELSE t.doc->>'connectorId' END AS app_id__GROUPS__
     FROM graph.nodes t
     WHERE t.org_id = $1 AND t.doc->>'orgId' = $1 AND NOT coalesce((t.doc->>'isDeleted')::boolean, false)
       AND (NOT coalesce((t.doc->>'isPlaceholder')::boolean, false) OR t.id = ANY($2::text[]))
@@ -863,7 +863,7 @@ async def accessible_rows(tx: Tx, org: str, node_ids: list[str], vrids: list[str
         seen_ids = {r["id"] for r in rows}
         found = await vrid_rows(tx, org, vrids, set(node_ids))
         if found is None:      # shortcut: reads the whole org; only for an id over 200 characters or a page reaching 5000 records, split the page if those occur
-            found = await tx.fetch("""/* pipeshub:graph.access_targets_vrid */ SELECT t.coll, t.id, jsonb_build_object('accessRule', t.doc->'accessRule', 'connectorId', t.doc->'connectorId', 'isDeleted', t.doc->'isDeleted', 'isPlaceholder', t.doc->'isPlaceholder', 'origin', t.doc->'origin', 'virtualRecordId', t.doc->'virtualRecordId', 'indexingStatus', t.doc->'indexingStatus', 'hasIndexedCopy', t.doc->'hasIndexedCopy', 'isInternal', t.doc->'isInternal') AS doc, CASE WHEN t.coll = 'apps' THEN t.id ELSE t.doc->>'connectorId' END AS app_id
+            found = await tx.fetch("""/* pipeshub:graph.access_targets_vrid */ SELECT t.coll, t.id, jsonb_build_object('accessRule', t.doc->'accessRule', 'connectorId', t.doc->'connectorId', 'isDeleted', t.doc->'isDeleted', 'isPlaceholder', t.doc->'isPlaceholder', 'origin', t.doc->'origin', 'virtualRecordId', t.doc->'virtualRecordId', 'indexingStatus', t.doc->'indexingStatus', 'hasIndexedCopy', t.doc->'hasIndexedCopy', 'isInternal', t.doc->'isInternal', 'connectorName', t.doc->'connectorName', 'recordType', t.doc->'recordType') AS doc, CASE WHEN t.coll = 'apps' THEN t.id ELSE t.doc->>'connectorId' END AS app_id
             FROM graph.nodes t
             WHERE t.org_id = $1 AND t.doc->>'orgId' = $1 AND NOT coalesce((t.doc->>'isDeleted')::boolean, false)
               AND (NOT coalesce((t.doc->>'isPlaceholder')::boolean, false) OR t.id = ANY($2::text[]))
@@ -959,6 +959,7 @@ async def _decide_pending(tx: Tx, org: str, pending: list[tuple[str, str, dict[s
 async def _finish(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any], str | None]], ok: set[str], access: dict[str, Any]) -> list[dict[str, Any]]:
     # a record outside every app (a chat attachment): only a grant on the record itself opens it
     orphan = [(c, i, d) for c, i, d, a in targets if i not in ok and c == "records" and d.get("origin") not in (None, "CONNECTOR")]
+    outside: set[str] = set()
     if orphan and access["grantee_ids"]:
         known = {r["id"] for r in await tx.fetch("/* pipeshub:graph.access_orphan_apps */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])",
                                                  org, sorted({d.get("connectorId") for _, _, d in orphan if d.get("connectorId")}))}
@@ -969,7 +970,9 @@ async def _finish(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any]
                   AND e.from_coll = ANY($5::text[])      -- the grantees' collections: a SourceAccount sharing a grantee's id holds nothing
                   AND (e.from_coll <> 'organizations' OR e.doc->>'type' = ANY($4::text[]))""", org, cand, access["grantee_ids"], list(ORG_SHARE_PERMISSION_TYPES), PRINCIPALS):
                 ok.add(r["to_id"])
-    return await shape(tx, org, targets, ok)
+                outside.add(r["to_id"])
+    chat_files = {i for _, i, d in orphan if i in outside and (d.get("connectorName") == "ATTACHMENTS" or d.get("recordType") == "ARTIFACT")}
+    return [{**row, "chatFile": row["id"] in chat_files} for row in await shape(tx, org, targets, ok)]
 
 
 async def admitted_rows(tx: Tx, org: str, ids: list[str]) -> list[dict[str, Any]]:
@@ -982,7 +985,8 @@ async def admitted_rows(tx: Tx, org: str, ids: list[str]) -> list[dict[str, Any]
 
 async def shape(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any], str | None]], ok: set[str],
                 read: Mapping[Node, list[str]] | None = None) -> list[dict[str, Any]]:
-    """The rows of the admitted targets. ``read``: the record groups of targets whose statement read them already."""
+    """The rows of the admitted targets. ``read``: the record groups of targets whose statement read them already. ``chatFile`` is false here: only a record outside every App can be a
+    chat's file, and ``_finish`` marks those."""
     out = []
     groups: dict[tuple[str, str], list[str]] = {k: list(g) for k, g in (read or {}).items()}
     admitted = [(c, i) for c, i, d, a in targets if i in ok and (c, i) not in groups]
@@ -993,5 +997,5 @@ async def shape(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any], 
     for c, i, d, _a in targets:
         if i in ok:
             out.append({"id": i, "vrid": d.get("virtualRecordId"), "connectorId": d.get("connectorId"), "indexingStatus": d.get("indexingStatus"),
-                        "hasIndexedCopy": bool(d.get("hasIndexedCopy")), "isInternal": bool(d.get("isInternal")), "isPlaceholder": bool(d.get("isPlaceholder")), "groupIds": groups.get((c, i), [])})
+                        "hasIndexedCopy": bool(d.get("hasIndexedCopy")), "isInternal": bool(d.get("isInternal")), "isPlaceholder": bool(d.get("isPlaceholder")), "groupIds": groups.get((c, i), []), "chatFile": False})
     return out

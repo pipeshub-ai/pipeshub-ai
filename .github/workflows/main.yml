@@ -420,6 +420,21 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/compose_sandbox_env_test.sh
 
+      # The runner's own Compose is newer than many hosts': render with the oldest release install.sh accepts. The key
+      # follows the test, which pins that release and its sha256.
+      - name: Cache the oldest supported Docker Compose
+        if: steps.changes.outputs.changed == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pipeshub/compose-floor
+          key: compose-floor-${{ hashFiles('deployment/docker-compose/tests/compose_floor_test.sh') }}
+
+      - name: The oldest supported Docker Compose reads every compose file
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          COMPOSE_FLOOR_DOWNLOAD: '1'
+        run: bash deployment/docker-compose/tests/compose_floor_test.sh
+
       # installer_test.sh has existed with ~184 assertions and was not run by
       # any workflow. It needs neither Docker nor network, so there is no
       # reason for it not to gate a deployment change.
@@ -430,6 +445,10 @@ jobs:
       - name: One-click upgrade helper tests
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/updater_test.sh
+
+      - name: Backup and restore tests
+        if: steps.changes.outputs.changed == 'true'
+        run: python3 deployment/docker-compose/tests/pipeshub_backup_test.py
 
       # install.sh promises bash 3.2 (macOS /bin/bash), which the runner does not have. bash 3.2 cannot parse a
       # `case` inside `$( )` whose patterns have no leading "(", and one such line stopped every macOS install
@@ -597,7 +616,7 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Test the coverage script
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+        run: python3 scripts/run_script_tests.py
 
       # Fails if a harness file has no component, the gap totals are stale, or the generated test inventory is committed.
       # The inventory is built here instead; HEAD^1 is the branch the pull request merges into, and the tests lost

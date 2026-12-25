@@ -121,10 +121,12 @@ APPS_PINNED = {
     # fd71353785f0d8d455bc176e7f6273aa5a3a2c2b2cf0f2c64884ca271f6af5d4. They collide with main's own; 16 is above them all.
     16: "6840a2a5b69ae2ad7b48b7369e52c42a5f22c440fcb3754a01c499e536471e5b",  # + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
     17: "6a628f3866e0f6132c0ee794557d2ac9bb35a5977b81179774096584d49c13b5",  # + switchOffNoticePendingAt
-    # Builds of the accessLimitKept change stamped 16 and 17 for their own rule, on whatever main had then
-    # (617073700a07dd61ebd7ba00b9c967527b881627eaa86c53e27ea6e381c3f31f and
-    # 09e789dcff865c9b255786a2d534bbcff912c50cdf54ef758dc490c24fc2ca9d). They collide with main's own; 18 is above them all.
-    18: "cd403930d101d369cdb139128ea11816c9f8196fd00edc8f08c632a7da646271",  # + accessLimitKept
+    18: "a18a7141db7c6413ebad6f7f821b32260c274ea56d8ad6da7937af9aebe35e18",  # + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom
+    # Builds of the accessLimitKept change stamped 16, 17 and 18 for their own rule, on whatever main had then
+    # (617073700a07dd61ebd7ba00b9c967527b881627eaa86c53e27ea6e381c3f31f,
+    # 09e789dcff865c9b255786a2d534bbcff912c50cdf54ef758dc490c24fc2ca9d and
+    # cd403930d101d369cdb139128ea11816c9f8196fd00edc8f08c632a7da646271). They collide with main's own; 19 is above them all.
+    19: "775998681be994d9a97d899cea30b7859cec488af3c3c0327632899608598fb1",  # + accessLimitKept
 }
 
 
