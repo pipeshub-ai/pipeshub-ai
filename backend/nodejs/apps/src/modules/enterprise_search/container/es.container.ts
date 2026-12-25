@@ -344,6 +344,9 @@ export class EnterpriseSearchAgentContainer {
         locator: citationVerifier,
         parking: new KeyValueParkedRecords(keyValueStoreService),
       });
+      // Initialized again, the subscriber the last start began would keep retrying and consuming beside the new one.
+      await this.citationEvents?.stop();
+      this.citationEvents = null;
       if (agentHarnessSwitchedOn()) {
         const citationEvents = new RecordIndexedSubscriber(() =>
           createCitationVerifyMessageConsumer(
