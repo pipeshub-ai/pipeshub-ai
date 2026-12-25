@@ -11,7 +11,9 @@ cd "$(dirname "$0")/../../.."
 LIST="$(cat <<'END'
 .github/workflows/db-migrations.yml CI: upgrades a throwaway database
 backend/db/Dockerfile the migration image; Compose runs it as pipeshub-migrate, which the app waits for and is stopped for
-backend/db/doctor.py names the command in its advice; runs nothing
+backend/db/doctor.py names the command in its advice and reads the runner's report; upgrades nothing
+backend/db/env.py the runner's Alembic environment, loaded by db.migrate as it upgrades; imports a constant from it
+backend/db/maintain.py the maintenance workers import the runner's lock, address and exit codes; they never run its upgrade
 backend/nodejs/apps/src/scripts/docstore-migrate/config.ts the document-store move's schema step; on Compose it is off (MIGRATE_SCHEMA_COMMAND=none in scripts/docstore-migrate.sh) and pipeshub-migrate runs it
 backend/nodejs/apps/src/scripts/docstore-migrate/preflight.ts names the command in an error message; runs nothing
 deployment/docker-compose/docker-compose.yml the pipeshub-migrate job; every service that talks to PostgreSQL waits for it and is stopped while it runs (tests/compose_migrate_deps_test.sh)
@@ -23,8 +25,38 @@ END
 )"
 reason() { printf '%s\n' "$LIST" | awk -v f="$1" '$1 == f {sub(/^[^ ]+ +/, ""); print; found = 1} END {exit !found}'; }
 
-# `-m db.migrate` on a command line, "db.migrate" as a module name in a list or call, or an import of db.wait_schema.
-call='-m[[:space:]]+db\.(migrate|wait_schema)([^a-z_]|$)|["'"'"']db\.(migrate|wait_schema)["'"'"']|from[[:space:]]+db[[:space:]]+import[^#]*[^a-z_]wait_schema([^a-z_]|$)|(import|from)[[:space:]]+db\.wait_schema([^a-z_]|$)'
+# `-m db.migrate` on a command line, "db.migrate" as a module name in a list or call, an import of db.migrate or db.wait_schema
+# (or of names from them), or a reference to their main.
+call='-m[[:space:]]+db\.(migrate|wait_schema)([^a-z_]|$)|["'"'"']db\.(migrate|wait_schema)["'"'"']|from[[:space:]]+db[[:space:]]+import[^#]*[^a-z_](migrate|wait_schema)([^a-z_]|$)|(import|from)[[:space:]]+db\.(migrate|wait_schema)([^a-z_]|$)|db\.(migrate|wait_schema)\.main([^a-z_]|$)'
+fail=0
+# The pattern itself: each line before the blank one must match, each after it must not.
+while IFS= read -r line; do
+  if [ -z "$line" ]; then want=no; continue; fi
+  if printf '%s\n' "$line" | grep -qE -e "$call"; then got=yes; else got=no; fi
+  [ "$got" = "${want:-yes}" ] || { echo "FAIL the caller pattern says '$got' to: $line"; fail=1; }
+done <<'END'
+python -m db.migrate
+cmd = ["python", "-m", "db.migrate", "--check"]
+importlib.import_module("db.migrate").main()
+runpy.run_module('db.migrate', run_name="__main__")
+from db.migrate import main
+from db.migrate import (
+import db.migrate
+import db.migrate as runner
+from db import migrate
+from db import boot_assert, migrate
+db.migrate.main(["--check"])
+python -m db.wait_schema
+from db.wait_schema import main
+from db import wait_schema
+
+python -m db.maintain fold --watch
+from db.migrate_helpers import plan
+import db.migrated
+from db import migrate_plan
+from db import boot_assert
+the db.migrate runner's docs
+END
 # The migration image named in a deployment (a chart or Compose job that runs its default command).
 image='pipeshubai/pipeshub-migrate|PIPESHUB_MIGRATE_IMAGE'
 test_dir='(^|/)(tests?|__tests__)/'
@@ -39,7 +71,6 @@ found="$({
   [[ "$f" =~ $test_dir || "$(basename "$f")" =~ $test_file ]] || echo "$f"
 done)"
 
-fail=0
 for f in $found; do
   if why="$(reason "$f")"; then echo "ok   $f: $why"
   else
