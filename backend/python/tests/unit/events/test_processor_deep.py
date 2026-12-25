@@ -509,9 +509,12 @@ class TestProcessImage:
              patch("app.events.processor.load_ai_models", AsyncMock(return_value={"llm": [text, vision]})), \
              patch("app.events.processor.require_placement", refused, create=True), \
              patch("app.events.processor.get_embedding_model_config", AsyncMock(return_value={"isMultimodal": False})):
-            await _collect_events(proc.process_image("r1", b"imgdata", "vr1"))
+            try:
+                await _collect_events(proc.process_image("r1", b"imgdata", "vr1"))
+            finally:
+                # Checked even when the processing fails: an image sent on to the parser breaks the mocks after it.
+                image_parser.parse_image.assert_not_called()
 
-        image_parser.parse_image.assert_not_called()
         assert refused.await_args.args[2] == vision
         written = proc.graph_provider.update_node.await_args.args[2]
         assert written["indexingStatus"] == "ENABLE_MULTIMODAL_MODELS"

@@ -95,6 +95,8 @@ class ToolEnvironment:
     # The built-in assistant's turn (its prefetch and attachments), for the goal step.
     chat: ChatTurn | None = None
     unavailable: tuple[UnavailableItem, ...] = ()
+    # MCP servers the agent runs without as if they were never attached (``usable_mcp_servers``).
+    left_out_mcp: frozenset[str] = frozenset()
     # Where a chat model a tool's helper builds for itself goes (``helper_model_scope``): through the run's ledger
     # and provider slot. Set by the assembler once the run's metering is known.
     helper_models: RunModelScope | None = None
@@ -116,20 +118,25 @@ class ToolEnvironment:
         """``run`` without the MCP servers it could not connect as servers to load. Their granted tools stay granted,
         listed masked (``UnconnectedMcpTool``, OWD-7 "mask, don't remove"), with nothing pinned of them to load: the
         server cannot be asked for its tools without its credential. An unconnected toolset stays whole: its tools
-        answer ``credential_missing``."""
+        answer ``credential_missing``. A server left out (``left_out_mcp``) goes with its tools: nothing is listed."""
         from app.harness.assembly.items.pins import Offer
 
-        gone = {item.instance for item in self.unavailable if item.kind == MCP_SOURCE}
+        gone = {item.instance for item in self.unavailable if item.kind == MCP_SOURCE} | self.left_out_mcp
         if not gone:
             return run
         servers = tuple(i for i in run.mcp_instances if i not in gone)
-        kept = Offer(run.tool_ids, servers, run.skills, ()).narrowed(run)
+        tools = tuple(
+            t for t in run.tool_ids
+            if not (t.startswith(f"{MCP_SOURCE}@") and parse_tool_id(t)[1] in self.left_out_mcp)
+        )
+        kept = Offer(tools, servers, run.skills, ()).narrowed(run)
         pins = tuple(
             pin
             for pin in kept.descriptor_pins
             if not (pin.kind == "tool" and pin.ref.startswith(f"{MCP_SOURCE}@") and parse_tool_id(pin.ref)[1] in gone)
         )
-        return kept.model_copy(update={"descriptor_pins": pins})
+        first_use = tuple(i for i in run.mcp_at_first_use if i not in self.left_out_mcp)
+        return kept.model_copy(update={"descriptor_pins": pins, "mcp_at_first_use": first_use})
 
 
 def _grants(run: RunContext) -> tuple[
@@ -560,6 +567,7 @@ async def _agent_environment(
         _get_org_info,
         _resolve_mcp_server_configs,
         _resolve_toolset_configs,
+        usable_mcp_servers,
     )
     from app.api.routes.chatbot import load_system_prompts
     from app.harness.assembly.items.credentials import bound_installations
@@ -613,14 +621,23 @@ async def _agent_environment(
         granted_toolsets,
         run.repository_toolset,
     )
-    mcp_servers = _narrow_mcp(
-        list((agent or {}).get("mcpServers") or []), granted_mcp, frozenset(run.mcp_at_first_use)
-    )
+    mcp_servers = list((agent or {}).get("mcpServers") or [])
     # The run is the person's it was admitted for; a service-account agent's actions use the connections stored
     # on the agent, and its knowledge is read as its bound account, else its creator (the agent route's rule).
     service_agent = bool(
         run.agent is not None and not system_assistant and agent and agent.get("isServiceAccount", False)
     )
+    left_out: frozenset[str] = frozenset()
+    named = granted_mcp or run.mcp_at_first_use
+    if mcp_servers and named and agent is not None and run.agent is not None and not system_assistant:
+        # Asked at every claim: a server the pin names may have been taken away since. Before the narrowing, which drops
+        # a server that no longer has any of its granted tools: those must go too.
+        usable = await usable_mcp_servers(
+            mcp_servers, config_service, run.org_id, run.actor_id, agent=agent, agent_id=run.agent.agent_key,
+        )
+        left_out = frozenset(str(s.get("instanceId")) for s in mcp_servers if s not in usable)
+        mcp_servers = usable
+    mcp_servers = _narrow_mcp(mcp_servers, granted_mcp, frozenset(run.mcp_at_first_use))
     knowledge_user_id = run.actor_id
     credential_owner = run.actor_id
     if service_agent and agent is not None and run.agent is not None:
@@ -812,6 +829,7 @@ async def _agent_environment(
         granted_toolsets=granted_toolsets,
         granted_mcp=granted_mcp,
         unavailable=tuple(unavailable),
+        left_out_mcp=left_out,
     )
 
 

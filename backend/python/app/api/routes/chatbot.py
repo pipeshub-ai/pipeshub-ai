@@ -53,6 +53,7 @@ from app.agents.chat_modes.private_mode import (
 from app.agents.chat_modes.setup import enrich_chat_identity
 from app.api.middlewares.auth import (
     connection_limit,
+    may_receive_measurement_frames,
     require_scopes,
     require_service_token,
 )
@@ -3177,7 +3178,15 @@ async def _parse_chat_query(
         search_type=_search_type,
         streaming=streaming,
     )
-    return query_info, resolved
+    return await measurement_frames_decided(request, query_info), resolved
+
+
+async def measurement_frames_decided(request: Request, query_info: "ChatQuery") -> "ChatQuery":
+    """The run's measurement frames carry per-call cache counts: only an admin or a service account keeps the flag.
+    Decided before the response starts, while a token Node refuses can still be answered 401."""
+    if query_info.includeRetrievalContext and not await may_receive_measurement_frames(request):
+        return query_info.model_copy(update={"includeRetrievalContext": False})
+    return query_info
 
 
 @router.post(
