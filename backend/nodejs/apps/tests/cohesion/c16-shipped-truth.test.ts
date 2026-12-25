@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import yaml from 'js-yaml';
+import { MongoServerError } from 'mongodb';
 import { probeJournalDurability } from '../../src/libs/repositories/agent-harness/journal-startup/mongo';
 import { flagMatrix, matrixFlag, REPO_ROOT } from '../modules/agent-harness/support/flag-matrix';
 
@@ -69,9 +70,19 @@ const composeHello = (): Record<string, unknown> => {
   return { ...(replSet ? { setName: replSet[1] } : {}), arbiters };
 };
 
-/** A database whose `hello` answers `hello` and whose majority write is acknowledged. */
+/**
+ * A database whose `hello` answers `hello` and whose majority write is acknowledged. `replSetGetConfig` is
+ * refused, as for an app login, so the probe decides from `hello`; no shipped topology has a passive member.
+ */
 const answering = (hello: Record<string, unknown>) => ({
-  admin: () => ({ command: async () => hello }),
+  admin: () => ({
+    command: async (cmd: Record<string, unknown>) => {
+      if ('replSetGetConfig' in cmd) {
+        throw new MongoServerError({ code: 13, codeName: 'Unauthorized', errmsg: 'not authorized' });
+      }
+      return hello;
+    },
+  }),
   collection: () => ({ updateOne: async () => ({ acknowledged: true }) }),
 });
 
