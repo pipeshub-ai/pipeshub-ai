@@ -8,11 +8,11 @@
 # Docker installs do not use this file. In .env:
 #   DOCKER_SOCKET   the Podman API socket on the host (default /run/podman/podman.sock)
 #   DOCKER_GID      that socket's group (`stat -c %g /run/podman/podman.sock`)
-#   LOG_DRIVER      k8s-file (default) or journald; Podman has no `local` driver
+#   LOG_DRIVER      required: k8s-file or journald. Podman has no `local` driver, which the other files default to
 #   LOG_MAX_SIZE    cap of one k8s-file log (20m); Podman ignores LOG_MAX_FILE
 
 x-logging: &logging
-  driver: ${LOG_DRIVER:-k8s-file}
+  driver: ${LOG_DRIVER:?Set LOG_DRIVER=k8s-file (or journald) in .env, Podman has no local driver}
   options:
     max-size: "${LOG_MAX_SIZE:-20m}"
 

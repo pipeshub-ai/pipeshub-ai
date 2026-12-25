@@ -1656,6 +1656,7 @@
         "visibilityPrivateOwner": "Private to the owner",
         "toolsStatusNone": "None enabled",
         "toolsSubtitle": "Chats in this project can use only the tools you tick here.",
+        "toolUnavailable": "A tool you can't use",
         "toolKind": {
           "read": "Reads data",
           "write": "Makes changes",
@@ -2007,6 +2008,11 @@
     "mentionYourApps": "Your apps",
     "mentionCollections": "Collections",
     "sourceUnavailable": "A source you can't open",
+    "notSentChatChanged": "Your question wasn't sent, because the chat changed in the meantime. Ask it again in the chat it belongs to.",
+    "nothingOpen": {
+      "picked": "You can't open any of the sources this chat is limited to. Choose other sources, or remove these to ask in everything you can open.",
+      "question": "You can't open any of the sources this question was asked in. Choose other sources, then ask again."
+    },
     "sourceLoading": "Loading…",
     "mentionBack": "Back",
     "mentionRemove": "Remove {{name}}",
@@ -2464,6 +2470,7 @@
         "removeUserThisOrg": "this organisation",
         "removeUserErases": "Their private chats, uploaded files, workspaces, code sandboxes and engine sign-ins are erased. This can't be undone.",
         "removeUserSharedChats": "Chats they shared with others are not erased. They move to an admin, so the people they were shared with keep them.",
+        "removeUserTeams": "If they are a team's only active owner, an admin becomes its owner.",
         "removeUserDeleteData": "Also delete their data",
         "removeUserDeleteDataHint": "Knowledge bases, agents, templates, skills and projects only they could reach are deleted when the account is purged, instead of moving to you. Anything shared with others still moves to an admin.",
         "removeButton": "Remove",
@@ -2600,7 +2607,10 @@
         "invalidBlocksSend_other": "{{count}} invalid addresses are marked in red. Fix or remove them to send invites.",
         "warnMember": "{{email}} is already a member, so no invite will be sent to this address.",
         "warnInvited": "{{email}} has already been invited. Sending again will resend their invite.",
-        "warnMany": "Some addresses are already members or already invited. Members are skipped and pending invites are sent again."
+        "warnMany": "Some addresses are already members or already invited. Members are skipped and pending invites are sent again.",
+        "warnRemoved": "{{email}} was removed from this workspace. Inviting them brings back their old account and any data still kept for it.",
+        "warnErasing": "{{email}} is being permanently deleted and can't be invited right now. Take this address off the list, or try again later.",
+        "warnManyRemoved": "Some addresses belong to people who were removed. Invites bring back their old accounts and any data still kept for them. Members are skipped and pending invites are sent again."
       },
       "bulk": {
         "resendInvite": "Resend invite",
@@ -8533,7 +8543,7 @@
       "about": "A memory about you",
       "here": "A memory of this conversation",
       "unknown": "One of your memories",
-      "note": "It won't be used again, or saved again from a mention, unless you keep it."
+      "note": "This deletes the memory. If it comes up in a chat again, it may be saved again."
     }
   },
   "codeTaskCard": {
@@ -9697,7 +9707,7 @@
     },
     "confirmDelete": {
       "title": "Delete this memory?",
-      "message": "It is deleted now and no later run uses it."
+      "message": "It is deleted now. If it comes up in a chat again, it may be saved again."
     },
     "refusal": {
       "notFound": "This memory no longer exists.",

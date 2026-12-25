@@ -357,6 +357,9 @@
    "_cypher_by_id(\"rec\", \"Record\", \"$record_id\")",
    "fields"
   ],
+  "_record_query_attribute_kept": [
+   "name"
+  ],
   "_record_query_cypher": [
    "carry",
    "expanded[0]",
