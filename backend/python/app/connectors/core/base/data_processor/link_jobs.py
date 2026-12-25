@@ -213,7 +213,9 @@ class LinkReconciler:
         """Key up to ``pages`` pages of the org's records, starting no page after ``deadline`` (the first excepted, so
         a tick that reaches the org always moves it on); once they are all keyed, walk the org's catch-up windows
         with the same budget. Inside ``for_org``."""
-        marker = await self.provider.get_document(cursor_id(org_id), "linkStates")
+        # A failed read is not an absent marker: read as one, the walk starts again and moves the backfill's start
+        # past the records an older build wrote before it, which no catch-up window then reaches.
+        marker = await self.provider.get_document(cursor_id(org_id), "linkStates", raise_on_error=True)
         current = bool(marker) and marker.get("linkKeysVersion") == LINK_KEYS_VERSION
         if current and marker.get("linkKeysBackfilledAt"):
             if not self.catch_up.owes(org_id, marker):

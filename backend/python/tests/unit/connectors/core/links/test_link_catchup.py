@@ -6,7 +6,9 @@
 - The walk reads the connector's records written in the window, by write time, within the tick's page budget, and
   writes only rows whose stored keys do not match their stored address.
 - The walk reads no page until the record change index is online.
-- A window stays open while a run without link writes may still be writing, and closes once it cannot be.
+- A window waits, unwalked, while a run without link writes may still be writing, and closes once it cannot be; a
+  cursor saved under another run start is not resumed.
+- A read that fails is never taken for an absent document, and an org step that fails is read again.
 - In steady state the reconciler reads no connector and no page.
 - A backfill that starts again records its start and drops an older key version's done mark.
 """
@@ -72,6 +74,9 @@ class _Store:
         self.attached: list[str] = []
         self.on_page = None
         self.index_online = True
+        # Collections whose reads fail. As the providers do, a failed read answers None unless asked to raise.
+        self.down: set[str] = set()
+        self.fail_pages = 0
 
     def app(self, **fields: Any) -> None:  # noqa: ANN401
         self.docs["apps"][CONN] = {"_key": CONN, "id": CONN, "orgId": ORG, "status": "IDLE", **fields}
@@ -91,7 +96,11 @@ class _Store:
         row = self.records[f"r{i:05d}"]
         return row["linkKeysDigest"] == _digest(row["webUrl"])
 
-    async def get_document(self, key: str, collection: str) -> dict | None:
+    async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict | None:
+        if collection in self.down:
+            if raise_on_error:
+                raise ConnectionError
+            return None
         doc = self.docs[collection].get(key)
         return copy.deepcopy(doc) if doc is not None else None
 
@@ -123,6 +132,9 @@ class _Store:
     async def link_catchup_page(self, org_id: str, connector_id: str, since: Any, after_id: str,  # noqa: ANN401
                                 limit: int) -> list[dict]:
         self.pages.append((since, after_id))
+        if self.fail_pages:
+            self.fail_pages -= 1
+            raise ConnectionError
         if self.on_page is not None:
             self.on_page()
         rows = sorted((r for r in self.records.values() if r["connectorId"] == connector_id
@@ -206,12 +218,24 @@ async def test_a_run_start_that_cannot_read_the_connector_stamps_nothing() -> No
     """Stamping blind would erase the evidence that the previous start was not stamped."""
     store = _Store()
 
-    async def down(key: str, collection: str) -> dict | None:
+    async def down(key: str, collection: str, **_kw: Any) -> dict | None:  # noqa: ANN401
         raise ConnectionError
 
     store.get_document = down  # type: ignore[method-assign]
     start = await run_start_fields(store, ORG, CONN, NOW, _Quiet())  # type: ignore[arg-type]
     assert start == link_catchup.RunStart({}, owes=False)
+
+
+async def test_a_run_start_whose_read_answers_none_on_failure_stamps_nothing() -> None:
+    """A store read that fails answers None unless asked to raise: read as an absent app document or marker, the run
+    start stamped over the previous start that was not stamped."""
+    store = _Store()
+    store.backfilled()
+    store.app(**{STARTED: T_BACKFILL + 50})
+    for collection in ("apps", "linkStates"):
+        store.down = {collection}
+        start = await run_start_fields(store, ORG, CONN, NOW, _Quiet())  # type: ignore[arg-type]
+        assert start == link_catchup.RunStart({}, owes=False), collection
 
 
 async def test_a_run_start_over_a_marker_with_no_backfill_start_opens_the_window_from_0() -> None:
@@ -285,7 +309,9 @@ async def test_the_walk_writes_only_rows_whose_keys_do_not_match_their_address()
     assert sorted(store.attached) == ["r00002", "r00003"]
 
 
-async def test_a_window_stays_open_while_a_run_without_link_writes_runs() -> None:
+async def test_a_window_waits_unwalked_while_a_run_without_link_writes_runs() -> None:
+    """A record's write time is set before its batch commits: the old run commits a record written earlier than one
+    the walk has passed. Walked beside the run, the cursor resumes past it and the window closes over it."""
     store = _Store()
     store.backfilled()
     store.app(**{STARTED: T_BACKFILL + 50, "status": "SYNCING"})
@@ -293,18 +319,35 @@ async def test_a_window_stays_open_while_a_run_without_link_writes_runs() -> Non
     reconciler = _reconciler(store)
 
     await _tick(reconciler)
-    assert store.keyed(1)
+    assert store.pages == []
     assert CATCH_UP_FROM in store.docs["apps"][CONN]
     assert store.docs["linkStates"][marker_id(ORG)].get(ORG_OWED_AT)
 
-    # The old run writes on; the next tick reads on from where the last one stopped.
-    store.record(2, T_BACKFILL + 70)
-    await _tick(reconciler)
-    assert store.keyed(2)
-    assert store.pages[-1] == (T_BACKFILL + 60, "r00001")
-
+    # The old run commits a record it wrote before record 1, then stops.
+    store.record(2, T_BACKFILL + 55)
     store.docs["apps"][CONN]["status"] = "IDLE"
     await _tick(reconciler)
+
+    assert store.keyed(1) and store.keyed(2)
+    assert CATCH_UP_FROM not in store.docs["apps"][CONN]
+
+
+async def test_a_cursor_saved_under_another_run_start_is_walked_again_from_the_windows_start() -> None:
+    """A run without link writes that started and stopped between two ticks may have committed records behind the
+    cursor the first tick saved."""
+    store = _Store()
+    store.backfilled()
+    start = T_BACKFILL - CLOCK_SKEW_MS
+    store.app(**{STARTED: T_BACKFILL + 90, CATCH_UP_FROM: start})
+    key = link_catchup.cursor_id(CONN)
+    store.docs["linkStates"][key] = {"_key": key, "id": key, "orgId": ORG, "kind": "catchup", "from": start,
+                                     "runStart": T_BACKFILL + 50, "afterTs": T_BACKFILL + 80, "afterId": "r00009"}
+    store.record(1, T_BACKFILL + 60)
+
+    await _tick(_reconciler(store))
+
+    assert store.pages[0] == (start, "")
+    assert store.keyed(1)
     assert CATCH_UP_FROM not in store.docs["apps"][CONN]
 
 
@@ -390,8 +433,44 @@ async def test_a_window_a_run_start_opens_is_walked_by_a_reconciler_that_already
     assert CATCH_UP_FROM not in store.docs["apps"][CONN]
 
 
+async def test_an_org_step_that_fails_is_read_again_on_the_next_tick() -> None:
+    """The step clears the org's flag before it reads the org's connectors: a page that fails after that leaves no
+    flag, and a reconciler that took the org as read waits for a run start or a restart to walk the window."""
+    store = _Store()
+    store.backfilled()
+    stamped = T_BACKFILL + 5 * CLOCK_SKEW_MS
+    store.app(**{STARTED: stamped, RUN_FOR: stamped, RUN_VERSION: V})
+    reconciler = _reconciler(store)
+    await _tick(reconciler)
+
+    store.app(**{STARTED: stamped + 10, RUN_FOR: stamped, RUN_VERSION: V, CATCH_UP_FROM: stamped - CLOCK_SKEW_MS})
+    store.record(1, stamped + 5)
+    with for_org(ORG, job="link_backfill"):
+        await link_catchup.flag_org_after_start(store, ORG, _Quiet())  # type: ignore[arg-type]
+    store.fail_pages = 1
+    await _tick(reconciler)
+    assert not store.keyed(1)
+
+    await _tick(reconciler)
+    assert store.keyed(1)
+    assert CATCH_UP_FROM not in store.docs["apps"][CONN]
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # The backfill marker
+
+
+async def test_a_marker_read_that_fails_does_not_start_the_backfill_again() -> None:
+    """Read as an absent marker, the walk starts again: it drops the done mark and moves the backfill's start past
+    the records an older build wrote before it, which a window opened from that start then misses."""
+    store = _Store()
+    store.backfilled()
+    before = copy.deepcopy(store.docs["linkStates"][marker_id(ORG)])
+    store.down = {"linkStates"}
+
+    await _tick(_reconciler(store))
+
+    assert store.docs["linkStates"][marker_id(ORG)] == before
 
 
 async def test_a_backfill_that_starts_again_records_its_start_and_drops_an_older_done_mark() -> None:

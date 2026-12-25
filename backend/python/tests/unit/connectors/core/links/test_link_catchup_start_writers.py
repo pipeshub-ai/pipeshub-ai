@@ -33,6 +33,18 @@ NOT_WRITES = {
 }
 
 
+@functools.cache
+def _trees(*names: str) -> list[tuple[str, ast.AST]]:
+    """The parsed files under app/ whose text names any of ``names``. Parsing all of app/ takes longer than a test's
+    timeout on a loaded machine, and a file that does not hold a name has no node that names it."""
+    out = []
+    for path in sorted(APP.rglob("*.py")):
+        text = path.read_text(encoding="utf-8-sig")
+        if any(name in text for name in names):
+            out.append((path.relative_to(APP).as_posix(), ast.parse(text)))
+    return out
+
+
 def _is_field(node: ast.AST | None) -> bool:
     return (isinstance(node, ast.Attribute) and node.attr == "LAST_SYNC_STARTED_AT") or (
         isinstance(node, ast.Constant) and node.value == FIELD)
@@ -42,9 +54,7 @@ def _is_field(node: ast.AST | None) -> bool:
 def _places() -> dict[tuple[str, str], ast.AST]:
     """Each function under app/ that names the field as a dict key or assigns it by subscript, with its node."""
     found: dict[tuple[str, str], ast.AST] = {}
-    for path in sorted(APP.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-        rel = path.relative_to(APP).as_posix()
+    for rel, tree in _trees("LAST_SYNC_STARTED_AT", FIELD):
         stack: list[ast.AST] = []
 
         def visit(node: ast.AST, rel: str = rel, stack: list[ast.AST] = stack, tree: ast.AST = tree) -> None:
@@ -85,8 +95,8 @@ def test_each_carrier_carries_the_stamp() -> None:
 def test_every_run_start_write_passes_the_run_starts_stamp() -> None:
     """``write_app_status`` carries only what its caller hands it: a run start hands it ``run_start_fields``'s."""
     starts = []
-    for path in sorted(APP.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+    for path, tree in _trees("write_app_status"):
+        for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None))
                     == "write_app_status"):
                 continue

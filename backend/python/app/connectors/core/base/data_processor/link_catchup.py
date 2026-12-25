@@ -18,9 +18,12 @@ backfill is done, for a connector whose last run no link-aware start followed (`
 
 **The walk.** Every record of the connector written in the window, keyed or not, by ``(updatedAtTimestamp, id)`` on
 the record change index, through ``plan_backfill_page``: a row is written only when the keys of its stored address do
-not give its stored digest, and only while that digest is still stored. A window closes when the walk has reached the
-newest write and no run without link writes can still be writing (the connector is not running, or its running start
-is stamped); the close stamps that start, so the same evidence never opens it again. In steady state no window is
+not give its stored digest, and only while that digest is still stored. A record's write time is set before its
+batch commits, so a run without link writes commits records behind a walk's cursor: no window is walked while such a
+run is running (the connector is running and its start is not stamped), and a cursor saved under another run start
+is not resumed, the walk starting again from the window's start. A window closes when the walk has reached the newest
+write and no run without link writes can still be writing; the close stamps that start, so the same evidence never
+opens it again. In steady state no window is
 open and no org is flagged: the reconciler reads nothing beyond the backfill marker it reads already.
 
 References come from the source's content and cannot be rebuilt from a stored row (a holder's ``LINK`` children
@@ -114,8 +117,9 @@ async def run_start_fields(graph: IGraphDBProvider, org_id: str | None, connecto
     A read that fails stamps nothing: the evidence that the previous run was not stamped stays, and so does this
     run's own start without a stamp, so the reconciler opens the window instead (one that also covers this run)."""
     try:
-        app = await graph.get_document(connector_id, _APPS)
-        marker = await graph.get_document(marker_id(org_id), _STATES) if org_id else None
+        # Without raise_on_error a failed read answers None, and a stamp over it erases the evidence.
+        app = await graph.get_document(connector_id, _APPS, raise_on_error=True)
+        marker = await graph.get_document(marker_id(org_id), _STATES, raise_on_error=True) if org_id else None
     except Exception as exc:
         error_class.log_failure(logger, "link_catchup.run_start_read_failed", exc, include_error_text=False,
                                 connector_id=connector_id)
@@ -201,7 +205,19 @@ class CatchUp:
         return org_id not in self.scanned or bool(marker.get(ORG_OWED_AT))
 
     async def org_step(self, org_id: str, marker: dict, *, pages: int, deadline: float | None) -> CatchUpStep:
-        """Open the windows the org's connectors show, and walk them for up to ``pages`` pages. Inside ``for_org``."""
+        """Open the windows the org's connectors show, and walk them for up to ``pages`` pages. Inside ``for_org``.
+
+        A step that fails leaves the org owed: its flag may be cleared already, and a scanned org with no flag is not
+        read again until a run start flags it or the process restarts."""
+        try:
+            return await self._org_step(org_id, marker, pages=pages, deadline=deadline)
+        except BaseException:
+            self.scanned.discard(org_id)
+            with contextlib.suppress(Exception):
+                await flag_org(self.graph, org_id, self.clock_ms())
+            raise
+
+    async def _org_step(self, org_id: str, marker: dict, *, pages: int, deadline: float | None) -> CatchUpStep:
         if marker.get(ORG_OWED_AT):
             # Cleared before the connectors are read: a window opened after this read sets it again.
             await flag_org_clear(self.graph, org_id)
@@ -224,6 +240,11 @@ class CatchUp:
                         {_STARTED: app.get(_STARTED), RUN_FOR: app.get(RUN_FOR), CATCH_UP_FROM: None}):
                     open_left = True
                     continue
+            if _unstamped_running(app):
+                # A run without link writes commits records in no order of their write times, so a walk beside it
+                # leaves behind it records that commit later. The window is walked once that run has stopped.
+                open_left = True
+                continue
             if online is None:
                 online = await self._change_index_online()
                 if not online:
@@ -241,8 +262,12 @@ class CatchUp:
         """Up to ``pages`` pages of the window, from where the last walk of it stopped. Returns the pages read and
         whether the window is closed."""
         key = cursor_id(connector_id)
-        cursor = await self.graph.get_document(key, _STATES) or {}
-        since, after = (cursor.get("afterTs"), cursor.get("afterId") or "") if cursor.get("from") == start else (start, "")
+        cursor = await self.graph.get_document(key, _STATES, raise_on_error=True) or {}
+        run_start = app.get(_STARTED)
+        # A cursor saved under another run start is behind a run that may have written records before it: walk
+        # the window again from its start.
+        resume = cursor.get("from") == start and cursor.get("runStart") == run_start
+        since, after = (cursor.get("afterTs"), cursor.get("afterId") or "") if resume else (start, "")
         since = start if since is None else since
         read = 0
         while read < pages and not (read and deadline is not None and self.monotonic() >= deadline):
@@ -252,7 +277,8 @@ class CatchUp:
                 await self.write_page(org_id, rows)
                 since, after = rows[-1]["updatedAtTimestamp"], str(rows[-1]["id"])
                 await self.graph.batch_upsert_nodes([{"_key": key, "id": key, "orgId": org_id, "kind": CATCH_UP_KIND,
-                                                      "from": start, "afterTs": since, "afterId": after}], _STATES)
+                                                      "from": start, "runStart": run_start, "afterTs": since,
+                                                      "afterId": after}], _STATES)
             if len(rows or []) < CATCH_UP_PAGE:
                 return read, await self._close(org_id, connector_id, app, start)
         return read, False
@@ -278,7 +304,7 @@ class CatchUp:
         """Close the window once no run without link writes can still be writing: the connector is not running, or
         its running start is stamped. Only while the connector shows the start and window read with ``app``."""
         started = app.get(_STARTED)
-        if app.get("status") in _RUNNING and stamped_for(app) != started:
+        if _unstamped_running(app):
             return False
         closed = await self.graph.update_node_fields_if_match(
             connector_id, _APPS, {RUN_FOR: started, RUN_VERSION: LINK_KEYS_VERSION},
@@ -287,8 +313,14 @@ class CatchUp:
             key = cursor_id(connector_id)
             with contextlib.suppress(Exception):
                 await self.graph.batch_upsert_nodes([{"_key": key, "id": key, "orgId": org_id, "kind": CATCH_UP_KIND,
-                                                      "from": None, "afterTs": None, "afterId": None}], _STATES)
+                                                      "from": None, "runStart": None, "afterTs": None,
+                                                      "afterId": None}], _STATES)
         return closed
+
+
+def _unstamped_running(app: dict) -> bool:
+    """Whether a run without link writes may still be writing the connector's records."""
+    return app.get("status") in _RUNNING and stamped_for(app) != app.get(_STARTED)
 
 
 async def flag_org_clear(graph: IGraphDBProvider, org_id: str) -> None:

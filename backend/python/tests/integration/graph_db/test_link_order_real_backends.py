@@ -37,7 +37,16 @@ def _neo4j_hooks(graph: object) -> tuple:
             "MATCH (k:LinkKey) WHERE k.orgId = $org DETACH DELETE k", parameters={"org": org_id},
         )
 
-    return edges, purge
+    async def key_edges(_org_id: str, rid: str) -> list:
+        # A relationship deleted and created again gets a new element id; one only matched again keeps its own.
+        rows = await graph.client.execute_query(
+            "MATCH (:Record {id: $id})-[e:LIVES_AT|LIVED_AT|REFERS_TO]->(k:LinkKey) "
+            "RETURN [type(e), k.id, elementId(e)] AS e ORDER BY type(e), k.id",
+            parameters={"id": rid},
+        )
+        return [tuple(r["e"]) for r in rows]
+
+    return edges, purge, key_edges
 
 
 def _arango_hooks(graph: object) -> tuple:
