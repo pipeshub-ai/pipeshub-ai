@@ -128,6 +128,47 @@ class TestProbe:
         points = [_point(i, LARGE if i % 20 == 0 else M3) for i in range(2_000)]
         assert (await _probe(await _store(points))).verdict is Verdict.INCONCLUSIVE
 
+    async def test_a_short_embedding_answer_is_inconclusive(self) -> None:
+        vdb = await _store([_point(i, M3) for i in range(40)])
+        embedder = _Embedder(M3)
+        answer = embedder.aembed_documents
+
+        async def two_of_them(texts):  # noqa: ANN202
+            return (await answer(texts))[:2]
+
+        embedder.aembed_documents = two_of_them
+        result = await probe_collection(vdb, "records", embedder, org_ids=[ORG], multimodal=False)
+        assert result.verdict is Verdict.INCONCLUSIVE and result.reason == "short_embedding_response"
+
+    async def test_a_scan_still_reading_at_its_deadline_is_capped(self) -> None:
+        import asyncio
+
+        vdb = await _store([_point(i, M3) for i in range(40)])
+        scroll = vdb.scroll
+
+        async def slow(*args, **kwargs):  # noqa: ANN202
+            await asyncio.sleep(1)
+            return await scroll(*args, **kwargs)
+
+        vdb.scroll = slow
+        result = await probe_collection(
+            vdb, "records", _Embedder(M3), org_ids=[ORG], multimodal=False, max_scan_seconds=0.05,
+        )
+        assert result.scan_capped
+
+    async def test_every_chosen_point_of_a_block_with_many_points_is_found(self, monkeypatch) -> None:
+        from app.services.vector_db import embed_probe
+
+        monkeypatch.setattr(embed_probe, "_FETCH_PAGE", 3)  # fewer than one block's points: the fetch must page
+        points = []
+        for i in range(60):  # 20 blocks of three pieces each, as a long block's sentence points are
+            point = _point(i, M3)
+            point.payload["metadata"]["blockId"] = f"b{i // 3}"
+            point.payload["metadata"]["virtualRecordId"] = f"vr{i // 3}"
+            points.append(point)
+        result = await _probe(await _store(points))
+        assert result.verdict is Verdict.PASS and result.sampled == 60
+
     async def test_a_bounded_scan_says_so(self) -> None:
         vdb = await _store([_point(i, M3) for i in range(2_500)])
         result = await probe_collection(vdb, "records", _Embedder(M3), org_ids=[ORG], multimodal=False, max_scan=1_000)

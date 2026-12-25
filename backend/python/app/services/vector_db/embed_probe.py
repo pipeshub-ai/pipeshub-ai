@@ -14,6 +14,7 @@ not checkpoints of one model.
 
 from __future__ import annotations
 
+import asyncio
 import math
 import random
 import statistics
@@ -41,6 +42,7 @@ SAMPLE = 128
 # Drawn before their texts and vectors are read: some may turn out to have no text.
 _CANDIDATES = 2 * SAMPLE
 _PAGE = 1000
+_FETCH_PAGE = 1000
 # Chosen points fetched whole per read, by their records and blocks.
 _FETCH_BATCH = 32
 # Stores keep half-precision originals (pgvector halfvec, Redis FLOAT16): a norm off by more than this is not a unit vector.
@@ -125,6 +127,9 @@ async def probe_collection(
         # A store that hands back quantised or unnormalised vectors would lower the true model's cosine: not a measure.
         return ProbeResult(Verdict.INCONCLUSIVE, len(points), reason="vectors_not_unit_floats", embed_keys=keys, **base)
     fresh = await embedder.aembed_documents([str(p.payload["page_content"]) for p in points])
+    if len(fresh) != len(points):
+        # A provider can answer with fewer vectors than texts; compared pairwise, the rest would go unchecked.
+        return ProbeResult(Verdict.INCONCLUSIVE, len(points), reason="short_embedding_response", embed_keys=keys, **base)
     dimension = len(fresh[0]) if fresh else None
     if any(len(new) != len(p.dense_vector) for new, p in zip(fresh, points)):
         return ProbeResult(Verdict.FAIL, len(points), reason="dimension_differs", dimension=dimension, embed_keys=keys, **base)
@@ -149,7 +154,13 @@ async def _draw(
             if (max_scan is not None and scan.seen >= max_scan) or (deadline is not None and time.monotonic() >= deadline):
                 scan.capped = True
                 break
-            page = await vector_db.scroll(collection, scan_filter, _PAGE, offset, with_payload=_SCAN_FIELDS)
+            read = vector_db.scroll(collection, scan_filter, _PAGE, offset, with_payload=_SCAN_FIELDS)
+            try:
+                # Bounded in flight too: a page still being read at the deadline is not waited for (Redis runs it untimed).
+                page = await (read if deadline is None else asyncio.wait_for(read, deadline - time.monotonic()))
+            except TimeoutError:
+                scan.capped = True
+                break
             for point in page.points:
                 scan.seen += 1
                 meta = point.payload.get("metadata") or {}
@@ -182,17 +193,23 @@ async def _fetch(
         batch = candidates[start:start + _FETCH_BATCH]
         found: dict[str, VectorPoint] = {}
         for org in dict.fromkeys(org for org, _ in batch):
-            metas = [p.payload["metadata"] for o, p in batch if o == org]
-            page = await vector_db.scroll_with_vectors(
-                collection,
-                await vector_db.filter_collection(must={
-                    "orgId": org,
-                    "virtualRecordId": list(dict.fromkeys(m["virtualRecordId"] for m in metas)),
-                    "blockId": list(dict.fromkeys(m["blockId"] for m in metas)),
-                }),
-                _PAGE,
-            )
-            found.update((p.id, p) for p in page.points)
+            picked = [p for o, p in batch if o == org]
+            metas = [p.payload["metadata"] for p in picked]
+            wanted = {p.id for p in picked}
+            match = await vector_db.filter_collection(must={
+                "orgId": org,
+                "virtualRecordId": list(dict.fromkeys(m["virtualRecordId"] for m in metas)),
+                "blockId": list(dict.fromkeys(m["blockId"] for m in metas)),
+            })
+            offset = None
+            # A block can hold hundreds of points (sentence points beside the whole block): page until every chosen point
+            # is found, never sample from the first page, which on pgvector is the oldest.
+            while True:
+                page = await vector_db.scroll_with_vectors(collection, match, _FETCH_PAGE, offset)
+                found.update((p.id, p) for p in page.points if p.id in wanted)
+                if wanted <= found.keys() or not page.next_offset or page.next_offset == offset:
+                    break
+                offset = page.next_offset
         for _, picked in batch:
             point = found.get(picked.id)
             if point is not None and str(point.payload.get("page_content") or "").strip() and len(points) < SAMPLE:
