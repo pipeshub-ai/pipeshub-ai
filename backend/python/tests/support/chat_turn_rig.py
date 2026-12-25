@@ -164,8 +164,12 @@ def chat_world(model: BaseChatModel, docs: dict[str, str], *, provider: str = "o
         yield kwargs
 
 
-def real_request(body: dict[str, Any], *, org: str = ORG, user: str = USER, query_string: bytes = b"", email: str | None = None) -> Request:
-    """A real Starlette request (its body readable more than once through `request_with_json_body`), as the route gets it."""
+def real_request(
+    body: dict[str, Any], *, org: str = ORG, user: str = USER, query_string: bytes = b"", email: str | None = None,
+    role: str | None = None,
+) -> Request:
+    """A real Starlette request (its body readable more than once through `request_with_json_body`), as the route gets it.
+    `role`: the caller's confirmed org role, as the auth middleware leaves it (absent: a member)."""
     payload = json.dumps(body).encode()
     sent = False
 
@@ -181,7 +185,9 @@ def real_request(body: dict[str, Any], *, org: str = ORG, user: str = USER, quer
     app.container.logger.return_value = logging.getLogger(__name__)
     scope = {
         "type": "http", "method": "POST", "path": "/api/v1/chat/stream", "headers": [], "query_string": query_string,
-        "app": app, "state": {"user": {"orgId": org, "userId": user, "email": email or f"{user}@corp.example"}},
+        "app": app, "state": {"user": {
+            "orgId": org, "userId": user, "email": email or f"{user}@corp.example", **({"role": role} if role else {}),
+        }},
     }
     return Request(scope, receive)
 
@@ -216,6 +222,7 @@ class Turn:
 async def run_turn(
     model: BaseChatModel, docs: dict[str, str], body: dict[str, Any], *, handler: Callable[..., Any] | None = None,
     on_search: Callable[[], None] | None = None, org: str = ORG, user: str = USER, query_string: bytes = b"", email: str | None = None,
+    role: str | None = None,
 ) -> Turn:
     """One chat turn through `handler` (default: the shared `/chat/stream`; a test may pass an edition's route).
 
@@ -231,7 +238,7 @@ async def run_turn(
                     return result
 
                 service.search_with_filters.side_effect = search
-            request = real_request(body, org=org, user=user, query_string=query_string, email=email)
+            request = real_request(body, org=org, user=user, query_string=query_string, email=email, role=role)
             await _identify(request)
             response = await (handler or askAIStream)(request=request, **kwargs)
             if isinstance(response, StreamingResponse):

@@ -16,7 +16,7 @@
 # (postgres/README.md, "Backups and point-in-time restore").
 # The app's log limit, as in docker-compose.yml (a YAML anchor does not reach another file).
 x-log-limit: &log-limit
-  driver: local
+  driver: ${LOG_DRIVER:-local}
   options:
     max-size: "${LOG_MAX_SIZE:-20m}"
     max-file: "${LOG_MAX_FILE:-15}"

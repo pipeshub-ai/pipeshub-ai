@@ -757,7 +757,7 @@ contains "with how to start it" "$OUT" "start it with ./install.sh, then re-run 
 
 echo "== EN-12 the helpers =="
 (
-  for fn in image_can engines_unsupported_reason engines_gvisor_line ensure_gvisor_tools engines_env_block \
+  for fn in image_can pg_only_override no_broker_override engines_unsupported_reason engines_gvisor_line ensure_gvisor_tools engines_env_block \
       _unquote get_existing_val env_unquoted env_assignments; do
     eval "$(extract_fn "$fn" "$INSTALLER")"
   done
@@ -1747,7 +1747,7 @@ RUN_ENV=(PIPESHUB_COMPOSE_OVERRIDES=missing-override.yml)
 run_install --doctor
 eq "--doctor with a missing override file exits 2" "$RC" "2"
 contains "naming the file" "$OUT" "missing-override.yml not found"
-run_install --stop
+run_install --upgrade
 eq "without --doctor the same failure still exits 1" "$RC" "1"
 RUN_ENV=()
 run_install --help
