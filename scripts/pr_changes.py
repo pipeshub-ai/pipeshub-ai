@@ -243,6 +243,11 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/agents/actions/knowledge_graph/test_record_query_tool.py",
     f"{PYTHON}/tests/unit/harness/assembly/world.py",
     f"{PYTHON}/tests/unit/modules/attributes/fixtures/v1_store_c2c731c5.py",
+    # Imported relatively by the helpers above (``from .index_parity import ...``).
+    f"{PYTHON}/tests/permissions/index_parity.py",
+    f"{PYTHON}/tests/permissions/log_capture.py",
+    f"{PYTHON}/tests/permissions/test_generation_paths.py",
+    f"{PYTHON}/tests/permissions/test_scopes_reference_filter.py",
     f"{PYTHON}/tests/unit/modules/transformers/test_entity_vectorstore_delete.py",
     f"{PYTHON}/tests/unit/services/artifact_registry/fakes.py",
     f"{PYTHON}/tests/unit/services/principal_lifecycle/support.py",
