@@ -4,11 +4,15 @@
 (``python -m db.migrate``), reached directly (no pooler), e.g. ``postgresql://pipeshub_connectors_login@127.0.0.1:5432/pipeshub``.
 """
 
+import asyncio
+import contextlib
 import os
 import uuid
+from collections.abc import AsyncIterator
 
 import pytest
 
+from app.services import pg_runtime
 from app.services.pg_runtime import RuntimeDb
 from tests.integration.org_context_enforced import enforced_org_context  # noqa: F401  (autouse: enforce, no violation)
 from tests.support.require_service import missing
@@ -19,6 +23,18 @@ QUERY_URL = os.environ.get("PG_QUERY_URL", "")
 #: The service the runtime connects as: it must be the role of the login in ``PG_RUNTIME_TEST_URL`` (the indexing service runs
 #: the coalesced re-purge window, so that file also runs as ``indexing``: see pg-runtime.yml).
 SERVICE = os.environ.get("PG_RUNTIME_TEST_SERVICE", "connectors")
+
+
+@pytest.fixture(autouse=True)
+async def _close_runtime_databases() -> AsyncIterator[None]:
+    """The databases a test's ``RuntimeDb`` objects share live as long as its event loop. Closed while that loop still runs: left to
+    the next test, their connections add up to more than the server takes."""
+    yield
+    for started in pg_runtime._SHARED.pop(asyncio.get_running_loop(), {}).values():
+        with contextlib.suppress(Exception):      # a start that failed is its test's to report
+            db = await started
+            async with asyncio.timeout(10):       # a pool cut off here ends its connections itself
+                await db.close()
 
 
 @pytest.fixture
