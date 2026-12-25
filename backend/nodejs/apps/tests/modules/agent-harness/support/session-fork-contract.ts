@@ -1002,7 +1002,7 @@ export function describeSessionForkContract<Tx>(
       });
 
       it('any other list, or none, leaves him the last reply', async () => {
-        const { callsCounted: _counted, ...notCounted } = whole;
+        const notCounted = { recordIds: ['rec-A'], complete: true };
         for (const list of [undefined, notCounted, { ...whole, complete: false }, { ...whole, recordIds: ['rec-A', 'rec-CLOSED'] }, { ...whole, recordIds: ['live:1'] }]) {
           const s = await answered(list);
           const answer = await answerFor(s, s.bob);

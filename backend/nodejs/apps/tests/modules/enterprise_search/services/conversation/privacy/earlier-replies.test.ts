@@ -143,7 +143,7 @@ describe('replies an answer gave before its last one, by reader', () => {
   })
 
   it('a list that does not say it counts every call leaves the last reply', async () => {
-    const { callsCounted: _counted, ...before } = WHOLE
+    const before = { recordIds: ['rec-R'], complete: true }
     const view = await read(BOB, answer({ sourcesRead: before }))
     expect(view.parts).to.deep.equal([LAST])
   })
