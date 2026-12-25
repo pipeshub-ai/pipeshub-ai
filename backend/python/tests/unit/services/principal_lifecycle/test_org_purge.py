@@ -773,6 +773,30 @@ async def test_the_purge_waits_for_the_projector_to_quiesce_before_it_deletes_ve
 
 
 @pytest.mark.asyncio
+async def test_a_quiesce_started_by_another_pass_after_the_read_keeps_its_start(tmp_path, vectors, monkeypatch) -> None:
+    now = _clock(monkeypatch, 1_000 * HOUR_MS)
+    earlier = now[0] - 1_000
+    key = org_purge.projector_quiesce_key("o1")
+
+    class StaleFirstRead(Config):
+        stale = True
+
+        async def get_config(self, key_, use_cache=False, **_kw) -> Any:  # noqa: ANN401
+            if key_ == key and self.stale:
+                self.stale = False
+                return None  # read before the other pass stored its start
+            return await super().get_config(key_, use_cache, **_kw)
+
+    config = StaleFirstRead({key: {"since": earlier}})
+    deps, _ = _deps(Graph(org={"_key": "o1", "isActive": False}, pages=[0]), tmp_path, config)
+    _projector_on(monkeypatch, deps, serves_readers=True)
+
+    first = await purge_org(deps, "o1", dry_run=False)
+    assert (first["reason"], first["waitingSince"]) == ("projector", earlier)
+    assert config.keys[key] == {"since": earlier}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("switched", [True, False])
 async def test_no_wait_when_no_writer_serves_readers(tmp_path, vectors, monkeypatch, switched: bool) -> None:
     graph = Graph(org={"_key": "o1", "isActive": False}, pages=[0])
