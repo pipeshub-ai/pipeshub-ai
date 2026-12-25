@@ -1,0 +1,112 @@
+"""``{"person": {"role": role, "missing": true}}``: records nobody holds the role
+on (unassigned tickets). Nobody is a fact only on a record whose connector
+writes the role for its record type; any other record is unknown for the
+condition, never a match. The scan drops records with an edge of the role.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from app.agents.actions.knowledge_graph.ops.record_query import render
+from app.modules.retrieval.record_query import policy
+from app.modules.retrieval.record_query.engine import run_record_query
+from app.modules.retrieval.record_query.model import RecordQuery
+from app.modules.retrieval.record_query.pushdown import pushdown
+from tests.unit.modules.retrieval.record_query_conformance.graph import (
+    Node,
+    WorkGraph,
+    context,
+)
+
+ASSIGNED, REPORTED = "ASSIGNED_TO", "REPORTED_BY"
+UNASSIGNED = {"person": {"role": "assignee", "missing": True}}
+
+
+def tracker(*, known: bool = True) -> WorkGraph:
+    g = WorkGraph()
+    g.add(Node("T1", "Assigned", people=[(ASSIGNED, "ann"), (REPORTED, "bob")]))
+    g.add(Node("T2", "Unassigned", people=[(REPORTED, "bob")]))
+    g.add(Node("T3", "Unassigned, open", people=[]))
+    g.add(Node("T4", "Hidden and unassigned", people=[]), readable=False)
+    g.add(Node("F1", "attachment.pdf", record_type="FILE", state=None))
+    if known:
+        g.carriers["tracker"] = frozenset({f"TICKET:{ASSIGNED}", f"TICKET:{REPORTED}"})
+    return g
+
+
+async def ask(g: WorkGraph, where: list[dict[str, Any]], **kw: Any) -> tuple[RecordQuery, Any]:  # noqa: ANN401
+    q = RecordQuery.model_validate({"where": where, "limit": 50, **kw})
+    return q, await run_record_query(g, context("tracker"), q)
+
+
+def ids(result: Any) -> set[str]:  # noqa: ANN401
+    return {r["record_id"] for r in result.rows}
+
+
+async def test_unassigned_tickets_are_counted_exactly() -> None:
+    q, result = await ask(tracker(), [UNASSIGNED, {"field": "record_type", "in": ["TICKET"]}])
+    assert (result.total, ids(result)) == (2, {"T2", "T3"})
+    assert "Total: 2 matching records you can open (exact)" in render(q, result)
+
+
+async def test_a_record_type_the_connector_writes_no_assignee_for_is_unknown_never_a_match() -> None:
+    q, result = await ask(tracker(), [UNASSIGNED])
+    assert ids(result) == {"T2", "T3"} and result.unknown == {"assignee": 1}
+    assert policy.ROLE_NOT_WRITTEN.format(n=1, role="assignee") in render(q, result)
+
+
+async def test_a_connector_whose_roles_are_not_known_yet_decides_nothing() -> None:
+    _, result = await ask(tracker(known=False), [UNASSIGNED])
+    # The assigned ticket is a known miss either way; the rest are undecided.
+    assert result.total == 0 and result.unknown == {"assignee": 3}
+
+
+async def test_someone_holds_it_is_the_complement_over_records_that_carry_the_role() -> None:
+    _, result = await ask(tracker(), [{"person": {"role": "assignee", "missing": False}}])
+    assert ids(result) == {"T1"} and result.unknown == {"assignee": 1}
+
+
+async def test_negated_and_nested_it_reads_the_same_way() -> None:
+    _, result = await ask(tracker(), [{"field": "record_type", "in": ["TICKET"]}, {"not": UNASSIGNED}])
+    assert ids(result) == {"T1"}
+    _, result = await ask(tracker(), [{"any_of": [UNASSIGNED, {"field": "state_category", "in": ["done"]}]},
+                                      {"field": "record_type", "in": ["TICKET"]}])
+    assert ids(result) == {"T2", "T3"}
+
+
+async def test_unassigned_still_counts_when_the_request_shows_no_people() -> None:
+    g = tracker()
+    q = RecordQuery.model_validate({"where": [UNASSIGNED, {"field": "record_type", "in": ["TICKET"]}], "limit": 50})
+    result = await run_record_query(g, context("tracker"), q, people_and_companies=False)
+    assert ids(result) == {"T2", "T3"}
+    assert all(not r.get("people") for r in result.rows)
+
+
+def test_the_scan_drops_records_with_an_edge_of_the_role_and_reads_every_edge_of_it() -> None:
+    pushed = pushdown(RecordQuery.model_validate({"where": [UNASSIGNED]}))
+    assert pushed["role_missing"] == [[ASSIGNED]]
+    assert pushed["facts"]["person_edges"] == [ASSIGNED]
+    nested = pushdown(RecordQuery.model_validate({"where": [{"not": UNASSIGNED}]}))
+    assert "role_missing" not in nested
+
+
+@pytest.mark.parametrize("person", [
+    {"missing": True},
+    {"role": "assignee", "missing": True, "name": "ann"},
+    {"role": "assignee", "missing": True, "ids": ["ann"]},
+])
+def test_missing_needs_a_role_and_no_one_named(person: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        RecordQuery.model_validate({"where": [{"person": person}]})
+
+
+@pytest.mark.parametrize("dialect", ["cypher", "aql", "sql"])
+def test_every_dialect_builds_the_role_prune_as_a_key_fragment(dialect: str) -> None:
+    from app.services.graph_db.common import record_query_fragments as fragments
+
+    builder = fragments.fragments_for(fragments.Dialect(dialect))
+    text = builder.role_missing("rec", "$9" if dialect == "sql" else "edges", "$2" if dialect == "sql" else "org_id")
+    assert "edgeType" in text and builder.KINDS["role_missing"] is fragments.FragmentKind.KEYS

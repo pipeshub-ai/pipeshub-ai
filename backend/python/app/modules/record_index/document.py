@@ -51,7 +51,8 @@ __all__ = ["CORE_FIELDS", "MAX_KEYWORD_CHARS", "MAX_VALUES_PER_ATTRIBUTE", "Buil
 
 #: Core fields the document carries: every stored or derived field except people, organisations,
 #: links and the container (which the access fields already hold).
-CORE_FIELDS = tuple(f for f in FIELDS.values() if f.store is not Store.EDGE and f.name != "container")
+# A parent is kept only once the asker's access check admits it; one index document serves every asker.
+CORE_FIELDS = tuple(f for f in FIELDS.values() if f.store not in (Store.EDGE, Store.PARENT) and f.name != "container")
 
 
 @dataclass

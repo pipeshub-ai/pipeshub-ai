@@ -56,9 +56,9 @@ graph providers, or the `find_records` agent tool.
 | `health` | value (source names) | project | `Project.health` |
 | `progress` | number, 0-1 | project | `Project.progress` |
 | `start_date`, `target_date`, `completed` | date | project | `Project.startDateTimestamp`, `.targetDateTimestamp`, `.completedAtTimestamp` |
-| `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType` |
+| `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r", decided only where the connector's role carriers say it writes r for the record type (else unknown) |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
-| `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read) |
+| `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
 
 **Other names.** `record_type` `TICKET` is described to the model as an
 issue, ticket, task or story from a tracker or help desk; `issue` is read as
@@ -344,9 +344,18 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
   were. Two stops: the cap of admitted records ("approximate"), and the
   deadline or the candidate ceiling ("incomplete by time or size": a lower
   bound that does not say more records match). Copies of one document are
-  separate records and each is counted: the total is of records.
+  separate records and each is counted: the total is of records. A stop by
+  the deadline or the ceiling before any record was admitted is
+  `stopped_before_any`: the answer states no number and no "exact" (it
+  would otherwise tell a restricted asker "none" as a fact).
+- `not_exact`: fixed lines that withhold "exact" from a total that is not
+  approximate (a hierarchy zero the source has not confirmed, a membership
+  awaiting a re-sync).
 - `value`: the aggregate, over admitted rows only.
-- `groups`: `[{key, label, count, value}]`, top N by count.
+- `groups`: `[{key, label, count, value}]`, top N by count; `groups_capped`
+  when more distinct keys than `MAX_GROUP_KEYS` were met, and, for a grouping
+  by parent, `other`: the matched records in no group shown, so groups,
+  unassigned and other add up to the total.
 - `unassigned`: for `group_by` organization (the one grouping classification
   feeds), the matched records in no organisation group, never merged into
   one: `unknown (not classified yet)`, `unknown (classification failed)` and
@@ -376,7 +385,8 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
 - Under a conversation selection or bound, the result says that every figure
   counts only the sources the conversation is limited to (`LIMITED_SCOPE_NOTE`).
 - `applied`: the conditions as the engine read them (values as stored).
-- `next_cursor`, an opaque keyset cursor (see Paging), absent at the end.
+- `next_cursor`, an opaque keyset cursor (see Paging), absent at the end; a page that
+  stopped before the end says so (`page_stopped`).
 - The recall check's line: possible matches, or why it did not run, and
   the judge's verdicts on them (below).
 
@@ -681,8 +691,12 @@ one declared twice, fails at load.
   the scan the engine asks the extension to resolve it, handing it a reader
   that returns rows only of records the user can open. It resolves to the
   record query's own conditions (pushed down and evaluated as if written)
-  and/or a `Walk(root_ids, record_types, depth, link_relations)`, or to
-  nothing, which reads exactly as an id that names nothing.
+  and/or a `Walk(root_ids, record_types, depth, link_relations,
+  link_direction, root_children, max_nodes)`, or to nothing, which reads
+  exactly as an id that names nothing. It may also carry a `qualifier`, a
+  fixed line that withholds "exact" from the total (always, or with
+  `when_empty` only when the walk reached no record the user can open), and
+  raise `ConditionNotRunnable` for a typed refusal.
 - A walk is decided strictly: every walked record goes through the access
   check, and `prune_walk` keeps only records reached from a root through
   records the user can open, within the depth. A record reached only below
@@ -708,7 +722,8 @@ keeps the records within one folder or page, `depth` levels down (default
 8, the hook's `MAX_WALK_DEPTH`; 1 is what lies directly inside). It answers
 "how many PDFs are in the Contracts folder" or "list the pages under the
 onboarding page" in one call, combined with any other condition, sort or
-group.
+group. The bullets below are for a folder, page or other content root; on a
+work record (an epic, a project, a sprint) see Hierarchy below.
 
 - **What it walks.** PARENT_CHILD edges between records, the edges
   connectors already write for containment: Drive, OneDrive, SharePoint, Box
@@ -739,6 +754,89 @@ group.
 - **Turning it off.** Remove its path from `record_query_extensions`; the
   condition is then unknown, and find_records reads exactly as without it.
 
+### Hierarchy: `inside` on work records, and the `parent` field
+
+On a work record (an epic, a story, a project, an iteration, a release, a
+deal) `inside` counts what lies within it. Sources record that in different
+ways, so the walk follows a **membership mechanism** per connector and root
+record type (`record_query/membership.py`):
+
+| Mechanism | Members of a root | Example |
+| --- | --- | --- |
+| `parent_child` | PARENT_CHILD edges down from the root, within the work family, depth 1–8 | an epic's stories and their sub-tasks |
+| `link:<relation>` | one record-link hop from the root in the declared direction, onto work records, then PARENT_CHILD below them | a project whose issues link to it |
+| `property:<field>` | records whose stored `<field>` holds the root's external id | a sprint, held on each issue |
+
+Order of authority, per connector id and root record type:
+
+1. **Declared.** A mechanism the connector declared replaces the fallback: a
+   connector that declares only a link gets no PARENT_CHILD walk. A mechanism
+   newer than the version the connector's last full sync completed under is
+   read, but the answer is labelled not exact until the re-sync ends.
+2. **Undeclared, with a fallback.** The record-type registry
+   (`record_types.RecordTypeSpec.fallback_membership`) gives `parent_child`
+   for tickets, cases and deals. A non-zero count is exact; a zero is
+   labelled "not a confirmed zero", never "0, exact", since the source may
+   hold its sub-items another way.
+3. **Neither.** Iteration, release and project roots have no fallback: until
+   their connector declares a mechanism, `inside` on one is a typed refusal
+   that says to filter on the items' own field instead.
+
+Declarations are read through a `DeclarationReader` for the asker's own
+connector ids only (`context.app_ids`). A failed read fails the query: read
+as "undeclared", an outage would change which mechanism answers. Until
+connectors write declarations every connector reads as undeclared.
+
+**The `parent` field** (`Store.PARENT`): the record's one PARENT_CHILD parent
+of its own family, read with the row as ids only (`parentIds`, at most
+`PARENTS_PER_ROW`), then admitted. A parent the asker cannot open reads as no
+parent. The recall check admits a possible match's parent the same way, and
+the record index never stores the field: one index document serves every
+asker.
+
+- `{"field": "parent", "in": [ids]}` runs as `inside` at depth 1 over those
+  ids: one walk, so the two always answer the same. It goes in the top-level
+  `where` list, and only one condition per query walks the hierarchy.
+- `{"field": "parent", "missing": true}` is records with no parent the asker
+  can open.
+- `group_by {"field": "parent"}` labels each group with the parent's name,
+  read only after the parent is admitted. Records with no parent the asker
+  can open go in one bucket, "(no parent you can open)". The groups shown,
+  that bucket and an "(other)" group add up to the total. At most
+  `policy.MAX_GROUP_KEYS` distinct parents are held; past it the groups are
+  labelled "top groups among the records counted".
+
+**Zero guards.** `linked_to` a record with no links the asker can open but
+with sub-items adds "it has N sub-items you can open: use inside"; `inside`
+a record with no sub-items but with links adds the reverse pointer. N counts
+admitted records only (from the depth-1 walk, under its cap, else "at
+least N"), and no line is said when it is 0, so a hidden record never
+changes the answer.
+
+**Depth.** A walk deeper than one level always carries one fixed sentence,
+"counts sub-items reachable through records you can open", whether or not
+anything was pruned, so it says nothing about hidden records.
+
+**`describe`.** Epic, parent, sub-task, subtask, child and sub-issue (and
+their plurals) are answered with how to ask for the hierarchy, never looked
+up as attributes.
+
+**Caps** (named constants, no settings): `MAX_WALK_DEPTH` 8,
+`MAX_WALK_NODES` (a walk stopped there is approximate), one link hop,
+`MAX_GROUP_KEYS`, `MAX_ZERO_GUARD_ROOTS`, `PARENTS_PER_ROW`.
+
+**Stores.** Neo4j and ArangoDB, through the builders in
+`graph_db/common/record_query_fragments.py` (`walk_link_hop` and `same_family`
+key fragments, `parent_ids` a fact fragment that takes the proof), with
+real-server tests in `test_record_query_real_backends.py`. PostgreSQL still
+refuses the record query; `same_family` has its SQL builder. The index route
+does not serve `inside` on work roots or `parent`: the graph path answers.
+
+**A count that stopped before admitting anything.** When the scan stops at its
+deadline or candidate ceiling before the access check admitted any record,
+the answer states no number and no "exact": it says the count stopped and how
+to narrow the question.
+
 ## Sorting
 
 `newest` (the default) orders by the time the candidate order uses (source
@@ -763,6 +861,20 @@ at its cap can read other candidates on a later call.
 A cursor the tool did not print for this sort is refused before any database
 work. A cursor is only a place in the order: every row on every page has
 passed the access check, so a forged cursor exposes nothing.
+
+Every page scans again, so a later page can stop at its deadline or cap where
+the first did not. A page that stops never ends the list (`page_stopped`).
+In a time sort (`newest`, `oldest`) the candidates are decided in the page's
+own order, those after the cursor first, so the stop falls at one place
+before which every candidate is decided. The page shows only rows before it
+and keeps a cursor: at its last row, or at the last record the access check
+admitted before the stop (one that may match nothing), so the next call goes
+further. With neither, it keeps the cursor it was given. It never names a
+candidate the access check refused. A field sort orders rows only once they
+are read, so no place is safe to resume from, even when the page is full: the
+page says it stopped and has no cursor. Either way the tool says so in fixed text
+(`PAGE_STOPPED_MSG`, `PAGE_STOPPED_NO_CURSOR_MSG`), never "More records" and
+never silence.
 
 A pushdown's `records` key (ids a mention resolved to, each entry any of
 its ids) is applied as an id filter and, when present, seeds the scan by id.

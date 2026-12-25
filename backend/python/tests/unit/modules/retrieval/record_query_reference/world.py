@@ -64,6 +64,8 @@ class Record:
     inherits: bool = True
     name: str = ""
     people: list[dict[str, str]] = field(default_factory=list)
+    # The record directly above this one in its source's hierarchy (an epic above a story), always an earlier record.
+    parent: str | None = None
 
 
 def principals(user: str) -> frozenset[str]:
@@ -107,6 +109,7 @@ def generate(seed: int, size: int = 40) -> list[Record]:
             points=None if rng.random() < 0.3 else float(rng.randint(1, 8)), updated=1_000_000 + rng.randint(0, 10**6),
             direct=frozenset({RESTRICTED}) if rng.random() < 0.15 else frozenset(),
             inherits=rng.random() >= 0.15, name=f"Item {i}",
+            parent=records[rng.randrange(i)].id if i and rng.random() < 0.6 else None,
         ))
     return records
 
@@ -125,20 +128,65 @@ def with_canaries(records: list[Record], asker: str) -> list[Record]:
 
 def without_unreadable(records: list[Record], asker: str) -> list[Record]:
     """The hidden twin: the world as it would be if ``asker``'s unreadable records did not exist."""
-    return [r for r in records if readable(r, asker)]
+    kept = readable_ids(records, asker)
+    return [Record(**{**r.__dict__, "parent": r.parent if r.parent in kept else None}) for r in records if r.id in kept]
+
+
+# --- hierarchy: what the asker can reach -----------------------------------------------------------------------------
+
+def readable_parent(records: list[Record], record: Record, asker: str) -> str | None:
+    """A record's parent as the asker sees it: one they cannot open reads as none."""
+    by_id = {r.id: r for r in records}
+    parent = by_id.get(record.parent) if record.parent else None
+    return parent.id if parent is not None and readable(parent, asker) else None
+
+
+def within(records: list[Record], root: str, depth: int, asker: str) -> frozenset[str]:
+    """The records below ``root``, ``depth`` levels down, reached only through records the asker can open; nothing
+    when they cannot open the root."""
+    by_id = {r.id: r for r in records}
+    if root not in by_id or not readable(by_id[root], asker):
+        return frozenset()
+    found: set[str] = set()
+    frontier = {root}
+    for _ in range(depth):
+        frontier = {r.id for r in records if r.parent in frontier and readable(r, asker)} - found
+        found |= frontier
+    return frozenset(found)
+
+
+def random_hierarchy(rng: random.Random, records: list[Record]) -> dict[str, Any] | None:
+    """A top-level hierarchy condition over ``records``, or None: inside a record, or parent in some records."""
+    roll = rng.random()
+    if roll < 0.2:
+        return {"inside": {"id": rng.choice(records).id, "depth": rng.choice((1, 2, 8))}}
+    if roll < 0.35:
+        return {"field": "parent", "in": [r.id for r in rng.sample(records, rng.randint(1, 3))]}
+    return None
+
+
+def hierarchy_members(records: list[Record], cond: dict[str, Any] | None, asker: str) -> frozenset[str] | None:
+    """The records a hierarchy condition keeps; None when there is none."""
+    if cond is None:
+        return None
+    if "inside" in cond:
+        return within(records, cond["inside"]["id"], cond["inside"]["depth"], asker)
+    return frozenset().union(*(within(records, root, 1, asker) for root in cond["in"]))
 
 
 # --- conditions: a tree of all_of / any_of / not over atoms ----------------------------------------------------------
 
 def random_tree(rng: random.Random, depth: int = 3) -> dict[str, Any]:
     if depth == 0 or rng.random() < 0.4:
-        kind = rng.choice(("status", "priority", "labels", "points_missing"))
+        kind = rng.choice(("status", "priority", "labels", "points_missing", "parent_missing"))
         if kind == "status":
             return {"field": "status", "in": rng.sample(STATUSES, rng.randint(1, 2))}
         if kind == "priority":
             return {"field": "priority", "in": rng.sample(PRIORITIES, rng.randint(1, 2))}
         if kind == "labels":
             return {"field": "labels", "in": rng.sample(LABELS, rng.randint(1, 2))}
+        if kind == "parent_missing":
+            return {"field": "parent", "missing": rng.random() < 0.5}
         return {"field": "points", "missing": rng.random() < 0.5}
     op = rng.choice(("all_of", "any_of", "not"))
     if op == "not":
@@ -146,15 +194,18 @@ def random_tree(rng: random.Random, depth: int = 3) -> dict[str, Any]:
     return {op: [random_tree(rng, depth - 1) for _ in range(rng.randint(1, 3))]}
 
 
-def holds(tree: dict[str, Any], record: Record) -> bool:
-    """Every atom here is decided by a stored value, so the reference is two-valued."""
+def holds(tree: dict[str, Any], record: Record, parent: str | None = None) -> bool:
+    """Every atom here is decided by a stored value, so the reference is two-valued. ``parent`` is the record's parent
+    as the asker sees it."""
     if "all_of" in tree:
-        return all(holds(t, record) for t in tree["all_of"])
+        return all(holds(t, record, parent) for t in tree["all_of"])
     if "any_of" in tree:
-        return any(holds(t, record) for t in tree["any_of"])
+        return any(holds(t, record, parent) for t in tree["any_of"])
     if "not" in tree:
-        return not holds(tree["not"], record)
+        return not holds(tree["not"], record, parent)
     name = tree["field"]
+    if name == "parent":
+        return (parent is None) is tree["missing"]
     if name == "points":
         return (record.points is None) is tree["missing"]
     wanted = {v.upper() for v in tree["in"]}
@@ -168,11 +219,27 @@ class Expected:
     total: int
     ids: frozenset[str]
     by_status: dict[str, int]
+    # Matched records by the parent the asker sees; None holds those with no parent they can open.
+    by_parent: dict[str | None, int]
+    # An inside or parent-in walk from a root the asker can open that reached no record they can open: the source
+    # has not declared how it holds sub-items, so its zero is not a confirmed one. A root they cannot open names
+    # nothing, so says nothing.
+    unconfirmed_zero: bool = False
 
 
-def expected(records: list[Record], tree: dict[str, Any], asker: str) -> Expected:
-    matched = [r for r in records if readable(r, asker) and holds(tree, r)]
+def expected(
+    records: list[Record], tree: dict[str, Any], asker: str, hierarchy: dict[str, Any] | None = None,
+) -> Expected:
+    members = hierarchy_members(records, hierarchy, asker)
+    matched = [r for r in records if readable(r, asker) and (members is None or r.id in members)
+               and holds(tree, r, readable_parent(records, r, asker))]
     by_status: dict[str, int] = {}
+    by_parent: dict[str | None, int] = {}
     for r in matched:
         by_status[r.status] = by_status.get(r.status, 0) + 1
-    return Expected(len(matched), frozenset(r.id for r in matched), by_status)
+        key = readable_parent(records, r, asker)
+        by_parent[key] = by_parent.get(key, 0) + 1
+    roots = [] if hierarchy is None else [hierarchy["inside"]["id"]] if "inside" in hierarchy else hierarchy["in"]
+    any_root = any(r.id in roots and readable(r, asker) for r in records)
+    return Expected(len(matched), frozenset(r.id for r in matched), by_status, by_parent,
+                    unconfirmed_zero=members is not None and not members and any_root)

@@ -107,3 +107,9 @@ def test_dates_read_from_iso_text_or_epoch_ms() -> None:
     assert epoch_ms("2026-01-02T05:30:00+05:30") == JAN_2
     assert epoch_ms(JAN_2) == JAN_2
     assert epoch_ms("soon") is None and epoch_ms(True) is None and epoch_ms(float("nan")) is None
+
+
+def test_a_record_with_a_parent_builds_and_its_parent_is_not_indexed() -> None:
+    # The parent is kept only once the asker's access check admits it, so the index never carries it.
+    doc = build_document(_row(parentIds=["epic-1"], parent="epic-1"), org_id="org", record_version=1, access=ACCESS)
+    assert not any("epic-1" in t for t in doc.attr_kw)

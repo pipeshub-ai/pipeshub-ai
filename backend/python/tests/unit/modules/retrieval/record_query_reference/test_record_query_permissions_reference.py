@@ -30,18 +30,22 @@ from typing import Any
 
 import pytest
 
+from app.agents.actions.knowledge_graph.ops.record_query import render as engine_render
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
     RecordCandidates,
+    WalkEdge,
+    bounded_walk,
 )
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.support.log_capture import assert_not_logged
 from tests.unit.modules.retrieval.record_query_reference import world as w
 
 PR_CASES = 200
+TOP = 20  # groups shown, the most a query may ask for
 SAVED_SEEDS: tuple[int, ...] = ()
 BUDGETS = json.loads((Path(__file__).parent / "budgets.json").read_text())
 
@@ -99,20 +103,37 @@ class GrantsProvider:
                 admitted.add(rid)
         return AccessCheck(node_ids=frozenset(admitted), node_ids_in_scope=frozenset())
 
+    def _walk(self, spec: dict[str, Any], cap: int) -> tuple[tuple[WalkEdge, ...], bool]:
+        """PARENT_CHILD edges down from the roots, one level past the depth, access aside (the engine prunes)."""
+        edges, frontier = [], set(spec["ids"])
+        for _ in range(int(spec["depth"]) + 1):
+            step = [r for r in self.records.values() if r.parent in frontier]
+            edges += [WalkEdge(r.id, str(r.parent), r.app) for r in step]
+            frontier = {r.id for r in step}
+        return bounded_walk(list(spec["ids"]), edges, min(cap, int(spec.get("max_nodes") or cap)))
+
     async def get_record_query_candidates(self, org_id: str, **kw: Any) -> RecordCandidates:  # noqa: ANN401
         self.counters.scans += 1
         self._maybe_fail("scan")
         rows = sorted((r for r in self.records.values() if r.app in kw["connector_ids"]),
                       key=lambda r: (-r.updated, r.id))
+        walk, walk_capped = (), False
+        if "walk" in kw["pushdown"]:
+            walk, walk_capped = self._walk(kw["pushdown"]["walk"], kw["scan_cap"])
+            rows = [r for r in rows if r.id in {e.id for e in walk}]
         capped = len(rows) >= kw["scan_cap"]
-        return RecordCandidates([CandidateKey(r.id, r.updated) for r in rows[: kw["scan_cap"]]], capped=capped)
+        return RecordCandidates([CandidateKey(r.id, r.updated) for r in rows[: kw["scan_cap"]]], capped=capped,
+                                walk=walk, walk_capped=walk_capped)
 
-    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    async def get_record_query_rows(
+        self, org_id: str, *, admitted: Any, pushdown: Any = None, **_: Any,  # noqa: ANN401
+    ) -> list[dict[str, Any]]:
         self.counters.row_reads += 1
         self._maybe_fail("rows")
         admitted.check_org(org_id)
         self.counters.facts_read.extend(admitted.ids)
-        return [_row(self.records[i]) for i in admitted.ids if i in self.records]
+        parents = bool(((pushdown or {}).get("facts") or {}).get("parents"))
+        return [_row(self.records[i], parents=parents) for i in admitted.ids if i in self.records]
 
 
 def _top_down(containers: dict[str, w.Container]) -> list[str]:
@@ -122,8 +143,8 @@ def _top_down(containers: dict[str, w.Container]) -> list[str]:
     return order
 
 
-def _row(r: w.Record) -> dict[str, Any]:
-    return {
+def _row(r: w.Record, *, parents: bool = False) -> dict[str, Any]:
+    return ({"parentIds": [r.parent] if r.parent else []} if parents else {}) | {
         "_key": r.id, "recordName": r.name, "recordType": "TICKET", "connectorName": "TRACKER", "connectorId": r.app,
         "recordGroupId": r.container, "createdAt": r.updated, "updatedAt": r.updated,
         "ticket": {"status": r.status, "sourceStatus": r.status.title(), "priority": r.priority,
@@ -141,13 +162,18 @@ def _context(asker: str) -> EntityAccessContext:
     )
 
 
-def _query(tree: dict[str, Any]) -> RecordQuery:
-    return RecordQuery.model_validate({"where": [tree], "group_by": {"field": "status"}, "limit": 50})
+def _query(tree: dict[str, Any], hierarchy: dict[str, Any] | None = None, group_by: str = "status") -> RecordQuery:
+    return RecordQuery.model_validate({"where": [tree, *([hierarchy] if hierarchy else [])],
+                                       "group_by": {"field": group_by}, "limit": 50, "top": TOP})
 
 
-async def _run(records: list[w.Record], tree: dict[str, Any], asker: str, **kw: Any) -> tuple[Any, GrantsProvider]:  # noqa: ANN401
+async def _run(
+    records: list[w.Record], tree: dict[str, Any], asker: str, *, hierarchy: dict[str, Any] | None = None,
+    group_by: str = "status", engine_kw: dict[str, Any] | None = None, **kw: Any,  # noqa: ANN401
+) -> tuple[Any, GrantsProvider]:
     provider = GrantsProvider(records, **kw)
-    result = await engine.run_record_query(provider, _context(asker), _query(tree), people_and_companies=True)
+    result = await engine.run_record_query(provider, _context(asker), _query(tree, hierarchy, group_by),
+                                           people_and_companies=True, **(engine_kw or {}))
     return result, provider
 
 
@@ -155,9 +181,23 @@ def _case(seed: int) -> tuple[list[w.Record], dict[str, Any]]:
     return w.generate(seed), w.random_tree(random.Random(seed * 7919 + 1))
 
 
+def _hierarchy_case(seed: int) -> tuple[list[w.Record], dict[str, Any], dict[str, Any] | None, str]:
+    """A case with a top-level hierarchy condition on some seeds, grouped by parent on every other seed."""
+    records, tree = _case(seed)
+    rng = random.Random(seed * 104_729 + 3)
+    return records, tree, w.random_hierarchy(rng, records), "parent" if seed % 2 else "status"
+
+
+def _parts(result: Any) -> int:  # noqa: ANN401
+    return sum(g.count for g in [*result.groups, *result.unassigned, *([result.other] if result.other else [])])
+
+
 def _answer(result: Any) -> dict[str, Any]:  # noqa: ANN401
     return {"total": result.total, "approximate": result.approximate, "ids": result.matched_ids,
-            "groups": sorted((g.key, g.count) for g in result.groups), "unknown": result.unknown,
+            "groups": sorted((g.key, g.label, g.count) for g in result.groups),
+            "unassigned": [(g.label, g.count) for g in result.unassigned],
+            "other": result.other.count if result.other else None, "not_exact": result.not_exact,
+            "stopped_before_any": result.stopped_before_any, "unknown": result.unknown,
             "lacking": result.lacking, "notes": result.notes,
             "rows": sorted(str(r.get("record_id") or r.get("_key")) for r in result.rows)}
 
@@ -173,12 +213,33 @@ async def test_every_asker_gets_the_reference_answer_and_nothing_unadmitted_is_r
         assert set(provider.counters.facts_read) <= w.readable_ids(records, asker), asker
 
 
+@pytest.mark.parametrize("seed", range(PR_CASES))
+async def test_hierarchy_conditions_and_grouping_by_parent_get_the_reference_answer(seed: int) -> None:
+    records, tree, hierarchy, group_by = _hierarchy_case(seed)
+    for asker in w.ASKERS:
+        want = w.expected(records, tree, asker, hierarchy)
+        result, provider = await _run(records, tree, asker, hierarchy=hierarchy, group_by=group_by)
+        case = (asker, tree, hierarchy, group_by)
+        assert (result.total, result.matched_ids, result.approximate) == (want.total, want.ids, False), case
+        assert bool(result.not_exact) is want.unconfirmed_zero, case
+        if group_by == "parent":
+            parents = {k: n for k, n in want.by_parent.items() if k}
+            shown = {g.key: g.count for g in result.groups}
+            assert len(shown) == min(TOP, len(parents)) and all(parents.get(k) == n for k, n in shown.items()), case
+            # The groups shown are a top: none left out holds more records than one shown.
+            assert max((n for k, n in parents.items() if k not in shown), default=0) <= min(shown.values(), default=0)
+            assert sum(g.count for g in result.unassigned) == want.by_parent.get(None, 0), case
+            assert _parts(result) == result.total, case
+        assert set(provider.counters.facts_read) <= w.readable_ids(records, asker), asker
+
+
 @pytest.mark.parametrize("seed", range(0, PR_CASES, 4))
 async def test_the_restricted_answer_is_the_same_without_the_records_it_cannot_read(seed: int) -> None:
-    records, tree = _case(seed)
-    full, _ = await _run(records, tree, w.RESTRICTED)
-    twin, _ = await _run(w.without_unreadable(records, w.RESTRICTED), tree, w.RESTRICTED)
-    assert _answer(full) == _answer(twin), tree
+    records, tree, hierarchy, group_by = _hierarchy_case(seed)
+    full, _ = await _run(records, tree, w.RESTRICTED, hierarchy=hierarchy, group_by=group_by)
+    twin, _ = await _run(w.without_unreadable(records, w.RESTRICTED), tree, w.RESTRICTED, hierarchy=hierarchy,
+                         group_by=group_by)
+    assert _answer(full) == _answer(twin), (tree, hierarchy, group_by)
 
 
 @pytest.mark.parametrize("seed", range(0, PR_CASES, 4))
@@ -190,8 +251,11 @@ async def test_a_hidden_record_leaves_no_trace_in_the_answer_or_the_logs(
         records, _ = _case(seed)
         # Every hidden record matches, so a leak cannot hide behind a condition that drops it.
         tree = {"any_of": [{"field": "points", "missing": True}, {"field": "points", "missing": False}]}
-        result, _ = await _run(w.with_canaries(records, asker), tree, asker)
-        assert w.SENTINEL not in result.model_dump_json() + repr(result.matched_ids)
+        canaried = w.with_canaries(records, asker)
+        for group_by in ("status", "parent"):
+            result, _ = await _run(canaried, tree, asker, group_by=group_by)
+            text = engine_render(_query(tree, group_by=group_by), result)
+            assert w.SENTINEL not in result.model_dump_json() + repr(result.matched_ids) + text
     # Every record's message, fields and stack text: a value logged as a structured field is not in caplog.text.
     assert_not_logged(caplog.records, w.SENTINEL)
 

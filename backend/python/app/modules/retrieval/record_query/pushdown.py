@@ -71,6 +71,9 @@ class PushedWalk(TypedDict):
     link_relations: list[str]  # RECORD_LINK relations a walk follows one hop out of a root
     depth: int  # PARENT_CHILD levels below a root that count
     record_types: list[str]  # the record types a walk enters; every other record ends it
+    link_direction: str  # "out", "in" or "any": the direction of the link hop
+    root_children: bool  # whether the roots' own PARENT_CHILD children are walked
+    max_nodes: int  # records the walk reads at most
 
 
 class PushedFacts(TypedDict, total=False):
@@ -82,6 +85,8 @@ class PushedFacts(TypedDict, total=False):
     organizations: list[str]
     all_organizations: bool
     links: list[str]
+    # Each row carries ``parentIds``: its PARENT_CHILD parents of its own family, which the engine admits.
+    parents: bool
 
 
 class Pushdown(TypedDict, total=False):
@@ -122,6 +127,9 @@ class Pushdown(TypedDict, total=False):
       the stored text shows its stamp of that chunk equals its
       ``sourceVersion`` (``stamp_current``). Every other record stays, for
       the evaluator to decide or count unknown.
+    - ``role_missing``: each entry is a list of person-role edge types; a
+      record with an edge of one of them to a person of the org is dropped
+      (a known miss for "nobody holds the role"), every other record stays.
     - ``any_attributes``: each entry is a list of key-only
       ``PushedAttribute``, any of which must keep the record by the same rule
       (an ``any_of`` of attribute conditions that each need their key).
@@ -140,6 +148,7 @@ class Pushdown(TypedDict, total=False):
     state_categories: list[list[str]]
     lists: list[PushedList]
     walk: PushedWalk
+    role_missing: list[list[str]]
     attributes: list[PushedAttribute]
     any_attributes: list[list[PushedAttribute]]
     facts: PushedFacts
@@ -267,6 +276,10 @@ def _push(
             ends = [x for x in (end, out[cond.field][1]) if x is not None]
             start, end = (max(starts) if starts else None), (min(ends) if ends else None)
         out[cond.field] = [start, end]
+    elif isinstance(cond, PersonCondition) and cond.asks_missing:
+        if cond.person.missing:
+            # A record with an edge of the role is a known miss; every other record stays for the evaluator.
+            out.setdefault("role_missing", []).append(list(role_edges(cond.person.role)))
     elif isinstance(cond, PersonCondition):
         out.setdefault("people", []).append(
             PushedPeople(edges=list(role_edges(cond.person.role)), ids=list(cond.person.ids or ())),
@@ -289,7 +302,9 @@ def _push(
         if resolved.walk is not None:
             walk = resolved.walk
             out["walk"] = PushedWalk(ids=list(walk.root_ids), link_relations=list(walk.link_relations),
-                                     depth=walk.depth, record_types=sorted(walk.record_types))
+                                     depth=walk.depth, record_types=sorted(walk.record_types),
+                                     link_direction=walk.link_direction, root_children=walk.root_children,
+                                     max_nodes=walk.max_nodes)
 
 
 def _facts(query: RecordQuery) -> PushedFacts:
@@ -297,8 +312,11 @@ def _facts(query: RecordQuery) -> PushedFacts:
     people: list[str] = []
     organizations: list[str] = []
     links: list[str] = []
+    role_wide: list[str] = []
     for cond in _decided(query):
-        if isinstance(cond, PersonCondition):
+        if isinstance(cond, PersonCondition) and cond.asks_missing:
+            role_wide += role_edges(cond.person.role)
+        elif isinstance(cond, PersonCondition):
             people += cond.person.ids or ()
         elif isinstance(cond, OrganizationCondition):
             organizations += cond.organization.ids
@@ -317,9 +335,13 @@ def _facts(query: RecordQuery) -> PushedFacts:
         facts["links"] = list(dict.fromkeys(links))
     by = query.group_by
     if by is not None and (by.by_person or by.person_role is not None):
-        facts["person_edges"] = list(role_edges(by.person_role))
+        role_wide += role_edges(by.person_role)
+    if role_wide:
+        facts["person_edges"] = list(dict.fromkeys(role_wide))
     if by is not None and by.organization:
         facts["all_organizations"] = True
+    if query.reads_parents:
+        facts["parents"] = True
     return facts
 
 

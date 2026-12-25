@@ -126,6 +126,7 @@ from app.modules.indexing.record_diagnostics import WriteKind, aql_parts
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.named_entities.graph_ops import NamedEntityGraphMixin
 from app.modules.pipeline import parser_identity
+from app.modules.retrieval.record_types import family_type_sets
 from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
     APP_SCHEMA_GENERATION,
@@ -267,6 +268,7 @@ from app.services.graph_db.common.record_people_summary import (
 from app.services.graph_db.common.record_query_fragments import (
     Dialect,
     fragments_for,
+    hierarchy_fragments_for,
     stamp_prefix,
 )
 from app.services.graph_db.common.record_query_rows import (
@@ -27499,6 +27501,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             "{id: lo._key, relation: lk.relationshipType}",
             links_decide,
         )
+        # Set by the row read beside this hydration (``parentIds``), only when the query reads parents.
+        parent_ids = ' "parentIds": parentIds,' if facts.get("parents") else ""
         return f"""
                     LET t = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.TICKETS.value}", v) LIMIT 1 RETURN v)
@@ -27541,7 +27545,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,
                         "hasIndexedCopy": r.hasIndexedCopy,
                         "virtualRecordId": r.virtualRecordId, "contentRev": r.contentRev, "mimeType": r.mimeType,
-                        "entities": entities,
+                        "entities": entities,{parent_ids}
                     }}"""
 
     def _record_query_entity_aql(self, entity_type: str, param: str) -> str | None:
@@ -27679,6 +27683,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                             AND p._key IN @people_{i}_ids AND pr.edgeType IN @people_{i}_edges
                             AND p.orgId == @org_id
                         LIMIT 1 RETURN 1) > 0""")
+        for i, edges in enumerate(pushed.get("role_missing", [])):
+            bind_vars[f"role_missing_{i}"] = list(edges)
+            where.append(fragments_for(Dialect.AQL).role_missing("rec", f"role_missing_{i}", "org_id"))
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             bind_vars[f"orgs_{i}"], bind_vars["org_edges"] = list(org_ids), list(ORGANIZATION_EDGES)
             bind_vars["undecided_extraction"] = list(CLASSIFICATION_UNDECIDED)
@@ -27885,25 +27892,29 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
     # reached from several parents keeps each edge. Shallowest first, so a
     # walk cut at its cap keeps the records nearest the roots. Bounded by @limit records
     # and @parents_per_node parents a record.
-    _WALK_QUERY = f"""
+    @classmethod
+    def _walk_query(cls, direction: str) -> str:
+        """The walk, its link hop in ``direction`` (checked against a closed set by the fragment)."""
+        hop = hierarchy_fragments_for(Dialect.AQL).walk_link_hop("s", "v", "e", direction)
+        return f"""
         LET starts = (FOR r IN {CollectionNames.RECORDS.value}
             FILTER r._key IN @roots AND r.orgId == @org_id AND r.isDeleted != true RETURN r)
         LET linked = LENGTH(@links) == 0 ? [] : (
             FOR s IN starts
-                FOR v, e IN 1..1 ANY s {CollectionNames.RECORD_LINKS.value}
+                {hop}
                     FILTER e.relationshipType IN @links AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", v)
-                        AND {_WALK_OK}
+                        AND {cls._WALK_OK}
                     LIMIT @limit
                     RETURN {{id: v._id, key: v._key, parent: s._key, connectorId: v.connectorId, depth: 1}})
         LET walked = (
-            FOR s IN APPEND((FOR r IN starts RETURN {{id: r._id, base: 0}}),
+            FOR s IN APPEND((FOR r IN starts FILTER @root_children RETURN {{id: r._id, base: 0}}),
                             (FOR l IN linked RETURN DISTINCT {{id: l.id, base: 1}}))
                 FOR v, e, p IN 1..@levels OUTBOUND s.id {CollectionNames.NODE_RELATIONS.value}
-                    PRUNE e != null AND (e.relationshipType != "{WALK_RELATION}" OR NOT ({_WALK_OK})
+                    PRUNE e != null AND (e.relationshipType != "{WALK_RELATION}" OR NOT ({cls._WALK_OK})
                         OR s.base + LENGTH(p.edges) >= @levels)
                     OPTIONS {{bfs: true, uniqueVertices: "global",
                               vertexCollections: ["{CollectionNames.RECORDS.value}"]}}
-                    FILTER e.relationshipType == "{WALK_RELATION}" AND {_WALK_OK}
+                    FILTER e.relationshipType == "{WALK_RELATION}" AND {cls._WALK_OK}
                         AND s.base + LENGTH(p.edges) <= @levels
                     LIMIT @limit
                     RETURN {{id: v._id, key: v._key, connectorId: v.connectorId,
@@ -27918,25 +27929,31 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             RETURN {{id: key, connectorId, parents,
                      linkedFrom: linked[* FILTER CURRENT.key == key RETURN CURRENT.parent]}}"""
 
+
     async def _record_query_walk(
         self, org_id: str, pushed: Pushdown, cap: int, timeout_seconds: float | None,
     ) -> tuple[tuple[WalkEdge, ...], bool]:
         """The walk as edges: at most ``cap`` records, and whether a bound stopped it."""
         spec = pushed["walk"]
         roots = list(spec["ids"])
+        cap = min(cap, int(spec.get("max_nodes") or cap))
         rows = await self.execute_query(
-            self._WALK_QUERY,
+            self._walk_query(str(spec.get("link_direction") or "any")),
             bind_vars={"roots": roots, "org_id": org_id, "record_types": list(spec["record_types"]),
                        "links": list(spec["link_relations"]), "levels": walk_levels(pushed),
+                       "root_children": bool(spec.get("root_children", True)),
                        "limit": cap + 1, "parents_per_node": WALK_PARENTS_PER_RECORD},
             **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
         )
         rows = [r for r in rows or [] if r]
         walked = {str(r["id"]) for r in rows}
         known = walked | set(roots)
+        # Without the roots' own children, a root is a parent only over the link hop.
+        under_root = set(roots) if spec.get("root_children", True) else set()
         edges = [
             WalkEdge(str(r["id"]), str(parent), str(r.get("connectorId") or ""))
-            for r in rows for parent in [*(r.get("linkedFrom") or []), *(r.get("parents") or [])]
+            for r in rows for parent in [*(r.get("linkedFrom") or []),
+                                         *(p for p in r.get("parents") or [] if p not in set(roots) or p in under_root)]
             if parent in known
         ]
         walk, dropped = bounded_walk(roots, edges, cap)
@@ -28178,16 +28195,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 entity_vars[f"ent_{i}"], entity_vars[f"ent_{i}_type"] = str(entity["id"]), str(entity["type"])
                 named.append(f"({condition}) ? {{type: @ent_{i}_type, id: @ent_{i}}} : null")
         hydration = self._record_query_hydration(pushdown.get("facts") or {}, entity_vars)
+        parents = (f"\n                LET parentIds = {hierarchy_fragments_for(Dialect.AQL).parent_ids('r', 'families', admitted=admitted)}"
+                   if (pushdown.get("facts") or {}).get("parents") else "")
         rows = await self.execute_query(
             f"""
             FOR rid IN @record_ids
                 LET r = DOCUMENT(CONCAT("{CollectionNames.RECORDS.value}/", rid))
                 FILTER r != null AND r.orgId == @org_id AND r.isDeleted != true
                 LET rec = r
-                LET entities = [{", ".join(named)}][* FILTER CURRENT != null]{hydration}
+                LET entities = [{", ".join(named)}][* FILTER CURRENT != null]{parents}{hydration}
             """,
             bind_vars={
                 **entity_vars,
+                **({"families": family_type_sets()} if parents else {}),
                 "org_id": org_id,
                 "record_ids": list(dict.fromkeys(record_ids)),
                 "person_edges": list(PERSON_EDGES),

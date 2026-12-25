@@ -28,18 +28,25 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
 
     from pydantic import BaseModel
 
     from app.modules.retrieval.entity_permissions import EntityAccessContext
     from app.modules.retrieval.record_query.evaluate import Row
+    from app.modules.retrieval.record_query.membership import ConnectorDeclaration
     from app.modules.retrieval.record_query.model import Condition, RecordQuery
 
 logger = logging.getLogger(__name__)
 
 # Levels below a root a walk may count; a deeper walk is cut, and says so.
 MAX_WALK_DEPTH = 8
+# Records one walk reads; a walk stopped here reports its count as approximate.
+MAX_WALK_NODES = 20_000
+
+
+class ConditionNotRunnable(ValueError):
+    """An added condition cannot be answered as asked; the message is fixed text that says what to ask instead."""
 
 
 @dataclass(frozen=True)
@@ -54,6 +61,11 @@ class Walk:
     record_types: frozenset[str]
     depth: int = MAX_WALK_DEPTH
     link_relations: tuple[str, ...] = ()
+    # "out" (root -> member), "in" (member -> root) or "any": the direction of the link hop.
+    link_direction: str = "any"
+    # False: the roots' own PARENT_CHILD children are not members; only what the link hop reaches, and below it.
+    root_children: bool = True
+    max_nodes: int = MAX_WALK_NODES
 
 
 @dataclass(frozen=True)
@@ -70,6 +82,10 @@ class Resolution:
     # scan, handed back to ``summary`` as ``counted``; None counts nothing.
     count_where: Condition | None = None
     counted: int | None = None
+    # A fixed line that withholds "exact" from the answer: always, or with ``when_empty`` only when the walk
+    # reached no record the user can open.
+    qualifier: str | None = None
+    when_empty: bool = False
 
     @property
     def matches_nothing(self) -> bool:
@@ -98,6 +114,8 @@ class ResolveContext:
     context: EntityAccessContext
     read_rows: Callable[[list[str]], Awaitable[list[Row]]]
     query_id: str = ""
+    # The connector declarations of those of these connector ids the user may use (``membership``).
+    declarations: Callable[[list[str]], Awaitable[Mapping[str, ConnectorDeclaration]]] | None = None
 
 
 class ConditionExtension(Protocol):
@@ -188,6 +206,8 @@ def registry() -> Registry:
 
 __all__ = [
     "MAX_WALK_DEPTH",
+    "MAX_WALK_NODES",
+    "ConditionNotRunnable",
     "AggregateExtension",
     "ConditionExtension",
     "RecordQueryExtension",

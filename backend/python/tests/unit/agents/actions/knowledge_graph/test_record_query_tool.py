@@ -123,6 +123,29 @@ async def test_rows_of_a_stopped_scan_are_not_presented_as_the_newest_overall(
     assert ("not necessarily the newest overall" in records) is approximate
 
 
+@pytest.mark.parametrize("cursor", ["WyJuZXdlc3QiLDEsInIxIl0", None])
+async def test_a_page_that_stopped_says_the_list_is_not_finished(engine: AsyncMock, cursor: str | None) -> None:
+    # C19: a continuation stopped at its deadline must never read as the end of the list.
+    engine.return_value = RecordQueryResult(
+        total=40, approximate=True, stopped="incomplete", page_stopped=True, next_cursor=cursor,
+        rows=[{"title": "PA-1858", "record_id": "r1"}],
+    )
+    _, text = await op.execute_find_records(_state(), where=[{"field": "status", "in": ["OPEN"]}], limit=50)
+    expected = (op.PAGE_STOPPED_MSG.format(cursor=cursor) if cursor else op.PAGE_STOPPED_NO_CURSOR_MSG)
+    assert expected in text.splitlines()
+    assert "More records:" not in text
+
+
+async def test_a_stopped_continuation_does_not_claim_where_its_rows_start(engine: AsyncMock) -> None:
+    engine.return_value = RecordQueryResult(
+        total=12, approximate=True, stopped="incomplete", offset=3, next_cursor="WyJuZXdlc3QiLDIsInIyIl0",
+        rows=[{"title": "PA-1858", "record_id": "r1"}, {"title": "PA-2416", "record_id": "r2"}],
+    )
+    _, text = await op.execute_find_records(_state(), limit=2, cursor="WyJuZXdlc3QiLDEsInIxIl0")
+    assert any(line.startswith("Next 2 records after the cursor") for line in text.splitlines())
+    assert "Records 4-5" not in text
+
+
 def test_the_field_guide_names_fields_but_no_values_and_no_edge_conditions() -> None:
     guide = op.field_guide()
     assert "status" in guide and "amount" in guide

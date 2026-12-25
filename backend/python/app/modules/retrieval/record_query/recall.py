@@ -25,6 +25,7 @@ from app.core.org_context import spawn_in_request
 from app.modules.retrieval.entity_permissions import admit
 from app.modules.retrieval.record_fields import FieldKind
 from app.modules.retrieval.record_fields import field as field_spec
+from app.modules.retrieval.record_query.engine import WINDOW, ParentAdmission
 from app.modules.retrieval.record_query.evaluate import (
     EDGE_ENTITY_TYPES,
     ROLE_CARRIERS,
@@ -182,6 +183,9 @@ async def reconcile(
     rows = await graph.get_record_query_rows(
         context.org_id, admitted=proof, pushdown=pushed, timeout_seconds=timeout,
     ) if proof.ids else []
+    if rows and (pushed.get("facts") or {}).get("parents"):
+        # Rows carry raw parent ids; a parent condition reads only a parent the user can open, as the engine's do.
+        await ParentAdmission(graph, context, WINDOW).settle(rows)
     sort_ts = {k.id: k.sort_ts for k in found.keys}
     carriers = await known_role_carriers(
         graph, context.org_id, {str(r.get("connectorId") or "") for r in rows},

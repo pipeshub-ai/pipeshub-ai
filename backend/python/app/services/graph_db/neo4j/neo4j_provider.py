@@ -196,6 +196,7 @@ from app.modules.named_entities.graph_ops import (
     named_entity_neo4j_indexes,
 )
 from app.modules.pipeline import parser_identity
+from app.modules.retrieval.record_types import family_type_sets
 from app.schema.node_schema_registry import (
     JSON_ENCODED_FIELDS,
     NODE_SCHEMA_REGISTRY,
@@ -234,6 +235,7 @@ from app.services.graph_db.common.org_scope import (
 from app.services.graph_db.common.record_query_fragments import (
     Dialect,
     fragments_for,
+    hierarchy_fragments_for,
     stamp_prefix,
 )
 from app.services.graph_db.common.record_query_rows import (
@@ -30585,6 +30587,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 f"EXISTS {{ MATCH (rec)-[pr:ENTITYRELATIONS]-(p:User|Person) WHERE p.id IN $people_{i}_ids "
                 f"AND pr.edgeType IN $people_{i}_edges AND p.orgId = $org_id }}"
             )
+        for i, edges in enumerate(pushed.get("role_missing", [])):
+            params[f"role_missing_{i}"] = list(edges)
+            where.append(fragments_for(Dialect.CYPHER).role_missing("rec", f"role_missing_{i}", "org_id"))
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             params[f"orgs_{i}"] = list(org_ids)
             # A record not classified yet lacks the MENTIONS edges classification
@@ -30801,16 +30806,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         WHERE p.orgId = $org_id AND r.relationshipType = '{WALK_RELATION}' AND {_WALK_CHILD_OK}
         RETURN p.id AS parent, c.id AS id, c.connectorId AS connectorId
         LIMIT $limit"""
-    _WALK_FIRST_LEVEL = f"""
-        UNWIND $frontier AS pid
-        MATCH (p:Record {{id: pid}}) WHERE p.orgId = $org_id
-        CALL {{
+
+    @staticmethod
+    def _walk_first_level(*, root_children: bool, direction: str) -> str:
+        """The first level: the root's PARENT_CHILD children (unless ``root_children`` is off) and the records one
+        link hop away in ``direction``. Built from fixed fragments; ``direction`` is checked against a closed set."""
+        children = (f"""
           WITH p
           MATCH (p)-[r:NODE_RELATION]->(c:Record) WHERE r.relationshipType = '{WALK_RELATION}'
           RETURN c
-          UNION
+          UNION""" if root_children else "")
+        hop = hierarchy_fragments_for(Dialect.CYPHER).walk_link_hop("p", "c", "lk", direction)
+        return f"""
+        UNWIND $frontier AS pid
+        MATCH (p:Record {{id: pid}}) WHERE p.orgId = $org_id
+        CALL {{{children}
           WITH p
-          MATCH (p)-[lk:RECORD_LINK]-(c:Record) WHERE lk.relationshipType IN $links
+          MATCH {hop} WHERE lk.relationshipType IN $links
           RETURN c
         }}
         WITH p, c WHERE {_WALK_CHILD_OK}
@@ -30825,6 +30837,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         whether a bound stopped it."""
         spec = pushed["walk"]
         roots = list(spec["ids"])
+        cap = min(cap, int(spec.get("max_nodes") or cap))
+        root_children = bool(spec.get("root_children", True))
         options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}
         budget = cap * WALK_EDGES_PER_NODE
         edges: list[WalkEdge] = []
@@ -30832,9 +30846,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         for level in range(walk_levels(pushed)):
             if not frontier or capped:
                 break
-            linked = level == 0 and bool(spec["link_relations"])
+            linked = level == 0 and (bool(spec["link_relations"]) or not root_children)
             rows = await self.client.execute_query(
-                self._WALK_FIRST_LEVEL if linked else self._WALK_LEVEL,
+                self._walk_first_level(root_children=root_children, direction=str(spec.get("link_direction") or "any"))
+                if linked else self._WALK_LEVEL,
                 parameters={"frontier": frontier, "org_id": org_id, "record_types": list(spec["record_types"]),
                             "links": list(spec["link_relations"]), "limit": budget - len(edges) + 1},
                 **options,
@@ -30880,15 +30895,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 named.append(f"CASE WHEN {condition} THEN {{type: $ent_{i}_type, id: $ent_{i}}} END")
         entities = f"[x IN [{', '.join(named)}] WHERE x IS NOT NULL]" if named else "[]"
         row = self._record_query_row(pushdown.get("facts") or {}, entity_params)
+        parents = (f", parentIds: {hierarchy_fragments_for(Dialect.CYPHER).parent_ids('rec', 'families', admitted=admitted)}"
+                   if (pushdown.get("facts") or {}).get("parents") else "")
         rows = await self.client.execute_query(
             f"""
             UNWIND $record_ids AS rid
             MATCH (rec:Record {{id: rid}})
             WHERE rec.orgId = $org_id AND coalesce(rec.isDeleted, false) = false
-            RETURN {{{row}, entities: {entities}}} AS row
+            RETURN {{{row}, entities: {entities}{parents}}} AS row
             """,
             parameters={
                 **entity_params,
+                "families": family_type_sets(),
                 "org_id": org_id,
                 "record_ids": list(dict.fromkeys(record_ids)),
                 "person_edges": list(PERSON_EDGES),

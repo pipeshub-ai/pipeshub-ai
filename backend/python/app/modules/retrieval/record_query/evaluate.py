@@ -42,6 +42,7 @@ from app.modules.retrieval.record_fields import (
 )
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query import attributes as attr
+from app.modules.retrieval.record_query import policy
 from app.modules.retrieval.record_query.extensions import registry
 from app.modules.retrieval.record_query.model import (
     BUILTIN_AGGREGATES,
@@ -117,7 +118,7 @@ def stored_value(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - as the p
     """The value ``row`` carries for the stored field ``spec``, read where the
     field registry says the row holds it; None when the record does not carry it.
     A KeyError for a field no row part holds (an edge or a derived field)."""
-    if spec.store is Store.RECORD:
+    if spec.store in (Store.RECORD, Store.PARENT):
         return row.get(spec.row_name)
     section = ROW_SECTIONS.get(spec.store)
     if section is None or spec.row_name is None:
@@ -295,6 +296,8 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         return _field(cond, row)
     if isinstance(cond, PersonCondition):
         edges = set(ROLE_EDGES[cond.person.role]) if cond.person.role else set(ROLE_OF_EDGE)
+        if cond.asks_missing:
+            return _role_held(row, edges, str(cond.person.role), missing=bool(cond.person.missing))
         return _person(row, edges, set(cond.person.ids or ()), recall=recall,
                        one_person_role=cond.person.role in SINGLE_PERSON_ROLES)
     if isinstance(cond, MentionCondition):
@@ -363,6 +366,9 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
 # Set on a recall row: the exact ``RECORD_TYPE:EDGE_TYPE`` pairs its connector's
 # records carry (``role_carriers.py``), absent when not known.
 ROLE_CARRIERS = "roleCarriers"
+# Set by the engine before it drops a row's people (a request whose policy shows none): the person-role edge types
+# the record has, so "nobody holds the role" is still decided without naming anyone.
+ROLES_HELD = "rolesHeld"
 
 
 def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool, one_person_role: bool) -> Verdict:
@@ -379,6 +385,21 @@ def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool, one_perso
         # No record of this type from this connector ever has the role: a missed edge is impossible.
         return Verdict(False)
     return Verdict(None, frozenset({"person"}))
+
+
+def _role_held(row: Row, edges: set[str], role: str, *, missing: bool) -> Verdict:
+    """Whether anyone holds ``role`` on ``row``. Nobody is a fact only on a record whose connector writes the role
+    for its record type (``ROLE_CARRIERS``); on any other record, or one whose connector's set is not known yet, no
+    edge says nothing, so the record is unknown, never a match."""
+    held = row.get(ROLES_HELD)
+    if held is None:
+        held = {p["role"] for p in row.get("people") or []}
+    if edges & set(held):
+        return Verdict(not missing)
+    carried = row.get(ROLE_CARRIERS)
+    if carried is None or not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):
+        return Verdict(None, frozenset({role}))
+    return Verdict(missing)
 
 
 def evaluate_all(conditions: list[Condition], row: Row, *, recall: bool = False) -> Verdict:
@@ -473,16 +494,29 @@ def groups(
     one of their ids, the label ``labels_for`` over the groups shown, the
     apps that tell namesakes apart read from ``app_names`` and the group's own
     (admitted) rows."""
+    return bounded_groups(query, rows, app_names=app_names, viewer=viewer)[0]
+
+
+def bounded_groups(
+    query: RecordQuery, rows: list[Row], *, key_cap: int = policy.MAX_GROUP_KEYS,
+    app_names: Mapping[str, str] | None = None, viewer: Viewer | None = None,
+) -> tuple[list[Group], bool]:
+    """``groups``, holding at most ``key_cap`` distinct keys: a key first met past the cap is not held (its rows
+    fall to the other group), and the second value says so, since the top groups are then among those held."""
     by = query.group_by
     if by is None:
-        return []
+        return [], False
     members: dict[tuple[str, str], list[Row]] = defaultdict(list)
+    capped = False
     for row in rows:
         for key in dict.fromkeys(_group_keys(query, row)):
+            if key not in members and len(members) >= key_cap:
+                capped = True
+                continue
             members[key].append(row)
     if not (by.by_person or by.person_role is not None):
         ranked = sorted(members.items(), key=lambda kv: (-len(kv[1]), kv[0][1]))[: query.top]
-        return [_group(query, key, label, rows_in) for (key, label), rows_in in ranked]
+        return [_group(query, key, label, rows_in) for (key, label), rows_in in ranked], capped
     people = {
         p.key: p for p in group_people(
             {"id": n["id"], "collection": n.get("collection"), "name": n.get("name"), "email": n.get("email")}
@@ -497,7 +531,19 @@ def groups(
             for (key, _), rows_in in shown}
     labels = labels_for([people[key] for (key, _), _ in shown], viewer, apps=apps)
     return [_group(query, people[key].ids[0], label, rows_in)
-            for ((key, _), rows_in), label in zip(shown, labels, strict=True)]
+            for ((key, _), rows_in), label in zip(shown, labels, strict=True)], capped
+
+
+def other_group(query: RecordQuery, rows: list[Row], shown: list[Group]) -> Group | None:
+    """The matched rows in no shown group that carry a value: with the shown groups and the rows that carry none,
+    a single-valued breakdown then adds up to the total. A row of a multi-valued field with any value shown is not
+    here."""
+    keys = {g.key for g in shown}
+    rest = [r for r in rows if (found := [k for k, _ in _group_keys(query, r)]) and not keys & set(found)]
+    return _group(query, OTHER, policy.OTHER_GROUP, rest) if rest else None
+
+
+OTHER = "other"
 
 
 # Rows grouped by organisation that fall in no organisation, by why. Never
@@ -533,7 +579,9 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
         if not lacking:
             return []
         name = by.field or by.month or by.person_role or "person"
-        return [_group(query, NO_VALUE, f"(no {name})", lacking)]
+        label = (policy.NO_READABLE_PARENT if by.field and not is_attribute_key(by.field)
+                 and field_spec(by.field).store is Store.PARENT else f"(no {name})")
+        return [_group(query, NO_VALUE, label, lacking)]
     members: dict[str, list[Row]] = defaultdict(list)
     for row in rows:
         if row.get("organizations"):
@@ -582,6 +630,6 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
     return out + ([_group(query, "unknown", f"unknown ({name} not stored)", unknown)] if unknown else [])
 
 
-__all__ = ["EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
+__all__ = ["ROLES_HELD", "ROLE_CARRIERS", "OTHER", "bounded_groups", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
            "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NO_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_value", "evaluate", "evaluate_all",
            "field_value", "groups", "stored_value", "tally"]
