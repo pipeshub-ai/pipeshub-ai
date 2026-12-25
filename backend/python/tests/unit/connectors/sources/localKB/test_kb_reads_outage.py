@@ -344,13 +344,19 @@ def test_an_unknown_user_keeps_the_sign_in_404() -> None:
 @pytest.mark.parametrize(("method", "path", "body"), [
     ("post", "/api/v1/kb/", {"kbName": "Docs"}),
     ("get", "/api/v1/kb/", None),
-    ("put", "/api/v1/kb/record/r1", {"updates": {"recordName": "a.pdf"}}),
-], ids=["create", "list", "update record"])
+], ids=["create", "list"])
 def test_an_unknown_user_keeps_user_not_found(method: str, path: str, body: Any) -> None:  # noqa: ANN401
-    graph = Graph(users={}, contexts={"r1": {"kb_id": KB}})
-    response = _client(graph).request(method, path, json=body)
+    response = _client(Graph(users={})).request(method, path, json=body)
     assert response.status_code == 404
     assert "User not found" in response.json()["detail"]
+    assert "Retry-After" not in response.headers
+
+
+@pytest.mark.parametrize("users", [None, {}], ids=["no role", "unknown user"])
+def test_a_rename_without_access_answers_record_not_found(users: dict | None) -> None:
+    graph = Graph(users=users, contexts={"r1": {"kb_id": KB}})
+    response = _client(graph).put("/api/v1/kb/record/r1", json={"updates": {"recordName": "a.pdf"}})
+    assert (response.status_code, response.json()["detail"]) == (404, "Record not found")
     assert "Retry-After" not in response.headers
 
 

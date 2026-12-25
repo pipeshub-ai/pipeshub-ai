@@ -468,7 +468,7 @@ export class EnterpriseSearchAgentContainer {
         },
         // G-41: who may use the harness, engines and models, by the org's user groups, read live.
         groupMembership: createGroupMembership(),
-        memory: { choices: personalChoices },
+        memory: { choices: personalChoices, optIns: personalChoices },
         sandboxBrokerEndpoint: () =>
           sandboxBrokerEndpoint(keyValueStoreService),
         modelAccounts: modelAccountVault,

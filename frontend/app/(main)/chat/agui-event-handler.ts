@@ -70,6 +70,8 @@ interface AGUIStreamState {
  */
 export interface AGUIHandlerCheckpoint {
   textBuffer: string;
+  /** How much of `textBuffer` the server had tidied; absent in a state saved before this was kept. */
+  settledLength?: number;
   rawTextReceived: number;
   state: AGUIStreamState;
   parts: MessagePart[];
@@ -326,13 +328,15 @@ class LivePartsBuilder {
    * newly settled a part, so callers know whether the live answer buffer
    * mirroring that text needs clearing too — no-ops (returns `false`) if
    * the last text part is already `settled`/`isFinal` or there isn't one,
-   * making repeat calls (e.g. a 2nd tool call in the same turn) safe. */
-  settleLastRootText(): boolean {
+   * making repeat calls (e.g. a 2nd tool call in the same turn) safe.
+   * `cited`: the text as the server numbered it, with its sources, which the
+   * next answer's own numbering replaces in the stream. */
+  settleLastRootText(cited?: Pick<MessagePart, 'content' | 'citations'>): boolean {
     for (let i = this.parts.length - 1; i >= 0; i -= 1) {
       const part = this.parts[i];
       if (part.type !== 'text') continue;
       if (part.isFinal || part.settled) return false;
-      this.parts[i] = { ...part, settled: true };
+      this.parts[i] = { ...part, ...cited, settled: true };
       return true;
     }
     return false;
@@ -743,7 +747,7 @@ export function createAGUIEventHandler(
   const resume = options.resumeFrom;
   let textBuffer = resume?.textBuffer ?? '';
   // How much of `textBuffer` is the server's tidied answer; the rest is raw text streamed since.
-  let settledLength = 0;
+  let settledLength = resume?.settledLength ?? 0;
   let rawTextReceived = resume?.rawTextReceived ?? 0;
   let awaitingRetryAfterDiscard = false;
   let state: AGUIStreamState = resume
@@ -1071,8 +1075,9 @@ export function createAGUIEventHandler(
           // The run took a message the user sent while it worked: whatever
           // streamed before was not the answer (a new turn follows).
           if (textBuffer) {
-            partsBuilder.settleLastRootText();
-            textBuffer = '';
+            const numbered = state.citations.length > 0 && settledLength === textBuffer.length;
+            partsBuilder.settleLastRootText(numbered ? { content: textBuffer, citations: state.citations } : undefined);
+            resetText();
             rawTextReceived = 0;
             state = { ...state, normalizedAnswer: '', rawLength: 0 };
             callbacks.onChunk?.({ chunk: '', accumulated: '', citations: state.citations });
@@ -1242,6 +1247,7 @@ export function createAGUIEventHandler(
   return Object.assign(handle, {
     checkpoint: (): AGUIHandlerCheckpoint => ({
       textBuffer,
+      settledLength,
       rawTextReceived,
       state: { ...state },
       endedRootMessageId,
