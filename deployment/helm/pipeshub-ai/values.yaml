@@ -596,7 +596,7 @@ config:
   queryUvicornWorkers: ""
   # The five settings below are empty by default, which leaves the variable unset and the app's default in force.
   # An extraEnv entry of the same name wins.
-  # "true" leaves other people's email addresses out of user lists and profiles (HIDE_EMAIL).
+  # "true" leaves other people's email addresses out of user lists, profiles and agent answers (HIDE_EMAIL).
   hideEmail: ""
   # Data of deleted organizations (JANITOR_ORG_PURGE_DRY_RUN): "false" erases it after the waiting period,
   # "true" only logs what would be erased. Unset leaves it to the setting stored in the app, which logs only unless

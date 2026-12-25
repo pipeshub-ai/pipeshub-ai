@@ -2285,6 +2285,8 @@ func graph.stats_log_change() owner=pipeshub_owner secdef=false leakproof=false 
 func graph.system_app(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=7e852a41157bd583b59cd355ecf2ab17 ext=-
 func graph.system_apps(boolean,text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=38a12375221a8449e9c71d161e1a420a ext=-
 func graph.system_orgs(boolean,boolean,text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=ad1a12833a71cb173abe6c2fc37f174e ext=-
+func graph.system_owed_link_keys(jsonb,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=e31be0db74b2b851198b6c45b8b7a979 ext=-
+func graph.system_owed_link_states(jsonb,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=65c4e7c36dbd8e26e6dee2b8e8efa290 ext=-
 func graph.ticket_sites(text,text[],integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5b5b0d0a31e868c7aad82a9470d6b9f1 ext=-
 func graph.user_by_user_id(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=767829aa1a689e0c9b21cd715c192256 ext=-
 func graph.value_mentions_by_records(text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=2b9b901ead6fbde52bb4cdc8db310454 ext=-
@@ -2580,6 +2582,8 @@ funcacl graph.value_mentions_by_records(text[]) pipeshub_query EXECUTE
 funcacl graph.virtual_record_ids_in_use(text[],integer) pipeshub_connectors EXECUTE
 funcacl graph.virtual_record_ids_in_use(text[],integer) pipeshub_indexing EXECUTE
 funcacl graph.virtual_record_ids_in_use(text[],integer) pipeshub_query EXECUTE
+funcacl graph.system_owed_link_keys(jsonb,integer) pipeshub_connectors EXECUTE
+funcacl graph.system_owed_link_states(jsonb,integer) pipeshub_connectors EXECUTE
 funcacl identity.copied_org_slug_claim(text,text) pipeshub_import EXECUTE
 funcacl identity.deleted_orgs(text,integer) pipeshub_node EXECUTE
 funcacl identity.gauge_auth_configs() pipeshub_jobs EXECUTE
@@ -2856,6 +2860,8 @@ index graph.stats_records_app on graph.stats_records unique=false exclusion=fals
 index graph.stats_records_pkey on graph.stats_records unique=true exclusion=false valid=true def=35dc0d0c5c7079f82c7a9fbdf5c38a96
 index graph.stats_records_sid on graph.stats_records unique=false exclusion=false valid=true def=aabcd20a1acae58445bf5ba7c26456ef
 index graph.stats_sweeps_pkey on graph.stats_sweeps unique=true exclusion=false valid=true def=6161c0dce0aa9ca4954108d3fd3b55ff
+index graph.nodes_link_key_owed on graph.nodes unique=false exclusion=false valid=true def=90419a895611e2cd1ffdd1047e1f14e8
+index graph.nodes_link_state_owed on graph.nodes unique=false exclusion=false valid=true def=d2c554a6af030081487610f335a71e64
 index harness.admission_quotas_pkey on harness.admission_quotas unique=true exclusion=false valid=true def=599a6243a8cb92eee8ba68839280bfb1
 index harness.admission_receipts_by_age on harness.admission_receipts unique=false exclusion=false valid=true def=a139248204751735c2ce2ce876db0d08
 index harness.admission_receipts_by_session on harness.admission_receipts unique=false exclusion=false valid=true def=9e4d528b22fe993ba8215491d8ab3d99

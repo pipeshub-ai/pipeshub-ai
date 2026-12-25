@@ -87,6 +87,9 @@ async def test_the_work_runs_under_the_org_given(container: MagicMock, monkeypat
 
     assert await _in_empty_context(["--org", "org-7", "--connector", "jira-1", "--connector", "gh-2"]) == 0
     assert seen == [("org-7", ["jira-1", "gh-2"])]
+    # a maintenance run's ACL_FILTER_MODE is not the deployment's: it must not record the default as switched on or off
+    wiring.register_scope_generation.assert_awaited_once_with(container.config_service.return_value, container.logger.return_value,
+                                                              serving_switch=False)
 
 
 def test_help_runs_without_the_service() -> None:

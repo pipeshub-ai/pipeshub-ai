@@ -244,21 +244,28 @@ class GenerationalCatalogStore:
         them, read without listing the org's other scopes."""
         out: list[AttributeDefinition] = []
         for scope in dict.fromkeys(scopes):
-            if await self._pointer(org_id, scope) is not None:
-                out.extend(await self.load_scope(org_id, scope))
+            pointer = await self._pointer(org_id, scope)
+            if pointer is not None:
+                # The pointer just read decides the generation: a scope whose generation is cached costs this one read.
+                out.extend(await self._load_scope_from(org_id, scope, pointer))
             else:
                 out.extend(await self._load_v1_scope(org_id, scope))
         return out
 
     async def load_scope(self, org_id: str, scope: str) -> tuple[AttributeDefinition, ...]:
-        for _ in range(2):
-            pointer = await self._pointer(org_id, scope)
+        return await self._load_scope_from(org_id, scope, await self._pointer(org_id, scope))
+
+    async def _load_scope_from(self, org_id: str, scope: str,
+                               pointer: dict[str, Any] | None) -> tuple[AttributeDefinition, ...]:
+        for attempt in range(2):
             if pointer is None:
                 return ()
             loaded = await self._read_generation(org_id, scope, pointer)
             if loaded is not None:
                 return loaded
-            # A page went missing: the generation was collected under a slow reader. Read the new pointer once.
+            if attempt == 0:
+                # A page went missing: the generation was collected under a slow reader. Read the new pointer once.
+                pointer = await self._pointer(org_id, scope)
         raise CatalogUnreadable(f"catalog scope {scope} has a generation with missing pages")
 
     async def _read_generation(self, org_id: str, scope: str,
