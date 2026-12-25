@@ -223,7 +223,7 @@ class TestOCRHandlerProcessDocument:
         with patch.object(handler, "_create_strategy", return_value=mock_strategy) as create:
             result = await handler.process_document(b"pdf-bytes")
 
-        create.assert_called_once_with(OCRProvider.VLM_OCR.value, config={"key": "val"})
+        create.assert_called_once_with(OCRProvider.VLM_OCR.value, config={"key": "val"}, remote_pages=None)
         mock_strategy.load_document.assert_awaited_once_with(b"pdf-bytes")
         assert result == {"pages": [{"text": "Hello"}]}
 

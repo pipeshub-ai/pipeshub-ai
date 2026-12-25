@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import affected_tests as at  # noqa: E402
+from git_fixture_env import fixture_git_env  # noqa: E402
 
 PY = "backend/python/"
 NODE = "backend/nodejs/apps/"
@@ -114,6 +115,20 @@ class SelectTest(unittest.TestCase):
         self.assertFalse(sel.everything)
         self.assertIn("tests/contracts", sel.python)
         self.assertIn("tests/contracts/**/*.test.ts", sel.node)
+
+    def test_a_test_package_marker_or_conftest_selects_every_test_beneath_it(self):
+        # The marker sets the import name of every module under its folder, and a conftest the fixtures they get, so
+        # a component that claims only the marker does not own all the tests it changes.
+        comps = [*COMPONENTS, {"id": "PKG", "depends": [], "source": [],
+                               "tests": [PY + "tests/unit/shared/__init__.py", PY + "tests/unit/shared/conftest.py"]}]
+        files = [*TEST_FILES, PY + "tests/unit/shared/test_a.py", PY + "tests/unit/shared/sub/test_b.py",
+                 PY + "tests/unit/shared_other/test_c.py"]
+        for marker in ("__init__.py", "conftest.py"):
+            sel = at.select([PY + "tests/unit/shared/" + marker], comps, files)
+            self.assertFalse(sel.everything, marker)
+            self.assertEqual(sel.components, ["PKG"], marker)
+            self.assertEqual(sel.python, ["tests/cohesion", "tests/unit/shared/sub/test_b.py",
+                                          "tests/unit/shared/test_a.py"], marker)
 
     def test_top_level_script_selects_the_scripts_tests(self):
         sel = select("scripts/qa_matrix.py")
@@ -218,6 +233,17 @@ class RealMapTest(unittest.TestCase):
     def test_composition_roots_are_shared_not_one_component(self):
         sel = at.select(["backend/nodejs/apps/src/modules/agent-harness/composition.ts"], [], [])
         self.assertEqual(sel.reasons, ["shared: backend/nodejs/apps/src/modules/agent-harness/composition.ts"])
+
+    def test_a_claimed_test_conftest_of_the_real_map_selects_every_test_beneath_it(self):
+        # Not a fail-safe path, so this is the folder rule at work on the real map, not "run everything".
+        folder = PY + "tests/harness_replay/"
+        files = at.walk()
+        sel = at.select([folder + "conftest.py"], at.load_components()["components"], files)
+        self.assertFalse(sel.everything, sel.reasons)
+        beneath = {t[len(PY):] for t in files if t.startswith(folder) and at._looks_like_test(t)}
+        self.assertTrue(beneath)
+        self.assertLessEqual(beneath, set(sel.python))
+        self.assertNotIn("tests/harness_replay/conftest.py", sel.python)
 
     def test_a_worker_change_selects_the_worker_suites_of_the_real_map(self):
         comps = at.load_components()["components"]
@@ -419,8 +445,7 @@ class GitRangeTest(unittest.TestCase):
             repo = Path(d)
 
             def g(*args):
-                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo, check=True,
-                               capture_output=True)
+                subprocess.run(["git", *args], cwd=repo, env=fixture_git_env(), check=True, capture_output=True)
 
             g("init", "-q", "-b", "main")
             (repo / "a.txt").write_text("a")
@@ -437,6 +462,61 @@ class GitRangeTest(unittest.TestCase):
             g("checkout", "-q", "harness/wp")
             rng = at.default_range(cwd=repo, base="main")
             self.assertEqual(at.changed_paths(rng, cwd=repo), ["b.txt"])
+
+    def test_paths_with_spaces_and_non_ascii_names_stay_whole(self):
+        names = ["new tests/test_a.py", "tab\there.py", "caf\u00e9.py"]
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+
+            def g(*args):
+                return subprocess.run(["git", *args], cwd=repo, env=fixture_git_env(), check=True,
+                                      capture_output=True, text=True).stdout
+
+            g("init", "-q", "-b", "main")
+            g("commit", "-q", "--allow-empty", "-m", "base")
+            for name in names:
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text("x")
+            g("add", ".")
+            g("commit", "-qm", "names")
+
+            self.assertEqual(at.changed_paths("HEAD~1..HEAD", cwd=repo), sorted(names))
+            self.assertEqual(at.git_paths("ls-files", cwd=repo), sorted(names))
+
+    def test_a_name_that_is_not_utf8_is_still_a_path(self):
+        # Linux allows any bytes in a name; -z turns off git's quoting, so the raw bytes reach the reader.
+        name = b"scripts/test_\xff.py"
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+            env = fixture_git_env()
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, env=env, check=True)
+            blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, env=env, input=b"x", check=True,
+                                  capture_output=True).stdout.strip()
+            subprocess.run([b"git", b"update-index", b"--add", b"--cacheinfo", b"100644," + blob + b"," + name], cwd=repo,
+                           env=env, check=True)
+
+            self.assertEqual(at.git_paths("ls-files", cwd=repo), [os.fsdecode(name)])
+
+    def test_the_callers_repository_and_index_do_not_redirect_the_queries(self):
+        # git exports GIT_INDEX_FILE to its hooks and a linked worktree's hook gets GIT_DIR; cwd does not override them.
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as other:
+            repo = Path(d)
+
+            def g(*args, cwd=repo):
+                subprocess.run(["git", *args], cwd=cwd, env=fixture_git_env(), check=True, capture_output=True)
+
+            g("init", "-q", "-b", "main")
+            g("commit", "-q", "--allow-empty", "-m", "base")
+            (repo / "a.txt").write_text("a")
+            g("add", ".")
+            g("commit", "-qm", "a")
+            g("init", "-q", other, cwd=other)
+            callers = {"GIT_DIR": f"{other}/.git", "GIT_WORK_TREE": other, "GIT_INDEX_FILE": f"{other}/hook-index"}
+
+            with mock.patch.dict(os.environ, callers):
+                self.assertEqual(at.git_paths("ls-files", cwd=repo), ["a.txt"])
+                self.assertEqual(at.changed_paths(at.default_range(cwd=repo, base="main~1"), cwd=repo), ["a.txt"])
+            self.assertFalse(Path(other, "hook-index").exists())
 
 
 if __name__ == "__main__":

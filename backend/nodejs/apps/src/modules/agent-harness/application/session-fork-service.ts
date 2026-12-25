@@ -149,6 +149,7 @@ export class SessionForkService<Tx> {
     const forker: CitationViewer = {
       authorization: request.authorization,
       orgId: request.orgId,
+      userId: request.actorId,
       sessionId: request.sessionId,
       ...(request.requestId !== undefined
         ? { requestId: request.requestId }
@@ -160,7 +161,7 @@ export class SessionForkService<Tx> {
     const passing =
       request.stubOthers === true
         ? new Set<string>()
-        : await this.options.citations.passingTurns(
+        : await this.options.citations.passingAnswers(
             forker,
             foreignAnswers(
               source.messages,

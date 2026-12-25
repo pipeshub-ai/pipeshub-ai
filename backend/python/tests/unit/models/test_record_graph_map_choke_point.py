@@ -18,6 +18,7 @@ APP = Path(__file__).resolve().parents[3] / "app"
 ALLOWED = {
     ("connectors/core/base/user_access_invites.py", "request.connector_name"): "an invite request, not a record",
     ("modules/record_index/catalog.py", "d.connector_name"): "a catalog field definition, not a record",
+    ("modules/attributes/rows.py", "d.connector_name"): "an attribute definition written to a catalog row, not a record",
     ("services/graph_db/postgres/lookups.py", "r['connector_name']"): "the stored column itself, as the store holds it",
 }
 
