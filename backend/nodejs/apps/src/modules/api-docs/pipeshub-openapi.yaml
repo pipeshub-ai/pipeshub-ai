@@ -59756,8 +59756,9 @@ paths:
 
         - `page`: Page number (default: 1)
         - `limit`: Messages per page (default: 20)
-        - `sortBy`: Sort field (default: createdAt)
-        - `sortOrder`: 'asc' or 'desc' (default: desc)
+        - `sortBy`: `createdAt` (default) keeps the order the messages are
+          stored in; `messageType` or `content` sorts the page by that field
+        - `sortOrder`: accepted, but it does not reorder the page
 
         **Access Control:**
 
@@ -59960,7 +59961,9 @@ paths:
                         $ref: '#/components/schemas/ConversationScheduleOrigin'
                       messages:
                         type: array
-                        description: Page of messages, sliced by `pagination` and ordered by `sortingMessages`
+                        description: |
+                          Page of messages, sliced by `pagination`. In the order they are
+                          stored, unless `sortBy` names `messageType` or `content`.
                         items:
                           type: object
                           additionalProperties: false
