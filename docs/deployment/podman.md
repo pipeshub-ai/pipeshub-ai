@@ -22,7 +22,7 @@ s/^(COMPOSE_PROFILES=.*),$/\1/
 s/^SANDBOX_MODE=.*/SANDBOX_MODE=/' .env
 mkdir -p updates/inbox updates/outbox
 # Podman has no `local` log driver, which the Compose files default to:
-grep -q '^LOG_DRIVER=' .env || printf '\nLOG_DRIVER=k8s-file\n' >> .env
+grep -q "^LOG_DRIVER=[\"']\{0,1\}[a-z]" .env || printf '\nLOG_DRIVER=k8s-file\n' >> .env
 ```
 
 Now edit `.env`:

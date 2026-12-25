@@ -142,6 +142,20 @@ def test_the_guides_env_step_leaves_the_sandbox_off(tmp_path: Path) -> None:
     assert "neo4j" in services
 
 
+@pytest.mark.parametrize(
+    ("before", "driver"),
+    [("", "k8s-file"), ("LOG_DRIVER=\n", "k8s-file"), ('LOG_DRIVER=""\n', "k8s-file"), ("LOG_DRIVER=''", "k8s-file"),
+     ("# LOG_DRIVER=local\n", "k8s-file"), ("LOG_DRIVER=journald\n", "journald"), ('LOG_DRIVER="journald"\n', '"journald"')],
+    ids=["absent", "empty", "double-quoted-empty", "single-quoted-empty", "commented", "journald", "quoted"],
+)
+def test_the_guides_env_step_names_a_log_driver(tmp_path: Path, before: str, driver: str) -> None:
+    (line,) = re.findall(r"^(grep .*LOG_DRIVER.*>> \.env)$", GUIDE.read_text(), re.M)
+    (tmp_path / ".env").write_text(before)
+    subprocess.run(["bash", "-c", line], cwd=tmp_path, timeout=30, check=True)
+    # Compose takes the last assignment.
+    assert re.findall(r"^LOG_DRIVER=(.*)$", (tmp_path / ".env").read_text(), re.M)[-1] == driver
+
+
 @pytest.mark.parametrize("line", ["", "APP_BIND_ADDRESS=\n"])
 def test_the_app_is_private_unless_the_env_file_names_an_address(tmp_path: Path, line: str) -> None:
     env = tmp_path / ".env"
