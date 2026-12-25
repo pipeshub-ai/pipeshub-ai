@@ -101024,7 +101024,8 @@ paths:
       x-internal: true
       description: |
         Requires the attempt token of the attempt that owns the run (memory v2 B1). Served only while this
-        Node names `memory_packet` on its claims (`HARNESS_MEMORY_PACKET`); otherwise 503. Of the content keys
+        Node names `memory_packet` on its claims (`HARNESS_MEMORY_PACKET`); otherwise the route is not mounted and
+        the internal listener answers 404. Of the content keys
         the worker's memory index found for the run's request, answers those the serve gate allows on its
         `packet` path now: the run's person's own live words, read from the conversation store and checked
         against the content key. A key refused, erased or unknown is left out, unnamed. No keys: whether the
@@ -101074,9 +101075,8 @@ paths:
                         origin: { type: string, enum: [typed, unknown] }
         '400': { description: Invalid request }
         '401': { description: Missing or invalid attempt token }
-        '404': { description: Run not found }
+        '404': { description: "Run not found, or this Node does not serve the memory packet (no route)" }
         '409': { description: The attempt is not the run's current attempt }
-        '503': { description: This Node does not serve the memory packet }
 
   /agent-harness/internal/runs/{runId}/memories/{memoryId}/forgettable:
     get:
