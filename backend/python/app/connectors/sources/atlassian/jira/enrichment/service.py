@@ -8,6 +8,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors
 from app.connectors.sources.atlassian.jira.enrichment.field_discovery import (
     discover_custom_field_ids,
+    filled_field_ids,
 )
 from app.connectors.sources.atlassian.jira.enrichment.issue_fetcher import (
     batch_fetch_issues,
@@ -144,7 +145,7 @@ async def _discover_custom_fields(
     connector_name: Connectors | str | None,
     ds: JiraDataSource | None = None,
     public_only_for: Callable[[str], Awaitable[bool]] | None = None,
-) -> dict[str, str]:
+) -> dict[str, list[str]]:
     if ds is None:
         ds = await _get_data_source(config_service, connector_id, connector_name, public_only_for)
     if not ds:
@@ -196,18 +197,19 @@ async def enrich_ticket_llm_context(
             return base_context
 
         is_cloud = _is_cloud.get(connector_id, resolve_is_cloud_api(ticket.connector_name))
-        custom_ids = await _discover_custom_fields(
+        field_ids = await _discover_custom_fields(
             config_service, connector_id, ticket.connector_name, ds=ds, public_only_for=public_only_for,
         )
         issues_map = await batch_fetch_issues(
             ds,
             is_cloud=is_cloud,
             issue_ids=[str(ticket.external_record_id)],
-            discovered_custom_ids=custom_ids,
+            discovered_custom_ids=field_ids,
         )
         issue = issues_map.get(str(ticket.external_record_id))
         if not issue:
             return base_context
+        custom_ids = filled_field_ids(issue, field_ids)
 
         readable: set[str] = set()
         # Resolve key-only references (epic link, parent link) to ids in one lookup,

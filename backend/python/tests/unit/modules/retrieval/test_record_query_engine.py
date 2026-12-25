@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from app.modules.retrieval import entity_permissions
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     EntityAccessError,
@@ -37,7 +38,7 @@ def _row(i: int, *, assignee: str, status: str = "OPEN", amount: float | None = 
         "connectorId": "zd", "recordGroupId": "queue", "createdAt": MAR_1 + i, "updatedAt": MAR_1 + i,
         "ticket": {"status": status, "sourceStatus": status.title(), "priority": "HIGH", "resolvedAt": None},
         "deal": {"amount": amount, "isClosed": True, "isWon": True} if amount is not None else None,
-        "people": [{"role": "ASSIGNED_TO", "id": assignee, "name": assignee.title()}],
+        "people": [{"role": "ASSIGNED_TO", "id": assignee, "collection": "users", "name": assignee.title()}],
         "organizations": [{"id": "orrin", "name": "Orrin Biotech"}], "links": [],
     }
 
@@ -88,7 +89,8 @@ class FakeProvider:
             return SimpleNamespace(rows=window, window_size=len(window), capped=capped)
         return RecordCandidates([CandidateKey(r["_key"], r["updatedAt"]) for r in rows], capped=capped)
 
-    async def get_record_query_rows(self, org_id: str, *, record_ids: list[str], **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         self.row_reads.append(list(record_ids))
         by_id = {r["_key"]: r for r in self.rows}
         return [dict(by_id[i]) for i in reversed(record_ids) if i in by_id]
@@ -109,6 +111,7 @@ def readable(monkeypatch: pytest.MonkeyPatch) -> set[str]:
         return frozenset(k for k in keys if k in allowed)
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     return allowed
 
 
@@ -168,7 +171,7 @@ async def test_rows_page_with_a_cursor_and_unknowns_are_counted(readable: set[st
     readable.update(r["_key"] for r in rows)
     query = {"where": [{"field": "status", "in": ["open"]}], "limit": 3}
     first = await run_record_query(FakeProvider(rows), CONTEXT, q(**query))
-    assert (first.total, first.unknown, len(first.rows), first.offset) == (4, {"status": 1}, 3, 0)
+    assert (first.total, first.unknown, first.lacking, len(first.rows), first.offset) == (4, {}, {"status": 1}, 3, 0)
     assert first.next_cursor
     rest = await run_record_query(FakeProvider(rows), CONTEXT, q(**query, cursor=first.next_cursor))
     assert (len(rest.rows), rest.offset, rest.next_cursor) == (1, 3, None)
@@ -315,7 +318,8 @@ async def test_me_is_the_person_asking(readable: set[str]) -> None:
     assert {r["record_id"] for r in result.rows} == {"r001", "r002"}
 
 
-async def test_people_group_by_person_with_a_readable_label(readable: set[str]) -> None:
+async def test_people_group_by_person_with_a_readable_label(readable: set[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HIDE_EMAIL", raising=False)
     rows = [_row(1, assignee="ravi"), _row(2, assignee="ravi-zd"), _row(3, assignee="ama")]
     rows[0]["people"][0]["email"] = "ravi@x.io"
     rows[1]["people"][0].update(email="RAVI@x.io", name=None)

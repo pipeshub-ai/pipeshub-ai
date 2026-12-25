@@ -48,6 +48,7 @@ from app.services.graph_db.postgres.base import (
     _sync_code_file_scope,
     _timeout_ms,
 )
+from app.services.graph_db.postgres.link_keys import _hard_delete_marks
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -816,6 +817,7 @@ class RecordsMixin(PgBase):
             # so the read below (a statement of its own, with a fresh snapshot) sees what it wrote instead of leaving a type document no record owns.
             await tx.execute("""/* pipeshub:graph.delete_records_lock */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])
                 ORDER BY id FOR UPDATE""", org, ids)
+            await _hard_delete_marks(tx, org, ids)
             return await tx.fetchval("""/* pipeshub:graph.delete_records_with_their_types */ WITH typed AS (
                   SELECT e.to_coll AS coll, e.to_id AS id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'isOfType' AND e.from_coll = 'records'
                     AND e.from_id = ANY($2::text[]) AND e.to_coll = ANY($3::text[])
