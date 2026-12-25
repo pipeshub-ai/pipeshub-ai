@@ -95,6 +95,9 @@ Before you turn on scoped reads:
 - If you did either, wait for the rollout to finish, then recover:
   - for a connector, switch it again;
   - for the deployment, set `ACL_SCOPE_GENERATION` above the current generation and restart the services.
+- After a roll-back to an older release, the upgrade that returns to this one needs the same deployment recovery once its rollout
+  has finished: an older release records no switch of the default and may track no structural change, so the generation may not
+  move for the time it ran.
 
 Scoped search still checks every hit against the graph, so until you recover, a stale stamp costs recall, never access.
 

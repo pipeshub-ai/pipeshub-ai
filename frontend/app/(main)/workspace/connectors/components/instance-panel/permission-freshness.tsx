@@ -141,7 +141,8 @@ export function PermissionFilterSetting({ instance }: { instance: ConnectorInsta
   const [saveDetail, setSaveDetail] = useState('');
   /** The blockers of a refused change (409), worded instead of the generic failure. */
   const [refused, setRefused] = useState<PermissionFilter['blockers'] | null>(null);
-  const [saved, setSaved] = useState(false);
+  /** The mode the last change stored: a switch to faster search waits for a background pass, any other mode applies at once. */
+  const [saved, setSaved] = useState<PermissionFilterMode | null>(null);
 
   const filter = data?.filter;
   const blocked = (filter?.blockers.length ?? 0) > 0;
@@ -155,10 +156,10 @@ export function PermissionFilterSetting({ instance }: { instance: ConnectorInsta
     setSaveFailed(false);
     setSaveDetail('');
     setRefused(null);
-    setSaved(false);
+    setSaved(null);
     try {
       await ConnectorsApi.setPermissionFilter(id, mode);
-      setSaved(true);
+      setSaved(mode);
       await mutate();
     } catch (e) {
       const body = ((e as ProcessedError)?.originalError as { response?: { data?: { blockers?: unknown } } } | undefined)?.response?.data;
@@ -190,10 +191,12 @@ export function PermissionFilterSetting({ instance }: { instance: ConnectorInsta
         {filter.blockers.map((code) => (
           <Text size="1" key={code} style={{ color: 'var(--gray-11)' }}>{k(`filter.blocker.${code}`)}</Text>
         ))}
-        {!blocked && filter.mode === 'scopes' && filter.effective === 'legacy' && (
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>{k('filter.waiting', { connector: instance.name })}</Text>
+        {(saved === 'scopes' || (!blocked && filter.mode === 'scopes' && filter.effective === 'legacy')) && (
+          <Text size="1" role={saved === 'scopes' ? 'status' : undefined} style={{ color: 'var(--gray-11)' }}>
+            {k('filter.waiting', { connector: instance.name })}
+          </Text>
         )}
-        {saved && <Text size="1" role="status" style={{ color: 'var(--gray-11)' }}>{k('filter.applies')}</Text>}
+        {saved && saved !== 'scopes' && <Text size="1" role="status" style={{ color: 'var(--gray-11)' }}>{k('filter.applies')}</Text>}
         {saveFailed && (
           <Flex direction="column" gap="1" role="alert">
             {refused

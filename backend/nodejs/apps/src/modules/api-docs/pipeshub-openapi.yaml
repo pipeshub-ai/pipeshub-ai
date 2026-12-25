@@ -73168,8 +73168,11 @@ paths:
 
         `scopes` is refused with `409` when this deployment cannot read stored permissions at
         all (see `blockers`). `legacy` and `inherit` are always accepted and apply to the next
-        search. When `ACL_FILTER_MODE` is `shadow`, a switch to `scopes` reaches search within
-        30 seconds.
+        search. A switch to `scopes`, even for a connector already on it, is read with the
+        classic check until a background permission pass that starts after the switch has
+        finished; `GET /connectors/{connectorId}/permissions/status` shows `filter.effective`
+        as `scopes` once it has. So a PATCH is not a way to check readiness: each
+        switch to `scopes` costs one more pass.
 
         **Who can call it:** an org admin, for a connector they may open: a personal connector
         only by the user who created it, and a connected app only when its knowledge limit names this
@@ -73265,7 +73268,10 @@ paths:
             admin made in between, so read `GET /connectors/{connectorId}/permissions/status` first. Retry when
             `filter.mode` is not the one you want, and also when you want `scopes` and `filter.blockers` names
             `switch_again`: that connector holds `scopes` this endpoint did not write and is read with the classic
-            check until it is switched again. Otherwise do not retry. That read needs `connector:read` for an OAuth
+            check until it is switched again. Retry also when this was a switch to `scopes` made to recover from one
+            made before a rolling upgrade finished, and `filter.mode` is still `scopes`: the status cannot show
+            whether that switch was applied. Otherwise do not retry. Each retry to `scopes` costs one more permission
+            pass. That read needs `connector:read` for an OAuth
             client or personal access token (`connector:write` does not grant it); a session needs no scope.
             Also sent, with `Retry-After` (5 seconds), when the database could not answer just now; nothing was changed.
           headers:

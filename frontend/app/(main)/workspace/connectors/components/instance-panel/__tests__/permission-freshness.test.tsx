@@ -159,10 +159,23 @@ describe('PermissionFilterSetting: how search checks access', () => {
     expect(screen.getByText(/use the classic check: results are checked after they are found\./)).toBeTruthy();
 
     fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole('option', { name: 'Classic check' }));
+    await vi.waitFor(() => expect(setFilter).toHaveBeenCalledWith('conn-1', 'legacy'));
+    await vi.waitFor(() => expect(getStatus).toHaveBeenCalledTimes(2));
+    expect((await screen.findByText('This change reaches search within 30 seconds.')).getAttribute('role')).toBe('status');
+  });
+
+  it('says a switch to faster search waits for up-to-date permissions, not that it reaches search within seconds', async () => {
+    getStatus.mockResolvedValue(filtered({ mode: 'inherit', effective: 'legacy', blockers: [] }));
+    setFilter.mockResolvedValue({ mode: 'scopes', effective: 'legacy', blockers: [] });
+    renderSetting();
+    fireEvent.click(await screen.findByRole('combobox', { name: 'How search checks access' }));
     fireEvent.click(await screen.findByRole('option', { name: 'Faster search' }));
     await vi.waitFor(() => expect(setFilter).toHaveBeenCalledWith('conn-1', 'scopes'));
     await vi.waitFor(() => expect(getStatus).toHaveBeenCalledTimes(2));
-    expect((await screen.findByText('This change reaches search within 30 seconds.')).getAttribute('role')).toBe('status');
+    const waiting = await screen.findByText(/Faster search starts once the permissions of .* are up to date\./);
+    expect(waiting.getAttribute('role')).toBe('status');
+    expect(screen.queryByText('This change reaches search within 30 seconds.')).toBeNull();
   });
 
   it('words the blockers of a refused change instead of the generic failure, and reloads the status', async () => {
