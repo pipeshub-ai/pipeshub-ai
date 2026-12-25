@@ -365,8 +365,8 @@ class KnowledgePublications:
     ) -> dict[str, ReadGrant]:
         """``read_decisions`` with the publication that decided each (H4: a record served through it carries it).
         The principal, its live publications and each one's container records are read once for all of them, not
-        once per record. When the publications cannot be read, the reader's own records stay readable and the others
-        are denied; with none of their own among the ids, the failure is raised."""
+        once per record. When the publications cannot be read, the reader's own records are decided and the others
+        are left out, as nobody could say; with none of their own among the ids, the failure is raised."""
         grants: dict[str, ReadGrant] = {rid: ReadGrant("own") for rid in record_ids if rid in own}
         rest = [rid for rid in record_ids if rid not in own]
         if not rest:
@@ -379,7 +379,7 @@ class KnowledgePublications:
             logger.warning(
                 "publications.read_failed orgId=%s errorType=%s choice=own_access_only", org_id, type(error).__name__
             )
-            return grants | {rid: ReadGrant("denied") for rid in rest}
+            return grants
 
     async def _published_grants(self, user_id: str | None, org_id: str, rest: list[str]) -> dict[str, ReadGrant]:
         """The decision of each record the reader holds no access of their own to."""

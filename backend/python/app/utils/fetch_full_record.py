@@ -374,7 +374,8 @@ class _RecordResolver:
             self._decided = known | (await self._gate.decide_grants(rest) if rest else {})
         except Exception as exc:
             logger.warning("Access check failed for %d record(s)", len(record_ids), exc_info=True)
-            self._decided = exc
+            # The caller's own records stay decided; the others are asked again one by one, and fail as unread.
+            self._decided = known or exc
 
     async def _grant(self, record_id: str) -> ReadGrant:
         decided = self._decided
