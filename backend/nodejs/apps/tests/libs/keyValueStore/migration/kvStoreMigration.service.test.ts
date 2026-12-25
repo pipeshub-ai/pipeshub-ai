@@ -416,6 +416,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
         sinon.stub(service as any, 'disconnect').resolves()
         sinon.stub(service as any, 'publishCacheInvalidation').resolves()
         const flag = sinon.stub(service as any, 'setMigrationCompleted').resolves()
+        ;(service as any).redisClient = {}
         ;(service as any).etcdClient = {
           getAll: sinon.stub().returns({ keys: sinon.stub().resolves([]) }),
         }

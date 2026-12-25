@@ -57,7 +57,7 @@ describe('the store record follows a move of the documents', () => {
   })
 
   it('cut-over, start, online rollback, start', async () => {
-    sinon.stub(online, 'cutover').resolves({ ok: true, stage: 'done', steps: [] })
+    sinon.stub(online, 'cutover').resolves({ ok: true, stage: 'done', message: '', steps: [] })
     sinon.stub(reverseFollow, 'rollbackOnline').resolves({ ok: true } as never)
     expect(await run(['cutover'])).to.equal(0)
     expect(starts('postgres')).to.equal(true)
@@ -102,7 +102,7 @@ describe('the store record follows a move of the documents', () => {
 
   it('a dry run or a refused move changes nothing', async () => {
     sinon.stub(offline, 'migrateOffline').resolves({ ok: true } as never)
-    sinon.stub(online, 'cutover').resolves({ ok: false, stage: 'F0', steps: [] })
+    sinon.stub(online, 'cutover').resolves({ ok: false, stage: 'F0', message: '', steps: [] })
     await run(['migrate', '--offline', '--dry-run'])
     await run(['cutover'])
     expect(starts('mongo')).to.equal(true)

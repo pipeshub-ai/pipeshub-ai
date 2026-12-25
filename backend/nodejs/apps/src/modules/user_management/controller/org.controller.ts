@@ -361,7 +361,9 @@ export class OrgController {
       }
 
       // the configured document store now holds an organisation
-      const unrecorded = await recordStores(process.env, async () => true);
+      const unrecorded = await recordStores(process.env, () =>
+        Promise.resolve(true),
+      );
       if (unrecorded) this.logger.warn(unrecorded);
 
       res.status(200).json(org);
