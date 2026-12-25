@@ -99,6 +99,7 @@ if TYPE_CHECKING:
         Sequence,
     )
 
+    from app.modules.retrieval.entity_permissions import AdmittedIds
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
     from app.services.cache.interface import IAccessibleRecordsCache
     from app.services.graph_db.common.record_filter_spec import PeopleSpec
@@ -230,6 +231,11 @@ from app.services.graph_db.common.org_scope import (
     cypher_user_in_org,
     request_org,
 )
+from app.services.graph_db.common.record_query_fragments import (
+    Dialect,
+    fragments_for,
+    stamp_prefix,
+)
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
@@ -255,6 +261,7 @@ from app.services.graph_db.common.record_visibility import (
     cypher_holds_vrid,
     cypher_live_record,
     cypher_placeholder_filter,
+    cypher_queryable_record,
     cypher_record_visibility,
     cypher_record_visibility_flat,
     cypher_searchable_record,
@@ -1309,6 +1316,22 @@ _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 _RECORD_ID_INDEX = "record_id_unique"
 _RECORD_ID_SEEK_HINT = "USING INDEX SEEK rec:Record(id)"
 # The record-filter copies read: without it the planner seeks by orgId, which in one org is every record, once per vrid.
+# The children ``r`` of ``p`` the walk below a seed (or the App) goes on to: those check_access can also take the hop up from, i.e. with a
+# hierarchy edge beside the inheritance edge, live, and with a rule that lets inheritance through (``_kh_v3_granted_hop`` without its grant,
+# which makes a node a seed of its own). A child the check refuses on every path is neither a result nor walked below. Both edges are needed,
+# so the walk expands from the side with fewer edges (degrees the store keeps): children with only one of the two edges cost nothing, and the
+# walk's cost follows what the user can read.
+_WALK_RULE = "NOT coalesce(r.isDeleted, false) AND coalesce(r.accessRule, 'OPEN') IN ['STRICT', 'OPEN']"
+_WALK_HIERARCHY = "kh_wh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']"
+_CYPHER_WALK_CHILDREN = (
+    "CALL (p) { WITH p, COUNT { (p)<-[:INHERIT_PERMISSIONS]-() } <= COUNT { (p)-[:NODE_RELATION]->() } AS kh_up "
+    "CALL (p, kh_up) { "
+    f"WITH p, kh_up WHERE kh_up MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) WHERE elementId(r) > $after AND {_WALK_RULE}"
+    f" AND EXISTS {{ (p)-[kh_wh:NODE_RELATION]->(r) WHERE {_WALK_HIERARCHY} }} RETURN r "
+    "UNION "
+    f"WITH p, kh_up WHERE NOT kh_up MATCH (p)-[kh_wh:NODE_RELATION]->(r) WHERE elementId(r) > $after AND {_WALK_HIERARCHY} AND {_WALK_RULE}"
+    " AND EXISTS { (r)-[:INHERIT_PERMISSIONS]->(p) } RETURN r } RETURN r } "
+)
 _VRID_COPIES_INDEX = "record_virtual_record_id"
 _VRID_COPIES_HINT = "USING INDEX SEEK r:Record(virtualRecordId)"
 _VRID_COPIES_HINT_WARNING = "The virtual-record copies index %s is not ready; reading the copies without it until it is: %s"
@@ -11181,12 +11204,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # One pass over the children, or, for a parent with more than a page of them, a page of them in node id order.
                 if page is None:
                     return await read(
-                        f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) {sorted_out}",
-                        {"ids": list(ids)},
+                        f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid {_CYPHER_WALK_CHILDREN}{sorted_out}",
+                        {"ids": list(ids), "after": ""},
                     )
                 return await read(
-                    "UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) "
-                    "WHERE elementId(r) > $after WITH r ORDER BY elementId(r) LIMIT $page "
+                    f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid {_CYPHER_WALK_CHILDREN}"
+                    "WITH r ORDER BY elementId(r) LIMIT $page "
                     + sorted_out.replace("RETURN ", "RETURN count(r) AS count, max(elementId(r)) AS last, ", 1),
                     {"ids": list(ids), "after": after, "page": page},
                 )
@@ -29195,6 +29218,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 AND {cypher_searchable_record("rec", "completed")}
                 AND rec.connectorId IN ref.connectorIds
                 AND ($record_types IS NULL OR rec.recordType IN $record_types)"""
+    # The records the record query filters and counts: queryable, indexed or not. Search keeps the searchable filter above.
+    _RECORD_QUERY_RECORD_FILTER = f"""{cypher_queryable_record("rec")}
+                AND rec.connectorId IN ref.connectorIds
+                AND ($record_types IS NULL OR rec.recordType IN $record_types)"""
     # ``listed``: the records the Knowledge listing shows, indexed or not (`_KH_AUTHOR_CYPHER`).
     _ENTITY_LISTED_RECORD_FILTER = """rec.orgId = $org_id
                 AND coalesce(rec.isDeleted, false) = false
@@ -29644,11 +29671,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     )
         return results
 
-    async def find_users(self, org_id: str, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
+    async def find_users(
+        self, org_id: str, query: str, *, limit: int = 10, match_email: bool = True,
+    ) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.find_users`."""
         # lower(), not casefold(): the stored side is toLower(), which keeps "ß".
         wanted = " ".join((query or "").split()).lower()
-        if not org_id or not wanted:
+        if not org_id or not wanted or ("@" in wanted and not match_email):
             return []
         if not self.client:
             raise RuntimeError("Neo4j client is not connected")
@@ -29671,10 +29700,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             f"""
             MATCH (u:User) WHERE u.orgId = $org_id
             WITH u, toLower(coalesce(u.email, '')) AS email, {name} AS name, {parts} AS parts
-            WITH u, email, name, email = $q OR name = $q OR parts = $q AS exact,
+            WITH u, email, name, ($match_email AND email = $q) OR name = $q OR parts = $q AS exact,
                  size($q) >= 3 AND (name STARTS WITH $q
                      OR any(w IN split(name, ' ') WHERE w STARTS WITH $q)
-                     OR split(email, '@')[0] STARTS WITH $q) AS prefix
+                     OR ($match_email AND split(email, '@')[0] STARTS WITH $q)) AS prefix
             WHERE exact OR prefix
             WITH exact, CASE WHEN email <> '' THEN email ELSE 'id:' + u.id END AS person
             ORDER BY name, u.id
@@ -29689,7 +29718,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             RETURN o.id AS id, o.fullName AS fullName, o.email AS email
             ORDER BY toLower(coalesce(o.fullName, o.email, '')), o.id
             """,
-            parameters={"org_id": org_id, "q": wanted, "limit": max(1, limit)},
+            parameters={"org_id": org_id, "q": wanted, "limit": max(1, limit), "match_email": match_email},
         )
         return [dict(row) for row in rows or [] if row.get("id")]
 
@@ -30371,7 +30400,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             links_decide = "lo.id IN $fact_links"
         people = self._record_query_linked(
             "MATCH (rec)-[pr:ENTITYRELATIONS]-(p:User|Person) WHERE p.orgId = $org_id AND pr.edgeType IN $person_edges",
-            "{role: pr.edgeType, id: p.id, name: p.fullName, email: p.email}",
+            "{role: pr.edgeType, id: p.id, collection: CASE WHEN p:Person THEN 'person' ELSE 'users' END, "
+            "name: p.fullName, email: p.email}",
             " OR ".join(people_decide) or None,
         )
         organizations = self._record_query_linked(
@@ -30391,6 +30421,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                   recordGroupId: rec.recordGroupId, webUrl: rec.webUrl,
                   createdAt: rec.sourceCreatedAtTimestamp, updatedAt: rec.sourceLastModifiedTimestamp,
                   version: rec.version, sourceAttributes: rec.sourceAttributes,
+                  extractedAttributes: rec.extractedAttributes, valuesAsOf: rec.valuesAsOf,
+                  sourceVersion: rec.sourceVersion,
                   ticket: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket)
                     RETURN {{status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,
@@ -30418,6 +30450,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                   organizations: {organizations},
                   links: {links},
                   extractionStatus: rec.extractionStatus, indexingStatus: rec.indexingStatus,
+                  hasIndexedCopy: rec.hasIndexedCopy,
                   virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType"""
 
     def _record_query_entity_condition(self, entity_type: str, param: str) -> str | None:
@@ -30462,7 +30495,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "org_edges": list(ORGANIZATION_EDGES),
             "undecided_extraction": list(CLASSIFICATION_UNDECIDED),
         }
-        where = [self._ENTITY_CANDIDATE_RECORD_FILTER, self._ENTITY_WITHIN_FILTER]
+        where = [self._RECORD_QUERY_RECORD_FILTER, self._ENTITY_WITHIN_FILTER]
         if "sources" in pushed:
             params["sources"] = list(pushed["sources"])
             where.append("rec.connectorName IN $sources")
@@ -30549,6 +30582,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 f"AND none(v IN t.{prop} WHERE NOT toString(v) =~ '[ -~]*' "
                 f"OR toUpper(trim(toString(v))) IN $lists_{i}) }}"
             )
+        # Known misses only (``Pushdown.attributes``): a record goes only when its source claims lack the key or every
+        # wanted value, its extracted claims do not name the key, and its stamp of the key's chunk is shown current.
+        for i, entry in enumerate(pushed.get("attributes", [])):
+            where.append(self._record_query_attribute_kept(entry, f"attr_{i}", params))
+        for i, branches in enumerate(pushed.get("any_attributes", [])):
+            where.append("(" + " OR ".join(
+                self._record_query_attribute_kept(entry, f"any_attr_{i}_{j}", params)
+                for j, entry in enumerate(branches)) + ")")
 
         seed = record_query_seed(pushed)
         params["seed_id"] = None
@@ -30605,6 +30646,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             """
         return query, params
 
+    @staticmethod
+    def _record_query_attribute_kept(entry: Mapping[str, Any], name: str, params: dict[str, Any]) -> str:
+        """Whether a record stays for one pushed attribute condition; binds its parameters under ``name``."""
+        params[f"{name}_needle"] = str(entry["needle"])
+        params[f"{name}_values"] = [str(v) for v in entry["values"]]
+        kept = [
+            f"(coalesce(rec.sourceAttributes, '') CONTAINS ${name}_needle AND (size(${name}_values) = 0 "
+            f"OR any(v IN ${name}_values WHERE toLower(coalesce(rec.sourceAttributes, '')) CONTAINS v)))",
+            f"coalesce(rec.extractedAttributes, '') CONTAINS ${name}_needle",
+        ]
+        if entry.get("chunk") is not None:
+            params[f"{name}_stamp"] = stamp_prefix(int(entry["chunk"]))
+            kept.append("NOT " + fragments_for(Dialect.CYPHER).stamp_current("rec", f"{name}_stamp"))
+        return "(" + " OR ".join(kept) + ")"
+
     async def get_record_query_candidates(
         self,
         org_id: str,
@@ -30636,7 +30692,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "org_id": org_id,
             "connector_ids": list(connector_ids),
             "within": within_param(within),
-            "completed": ProgressStatus.COMPLETED.value,
             "scan_cap": cap,
         }
         options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}
@@ -30756,11 +30811,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         self,
         org_id: str,
         *,
-        record_ids: list[str],
+        admitted: AdmittedIds,
         pushdown: Pushdown,
         timeout_seconds: float | None = None,
     ) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_record_query_rows`."""
+        admitted.check_org(org_id)
+        record_ids = list(admitted.ids)
         if not org_id or not record_ids:
             return []
         if not self.client:

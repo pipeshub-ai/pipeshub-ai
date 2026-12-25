@@ -649,6 +649,7 @@ if TYPE_CHECKING:
         User,
     )
     from app.modules.named_entities.graph_ops import NamedEntityQuery
+    from app.modules.retrieval.entity_permissions import AdmittedIds
     from app.modules.retrieval.record_query.pushdown import Pushdown
     from app.services.graph_db.common.full_sync_unlink import FullSyncRemovalPlan
     from app.services.graph_db.common.record_filter_spec import RecordFilterSpec
@@ -10964,14 +10965,18 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def find_users(self, org_id: str, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
+    async def find_users(
+        self, org_id: str, query: str, *, limit: int = 10, match_email: bool = True,
+    ) -> list[dict[str, Any]]:
         """Users of ``org_id`` a person query names, active or not (stubs and
         guests included). ``query`` is matched case-insensitively, spaces
         collapsed: users whose email, full name or first + last name equals it;
         when none does, users whose full name, a word of it, or email local
         part starts with it (only for 3+ characters). Every user sharing the
         email of a match is returned too, so one person's several nodes come
-        back together. No permission check, so a caller must not show a user
+        back together. With ``match_email`` False (the install hides emails,
+        ``HIDE_EMAIL``) an email is no match key: neither a whole address nor
+        a local part matches, and an email query returns nothing. No permission check, so a caller must not show a user
         until a record linking them is readable
         (``entity_permissions.readable_person_offsets``).
 
@@ -11110,8 +11115,9 @@ class IGraphDBProvider(ABC):
         :meth:`get_record_query_rows`.
 
         Candidates are the records of ``org_id`` whose ``connectorId`` is in
-        ``connector_ids``, passing the entity-candidate record filter (not
-        deleted, not a placeholder) and ``within`` exactly as
+        ``connector_ids`` that are queryable (live, not a placeholder, not an
+        internal record, whatever their indexing: ``*_queryable_record``) and
+        inside ``within`` exactly as
         ``get_permitted_entity_records`` applies it, and every condition in
         ``pushdown`` (``record_query.pushdown.Pushdown``), where a condition
         only classification satisfies also passes a record not classified
@@ -11148,8 +11154,9 @@ class IGraphDBProvider(ABC):
         within: list[dict[str, list[str]]] | None = None,
         timeout_seconds: float | None = None,
     ) -> "list[CandidateKey]":
-        """One page of the candidate records of ``org_id`` in ``connector_ids`` (the filter of
-        :meth:`get_record_query_candidates`: live, indexed, inside ``within``), newest first. Not an access decision:
+        """One page of the candidate records of ``org_id`` in ``connector_ids`` (the filter of the
+        entity-candidate listing: live, searchable, inside ``within``; unlike :meth:`get_record_query_candidates`, it keeps
+        the search gate), newest first. Not an access decision:
         the caller decides every one with ``check_access``.
 
         The order is the entity candidate order: ``sourceLastModifiedTimestamp``, else ``updatedAtTimestamp``, else 0
@@ -11171,13 +11178,15 @@ class IGraphDBProvider(ABC):
         self,
         org_id: str,
         *,
-        record_ids: list[str],
+        admitted: "AdmittedIds",
         pushdown: "Pushdown",
         timeout_seconds: float | None = None,
     ) -> list[dict[str, Any]]:
-        """The record query rows of ``record_ids`` in ``org_id``, in no
+        """The record query rows of the ``admitted`` ids in ``org_id``, in no
         particular order; an id that is not a live record of the org is left
-        out. The caller has already decided access for every id.
+        out. ``admitted`` is the access check's proof (``entity_permissions.admit``):
+        the method takes no bare ids, so no record fact is read for a record the
+        check has not admitted. A ValueError when ``admitted`` is for another org.
 
         Each row is a dict:
           ``_key``, ``externalRecordId`` (the source's id), ``recordName``,
@@ -11200,9 +11209,9 @@ class IGraphDBProvider(ABC):
           as ``pull_request_state_category`` reads it;
           ``deal``: ``{amount, closeDate, isWon, isClosed}`` from the Deals
           node, or None;
-          ``people``: ``[{role, id, name}]``, one per person edge, ``role``
+          ``people``: ``[{role, id, collection, name, email}]``, one per person edge, ``role``
           the edge's ``edgeType`` and ``id`` the id ``search_entities``
-          returns for that person;
+          returns for that person, ``collection`` ``users`` (a member) or ``person``;
           ``organizations``: ``[{id, name}]`` over ``FOR_ACCOUNT`` and
           ``MENTIONS`` edges;
           ``links``: ``[{id, relation}]`` over record links in either
