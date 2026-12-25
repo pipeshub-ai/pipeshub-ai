@@ -64,6 +64,8 @@ const {
   keepStreamedTextOnStoppedAnswer,
   trailingStoppedReplyId,
 } = await import('../streaming');
+const { deleteTemporaryChat } = await import('../utils/delete-temporary-chat');
+const { toast } = await import('@/lib/store/toast-store');
 const { streamSSERequest } = await import('@/lib/api');
 const { chatExtension } = await import('@/config');
 const { useFeatureFlagsStore } = await import('@/lib/store/feature-flags-store');
@@ -269,6 +271,75 @@ describe('cancelStreamForSlot — Stop before the conversation id is known (firs
 
     expect(mockedCancelStream).toHaveBeenCalledWith('conv-late', runId, undefined);
     streamSpy.mockRestore();
+  });
+});
+
+describe('a temporary chat closed before the server has named it', () => {
+  type Callbacks = { onConnected?: (data: unknown) => void; onComplete?: (data: unknown) => void };
+  const start = (): { callbacks: Callbacks; purge: ReturnType<typeof vi.spyOn> } => {
+    const started = { callbacks: {} as Callbacks };
+    vi.spyOn(ChatApi, 'streamMessage').mockImplementation(((_req: unknown, cb: Callbacks) => {
+      started.callbacks = cb;
+      return new Promise(() => {});
+    }) as never);
+    const purge = vi.spyOn(ChatApi, 'purgeTemporaryConversation').mockResolvedValue(undefined);
+    seedSlot({ convId: null, isTemp: true, isTemporaryChat: true, isStreaming: false, runId: null, messages: [] });
+    void streamMessageForSlot(SLOT_ID, 'first question', { query: 'first question' } as never);
+    return { get callbacks() { return started.callbacks; }, purge };
+  };
+  const close = () => useChatStore.getState().updateSlot(SLOT_ID, { temporaryChatDeleted: true });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('is deleted once, when its id arrives', async () => {
+    const run = start();
+    close();
+    run.callbacks.onConnected?.({ conversationId: 'conv-new' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run.purge.mock.calls).toEqual([['conv-new']]);
+  });
+
+  it('is told to the person when that delete fails', async () => {
+    const failed = vi.spyOn(toast, 'error');
+    const run = start();
+    run.purge.mockRejectedValue(new Error('offline'));
+    close();
+    run.callbacks.onConnected?.({ conversationId: 'conv-new' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failed).toHaveBeenCalledTimes(1);
+  });
+
+  it('is deleted too when it was stopped first and the id comes after the stop has settled', async () => {
+    const run = start();
+    cancelStreamForSlot(SLOT_ID);
+    await vi.advanceTimersByTimeAsync(5000);
+    close();
+    run.callbacks.onConnected?.({ conversationId: 'conv-late' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run.purge.mock.calls).toEqual([['conv-late']]);
+  });
+
+  it.each([['acknowledged', true], ['never acknowledged', false]])(
+    'is deleted when it is closed after a settled stop (%s) and only then named',
+    async (_name, cancelled) => {
+      mockedCancelStream.mockResolvedValue({ cancelled });
+      const run = start();
+      cancelStreamForSlot(SLOT_ID);
+      await vi.advanceTimersByTimeAsync(6000);
+      run.callbacks.onConnected?.({ conversationId: 'conv-late' });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(run.purge).not.toHaveBeenCalled();
+      expect(useChatStore.getState().slots[SLOT_ID].remoteRunInProgress, 'a next question waits only for a run that goes on').toBe(!cancelled);
+      deleteTemporaryChat(SLOT_ID);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(run.purge.mock.calls).toEqual([['conv-late']]);
+    },
+  );
+
+  it('is not deleted while the person has not closed it', async () => {
+    const run = start();
+    run.callbacks.onConnected?.({ conversationId: 'conv-new' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run.purge).not.toHaveBeenCalled();
   });
 });
 
@@ -913,6 +984,16 @@ describe('a run left over from before a refresh is still in progress', () => {
     const slot = useChatStore.getState().slots[SLOT_ID];
     expect(slot?.messages).toHaveLength(0);
     expect(slot?.isStreaming).toBe(false);
+  });
+
+  it('does not regenerate in a chat that was closed and let go while the model list was on its way', async () => {
+    const regenerate = vi.spyOn(ChatApi, 'streamRegenerate').mockReturnValue(new Promise(() => {}) as never);
+    seedSlot({ isStreaming: false, runId: null });
+    const run = streamRegenerateForSlot(SLOT_ID, 'msg-1');
+    useChatStore.getState().evictSlot(SLOT_ID);
+    await run;
+    expect(regenerate).not.toHaveBeenCalled();
+    regenerate.mockRestore();
   });
 
   it('does not start a second run for a regenerate', async () => {

@@ -87,9 +87,12 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     sinon.stub(process, 'env').value(env);
   });
 
-  afterEach(() => {
-    sinon.restore();
+  afterEach(async () => {
+    // Without a container, quiesce stops only the recordIndexed subscriber initialize started: with no broker here it
+    // retries until stopped, and its warnings would land in later files' log assertions.
     setInstance(undefined);
+    await EnterpriseSearchAgentContainer.quiesce();
+    sinon.restore();
   });
 
   it('composes the harness, starts session erasure, and opens no Redis while the harness is off', async () => {
@@ -192,6 +195,25 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     });
     // MEM-V2-CIT-3b: the recordIndexed subscriber reads in a work-queue group of its own, started with the switch on.
     expect(citationConsumer.calledOnce).to.equal(true);
+  });
+
+  it('MEM-V2-CIT-3b: initializing again stops the recordIndexed subscriber the last start began, and quiesce stops the last', async () => {
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(fakeKv() as never);
+    sinon.stub(composition, 'startSessionErasureServices').resolves();
+    sinon.stub(messageBroker, 'createCitationVerifyMessageConsumer').throws(new Error('no broker here'));
+    sinon.stub(citationTriggers.RecordIndexedSubscriber.prototype, 'startWithRetry').resolves();
+    const stop = sinon.spy(citationTriggers.RecordIndexedSubscriber.prototype, 'stop');
+    const started = citationTriggers.RecordIndexedSubscriber.prototype.startWithRetry as sinon.SinonStub;
+
+    await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+    await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+    expect(started.callCount).to.equal(2);
+    expect(stop.thisValues, 'the first subscriber is stopped').to.include(started.thisValues[0]);
+    expect(stop.thisValues, 'the running one is kept').to.not.include(started.thisValues[1]);
+
+    setInstance(undefined);
+    await EnterpriseSearchAgentContainer.quiesce();
+    expect(stop.thisValues).to.include(started.thisValues[1]);
   });
 
   it('MEM-V2-CIT-3b: switched off, no recordIndexed consumer starts and its group is dropped', async () => {

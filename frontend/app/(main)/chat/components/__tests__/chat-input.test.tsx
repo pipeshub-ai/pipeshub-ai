@@ -210,6 +210,8 @@ import { ASSISTANT_CTX, projectCapabilitiesKey, useChatStore } from '@/chat/stor
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
 import { useCommandStore } from '@/lib/store/command-store';
 import { toast, useToastStore } from '@/lib/store/toast-store';
+import { sayNothingOpen } from '@/chat/utils/open-scope';
+import { restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
 import { useCommandCatalog } from '@/chat/commands';
 import { useWorkspaceHeads } from '@/chat/builtin-results';
 import { chatSlots, useAuthStore } from '@/config';
@@ -2085,6 +2087,63 @@ describe('ChatInput — @ in agent and project chats', () => {
     expect(onSend.mock.calls[0][2]).toEqual([expect.objectContaining({ id: 'brief' })]);
   });
 
+  it("says under the box when none of a plain chat's sources can be opened, until another is picked", () => {
+    useChatStore.setState({
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
+    });
+    renderInput();
+    expect(screen.getByTestId('nothing-open').textContent).toContain("You can't open any of the sources this chat is limited to.");
+    // Said there already, so not in a toast too; without the line the toast says it.
+    const toasts = () => useToastStore.getState().toasts.length;
+    const before = toasts();
+    sayNothingOpen('picked');
+    expect(toasts()).toBe(before);
+    act(() => useChatStore.getState().setFilters({ apps: ['lost', 'open'], kb: [] }));
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+    act(() => sayNothingOpen('picked'));
+    expect(toasts()).toBe(before + 1);
+  });
+
+  it('says it in a toast while a panel stands where the line would be', () => {
+    useChatStore.setState({
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
+    });
+    renderInput();
+    const before = useToastStore.getState().toasts.length;
+    fireEvent.click(screen.getAllByTestId('chat-model-selector')[0]);
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+    act(() => sayNothingOpen('picked'));
+    expect(useToastStore.getState().toasts.length).toBe(before + 1);
+  });
+
+  it('puts two refused questions back in the order they were asked', async () => {
+    const refusals: Array<(ok: boolean) => void> = [];
+    const onSend = vi.fn(() => new Promise<boolean>((resolve) => refusals.push(resolve)));
+    renderInput({ onSend });
+    for (const question of ['first', 'second']) {
+      type(question);
+      fireEvent.click(sendButton());
+    }
+    type('typed since');
+    expect(refusals).toHaveLength(2);
+    await act(async () => refusals[0](false));
+    await act(async () => refusals[1](false));
+    expect(composer().value).toBe('first\nsecond\ntyped since');
+  });
+
+  it('a source deleted since shows as a chip without its name, and can be removed', () => {
+    const gone = { id: 'gone', name: 'Old handbook', nodeType: 'app', connector: 'KB', deleted: true };
+    restoreAppliedFilters({ apps: [gone], kb: [] }, false);
+    renderInput();
+    expect(screen.getByTestId('nothing-open')).toBeTruthy();
+    expect(screen.queryByText('Old handbook')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: "Remove A source you can't open" }));
+    expect(useChatStore.getState().settings.filters.apps).toEqual([]);
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+  });
+
   it('names no chip outside a project chat, and sends every chip', () => {
     const doc = { id: 'old-doc', name: 'Old doc', nodeType: 'record', connector: 'KB' };
     useChatStore.setState({ collectionMetaCache: { 'old-doc': { name: 'Old doc', nodeType: 'record', connector: 'KB', ancestorIds: ['other-collection'] } } });
@@ -2235,6 +2294,29 @@ describe('ChatInput — @ in agent and project chats', () => {
       for (const old of ['Old app name', 'Secret plan', 'Old group']) expect(everything, old).not.toContain(old);
       for (const id of IDS) expect(everything, id).not.toContain(id);
     });
+
+    for (const phone of [false, true]) {
+      it(`takes one off on a ${phone ? 'phone' : 'desktop'} and still lists the one that cannot be opened, never its id`, () => {
+        device.isMobile = phone;
+        const hidden = 'hidden-0123456789abcdef';
+        useChatStore.setState({
+          projectScope: projectScope({ apps: ['app-1'], kb: ['kb-1'], records: [hidden] }),
+          projectKnowledgeScope: null,
+          collectionMetaCache: {
+            'app-1': { name: 'Jira', nodeType: 'app', connector: 'JIRA', ancestorIds: [] },
+            'kb-1': { name: 'Specs', nodeType: 'app', connector: 'KB', ancestorIds: [] },
+            [hidden]: { name: '', nodeType: 'hidden', connector: '', unavailable: true },
+          },
+          collectionNamesCache: { 'app-1': 'Jira', 'kb-1': 'Specs' },
+        });
+        renderInput();
+        fireEvent.click(screen.getByRole('button', { name: /remove.*specs/i }));
+        expect(useChatStore.getState().projectKnowledgeScope).toMatchObject({ apps: ['app-1'], kb: [] });
+        expect(screen.queryByText('Specs')).toBeNull();
+        expect(screen.getByText("A source you can't open")).toBeTruthy();
+        expect(shown()).not.toContain('hidden-');
+      });
+    }
   });
 });
 
@@ -3859,6 +3941,20 @@ describe('ChatInput — keeping an unsent message', () => {
     await act(async () => {});
 
     expect(composer().value).toBe('Not sent yet');
+  });
+
+  it('a refused send comes back before what was typed since, and both are the draft', async () => {
+    openConversation('conv-1');
+    let finishSend!: (ok: boolean) => void;
+    renderInput({ persistDraft: true, onSend: vi.fn(() => new Promise<boolean>((resolve) => (finishSend = resolve))) });
+    type('Not sent yet');
+    fireEvent.click(sendButton());
+    type('typed since');
+    await act(async () => finishSend(false));
+    pause();
+
+    expect(composer().value).toBe('Not sent yet\ntyped since');
+    expect(loadDraft(KEY_CONV_1)).toBe('Not sent yet\ntyped since');
   });
 
   it('keeps text typed while a new chat is still answering', () => {

@@ -148,7 +148,7 @@ export function describePartsE2e(
         new OrgLedger(),
         CONVERSATION_ORG_ARGS,
       );
-      const stored = createPartRegistry();
+      const stored = createPartRegistry(null);
       // When each message's holder write committed (after the write, not the `registeredAt` the store set before it).
       const committedAt = new Map<string, number>();
       const registry = new Proxy(stored, {

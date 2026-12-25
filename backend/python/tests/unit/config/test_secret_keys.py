@@ -54,6 +54,7 @@ def test_a_key_is_secret_bearing_exactly_when_the_encrypted_store_encrypts_it() 
         "/services/vectordb/collection_strategy",  # a layout name, no secret: readable whatever key a process holds
         config_node_constants.PRECISION_VERDICT.value,  # the weight-precision verdict the Node health route reads
         "/system/dataEdition",  # the edition stamp: an edition name, read at boot whatever key a process holds
+        "/system/setupTokenSeed",  # a random seed: no token without SECRET_KEY, so nothing to hide
     } | set(extra_unencrypted_keys())  # the plain keys this build adds through its extension point
 
 

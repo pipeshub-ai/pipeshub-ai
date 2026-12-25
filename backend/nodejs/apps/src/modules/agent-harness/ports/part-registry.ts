@@ -8,6 +8,21 @@ import type {
 export type StoredHolder = PartHolder & { contentKey: string };
 
 /**
+ * What a registry write tells the memory index (ADR-MEM-06, As built): the holders it changed, before and after, and a
+ * person's erasure. A store calls it inside the write's own unit with that unit's `tx` (none on PostgreSQL, whose stores
+ * join the unit open in the async context), so a mark that fails rolls its write back and the retry finds it again.
+ */
+export interface PartChangeMarks<Tx = unknown> {
+  changed(
+    orgId: string,
+    before: readonly StoredHolder[],
+    after: readonly StoredHolder[],
+    tx?: Tx,
+  ): Promise<void>;
+  erased(orgId: string, partitionKey: string, tx?: Tx): Promise<void>;
+}
+
+/**
  * `PartRegistry` (design 3.11): the parts layer's authoritative rows, one per content with the part versions that hold
  * it. Every write is idempotent, so a change row seen twice, late or out of order, and the reconciler, write the same
  * rows. A content left with no holder is removed in the same unit as the holder that left it.
@@ -90,7 +105,10 @@ export interface PartRegistry {
    * names, and holders whose content row is gone (the next sync puts them again). How many of each.
    */
   repairOrphans(orgId: string): Promise<{ parts: number; holders: number }>;
-  /** Erasure: the person's contents (every holder of them) and the org's everything. How many contents went. */
+  /**
+   * Erasure: the person's contents (every holder of them), with their partition's reset in the same unit, and the org's
+   * everything. How many contents went.
+   */
   eraseAuthor(orgId: string, authorId: string): Promise<number>;
   eraseOrg(orgId: string): Promise<number>;
 }

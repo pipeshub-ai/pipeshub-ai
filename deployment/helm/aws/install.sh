@@ -142,6 +142,22 @@ if [[ "${PIPESHUB_INGRESS}" == true ]]; then
   : "${PIPESHUB_HOST:?Set PIPESHUB_HOST, for example pipeshub.example.com}"
 fi
 
+# The app asks for this token when the first account is created. A Secret made before the token, or restored, lacks
+# it: add it, never replace it. The patch goes on stdin, not on the command line.
+ensure_setup_token() {
+  local held token
+  held="$(kubectl get secret -n "${NAMESPACE}" "${SECRET_NAME}" -o 'jsonpath={.data.setup-token}')"
+  [[ -z "$held" ]] || return 0
+  # On its own line: a failure inside the printf's argument would be lost, and an empty token saved.
+  if ! token="$(openssl rand -hex 16)" || [[ -z "$token" ]]; then
+    echo "install-eks: could not generate the setup token" >&2
+    return 1
+  fi
+  printf '{"stringData":{"setup-token":"%s"}}\n' "$token" \
+    | kubectl patch secret -n "${NAMESPACE}" "${SECRET_NAME}" --type merge --patch-file /dev/stdin >/dev/null
+}
+ensure_setup_token
+
 # ADR-OPS-07: the security profile. A new release adopts the hardened one; an existing release keeps what it runs (the
 # value it was given, else the compatibility profile it has run since before the switch existed), so re-running this
 # script never flips it. PIPESHUB_HARDENED=true|false decides instead.
@@ -309,3 +325,5 @@ else
   echo "install-eks: ingress is disabled; publish ${FRONTEND_PUBLIC_URL} with your own ingress"
 fi
 echo "install-eks: set blob storage to S3 before anyone uploads a file. See docs/deployment/aws-eks.md"
+echo "install-eks: the first account asks for the setup token. Read it with:"
+echo "  kubectl get secret ${SECRET_NAME} -n ${NAMESPACE} -o jsonpath='{.data.setup-token}' | base64 -d"
