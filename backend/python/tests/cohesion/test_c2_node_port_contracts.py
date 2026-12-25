@@ -45,6 +45,7 @@ NODE_PORTS: dict[str, str] = {
     "RunLists": "describeExecutionStoreContract",
     "ConversationSeenMarks": "describeConversationSeenContract",
     "PartRegistry": "describePartRegistryContract",
+    "MemoryIndexFeed": "describeMemoryIndexFeedContract",
     "ActorGroupMembership": "describeActorGroupMembershipContract",
     "AgentErasureQueue": "describeAgentErasureQueueContract",
     "AuditAnchorSink": "describeAuditAnchorSinkContract",
@@ -93,6 +94,7 @@ NODE_PORTS: dict[str, str] = {
     "CodingEnginePreferences": "describeCodingEnginePreferencesContract",
     # MEMSW: the person's switch lives with their engine choice; CP-7 of that contract holds it.
     "PersonalMemoryChoice": "describeCodingEnginePreferencesContract",
+    "PersonalAgentMemoryOptIns": "describeCodingEnginePreferencesContract",
     # The control plane (03-interfaces §2-§5, CP-SKEL): in-memory adapters in test support; the WP named in
     # The same suite runs on each production adapter.
     "ControlPlaneTransaction": "transactionContract",
@@ -136,6 +138,11 @@ NODE_PORTS: dict[str, str] = {
 
 # port interface -> why it has an in-memory adapter but no shared suite
 NODE_EXEMPT: dict[str, str] = {
+    "ChatNodes": (
+        "its production class is an HTTP client of the connectors service's memory chat-node routes, whose graph side "
+        "runs the chat-node contract on Neo4j, ArangoDB and PostgreSQL (memory_chat_nodes_contract.py); its wire is the "
+        "golden body connector-chat-nodes.test.ts pins and test_memory_chat_nodes_route_pg.py sends through the real route"
+    ),
     "AgentDeletionLookup": (
         "its production class is an HTTP client of the Python query service; a shared suite needs that route served "
         "beside Node (QA19-O1); harness-agent-deletions.test.ts checks its wire"

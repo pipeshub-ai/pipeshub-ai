@@ -1574,7 +1574,7 @@ async def _resolve_oauth_client(
             raise _hand_over_mcp_failure(
                 request, e, status=HttpStatusCode.BAD_GATEWAY.value,
                 detail="Dynamic client registration with the OAuth provider failed. Ask an administrator to configure a static OAuth app instead.",
-                reason="dcr_failed", error_class=cls if cls in _UPSTREAM_CLASSES else "misconfigured",
+                reason="dcr_failed", error_class=cls if cls in _UPSTREAM_CLASSES else "misconfigured", coded=True,
             ) from e
         # One shared registration per instance, not one per owner — every subsequent
         # owner (any user/agent) reuses this same client instead of registering their own.
@@ -1654,7 +1654,10 @@ def _registered_auth_method(record: dict[str, Any]) -> str:
 def _sign_in_address_not_web() -> HTTPException:
     return HTTPException(
         status_code=HttpStatusCode.BAD_GATEWAY.value,
-        detail="The server's sign-in address is not a web address, so it can't be opened.",
+        detail={
+            "reasonCode": "sign_in_address_invalid",
+            "message": "The server's sign-in address is not a web address, so it can't be opened.",
+        },
     )
 
 
@@ -1708,7 +1711,10 @@ async def _build_oauth_authorization_url(
     if discovered and discovered.refuses_s256_pkce and authorization_url == discovered.authorization_endpoint:
         raise HTTPException(
             status_code=HttpStatusCode.BAD_GATEWAY.value,
-            detail="The server's sign-in provider doesn't support PKCE with S256, which PipesHub requires, so it can't be used.",
+            detail={
+                "reasonCode": "pkce_unsupported",
+                "message": "The server's sign-in provider doesn't support PKCE with S256, which PipesHub requires, so it can't be used.",
+            },
         )
     # The secret is intentionally discarded here — see the state_record comment below on why
     # it is re-resolved at callback/exchange time instead of being carried through this flow.
@@ -2259,7 +2265,7 @@ async def refresh_oauth_token(request: Request, instance_id: str) -> dict[str, A
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value,
             detail="Failed to refresh the OAuth token. Please try again or reconnect this MCP server.",
-            reason=reason.value,
+            reason=reason.value, coded=True,
         ) from e
 
     return {"success": True}
@@ -2397,11 +2403,15 @@ def _connection_error_text(
 
 class _ListingDiscovery:
     """One listing's tool discovery: `LISTING_DISCOVERY_CONCURRENCY` servers at a time, each for
-    at most `LISTING_DISCOVERY_BUDGET_SECONDS`, all within `LISTING_DISCOVERY_DEADLINE_SECONDS`."""
+    at most `LISTING_DISCOVERY_BUDGET_SECONDS`, all within `LISTING_DISCOVERY_DEADLINE_SECONDS`, or
+    within `deadline_seconds` when the caller waits for less."""
 
-    def __init__(self) -> None:
+    def __init__(self, deadline_seconds: Optional[float] = None) -> None:
         self._slots = asyncio.Semaphore(LISTING_DISCOVERY_CONCURRENCY)
-        self._deadline = asyncio.get_running_loop().time() + LISTING_DISCOVERY_DEADLINE_SECONDS
+        self.limit_seconds = deadline_seconds or LISTING_DISCOVERY_DEADLINE_SECONDS
+        self._deadline = asyncio.get_running_loop().time() + self.limit_seconds
+        # Half of a short wait is enough to start a server: at 1 s, the whole second would never be left.
+        self._min_seconds = min(LISTING_DISCOVERY_MIN_SECONDS, deadline_seconds / 2) if deadline_seconds else LISTING_DISCOVERY_MIN_SECONDS
 
     @asynccontextmanager
     async def slot(self) -> AsyncIterator[float]:
@@ -2409,7 +2419,7 @@ class _ListingDiscovery:
         is left before the deadline."""
         async with self._slots:
             remaining = self._deadline - asyncio.get_running_loop().time()
-            yield min(LISTING_DISCOVERY_BUDGET_SECONDS, remaining) if remaining >= LISTING_DISCOVERY_MIN_SECONDS else 0
+            yield min(LISTING_DISCOVERY_BUDGET_SECONDS, remaining) if remaining >= self._min_seconds else 0
 
 
 def _discovery_error(error: BaseException) -> str:
@@ -2437,11 +2447,11 @@ async def _listed_tools(config_service: ConfigurationService, instance_id: str, 
     return listed
 
 
-def _report_listing_timeout(entry: dict[str, Any], *, cut_by_deadline: bool) -> None:
+def _report_listing_timeout(entry: dict[str, Any], limit_seconds: float, *, cut_by_deadline: bool) -> None:
     entry["toolsTimedOut"] = True
     entry["toolsErrorCode"] = "timeout"
     entry["toolsError"] = (
-        f"Listing every server's tools is limited to {LISTING_DISCOVERY_DEADLINE_SECONDS:g} seconds, "
+        f"Listing every server's tools is limited to {limit_seconds:g} seconds, "
         "and this server's tools weren't listed in time. "
         if cut_by_deadline else
         f"The server took longer than {LISTING_DISCOVERY_BUDGET_SECONDS:g} seconds to list its tools. "
@@ -2483,7 +2493,7 @@ async def _discover_listing_tools(
         return
     async with discovery.slot() as budget:
         if budget <= 0:
-            _report_listing_timeout(entry, cut_by_deadline=True)
+            _report_listing_timeout(entry, discovery.limit_seconds, cut_by_deadline=True)
             log_discover_end(logger, instance["_id"], None, source="listing", reason="listing_deadline")
             return
         try:
@@ -2493,7 +2503,7 @@ async def _discover_listing_tools(
             )
             entry["tools"] = await _listed_tools(config_service, instance["_id"], tools)
         except asyncio.TimeoutError as e:
-            _report_listing_timeout(entry, cut_by_deadline=budget < LISTING_DISCOVERY_BUDGET_SECONDS)
+            _report_listing_timeout(entry, discovery.limit_seconds, cut_by_deadline=budget < LISTING_DISCOVERY_BUDGET_SECONDS)
             _log_listing_failure(instance, e, MCPFailureReason.TIMEOUT)
         except (MCPRunnerRefused, MCPHubRefused) as e:
             # The runner or the hub logged its typed refusal once; the entry names its reason code.
@@ -2590,7 +2600,9 @@ async def _build_mcp_instance_entry(
 async def get_my_mcp_servers(
     request: Request,
     include_tools: bool = Query(default=True, alias="includeTools"),
+    tools_within: Annotated[Optional[float], Query(alias="toolsWithin", ge=1, le=LISTING_DISCOVERY_DEADLINE_SECONDS)] = None,
 ) -> dict[str, Any]:
+    """`toolsWithin`: seconds the whole listing may spend on servers whose tools aren't cached, for a caller that can't wait for all."""
     config_service = _get_config_service(request)
     user_context = _get_user_context(request)
     user_id = user_context["user_id"]
@@ -2600,7 +2612,7 @@ async def get_my_mcp_servers(
     # The names chat uses for these same instances (see `get_authenticated_mcp_servers`), so a
     # tool picked here names exactly one instance.
     namespaces = assign_namespaces(instances)
-    discovery = _ListingDiscovery()
+    discovery = _ListingDiscovery(tools_within)
     entries = await asyncio.gather(*[
         _build_mcp_instance_entry(
             i, user_id, config_service, include_tools, is_admin=is_admin, namespace=namespaces[i["_id"]],
@@ -2926,7 +2938,8 @@ def _checked_tool_names(tools: dict[str, Any]) -> dict[str, Any]:
 
 
 class ToolRulesBody(BaseModel):
-    tools: dict[str, Literal["allow", "ask", "block"]] = Field(default_factory=dict)
+    # Required: a save replaces every rule, so a body that names none by mistake must not clear them. `{}` does.
+    tools: dict[str, Literal["allow", "ask", "block"]]
 
     _bounded = field_validator("tools")(_checked_tool_names)
 

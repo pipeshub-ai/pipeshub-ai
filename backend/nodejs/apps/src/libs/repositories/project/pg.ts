@@ -20,6 +20,7 @@ import type {
   IProjectAppliedFilters,
   IProjectKnowledgeScope,
 } from '../../../modules/projects/types/project.interfaces';
+import { assertExpected } from './expected';
 import type {
   NewProject,
   ProjectDto,
@@ -279,11 +280,20 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     });
   }
 
-  async update(id: string, patch: ProjectPatch): Promise<ProjectDto | null> {
+  async update(
+    id: string,
+    patch: ProjectPatch,
+    expected?: ProjectPatch,
+  ): Promise<ProjectDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
     return inUnit(undefined, { write: true }, async (k) => {
       if (!(await lockLive(k, oid))) return null;
+      if (expected) {
+        // Read under the row lock, so nothing changes it before the write below.
+        const current = await load(k, oid);
+        if (current) assertExpected(current, expected);
+      }
       const p = new Params();
       const sets: string[] = [];
       for (const [key, v] of Object.entries(

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _SERVED: ContextVar[list[str] | None] = ContextVar("kg_hierarchy_served", default=None)      # the connectors a read was answered for: what a difference demotes
+# 10 s stays below the client's reply bound of a query unit (core/db/config.py REPLY_SLACK_MS); a raise past it is cut as a lost connection
 SAMPLE_WALK = "/* pipeshub:kg.hier_sample_limits */ SELECT set_config('statement_timeout', '10s', true)"
 
 

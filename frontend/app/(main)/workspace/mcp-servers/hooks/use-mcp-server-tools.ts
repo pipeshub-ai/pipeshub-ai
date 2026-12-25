@@ -37,8 +37,8 @@ export function useMcpServerTools(instance: McpMyServerEntry | null, { isAdmin }
       } catch (error) {
         if (request !== toolsRequest.current) return;
         const status = isProcessedError(error) ? error.statusCode : undefined;
-        // Only a 502 the server failed carries a reasonCode; an uncoded one is PipesHub's own failure.
-        const serverFailed = status === 502 && isProcessedError(error) && Boolean(error.reasonCode);
+        // Only a failure of the MCP server carries a reasonCode; one without is PipesHub's own.
+        const serverFailed = status === 400 && isProcessedError(error) && Boolean(error.reasonCode);
         setToolsLoad({
           status: 'error',
           code: status === 409 ? 'reauth' : serverFailed ? 'unreachable' : 'error',

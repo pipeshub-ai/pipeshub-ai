@@ -42,6 +42,8 @@ STAGE_STATE_PROPERTIES = frozenset({
 RECORD_PROPERTIES = frozenset({
     "deferralPending", "strandRepublish", "waitingMarker",   # the stranded sweep's seeks of waits that are pending and of uploads it may re-send (set with the wait or the restore/push)
     "incarnationId",      # names the life of the vertex; identity, not pipeline state. Minted at insert, changed only by a restore
+    "linkKeysDigest", "linkRefsDigest",   # what a save last wrote of the record's link keys and references, so an unchanged save writes neither
+    "linksJoinPending",   # set while links to the record are still being joined; readers say so instead of reading the record as unlinked
     "accessRule", "connectorId", "connectorName", "contentRev", "createdAtTimestamp", "definition",
     "deleteBatchId", "deleteSource", "deletedAtTimestamp", "deletedByUserId", "duplicateReconcileAttempts",
     "duplicateReconcileDueAt", "duplicateReconcilePending", "embedDeliveryId", "embedDigest", "embedDone",
@@ -99,6 +101,12 @@ RECORD_PROPERTIES = frozenset({
     # A source's own fields (custom fields) by attribute catalog key, as JSON text: record content, not pipeline state.
     # This release accepts it and writes none (entities.SOURCE_ATTRIBUTES_WRITE is off); the next one writes it.
     "sourceAttributes",
+    # Claims and their write fence: accepted from this release; written only with attr_rev.ATTR_REV_WRITE and
+    # entities.SOURCE_ATTRIBUTES_WRITE, which are off, so a record still validates against the previous schema.
+    "extractedAttributes", "valuesAsOf", "sourceVersion", "attrRev", "changedAt",
+    # Resolved values Neo4j keeps on the record node: accepted from this release; nothing writes them until the record index
+    # projection does, a later release.
+    "rv_kw", "rv_nk", "rv_nv", "rv_dk", "rv_dv", "rv_unknown", "rv_draft", "rv_extracted", "rv_corrected", "rvFence", "rvHash",
     # A scanned PDF's layered copy for viewing: written only where the OCR text layer runs (the Private AI modes, behind
     # a release switch that is off by default), so with it off a record still validates against the previous schema.
     "ocrLayerDocumentId", "ocrLayerRev",

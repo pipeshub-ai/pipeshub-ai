@@ -1010,7 +1010,8 @@ class TestBuildOauthAuthorizationUrlDcrReuse:
                 )
 
         assert exc.value.status_code == 502
-        assert "not a web address" in exc.value.detail
+        assert exc.value.detail["reasonCode"] == "sign_in_address_invalid"
+        assert "not a web address" in exc.value.detail["message"]
         register.assert_not_awaited()
         config_service.create_config_if_absent.assert_not_awaited()
 
@@ -1151,7 +1152,8 @@ class TestWhichClientASignInUses:
                 )
 
         assert caught.value.status_code == 502
-        assert "PKCE" in caught.value.detail
+        assert caught.value.detail["reasonCode"] == "pkce_unsupported"
+        assert "PKCE" in caught.value.detail["message"]
         register.assert_not_awaited()
         config_service.set_config.assert_not_awaited()
         config_service.create_config_if_absent.assert_not_awaited()

@@ -57,9 +57,9 @@ def test_prompts_carry_a_bounded_slice_of_a_huge_cell(monkeypatch) -> None:
         seen.append(sum(len(str(m.content)) for m in messages))
         return _keyed_for(messages)
 
-    monkeypatch.setattr(module, "invoke_with_structured_output_and_reflection", structured)
+    monkeypatch.setattr("app.utils.streaming.invoke_with_structured_output_and_reflection", structured)
     monkeypatch.setattr("app.utils.table_enrichment.invoke_with_structured_output_and_reflection", rows)
-    monkeypatch.setattr(parser, "_call_llm", call_llm)
+    monkeypatch.setattr("app.services.paid_calls.table_sites.call_summary_model", lambda _llm, messages: call_llm(messages))
     asyncio.run(parser.get_blocks_from_workbook(MagicMock()))
     assert len(seen) >= 3  # header detection, summary and row text were all built
     assert max(seen) < 200_000, seen

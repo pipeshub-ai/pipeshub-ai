@@ -75,6 +75,10 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   // (EMBEDDING_UNAVAILABLE_MESSAGE) — the 503 when the embedding model cannot
   // serve a search query (a 5xx, no connection, or no answer in time).
   "Search can't run because the embedding model isn't available right now. Try again in a minute; if it keeps failing, an admin can check the embedding model in Workspace > AI Models.",
+  // backend/python/app/modules/retrieval/retrieval_service.py
+  // (SEARCH_STORAGE_OUTAGE_MESSAGE) — the 503 when storage could not read any
+  // of a search's matches.
+  "The matching documents couldn't be read from storage just now, so no results are shown. Please try again in a minute.",
   // backend/python/app/api/routes/search.py (SEARCH_TIMED_OUT_MESSAGE) — the
   // 503 when a search runs past SEARCH_DEADLINE_SECONDS and is stopped.
   'This search took too long, so it was stopped and no results are shown. Try again, or narrow it with filters or a shorter date range.',

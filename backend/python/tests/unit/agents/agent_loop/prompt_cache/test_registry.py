@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
     from app.agents.agent_loop.prompt_cache import CacheStrategy
 
-ON = PromptCacheSettings()
+ON = PromptCacheSettings(openai_retention="24h")  # explicit operator opt-in
 SCOPE = CacheScope("org-1", "conv-1")
 KEY = SCOPE.key(ON.routing_shards)
 

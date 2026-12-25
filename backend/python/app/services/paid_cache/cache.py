@@ -868,7 +868,7 @@ class PaidResultCache:
                 # This key only: a refresh run's result, or what replaces bytes that cannot be read.
                 await self._store.overwrite(key.org_id, key.record_id, path, _encode(key, value))
                 if scope is not None:
-                    scope.confirm(path)          # a write of this refresh's own: a retry may reuse it
+                    await scope.confirm_stored(path)          # a write of this refresh's own: a retry may reuse it
             else:
                 await self._store.put(key.org_id, key.record_id, path, _encode(key, value))
             self._count(key, "stored")

@@ -39,13 +39,20 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            "docker-compose.docstore-shadow.yml",
            # The graph on PostgreSQL, layered after the document store: install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-graph.yml",
+           # Rootful Podman: layered on an install as docs/deployment/podman.md says.
+           "docker-compose.podman.yml",
            # Main's parsing split (PIPESHUB_ROLE=parsing): an operator layers it on an install, as the indexing docs say.
            "docker-compose.parsing.yml",
            # Main's PostgreSQL-only install (#5769) and its backups (#5837): install.sh runs them from
            # PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-only.yml", "docker-compose.postgres-backup.yml",
            # Main's own MongoDB login for the API (#6416): listed in PIPESHUB_COMPOSE_OVERRIDES.
-           "docker-compose.mongo-app-user.yml", *edition_defaults.shipped_compose_files_extra())
+           "docker-compose.mongo-app-user.yml",
+           # HTTPS in front of the app, databases of the operator's own, and the parsing container on PostgreSQL alone.
+           "docker-compose.https.yml", "docker-compose.external-mongodb.yml", "docker-compose.external-redis.yml",
+           "docker-compose.external-qdrant.yml", "docker-compose.external-neo4j.yml",
+           "docker-compose.postgres-only.parsing.yml", "docker-compose.external-redis.parsing.yml",
+           *edition_defaults.shipped_compose_files_extra())
 # Contributor builds and legacy layouts: never what install.sh or the docs start for an install.
 # docker-compose.sandbox-legacy.yml belongs to the legacy Docker proxy (R38-EGRESS). They may not weaken a service the
 # base file hardens (test_no_compose_file_opens_a_hole), but they are not held to the full baseline. The integration
@@ -65,6 +72,8 @@ CAP_ADD = {
     "postgres": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"},
     "neo4j": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"},
     "redis": {"CHOWN", "DAC_READ_SEARCH", "SETUID", "SETGID"},
+    # Ports 80 and 443; the image's binary carries the file capability and will not exec without it.
+    "caddy": {"NET_BIND_SERVICE"},
     # ADR-OPS-03: hands each etcd client its own certificate files; no network, read-only root.
     "etcd-tls": {"CHOWN"},
     # R51-COMPAT (ADR-OPS-07): started as root when DOCKER_GID is unset, it takes the socket's group and drops to uid
@@ -73,7 +82,7 @@ CAP_ADD = {
 }
 # The sandbox-facing services, and the others whose image writes only to their volumes.
 READ_ONLY = {"egress-proxy", "sandbox-broker", "sandbox-image", "redis", "etcd", "etcd-tls", "web-readers-gateway",
-             "docker-socket-proxy"}
+             "docker-socket-proxy", "caddy"}
 # R38IDENT-FU-1: the Docker API policy proxy, the only socket holder, is part of the sandbox plane too.
 SANDBOX_PLANE = ("egress-proxy", "sandbox-broker", "docker-socket-proxy")
 
@@ -87,8 +96,12 @@ class _Loader(yaml.SafeLoader):
 
 
 _Loader.add_constructor("!reset", lambda loader, node: _Reset())
+class _OverrideList(list):
+    """A sequence written ``!override``: it replaces what it extends instead of merging with it."""
+
+
 _Loader.add_constructor("!override", lambda loader, node: (
-    loader.construct_sequence(node) if isinstance(node, yaml.SequenceNode)
+    _OverrideList(loader.construct_sequence(node)) if isinstance(node, yaml.SequenceNode)
     else loader.construct_mapping(node) if isinstance(node, yaml.MappingNode) else loader.construct_scalar(node)))
 
 
@@ -111,6 +124,8 @@ def _opts(svc: dict[str, Any]) -> list[str]:
 
 def holes(svc: dict[str, Any]) -> list[str]:
     """What in one service definition gives a container more than the baseline allows, wherever it appears."""
+    reset = {k for k, v in svc.items() if isinstance(v, _Reset)}
+    svc = {k: v for k, v in svc.items() if k not in reset}   # a key written `!reset` is absent, and reported below
     found = []
     if svc.get("privileged") is True:
         found.append("privileged")
@@ -127,10 +142,10 @@ def holes(svc: dict[str, Any]) -> list[str]:
     )
     if any(str(c).upper().removeprefix("CAP_") == "ALL" for c in svc.get("cap_add") or []):
         found.append("cap_add ALL")
-    if "cap_drop" in svc and not isinstance(svc["cap_drop"], _Reset) \
+    if "cap_drop" in svc \
             and [str(c).upper() for c in svc["cap_drop"] or []] != ["ALL"]:
         found.append("cap_drop narrowed")
-    found.extend(f"{key} reset" for key in ("cap_drop", "security_opt", "read_only", "user") if isinstance(svc.get(key), _Reset))
+    found.extend(f"{key} reset" for key in ("cap_drop", "security_opt", "read_only", "user") if key in reset)
     if svc.get("read_only") is False:
         found.append("read_only: false")
     found.extend(f"device {vol}" for vol in svc.get("devices") or [])
@@ -181,7 +196,10 @@ def stop_signal_gaps(svc: dict[str, Any]) -> list[str]:
 
 def baseline_gaps(name: str, svc: dict[str, Any]) -> list[str]:
     """What a shipped service is missing of the baseline."""
-    gaps = holes(svc) + stop_signal_gaps(svc)
+    gaps = holes(svc)
+    # a key written `!reset` is already reported by holes(); for the rest of the baseline it is simply absent
+    svc = {k: v for k, v in svc.items() if not isinstance(v, _Reset)}
+    gaps += stop_signal_gaps(svc)
     if [str(c).upper() for c in svc.get("cap_drop") or []] != ["ALL"]:
         gaps.append("cap_drop is not [ALL]")
     if "no-new-privileges:true" not in _opts(svc):
@@ -205,23 +223,82 @@ def test_every_compose_file_is_classified() -> None:
     assert on_disk == set(SHIPPED) | set(NOT_SHIPPED), "classify the new Compose file in SHIPPED or NOT_SHIPPED"
 
 
+def _merged(definition: object, change: object) -> object:
+    """``change`` laid over ``definition``, as far as the baseline cares: lists add up, mappings merge, a reset removes."""
+    if isinstance(definition, dict) and isinstance(change, dict):
+        out = {**definition, **{k: _merged(definition.get(k), v) for k, v in change.items()}}
+        return {k: v for k, v in out.items() if not isinstance(v, _Reset)}
+    if isinstance(definition, list) and isinstance(change, list):
+        return definition + [v for v in change if v not in definition]
+    return change
+
+
 def shipped_gaps(files: tuple[str, ...] = SHIPPED) -> dict[str, list[str]]:
-    """Every service a shipped file defines, against the baseline. An overlay's change to a base-file service merges
-    into the hardened one and is held by test_no_compose_file_opens_a_hole; a service an overlay adds starts from
-    nothing, so it is held here to the whole baseline (main's pg-backup, placement, fold and parsing services)."""
-    base = _services(COMPOSE_DIR / "docker-compose.yml")
+    """Every service a shipped file defines, against the baseline. A service an overlay adds starts from nothing, so it
+    is held here to the whole baseline (main's pg-backup, placement, fold and parsing services). A change to a service
+    another file defines (the base file, or parsing on PostgreSQL) is merged onto that definition, and what the change
+    adds to the definition's own gaps is its."""
+    defined: dict[str, tuple[str, dict[str, Any]]] = {}
+    for file in ("docker-compose.yml", *files):
+        for name, svc in _services(COMPOSE_DIR / file).items():
+            if file == "docker-compose.yml" or svc.keys() & {"image", "build", "extends"}:
+                defined.setdefault(name, (file, svc))
     gaps = {}
     for file in files:
         for name, svc in _services(COMPOSE_DIR / file).items():
-            if file != "docker-compose.yml" and name in base:
-                continue
-            if found := baseline_gaps(name, svc):
+            owner, definition = defined.get(name, (file, svc))
+            if owner == file:
+                found = baseline_gaps(name, _resolved(COMPOSE_DIR / file, svc))
+            else:
+                had = baseline_gaps(name, definition)
+                found = [g for g in baseline_gaps(name, _merged(definition, svc)) if g not in had]
+            if found:
                 gaps[f"{file}:{name}"] = found
     return gaps
 
 
+@pytest.mark.parametrize("service", ["parsing", "pipeshub-ai"])
+def test_an_overlay_cannot_slip_a_capability_in_through_a_partial_definition(tmp_path: Path, service: str) -> None:
+    """A change to a service another file defines is held to the capability table as the definition is."""
+    partial = tmp_path / "docker-compose.partial.yml"
+    partial.write_text(f"services:\n  {service}:\n    cap_add: [SYS_ADMIN]\n")
+    env_only = tmp_path / "docker-compose.env-only.yml"
+    env_only.write_text(f"services:\n  {service}:\n    environment:\n      - A=1\n")
+    files = ("docker-compose.yml", "docker-compose.parsing.yml")
+    gaps = shipped_gaps((*files, str(partial), str(env_only)))
+    assert list(gaps) == [f"{partial}:{service}"] and "SYS_ADMIN" in str(gaps), gaps
+
+
 def test_every_shipped_service_keeps_the_baseline() -> None:
     assert shipped_gaps() == {}
+
+
+def test_a_service_that_extends_one_in_its_own_file_is_held_to_what_it_gets(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pg-restore-copy takes its hardening from pg-backup through `extends`: it passes while the base has it, and
+    fails when the base, or the service itself, drops it."""
+    hardened = ("    cap_drop: [ALL]\n    security_opt: [no-new-privileges:true]\n"
+                "    deploy: {resources: {limits: {memory: 1G, pids: 64}}}\n")
+    monkeypatch.setattr(sys.modules[__name__], "COMPOSE_DIR", tmp_path)
+    (tmp_path / "docker-compose.yml").write_text("services:\n  app:\n    image: a\n", encoding="utf-8")
+
+    def gaps(base: str, extra: str = "") -> list[str]:
+        (tmp_path / "docker-compose.extra.yml").write_text(
+            f"services:\n  b:\n    image: b\n{base}  c:\n    extends: {{service: b}}\n{extra}", encoding="utf-8")
+        return shipped_gaps(("docker-compose.extra.yml",)).get("docker-compose.extra.yml:c", [])
+
+    assert gaps(hardened) == []
+    assert "cap_drop is not [ALL]" in gaps("")
+    # Compose merges sequences: an empty list keeps the inherited capabilities, `!override` and `!reset` remove them
+    assert gaps(hardened, "    cap_drop: []\n") == []
+    assert "cap_drop narrowed" in gaps(hardened, "    cap_drop: !override [CHOWN]\n")
+    assert "cap_drop is not [ALL]" in gaps(hardened, "    cap_drop: !override []\n")
+    assert any("privileged" in g for g in gaps(hardened, "    privileged: true\n"))
+    # a `!reset` on the extending service takes the key away from what it extends
+    assert "user reset" in gaps(hardened, "    user: !reset \"\"\n")
+    assert "read_only reset" in gaps(hardened, "    read_only: !reset false\n")
+    assert "cap_drop reset" in gaps(hardened, "    cap_drop: !reset []\n")
+    assert "security_opt reset" in gaps(hardened, "    security_opt: !reset []\n")
 
 
 def test_a_service_an_overlay_adds_is_held_to_the_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -552,9 +629,18 @@ def _resolved(path: Path, svc: dict[str, Any]) -> dict[str, Any]:
     ext = svc.get("extends")
     if not isinstance(ext, dict):
         return svc
-    base = _resolved(path.parent / ext["file"], _services(path.parent / ext["file"])[ext["service"]])
+    # no `file`: the service extended is in this very file, as for pg-restore-copy
+    src = path.parent / ext["file"] if ext.get("file") else path
+    base = _resolved(src, _services(src)[ext["service"]])
     merged = {**base, **svc}
-    return {k: v for k, v in merged.items() if k != "extends" and not isinstance(v, _Reset)}
+    # Compose merges these sequences with the extended service's (unique items, the extended ones first); only `!override` or
+    # `!reset` replaces them, so `cap_drop: []` keeps the inherited [ALL]
+    for key in ("cap_drop", "cap_add", "security_opt"):
+        mine, theirs = svc.get(key), base.get(key)
+        if isinstance(mine, list) and not isinstance(mine, _OverrideList) and isinstance(theirs, list):
+            merged[key] = [*theirs, *(item for item in mine if item not in theirs)]
+    # a `!reset` the extending service writes stays: holes() reports `user reset` and the like, which Compose honours
+    return {k: v for k, v in merged.items() if k != "extends"}
 
 
 def same_image_as_the_base(path: Path, name: str, svc: dict[str, Any]) -> str | None:
@@ -657,6 +743,10 @@ def neo4j_memory_gaps(svc: dict[str, Any]) -> list[str]:
     they exceed the limit, and exits 3 at start; so both are set, and fit under the limit together."""
     if _image_repo(_image_ref(svc)) != "neo4j":
         return []
+    # A service of the image that runs a client (neo4j-users runs cypher-shell) starts no server to size.
+    cmd = svc.get("command")
+    if cmd and (cmd if isinstance(cmd, list) else str(cmd).split())[0] not in ("neo4j", "console"):
+        return []
     limit = _bytes(_limits(svc).get("memory"))
     if limit is None:
         return []
@@ -690,6 +780,12 @@ def test_the_neo4j_memory_rule_sees_each_shape(env: object, limit: str | None, e
     if limit:
         svc["deploy"] = {"resources": {"limits": {"memory": limit}}}
     assert neo4j_memory_gaps(svc) == expect
+
+
+def test_the_neo4j_memory_rule_skips_a_client_but_not_the_server() -> None:
+    base: dict[str, Any] = {"image": "neo4j:5.26.0", "deploy": {"resources": {"limits": {"memory": "512M"}}}}
+    assert neo4j_memory_gaps({**base, "command": ["cypher-shell -d system"]}) == []
+    assert neo4j_memory_gaps({**base, "command": ["neo4j"]}) == ["memory limit without a heap and page cache size"]
 
 
 def test_the_same_image_rule_sees_each_shape() -> None:

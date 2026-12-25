@@ -309,6 +309,34 @@ describe('conversation record redaction', () => {
       expect(change.sourceRemoved).to.equal(true);
     });
 
+    it('a failure keeps its own words and the messages sent, and loses the answers given before it', () => {
+      const parts = [
+        { type: 'text', content: 'Carol earns 185k.' },
+        { type: 'user_input', content: 'And Bob?' },
+        { type: 'text', content: 'This run took too long.', isFinal: true },
+      ];
+      const failure = answer({
+        messageType: 'error',
+        content: 'This run took too long.',
+        citations: [],
+        parts,
+      });
+      const change = rowWithoutRecords(failure, gone, true)!;
+      expect(change.parts).to.deep.equal([
+        { type: 'text', content: '' },
+        parts[1],
+        parts[2],
+      ]);
+      expect(change).to.not.have.property('content');
+      const citing = { ...failure, citations: [{ citationId: 'c-gone' }] };
+      expect(rowWithoutRecords(citing, gone, false)!.parts).to.deep.equal(
+        change.parts,
+      );
+      expect(rowWithoutRecords(failure, gone, false) ?? {}).to.not.have.property(
+        'parts',
+      );
+    });
+
     it('is removed whole when it only cites the record, or only read it', () => {
       const cited = rowWithoutRecords(
         answer({ sourcesRead: { recordIds: ['kept'] } }),

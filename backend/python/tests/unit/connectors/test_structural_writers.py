@@ -37,7 +37,7 @@ R, G = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
 @pytest.fixture(autouse=True)
 def _scope_fields_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The bookkeeping exists only while the scope fields are on; the tests that show it off switch the setting back."""
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 HARMLESS = _HARMLESS_WRITERS
 
@@ -278,6 +278,91 @@ async def test_a_failed_bump_rolls_back_and_a_conflict_is_transient(monkeypatch)
     provider.rollback_transaction.assert_awaited()
     provider.commit_transaction.assert_not_awaited()
     assert store.is_transient_error(err.value) is True  # so retry_on_deadlock runs the block again
+
+
+def _gone_connector_store() -> tuple[GraphDataStore, MagicMock]:
+    """A store whose connector c1 is gone (no document, nothing to bump) while a sync of it still writes."""
+    provider = _block_provider(explicit=True)
+    provider.get_nodes_by_field_in = _stored_as(accessRule="OPEN")
+    provider.increment_node_field = AsyncMock(return_value=None)
+    provider.get_document = AsyncMock(return_value=None)
+    provider.is_write_conflict = provider.is_transient_error = MagicMock(return_value=False)
+    for name in ("delete_records_recursive", "delete_single_record", "batch_upsert_nodes", "batch_update_nodes", "batch_upsert_records", "batch_upsert_record_permissions", "begin_transaction", "commit_transaction", "rollback_transaction"):
+        setattr(provider, name, AsyncMock())
+    return GraphDataStore(MagicMock(), provider), provider
+
+
+@pytest.mark.parametrize("delete", [lambda tx: tx.delete_records_recursive(["r1"], "c1"), lambda tx: tx.delete_single_record("r1")])
+async def test_what_was_written_late_for_a_connector_that_is_gone_can_be_removed(delete) -> None:
+    store, provider = _gone_connector_store()
+    async with store.transaction() as tx:
+        await delete(tx)
+    provider.commit_transaction.assert_awaited_once()
+
+
+async def _moves_a_record(tx) -> None:
+    await tx.batch_upsert_nodes([{"_key": "r2", "accessRule": "RESTRICTED"}], "records")
+
+
+async def _makes_a_record(tx) -> None:
+    tx.graph_provider.get_nodes_by_field_in = AsyncMock(return_value=[])
+    await tx.batch_upsert_nodes([{"_key": "r2", "connectorId": "c1"}], "records")
+
+
+async def _renames_a_record(tx) -> None:
+    await tx.batch_upsert_records([MagicMock(id="r2", connector_id="c1", access_rule="OPEN", permission_model=None, is_deleted=False,
+                                             is_placeholder=False, parent_external_record_id=None)])
+
+
+async def _renames_a_record_by_its_key(tx) -> None:
+    await tx.batch_update_nodes([{"_key": "r2", "recordName": "new"}], "records")
+
+
+async def _adds_a_second_grant(tx) -> None:
+    tx._structures_of = AsyncMock(return_value={("records", "r2"): "granted"})
+    await tx.batch_upsert_record_permissions("r2", [])
+
+
+async def _removes_and_keeps_the_children(tx) -> None:
+    await tx.delete_records_recursive(["r3"], "c1", cascade_children=False)
+
+
+async def test_a_write_that_moves_structure_under_a_connector_that_is_gone_still_fails() -> None:
+    from app.services.permissions.structure_generation import ScopeGenerationError
+
+    store, provider = _gone_connector_store()
+    with pytest.raises(ScopeGenerationError):
+        async with store.transaction() as tx:
+            await _moves_a_record(tx)
+    provider.commit_transaction.assert_not_awaited()
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize(
+    "write", [_moves_a_record, _makes_a_record, _renames_a_record, _renames_a_record_by_its_key, _adds_a_second_grant, _removes_and_keeps_the_children])
+async def test_a_removal_with_any_other_write_under_a_connector_that_is_gone_still_fails(write, first: bool) -> None:
+    from app.services.permissions.structure_generation import ScopeGenerationError
+
+    store, provider = _gone_connector_store()
+    with pytest.raises(ScopeGenerationError):
+        async with store.transaction() as tx:
+            if first:
+                await write(tx)
+            await tx.delete_records_recursive(["r1"], "c1")
+            if not first:
+                await write(tx)
+    provider.commit_transaction.assert_not_awaited()
+
+
+async def test_a_removal_whose_connector_exists_after_all_fails_when_nothing_was_bumped() -> None:
+    from app.services.permissions.structure_generation import ScopeGenerationError
+
+    store, provider = _gone_connector_store()
+    provider.get_document = AsyncMock(return_value={"_key": "c1"})
+    with pytest.raises(ScopeGenerationError):
+        async with store.transaction() as tx:
+            await tx.delete_records_recursive(["r1"], "c1")
+    provider.commit_transaction.assert_not_awaited()
 
 
 async def test_without_explicit_transactions_a_failed_bump_marks_the_connector_unsafe(monkeypatch) -> None:
@@ -953,7 +1038,7 @@ async def _a_sync_through_the_store(provider: MagicMock) -> None:
 
 
 async def test_with_the_setting_off_the_store_makes_exactly_the_calls_it_made_before(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     provider = _recording_provider()
     await _a_sync_through_the_store(provider)
     called = {c[0] for c in provider.mock_calls if "." not in c[0]}
@@ -973,9 +1058,9 @@ async def test_with_the_setting_on_the_same_sync_reads_and_bumps(monkeypatch: py
 
 
 async def test_the_setting_is_read_when_the_block_opens(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     off = GraphTransactionStore(MagicMock(), "t", explicit=True)
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     on = GraphTransactionStore(MagicMock(), "t", explicit=True)
     assert (off.tracked, on.tracked) == (False, True)
 
