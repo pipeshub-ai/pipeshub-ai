@@ -70,6 +70,7 @@ from app.api.connection_limit import (
     root_lists_what_the_limit_names,
 )
 from app.api.middlewares.auth import (
+    bind_reader_limit,
     connection_limit,
     is_request_admin,
     require_interactive_session,
@@ -116,6 +117,7 @@ from app.config.constants.service import (
 from app.config.redaction import REDACTED_PLACEHOLDER
 from app.config.replace_unreadable import replacement_allowed
 from app.connectors.api.connector_stats_cache import connector_stats
+from app.connectors.api.linked_items import OpenIds, with_openable_links
 from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
@@ -312,7 +314,7 @@ from app.services.messaging import record_titles
 from app.services.messaging.config import Topic
 from app.services.messaging.record_titles import build_record_title_message
 from app.services.permissions import access_status
-from app.services.permissions.currency import MODE_KEY, chosen_mode
+from app.services.permissions.currency import chosen_mode, switch_fields
 from app.services.permissions.mode import AclFilterMode
 from app.services.permissions.structure_generation import (
     note_structure_change,
@@ -884,6 +886,7 @@ async def _resolve_record_content_response(
     range_header: str | None = None,
     if_range: str | None = None,
     text_layer: bool = False,
+    every_link: bool = False,
 ) -> Response | StreamingResponse:
     """Shared dispatch: UPLOAD/ARTIFACT/ATTACHMENTS → blob storage;
     CONNECTOR → lazy-init connector + stream_record.
@@ -891,6 +894,9 @@ async def _resolve_record_content_response(
     Used by `stream_record`, `stream_record_internal`, `download_file`, and the
     new agent-facing internal content endpoint, so the routing decision lives
     in exactly one place.
+
+    The blocks of a connector record name the records linked to it: only those
+    ``user_id`` can open, unless ``every_link`` (the indexing service).
     """
     _refuse_placeholder_content(record)
 
@@ -925,6 +931,8 @@ async def _resolve_record_content_response(
         logger=logger,
     )
 
+    open_ids = None if every_link else _openable_by_caller(request, graph_provider, user_id, org_id)
+
     if text_layer and convert_to is None and not _over_layer_cap(record):
         named = await ocr_viewing.layer_name(
             graph_provider, config_service, logger, org_id=org_id, record_id=record.id,
@@ -934,6 +942,7 @@ async def _resolve_record_content_response(
             try:
                 served = await _serve_text_layer(
                     connector_obj, record, user_id, org_id, config_service, named, emit_validators=emit_validators,
+                    open_ids=open_ids,
                 )
             except BaseException:
                 ocr_viewing.LAYERED_OPENS.release()
@@ -944,7 +953,7 @@ async def _resolve_record_content_response(
             logger.info("ocr.layer_busy record_id=%s max_concurrent=%d", record.id, ocr_viewing.MAX_LAYERED_OPENS)
 
     if not emit_validators:
-        return await _serve_record_bytes(connector_obj, record, user_id, convert_to)
+        return await _serve_record_bytes(connector_obj, record, user_id, convert_to, open_ids=open_ids)
 
     # The validator is read where a 200 would start its byte read, after every refusal above, so a 304
     # is only ever an answer to a caller who could have had the bytes.
@@ -979,11 +988,11 @@ async def _resolve_record_content_response(
         if streamed is not None:
             return streamed
         # The object changed twice while it was being read: the bytes answer as they always did, with no tag.
-        response = await _serve_record_bytes(connector_obj, record, user_id, convert_to)
+        response = await _serve_record_bytes(connector_obj, record, user_id, convert_to, open_ids=open_ids)
         response.headers.update(_validator_headers(None))
         return response
 
-    response = await _serve_record_bytes(connector_obj, record, user_id, convert_to)
+    response = await _serve_record_bytes(connector_obj, record, user_id, convert_to, open_ids=open_ids)
     if etag is not None:
         # The tag names the bytes only if the stored object did not change while they were read.
         info2 = await _served_info(connector_obj, record)
@@ -1054,6 +1063,7 @@ async def _serve_text_layer(
     named: tuple[str, str],
     *,
     emit_validators: bool,
+    open_ids: OpenIds | None,
 ) -> Response | StreamingResponse:
     """The layered copy the record names, when the source holds exactly the bytes it was made from; else the original.
 
@@ -1066,7 +1076,7 @@ async def _serve_text_layer(
 
     document_id, rev = named
     served, original = await _revision_of(
-        await _serve_record_bytes(connector_obj, record, user_id, None), ocr_viewing.max_layer_bytes(),
+        await _serve_record_bytes(connector_obj, record, user_id, None, open_ids=open_ids), ocr_viewing.max_layer_bytes(),
     )
     layered = None
     if served is None and log_once("connectors.stream.layer_original_over_cap"):
@@ -1218,13 +1228,38 @@ def _validator_headers(etag: str | None, *, ranges: bool = False) -> dict[str, s
     return headers
 
 
+def _openable_by_caller(request: Request, graph_provider: IGraphDBProvider, user_id: str, org_id: str) -> OpenIds:
+    """Which of some records the caller can open: the user's access, less what a connected app's limit leaves out.
+    A 503 when the graph cannot answer, as for the access to the record itself."""
+
+    class _Openable:
+        async def __call__(self, ids: set[str]) -> set[str]:
+            found = await read_or_503(accessible_node_ids(graph_provider, ids, user_id, org_id))
+            if found and connection_limit(request.state.user) is not None:
+                found -= await ids_outside_connection(request, graph_provider, org_id, user_id, found)
+            return found
+
+        async def source_ids(self, ids: set[str]) -> dict[str, str]:
+            docs = await read_or_503(graph_provider.get_records_by_record_ids(
+                list(ids), org_id, raise_on_error=True, fields=("externalRecordId",),
+            ))
+            return {doc.get("_key") or doc.get("id"): doc.get("externalRecordId") for doc in docs}
+
+    return _Openable()
+
+
 async def _serve_record_bytes(
     connector_obj: BaseConnector,
     record: Record,
     user_id: str,
     convert_to: str | None,
+    *,
+    open_ids: OpenIds | None,
 ) -> Response | StreamingResponse:
+    """The connector's bytes. Blocks name only the linked records ``open_ids`` admits; None (indexing) keeps them all."""
     buffer = await _invoke_connector_stream(connector_obj, record, user_id)
+    if open_ids is not None:
+        buffer = await with_openable_links(buffer, record, open_ids)
 
     if convert_to == MimeTypes.PDF.value:
         needs_conversion, record_name, file_extension = get_pdf_conversion_info(record)
@@ -1265,6 +1300,8 @@ async def get_record_content_internal(
       caller) and rejects on org mismatch rather than widening.
     - Builds the connector with `is_admin=False` — the agent acts as the
       requesting user.
+    - A run of a connected app with a limit names it in the token (`readerLimit`):
+      the record and the linked items it names are held to it.
 
     This route must NOT share auth logic with the indexing admin path
     (`/api/v1/internal/stream/record/{id}/`) which runs `is_admin=True`.
@@ -1307,6 +1344,10 @@ async def get_record_content_internal(
             logger.warning(
                 "get_record_content_internal: access denied user=%s record=%s", user_id, record_id,
             )
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+        if bind_reader_limit(request, claims) and not is_chat_content(record) and await ids_outside_connection(
+            request, graph_provider, org_id, user_id, [record_id],
+        ):
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
         await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
 
@@ -2476,6 +2517,7 @@ async def download_file(
             request=request,
             config_service=request.app.container.config_service(),
             graph_provider=graph_provider,
+            every_link=is_scoped,
         )
 
     except HTTPException as e:
@@ -3066,7 +3108,7 @@ async def get_record_content(
         else:
             # The one own-access check, `check_access` as the agent's fetch_record runs it; the fetch below reuses
             # its answer.
-            accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id)
+            accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id, opening=True)
         if record_id not in accessible:
             # Without own access, a live `full` publication may still disclose the record (P2.13).
             await _publication_raw_read(
@@ -4371,14 +4413,9 @@ async def reindex_connector(
             if app_doc and app_doc.get("type") == Connectors.KNOWLEDGE_BASE.value:
                 # This is a KB collection, check KB permissions
                 user = await get_user_or_503(graph_provider, user_id)
-                if not user:
-                    raise HTTPException(
-                        status_code=404,
-                        detail=f"User not found for user_id: {user_id}",
-                    )
-                user_key = user.get("_key")
-                
-                user_role = await graph_provider.get_user_kb_permission(connector_id, user_key, org_id=org_id)
+                user_role = user and await graph_provider.get_user_kb_permission(
+                    connector_id, user.get("_key"), org_id=org_id
+                )
                 if user_role in ("OWNER", "WRITER", "READER"):
                     # Build minimal instance dict from app doc to continue
                     instance = {
@@ -4386,10 +4423,10 @@ async def reindex_connector(
                         "isActive": app_doc.get("isActive", False),
                         "name": app_doc.get("name", connector_id),
                     }
-                else:
+                elif user_role:
                     raise HTTPException(
                         status_code=403,
-                        detail=f"Insufficient KB permissions for connector {connector_id}. Required: OWNER, WRITER, or READER",
+                        detail="Insufficient KB permissions. Required: OWNER, WRITER, or READER",
                     )
         
         if not instance:
@@ -8977,7 +9014,9 @@ async def handle_oauth_callback(
             updates=updates,
             user_id=user_id,
             org_id=org_id,
-            is_admin=is_admin
+            is_admin=is_admin,
+            # A notice still owed for the revoked sign-in this replaces would tell its owner it is off after they signed in.
+            unset=(ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT,),
         ):
             raise OAuthStoreUnavailableError("The connector's sign-in could not be recorded")
         await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
@@ -10117,6 +10156,7 @@ async def _build_and_store_connector(
                 org_id=org_id,
                 is_admin=is_admin,
                 raise_on_error=True,
+                unset=(ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT,),  # as the OAuth sign-in: no late notice of the old one
             )
         except Exception:
             with contextlib.suppress(Exception):
@@ -10409,6 +10449,14 @@ async def toggle_connector_instance(
                 "message": f"Connector instance {connector_id} {toggle_type} was already "
                 f"{'enabled' if target_status else 'disabled'}",
             }
+        if toggle_type == "sync" and target_status and stored.get(CREDENTIALS_REVOKED_AT) is not None \
+                and stored.get(ConnectorStateKeys.IS_AUTHENTICATED) is False:
+            # Switched off because the source stopped accepting its sign-in: only a new sign-in clears that (and the mark), so
+            # turning it on without one would run a sync on a revoked credential. Read as stored, before any cached instance.
+            logger.info("connector.update.refused connector_id=%s op=toggle reason=sign_in_revoked", connector_id)
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value, detail="Sign in again to turn this connector back on.",
+            )
         # Checked here rather than as a route dependency, so a retried request that
         # changes nothing still succeeds while a sync it started holds the lock.
         _check_connector_not_locked(instance)
@@ -12625,12 +12673,14 @@ async def set_permission_filter(
         default, store_serves = AclFilterMode.from_env(), access_status.store_serves_scope_filter()
         if body.mode == "scopes" and (found := access_status.blockers(default, store_serves=store_serves)):
             raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail={"error": "not_switchable", "blockers": found})
-        # the app document is the one record of the mode: the serving plan reads it (`currency.switched_connectors`), so there is nothing to keep in step
-        if not await graph_provider.update_node(connector_id, CollectionNames.APPS.value, {MODE_KEY: body.mode}):
+        # The app document is the one record of the mode: the serving plan reads it (`currency.switched_connectors`). The switched mode and the
+        # unsafe mark go in one write, so no reader sees `scopes` trusted from a pass that started before the switch.
+        fields = switch_fields(body.mode)
+        if not await graph_provider.update_node(connector_id, CollectionNames.APPS.value, fields):
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
         logger.info("audit: permission filter of connector %s set from %s to %s by user %s",
                     connector_id, chosen_mode(app), body.mode, request.state.user.get("userId"))
-        return access_status.filter_state({**app, MODE_KEY: body.mode}, default, store_serves=store_serves)
+        return access_status.filter_state({**app, **fields}, default, store_serves=store_serves)
     except HTTPException:
         raise
     except Exception as e:
