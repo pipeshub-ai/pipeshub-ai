@@ -24038,6 +24038,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 # look like a real record, so search could cite it.
                 "isPlaceholder": bool(r.get("isPlaceholder")),
                 "groupIds": r.get("groupIds") or [],
+                "chatFile": r.get("chatFile") is True,
             }
             for r in rows
             if r["ok"] or r["id"] in admitted
@@ -24260,6 +24261,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                      indexingStatus: t.indexingStatus, hasIndexedCopy: t.hasIndexedCopy == true,
                      isInternal: t.isInternal == true,
                      isPlaceholder: t.isPlaceholder == true,
+                     chatFile: kh_attachment AND (t.connectorName == "ATTACHMENTS" OR t.recordType == "ARTIFACT"),
                      groupIds: (FOR kh_rowgrp IN 1..1 OUTBOUND t {CollectionNames.BELONGS_TO.value}
                                     FILTER IS_SAME_COLLECTION("{CollectionNames.RECORD_GROUPS.value}", kh_rowgrp)
                                     RETURN kh_rowgrp._key),
@@ -29081,7 +29083,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             checked = await self.check_access(
                 user_key, org_id, node_ids=[node_id], transaction=transaction,
             )
-            if node_id not in checked.node_ids:
+            if not checked.opens(node_id):
                 return None
             rows = await self.http_client.execute_aql(
                 query,
@@ -29464,7 +29466,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             )
             # A placeholder is reachable for browsing, but it is not a readable record: it is refused here
             # exactly like a record the user cannot read.
-            if record_id not in checked.node_ids or record_id in checked.placeholder_ids:
+            if not checked.opens(record_id) or record_id in checked.placeholder_ids:
                 return None
 
             # Build app record filter for connector records
@@ -33308,7 +33310,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_team_with_users")
             return None
 
-    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
         query = """
         FOR permission IN @@permission_collection
         FILTER permission._from == @userId AND STARTS_WITH(permission._to, @teams_collection_prefix)
@@ -33322,7 +33324,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             "@permission_collection": CollectionNames.PERMISSION.value,
             "teams_collection_prefix": f"{CollectionNames.TEAMS.value}/",
             "orgId": org_id,
-        }) or [])
+        }, transaction=transaction) or [])
 
     async def get_user_teams(
         self,

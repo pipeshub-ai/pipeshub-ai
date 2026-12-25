@@ -16849,7 +16849,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             )
             # A placeholder is reachable for browsing, but it is not a readable record: it is refused here
             # exactly like a record the user cannot read.
-            if record_id not in checked.node_ids or record_id in checked.placeholder_ids:
+            if not checked.opens(record_id) or record_id in checked.placeholder_ids:
                 return None
 
             # Build comprehensive access query
@@ -26206,6 +26206,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                         hasIndexedCopy: coalesce(ok.hasIndexedCopy, false),
                         isInternal: coalesce(ok.isInternal, false),
                         isPlaceholder: coalesce(ok.isPlaceholder, false),
+                        chatFile: ok:Record AND (coalesce(ok.connectorName, '') = 'ATTACHMENTS' OR coalesce(ok.recordType, '') = 'ARTIFACT')
+                            AND NOT EXISTS { MATCH (kh_ca:App {id: ok.connectorId}) },
                         groupIds: [(ok)-[:BELONGS_TO]->(kh_og:RecordGroup) | kh_og.id]}) AS items"""
         query = f"""
         CALL () {{
@@ -31796,7 +31798,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             checked = await self.check_access(
                 user_key, org_id, node_ids=[node_id], transaction=transaction,
             )
-            if node_id not in checked.node_ids:
+            if not checked.opens(node_id):
                 return None
             rows = await self.client.execute_query(
                 query,
@@ -32726,7 +32728,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_team_with_users")
             return None
 
-    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
         team_label = collection_to_label(CollectionNames.TEAMS.value)
         user_label = collection_to_label(CollectionNames.USERS.value)
         permission_rel = edge_collection_to_relationship(CollectionNames.PERMISSION.value)
@@ -32736,7 +32738,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         RETURN team.id AS teamId, p.role AS role
         ORDER BY teamId
         """
-        results = await self.client.execute_query(query, parameters={"user_key": user_key, "org_id": org_id})
+        results = await self.client.execute_query(
+            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+        )
         return [{"teamId": row["teamId"], "role": row["role"]} for row in results or []]
 
     async def get_user_teams(

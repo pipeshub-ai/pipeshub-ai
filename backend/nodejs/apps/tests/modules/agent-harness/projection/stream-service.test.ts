@@ -888,6 +888,19 @@ describe('agent-harness projection: RunStreamService', () => {
       expect(sink.body).to.include(JSON.stringify(await answerOf(world)).slice(1, -1));
     });
 
+    it("the frame it ends with names nobody else as a row's writer, and names the viewer", async () => {
+      const world = new World('agent_quick_tool_call');
+      readable([]);
+      const sink = await watch(world, conversation(world, {
+        question: { authorUserId: 'someone-else' },
+        answer: { requestedBy: 'someone-else' },
+        before: [{ messageType: 'user_query', content: 'asked by the viewer', authorUserId: 'user-2' }],
+      }));
+      expect(sink.body).to.include('asked by the viewer');
+      expect(sink.body).to.include('"authorUserId":"user-2"');
+      expect(sink.body).to.not.include('someone-else');
+    });
+
     it('a failed access check withholds it, whatever it cites', async () => {
       const world = new World('agent_quick_tool_call');
       readable(null);

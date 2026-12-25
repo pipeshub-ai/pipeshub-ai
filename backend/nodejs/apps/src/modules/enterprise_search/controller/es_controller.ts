@@ -53,6 +53,7 @@ import {
   type ConversationRepository,
   type SessionScope,
 } from '../../../libs/repositories/conversation';
+import { earlierOwnersOf } from '../../../libs/repositories/conversation/chat-files';
 import { idOf, isValidId, newObjectId } from '../../../libs/repositories/ids';
 import {
   getSemanticSearchRepository,
@@ -98,6 +99,7 @@ import {
   AiSearchResponse,
   IAgentConversation,
   IAIResponse,
+  FilePutBy,
   IChatAttachmentRef,
   IChatSessionDocument,
   IMessage,
@@ -195,6 +197,7 @@ import {
   ConversationExtensions,
   conversationExtensions,
   type ProjectPlacement,
+  viewWriters,
 } from '../services/conversation/conversation-extensions';
 import { attachUpstreamAbort, runGuarded } from '../utils/stream-lifecycle';
 import { ChatStreamRun, type StreamEnd } from '../utils/chat-stream-run';
@@ -1795,6 +1798,7 @@ export const getConversationById =
         appConfig,
         conversationId: sessionId,
         ownerId: session.initiator ?? '',
+        earlierOwnerIds: earlierOwnersOf(session),
         viewerId: String(userId),
         orgId: String(orgId),
         page,
@@ -1879,7 +1883,7 @@ export const getConversationById =
         ),
       );
       conversationResponse.messages = sortMessages(
-        redacted as unknown as IMessageDocument[],
+        viewWriters(redacted, String(userId)) as unknown as IMessageDocument[],
         messageSortOptions as { field: keyof IMessage },
       ) as unknown as typeof redacted;
 
@@ -3374,6 +3378,7 @@ async function regenerateAnswersInternal(
       turnQuery !== null && cardEdit ? cardEdit.intermediateIds : [];
     const originalTitle = existingConversation.title;
     let editedQuestionSaved = false;
+    let filesBeforeEdit: FilePutBy[] = [];
     let answersReplaced = false;
     /** Set once the new answer stands for the turn, so the rows it replaced may go. */
     let turnAnswered = false;
@@ -3383,13 +3388,23 @@ async function regenerateAnswersInternal(
         turnAnswered = true;
         return;
       }
+      if (editedAttachments) {
+        filesBeforeEdit = await getConversationRepository().whoPutQuestionFiles(
+          String(existingConversation.orgId),
+          String(existingConversation._id),
+          shownQuestion._id,
+        );
+      }
       const editedRow = await updateUserQueryContent(
         shownQuestion._id,
         editedQuery,
         existingConversation._id,
         existingConversation.orgId,
         session,
-        editedAttachments,
+        editedAttachments && {
+          attachments: editedAttachments,
+          putBy: String(userId),
+        },
       );
       if (!editedRow) {
         throw new InternalServerError('Failed to save the edited question');
@@ -3434,7 +3449,10 @@ async function regenerateAnswersInternal(
           existingConversation._id,
           existingConversation.orgId,
           session,
-          editedAttachments ? (shownQuestion.attachments ?? []) : undefined,
+          editedAttachments && {
+            attachments: shownQuestion.attachments ?? [],
+            putBy: filesBeforeEdit,
+          },
         );
       } catch (err: unknown) {
         logger.error('Failed to put the original question back', {
@@ -5009,7 +5027,7 @@ export const listAllArchivesConversation =
         storedMessages,
       );
       const messagesBySession = new Map<string, any[]>();
-      for (const message of allMessages) {
+      for (const message of viewWriters(allMessages, String(userId))) {
         const key = message.sessionId;
         const bucket = messagesBySession.get(key);
         if (bucket) {
@@ -7369,6 +7387,7 @@ export const getAgentConversationById =
         appConfig,
         conversationId: sessionId,
         ownerId: initiatorId,
+        earlierOwnerIds: earlierOwnersOf(session),
         viewerId: String(userId),
         orgId: String(orgId),
         page,
@@ -7459,7 +7478,7 @@ export const getAgentConversationById =
         ),
       );
       conversationResponse.messages = sortMessages(
-        redacted as unknown as IMessageDocument[],
+        viewWriters(redacted, String(userId)) as unknown as IMessageDocument[],
         messageSortOptions as { field: keyof IMessage },
       ) as unknown as typeof redacted;
 
