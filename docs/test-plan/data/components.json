@@ -752,6 +752,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/support/cross-tenant-*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/rig-secret-key.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/assist1-chat-turn.http.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/measurement-frames-access.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/ctl7-classic-choice.test.ts",
         "backend/nodejs/apps/tests/modules/enterprise_search/validators/es_validators.test.ts",
         "integration-tests/harness/e2e/test_assist1_assistant_agent.py",
@@ -1255,6 +1256,7 @@
         "backend/nodejs/apps/tests/contracts/transcript-golden.test.ts",
         "backend/python/tests/unit/harness/test_livebus_node.py",
         "backend/python/tests/unit/harness/test_livebus.py",
+        "backend/python/tests/unit/harness/test_ending_after_added_message.py",
         "backend/python/tests/unit/harness/test_presentation*.py",
         "backend/python/tests/contracts/test_sse_golden.py",
         "backend/python/tests/cohesion/test_c14_transport_state.py",
@@ -2000,6 +2002,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-ranking.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-tombstones.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/memory-scopes.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/chat-records.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/chat-records.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/chat-nodes.ts",
@@ -2023,7 +2026,12 @@
         "backend/nodejs/apps/src/modules/agent-harness/application/memory-parts/*.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-parts.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/part-registry.ts",
-        "backend/nodejs/apps/src/modules/agent-harness/adapters/in-memory-part-registry.ts"
+        "backend/nodejs/apps/src/modules/agent-harness/adapters/in-memory-part-registry.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/memory-index/*.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/memory-index.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/ports/memory-index-feed.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/adapters/in-memory-memory-index-feed.ts",
+        "backend/nodejs/apps/src/libs/repositories/agent-harness/memory-index-feed/**"
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/memory*.ts",
@@ -2049,6 +2057,7 @@
         "backend/python/tests/unit/harness/test_memories.py",
         "backend/python/tests/unit/harness/test_mem03_recall_memories.py",
         "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
+        "backend/python/tests/unit/harness/test_mem_v2_flow_fact.py",
         "frontend/app/(main)/workspace/memories/**/*.test.ts*",
         "backend/python/tests/unit/modules/memory_index/test_*.py",
         "backend/python/tests/support/memory_index_contract.py",
@@ -2057,7 +2066,8 @@
         "backend/python/tests/unit/services/vector_db/test_memory_collection_type.py",
         "backend/python/tests/integration/vector_db/test_pgvector_memory_columns.py",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts",
-        "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts"
+        "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/memory-index-feed-contract.ts"
       ]
     },
     {
@@ -2349,6 +2359,7 @@
         "backend/python/tests/unit/harness/assembly/test_mcpuse_connected_sources.py",
         "backend/python/tests/unit/harness/assembly/test_lazy_known_sources.py",
         "backend/python/tests/unit/harness/assembly/test_lazy_first_use.py",
+        "backend/python/tests/unit/harness/assembly/test_unusable_mcp_servers.py",
         "backend/python/tests/unit/agents/test_lazy_admission.py",
         "backend/python/tests/unit/harness/engines/test_lazy_engine_first_use.py",
         "integration-tests/harness/e2e/test_mcplazy_first_use.py",

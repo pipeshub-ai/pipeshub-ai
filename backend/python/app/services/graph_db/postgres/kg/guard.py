@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from app import platform_events
 from app.services.graph_db.postgres.kg.registry import (
+    PROJECTED,
     WRITERS,
     UnclassifiedProviderWrite,
 )
@@ -33,16 +34,19 @@ def strict() -> bool:
     return os.environ.get("PG_KG_GUARD", "") == "strict"
 
 
-def check(tx: Tx, sql: str) -> None:
-    """Called before a statement that writes graph.nodes or graph.edges."""
+def check(tx: Tx, sql: str) -> bool:
+    """Called before a statement that writes graph.nodes or graph.edges. Returns whether the unit counts as one that wrote the graph
+    without asking the capture trigger: False only when every classified writer running is one the kg does not project, whose
+    statement then projects only if the trigger marked the unit (it does for a changed key or document)."""
     stack = current_writer.get()
-    if any(n in WRITERS for n in stack):
-        return
+    if classified := [n for n in stack if n in WRITERS]:
+        return any(WRITERS[n][0] == PROJECTED for n in classified)
     label = stack[0] if stack else "<outside the provider>"
     if strict():
         raise UnclassifiedProviderWrite(f"{label} writes the graph and is not in the kg registry (app/services/graph_db/postgres/kg/registry.py)")
     platform_events.emit("knowledge_graph.write.unclassified", method=label)
     logger.warning("graph write by %s is not classified for the kg projection; its changes are captured by the triggers", label)
+    return True
 
 
 def instrument_writers(cls: type) -> None:

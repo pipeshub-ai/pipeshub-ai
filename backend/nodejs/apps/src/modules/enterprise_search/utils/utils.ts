@@ -156,7 +156,10 @@ import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
-import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
+import {
+  parseSourcesRead,
+  type SourcesRead,
+} from '../../agent-harness/domain/sources-read';
 import { requestKnowledgeLimit } from '../../../libs/context/request-context';
 
 /** A citation as the AI service returns it with an answer. */
@@ -365,6 +368,8 @@ export interface RunFailureFields {
   errorStop?: { scope: string; reason: string };
   /** WP-89: the failure as the typed outcome an answered run carries. */
   runOutcome?: OutcomeView;
+  /** What the run's tools read, when the row keeps answers the run gave before it failed. */
+  sourcesRead?: SourcesRead;
 }
 
 /** What a classic turn's failure adds to its error message: its code, and the label the AI backend sent with it. */
@@ -395,6 +400,7 @@ export const buildAIFailureResponseMessage = (
       : {}),
     ...(run?.errorStop !== undefined ? { errorStop: run.errorStop } : {}),
     ...(run?.runOutcome !== undefined ? { runOutcome: run.runOutcome } : {}),
+    ...(run?.sourcesRead !== undefined ? { sourcesRead: run.sourcesRead } : {}),
     ...(label && { provenance: label }),
     createdAt: new Date(),
     updatedAt: new Date(),

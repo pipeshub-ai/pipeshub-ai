@@ -862,6 +862,129 @@ describe('copySessionUpToMessage', () => {
     }
   })
 
+  describe("a view that leaves out one of another person's rows", () => {
+    beforeEach(() => {
+      configureVisibility({
+        labelRule: async () => true,
+        readable: async (_who, ids) => ({ readable: new Set(ids), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+      })
+      useConversationExtensions({
+        views: { ...conversationExtensions().views, viewSources: async (rows) => rows.slice(1) },
+      })
+      // The failed copy is discarded with its answers' closures, which the in-memory store does not hold.
+      sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
+    })
+    afterEach(() => {
+      useConversationExtensions(undefined)
+      resetVisibility()
+    })
+    const refused = (copy: Promise<unknown>) =>
+      copy.then(
+        () => 'copied',
+        (error: unknown) => error,
+      )
+
+    /** The owner's chat with a turn of a member, and the owner's next question. */
+    const chat = () => {
+      const store = new InMemoryChatStore()
+      store.install()
+      const [orgId, owner, member] = [oid(), oid(), oid()]
+      const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat' })
+      store.addMessage(source, { messageType: 'user_query', content: 'Q', authorUserId: member } as never)
+      const parts = [{ type: 'text', content: 'A' }]
+      const ver = String(oid())
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      const answer = store.addMessage(source, {
+        messageType: 'bot_response', requestedBy: member, content: 'A', parts, labelVer: ver,
+        provenance: { v: 5, ver, contentHash: labelContentHash('A', parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+        consent: { by: member, ver, scope: 'everyone' },
+      } as never)
+      const question = store.addMessage(source, { messageType: 'user_query', content: 'And now?', authorUserId: owner } as never)
+      return { source: source as unknown as ChatSessionDto, answer, question: { _id: String(question._id), seq: (question as { seq: number }).seq }, owner: String(owner), orgId: String(orgId) }
+    }
+
+    it('nothing is copied into a branch', async () => {
+      const { source, answer, owner, orgId } = chat()
+      const append = sinon.spy(getConversationRepository(), 'appendMessages')
+      expect(await refused(copySessionUpToMessage(source, String(answer._id), owner, orgId, { sessionType: 'chat' }))).to.be.instanceOf(InternalServerError)
+      expect(append.args.flatMap(([, , rows]) => rows)).to.deep.equal([])
+    })
+
+    it('nothing is copied into a Compare branch', async () => {
+      const { source, question, owner, orgId } = chat()
+      const append = sinon.spy(getConversationRepository(), 'appendMessages')
+      expect(await refused(asRequestUser({ orgId }, () => createCompareBranch(source, question, owner, orgId)))).to.be.instanceOf(InternalServerError)
+      expect(append.args.flatMap(([, , rows]) => rows)).to.deep.equal([])
+    })
+
+    it('nothing is given to "continue privately"', async () => {
+      const passed = [{ messageType: 'user_query', content: 'Q', citations: [], foreignTurn: false, fields: {} }]
+      expect(await refused(sourcesForCopier({ userId: String(oid()), orgId: String(oid()) }, passed as never))).to.be.instanceOf(InternalServerError)
+    })
+  })
+
+  describe('a failed run that keeps the answers it gave before a message it then took', () => {
+    beforeEach(() => {
+      configureVisibility({
+        labelRule: async () => true,
+        readable: async (_who, ids) => ({ readable: new Set(ids), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+      })
+    })
+    afterEach(() => resetVisibility())
+
+    const FAILED = 'It stopped.'
+    const keptParts = [
+      { type: 'text', content: 'The first answer', keptAnswer: true },
+      { type: 'user_input', content: 'And the second?', messageSeq: 1 },
+      { type: 'text', content: FAILED, isFinal: true },
+    ]
+    const sourcesRead = { recordIds: ['rec-1'], complete: true }
+    /** The owner's chat: a member's failed run, then the owner's own, then the owner's next question. */
+    const chat = () => {
+      const store = new InMemoryChatStore()
+      store.install()
+      const [orgId, owner, member] = [oid(), oid(), oid()]
+      const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat' })
+      const failedRunOf = (who: typeof owner) => {
+        store.addMessage(source, { messageType: 'user_query', content: 'Q', authorUserId: who } as never)
+        const ver = String(oid())
+        const direct = { records: ['rec-1'], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+        store.addMessage(source, {
+          messageType: 'error', requestedBy: who, content: FAILED, parts: keptParts, sourcesRead, labelVer: ver,
+          provenance: { v: 5, ver, contentHash: labelContentHash(FAILED, keptParts), direct, parents: [], complete: true, tagset: 1, pub: false },
+        } as never)
+      }
+      failedRunOf(member)
+      failedRunOf(owner)
+      const question = store.addMessage(source, { messageType: 'user_query', content: 'And now?', authorUserId: owner } as never)
+      return { store, source: source as unknown as ChatSessionDto, question: { _id: String(question._id), seq: (question as { seq: number }).seq }, owner: String(owner), orgId: String(orgId) }
+    }
+    const failuresIn = (store: InMemoryChatStore, sessionId: string) =>
+      store.messagesOf(sessionId).filter((m) => m.messageType === 'error') as unknown as Array<{ parts?: object[]; sourcesRead?: object }>
+
+    it("a branch: the owner's own row keeps them with what its run read, another person's keeps only that it failed", async () => {
+      const { store, source, question, owner, orgId } = chat()
+      const { conversation } = await copySessionUpToMessage(source, question._id, owner, orgId, { sessionType: 'chat' })
+      const [theirs, own, ...more] = failuresIn(store, String(conversation._id))
+      expect(more).to.deep.equal([])
+      expect(theirs?.parts).to.deep.equal([{ type: 'text', content: FAILED, isFinal: true }])
+      expect(own?.parts).to.deep.equal(keptParts)
+      expect(own?.sourcesRead).to.deep.equal(sourcesRead)
+    })
+
+    it("a Compare branch: the owner's own row the same, another person's is a placeholder", async () => {
+      const { store, source, question, owner, orgId } = chat()
+      const { conversation } = await asRequestUser({ orgId }, () => createCompareBranch(source, question, owner, orgId))
+      const rows = store.messagesOf(conversation._id)
+      expect(rows).to.have.length(4)
+      const [theirs, own] = failuresIn(store, conversation._id)
+      expect(theirs).to.include({ foreignTurn: true })
+      expect(JSON.stringify(theirs)).to.not.contain('first answer').and.to.not.contain('the second')
+      expect(own?.parts).to.deep.equal(keptParts)
+      expect(own?.sourcesRead).to.deep.equal(sourcesRead)
+    })
+  })
+
   it('a source a view already closed is worded in the copy like any closed one, and keeps its kind', async () => {
     configureVisibility({
       labelRule: async () => true,
