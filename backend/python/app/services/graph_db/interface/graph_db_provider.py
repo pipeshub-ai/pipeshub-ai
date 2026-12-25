@@ -37,7 +37,9 @@ from app.exceptions.graph_db_exceptions import (
     listing_busy,
 )
 from app.models.entities import Person
+from app.services.graph_db import attr_rev
 from app.services.graph_db.capture.runtime import install_capture
+from app.services.graph_db.common.link_marks import OwedLinkHolder, OwedLinkKey
 from app.services.graph_db.common.record_group_stamp import (
     stamp_generic_record_group_writes,
 )
@@ -648,6 +650,7 @@ if TYPE_CHECKING:
         User,
     )
     from app.modules.named_entities.graph_ops import NamedEntityQuery
+    from app.modules.retrieval.entity_permissions import AdmittedIds
     from app.modules.retrieval.record_query.pushdown import Pushdown
     from app.services.graph_db.common.full_sync_unlink import FullSyncRemovalPlan
     from app.services.graph_db.common.record_filter_spec import RecordFilterSpec
@@ -1693,6 +1696,7 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        keep_address_matched: bool = False,
     ) -> int:
         """
         Delete edges from a node by relationship types.
@@ -1705,6 +1709,8 @@ class IGraphDBProvider(ABC):
             transaction (Optional[Any]): Optional transaction context
             raise_on_error (bool): Raise a failure instead of answering 0, which also means
                 "nothing to delete"; a caller that writes replacements next needs to tell them apart
+            keep_address_matched (bool): Leave the edges that carry ``matchedBy`` (derived from link keys after
+                the commit, and owned by that derivation alone)
 
         Returns:
             int: Number of edges deleted
@@ -3201,6 +3207,64 @@ class IGraphDBProvider(ABC):
         """
         raise NotImplementedError
 
+    async def get_records_changed_since(self, org_id: str, connector_id: str, *, since_ms: int,
+                                        after: tuple[int, str] | None, limit: int) -> list[dict[str, Any]]:
+        """The change feed of the record index: the records of ``connector_id`` in the bound org with ``changedAt >= since_ms``,
+        in ``(changedAt, _key)`` order, strictly after ``after`` (the last row's ``(changedAt, _key)``) when given; at most
+        ``limit`` rows ``{"_key", "attrRev", "changedAt"}``. A record with no ``changedAt`` is not in the feed
+        (:meth:`get_connector_record_keys` reads it). A page may end inside a run of records sharing one ``changedAt``; the
+        next page, after its last row, starts at the record after it. Served by an index on
+        ``(orgId, connectorId, changedAt, _key)`` on each store.
+
+        Raises:
+            ValueError: on a ``limit`` outside ``1..attr_rev.FEED_PAGE_MAX``.
+            NotImplementedError: from a provider without it.
+            Exception: on query failure (never read as "nothing changed").
+        """
+        raise NotImplementedError
+
+    async def get_connector_record_keys(self, org_id: str, connector_id: str, *, after_key: str | None,
+                                        limit: int) -> list[dict[str, Any]]:
+        """Every record of ``connector_id`` in the bound org, in ``_key`` order after ``after_key``: the rows of
+        :meth:`get_records_changed_since`, where ``attrRev`` and ``changedAt`` are ``None`` on a record written before the store
+        set them. The record index's full pass.
+
+        Raises:
+            ValueError: on a ``limit`` outside ``1..attr_rev.FEED_PAGE_MAX``.
+            NotImplementedError: from a provider without it.
+            Exception: on query failure (never read as "no records").
+        """
+        raise NotImplementedError
+
+    async def write_resolved_values(self, org_id: str, rows: Sequence[attr_rev.ResolvedValuesRow]) -> list[str]:
+        """Write each row's resolved values (``attr_rev.RESOLVED_VALUE_PROPERTIES``) for its record in the bound org, where
+        the record belongs to the row's connector, its ``attrRev`` is still ``row.attr_rev`` (absent counts as 0), the stored
+        ``rvFence`` is absent or at most ``row.fence``, and the stored ``rvHash`` differs from ``row.rv_hash`` or the stored
+        ``rvFence`` carries another ``attrRev`` (``attr_rev.rewrites``); checked in the statement that writes. Returns the keys written; a refused, skipped or missing record is left out. Values never
+        outlive their record: a delete that commits while they are written either removes them or makes the write fail.
+
+        Never moves ``attrRev`` or ``changedAt``: the values are an output of the record index, and a bump would hand the
+        record back to the feed. Each store keeps them where its bump does not reach (``attr_rev.RESOLVED_VALUES_COLUMN``,
+        ``attr_rev.RECORD_VALUES``, the record node's fixed properties).
+
+        Raises:
+            ValueError: on more than ``attr_rev.FEED_PAGE_MAX`` rows, or two rows of one record.
+            NotImplementedError: from a provider without it.
+            Exception: on query failure, a write-write conflict included (nothing is written; the caller writes the page again).
+        """
+        raise NotImplementedError
+
+    async def read_resolved_values(self, org_id: str, keys: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """``{key: {name: value}}`` over ``attr_rev.RESOLVED_VALUE_PROPERTIES`` for the records of ``keys`` in the bound org
+        that hold resolved values written at their current ``attrRev`` (``attr_rev.current_values``). A record without them,
+        or whose values are of an earlier revision (a claim write since; the next projection replaces them), is absent.
+
+        Raises:
+            NotImplementedError: from a provider without it.
+            Exception: on query failure.
+        """
+        raise NotImplementedError
+
     async def collect_connector_entities(self, connector_id: str, transaction: str | None = None) -> dict[str, Any]:
         """The keys of a connector's records, record groups, roles and groups: ``record_keys``, ``record_group_keys``,
         ``role_keys``, ``group_keys`` (and the node ids of all of them in ``all_node_ids``).
@@ -4241,6 +4305,126 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    # ---- Link keys: references and targets that meet at a key node, whatever order they are saved in. ----
+    # A holder record stores ``REFERS_TO`` each key its text names; a target record ``LIVES_AT`` each key it can be found
+    # at while it can be a target (live, not a placeholder, not a ``LINK`` record), and ``LIVED_AT`` while it is in the
+    # trash. A holder's link state object (one per holder, never the record itself) carries the holder's owed work and
+    # is the lock its materialise takes; a key node carries the target side's owed work (``token``) and the overflow
+    # cursor of a probe of its referrers. Only the address-matched ``LINKED_TO`` edges (``matchedBy`` url or key) are
+    # derived from these facts; every reader reads those edges, never a key or a reference.
+
+    @abstractmethod
+    async def replace_record_refs(
+        self, org_id: str, rows: list[dict], token: str, now_ms: int, transaction: str | None = None,
+    ) -> list[str]:
+        """Phase 1, holder side, one statement for all ``rows``.
+
+        Each row is ``{"id", "part", "refs": [{"key", "relation", "matchedBy"}], "ensureState": bool, "digest"}``.
+        Merges the key nodes (ascending key order), replaces the holder's ``REFERS_TO`` edges of that part with
+        ``refs``, writes ``digest`` as the record's ``linkRefsDigest`` in the same statement (so the digest and the
+        facts it describes commit together, with or without a real transaction), creates the holder's link state
+        object when it has a reference or ``ensureState`` is set, and sets its ``work`` to ``token`` and ``workAt`` to
+        ``now_ms``. Reads no other record's link facts.
+
+        Whether a row is written is decided by the record's stored ``linkRefsDigest``, read under the record's write
+        lock in this statement (on ArangoDB, in the transaction's snapshot, which a later commit turns into a write
+        conflict). A row whose ``digest`` is stored already is skipped whole: no record field, edge or ``work`` is
+        written, so an unchanged record costs no write, and a save that read the record before another save of it
+        committed still writes its own references. A row with ``"expect": {"digest": d}`` (a writer that planned from
+        rows read before its transaction, such as the backfill) is written only while the stored digest is still
+        ``d`` (None: unset); otherwise it is skipped whole, and a newer save's facts stay.
+
+        Returns the holder ids whose work was set. Raises on a failure."""
+
+    @abstractmethod
+    async def attach_link_keys(
+        self, org_id: str, rows: list[dict], token: str, now_ms: int, transaction: str | None = None,
+    ) -> dict[str, list[str]]:
+        """Phase 1, target side, one statement for all ``rows``.
+
+        Each row is ``{"id", "keys": [{"key", "origin"}], "dependent": bool, "origin": str | None, "digest"}``.
+        Re-points the record's ``LIVES_AT``/``LIVED_AT`` edges to exactly ``keys`` and writes ``digest`` as its
+        ``linkKeysDigest`` in the same statement. The kind of an edge it writes is decided in the
+        statement from the stored record: ``LIVES_AT`` while it is live, ``LIVED_AT`` while it is in the trash; a
+        placeholder or ``LINK`` record gets none. Sets ``token`` on every key whose ``LIVES_AT`` it adds, removes or
+        changes (``dependent``, ``origin``), and clears that key's cursor. Writes ``origin`` on the record's link state
+        object when it has one, and sets its ``work`` to ``token`` when its keys or origin changed.
+        A row whose ``digest`` is the stored ``linkKeysDigest``, compared under the record's lock as for
+        ``replace_record_refs``, writes no record field, edge or token; only the link state's origin is still checked
+        (a reference write in the same transaction may have just created the state). A row with
+        ``"expect": {"digest": d}`` is written only while the record's ``linkKeysDigest`` is still ``d``, as for
+        ``replace_record_refs``.
+
+        Returns ``{"keys": [...], "holders": [...]}``: the keys given a token and the holders given work."""
+
+    @abstractmethod
+    async def set_link_eligibility(
+        self, org_id: str, record_ids: list[str], token: str, now_ms: int, *, live: bool,
+        transaction: str | None = None,
+    ) -> list[str]:
+        """Moves the records' ``LIVES_AT`` edges to ``LIVED_AT`` (``live`` false) or back (``live`` true), keeping
+        their properties, and sets ``token`` on each key whose ``LIVES_AT`` changed. A record moved back only when it
+        is stored live. The same fragment runs inside every soft delete and restore statement; this method runs it
+        alone. Returns the keys given a token."""
+
+    @abstractmethod
+    async def materialise_links(
+        self, org_id: str, holders: dict[str, str | None], transaction: str | None = None,
+    ) -> dict[str, int]:
+        """Phase 2 for these holders (id -> the work token it was started for, or None), one unit.
+
+        Takes each holder's link state lock in ascending id order (a write of ``rev``), and only then reads the
+        holder's ``REFERS_TO`` keys and, per key, the best target, from bounded reads of its ``LIVES_AT`` rows (address
+        key: not dependent first, then id; bare key: the lowest id on the holder's own origin, else the lowest id
+        not dependent when those rows are all on one origin, so two sites with the key are ambiguous and two copies
+        on one site are not), live, not a placeholder, not ``LINK``, never the holder itself. Upserts the
+        missing address-matched ``LINKED_TO`` edges, deletes the address-matched edges no reference gives (never an
+        edge without ``matchedBy``), clears ``work`` where it still equals the token given, and removes the state
+        object of a holder left with no reference, no address-matched edge and no work. A holder whose state object is
+        gone is skipped. Writes no field of a record.
+
+        Returns counts: ``locked``, ``written``, ``removed``, ``cleared``."""
+
+    @abstractmethod
+    async def link_referrers(
+        self, org_id: str, key: str, after: str | None, limit: int, transaction: str | None = None,
+    ) -> list[str]:
+        """Ids of the holders that refer to ``key``, ascending, after ``after``: one page."""
+
+    @abstractmethod
+    async def link_key_states(self, org_id: str, keys: list[str], transaction: str | None = None) -> dict[str, dict]:
+        """``{key: {"token", "cursor"}}`` for the key nodes that exist."""
+
+    @abstractmethod
+    async def finish_key_probe(
+        self, org_id: str, key: str, token: str | None, cursor: str | None, transaction: str | None = None,
+    ) -> bool:
+        """End one probe of ``key`` started when its token was ``token``. With ``cursor`` None (the last page was
+        read), clears the token, the cursor and the targets' join-pending flag, only while the token is still
+        ``token``; otherwise writes ``cursor`` and sets the flag on the key's targets, only while the token is still
+        ``token``. Returns whether it wrote."""
+
+    @abstractmethod
+    async def owed_link_holders(self, before_ms: int, limit: int) -> list[OwedLinkHolder]:
+        """Across orgs, the oldest holders with work set before ``before_ms``, by ``workAt`` then id. For the
+        reconciler, which repairs each inside its org."""
+
+    @abstractmethod
+    async def owed_link_keys(self, before_ms: int, limit: int) -> list[OwedLinkKey]:
+        """Across orgs, the oldest keys with a token set before ``before_ms`` or with a cursor (any age), by
+        ``tokenAt`` then key."""
+
+    @abstractmethod
+    async def link_backfill_page(self, org_id: str, after: str | None, limit: int) -> list[dict]:
+        """One page of the org's records by id, for the link backfill: ``id``, ``webUrl``, ``recordType``,
+        ``isDependentNode``, ``isPlaceholder``, ``isDeleted``, ``linkKeysDigest``, ``linkRefsDigest`` and, for a
+        ``LINK`` record, ``holderId`` (its parent record), ``holderRefsDigest`` and, while that is unset,
+        ``holderUrls``: the addresses of all the holder's ``LINK`` children, by id, up to
+        ``LINK_BACKFILL_HOLDER_URLS``, whichever page they fall on. A child counts while it is live, or while the
+        holder is trashed and the child carries the holder's ``deleteBatchId`` (restoring that batch brings both back):
+        a child trashed on its own is a link someone removed. A trashed holder is still answered, since a soft delete
+        keeps a record's references and a restore after the backfill would otherwise leave it with none."""
+
     @abstractmethod
     async def get_records_by_parent(
         self,
@@ -5034,8 +5218,14 @@ class IGraphDBProvider(ABC):
         self,
         kb_id: str,
         transaction: str | None = None,
+        *,
+        besides: Sequence[str] = (),
     ) -> int:
-        """Count the number of owners for a knowledge base."""
+        """The active users who own a knowledge base: a removed or deactivated one manages nothing, and a team owns none.
+
+        ``besides`` are the graph keys of users who do not count: owners about to lose the role. The answer is then how
+        many active owners stay. A failed read answers 0.
+        """
         pass
 
     @abstractmethod
@@ -5136,6 +5326,7 @@ class IGraphDBProvider(ABC):
         user_ids: list[str],
         team_ids: list[str],
         new_role: str,
+        transaction: str | None = None,
     ) -> dict | None:
         """Update permissions for users/teams on a KB."""
         pass
@@ -8973,7 +9164,7 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None
     ) -> dict[str, Any]:
         """
-        Get information about owners being removed and total owner count for a team.
+        Get information about owners being removed and active owner count for a team.
 
         Args:
             team_id (str): Team ID
@@ -8983,7 +9174,9 @@ class IGraphDBProvider(ABC):
         Returns:
             Dict with keys:
                 - owners_being_removed (List[str]): User IDs of owners being removed
-                - total_owner_count (int): Total number of owners in the team
+                - total_owner_count (int): Number of active owners in the team
+                - inactive_owners (List[str]): Those of owners_being_removed who are not active (removed or
+                  deactivated), so not in total_owner_count
         """
         pass
 
@@ -8995,7 +9188,7 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None
     ) -> dict[str, Any]:
         """
-        Get team info, current permissions for specific users, and total owner count.
+        Get team info, current permissions for specific users, and active owner count.
 
         Args:
             team_id (str): Team ID
@@ -9006,7 +9199,9 @@ class IGraphDBProvider(ABC):
             Dict with keys:
                 - team (Dict): Team document
                 - permissions (Dict[str, str]): Map of user_id -> role
-                - owner_count (int): Total number of owners in the team
+                - owner_count (int): Number of active owners in the team
+                - inactive_owners (List[str]): Those of user_ids who are owners but not active (removed or
+                  deactivated), so not in owner_count
         """
         pass
 
@@ -10894,14 +11089,18 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def find_users(self, org_id: str, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
+    async def find_users(
+        self, org_id: str, query: str, *, limit: int = 10, match_email: bool = True,
+    ) -> list[dict[str, Any]]:
         """Users of ``org_id`` a person query names, active or not (stubs and
         guests included). ``query`` is matched case-insensitively, spaces
         collapsed: users whose email, full name or first + last name equals it;
         when none does, users whose full name, a word of it, or email local
         part starts with it (only for 3+ characters). Every user sharing the
         email of a match is returned too, so one person's several nodes come
-        back together. No permission check, so a caller must not show a user
+        back together. With ``match_email`` False (the install hides emails,
+        ``HIDE_EMAIL``) an email is no match key: neither a whole address nor
+        a local part matches, and an email query returns nothing. No permission check, so a caller must not show a user
         until a record linking them is readable
         (``entity_permissions.readable_person_offsets``).
 
@@ -11040,8 +11239,9 @@ class IGraphDBProvider(ABC):
         :meth:`get_record_query_rows`.
 
         Candidates are the records of ``org_id`` whose ``connectorId`` is in
-        ``connector_ids``, passing the entity-candidate record filter (not
-        deleted, not a placeholder) and ``within`` exactly as
+        ``connector_ids`` that are queryable (live, not a placeholder, not an
+        internal record, whatever their indexing: ``*_queryable_record``) and
+        inside ``within`` exactly as
         ``get_permitted_entity_records`` applies it, and every condition in
         ``pushdown`` (``record_query.pushdown.Pushdown``), where a condition
         only classification satisfies also passes a record not classified
@@ -11078,8 +11278,9 @@ class IGraphDBProvider(ABC):
         within: list[dict[str, list[str]]] | None = None,
         timeout_seconds: float | None = None,
     ) -> "list[CandidateKey]":
-        """One page of the candidate records of ``org_id`` in ``connector_ids`` (the filter of
-        :meth:`get_record_query_candidates`: live, indexed, inside ``within``), newest first. Not an access decision:
+        """One page of the candidate records of ``org_id`` in ``connector_ids`` (the filter of the
+        entity-candidate listing: live, searchable, inside ``within``; unlike :meth:`get_record_query_candidates`, it keeps
+        the search gate), newest first. Not an access decision:
         the caller decides every one with ``check_access``.
 
         The order is the entity candidate order: ``sourceLastModifiedTimestamp``, else ``updatedAtTimestamp``, else 0
@@ -11101,13 +11302,15 @@ class IGraphDBProvider(ABC):
         self,
         org_id: str,
         *,
-        record_ids: list[str],
+        admitted: "AdmittedIds",
         pushdown: "Pushdown",
         timeout_seconds: float | None = None,
     ) -> list[dict[str, Any]]:
-        """The record query rows of ``record_ids`` in ``org_id``, in no
+        """The record query rows of the ``admitted`` ids in ``org_id``, in no
         particular order; an id that is not a live record of the org is left
-        out. The caller has already decided access for every id.
+        out. ``admitted`` is the access check's proof (``entity_permissions.admit``):
+        the method takes no bare ids, so no record fact is read for a record the
+        check has not admitted. A ValueError when ``admitted`` is for another org.
 
         Each row is a dict:
           ``_key``, ``externalRecordId`` (the source's id), ``recordName``,
@@ -11130,9 +11333,9 @@ class IGraphDBProvider(ABC):
           as ``pull_request_state_category`` reads it;
           ``deal``: ``{amount, closeDate, isWon, isClosed}`` from the Deals
           node, or None;
-          ``people``: ``[{role, id, name}]``, one per person edge, ``role``
+          ``people``: ``[{role, id, collection, name, email}]``, one per person edge, ``role``
           the edge's ``edgeType`` and ``id`` the id ``search_entities``
-          returns for that person;
+          returns for that person, ``collection`` ``users`` (a member) or ``person``;
           ``organizations``: ``[{id, name}]`` over ``FOR_ACCOUNT`` and
           ``MENTIONS`` edges;
           ``links``: ``[{id, relation}]`` over record links in either

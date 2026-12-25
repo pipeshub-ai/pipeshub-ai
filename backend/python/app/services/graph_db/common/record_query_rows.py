@@ -11,7 +11,9 @@ from app.modules.retrieval.record_fields import (
     ORGANIZATION_EDGES,
     PERSON_EDGES,
 )
+from app.services.graph_db.common.record_visibility import is_searchable_record
 from app.services.graph_db.taxonomy import TAXONOMY_ENTITY_TYPES
+from app.utils.not_indexed import is_index_pending
 
 if TYPE_CHECKING:
     from app.modules.retrieval.record_query.pushdown import Pushdown
@@ -48,7 +50,7 @@ CLASSIFICATION_UNDECIDED: tuple[str, ...] = CLASSIFICATION_PENDING + CLASSIFICAT
 __all__ = [
     "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "pushed_list_property", "ORGANIZATION_EDGES", "PERSON_EDGES",
     "WALK_EDGES_PER_NODE", "WALK_PARENTS_PER_RECORD", "WALK_RELATION", "CandidateKey", "RecordCandidates", "Seed", "WalkEdge",
-    "bounded_walk", "walk_levels", "with_walked_records", "classification_failed", "classification_pending", "classified_entities", "matches_nothing",
+    "bounded_walk", "walk_levels", "with_walked_records", "classification_failed", "classification_pending", "classified_entities", "has_searchable_text", "matches_nothing", "never_has_text",
     "record_query_seed",
 ]
 
@@ -67,6 +69,18 @@ def classification_pending(row: dict[str, Any]) -> bool:
     """Whether the row's record has not been classified yet."""
     status = row.get("extractionStatus")
     return status is None or status in CLASSIFICATION_PENDING
+
+
+def has_searchable_text(row: dict[str, Any]) -> bool:
+    """Whether search can read the row's record now: indexed, or still holding an indexed copy."""
+    return is_searchable_record(row)
+
+
+def never_has_text(row: dict[str, Any]) -> bool:
+    """A record indexing will not make searchable without someone acting on it: failed, unsupported, empty, off, paused, skipped. A row
+    with no indexing status says nothing either way."""
+    status = row.get("indexingStatus")
+    return status is not None and not is_searchable_record(row) and not is_index_pending(status)
 
 
 def classification_failed(row: dict[str, Any]) -> bool:

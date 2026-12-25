@@ -27,6 +27,7 @@ from app.agents.actions.knowledge_graph.ops.record_query import (
     render,
 )
 from app.models.entities import RecordType
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import engine, extensions
 from app.modules.retrieval.record_query.engine import run_record_query
@@ -129,7 +130,8 @@ class Drive:
         return RecordCandidates([CandidateKey(r["_key"], r["updatedAt"]) for r in rows], walk=walk,
                                 walk_capped=capped)
 
-    async def get_record_query_rows(self, org_id: str, *, record_ids: list[str], **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         return [dict(self.rows[k]) for k in record_ids if k in self.rows]
 
 
@@ -153,6 +155,7 @@ def may_open(monkeypatch: pytest.MonkeyPatch) -> set[str]:
         return frozenset(k for k in keys if k in readable)
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     return readable
 
 
