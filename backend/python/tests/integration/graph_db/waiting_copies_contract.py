@@ -1,0 +1,103 @@
+"""Records waiting for an unfinished record with the same content take its result only while both still hold that content.
+
+The store reads who waits, then writes them. A record can be replaced between the two, and the one they wait for can be
+indexed again after its caller read it. Run against a real store by the test modules beside this one.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
+
+from app.config.constants.arangodb import CollectionNames, Connectors, ProgressStatus
+from app.core.org_context import for_org
+from app.models.entities import Record, RecordType
+from app.services.graph_db.common.record_visibility import is_searchable_record
+
+if TYPE_CHECKING:
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+RECORDS = CollectionNames.RECORDS.value
+COMPLETED = ProgressStatus.COMPLETED.value
+LOG = logging.getLogger("waiting-copies")
+
+
+class World:
+    def __init__(self, provider: IGraphDBProvider) -> None:
+        self.provider = provider
+        self.org = uuid.uuid4().hex[:24]
+        self.made: list[str] = []
+
+    async def record(self, md5: str, status: ProgressStatus, **fields: object) -> str:
+        key = uuid.uuid4().hex
+        record = Record(
+            id=key, org_id=self.org, record_name="file", record_type=RecordType.FILE, external_record_id=key,
+            version=1, origin="CONNECTOR", connector_name=Connectors.GOOGLE_DRIVE, connector_id=f"{self.org}-drive",
+            mime_type="text/plain", md5_hash=md5,
+        )
+        await self.provider.batch_upsert_nodes(
+            [{**record.to_arango_base_record(), "indexingStatus": status.value, **fields}], RECORDS
+        )
+        self.made.append(key)
+        return key
+
+    async def stored(self, key: str) -> dict[str, Any]:
+        return await self.provider.get_document(key, RECORDS, raise_on_error=True)
+
+    async def finish(self, key: str, vrid: str) -> int:
+        with for_org(self.org, job="waiting-copies-test"):
+            return await self.provider.update_queued_duplicates_status(key, COMPLETED, vrid)
+
+    async def clean_up(self) -> None:
+        if self.made:
+            await self.provider.delete_nodes(self.made, RECORDS)
+
+
+async def a_waiting_copy_takes_the_result(world: World) -> None:
+    waiting = await world.record("same", ProgressStatus.QUEUED)
+    finished = await world.record("same", ProgressStatus.COMPLETED, virtualRecordId="v1")
+
+    assert await world.finish(finished, "v1") == 1
+
+    stored = await world.stored(waiting)
+    assert is_searchable_record(stored)
+    assert stored["virtualRecordId"] == "v1"
+
+
+async def a_copy_replaced_before_the_write_keeps_waiting(world: World) -> None:
+    waiting = await world.record("same", ProgressStatus.QUEUED)
+    finished = await world.record("same", ProgressStatus.COMPLETED, virtualRecordId="v1")
+    promote = world.provider._promote_queued_copies
+
+    async def meanwhile(*args: object, **kwargs: object) -> int:
+        assert await world.provider.update_node(waiting, RECORDS, {"md5Checksum": "new"})
+        return await promote(*args, **kwargs)
+
+    with patch.object(world.provider, "_promote_queued_copies", meanwhile):
+        assert await world.finish(finished, "v1") == 0
+
+    assert not is_searchable_record(await world.stored(waiting))
+
+
+async def a_record_indexed_again_hands_over_no_older_result(world: World) -> None:
+    """The copy waits for the new content; the caller still holds the virtual record of the old one."""
+    waiting = await world.record("new", ProgressStatus.QUEUED)
+    for status, vrid in ((ProgressStatus.IN_PROGRESS, "v1"), (ProgressStatus.COMPLETED, "v2")):
+        again = await world.record("new", status, virtualRecordId=vrid)
+
+        assert await world.finish(again, "v1") == 0, status
+
+        assert not is_searchable_record(await world.stored(waiting)), status
+
+
+CASES = (
+    a_waiting_copy_takes_the_result,
+    a_copy_replaced_before_the_write_keeps_waiting,
+    a_record_indexed_again_hands_over_no_older_result,
+)
+
+
+def case_id(case: Any) -> str:  # noqa: ANN401
+    return case.__name__

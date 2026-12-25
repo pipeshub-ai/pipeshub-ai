@@ -201,6 +201,8 @@ on:
       - 'backend/python/tests/integration/graph_db/sync_point_contract.py'
       # What a code edge build reads of its repository (postgres/test_repository_reads.py).
       - 'backend/python/tests/integration/graph_db/repository_reads_contract.py'
+      # Files that wait for one with the same content (graph_db/postgres/test_waiting_copies_pg.py).
+      - 'backend/python/tests/integration/graph_db/waiting_copies_contract.py'
       # The GitLab deleted-item check's state document (postgres/test_gitlab_deletion_state.py) and the compare-and-set it goes through.
       - 'backend/python/tests/integration/graph_db/deletion_state_contract.py'
       - 'backend/python/app/connectors/sources/gitlab/deletion_state.py'
