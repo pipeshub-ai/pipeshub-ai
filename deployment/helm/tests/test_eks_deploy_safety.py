@@ -749,9 +749,53 @@ class OwnClusterDestroy(EksCase):
 
     def test_purge_says_until_when_the_key_can_be_restored(self):
         self.installed(KEY_A)
+        self.state["secrets"][SAVED] = KEY_A
         result = self.destroy("--purge", yes=False, stdin="n\n")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("for 30 days after the first --purge", self.output)
+        self.assertIn("for 30 days", self.output)
+
+    def test_purge_promises_no_time_for_a_key_already_scheduled(self):
+        # Its window may be shorter than 30 days, and may be nearly over.
+        self.installed(KEY_A)
+        self.assert_ok(self.destroy("--discard-unsaved-key"))
+        self.state["secrets"][SAVED] = KEY_A
+        self.state["scheduled"] = [SAVED]
+        result = self.destroy("--purge", yes=False, stdin="n\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("30 days", self.output)
+        self.assertIn("already scheduled for deletion, and this purge does not extend that", self.output)
+        self.assertIn("restore-secret --region us-east-1 --secret-id " + SAVED, self.output)
+
+    def test_purge_says_that_no_copy_of_the_key_is_saved(self):
+        self.installed(KEY_A)
+        result = self.destroy("--purge", yes=False, stdin="n\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("can restore", self.output)
+        self.assertIn("NO copy is saved in Secrets Manager", self.output)
+        self.assert_ok(self.destroy("--purge"))
+        self.assertNotIn("failed (exit", self.output)
+
+    def test_purge_says_that_the_saved_copy_was_not_compared(self):
+        self.installed(KEY_A)
+        self.state["secrets"][SAVED] = KEY_B
+        self.destroy("--purge", yes=False, stdin="n\n")
+        self.assertIn("not compared with the cluster's", self.output)
+
+    def test_purge_does_not_call_an_unreadable_saved_key_missing(self):
+        self.installed(KEY_A)
+        self.state["secrets"][SAVED] = KEY_A
+        self.state["secrets_error"] = True
+        self.assert_ok(self.destroy("--purge"))
+        self.assertNotIn("failed (exit", self.output)
+        self.assertIn("could not look up " + SAVED, self.output)
+
+    def test_purge_promises_no_time_when_the_saved_key_cannot_be_looked_up(self):
+        self.installed(KEY_A)
+        self.assert_ok(self.destroy("--discard-unsaved-key"))
+        self.state["secrets"][SAVED] = KEY_A
+        self.state["secrets_error"] = True
+        self.assertNotEqual(self.destroy("--purge", yes=False, stdin="n\n").returncode, 0)
+        self.assertIn("if its deletion was not scheduled before", self.output)
 
     def test_throttled_describe_cluster_is_not_a_missing_cluster(self):
         self.installed(KEY_A)

@@ -99,6 +99,7 @@ Options:
   --purge                  With --destroy, also delete this cluster's database disks,
                            snapshots, backup vault, saved secret-key, and the
                            default bucket pipeshub-<cluster>-<account>-<region>.
+                           The saved key can be restored for 30 days.
                            A different --bucket is refused. Implies --destroy.
                            The KMS key is kept. Not allowed with --existing-cluster
   -y, --yes                Do not ask for confirmation
@@ -457,8 +458,8 @@ purge_cluster_data() {
   step "Saved secret-key"
   # Backups kept elsewhere may still need this key, so it keeps its recovery window.
   local deleted_on
-  if deleted_on="$(aws secretsmanager describe-secret --secret-id "${CLUSTER}/secret-key" \
-      --query DeletedDate --output text 2>/dev/null)"; then
+  if deleted_on="$(trap - ERR; aws secretsmanager describe-secret --secret-id "${CLUSTER}/secret-key" \
+      --query DeletedDate --output text 2>&1)"; then
     if [[ -n "$deleted_on" && "$deleted_on" != None ]]; then
       note "${CLUSTER}/secret-key is already scheduled for deletion. This purge does not extend the time left to restore it"
     else
@@ -467,8 +468,10 @@ purge_cluster_data() {
     fi
     note "To keep it, for a backup you still have or to deploy ${CLUSTER} again:"
     note "  aws secretsmanager restore-secret --region ${REGION} --secret-id ${CLUSTER}/secret-key"
-  else
+  elif [[ "$deleted_on" == *ResourceNotFoundException* ]]; then
     note "none"
+  else
+    note "could not look up ${CLUSTER}/secret-key, so it was left as it is: ${deleted_on}"
   fi
 
   note "KMS key alias/${CLUSTER}-eks was kept. The next deploy reuses it."
@@ -1041,6 +1044,25 @@ apply_bucket_setting() {
   esac
 }
 
+# What a purge leaves of the secret-key. A deletion that is already scheduled keeps its own date, which is not
+# printed: AWS documents DeletedDate both as that date and as the day of the request.
+purge_key_outlook() {
+  local id="${CLUSTER}/secret-key" deleted_on
+  local lost="Once it is gone, unless a copy below holds it, nothing encrypted with it can be read again"
+  if deleted_on="$(trap - ERR; aws secretsmanager describe-secret --secret-id "$id" \
+      --query DeletedDate --output text 2>&1)"; then
+    if [[ -z "$deleted_on" || "$deleted_on" == None ]]; then
+      echo "the cluster's, and the saved copy ${id}, which Secrets Manager can restore for 30 days. The copy was not compared with the cluster's. ${lost}"
+    else
+      echo "the cluster's. The saved copy ${id} is already scheduled for deletion, and this purge does not extend that. It was not compared with the cluster's. To keep it, restore it now: aws secretsmanager restore-secret --region ${REGION} --secret-id ${id}. ${lost}"
+    fi
+  elif [[ "$deleted_on" == *ResourceNotFoundException* ]]; then
+    echo "the cluster's. NO copy is saved in Secrets Manager. ${lost}. To save it first, answer no and run --destroy without --purge, which says how"
+  else
+    echo "the cluster's, and the saved copy ${id} if there is one: it could not be looked up. Secrets Manager can restore it for 30 days, if its deletion was not scheduled before. ${lost}"
+  fi
+}
+
 list_destroy_targets() {
   local bucket
   bucket="${BUCKET:-$(default_bucket_name)}"
@@ -1057,7 +1079,7 @@ list_destroy_targets() {
   if $PURGE; then
     note "  - database volumes and snapshots of ${CLUSTER}, backup plan ${CLUSTER}-daily and vault ${CLUSTER}"
     note "  - s3://${bucket} with every file and version in it"
-    note "  - secret-key: the saved copy ${CLUSTER}/secret-key and the cluster's. Secrets Manager can restore the saved copy for 30 days after the first --purge. After that, unless a copy below holds it, nothing encrypted with it can be read again"
+    note "  - secret-key: $(purge_key_outlook)"
   fi
   if [[ -z "$DOMAIN" ]]; then
     note "  - no DNS record (pass --domain to remove the one that points at this load balancer)"
