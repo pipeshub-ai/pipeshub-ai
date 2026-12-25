@@ -56,7 +56,6 @@ services:
       MESSAGE_BROKER: redis
       DOC_STORE: mongo
       VECTOR_DB_TYPE: qdrant
-      REDIS_MODE: standalone
       REDIS_DB: '0'
       REDIS_KV_PREFIX: 'pipeshub:kv:'
       REDIS_HOST: pipeshub-redis

@@ -67,7 +67,6 @@
      "REDIS_DB": "0",
      "REDIS_HOST": "pipeshub-redis",
      "REDIS_KV_PREFIX": "pipeshub:kv:",
-     "REDIS_MODE": "standalone",
      "REDIS_PASSWORD": "s3nt-REDIS_PASSWORD",
      "REDIS_PORT": "6379",
      "REDIS_URL": "redis://:s3nt-REDIS_PASSWORD@pipeshub-redis:6379",
