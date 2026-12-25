@@ -373,3 +373,15 @@ async def test_on_a_callers_behalf_the_lookup_is_bounded_by_the_caller_as_the_se
     w.probe.assert_not_awaited()
     kw = w.retrieval._within_caller_access.await_args
     assert kw.args == ({"vr-1": "r-1"}, "u-caller", "org-1") and kw.kwargs == {"record_exact": True}
+
+
+async def test_with_emails_hidden_the_choice_prints_no_address(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
+    """docs/record-query.md, "Person labels": with HIDE_EMAIL a member is named without their email, and the reply does
+    not ask for one, since a member's email is then no match key."""
+    monkeypatch.setenv("HIDE_EMAIL", "true")
+    smith = {"id": "u-s", "fullName": "Alex Smith", "email": "alex@x.io"}
+    brown = {"id": "u-b", "fullName": "Alex Brown", "email": "brown@x.io"}
+    w = world([smith, brown], readable={"u-s": 0, "u-b": 0})
+    out = await resolve_people_args(w.state(), [{"person": "Alex", "roles": ["author"]}])
+    assert out.reply is not None and "- Alex Smith\n" in out.reply + "\n" and "- Alex Brown" in out.reply
+    assert "@" not in out.reply and "with the email" not in out.reply

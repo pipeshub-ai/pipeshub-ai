@@ -1519,7 +1519,9 @@ class KnowledgeGraph:
             "approximate when a limit stopped it). Use it instead of counting search results. Results lead "
             "with the total, then a page of matching records to cite.\n\n"
             "where: conditions that must all hold. Each is one of {\"field\": name, \"in\": [values]}, "
-            "{\"field\": name, \"from\": ..., \"to\": ...} (dates as YYYY-MM-DD, inclusive), "
+            "{\"field\": name, \"from\": ..., \"to\": ...} (dates as YYYY-MM-DD, inclusive, or relative: now, "
+            "today, today-7d, now-24h; past due is {\"field\": \"due\", \"to\": \"today-1d\"}), "
+            "{\"field\": name, \"missing\": true|false}, "
             "{\"person\": {\"role\": role, \"name\": full name, email or \"me\"}}, "
             "{\"organization\": {\"ids\": [...]}}, "
             "{\"linked_to\": {\"ids\": [record ids]}}, {\"entity\": {\"type\": ..., \"id\": ...}}, "
@@ -1528,15 +1530,24 @@ class KnowledgeGraph:
             + "or {\"any_of\": [...]}, {\"all_of\": [...]}, {\"not\": {...}}.\n"
             f"Fields: {_record_field_guide()}.\n{_record_work_guide()}\nRoles: {_record_roles_guide()}.\n"
             "Values are not listed here: pass describe=[field] to get a field's values among the matches; "
-            "describe also takes the name of a field not listed (a custom field such as \"story points\"), "
-            "which finds the attributes of that name in the sources the user can open. "
+            "describe also takes the name of a field not listed (a custom field such as \"story points\"): "
+            "it finds the attributes of that name you can see, each with its key and values. Use the key as "
+            "a field in where, group_by or aggregate (its values match exactly, case included). "
             "A person name matching several people lists them to pick by email. "
             "Get organization and entity ids from search_entities.\n\n"
             "Examples: highest-priority tickets opened in March: where=[{\"field\": \"priority\", \"in\": "
             "[\"HIGHEST\"]}, {\"field\": \"created\", \"from\": \"2026-03-01\", \"to\": \"2026-03-31\"}]. "
             "Won deal value by month: where=[{\"field\": \"deal_outcome\", \"in\": [\"WON\"]}], "
             "aggregate={\"op\": \"sum\", \"field\": \"amount\"}, group_by={\"month\": \"close_date\"}.\n\n"
-            "A record that does not carry a field is reported as not counted, never as a non-match."
+            "A record that does not carry a field is reported as not counted, never as a non-match.\n\n"
+            "text: the words no field covers. A word goes in where only if it names a field and value, a person, an "
+            "organisation, a container, a date window on the field meant, or a record type; topics, symptoms and wording go "
+            "in text.about, and exact strings the user typed (quoted text, error codes, ids) in text.phrases. Never drop a "
+            "word or use a neighbouring field; never also call search for the same question. The filter alone decides the "
+            "total and groups: about ranks the matches, each phrase gets its own count. Both read only each record's own "
+            "body text, not titles, comments or linked records. Open P1 bugs about checkout latency: "
+            "where=[{\"field\": \"priority\", \"in\": [\"HIGHEST\"]}, {\"field\": \"item_type\", \"in\": [\"BUG\"]}], "
+            "text={\"about\": \"checkout latency\"}."
         ),
         parameters=[
             ToolParameter(
@@ -1584,6 +1595,14 @@ class KnowledgeGraph:
                 name="cursor", type=ParameterType.STRING, required=False,
                 description="Cursor from the previous page's output, copied exactly. Omit for the first page.",
             ),
+            ToolParameter(
+                name="text", type=ParameterType.OBJECT, required=False,
+                description='{"about": topic or wording to rank by, "phrases": [exact strings the user typed, up to 5]}.',
+                properties={
+                    "about": {"type": "string"},
+                    "phrases": {"type": "array", "items": {"type": "string"}},
+                },
+            ),
         ],
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda args: "Queried records",
@@ -1599,12 +1618,13 @@ class KnowledgeGraph:
         limit: int | None = None,
         sort: str | None = None,
         cursor: str | None = None,
+        text: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
         """Exact record query — calls ops/record_query.py."""
         from .ops.record_query import execute_find_records
         return await execute_find_records(
             self.state, where=where, aggregate=aggregate, group_by=group_by, describe=describe,
-            top=top, limit=limit, sort=sort, cursor=cursor,
+            top=top, limit=limit, sort=sort, cursor=cursor, text=text,
         )
 
     @tool(

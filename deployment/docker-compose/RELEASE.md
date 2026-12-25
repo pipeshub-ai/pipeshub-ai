@@ -29,9 +29,14 @@ ones the file already records (`python -m db.released_heads --check` exits 0); o
 that adds a migration runs the writer above first. Then tag the commit that holds it:
 
 ```bash
-git tag v0.7.1
-git push origin v0.7.1
+# Creates the tag and the GitHub release together, with the release notes (their
+# Deployment changes section is below). --latest=false keeps the installer and
+# the update notice on the previous release while the images are being built.
+gh release create v0.7.1 --target <commit> --title v0.7.1 --notes-file notes.md --latest=false
 ```
+
+When the run has succeeded, `gh release edit v0.7.1 --latest`. A pre-release
+takes `--prerelease` instead of `--latest=false` and is never made latest.
 
 The `Release — build, publish, verify` workflow
 then does five things in order, stops at the first failure, and promotes
@@ -95,6 +100,110 @@ not on Docker Hub yet, and leaves `latest` and `slim` alone, so one run is
 enough to give someone a build to try. Useful before a risky release, and for
 checking the pipeline itself after changing it.
 
+## The Helm chart version
+
+`version` and `appVersion` in `deployment/helm/pipeshub-ai/Chart.yaml` are
+always the PipesHub version, release candidates included. **Release — prepare**
+sets both in the same pull request as the migration heads (by hand, edit the two
+lines), and a tag whose chart says otherwise stops at the preflight, before any
+build. So a change to the chart alone ships as a patch release.
+
+Between merging that pull request and publishing the release, the chart on that
+branch names an image that does not exist yet: tag soon. To install from the
+branch in that time, set `image.tag` and `config.sandboxDockerImage` to the last
+release's images, or use the last release's published chart.
+
+## Release notes: Deployment changes
+
+The GitHub release for the tag has a section headed `Deployment changes`
+before the workflow runs. It tells whoever upgrades what they have to
+do:
+
+- settings (environment variables, chart values) added or removed
+- store upgrades
+- migrations
+- downtime
+- rollback limits
+
+Write `None` when there is nothing; the section may not be left out, empty or a
+placeholder (`TODO`, a rule line, a comment). A
+stable release stops at the preflight without it (also when the release is still
+a draft, which the workflow cannot read). A pre-release or a rehearsal only
+warns.
+
+## What a release publishes
+
+| What | Where |
+|------|-------|
+| App, `-slim`, sandbox and migrate images | `pipeshubai/pipeshub-ai`, `pipeshub-sandbox`, `pipeshub-migrate`: `<version>`, `<version>-slim`, and `latest`, `slim` |
+| PostgreSQL image | `pipeshubai/postgres:<17 or 18>-<PG_IMAGE_REV>`. A published revision is never moved; changed sources need a new revision (`postgres/image-rev.txt`) |
+| The same tags on GHCR | `ghcr.io/pipeshub-ai/{pipeshub-ai,pipeshub-sandbox,pipeshub-migrate,postgres}`, same digests and signatures |
+| Helm chart | `oci://ghcr.io/pipeshub-ai/charts/pipeshub-ai`, chart version and `appVersion` both `<version>`. A published version is never replaced: a chart change ships as a new release. It is published only when signing is on |
+| Offline bundle, per architecture | Release assets: every image of a default install, the Compose files with `install.sh`, `SHA256SUMS` and the signed manifest |
+
+A stable release is refused before anything is built unless it runs from its
+own tag, `RELEASE_SIGNING` is set, the `release-signing` environment has a
+required reviewer, and the release notes have their Deployment changes section.
+Every run that signs, pre-releases included, must run from the tag
+`v<version>` and needs a tag ruleset restricting `v*` tags
+(`docs/agent-harness-v2/RELEASE-CHECKLIST.md`). A manual run without
+**promote** of a stable version leaves the release's assets alone.
+
+Also before anything is built, the chart is packaged and rendered, the other
+images it and the offline bundle name must be readable without signing in, and a
+chart version already published must hold the same content. The chart is
+published only when every image a default install of it names can be read.
+
+If the registry does not say whether the chart version exists, the preflight
+warns and the publish step stops without pushing. GHCR can answer `DENIED` for a
+package that does not exist yet. Then push any placeholder chart version to
+`oci://ghcr.io/pipeshub-ai/charts` once by hand, give this repository write
+access in the package's settings, and re-run the failed job.
+
+Verify, scan and sign take each image by the digest its build produced, and
+`latest` and `slim` move only onto digests the run signed. A PostgreSQL revision
+tag is published only by a run that signs. A run that finds its revision already
+published releases that image only with this workflow's signature and build
+provenance from a release tag; it does not sign or attest it again. If the check
+fails, find out who pushed the tag, then bump `PG_IMAGE_REV`.
+
+Releases of this repository are signed keyless only, and the preflight refuses
+`RELEASE_SIGNING=key`: installers already released verify keyless. Switching would
+need one release signed both ways, whose installer knows both.
+
+The GHCR copies, the chart, the digest list and the offline bundle are published
+only when every release tag holds the digest the run signed. A repeated
+pre-release run without **promote** leaves existing tags as they are, so it
+publishes none of them and says so in a warning. To repair one of these after a
+failure, **Re-run failed jobs**.
+
+A rehearsal from a branch signs nothing and uses the unprotected environment
+`release-rehearsal`. To rehearse signing, release a candidate from its own tag
+(`gh release create v0.7.1-rc.1 --prerelease ...`); the reviewers approve it and
+the `v*` tag rule stays as it is.
+
+The app candidate must carry the release's `org.opencontainers.image.version`
+label and, in `ai.pipeshub.capabilities`, everything the chart's default
+`image.capabilities` lists.
+
+Each image is scanned on both architectures. PostgreSQL and migrate are also
+started and migrated on both (`tests/store_images_smoke.sh`).
+
+```bash
+helm pull oci://ghcr.io/pipeshub-ai/charts/pipeshub-ai --version <version>
+cosign verify ghcr.io/pipeshub-ai/charts/pipeshub-ai:<version> \
+  --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Before unpacking an offline bundle's deploy archive on a host (the installer is inside it), follow
+[the air-gapped install guide](../../docs/agent-harness-v2/guides/air-gapped-install.md#docker-compose): it checks the
+trusted root against a value published outside the bundle, then the manifest's signature, then the archive. Read it on
+github.com, not from a copy that came with the bundle.
+
+The bundle's third-party images are pulled by the digests in `deployment/release-bundle/docker-compose.yml`, which
+Dependabot moves. A tag changed in `docker-compose.yml` is changed there too.
+
 ## What the gates actually check
 
 Verification runs on both architectures the build publishes. Docker resolves a
@@ -143,12 +252,12 @@ semver tag has been published, which is why it is not set by default.
 
 ## When a gate fails
 
-The release is not published. `:latest` still points at the previous image, and
-users are unaffected. Diagnostics — container logs and the health payload — are
+Unless it failed after **Publish release tags** (below), the release is not
+published: `:latest` still points at the previous image, and users are unaffected. Diagnostics — container logs and the health payload — are
 attached to the run as artifacts.
 
 Fix forward and tag again: delete the failed tag on both sides first
-(`git push --delete origin v0.7.1 && git tag -d v0.7.1`) and tag the corrected
+(`gh release delete v0.7.1 --cleanup-tag`, then `git tag -d v0.7.1`) and tag the corrected
 commit, or use the next patch version. There is nothing else to clean
 up: candidate tags are removed on success and are harmless if left behind,
 since nothing references them.
@@ -170,6 +279,8 @@ What to do instead depends on the failure:
 | A runner that shut down, a registry or network timeout, before **Publish release tags** | **Re-run failed jobs** on the run. Nothing was published, so a re-run is safe |
 | **Publish release tags**, partway | A tag push publishes with promote, which overwrites: **Re-run failed jobs**, unless a newer release has published since (a re-run would move `:latest` and `:slim` back to this one): then fix forward with the next patch version. A manual run of a prerelease without promote stops at the partial set it left: delete those tags on Docker Hub and re-run it, or run it again with **promote** from the release tag (**Use workflow from**: `v<version>`), not a branch, since only a run from a tag signs the images |
 | Verify, Security, Scan | A real problem in the release: fix forward and tag again, as above |
+| Preflight: `Chart.yaml does not match this release` | Run **Release — prepare** for the version, merge its pull request, delete the failed tag on both sides and tag the merge commit |
+| After **Publish release tags**: the GHCR copies, the chart, the digest list or the offline bundle | `:latest` has already moved, so the images are released. **Re-run failed jobs**, which repairs each of these. Do not delete the tag and tag again: a chart version already pushed cannot be replaced with other content, and a chart pushed before its signing failed stays public and unsigned until the re-run signs it |
 
 A release that already went out with hand-pushed images is repaired by
 publishing the next patch version through this workflow, which moves `:latest`
@@ -226,10 +337,25 @@ PROBE_URL=https://pipeshub.example.com bash deployment/docker-compose/tests/heal
 | `PIPESHUB_PROBE_URL` | Variables | The deployment to probe; the probe skips if unset |
 | `PIPESHUB_PROBE_TOKEN` | Secrets | Only if health needs auth |
 
-The base images (`pipeshubai/pipeshub-ai-base:python-deps`, `:python-deps-slim`,
-`:runtime`) are still built deliberately rather than on every release — see the
-header of `Dockerfile.base`. The release workflow pulls them and fails clearly if
-they are missing, rather than silently rebuilding a forty-minute layer.
+Signing needs the `release-signing` environment and the `RELEASE_SIGNING`
+variable (`docs/agent-harness-v2/RELEASE-CHECKLIST.md`). The GHCR packages
+(`pipeshub-ai`, `pipeshub-sandbox`, `pipeshub-migrate`, `postgres`,
+`charts/pipeshub-ai`, `pipeshub-ai-base`) must be public.
+
+Never rename the repository or `release-publish.yml`, and never move the signing step
+into a called workflow, on their own. Installers already released check that a
+signature comes from exactly that workflow, and would refuse every later release.
+First ship a release whose installer also accepts the new name. The same holds for
+`deployment/docker-compose/sigstore-trusted-root.json`: released installers carry a
+copy, so ship a new root before Sigstore retires the old one.
+
+The base images are not rebuilt on every release. A release builds from the
+digests in `contracts/supply-chain/release-bases.json`, and CI builds on the same
+digests. The **Base images** workflow rebuilds them weekly and opens a pull request
+that moves the digests. Close and reopen it, so its checks start, then add the
+label `ci:full`: without it no image is built on the new bases and the pull
+request shows green anyway. Merge it to give the next release current OS
+packages.
 
 ## Testing the tooling itself
 

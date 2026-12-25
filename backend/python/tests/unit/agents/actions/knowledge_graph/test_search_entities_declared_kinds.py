@@ -78,7 +78,9 @@ def _provider(rows: list[dict[str, Any]], *, open_groups: frozenset[str] = froze
     provider.get_knowledge_hub_access_v3 = AsyncMock(return_value={})
 
     async def check_access(user_key: str, org_id: str, *, node_ids=(), **_: object) -> AccessCheck:
-        return AccessCheck(node_ids=frozenset(n for n in node_ids if n in open_groups), node_ids_in_scope=frozenset())
+        # The kind hits are records the search admitted; containers are admitted only when open.
+        return AccessCheck(node_ids=frozenset(n for n in node_ids if n in open_groups or not n.startswith("grp-")),
+                           node_ids_in_scope=frozenset())
 
     provider.check_access = AsyncMock(side_effect=check_access)
     provider.get_nodes_by_field_in = AsyncMock(side_effect=lambda collection, field, ids, **k: [
@@ -152,7 +154,7 @@ async def test_hits_of_one_name_carry_the_details_that_tell_them_apart(permissio
     }
     assert "lead" not in second and second["status"] == "New"
     provider.get_record_query_rows.assert_awaited_once()
-    assert provider.get_record_query_rows.call_args.kwargs["record_ids"] == ["inc-1", "inc-2"]
+    assert provider.get_record_query_rows.call_args.kwargs["admitted"].ids == ("inc-1", "inc-2")
 
 
 async def test_a_row_with_project_fields_gives_its_health_and_lead_name(permission_layer: AsyncMock) -> None:
