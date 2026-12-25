@@ -4,6 +4,10 @@ import { setConversationRepository } from '../../../../src/libs/repositories/con
 import { rowWithoutRecords } from '../../../../src/libs/repositories/conversation/record-redaction';
 import { stripMessageForCopy } from '../../../../src/modules/enterprise_search/utils/fork-conversation';
 import {
+  conversationExtensions,
+  useConversationExtensions,
+} from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
+import {
   ANSWER_LOST,
   ANSWER_UNCONFIRMED,
   newReadable,
@@ -107,6 +111,43 @@ describe("the answers an asker's own failed run keeps", () => {
   it('a list that is not complete, or cannot be read, leaves it unconfirmed', async () => {
     for (const sourcesRead of [{ recordIds: ['r-1'], complete: false }, 'x'])
       withheld(await own(row({ sourcesRead }), settled(['r-1'])), ANSWER_UNCONFIRMED, "couldn't check your access");
+  });
+
+  describe('on a row that comes without what its run read', () => {
+    const bare = (): Row => {
+      const { sourcesRead: _read, ...rest } = row();
+      return rest as Row;
+    };
+    const readsOfRows = sinon.stub();
+    let before: ReturnType<typeof conversationExtensions>;
+    beforeEach(() => {
+      readsOfRows.reset();
+      readsOfRows.resolves(new Map([['a2', { recordIds: ['r-1', 'r-2'], complete: true }]]));
+      before = conversationExtensions();
+      useConversationExtensions({ ...before, views: { ...before.views, readsOfRows } });
+    });
+    afterEach(() => useConversationExtensions(before));
+
+    it("the edition is asked for it, in the asker's organization, and it never leaves with the row", async () => {
+      const lost = await own(bare(), settled(['r-1'], ['r-2']));
+      withheld(lost, ANSWER_LOST, LOST.content);
+      expect(lost).to.not.have.property('sourcesRead');
+      const kept = await own(bare(), settled(['r-1', 'r-2']));
+      expect(texts(kept)[0]).to.equal('Carol earns 185k.');
+      expect(kept).to.not.have.property('sourcesRead');
+      sinon.assert.alwaysCalledWithExactly(readsOfRows, ORG, ['a2']);
+    });
+
+    it('a failure to answer fails the check', async () => {
+      readsOfRows.rejects(new Error('store down'));
+      expect(await own(bare(), settled(['r-1', 'r-2'])).then(() => false, () => true)).to.equal(true);
+    });
+
+    it('it is asked for no other row', async () => {
+      await own(row(), settled(['r-1', 'r-2']));
+      await own({ ...bare(), parts: [{ type: 'text', content: FAILED, isFinal: true }] }, settled([]));
+      sinon.assert.notCalled(readsOfRows);
+    });
   });
 
   it('a run that read no record has none to lose', async () => {

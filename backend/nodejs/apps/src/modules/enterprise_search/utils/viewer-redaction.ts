@@ -1255,6 +1255,26 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       : undefined;
   };
 
+  const keptAsk = checked
+    .filter(
+      (m) =>
+        !('sourcesRead' in m) &&
+        m._id != null &&
+        (m.parts ?? []).some(isKeptAnswer),
+    )
+    .map((m) => String(m._id));
+  const keptReads =
+    keptAsk.length === 0
+      ? undefined
+      : await conversationExtensions().views.readsOfRows?.(
+          viewer.orgId,
+          keptAsk,
+        );
+  /** A row with what its run read, where only the store holds it. */
+  const withReads = (m: M): M => {
+    const sourcesRead = keptReads?.get(String(m._id));
+    return sourcesRead === undefined ? m : { ...m, sourcesRead };
+  };
   // What a row's run read, cited or not: its text may state any of it (`SourcesRead`).
   const readBy = (m: M): { ids: string[]; unknown: boolean } => {
     const stored = (m as { sourcesRead?: unknown }).sourcesRead;
@@ -1278,7 +1298,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // An answer's text a redaction emptied has nothing to judge, and a row judged whole already is.
   const keptReadOf = (m: M): { ids: string[]; unknown: boolean } =>
     !judgedWhole(m) && (m.parts ?? []).some(isKeptAnswer)
-      ? readBy(m)
+      ? readBy(withReads(m))
       : { ids: [], unknown: false };
 
   // A deleted record whose redaction finished everywhere removed the answer that used it (`sourceRemoved`): that is
@@ -1482,7 +1502,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     // The label's own check decides such an answer for a model's history (`agentReadsCount`).
     if (byLabel !== undefined)
       return opts.agentReadsCount === true ? undefined : byLabel;
-    const read = readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
+    const read = readAsAgent(
+      (withReads(m) as { sourcesRead?: unknown }).sourcesRead,
+    );
     return read && new Set([...read].filter((id) => !brought.has(id)));
   };
   // An answer that says nothing of where it came from. A bare error is the product's own words.
