@@ -385,7 +385,7 @@ def measure(pg: tuple[str, int], old: Path, new: Path, shape: str, load: str, n:
            "window_s": round(max((d for d, _ in sampler.sessions.done().values()), default=0.0), 3),
            "ae20_window_s": round(max((d for d, _ in sampler.ae20.done().values()), default=0.0), 3),
            "samples": sampler.count, "max_sample_gap_s": round(sampler.max_gap, 3),
-           "holds": table_holds(sampler.locks.done(), tables)[:40],
+           "holds": table_holds(sampler.locks.done(), tables),
            "probes": {p.name: p.summary(t0, t1) for p in probes}, "loads": {lp.name: lp.summary(t0, t1) for lp in loads},
            "migrate_lines": [x for x in out.splitlines() if any(w in x.lower() for w in ("retry", "deadlock", "lock", "fail", "error"))][:10]}
     if r.returncode:
@@ -406,7 +406,8 @@ def report(header: list[str], results: list[dict], rules: list[dict], top: int =
                       f"migrate exit codes {[r['rc'] for r in rs]}; wall {_span([r['wall_s'] for r in rs])} s; "
                       f"window {_span([r['window_s'] for r in rs])} s (one upgrade session holding a writer-blocking lock without a break); "
                       f"AccessExclusive on 20+ tables {_span([r['ae20_window_s'] for r in rs])} s; "
-                      f"widest sample gap {max(r['max_sample_gap_s'] for r in rs):.3f} s", "",
+                      f"widest sample gap {max(r['max_sample_gap_s'] for r in rs):.3f} s; tables held over {LIMIT_S} s per run "
+                      f"{[len({h['table'] for h in r['holds'] if h['hold_s'] > LIMIT_S}) for r in rs]}", "",
                       "| session | worst stall s | ops over 3 s | errors |", "|---|---|---|---|"]
             for name in dict.fromkeys(k for r in rs for k in (*r["probes"], *r["loads"])):
                 ps = [p for r in rs for p in (r["probes"].get(name), r["loads"].get(name)) if p]
