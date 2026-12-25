@@ -61,6 +61,8 @@ describe('CIT-3: recording the verifier results', () => {
     const reads = [row(1, new Date('2026-12-24T10:00:00.000Z')), row(2, new Date('2026-12-24T10:00:00.250Z'))];
     let writes = 0;
     const writer: CitationVerificationWriter = {
+      listVerifications: async () => [],
+      deleteVerifications: async () => 0,
       getVerifications: async () => new Map([['c1', reads.shift()!]]),
       recordVerification: async () => {
         writes += 1;
@@ -76,6 +78,8 @@ describe('CIT-3: recording the verifier results', () => {
     // A store that writes only on the version it is given, as the Mongo and PostgreSQL writers do.
     let row = unverified('c1', 'on_event');
     const writer: CitationVerificationWriter = {
+      listVerifications: async () => [],
+      deleteVerifications: async () => 0,
       getVerifications: async () => new Map(row.version ? [['c1', row]] : []),
       recordVerification: async (_o, r, read) => {
         if (read.version !== row.version || read.verifiedRevision !== row.verifiedRevision) return false;
@@ -95,6 +99,8 @@ describe('CIT-3: recording the verifier results', () => {
   it('a decisive result still lands when only a failed read moved the row since its check started', async () => {
     let row = unverified('c1', 'on_event');
     const writer: CitationVerificationWriter = {
+      listVerifications: async () => [],
+      deleteVerifications: async () => 0,
       getVerifications: async () => new Map(row.version ? [['c1', row]] : []),
       recordVerification: async (_o, r, read) => {
         if (read.version !== row.version) return false;

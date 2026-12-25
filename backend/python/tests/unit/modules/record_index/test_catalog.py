@@ -84,6 +84,16 @@ def test_a_pack_attribute_is_seen_by_whoever_reads_any_source() -> None:
     assert [m.definition.key for m in catalog.search("matter phase", ["jira-1"])] == ["*/matter_phase"]
 
 
+
+def test_an_org_attribute_is_seen_like_a_pack_attribute_and_hidden_when_it_fails_closed() -> None:
+    catalog = AttributeCatalog("org")
+    catalog.add([AttributeDefinition(key="@org/region", label="Region", type=AttributeType.KEYWORD, connector_name="",
+                                     connector_id="@org", origin="org"),
+                 AttributeDefinition(key="@org/salary", label="Salary", type=AttributeType.KEYWORD, connector_name="",
+                                     connector_id="@org", origin="org", row_only=True)])
+    assert [d.key for d in catalog.visible(["jira-1"])] == ["@org/region"]
+    assert [m.definition.key for m in catalog.search("region", ["jira-1"])] == ["@org/region"]
+
 def test_an_empty_or_unmatched_lookup_finds_nothing() -> None:
     catalog = AttributeCatalog("org")
     catalog.add([_definition("jira-1", "c1", "Story points")])

@@ -3,6 +3,9 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: {{ include "pipeshub-ai.fullname" . }}
+  annotations:
+    # `helm uninstall` leaves the uploaded files.
+    helm.sh/resource-policy: keep
   labels:
     {{- include "pipeshub-ai.labels" . | nindent 4 }}
 spec:

@@ -36,7 +36,8 @@ import type { RecordDetailsResponse } from '@/knowledge-base/types';
 import type { PreviewCitation } from '@/app/components/file-preview/types';
 import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
 import type { AgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
-import type { ProjectSummary } from './project-types';
+import { isHiddenSource, type ProjectSummary } from './project-types';
+import { hasAnyFilter, openSources } from './utils/tree-selection';
 import type { ProjectConversationSection } from './project-api';
 import type { AgentGates } from '@/app/(main)/agents/agent-gates';
 import type { AgentChatUnusableMcpServer } from '@/app/(main)/agents/api';
@@ -452,6 +453,12 @@ function createDefaultSlot(convId: string | null): ChatSlot {
   };
 }
 
+/** The slots once the open chat is left: its failed regenerate was read there, so it is not said again on the way back. */
+function leftSlots({ slots, activeSlotId }: Pick<ChatState, 'slots' | 'activeSlotId'>): ChatState['slots'] {
+  const left = activeSlotId ? slots[activeSlotId] : undefined;
+  return activeSlotId && left?.regenerateFailure ? { ...slots, [activeSlotId]: { ...left, regenerateFailure: null } } : slots;
+}
+
 /** Whose saved unread chats are in memory; null until the first hydrate. */
 let unreadOwnerId: string | null = null;
 
@@ -672,6 +679,8 @@ interface ChatState {
    * loaded.
    */
   projectKnowledgeScopeRestoredFor: string | null;
+  /** Whether that scope is known to be narrowed, also when it is all of the project's sources the person can open. */
+  projectKnowledgeScopeRestoredNarrowed: boolean;
   /** Per-turn narrowing of `projectScope.toolCatalogFullNames`; `null` = all project tools. */
   projectStreamTools: string[] | null;
 
@@ -944,12 +953,13 @@ interface ChatState {
   setProjectKnowledgeScope: (scope: ChatKnowledgeFilters | null) => void;
   /**
    * A reopened project conversation's last scope, or what the project page's composer had narrowed (`tools` too);
-   * survives that project's first `setProjectScope`.
+   * survives that project's first `setProjectScope`. `narrowed`: it is known to be a narrowing of the project's sources.
    */
   restoreProjectKnowledgeScope: (
     projectId: string,
     scope: ChatKnowledgeFilters | null,
-    tools?: string[] | null
+    tools?: string[] | null,
+    narrowed?: boolean
   ) => void;
   setProjectStreamTools: (tools: string[] | null) => void;
   setAgentContextDisplayName: (name: string | null) => void;
@@ -1282,6 +1292,7 @@ const initialState = {
   projectScope: null as ProjectChatScope | null,
   projectKnowledgeScope: null as ChatKnowledgeFilters | null,
   projectKnowledgeScopeRestoredFor: null as string | null,
+  projectKnowledgeScopeRestoredNarrowed: false,
   projectStreamTools: null as string[] | null,
 
   regenTargetMessageId: null as string | null,
@@ -1409,7 +1420,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setTemporaryChat: (slotId, value) => {
     const slot = get().slots[slotId];
-    if (!slot || slot.messages.length > 0 || slot.isStreaming) return;
+    if (!slot || slot.messages.length > 0 || slot.isStreaming || slot.sendPending) return;
     get().updateSlot(slotId, { isTemporaryChat: value });
   },
 
@@ -1446,7 +1457,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         activeSlotId: slotId,
         onlyMeChatIn: null,
         slots: {
-          ...state.slots,
+          ...(state.activeSlotId === slotId ? state.slots : leftSlots(state)),
           [slotId]: { ...existing, lastAccessedAt: Date.now() },
         },
         // Opening a chat is what reads it, whichever sidebar row the user used.
@@ -1518,6 +1529,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     for (const [slotId, slot] of Object.entries(slots)) {
       if (slot.convId !== convId) continue;
       if (chatExtension.slot.isRetired(slot)) continue;
+      // It stays only until a waiting Stop is sent; opened again, the chat is asked for anew.
+      if (slot.temporaryChatDeleted) continue;
       if (opts === undefined) {
         return { slotId, slot };
       }
@@ -1534,7 +1547,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setPendingCodingEngine: (choice) => set({ pendingCodingEngine: choice }),
 
   // Leaving for another new chat lets a held `/engine` choice go with the chat it was made in.
-  clearActiveSlot: () => set({ activeSlotId: null, pendingCodingEngine: null, onlyMeChatIn: null }),
+  clearActiveSlot: () =>
+    set((state) => ({ slots: leftSlots(state), activeSlotId: null, pendingCodingEngine: null, onlyMeChatIn: null })),
 
   askAddressAgain: (convId) => set((state) => ({ addressAsk: { convId, n: (state.addressAsk?.n ?? 0) + 1 } })),
 
@@ -1877,27 +1891,43 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const restored = state.projectKnowledgeScopeRestoredFor === scope.projectId;
       let projectKnowledgeScope: ChatKnowledgeFilters | null = null;
       let projectStreamTools: string[] | null = null;
-      const narrowedBelowApps =
-        Boolean(state.projectKnowledgeScope?.recordGroups?.length) ||
-        Boolean(state.projectKnowledgeScope?.records?.length);
-      const knowledgeUnchanged =
-        sameProject && sameKnowledgeFilters(state.projectScope!.knowledgeDefaults, scope.knowledgeDefaults);
-      if (restored && state.projectKnowledgeScope) {
-        // The server bounds the nodes to the project; a scope equal to the project's own is no narrowing.
-        projectKnowledgeScope = sameKnowledgeFilters(state.projectKnowledgeScope, scope.knowledgeDefaults)
-          ? null
-          : state.projectKnowledgeScope;
-      } else if (sameProject && state.projectKnowledgeScope && narrowedBelowApps) {
-        // Folders and records may sit under a source the project dropped; the server
-        // bounds them otherwise, so only a changed project scope starts again.
-        projectKnowledgeScope = knowledgeUnchanged ? state.projectKnowledgeScope : null;
-      } else if (sameProject && state.projectKnowledgeScope) {
-        const apps = new Set(scope.knowledgeDefaults.apps);
-        const kb = new Set(scope.knowledgeDefaults.kb);
-        projectKnowledgeScope = {
-          apps: state.projectKnowledgeScope.apps.filter((id) => apps.has(id)),
-          kb: state.projectKnowledgeScope.kb.filter((id) => kb.has(id)),
-        };
+      const defaults = scope.knowledgeDefaults;
+      const pick = state.projectKnowledgeScope;
+      const openPick = pick && openSources(pick);
+      const narrowedBelowApps = Boolean(openPick?.recordGroups?.length) || Boolean(openPick?.records?.length);
+      // The stand-ins of the sources the person can't open: a selection keeps only those the project still sends.
+      const standInsOf = (filters: ChatKnowledgeFilters) => (filters.records ?? []).filter(isHiddenSource);
+      const standIns = new Set(standInsOf(defaults));
+      if (restored && pick && openPick) {
+        // The server bounds the nodes to the project; a scope equal to the project's own is no narrowing. A question
+        // is stored without stand-ins, so they say nothing; every source off stays off, also when all are closed. One
+        // known to be narrowed stays so: a source taken off that the person can't open is not in the project's own here.
+        const whole =
+          !state.projectKnowledgeScopeRestoredNarrowed &&
+          sameKnowledgeFilters(openPick, openSources(defaults)) && (hasAnyFilter(openPick) || !hasAnyFilter(defaults));
+        projectKnowledgeScope = whole ? null : pick;
+      } else if (sameProject && pick) {
+        const before = state.projectScope!.knowledgeDefaults;
+        const standInsBefore = standInsOf(before);
+        const standInsChanged =
+          standInsBefore.length !== standIns.size || standInsBefore.some((id) => !standIns.has(id));
+        const keptStandIns = standInsOf(pick).filter((id) => standIns.has(id));
+        if (standInsChanged) {
+          // Which sources can be opened changed (or could not be checked), not the project: what was taken off stays off.
+          projectKnowledgeScope = { ...pick, records: [...(openPick?.records ?? []), ...keptStandIns] };
+        } else if (narrowedBelowApps) {
+          // Folders and records may sit under a source the project dropped; the server
+          // bounds them otherwise, so only a changed project scope starts again.
+          projectKnowledgeScope = sameKnowledgeFilters(before, defaults) ? pick : null;
+        } else {
+          const apps = new Set(defaults.apps);
+          const kb = new Set(defaults.kb);
+          projectKnowledgeScope = {
+            apps: pick.apps.filter((id) => apps.has(id)),
+            kb: pick.kb.filter((id) => kb.has(id)),
+            ...(keptStandIns.length ? { records: keptStandIns } : {}),
+          };
+        }
       }
       if ((sameProject || restored) && state.projectStreamTools) {
         const catalog = new Set(scope.toolCatalogFullNames);
@@ -1917,12 +1947,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setProjectKnowledgeScope: (scope) => set({ projectKnowledgeScope: scope }),
 
-  restoreProjectKnowledgeScope: (projectId, scope, tools) =>
+  restoreProjectKnowledgeScope: (projectId, scope, tools, narrowed = false) =>
     set((state) => {
       const loaded = state.projectScope?.projectId === projectId;
       return {
         projectKnowledgeScope: scope,
         projectKnowledgeScopeRestoredFor: loaded ? null : projectId,
+        projectKnowledgeScopeRestoredNarrowed: narrowed,
         // Unsaid, this project's stay, loaded or handed over ahead of it; another project's never carry over.
         projectStreamTools:
           tools !== undefined

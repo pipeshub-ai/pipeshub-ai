@@ -153,6 +153,14 @@ run shell "eks install profile tests" \
   'exists deployment/helm/tests/aws_install_profile_test.sh' \
   bash deployment/helm/tests/aws_install_profile_test.sh
 
+run shell "kind setup keeps data tests" \
+  'exists deployment/helm/tests/kind_setup_data_test.sh' \
+  bash deployment/helm/tests/kind_setup_data_test.sh
+
+run shell "eks deploy safety tests" \
+  'exists deployment/helm/tests/test_eks_deploy_safety.py' \
+  python3 -m unittest discover -s deployment/helm/tests -p test_eks_deploy_safety.py
+
 run shell "release tooling tests" \
   'exists deployment/docker-compose/tests/release_tooling_test.sh' \
   bash deployment/docker-compose/tests/release_tooling_test.sh

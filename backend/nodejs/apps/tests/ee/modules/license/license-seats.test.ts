@@ -543,7 +543,7 @@ describe('licence seat limit', () => {
       const next = sinon.stub();
       sinon.stub(getOrgRepository(), 'getLive').resolves(null);
       const users = controller();
-      sinon.stub(users as never, 'sendInviteMail').resolves(500 as never);
+      sinon.stub(users as unknown as { sendInviteMail: () => Promise<number> }, 'sendInviteMail').resolves(500);
       await users.addManyUsers(
         {
           user: { userId: 'u1', orgId: ORG, fullName: 'Admin' },
@@ -587,10 +587,15 @@ describe('licence seat limit', () => {
             rows
               .filter((u) => u.email === email && u.isDeleted)
               .map((u) => u._id),
-          deleteRemoved: async (_org: string, id: string) => {
-            const before = rows.length;
-            rows = rows.filter((u) => !(u._id === id && u.isDeleted));
-            return rows.length < before;
+          releaseRemovedAddress: async (
+            _org: string,
+            id: string,
+            _email: string,
+            to: string,
+          ) => {
+            const found = rows.find((u) => u._id === id && u.isDeleted);
+            if (found) found.email = to;
+            return found ?? null;
           },
         });
         setIdentityPort({
