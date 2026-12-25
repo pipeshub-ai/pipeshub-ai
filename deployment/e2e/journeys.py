@@ -976,8 +976,11 @@ STARTED_ELSEWHERE = {"scheduled.cron": start_scheduled, "scheduled.webhook": sta
 # A resume journey's run first stops for the person (RESUME_FIRST), then goes on with the probe's own script: after an
 # approved card the script is the same turn's; after a question it is the person's answer, which the run reads as the
 # turn's next message (the scripted model takes directives from the current turn's user messages).
-QUESTION = {"questions": [{"question": "Which colour should the chart use?",
+QUESTION = {"user_intent": "Draw the chart",
+            "questions": [{"question": "Which colour should the chart use?",
                            "options": [{"label": "Teal"}, {"label": "Amber"}], "multiSelect": False}]}
+# The person rules out a lookup, so asking before one is the right first step.
+ASK_FIRST = f"Do not search.\ntool ask_user_question {json.dumps(QUESTION)}"
 
 
 def run_turn(ctx: Ctx, text: str, *, decide: Decision | None = None, pause: bool = True,
@@ -1007,9 +1010,9 @@ def run_turn(ctx: Ctx, text: str, *, decide: Decision | None = None, pause: bool
         return t
     if pause and ctx.path == "resume.question":
         ask = converse(ctx, f"{base_of(ctx)}/stream",
-                       body_of(ctx, script(ctx, [f"tool ask_user_question {json.dumps(QUESTION)}"], f"q-{ctx.marker}")),
+                       body_of(ctx, script(ctx, [ASK_FIRST], f"q-{ctx.marker}")),
                        [])
-        questioned = any(f.type == "CUSTOM" and "question" in str(f.name) for f in ask.frames)
+        questioned = question_shown(ask.frames)
         if not ask.session or not ask.run:
             ctx.notes["resumed"] = False
             return ask
@@ -1422,7 +1425,7 @@ def slack_question_turn(ctx: Ctx, features: list[str]) -> list[Line]:
     """The run asks the person back in a Slack thread: the bot puts the question in the thread, the person answers
     there, and the thread gets the answer that goes on from it."""
     say = f"answered-{ctx.marker}"
-    session, run, how = start_slack(ctx, script(ctx, [f"tool ask_user_question {json.dumps(QUESTION)}"], f"q-{ctx.marker}"))
+    session, run, how = start_slack(ctx, script(ctx, [ASK_FIRST], f"q-{ctx.marker}"))
     asked = any(QUESTION["questions"][0]["question"] in r for r in slack_replies(ctx))
     sent = slack_reply(ctx, f"Teal{SLACK_LINE_BREAK}say {say}")
     ctx.notes["say"] = say
@@ -1433,6 +1436,12 @@ def slack_question_turn(ctx: Ctx, features: list[str]) -> list[Line]:
     return [(f, ok, detail) for f in features]
 
 
+def question_shown(frames: list[sh.Frame]) -> bool:
+    """The person was shown a question card. A question the run sent back has the same event, with ``status: error``."""
+    return any(f.type == "CUSTOM" and f.name == "ask_user_question"
+               and (f.data.get("value") or {}).get("status") == "success" for f in frames)
+
+
 def question_turn(ctx: Ctx, features: list[str]) -> list[Line]:
     if ctx.path == "surface.slack":
         return slack_question_turn(ctx, features)
@@ -1440,9 +1449,9 @@ def question_turn(ctx: Ctx, features: list[str]) -> list[Line]:
     # On resume.question the question is the probe itself, not a pause before it.
     # A job asks through its gateway's ask_user, which its parent puts to the person as its own question.
     asking = (f"tool ask_user {json.dumps({'question': QUESTION['questions'][0]['question'], 'options': ['Teal', 'Amber']})}"
-              if ctx.engine else f"tool ask_user_question {json.dumps(QUESTION)}")
+              if ctx.engine else ASK_FIRST)
     t = run_turn(ctx, script(ctx, [asking], say), pause=ctx.path != "resume.question")
-    asked_q = any(f.type == "CUSTOM" and "question" in str(f.name) for f in t.frames)
+    asked_q = question_shown(t.frames)
     answered = converse(ctx, f"{t.base}/{t.session}/messages/stream", body_of(ctx, f"Teal\nsay {say}", answers=t.run),
                         [], session=t.session, run=t.run) if t.session else None
     frames = answered.frames if answered else []
