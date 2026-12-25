@@ -699,6 +699,7 @@ def _result(
         matched_ids=frozenset(str(r["_key"]) for r in matched),
         matched_virtual_ids=frozenset(str(r["virtualRecordId"]) for r in matched if r.get("virtualRecordId")),
         attribute_summaries={k: attr.summarize(k, matched) for k in query.describe if is_attribute_key(k)},
+        named=dict(Counter(k for r in admitted for k in r.get(attr.NAMED) or ())),
         includes_extracted=_counts_extracted(query, binding, matched),
         text_pending=len(unsearchable) - never - unstated, text_never=never, text_unstated=unstated,
         no_searchable_text=len(unsearchable),

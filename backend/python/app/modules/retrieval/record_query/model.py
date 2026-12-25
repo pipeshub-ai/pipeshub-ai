@@ -826,6 +826,9 @@ class RecordQueryResult(BaseModel):
     includes_extracted: bool = Field(default=False, exclude=True)
     # Every candidate was decided: a zero is "none", not "none among the candidates read".
     checked_all: bool = Field(default=False, exclude=True)
+    # Admitted records whose stored claims name each bound key with a value (``attributes.NAMED``), matched or not: the
+    # holder check's evidence that a readable record holds the key.
+    named: dict[str, int] = Field(default_factory=dict, exclude=True)
 
 
 for _model in (AllOf, AnyOf, Not, RecordQuery):

@@ -504,8 +504,11 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   records you can open` line. When a query names several such keys, the
   line names the first one in query order (`where`, `group_by`,
   `aggregate`, `describe`) that no readable record holds, so which key it
-  names never tells a key that exists from one that does not. The last is
-  checked lazily: a scan of the asker's whole scope for one holder, skipped
+  names never tells a key that exists from one that does not. A readable
+  record holds a key only when its own stored claims name it with a value:
+  a record where the key is unknown (its values still being read) is no
+  evidence, since that makes it unknown on every record of the connector.
+  The last is checked lazily: a scan of the asker's whole scope for one holder, skipped
   when a positive condition on the key already matched, and tried first
   under the question's own conditions that read no attribute (a project, a
   person, a date range), where a readable holder proves the key visible. A

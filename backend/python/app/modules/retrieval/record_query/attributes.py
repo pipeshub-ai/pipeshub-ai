@@ -78,6 +78,9 @@ VALUES = "attributes"
 UNKNOWN = "attributesUnknown"
 ABSENT = "attributesAbsent"
 EXTRACTED = "attributesExtracted"
+#: Keys the record's own stored claims name with a value (the source's map, or an extraction's): the only evidence that a
+#: readable record holds the key. Unknown is not: a key not yet ``indexed`` is unknown on every record of its connector.
+NAMED = "attributesNamed"
 #: Date keys whose value is a calendar date (the source wrote a bare ``YYYY-MM-DD``), not a time.
 CALENDAR = "attributesCalendar"
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -264,6 +267,8 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
     except ClaimsUnreadable:
         source, found_extracted = None, {}
     content_rev = str(row.get("contentRev") or "")
+    named = [k for k, d in binding.definitions.items() if _applies(d, row)
+             and ((source or {}).get(k) is not None or parse_extracted_claims(found_extracted, k))]
     for key, d in binding.definitions.items():
         if not _applies(d, row):
             continue
@@ -287,7 +292,7 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
         else:
             absent.append(key)
     out[VALUES], out[UNKNOWN], out[ABSENT], out[EXTRACTED] = values, unknown, absent, extracted
-    out[CALENDAR] = calendar
+    out[CALENDAR], out[NAMED] = calendar, named
     return out
 
 
@@ -359,7 +364,7 @@ def relative_bounds(query: RecordQuery) -> bool:
 
 __all__ = [
     "CALENDAR", "is_bare_date", "is_calendar",
-    "ABSENT", "EXTRACTED", "MAX_ATTRIBUTE_VALUES", "UNKNOWN", "VALUES", "AttributeBinding", "AttributeQueryError",
+    "ABSENT", "EXTRACTED", "MAX_ATTRIBUTE_VALUES", "NAMED", "UNKNOWN", "VALUES", "AttributeBinding", "AttributeQueryError",
     "AttributeSummary", "Route", "RouteReason", "UnknownAttribute", "applies", "bind", "is_unknown", "relative_bounds",
     "needs_coverage", "resolve_row", "route", "summarize", "value_of", "visible",
 ]

@@ -286,6 +286,27 @@ async def test_describe_by_name_never_shows_an_attribute_no_readable_record_hold
     assert "Escalation team (" not in text and UNHELD.key not in text and "Tier 2" not in text
 
 
+async def test_a_key_still_being_read_is_not_shown_on_records_that_do_not_name_it(world: dict[str, Any]) -> None:
+    """While a key is not ``indexed`` it is unknown on every readable record of its connector. Unknown is no evidence a
+    readable record holds it: only an unreadable one does, so it answers as a key that does not exist, its label and
+    type unsaid, on every path (a condition, a misuse of its type, describe by key and by name)."""
+    world["provider"].rows.append(_row(97, {UNHELD.key: "Tier 2"}, due=_day("2026-12-01")))  # not readable
+    world["coverage"]["states"] = dict.fromkeys(DEFS, INDEXED) | {UNHELD.key: BUILDING}
+    unknown = str(attr.UnknownAttribute(UNHELD.key))
+    for args in ({"where": [{"field": UNHELD.key, "in": ["Tier 2"]}]}, {"where": [{"field": UNHELD.key, "from": 1}]},
+                 {"describe": [UNHELD.key]}):
+        assert await _find(world, **args) == (False, unknown), args
+    ok, text = await _find(world, describe=["escalation team"])
+    assert ok and "Escalation team (" not in text and UNHELD.key not in text
+
+
+async def test_a_key_still_being_read_is_shown_once_a_readable_record_names_it(world: dict[str, Any]) -> None:
+    world["provider"].rows[1] = _row(2, {SEVERITY: "High", UNHELD.key: "Tier 2"}, due=_day("2026-12-25"))
+    world["coverage"]["states"] = dict.fromkeys(DEFS, INDEXED) | {UNHELD.key: BUILDING}
+    ok, text = await _find(world, where=[{"field": UNHELD.key, "in": ["Tier 2"]}], limit=0)
+    assert ok and "Escalation team is not known yet" in text, text
+
+
 async def test_a_multi_select_matches_on_any_of_its_values(world: dict[str, Any]) -> None:
     world["provider"].rows[1] = _row(2, {TEAMS: ["Core", "Data", "Web"]}, due=_day("2026-12-01"))
     for value in ("Core", "Data"):
@@ -374,22 +395,23 @@ async def test_every_probe_of_a_question_ends_within_its_one_deadline(
     assert max(ends) <= starts[0] + engine.DEADLINE_SECONDS
 
 
-@pytest.mark.parametrize(("holders", "unknown", "complete"), [
-    (0, 0, True), (0, 0, False), (1, 0, False), (0, 1, False), (1, 0, True),
+@pytest.mark.parametrize(("holders", "named", "unknown", "complete"), [
+    (0, 0, 0, True), (0, 0, 0, False), (1, 1, 0, False), (0, 1, 1, False), (1, 1, 0, True),
+    (0, 0, 3, True), (0, 0, 3, False),  # unknown alone is no holder: the key may be unknown on every record
 ])
 async def test_only_a_check_that_decided_every_candidate_says_no_record_holds_a_key(
-    monkeypatch: pytest.MonkeyPatch, holders: int, unknown: int, complete: bool,
+    monkeypatch: pytest.MonkeyPatch, holders: int, named: int, unknown: int, complete: bool,
 ) -> None:
     summary = attr.AttributeSummary(UNHELD.key)
     summary.holders, summary.unknown = holders, unknown
 
     async def ended(*_a: Any, **_kw: Any) -> ra.Holders:  # noqa: ANN401
-        return ra.Holders(summary, complete=complete, approximate=False)
+        return ra.Holders(summary, complete=complete, approximate=False, named=named)
 
     monkeypatch.setattr(ra, "probe", ended)
     catalog = _catalog({UNHELD.key: UNHELD}, [UNHELD])
     check = ra.require_held({}, CONTEXT, catalog, [UNHELD.key], apps=None, anchor=None, correlation_id="")
-    if holders or unknown:
+    if holders or named:
         await check
         return
     with pytest.raises(attr.UnknownAttribute if complete else ra.NotFoundInScope) as raised:

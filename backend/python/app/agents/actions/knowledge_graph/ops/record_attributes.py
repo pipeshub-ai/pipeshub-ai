@@ -168,10 +168,15 @@ class Holders:
     #: The scan decided every candidate: a zero is "none", not "none among those read".
     complete: bool
     approximate: bool
+    #: Readable records whose stored claims name the key with a value (``RecordQueryResult.named``).
+    named: int = 0
 
     @property
     def held(self) -> bool:
-        return bool(self.summary.holders or self.summary.unknown)
+        """A readable record's own claims name the key. An unknown value is no evidence: a key whose values are still
+        being read is unknown on every record of its connector, those that never had it included, so counting it would
+        show the label and type of a key only records the asker cannot read hold."""
+        return bool(self.summary.holders or self.named)
 
 
 def question_deadline() -> float:
@@ -203,9 +208,10 @@ async def holders(
         people_and_companies=knowledge_graph_policy_in(state).people_and_companies,
     )
     summary = result.attribute_summaries.get(key) or attr.AttributeSummary(key)
-    # A value nobody holds but whose record is unknown for the key still names a holder the asker reads.
+    # Counted for the summary's "not known yet" (the query's ``missing: false`` leaves them out of the matches); never
+    # the evidence that a readable record holds the key (``Holders.held``).
     summary.unknown += result.unknown.get(key, 0)
-    return Holders(summary, complete=result.checked_all, approximate=result.approximate)
+    return Holders(summary, complete=result.checked_all, approximate=result.approximate, named=result.named.get(key, 0))
 
 
 async def probe(
@@ -462,8 +468,9 @@ async def held_keys(
             scan_cap=cap, deadline_seconds=_left(deadline), until_deadline=True,
         )
         scans += 1
-        found = {k for k in left if (s := result.attribute_summaries.get(k)) is not None and (s.holders or s.unknown)}
-        found |= {k for k in left if result.unknown.get(k, 0)}
+        # Only a readable record whose claims name the key: an unknown one may never have held it (``Holders.held``).
+        found = {k for k in left if (s := result.attribute_summaries.get(k)) is not None and s.holders}
+        found |= {k for k in left if result.named.get(k, 0)}
         held |= found
         left = [k for k in left if k not in found]
         if result.checked_all:
