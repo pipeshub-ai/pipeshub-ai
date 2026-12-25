@@ -5340,7 +5340,12 @@ export const search =
 
       // An agent searching on a user's behalf sends false: its searches are not
       // the user's history, and saving one stores a citation for every hit.
-      if (body.saveHistory === false) {
+      // An empty answer storage left incomplete is not saved either: the saved copy keeps no flag, so it would
+      // later read as a search that matched nothing.
+      const storageLeftNothing =
+        (aiResponse.data as AiSearchResponse & { storageIncomplete?: unknown }).storageIncomplete === true &&
+        !aiResponse.data.searchResults?.length;
+      if (body.saveHistory === false || storageLeftNothing) {
         res.status(HTTP_STATUS.OK).json({
           searchResponse: buildSearchResponseForClient(
             aiResponse.data as AiSearchResponse & Record<string, unknown>,

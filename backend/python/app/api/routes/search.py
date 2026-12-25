@@ -1015,7 +1015,7 @@ async def search(
                     matches, named = by_name_task.result() if done else (None, _timed_out_response(deadline or 0.0))
                 if named is not None and not _answered(named) and not results.get("searchResults") and not matches:
                     # Records of this name may exist and could not be read: not the same as nothing found.
-                    results = results if is_storage_outage(results) else named
+                    results = results if lost_to_storage(results) else named
                 elif named is not None:
                     exact = matches.exact if isinstance(matches, NameMatches) else ()
                     results = _with_named_records(results, named, exact, limit, body.query, cut_by)

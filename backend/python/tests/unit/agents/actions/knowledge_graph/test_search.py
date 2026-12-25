@@ -1416,6 +1416,26 @@ class TestExecuteSearchEntityFilters:
         assert parsed["result_count"] == 0
 
 
+    @pytest.mark.asyncio
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_an_empty_retry_keeps_the_first_searchs_incomplete_notice(self, mock_parse) -> None:
+        """The empty answer reported is the entity-filtered one, which storage left incomplete: a retry that found
+        nothing and says nothing of storage does not turn it into "No results found"."""
+        notice = "Some sources couldn't be read just now, so these results are incomplete."
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.side_effect = [
+            {"status_code": 200, "searchResults": [], "virtual_to_record_map": {}, "searchIncomplete": notice,
+             "storageIncomplete": True},
+            {"status_code": 200, "searchResults": [], "virtual_to_record_map": {}},
+        ]
+        state = _entity_search_state(
+            retrieval, _kg_entity_id_filter_key={"t1": ("topics", "Context graph governance")},
+        )
+        parsed = json.loads(await execute_search(state, "context graph", entity_ids=["t1"]))
+        assert retrieval.search_with_filters.call_count == 2
+        assert parsed["status"] == "error" and parsed["message"].startswith(notice)
+
+
 # ---------------------------------------------------------------------------
 # resolve_record_scoped_entities + execute_search record-scoped entities
 # ---------------------------------------------------------------------------

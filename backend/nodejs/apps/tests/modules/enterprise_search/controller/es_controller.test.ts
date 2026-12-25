@@ -3362,6 +3362,28 @@ describe('Enterprise Search Controller', () => {
       expect(response.searchResponse.records[0]).to.include({ _key: 'r1' })
     })
 
+    it('saves no history for an empty answer storage left incomplete, and says it is incomplete', async () => {
+      const handler = search(createMockAppConfig())
+      const notice = "Some sources couldn't be read just now, so these results are incomplete."
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: { searchResults: [], records: [], status: 'empty_response', message: notice, storageIncomplete: true },
+      } as any)
+      const saveStub = sinon.stub(EnterpriseSemanticSearch.prototype, 'save')
+
+      const req = createMockRequest({ body: { query: 'q', limit: 10 }, user: { userId: VALID_OID, orgId: VALID_OID2 } })
+      const res = createMockResponse()
+      const next = createMockNext()
+      await handler(req, res, next)
+
+      expect(next.called).to.be.false
+      expect(saveStub.called).to.be.false
+      expect(res.status.calledWith(200)).to.be.true
+      const response = res.json.firstCall.args[0]
+      expect(response).to.not.have.property('searchId')
+      expect(response.searchResponse).to.include({ storageIncomplete: true, message: notice })
+    })
+
     it('forwards the date bounds a caller set, and only those', async () => {
       const handler = search(createMockAppConfig())
       const sent: any[] = []

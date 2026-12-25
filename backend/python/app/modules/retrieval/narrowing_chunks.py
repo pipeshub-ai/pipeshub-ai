@@ -41,6 +41,10 @@ def lost_to_storage(response: Any) -> bool:  # noqa: ANN401
 def said_incomplete(out: dict[str, Any]) -> dict[str, Any]:
     """``out`` lost passages to storage: its message says the results are incomplete, never "nothing found" or "retrieved"."""
     out[STORAGE_INCOMPLETE_FLAG] = True
+    if _is_nothing_found(out):
+        # The matches storage could not read may be the ones that answer: "nothing found" (and its 404) is not known.
+        out.update(status=Status.EMPTY_RESPONSE.value, status_code=200, message=STORAGE_INCOMPLETE_MESSAGE)
+        return out
     message = out.get("message") or ""
     if out.get("status") == Status.SUCCESS.value:
         out["message"] = STORAGE_INCOMPLETE_MESSAGE

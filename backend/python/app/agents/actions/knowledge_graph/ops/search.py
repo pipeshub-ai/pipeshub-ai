@@ -1258,6 +1258,7 @@ async def _execute_search(
             # Only the name-based filter is dropped — record-scoped entities
             # are already permission-checked record membership, so an empty
             # one must still report "no results" instead of broadening.
+            first_gaps = (failed_sources, search_incomplete)
             fallback_results, fallback_map, fallback_error = await _attempt(
                 {}, virtual_record_ids_from_tool,
             )
@@ -1272,6 +1273,10 @@ async def _execute_search(
                     # search without dates drops it too.
                     await cancel_task_if_running(outside_dates_task)
                     outside_dates_task = _search_without_dates({})
+            else:
+                # The answer reported is still the first attempt's, so are its gaps: storage it could not read
+                # keeps "nothing found" from being said.
+                failed_sources, search_incomplete = first_gaps
 
         raw_pattern_records: list[dict[str, Any]] = []
         if pattern_match_task is not None:

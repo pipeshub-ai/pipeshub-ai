@@ -109,7 +109,7 @@ export function SearchResultsView() {
 
   // The notices describe the answer on screen: the first search's, or the one from searching everything.
   const responseNow = (widenedNow ? widenedNow.response : searchResponseMeta?.searchResponse) as
-    | { unindexedMatches?: UnindexedMatch[]; accessNotices?: unknown; searchDegraded?: boolean }
+    | { unindexedMatches?: UnindexedMatch[]; accessNotices?: unknown; searchDegraded?: boolean; storageIncomplete?: boolean }
     | undefined;
   // A Source filter the page applies itself applies to the name-only matches too, by the apps of the results that
   // showed it: a name-only match names its app by the app's own name, not by its type.
@@ -408,7 +408,8 @@ export function SearchResultsView() {
           maskImage: 'linear-gradient(to bottom, black calc(100% - var(--space-7)), transparent)',
         }}
       >
-        {!isSearching && !searchError && responseNow?.searchDegraded === true && (
+        {/* Storage that could not read some matches is said too: an empty answer then is not "nothing matched". */}
+        {!isSearching && !searchError && (responseNow?.searchDegraded === true || responseNow?.storageIncomplete === true) && (
             <SearchDegradedNote />
           )}
 

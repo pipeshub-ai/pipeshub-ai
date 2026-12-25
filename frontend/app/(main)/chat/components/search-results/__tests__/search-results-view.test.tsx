@@ -243,6 +243,28 @@ describe('SearchResultsView narrowing', () => {
     expect(screen.queryByText(degraded)).toBeNull();
   });
 
+  it('an empty answer storage left incomplete says the results may be incomplete, not only that nothing matched', () => {
+    setResults([]);
+    act(() => {
+      useChatStore.setState({ searchResponseMeta: { searchResponse: { searchResults: [], storageIncomplete: true } } as never });
+    });
+    renderView();
+    expect(screen.getByText(i18n.t('chat.searchDegraded'))).toBeTruthy();
+  });
+
+  it('searching everything that storage left incomplete and empty says so', async () => {
+    setResults(fifty());
+    search.mockResolvedValueOnce({ searchResponse: { searchResults: [], storageIncomplete: true } });
+    renderView();
+    const degraded = i18n.t('chat.searchDegraded');
+    expect(screen.queryByText(degraded)).toBeNull();
+    await pickAuthor('Priya Shah');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Search everything with these filters' }));
+    });
+    expect(screen.getByText(degraded)).toBeTruthy();
+  });
+
   it('a source outside the search scope asks nothing and shows the empty result; the scope is never widened', async () => {
     setResults(fifty());
     useChatStore.setState((s) => ({ settings: { ...s.settings, filters: { apps: ['sp-1'], kb: [] } } }));
