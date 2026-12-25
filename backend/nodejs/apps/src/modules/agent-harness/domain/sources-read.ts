@@ -204,12 +204,14 @@ export function withoutReadAsAgent(value: unknown): unknown {
 /**
  * The records a run read, when its stored list says that it is all of them, the calls that name nothing counted;
  * undefined for any other list, and for none. A live item is in no list that a reader can be checked against.
+ * Nor is a memory: what a run knew from one is in no record, so its list is not all of it.
  */
 export function allItRead(value: unknown): string[] | undefined {
   if (
     !isObject(value) ||
     value.complete !== true ||
     value.callsCounted !== true ||
+    value.memories === true ||
     !Array.isArray(value.recordIds)
   )
     return undefined;

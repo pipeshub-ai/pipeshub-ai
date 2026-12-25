@@ -166,6 +166,11 @@ describe('replies an answer gave before its last one, by reader', () => {
     }
   })
 
+  it('a memory that reached the run leaves the last reply: no list of records names it', async () => {
+    const view = await read(BOB, answer({ sourcesRead: { ...WHOLE, memories: true } }))
+    expect(view.parts).to.deep.equal([LAST])
+  })
+
   it('an access service that does not answer leaves the last reply', async () => {
     expect((await read(BOB, answer({ sourcesRead: WHOLE }), { failed: true })).parts).to.deep.equal([LAST])
   })
