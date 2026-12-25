@@ -7,6 +7,7 @@ refused. The checks render the chart (skipped when helm is not on PATH).
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -115,6 +116,31 @@ class ExternalStoreTest(unittest.TestCase):
         got = env(pods(render(*REDIS, "--set", "redis.external.passwordKey=token"))["ci-pipeshub-ai"])
         self.assertEqual(secret_ref(got["REDIS_PASSWORD"]), ("my-redis", "token"))
 
+    def test_verification_stays_on_and_brokers_and_ipv6_hosts_render(self) -> None:
+        got = env(pods(render(*NEO4J, *NEWER, *CA, "--set", "neo4j.external.tls.enabled=true",
+                              "--set", "neo4j.external.uri=bolt://graph.example.com:7687"))["ci-pipeshub-ai"])
+        self.assertEqual(got["NEO4J_TLS_REJECT_UNAUTHORIZED"]["value"], "true")
+        for args in (KAFKA + ["--set", "kafka.external.brokers=k1:9096\\, k2:9096\\,[fd00::1]:9096"],
+                     REDIS + ["--set", "redis.external.host=fd00::1"]):
+            self.assertEqual(helm(*args).returncode, 0, args[-1])
+
+    def test_notes_and_readme_say_what_cannot_be_checked(self) -> None:
+        # helm template prints no NOTES and `install --dry-run` asks a cluster on Helm 3: render NOTES as a field.
+        with tempfile.TemporaryDirectory() as tmp:
+            chart = Path(tmp) / "chart"
+            shutil.copytree(SCRATCH, chart)
+            text = (chart / "templates" / "NOTES.txt").read_text(encoding="utf-8")
+            (chart / "templates" / "NOTES.txt").unlink()
+            (chart / "templates" / "_zz_notes.tpl").write_text('{{- define "zz.notes" -}}\n' + text + "\n{{- end }}\n", encoding="utf-8")
+            (chart / "templates" / "zz-notes.yaml").write_text('notes: {{ include "zz.notes" . | toJson }}\n', encoding="utf-8")
+            done = helm(*MONGO, *NEO4J, *QDRANT, *REDIS, "--show-only", "templates/zz-notes.yaml", chart=chart)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        notes = yaml.safe_load(done.stdout)["notes"]
+        self.assertIn("cannot check that the data", notes)
+        self.assertNotIn("Default passwords are in use", notes)
+        self.assertIn("App Secret", notes)
+        self.assertIn("cannot check that the data was moved", " ".join((CHART / "README.md").read_text(encoding="utf-8").split()))
+
     def test_reused_values_without_the_new_defaults(self) -> None:
         got = env(pods(render(*MONGO, *KAFKA, "--set", "mongodb.external.replicaSet=null", "--set", "kafka.external.ssl=null",
                               "--set", "kafka.external.saslMechanism=null"))["ci-pipeshub-ai"])
@@ -147,6 +173,17 @@ class ExternalStoreTest(unittest.TestCase):
             (REDIS + ["--set", "redis.external.existingSecret="], "redis.auth.password"),
             (QDRANT + ["--set", "qdrant.external.host=https://q.example.com:6333"], "qdrant.external.host"),
             (NEO4J + ["--set", "neo4j.external.uri=graph.example.com:7687"], "neo4j.external.uri"),
+            (NEO4J + ["--set", "neo4j.external.uri=bolt://neo4j:pw@graph.example.com:7687"], "neo4j.external.existingSecret"),
+            (NEO4J + ["--set", "neo4j.external.uri=neo4j+ssc://graph.example.com:7687"], "neo4j.external.uri"),
+            (REDIS + ["--set", "redis.external.host=rediss://r.example.com:6379"], "redis.external.host"),
+            (REDIS + ["--set", "redis.external.host=r.example.com:6379"], "redis.external.host"),
+            (KAFKA + ["--set", "kafka.external.brokers=SASL_SSL://k.example.com:9096"], "kafka.external.brokers"),
+            (KAFKA + ["--set", "kafka.external.brokers=k1:9096\\,k2"], "kafka.external.brokers"),
+            (["--set", "mongodb.external.existingSecret=s"], "mongodb.external.enabled"),
+            (["--set", "neo4j.external.existingSecret=s"], "neo4j.external.enabled"),
+            (["--set", "qdrant.external.existingSecret=s"], "qdrant.external.enabled"),
+            (["--set", "kafka.external.existingSecret=s"], "kafka.external.enabled"),
+            (["--set", "redis.external.existingSecret=s"], "redis.external.enabled"),
             (KAFKA + ["--set", "kafka.external.saslMechanism=none", "--set", "hardened=true"], "kafka.external.saslMechanism"),
             # Images that cannot do it: a release up to 1.3.0 whatever it claims, or a build that does not claim it.
             (QDRANT + ["--set", "image.tag=v1.2.0"], "external-store-tls"),
@@ -168,13 +205,15 @@ class ExternalStoreTest(unittest.TestCase):
 
 # `helm template` cannot look anything up: answer the chart's live reads from values instead.
 LIVE = {
+    "pipeshub-ai.live.workloads": '{{- dict "items" (.Values.probeWorkloads | default list) | toJson -}}',
+    "pipeshub-ai.live.secretList": '{{- if .Values.probeCluster }}{"kind":"SecretList","items":[]}{{- else }}{}{{- end }}',
+    "pipeshub-ai.live.secret": '{{- index (.root.Values.probeSecrets | default dict) .name | default dict | toJson -}}',
     "pipeshub-ai.live.mongodbClaim": '{{- if .Values.probeClaim }}{{ .Values.probeClaim | toJson }}{{- else }}{}{{- end }}',
     "pipeshub-ai.live.kafkaStatefulSet": '{{- if .Values.probeKafka }}{"metadata":{"name":"k"}}{{- else }}{}{{- end }}',
 }
 
 
-@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
-class SwitchingAnExistingReleaseTest(unittest.TestCase):
+class SwitchingBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.dir = tempfile.TemporaryDirectory()
@@ -196,6 +235,8 @@ class SwitchingAnExistingReleaseTest(unittest.TestCase):
     def upgrade(self, *args: str) -> subprocess.CompletedProcess[str]:
         return helm("--is-upgrade", "--set", "mongodb.auth.replicaSetKey=k", *args, chart=self.chart)
 
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class SwitchingAnExistingReleaseTest(SwitchingBase):
     def test_standalone_mongodb_claim_is_never_deleted(self) -> None:
         owned = ["--set", "probeClaim.metadata.annotations.meta\\.helm\\.sh/release-name=ci"]
         result = self.upgrade(*MONGO, *owned)
@@ -214,6 +255,106 @@ class SwitchingAnExistingReleaseTest(unittest.TestCase):
         claims = {d["metadata"]["name"] for d in docs if d["kind"] == "PersistentVolumeClaim"}
         # The app's own claim stays with any store; the standalone MongoDB one is guarded above.
         self.assertEqual(claims - {"ci-pipeshub-ai", "ci-mongodb"}, set())
+
+
+def workload(kind: str, name: str, labels: dict[str, str], templates: tuple[str, ...] = (), claim: str = "") -> dict:
+    volumes = [{"name": "d", "persistentVolumeClaim": {"claimName": claim}}] if claim else []
+    return {"kind": kind, "metadata": {"name": name, "labels": {"app.kubernetes.io/instance": "ci", **labels}},
+            "spec": {"replicas": 1, "volumeClaimTemplates": [{"metadata": {"name": t}} for t in templates],
+                     "template": {"spec": {"volumes": volumes}}}}
+
+
+def part(component: str) -> dict[str, str]:
+    return {"app.kubernetes.io/name": "pipeshub-ai", "app.kubernetes.io/component": component}
+
+
+ARANGO = workload("Deployment", "ci-pipeshub-ai-arango", part("arango"), claim="ci-pipeshub-ai-arango")
+# (the values that move the store out, the confirmation, the live bundled workload, the claim that stays)
+MOVES = {
+    "MongoDB": (MONGO, "mongodb.external.dataMoved",
+                workload("StatefulSet", "ci-mongodb", {"app.kubernetes.io/name": "mongodb"}, ("datadir",)), "datadir-ci-mongodb-0"),
+    "Redis": (REDIS, "redis.external.dataMoved",
+              workload("StatefulSet", "ci-redis-master", part("redis"), ("data",)), "data-ci-redis-master-0"),
+    "Neo4j": (NEO4J, "neo4j.external.dataMoved",
+              workload("StatefulSet", "ci-pipeshub-ai-neo4j", part("neo4j"), ("data", "logs")), "data-ci-pipeshub-ai-neo4j-0"),
+    "ArangoDB": (NEO4J, "neo4j.external.dataMoved", ARANGO, "ci-pipeshub-ai-arango"),
+    "Qdrant": (QDRANT, "qdrant.external.dataMoved",
+               workload("StatefulSet", "ci-pipeshub-ai-qdrant", part("qdrant"), ("storage",)), "storage-ci-pipeshub-ai-qdrant-0"),
+}
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class MovingAStoreOutTest(SwitchingBase):
+    def test_a_running_bundled_store_is_not_left_behind_unconfirmed(self) -> None:
+        for store, (values, confirm, running, claim) in MOVES.items():
+            with self.subTest(store=store):
+                live = ["--set-json", "probeWorkloads=" + json.dumps([running])]
+                refused = self.upgrade(*values, *live)
+                self.assertNotEqual(refused.returncode, 0)
+                for named in (store, claim, confirm, "helm rollback"):
+                    self.assertIn(named, refused.stderr)
+                confirmed = self.upgrade(*values, *live, "--set", f"{confirm}=true")
+                self.assertEqual(confirmed.returncode, 0, confirmed.stderr)
+
+    def test_nothing_running_needs_no_confirmation(self) -> None:
+        for values, *_ in MOVES.values():
+            other = workload("StatefulSet", "other-redis-master", part("redis"))
+            other["metadata"]["labels"]["app.kubernetes.io/instance"] = "other"
+            result = self.upgrade(*values, "--set-json", "probeWorkloads=" + json.dumps([other]))
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_workloads_the_chart_renders_are_recognised(self) -> None:
+        bundled = {
+            "subchart": [],
+            "standalone": ["--set", "mongodb.architecture=standalone"],
+            "builtin": ["--set", "mongodb.enabled=false", "--set", "mongodb.builtin.enabled=true",
+                        "--set", "redis.enabled=false", "--set", "redis.builtin.enabled=true"],
+            "arango": ["--set", "neo4j.enabled=false", "--set", "arango.enabled=true", "--set", "arango.auth.rootPassword=x"],
+        }
+        for mode, args in bundled.items():
+            running = [d for d in render(*args) if d["kind"] in ("StatefulSet", "Deployment")]
+            stores = ["MongoDB", "Redis", "Qdrant", "ArangoDB" if mode == "arango" else "Neo4j"]
+            for store in stores:
+                with self.subTest(mode=mode, store=store):
+                    values, confirm, *_ = MOVES[store]
+                    live = ["--set-json", "probeWorkloads=" + json.dumps(running)]
+                    refused = self.upgrade(*values, *live)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn(f"moves {store} away", refused.stderr)
+                    self.assertRegex(refused.stderr, r"not deleted: \S*ci-")
+                    confirmed = self.upgrade(*values, *live, "--set", f"{confirm}=true")
+                    self.assertEqual(confirmed.returncode, 0, confirmed.stderr)
+
+    def test_a_missing_private_ca_is_refused_and_a_password_is_never_printed(self) -> None:
+        result = helm(*MONGO, *CA, "--set", "probeCluster=true", "--set-json",
+                      "probeSecrets=" + json.dumps({"my-mongo": {"data": {"mongodb-uri": "eA=="}}}), chart=self.chart)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("storeTls.ca", result.stderr)
+        for args in (NEO4J + ["--set", "neo4j.external.uri=bolt://neo4j:hunter2@graph.example.com:7687"],
+                     REDIS + ["--set", "redis.external.host=user:hunter2@r.example.com"],
+                     KAFKA + ["--set", "kafka.external.brokers=user:hunter2@k.example.com:9096"],
+                     QDRANT + ["--set", "qdrant.external.host=hunter2@q.example.com"]):
+            refused = helm(*args, chart=self.chart)
+            self.assertNotEqual(refused.returncode, 0, args[-1])
+            self.assertNotIn("hunter2", refused.stderr + refused.stdout)
+
+    def test_a_missing_secret_or_key_is_refused_where_the_cluster_can_be_read(self) -> None:
+        cases = [(MONGO, "my-mongo", ["mongodb-uri"]), (REDIS, "my-redis", ["redis-password"]),
+                 (NEO4J, "my-neo", ["neo4j-password"]), (QDRANT, "my-qdrant", ["qdrant-api-key"]),
+                 (KAFKA, "my-kafka", ["username", "password"])]
+        for values, name, keys in cases:
+            full = {name: {"data": {k: "eA==" for k in keys}}}
+            for held in ({}, {name: {"data": {"other": "eA=="}}}, {name: {"data": {keys[0]: "eA=="}}} if len(keys) > 1 else {}):
+                with self.subTest(secret=name, held=held):
+                    result = helm(*values, "--set", "probeCluster=true", "--set-json", "probeSecrets=" + json.dumps(held),
+                                  chart=self.chart)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(name, result.stderr)
+                    self.assertIn(keys[-1], result.stderr)
+            there = helm(*values, "--set", "probeCluster=true", "--set-json", "probeSecrets=" + json.dumps(full), chart=self.chart)
+            self.assertEqual(there.returncode, 0, there.stderr)
+            unreadable = helm(*values, chart=self.chart)
+            self.assertEqual(unreadable.returncode, 0, unreadable.stderr)
 
 
 if __name__ == "__main__":

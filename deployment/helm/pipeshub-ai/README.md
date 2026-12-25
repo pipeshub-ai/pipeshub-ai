@@ -425,7 +425,7 @@ kubectl exec <pod> -- sh -c 'grep "open files" /proc/1/limits'
 ## Message broker: Redis Streams or Kafka
 
 `messageBroker.type` is `redis` (Redis Streams on the Redis store, the default) or `kafka` (a Kafka StatefulSet and
-ZooKeeper), or `postgres` for the app's PostgreSQL runtime (needs `postgresql.external`, see "External stores"); any other value is refused. The local preset (`values-local.yaml`, what
+ZooKeeper), or `postgres` for the app's PostgreSQL runtime (nothing is deployed for it by this value); any other value is refused. The local preset (`values-local.yaml`, what
 `deployment/helm/local-setup-kind-cluster.sh` installs) uses Redis, so a local install runs no Kafka or ZooKeeper
 pods. To run Kafka there: `--set messageBroker.type=kafka` (the `kafka` and `zookeeper` sections of the preset then
 apply, and the kind script waits for them as well).
@@ -847,11 +847,17 @@ With `networkPolicy.enabled`, a store whose address is inside `networkPolicy.clu
 `networkPolicy.appExternalEgress` is off or narrowed.
 
 Nothing copies data. Point a new install at external stores; for an existing release, move the data yourself
-first. Bundled StatefulSet volumes are kept when a store is turned off. A standalone subchart MongoDB claim is
-not, so the upgrade is refused until it is annotated `helm.sh/resource-policy=keep` (GitOps renderers cannot
-check this: annotate it before you sync). Moving a release from the chart's Kafka to an external one is refused.
-Redis, Neo4j and Qdrant are not refused: the new server starts empty, and Redis holds the stored configuration and
-queued events, so move those first.
+first. An upgrade that would move a running release off its MongoDB, Redis, Neo4j, ArangoDB or Qdrant is refused,
+naming the store and the volume claims that stay, until you add `--set <store>.external.dataMoved=true` (`neo4j` for
+ArangoDB). The new server otherwise starts empty, and Redis holds the stored configuration and queued events.
+`helm rollback` returns to the bundled store and its volumes; what was written to the external one is not copied back.
+A standalone subchart MongoDB claim would be deleted with the subchart, so the upgrade is also refused until it is
+annotated `helm.sh/resource-policy=keep`. Moving a release from the chart's Kafka to an external one is refused.
+
+Where the chart can read the cluster it also refuses a Secret or key named for an external store that is not there.
+`helm template`, a client-side dry run and Argo CD cannot read it: there the chart renders without these checks, and
+it cannot check that the data was moved, that a standalone claim is annotated, or that the Secrets exist. Check those
+yourself before you sync a running release.
 The app keeps the Kafka broker list it first stored, so changing `kafka.external.brokers` later has no effect.
 
 ### Redis databases and Redis Cluster
@@ -1116,7 +1122,8 @@ disk survives its claim depends on the storage class's reclaim policy.
 `helm template` and Argo CD render without reading the cluster, so anything the chart would generate is new on every sync.
 Supply all of them; two renders are then identical. None of the checks against the running release happens there: **a
 changed `secretKey` is applied without a word, and the stored credentials can no longer be read** (see
-[Uninstall and reinstall](#uninstall-and-reinstall)).
+[Uninstall and reinstall](#uninstall-and-reinstall)). Moving a running release to an [external store](#external-stores)
+is not checked either: the chart cannot check that the data was moved or that the Secrets you name exist.
 
 A Flux `HelmRelease` installs and upgrades through Helm itself, so the chart can read the cluster there. Supplying the
 values is still the way to have Git describe the release.

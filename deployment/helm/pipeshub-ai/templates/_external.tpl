@@ -31,10 +31,79 @@ Usage: (dict "root" . "cap" "external-store-tls" "setting" "qdrant.external.tls.
 {{- end -}}
 {{- end -}}
 
+{{/* The release namespace's StatefulSets and Deployments, as {"items": [...]}. */}}
+{{- define "pipeshub-ai.live.workloads" -}}
+{{- $sets := (lookup "apps/v1" "StatefulSet" .Release.Namespace "").items | default list -}}
+{{- $deployments := (lookup "apps/v1" "Deployment" .Release.Namespace "").items | default list -}}
+{{- toJson (dict "items" (concat $sets $deployments)) -}}
+{{- end -}}
+
+{{/* Non-empty when the cluster can be read: "{}" under `helm template` and a client-side dry run. */}}
+{{- define "pipeshub-ai.live.secretList" -}}
+{{- lookup "v1" "Secret" .Release.Namespace "" | toJson -}}
+{{- end -}}
+
+{{/*
+Refuses, on an upgrade, to move a store away from the one this release runs until <store>.external.dataMoved says the
+data was copied: nothing here copies it. The cause is the live workload, not the values. .name is what to call the
+store, .setting the values key, .components and .chart say which of the release's workloads hold it.
+*/}}
+{{- define "pipeshub-ai.external.moveCheck" -}}
+{{- $root := .root -}}
+{{- $running := list -}}
+{{- $claims := list -}}
+{{- range (include "pipeshub-ai.live.workloads" $root | fromJson).items -}}
+  {{- $labels := .metadata.labels | default dict -}}
+  {{- $component := index $labels "app.kubernetes.io/component" | default "" -}}
+  {{- $appName := index $labels "app.kubernetes.io/name" | default "" -}}
+  {{- if and (eq (index $labels "app.kubernetes.io/instance" | default "") $root.Release.Name) (or (has $component $.components) (and $.chart (eq $appName $.chart))) -}}
+    {{- $workload := .metadata.name -}}
+    {{- $running = append $running (printf "%s %s" (.kind | default "workload") $workload) -}}
+    {{- $replicas := max 1 (int (.spec.replicas | default 1)) -}}
+    {{- range .spec.volumeClaimTemplates | default list -}}
+      {{- $template := .metadata.name -}}
+      {{- range $i := until (int $replicas) -}}
+        {{- $claims = append $claims (printf "%s-%s-%d" $template $workload $i) -}}
+      {{- end -}}
+    {{- end -}}
+    {{- range dig "template" "spec" "volumes" list .spec -}}
+      {{- if .persistentVolumeClaim -}}{{- $claims = append $claims .persistentVolumeClaim.claimName -}}{{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if $running -}}
+{{- fail (printf "%s.external.enabled=true moves %s away from the one this release runs (%s). Its data is not copied: the app would start on whatever the external store holds. Copy the data first, then add --set %s.external.dataMoved=true. Volume claims that hold the old data and are not deleted: %s. To go back after switching, run helm rollback %s. Nothing was changed." .setting .name (join ", " $running) .setting (join ", " $claims | default "none, so that data is lost with the pods") $root.Release.Name) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Where the cluster can be read, refuses a Secret or key named for an external store that is not there: the pods could
+not start, and the store they used is removed by the same upgrade. .keys lists the keys it needs.
+*/}}
+{{- define "pipeshub-ai.external.secretCheck" -}}
+{{- $root := .root -}}
+{{- $createdByThisRelease := and $root.Values.secretManagement.externalSecrets.enabled (eq .name (include "pipeshub-ai.secretName" $root)) -}}
+{{- if and (include "pipeshub-ai.live.secretList" $root | fromJson) (not $createdByThisRelease) -}}
+  {{- $data := (include "pipeshub-ai.live.secret" (dict "root" $root "name" .name) | fromJson).data | default dict -}}
+  {{- $missing := list -}}
+  {{- range .keys -}}
+    {{- if not (hasKey $data .) -}}{{- $missing = append $missing . -}}{{- end -}}
+  {{- end -}}
+  {{- if $missing -}}
+    {{- fail (printf "Secret %s with key(s) %s, named for %s, is not in namespace %s. Create it first; nothing was changed." .name (join ", " $missing) .setting $root.Release.Namespace) -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* A host name alone: the chart adds the scheme and the port. Usage: (dict "name" "x.host" "value" $host) */}}
 {{- define "pipeshub-ai.external.checkHost" -}}
 {{- $host := toString .value -}}
-{{- if or (regexMatch "[/@?#\\s]" $host) (and (contains ":" $host) (not (regexMatch "^\\[[0-9a-fA-F:.]+\\]$" $host))) -}}
+{{- /* Not echoed: what precedes "@" may be a password. */ -}}
+{{- if contains "@" $host -}}
+{{- fail (printf "%s holds a user or password: give the host name alone and put the password in the store's existingSecret." .name) -}}
+{{- end -}}
+{{- $ipv6 := and .bareIPv6 (regexMatch "^[0-9a-fA-F.]*:[0-9a-fA-F.]*:[0-9a-fA-F:.]*$" $host) -}}
+{{- if or (regexMatch "[/?#\\s]" $host) (and (contains ":" $host) (not $ipv6) (not (regexMatch "^\\[[0-9a-fA-F:.]+\\]$" $host))) -}}
 {{- fail (printf "%s is %q: give the host name alone, without a scheme, port or path." .name $host) -}}
 {{- end -}}
 {{- end -}}
@@ -61,6 +130,20 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
     {{- fail "Set redis.external.existingSecret or redis.auth.password, not both." -}}
   {{- end -}}
 {{- end -}}
+{{- range $store := list "mongodb" "neo4j" "qdrant" "kafka" "redis" -}}
+  {{- $external := (index $.Values $store).external | default dict -}}
+  {{- if and $external.existingSecret (not $external.enabled) -}}
+    {{- fail (printf "%s.external.existingSecret is set but %s.external.enabled is not: the chart would keep its own %s." $store $store $store) -}}
+  {{- end -}}
+{{- end -}}
+{{- if ((.Values.redis).external).enabled -}}
+  {{- with .Values.redis.external.host -}}
+    {{- include "pipeshub-ai.external.checkHost" (dict "name" "redis.external.host" "value" . "bareIPv6" true) -}}
+  {{- end -}}
+  {{- if contains "@" (toString (.Values.redis.external.clusterEndpoints | default "")) -}}
+    {{- fail "redis.external.clusterEndpoints holds a user or password: give host:port entries and put the password in redis.external.existingSecret." -}}
+  {{- end -}}
+{{- end -}}
 {{- $mode := .Values.redis.mode | default "standalone" -}}
 {{- $extra := include "pipeshub-ai.external.extraEnvMap" . | fromJson -}}
 {{- if ne $mode "standalone" -}}
@@ -85,7 +168,10 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
     {{- fail "neo4j.external.enabled=true also requires neo4j.enabled=false and arango.enabled=false." -}}
   {{- end -}}
   {{- $_ := required "neo4j.external.uri is required, e.g. neo4j+s://<host>:7687" .Values.neo4j.external.uri -}}
-  {{- if not (regexMatch "^(neo4j|bolt)(\\+s|\\+ssc)?://" (toString .Values.neo4j.external.uri)) -}}
+  {{- if contains "@" (toString .Values.neo4j.external.uri) -}}
+    {{- fail "neo4j.external.uri holds a user or password, which would be stored in the Deployment: remove it, set neo4j.external.username and put the password in neo4j.external.existingSecret." -}}
+  {{- end -}}
+  {{- if not (regexMatch "^(neo4j|bolt)(\\+s)?://" (toString .Values.neo4j.external.uri)) -}}
     {{- fail "neo4j.external.uri must start with neo4j://, neo4j+s://, bolt:// or bolt+s://." -}}
   {{- end -}}
   {{- $_ := required "neo4j.external.existingSecret is required: a Secret holding the password (key neo4j.external.passwordKey)" .Values.neo4j.external.existingSecret -}}
@@ -109,6 +195,11 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
     {{- fail "kafka.external.enabled=true requires messageBroker.type=kafka." -}}
   {{- end -}}
   {{- $_ := required "kafka.external.brokers is required: a comma-separated host:port list" .Values.kafka.external.brokers -}}
+  {{- range splitList "," (toString .Values.kafka.external.brokers) -}}
+    {{- if not (regexMatch "^\\s*(\\[[0-9a-fA-F:.]+\\]|[A-Za-z0-9._-]+):[0-9]+\\s*$" .) -}}
+      {{- fail "kafka.external.brokers must be a comma-separated host:port list, without a scheme, user or password." -}}
+    {{- end -}}
+  {{- end -}}
   {{- $sasl := .Values.kafka.external.saslMechanism | default "scram-sha-512" | toString -}}
   {{- if and (eq $sasl "none") (eq (include "pipeshub-ai.hardened" .) "true") -}}
     {{- fail "kafka.external.saslMechanism=none with hardened=true: the app refuses a Kafka without authentication." -}}
@@ -130,6 +221,43 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
   {{- if and $claim (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $claim) .Release.Name) (ne (dig "metadata" "annotations" "helm.sh/resource-policy" "" $claim) "keep") -}}
     {{- fail (printf "Turning the bundled MongoDB off would delete PVC %s-mongodb and its data. Keep it first: kubectl -n %s annotate pvc %s-mongodb helm.sh/resource-policy=keep" .Release.Name .Release.Namespace .Release.Name) -}}
   {{- end -}}
+{{- end -}}
+{{- if and .Release.IsUpgrade (include "pipeshub-ai.external.mongodb" .) (not ((.Values.mongodb).external).dataMoved) -}}
+  {{- include "pipeshub-ai.external.moveCheck" (dict "root" . "name" "MongoDB" "setting" "mongodb" "components" (list "mongodb" "arbiter") "chart" (.Values.mongodb.nameOverride | default "mongodb")) -}}
+{{- end -}}
+{{- if and .Release.IsUpgrade ((.Values.redis).external).enabled (not .Values.redis.external.dataMoved) -}}
+  {{- include "pipeshub-ai.external.moveCheck" (dict "root" . "name" "Redis" "setting" "redis" "components" (list "redis") "chart" (.Values.redis.nameOverride | default "redis")) -}}
+{{- end -}}
+{{- if and .Release.IsUpgrade (include "pipeshub-ai.external.neo4j" .) (not ((.Values.neo4j).external).dataMoved) -}}
+  {{- include "pipeshub-ai.external.moveCheck" (dict "root" . "name" "Neo4j" "setting" "neo4j" "components" (list "neo4j") "chart" "") -}}
+  {{- include "pipeshub-ai.external.moveCheck" (dict "root" . "name" "ArangoDB" "setting" "neo4j" "components" (list "arango") "chart" "") -}}
+{{- end -}}
+{{- if and .Release.IsUpgrade (include "pipeshub-ai.external.qdrant" .) (not ((.Values.qdrant).external).dataMoved) -}}
+  {{- include "pipeshub-ai.external.moveCheck" (dict "root" . "name" "Qdrant" "setting" "qdrant" "components" (list "qdrant") "chart" "") -}}
+{{- end -}}
+{{- if include "pipeshub-ai.external.mongodb" . -}}
+  {{- $m := .Values.mongodb.external -}}
+  {{- include "pipeshub-ai.external.secretCheck" (dict "root" . "setting" "mongodb.external" "name" $m.existingSecret "keys" (list ($m.uriKey | default "mongodb-uri"))) -}}
+{{- end -}}
+{{- with include "pipeshub-ai.external.redisSecret" . -}}
+  {{- include "pipeshub-ai.external.secretCheck" (dict "root" $ "setting" "redis.external" "name" . "keys" (list ($.Values.redis.external.passwordKey | default "redis-password"))) -}}
+{{- end -}}
+{{- if include "pipeshub-ai.external.neo4j" . -}}
+  {{- $n := .Values.neo4j.external -}}
+  {{- include "pipeshub-ai.external.secretCheck" (dict "root" . "setting" "neo4j.external" "name" $n.existingSecret "keys" (list ($n.passwordKey | default "neo4j-password"))) -}}
+{{- end -}}
+{{- if include "pipeshub-ai.external.qdrant" . -}}
+  {{- $q := .Values.qdrant.external -}}
+  {{- include "pipeshub-ai.external.secretCheck" (dict "root" . "setting" "qdrant.external" "name" $q.existingSecret "keys" (list ($q.apiKeyKey | default "qdrant-api-key"))) -}}
+{{- end -}}
+{{- if include "pipeshub-ai.external.kafka" . -}}
+  {{- $k := .Values.kafka.external -}}
+  {{- if ne ($k.saslMechanism | default "scram-sha-512" | toString) "none" -}}
+    {{- include "pipeshub-ai.external.secretCheck" (dict "root" . "setting" "kafka.external" "name" $k.existingSecret "keys" (list ($k.usernameKey | default "username") ($k.passwordKey | default "password"))) -}}
+  {{- end -}}
+{{- end -}}
+{{- if and (or (include "pipeshub-ai.external.mongodb" .) (include "pipeshub-ai.external.neo4j" .) (include "pipeshub-ai.external.qdrant" .) ((.Values.redis).external).enabled) ((.Values.storeTls).ca).secretName -}}
+  {{- include "pipeshub-ai.external.secretCheck" (dict "root" . "setting" "storeTls.ca" "name" .Values.storeTls.ca.secretName "keys" (list (.Values.storeTls.ca.key | default "ca.crt"))) -}}
 {{- end -}}
 {{- end -}}
 

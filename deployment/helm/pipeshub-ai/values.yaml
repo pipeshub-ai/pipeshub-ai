@@ -1190,6 +1190,8 @@ mongodb:
   # A MongoDB you run (chart README, "External stores"). Also set
   # mongodb.enabled=false and mongodb.builtin.enabled=false.
   external:
+    # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
+    dataMoved: false
     enabled: false
     # Secret holding the whole connection URI, credentials and TLS options
     # included. A private CA: storeTls.ca plus
@@ -1397,6 +1399,8 @@ redis:
   # or the app fails fast at startup naming the unregistered mode.
   providerModule: ""
   external:
+    # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
+    dataMoved: false
     # Secret holding the password, instead of redis.auth.password.
     existingSecret: ""
     passwordKey: redis-password
@@ -1641,6 +1645,8 @@ zookeeper:
 kafka:
   # Kafka brokers you run, with messageBroker.type=kafka. New installs only.
   external:
+    # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
+    dataMoved: false
     enabled: false
     # Comma-separated host:port list.
     brokers: ""
@@ -1706,6 +1712,8 @@ kafka:
 qdrant:
   # A Qdrant you run.
   external:
+    # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
+    dataMoved: false
     enabled: false
     host: ""
     port: 6333
@@ -1830,6 +1838,8 @@ qdrant:
 neo4j:
   # A Neo4j you run. Also set neo4j.enabled=false.
   external:
+    # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
+    dataMoved: false
     enabled: false
     # e.g. neo4j+s://<id>.databases.neo4j.io
     uri: ""

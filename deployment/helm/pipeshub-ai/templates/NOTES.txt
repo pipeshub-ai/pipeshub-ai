@@ -230,13 +230,16 @@ policies are inert.
 
 {{- if not .Values.secretManagement.existingSecrets.enabled }}
 {{- if not .Values.secretManagement.externalSecrets.enabled }}
+{{- $mongoListed := not (include "pipeshub-ai.external.mongodb" .) }}
+{{- $redisListed := not ((.Values.redis).external).enabled }}
+{{- if or $mongoListed $redisListed .Values.neo4j.enabled .Values.arango.enabled (not (include "pipeshub-ai.external.qdrant" .)) }}
 
 ⚠️  Default passwords are in use! Please set secure passwords:
 
-  {{- if not (include "pipeshub-ai.external.mongodb" .) }}
+  {{- if $mongoListed }}
   MongoDB: --set mongodb.auth.rootPassword=<secure-password>
   {{- end }}
-  {{- if not (include "pipeshub-ai.external.redisSecret" .) }}
+  {{- if $redisListed }}
   Redis: --set redis.auth.password=<secure-password>
   {{- end }}
   {{- if .Values.neo4j.enabled }}
@@ -245,6 +248,10 @@ policies are inert.
   {{- if .Values.arango.enabled }}
   ArangoDB: --set arango.auth.rootPassword=<secure-password>
   {{- end }}
+{{- else }}
+
+⚠️  Set a secret key of your own:
+{{- end }}
   {{- if not (include "pipeshub-ai.external.qdrant" .) }}
   Qdrant: --set qdrant.apiKey=$(openssl rand -hex 32)
   {{- end }}
@@ -495,3 +502,12 @@ answer window as it is now, so it is given only when that value is readable. */}
 {{- end }}
 
 For more information, visit: https://pipeshub.com
+{{- $moved := list }}
+{{- range $store := list "mongodb" "redis" "neo4j" "qdrant" "kafka" }}
+{{- if ((index $.Values $store).external | default dict).enabled }}{{ $moved = append $moved $store }}{{ end }}
+{{- end }}
+{{- with $moved }}
+
+External stores: {{ join ", " . }}. A render without cluster access (helm template, Argo CD) cannot check that the data
+was moved or that their Secrets exist: check both yourself before you switch a running release.
+{{- end }}
