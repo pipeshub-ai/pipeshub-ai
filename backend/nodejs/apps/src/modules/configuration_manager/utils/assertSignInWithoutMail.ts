@@ -35,44 +35,44 @@ export const whenTurningMailOff =
 export const assertSignInWithoutMail =
   (keyValueStoreService: KeyValueStoreService) =>
   (_req: AuthenticatedUserRequest): Promise<void> =>
-  judgingFailsClosed(async () => {
-    const policy = await getOrgAuthConfigRepository().get(
-      String(currentOrgContext().orgId),
-    );
-    if (policy === null) return;
-    const { steps } = withoutRemovedSignInMethods(
-      policy.authSteps,
-      await getSignInGate().unavailable(),
-    );
-    const otp: string = AuthMethodType.OTP;
-    const usesMail = steps.some((step) =>
-      step.allowedMethods.some((m) => m.type === otp),
-    );
-    if (!usesMail) return;
+    judgingFailsClosed(async () => {
+      const policy = await getOrgAuthConfigRepository().get(
+        String(currentOrgContext().orgId),
+      );
+      if (policy === null) return;
+      const { steps } = withoutRemovedSignInMethods(
+        policy.authSteps,
+        await getSignInGate().unavailable(),
+      );
+      const otp: string = AuthMethodType.OTP;
+      const usesMail = steps.some((step) =>
+        step.allowedMethods.some((m) => m.type === otp),
+      );
+      if (!usesMail) return;
 
-    const store = readingFailsClosed(keyValueStoreService);
-    const read = async (
-      path: string,
-    ): Promise<Record<string, unknown> | null> => {
-      const stored = await store.get<string>(path);
-      return stored === null || stored === ''
-        ? null
-        : decodeStored<Record<string, unknown>>(path, stored, configCipher());
-    };
-    const withMail = (
-      mail: () => Promise<Record<string, unknown> | null>,
-    ): Promise<boolean> =>
-      everyStepPassable(steps, {
-        mail,
-        provider: async (method) =>
-          (method === 'microsoft'
-            ? (await readMicrosoftSettings(read)).config
-            : await read(PROVIDER_PATHS[method])) ?? {},
-      });
-    if (
-      (await withMail(() => read(configPaths.smtp))) &&
-      !(await withMail(() => Promise.resolve(null)))
-    ) {
-      throw signInNeedsMail();
-    }
-  });
+      const store = readingFailsClosed(keyValueStoreService);
+      const read = async (
+        path: string,
+      ): Promise<Record<string, unknown> | null> => {
+        const stored = await store.get<string>(path);
+        return stored === null || stored === ''
+          ? null
+          : decodeStored<Record<string, unknown>>(path, stored, configCipher());
+      };
+      const withMail = (
+        mail: () => Promise<Record<string, unknown> | null>,
+      ): Promise<boolean> =>
+        everyStepPassable(steps, {
+          mail,
+          provider: async (method) =>
+            (method === 'microsoft'
+              ? (await readMicrosoftSettings(read)).config
+              : await read(PROVIDER_PATHS[method])) ?? {},
+        });
+      if (
+        (await withMail(() => read(configPaths.smtp))) &&
+        !(await withMail(() => Promise.resolve(null)))
+      ) {
+        throw signInNeedsMail();
+      }
+    });
