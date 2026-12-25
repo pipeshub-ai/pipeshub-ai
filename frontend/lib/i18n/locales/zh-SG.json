@@ -1254,6 +1254,8 @@
     "temporaryChatTooltip": "开始临时聊天。不会保存到历史记录或搜索中。",
     "temporaryChatClose": "关闭临时聊天",
     "temporaryChatDeleted": "临时聊天已删除",
+    "temporaryChatDeleteFailed": "无法删除临时聊天",
+    "temporaryChatDeleteFailedDescription": "下次打开应用时以及 24 小时后，我们会再次尝试删除。",
     "temporaryChatNoticeSaved": "它不会出现在聊天历史或搜索中，也无法分享、置顶或分叉。",
     "temporaryChatNoticeDeleted": "关闭后即删除，最迟 24 小时后删除。刷新页面会保留它。",
     "temporaryChatPlaceholder": "随便问点什么。此聊天不会被保存",
@@ -8139,6 +8141,9 @@
     "signUp": {
       "title": "开始使用",
       "subtitle": "欢迎使用 Pipeshub——让我们开始吧！",
+      "setupTokenLabel": "设置令牌*",
+      "setupTokenPlaceholder": "粘贴设置令牌",
+      "setupTokenHint": "用于证明此服务器由您运行。安装程序完成时会显示它；在 Kubernetes 上，它是应用 Secret 的 setup-token 键。如果您设置了 PIPESHUB_SETUP_TOKEN，它就是该值；否则，在第一个账户创建之前，应用每次启动时都会将它写入日志（搜索 \"Setup token\"）。",
       "firstNameLabel": "名字*",
       "lastNameLabel": "姓氏*",
       "orgNameLabel": "组织名称*",
@@ -8172,6 +8177,8 @@
       "emailFailedToast": "组织已创建",
       "emailFailedDescription": "我们无法发送验证电子邮件。请联系支持团队。",
       "errors": {
+        "setupTokenRequired": "设置令牌为必填项。",
+        "setupTokenInvalid": "设置令牌不正确。",
         "firstNameRequired": "名字为必填项。",
         "lastNameRequired": "姓氏为必填项。",
         "orgNameRequired": "组织名称为必填项。",

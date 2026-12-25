@@ -53,6 +53,7 @@ if TYPE_CHECKING:
 
     from app.harness.knowledge.service import KnowledgePublications
     from app.services.artifact_registry.models import Actor
+    from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
 SourceStatus = Literal["readable", "denied", "unresolved"]
 
@@ -139,7 +140,10 @@ class TieredRecordAuthorizer:
         if not _same_org(actor, record):
             return False
         record_id = _record_id(record)
-        return record_id is not None and record_id in await self._granted(actor, [record_id])
+        if record_id is None:
+            return False
+        check = await self._access_check(actor, [record_id])
+        return check is not None and check.opens(record_id)
 
     async def readable(self, actor: Actor, record_ids: list[str]) -> set[str]:
         """The ids among `record_ids` that `actor` may read now: one batched
@@ -244,13 +248,13 @@ class TieredRecordAuthorizer:
 
     async def _granted(self, actor: Actor, record_ids: list[str]) -> set[str]:
         """Tier 2 — the ids the permission model admits, all in one ``check_access``."""
-        if not record_ids:
-            return set()
-        user_key = await self._user_key(actor)
-        if not user_key:
-            return set()
-        check = await self._graph.check_access(user_key, actor.org_id, node_ids=record_ids)
-        return set(check.node_ids) & set(record_ids)
+        check = await self._access_check(actor, record_ids)
+        return set(check.node_ids) & set(record_ids) if check is not None else set()
+
+    async def _access_check(self, actor: Actor, record_ids: list[str]) -> AccessCheck | None:
+        """The permission model's answer; None when there is nothing or no one to ask about."""
+        user_key = await self._user_key(actor) if record_ids else None
+        return await self._graph.check_access(user_key, actor.org_id, node_ids=record_ids) if user_key else None
 
     async def _user_key(self, actor: Actor) -> str | None:
         """The actor's graph key; `None` when it has no user node (a service account), which reads nothing."""
