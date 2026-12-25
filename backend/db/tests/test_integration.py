@@ -1853,6 +1853,11 @@ KV_MATRIX = [
     # the record index projector in indexing (platform_0030): it reads the catalog, reads and writes the coverage and its own state; connectors'
     # org purge deletes that state; kv touches none of it
     ("indexing", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, False), ("indexing", "/services/attributeCoverage/v1/o1/c1", True, True),
+    # the record index backfill loads the catalog as indexing through GenerationalCatalogStore: the v2 pages, the v1 pages of a
+    # scope not yet saved and the v1 seal it lists; connectors deletes the v1 pages and writes the seal; neither name's near miss
+    ("indexing", "/services/attributeCatalog/v2/o1/jira-1/g/1798159484999-30fb0c01/00000", True, False),
+    ("indexing", "/services/recordIndex/catalog/o1/jira-1/v2", True, False), ("connectors", "/services/recordIndex/catalog/o1/jira-1/v2", True, True),
+    ("indexing", "/services/attributeCatalogx", False, False),
     *[(r, "/services/recordIndex/projector/o1/projEpoch", True, True) for r in ("indexing", "connectors")],
     ("query", "/services/recordIndex/projector/o1/projEpoch", True, False), ("kv", "/services/recordIndex/projector/o1/projEpoch", False, False),
     ("indexing", "/services/recordIndex/projectorx", False, False),
