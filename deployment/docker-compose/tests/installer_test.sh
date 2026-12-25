@@ -741,6 +741,103 @@ check "repairs stale 'kafka' to real profiles" "$(dp arangodb redis kafka)" "gra
 check "missing DATA_STORE yields no graph profile" "$(dp '' redis kafka)" "broker-kafka,sandbox"
 if [[ "$(dp '' redis kafka)" == *"graph-"* ]]; then fail "must not invent a graph profile"; else pass "no graph profile when DATA_STORE empty"; fi
 
+echo "== In-tree installer: the setup token for the first account (real function) =="
+eval "$(extract_fn gen_secret "$INNER_INSTALLER")"
+eval "$(grep '^env_value_storable()' "$INNER_INSTALLER")"
+eval "$(extract_fn setup_token "$INNER_INSTALLER")"
+eval "$(extract_fn setup_token_strip "$INNER_INSTALLER")"
+eval "$(extract_fn setup_token_fault "$INNER_INSTALLER")"
+(
+  unset PIPESHUB_SETUP_TOKEN
+  ENV_FILE="$TMP_ROOT/env_setup_token"; BOLD=""; RESET=""; DIM=""; ENV_STORABLE_HINT="not storable"
+  die() { echo "die: $*"; exit 1; }
+  saved() { sed -n 's/^PIPESHUB_SETUP_TOKEN=//p' "$ENV_FILE"; }
+  printf 'SECRET_KEY=abc\nPIPESHUB_SETUP_TOKEN=\n' >"$ENV_FILE"
+  setup_token ensure
+  first="$(saved)"
+  [[ "$first" =~ ^[0-9a-f]{32}$ ]] && pass "a blank token is filled with 128 random bits" || fail "a blank token is filled with 128 random bits"
+  setup_token ensure
+  check_exact "a saved token is kept" "$(saved)" "$first"
+  printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
+  PIPESHUB_SETUP_TOKEN=chosen-by-the-operator setup_token ensure
+  check_exact "an exported token is the one saved" "$(saved)" "chosen-by-the-operator"
+  : >"$TMP_ROOT/env_setup_bad"
+  if ( PIPESHUB_SETUP_TOKEN='aaaaaaaa$bbbbbbbb' ENV_FILE="$TMP_ROOT/env_setup_bad" setup_token ensure ) >"$TMP_ROOT/bad.out" 2>&1; then
+    fail "a token .env cannot hold stops the install"
+  elif grep -q 'not storable' "$TMP_ROOT/bad.out" && [[ ! -s "$TMP_ROOT/env_setup_bad" ]]; then
+    pass "a token .env cannot hold stops the install"
+  else
+    fail "a token .env cannot hold stops the install"
+  fi
+  printf 'PIPESHUB_SETUP_TOKEN=\n' >"$ENV_FILE"
+  (
+    export PIPESHUB_SETUP_TOKEN=exported-before-env-was-read
+    eval "$(grep '^SETUP_TOKEN_EXPORTED=' "$INNER_INSTALLER")"
+    set -a; . "$ENV_FILE"; set +a
+    setup_token ensure
+  )
+  check_exact "an exported token survives a blank line in .env" "$(saved)" "exported-before-env-was-read"
+  printf 'PIPESHUB_SETUP_TOKEN=\n' >"$ENV_FILE"
+  PIPESHUB_SETUP_TOKEN='  padded-token-0123456789  ' setup_token ensure
+  check_exact "an exported token is saved trimmed, as the app reads it" "$(saved)" "padded-token-0123456789"
+  printf "PIPESHUB_SETUP_TOKEN='               a'\n" >"$ENV_FILE"
+  if ( setup_token ensure ) >"$TMP_ROOT/pad.out" 2>&1; then
+    fail "a saved token that is short once trimmed stops the install"
+  else
+    check "a saved token that is short once trimmed stops the install" "$(cat "$TMP_ROOT/pad.out")" "shorter than 16"
+  fi
+  printf "PIPESHUB_SETUP_TOKEN='                    '\n" >"$ENV_FILE"
+  setup_token ensure
+  [[ "$(saved)" =~ ^[0-9a-f]{32}$ ]] && pass "a blank saved token is replaced by a generated one" || fail "a blank saved token is replaced by a generated one"
+  refused() { ( "$@" ) >"$TMP_ROOT/refused.out" 2>&1 && return 1; grep -q 'shorter than 16' "$TMP_ROOT/refused.out"; }
+  printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
+  if PIPESHUB_SETUP_TOKEN=abc refused setup_token ensure && [[ -z "$(saved)" ]]; then
+    pass "a short exported token stops the install and is not saved"
+  else
+    fail "a short exported token stops the install and is not saved"
+  fi
+  printf 'PIPESHUB_SETUP_TOKEN=abc\n' >"$ENV_FILE"
+  if PIPESHUB_SETUP_TOKEN=a-good-token-0123456789 refused setup_token ensure; then
+    pass "a short saved token stops the install"
+  else
+    fail "a short saved token stops the install"
+  fi
+  # The cases the app and the chart are tested with. A value the app takes may still be one .env cannot hold.
+  while IFS= read -r -d '' name && IFS= read -r -d '' value && IFS= read -r -d '' fault; do
+    printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
+    wanted="$fault"
+    trim="${value#"${value%%[!$' \t\n\v\f\r']*}"}"; trim="${trim%"${trim##*[!$' \t\n\v\f\r']}"}"
+    if [[ -z "$wanted" ]] && ! env_value_storable "$trim"; then wanted="not storable"; fi
+    if ( PIPESHUB_SETUP_TOKEN="$value" setup_token ensure ) >"$TMP_ROOT/case.out" 2>&1; then
+      [[ -z "$wanted" && "$(saved)" == "$trim" ]] && pass "installer, exported: $name" || fail "installer, exported: $name"
+    elif [[ -n "$wanted" ]] && grep -q "$wanted" "$TMP_ROOT/case.out" && [[ -z "$(saved)" ]]; then
+      pass "installer, exported: $name"
+    else
+      fail "installer, exported: $name"
+    fi
+    # One already in .env, on a line of its own.
+    if [[ -n "$fault" && "$value" != *$'\n'* ]]; then
+      printf "PIPESHUB_SETUP_TOKEN='%s'\n" "$value" >"$ENV_FILE"
+      if ( setup_token ensure ) >"$TMP_ROOT/case.out" 2>&1; then
+        fail "installer, saved: $name"
+      else
+        check "installer, saved: $name" "$(cat "$TMP_ROOT/case.out")" "$fault"
+      fi
+    fi
+  done < <(python3 -I -c 'import json,sys
+for c in json.load(open(sys.argv[1], encoding="utf-8")):
+    sys.stdout.buffer.write("".join(c[k] + "\0" for k in ("name", "value", "fault")).encode())' "$(dirname "$INNER_INSTALLER")/../tests/setup-token-cases.json")
+  printf 'PIPESHUB_SETUP_TOKEN=chosen-by-the-operator\n' >"$ENV_FILE"
+  compose_app_exec() { printf '{"exists":false}'; }
+  check "shown while there is no organisation" "$(setup_token show)" "chosen-by-the-operator"
+  compose_app_exec() { return 1; }
+  check "shown when the app cannot be asked" "$(setup_token show)" "chosen-by-the-operator"
+  compose_app_exec() { printf '{"exists":true}'; }
+  check_exact "not shown once the organisation exists" "$(setup_token show)" ""
+)
+grep -qx 'setup_token ensure' "$INNER_INSTALLER" && grep -qx 'setup_token show' "$INNER_INSTALLER" \
+  && pass "the installer saves the token and shows it at the end" || fail "the installer saves the token and shows it at the end"
+
 echo "== In-tree installer: persist_env_var replaces in place =="
 (
   ENV_FILE="$TMP_ROOT/env_persist"
@@ -1482,6 +1579,21 @@ STUB
   printf "$base" >"$work/.env"
   (cd "$work" && PG_MONITOR_PASSWORD=exportedmonitor bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
   check_exact "--reconfigure takes the exported monitoring password" "$(bash_reads)" "exportedmonitor"
+  # The saved setup token wins over an exported one, also when the wizard rewrites .env; one line says so.
+  kept() { sed -n 's/^PIPESHUB_SETUP_TOKEN=//p' "$work/.env"; }
+  for mode in "" --upgrade --reconfigure; do
+    printf "${base}PIPESHUB_SETUP_TOKEN=saved-token-0123456789\n" >"$work/.env"
+    out="$(cd "$work" && PIPESHUB_SETUP_TOKEN=exported-token-0123456789 bash ./install.sh $mode --yes --print-env-only 2>&1)"
+    check_exact "the saved setup token wins over an exported one ${mode:-on reuse}" "$(kept)" "saved-token-0123456789"
+    check_exact "the ignored export is said once ${mode:-on reuse}" "$(grep -c 'exported PIPESHUB_SETUP_TOKEN is ignored' <<<"$out")" "1"
+    check_exact "neither token is printed for that ${mode:-on reuse}" "$(grep 'is ignored' <<<"$out" | grep -c -- '-token-0123456789')" "0"
+    out="$(cd "$work" && env -u PIPESHUB_SETUP_TOKEN bash ./install.sh $mode --yes --print-env-only 2>&1)"
+    check_exact "without an export the saved setup token is kept ${mode:-on reuse}" "$(kept)" "saved-token-0123456789"
+    check_exact "and nothing is said about one ${mode:-on reuse}" "$(grep -c 'is ignored' <<<"$out")" "0"
+    printf "${base}PIPESHUB_SETUP_TOKEN=\n" >"$work/.env"
+    (cd "$work" && PIPESHUB_SETUP_TOKEN=exported-token-0123456789 bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    check_exact "an empty saved setup token takes the exported one ${mode:-on reuse}" "$(kept)" "exported-token-0123456789"
+  done
   # An empty PG_MONITOR_PASSWORD= line is no saved value: sourcing .env must not drop the exported one.
   for mode in "" --upgrade; do
     printf "${base}PG_MONITOR_PASSWORD=\n" >"$work/.env"

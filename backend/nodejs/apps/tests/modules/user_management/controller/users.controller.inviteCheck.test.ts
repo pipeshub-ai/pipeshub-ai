@@ -7,6 +7,7 @@ import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/
 import { getUserRepository } from '../../../../src/libs/repositories/user';
 
 const ORG = '507f1f77bcf86cd799439012';
+const CALLER = '507f1f77bcf86cd799439013';
 
 const makeController = () =>
   new UserController(
@@ -21,7 +22,7 @@ const makeController = () =>
 // The org's accounts with these addresses, removed ones included, as the user repository returns them.
 const found = (rows: unknown[]) => sinon.stub(getUserRepository(), 'listByEmails').resolves(rows as any);
 
-const call = async (body: unknown, user: unknown = { userId: 'u1', orgId: ORG }) => {
+const call = async (body: unknown, user: unknown = { userId: CALLER, orgId: ORG }) => {
   const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() };
   const next = sinon.stub();
   const run = () => makeController().checkInviteStatus({ user, body } as any, res, next);
@@ -36,16 +37,22 @@ const call = async (body: unknown, user: unknown = { userId: 'u1', orgId: ORG })
 };
 
 describe('UserController.checkInviteStatus (invite form membership check)', () => {
+  let role: sinon.SinonStub;
+  beforeEach(() => {
+    role = sinon.stub(getUserRepository(), 'getRoleSnapshot').resolves({ role: 'member' } as any);
+  });
   afterEach(() => sinon.restore());
 
-  it('reports members and still-pending invites, and leaves new addresses out', async () => {
+  it('reports members, still-pending invites and, to an administrator, removed accounts, and leaves new addresses out', async () => {
+    role.resolves({ role: 'admin' });
     const find = found([
       { email: 'dave@lab.test', hasLoggedIn: true },
       { email: 'pat@lab.test', hasLoggedIn: false },
-      { email: 'gone@lab.test', hasLoggedIn: true, isDeleted: true },
+      { email: 'gone@lab.test', hasLoggedIn: true, isDeleted: true, purge: { deleteData: true } },
+      { email: 'going@lab.test', hasLoggedIn: true, isDeleted: true, purge: { requestedAt: new Date() } },
     ]);
     const { res, next } = await call({
-      emails: ['Dave@Lab.test', 'pat@lab.test', 'new@lab.test', 'gone@lab.test'],
+      emails: ['Dave@Lab.test', 'pat@lab.test', 'new@lab.test', 'gone@lab.test', 'going@lab.test'],
     });
 
     expect(next.called).to.equal(false);
@@ -54,10 +61,29 @@ describe('UserController.checkInviteStatus (invite form membership check)', () =
       existing: [
         { email: 'dave@lab.test', status: 'member' },
         { email: 'pat@lab.test', status: 'invited' },
+        { email: 'gone@lab.test', status: 'removed' },
+        { email: 'going@lab.test', status: 'erasing' },
       ],
     });
-    // Scoped to the caller's organisation, normalised addresses; a removed account is left out.
-    expect(find.firstCall.args).to.deep.equal([ORG, ['dave@lab.test', 'pat@lab.test', 'new@lab.test', 'gone@lab.test']]);
+    // Scoped to the caller's organisation, normalised addresses.
+    expect(find.firstCall.args).to.deep.equal([ORG, ['dave@lab.test', 'pat@lab.test', 'new@lab.test', 'gone@lab.test', 'going@lab.test']]);
+  });
+
+  it('answers a member the same for a removed address as for a new one', async () => {
+    const find = found([
+      { email: 'pat@lab.test', hasLoggedIn: false },
+      { email: 'gone@lab.test', hasLoggedIn: true, isDeleted: true, purge: { deleteData: true } },
+      { email: 'going@lab.test', hasLoggedIn: true, isDeleted: true, purge: { requestedAt: new Date() } },
+    ]);
+    const emails = ['pat@lab.test', 'gone@lab.test', 'going@lab.test'];
+    const { res } = await call({ emails });
+    expect(res.json.firstCall.args[0]).to.deep.equal({ existing: [{ email: 'pat@lab.test', status: 'invited' }] });
+
+    // The same reads whether or not an address belonged to a removed account.
+    const reads = [find.callCount, role.callCount];
+    find.resolves([]);
+    await call({ emails });
+    expect([find.callCount, role.callCount]).to.deep.equal(reads.map((n) => n * 2));
   });
 
   it('does not call a service account an existing member', async () => {

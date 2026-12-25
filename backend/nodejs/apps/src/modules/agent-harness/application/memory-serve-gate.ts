@@ -1,7 +1,12 @@
 /**
  * The serve gate (memory v2, design 3.10): the one place that decides which memory items may leave memory for a
- * run, a tool call or the person's own export. Nothing calls it yet; the paths that serve memory move onto it in
- * their own changes.
+ * run, pushed by a hook or fetched by a tool call. Nothing calls it yet; the paths that serve memory to runs move
+ * onto it in their own changes.
+ *
+ * Run recall only. The person's own controls (the Memories page, and an export when there is one) feed no model and
+ * never call it: it answers `off` for a paused person and needs the run's conversation, and pause keeps a person's
+ * memories theirs to see, edit and delete. Those surfaces read through `MemoryService` (`listOwn`, `getOwn`), and the
+ * `export` path is refused here by type and at run time.
  *
  * At the moment of the call an item is served only if: the org's policy and the person's switch are on; the run's
  * conversation still exists with memory on; for every part the item rests on, some holder is the current version
@@ -22,6 +27,7 @@ import {
   type ItemNature,
   type RunPlace,
   type ScopeRef,
+  type ServePath,
   type ServeSubject,
   type SharedScopeMembership,
 } from '../domain/memory-scopes';
@@ -65,6 +71,7 @@ export interface ServeItem extends ItemNature {
 }
 
 export interface GateSubject extends ServeSubject {
+  path: RecallPath;
   /** A message of the run's conversation (its request): the run's own place comes back in the same read. */
   requestMessageId?: string;
   /** The person's own credential, for the label check. */
@@ -73,6 +80,9 @@ export interface GateSubject extends ServeSubject {
   /** The run's agent as admission pinned it; absent with an agent key, the person's memory never reaches it. */
   agentDefinition?: RunAgent;
 }
+
+/** The paths into a run; the person's own `export` is not one (see the module comment). */
+export type RecallPath = Exclude<ServePath, 'export'>;
 
 /** The run's agent, as far as the consent rule needs it. */
 export interface RunAgent {
@@ -165,6 +175,11 @@ export class MemoryServeGate {
     subject: GateSubject,
     items: readonly T[],
   ): Promise<GateResult<T>> {
+    if ((subject.path as ServePath) === 'export') {
+      throw new Error(
+        "The memory serve gate serves runs, not the person's own export",
+      );
+    }
     try {
       return await this.decide(subject, items);
     } catch (error) {
@@ -198,52 +213,41 @@ export class MemoryServeGate {
     if (policy.mode === 'off') return { outcome: 'off', reason: 'org_off' };
     if (personOff) return { outcome: 'off', reason: 'person_off' };
 
-    const exporting = subject.path === 'export';
-    const ids = new Set<string>();
-    if (!exporting) {
-      if (
-        subject.requestMessageId === undefined ||
-        subject.sessionId === undefined
-      ) {
-        return { outcome: 'off', reason: 'conversation_gone' };
-      }
-      ids.add(subject.requestMessageId);
+    if (
+      subject.requestMessageId === undefined ||
+      subject.sessionId === undefined
+    ) {
+      return { outcome: 'off', reason: 'conversation_gone' };
     }
+    const ids = new Set<string>([subject.requestMessageId]);
     for (const item of items) {
       for (const part of [...item.parts, ...item.references]) {
         if (typeof part !== 'string')
           for (const h of part.holders) ids.add(h.messageId);
       }
     }
-    const versions = new Map<string, PartVersionDto>();
-    if (ids.size > 0) {
-      const rows = await read('conversations', () =>
-        this.deps.conversations.currentPartVersions(orgId, [...ids]),
-      );
-      for (const row of rows) versions.set(row.messageId, row);
-    }
+    const rows = await read('conversations', () =>
+      this.deps.conversations.currentPartVersions(orgId, [...ids]),
+    );
+    const versions = new Map<string, PartVersionDto>(
+      rows.map((row) => [row.messageId, row]),
+    );
 
-    let place: RunPlace = {
-      agentMemoryOn: policy.mode === 'agent',
-      agentMayReadPerson: true,
-    };
-    if (!exporting) {
-      const run = versions.get(subject.requestMessageId ?? '');
-      if (
-        run === undefined ||
-        !run.session.live ||
-        run.sessionId !== subject.sessionId
-      ) {
-        return { outcome: 'off', reason: 'conversation_gone' };
-      }
-      if (!run.session.memoryOn)
-        return { outcome: 'off', reason: 'conversation_off' };
-      place = {
-        ...place,
-        audience: run.session.audience,
-        agentMayReadPerson: await this.agentMayReadPerson(subject, items),
-      };
+    const run = versions.get(subject.requestMessageId);
+    if (
+      run === undefined ||
+      !run.session.live ||
+      run.sessionId !== subject.sessionId
+    ) {
+      return { outcome: 'off', reason: 'conversation_gone' };
     }
+    if (!run.session.memoryOn)
+      return { outcome: 'off', reason: 'conversation_off' };
+    const place: RunPlace = {
+      agentMemoryOn: policy.mode === 'agent',
+      audience: run.session.audience,
+      agentMayReadPerson: await this.agentMayReadPerson(subject, items),
+    };
 
     const withheld: Partial<Record<WithheldReason, number>> = {};
     const candidates: T[] = [];
@@ -258,9 +262,7 @@ export class MemoryServeGate {
       const viewer: CitationViewer = {
         authorization: subject.authorization,
         orgId,
-        ...(subject.sessionId !== undefined && {
-          sessionId: subject.sessionId,
-        }),
+        sessionId: subject.sessionId,
         ...(subject.requestId !== undefined && {
           requestId: subject.requestId,
         }),
@@ -359,13 +361,12 @@ export class MemoryServeGate {
         const version = currentHolder(versions, holder);
         return (
           version !== null &&
-          (subject.path === 'export' ||
-            (place.audience !== undefined &&
-              audienceContains(
-                place.audience,
-                version.session.audience,
-                ref.authorId,
-              )))
+          place.audience !== undefined &&
+          audienceContains(
+            place.audience,
+            version.session.audience,
+            ref.authorId,
+          )
         );
       });
       if (!passes) return 'reference';
