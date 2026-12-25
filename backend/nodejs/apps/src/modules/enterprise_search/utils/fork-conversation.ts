@@ -1072,18 +1072,19 @@ const copiesFor = (
   copy: (row: MessageRow, told: ToldAction | undefined) => NewMessage,
 ): Promise<NewMessage[]> =>
   Promise.all(
-    rows.map(async (row) =>
-      copy(
+    rows.map(async (row) => {
+      const stored = { ...row.dto, runId: null };
+      return copy(
         row,
         await toldOfRow(
-          { ...row.dto, runId: null } as { _id?: unknown },
+          stored,
           from.conversationErrors,
           from.orgId,
           undefined,
           undefined,
         ),
-      ),
-    ),
+      );
+    }),
   );
 
 /**

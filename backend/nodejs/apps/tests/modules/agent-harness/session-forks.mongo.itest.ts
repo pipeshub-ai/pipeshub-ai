@@ -162,7 +162,9 @@ function mongoForkBackend(): MongoForkBackend {
       for (const message of conversation.messages) {
         const citations = message.citations?.length ? await Citation.create(message.citations.map((data) => ({ ...data }))) : [];
         seq += 1;
-        const row = await ChatSessionMessage.create({
+        const messageId = new Types.ObjectId();
+        await ChatSessionMessage.create({
+          _id: messageId,
           sessionId,
           orgId: oid(conversation.orgId),
           seq,
@@ -176,7 +178,7 @@ function mongoForkBackend(): MongoForkBackend {
         if (message.failedTryActed)
           await getConversationRepository().patchTurnSession(sessionId.toString(), conversation.orgId, {
             lastActivityAt: 1,
-            appendError: { message: 'It failed.', errorType: 'interrupted', messageId: String(row._id), metadata: new Map([['ranAction', true]]) },
+            appendError: { message: 'It failed.', errorType: 'interrupted', messageId: messageId.toString(), metadata: new Map([['ranAction', true]]) },
           });
       }
       await ChatSession.updateOne({ _id: sessionId }, { $set: { nextSeq: seq } });

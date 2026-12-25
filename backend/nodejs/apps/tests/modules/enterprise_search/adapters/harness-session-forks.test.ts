@@ -444,7 +444,7 @@ describe('HarnessSessionForkStore', () => {
     const BOB = new Types.ObjectId('507f191e810c19729de860eb');
     const ALICE = new Types.ObjectId('507f191e810c19729de860ec');
     const row = (fields: Record<string, unknown>) =>
-      sourceMessage({ content: 'x', citations: [], ...fields });
+      sourceMessage({ content: 'x', citations: [], ...fields }, []);
 
     it("reads a chat-loop question's author and answer's asker as their sender, as the rest of the chat does", () => {
       expect(row({ messageType: 'user_query', authorUserId: BOB }).senderId).to.equal(String(BOB));
