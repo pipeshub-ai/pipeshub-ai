@@ -73262,8 +73262,10 @@ paths:
           description: |
             The connector service could not be reached, or its answer was lost. The change may have been
             applied. The write is not conditional: a retry sets the mode again and overwrites a change another
-            admin made in between, so read `GET /connectors/{connectorId}/permissions/status` first and retry
-            only if `filter.mode` is not already the one you want. That read needs `connector:read` for an OAuth
+            admin made in between, so read `GET /connectors/{connectorId}/permissions/status` first. Retry when
+            `filter.mode` is not the one you want, and also when you want `scopes` and `filter.blockers` names
+            `switch_again`: that connector holds `scopes` this endpoint did not write and is read with the classic
+            check until it is switched again. Otherwise do not retry. That read needs `connector:read` for an OAuth
             client or personal access token (`connector:write` does not grant it); a session needs no scope.
             Also sent, with `Retry-After` (5 seconds), when the database could not answer just now; nothing was changed.
           headers:
