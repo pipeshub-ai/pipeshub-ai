@@ -330,3 +330,52 @@ async def test_an_answer_is_not_written_over_a_stored_one_it_could_not_read(dirs
     with pytest.raises(RuntimeError):
         await purge_user(_deps(_world(), kv), ORG, "u1", "uk", "admin1", dry_run=False, requested_at=2000)
     kv.compare_and_set_config.assert_not_awaited()
+
+
+async def test_a_chat_file_still_says_whose_it_was_once_the_account_is_gone(dirs: list) -> None:
+    g, kv = _world(), FakeKv({})
+    upload = {"orgId": ORG, "recordType": "FILE", "connectorName": "ATTACHMENTS"}
+    g.put("records", "sent", **upload)
+    g.put("records", "named", **upload, uploaderUserId="someone")
+    g.put("records", "elsewhere", **{**upload, "orgId": "org-2"})
+    g.put("records", "read-only", **upload)
+    for key in ("sent", "named", "elsewhere"):
+        g.link("permission", "users", "uk", "records", key, role="OWNER")
+    g.link("permission", "users", "uk", "records", "read-only", role="READER")
+
+    result = await _purge(_deps(g, kv))
+
+    assert result["state"] == "done" and "uk" not in g.docs["users"]
+    named = {key: doc.get("uploaderUserId") for key, doc in g.docs["records"].items()}
+    assert named == {"rec-shared": None, "sent": "u1", "named": "someone", "elsewhere": None, "read-only": None}
+
+
+@pytest.mark.parametrize(
+    ("passed_on", "stay"), [(["c-passed"], {"made-passed"}), ([], set()), (None, {"made-passed", "made-own"})],
+)
+async def test_a_file_made_in_a_chat_that_passed_on_stays_and_names_its_maker(
+    dirs: list, passed_on: list[str] | None, stay: set[str],
+) -> None:
+    g, blobs = _world(), _Blobs()
+    for key, chat in (("made-passed", "c-passed"), ("made-own", "c-own")):
+        g.put("records", key, orgId=ORG, recordType="ARTIFACT", externalRecordId=f"doc-{key}")
+        g.put("artifacts", key, orgId=ORG, conversationId=chat)
+        g.link("permission", "users", "uk", "records", key, role="OWNER")
+
+    result = await purge_user(
+        _deps(g, FakeKv({}), blobs), ORG, "u1", "uk", "admin1", dry_run=False, passed_on_chats=passed_on,
+    )
+
+    assert result["state"] == "done" and "uk" not in g.docs["users"]
+    made = {key: doc.get("uploaderUserId") for key, doc in g.docs["records"].items() if key.startswith("made-")}
+    assert made == dict.fromkeys(stay, "u1")
+    # `art-1` was made in no chat: it always goes.
+    assert set(blobs.purged) == {"doc-1", *(f"doc-{key}" for key in {"made-passed", "made-own"} - stay)}
+
+
+async def test_a_purge_that_can_not_name_the_uploader_keeps_the_account_for_the_next_try(dirs: list) -> None:
+    g, kv = _world(), FakeKv({})
+    g.get_nodes_by_field_in = AsyncMock(side_effect=ConnectionError("graph down"))
+    result = await _purge(_deps(g, kv))
+    assert (result["state"], result["error"]) == ("failed", "chatFileUploader")
+    assert g.docs["users"]["uk"]
