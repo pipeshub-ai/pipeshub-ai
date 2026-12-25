@@ -88,6 +88,25 @@ async def test_a_rolled_back_scope_answers_lookup_unavailable_never_no_such_attr
     assert lines == [lookup.LOOKUP_UNAVAILABLE]
 
 
+async def test_a_warm_describe_cache_sees_a_rollback_within_its_ttl(
+    config: ConfigurationService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bounded staleness docs/record-index.md ("Rollback") states: a catalog a process loaded before the v1 write
+    is answered from until ``CATALOG_CACHE_SECONDS`` pass, as for any catalog change; then the lookup is unavailable."""
+    from app.modules.record_index import catalog as catalog_module
+
+    now = [1_000.0]
+    monkeypatch.setattr(catalog_module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(lookup, "_caches", {})
+    await GenerationalCatalogStore(config).save_scope("org", SCOPE, defs("points", label="Story"))
+    warm = await lookup.describe_attributes(config, "org", [SCOPE], ["story points"], {})
+    assert warm != [lookup.LOOKUP_UNAVAILABLE]
+    await v1_build(config).save_scope("org", SCOPE, frozen_defs("points"))
+
+    assert await lookup.describe_attributes(config, "org", [SCOPE], ["story points"], {}) == warm
+    now[0] += catalog_module.CATALOG_CACHE_SECONDS
+    assert await lookup.describe_attributes(config, "org", [SCOPE], ["story points"], {}) == [lookup.LOOKUP_UNAVAILABLE]
+
 async def test_a_pointer_with_a_leftover_closing_list_reads_and_one_with_a_malformed_seal_flag_does_not(
     config: ConfigurationService,
 ) -> None:

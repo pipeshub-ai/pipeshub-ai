@@ -320,10 +320,11 @@ class GenerationalCatalogStore:
 
     async def save_scope(self, org_id: str, scope: str, definitions: Sequence[AttributeDefinition]) -> None:
         """Store the scope as a new generation and swap the pointer to it, then seal its v1 directory; a save whose
-        definitions did not change on a sealed scope writes nothing. A definition whose key is over
+        definitions did not change on a sealed scope writes nothing but ``collect``'s deletes of generations past their
+        grace. A definition whose key is over
         ``keys.MAX_KEY_CHARS`` is left out and counted, as source data the grammar cannot hold; any other malformed key
         raises ``InvalidAttribute``. Raises ``StoreWriteFailed`` when a page is not saved and ``CatalogWriteConflict``
-        when other writers keep winning the swap."""
+        when other writers keep winning the swap or the seal's mark."""
         kept = self._admitted(org_id, scope, definitions)
         rows = sorted((definition_to_row(d) for d in kept), key=lambda r: str(r["key"]))
         if len({r["key"] for r in rows}) != len(rows):
@@ -339,6 +340,9 @@ class GenerationalCatalogStore:
             rolled_back = pointer is not None and bool(pointer.get(_V1_SEALED)) and not clean
             if pointer is not None and pointer.get("digest") == digest and not rolled_back:
                 if pointer.get(_V1_SEALED):
+                    # Writes nothing unless a generation is past its grace: a settled scope's syncs are its only
+                    # collection trigger.
+                    await self.collect(org_id, scope)
                     return
                 # A pointer an older build swapped: same definitions, v1 not yet sealed.
                 await self._seal_v1(org_id, scope, pointer, await self._read_v1(listed - {seal}))
@@ -415,7 +419,9 @@ class GenerationalCatalogStore:
     async def _seal_v1(self, org_id: str, scope: str, published: dict[str, Any],
                        v1_read: dict[str, ConfigSnapshot]) -> None:
         """After ``published`` is the pointer: delete the v1 pages read before the swap, put the seal, mark the pointer.
-        A crash before the mark leaves the pointer unsealed and the scope readable; the next save seals it."""
+        A crash before the mark leaves the pointer unsealed and the scope readable; the next save seals it. Raises
+        ``CatalogWriteConflict`` when the generation stays current but the mark keeps losing, so a save never returns
+        with its scope unsealed."""
         for key, snapshot in v1_read.items():
             try:
                 await self._config.delete_config_if_unchanged(key, snapshot)
@@ -425,11 +431,20 @@ class GenerationalCatalogStore:
                 continue
         await self._config.create_config_if_absent(self._v1_dir(org_id, scope) + V1_SEAL, V1_SEAL_VALUE,
                                                    keep_in_cache=False)
-        marked = {k: v for k, v in copy.deepcopy(published).items() if k != _CLOSING}
-        marked[_V1_SEALED] = True
-        # Lost: a later save moved the pointer, and it seals or carries the seal itself.
-        await self._config.compare_and_set_config(self._scope_dir(org_id, scope) + _POINTER,
-                                                  copy.deepcopy(published), marked)
+        current = published
+        for _ in range(MAX_CAS_RETRIES):
+            marked = {k: v for k, v in copy.deepcopy(current).items() if k != _CLOSING}
+            marked[_V1_SEALED] = True
+            if await self._config.compare_and_set_config(self._scope_dir(org_id, scope) + _POINTER,
+                                                         copy.deepcopy(current), marked):
+                return
+            current = await self._pointer(org_id, scope)
+            if current is None or current["gen"] != published["gen"] or current.get(_V1_SEALED):
+                # A later save moved the pointer and seals or carries the seal itself, or this one is marked.
+                return
+            # Only a collect's fence moved: the generation is still current, and left unmarked its reads would not
+            # check the v1 directory, so a v1-only write would go unseen.
+        raise CatalogWriteConflict(f"catalog scope {scope} of org {org_id}: the seal could not be marked")
 
     @staticmethod
     def _admitted(org_id: str, scope: str, definitions: Sequence[AttributeDefinition]) -> list[AttributeDefinition]:

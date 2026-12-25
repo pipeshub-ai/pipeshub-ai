@@ -250,6 +250,60 @@ async def an_unchanged_save_on_a_sealed_scope_writes_nothing(config: Any, org: s
     assert hooked.writes == []
 
 
+async def an_unchanged_save_on_a_sealed_scope_collects_a_generation_past_its_grace(config: Any, org: str) -> None:  # noqa: ANN401
+    """Unchanged syncs are the usual save of a settled scope: they still delete the generations no reader can be on."""
+    clock = [1_000_000.0]
+    await GenerationalCatalogStore(config, clock=lambda: clock[0]).save_scope(org, SCOPE, defs("a"))
+    first = (await config.get_config(pointer_key(org), use_cache=False))["gen"]
+    await GenerationalCatalogStore(config, clock=lambda: clock[0]).save_scope(org, SCOPE, defs("a", "b"))
+    generations = f"{V2_ROOT}/{org}/{SCOPE}/g/"
+    assert any(k.startswith(f"{generations}{first}/") for k in await config.list_keys_in_directory(generations))
+
+    clock[0] += cs.CATALOG_GC_GRACE_S + 1
+    await GenerationalCatalogStore(config, clock=lambda: clock[0]).save_scope(org, SCOPE, defs("a", "b"))
+    assert not any(k.startswith(f"{generations}{first}/") for k in await config.list_keys_in_directory(generations))
+    await assert_sealed(config, org)
+
+
+async def a_save_whose_mark_loses_to_a_collect_fence_still_ends_sealed(config: Any, org: str) -> None:  # noqa: ANN401
+    """A collect that fences the pointer between the swap and the mark changes only ``fence``: the generation is still
+    current, so the save marks it on the fenced pointer rather than returning with the scope unsealed."""
+    await v1_build(config).save_scope(org, SCOPE, frozen_defs("a"))
+    hooked = Hooked(config)
+    seal_key = v1_dir(org) + V1_SEAL
+
+    async def fence(key: str) -> None:
+        if key == seal_key:
+            pointer = await config.get_config(pointer_key(org), use_cache=False)
+            fenced = {**pointer, "fence": int(pointer.get("fence", 0)) + 1}
+            assert await config.compare_and_set_config(pointer_key(org), pointer, fenced)
+
+    hooked.before["create_config_if_absent"] = fence
+    await GenerationalCatalogStore(hooked).save_scope(org, SCOPE, defs("a", "b"))
+    await assert_sealed(config, org)
+    assert (await config.get_config(pointer_key(org), use_cache=False))["fence"] == 1
+
+async def a_save_whose_mark_keeps_losing_raises_never_returns_unsealed(config: Any, org: str) -> None:  # noqa: ANN401
+    """Registration takes a save that returned as a sealed scope: one that could not mark the seal says so."""
+    await v1_build(config).save_scope(org, SCOPE, frozen_defs("a"))
+    hooked = Hooked(config)
+    swaps = [0]
+
+    async def fence_after_the_publish(key: str) -> None:
+        if key != pointer_key(org):
+            return
+        swaps[0] += 1
+        if swaps[0] > 1:
+            pointer = await config.get_config(pointer_key(org), use_cache=False)
+            assert await config.compare_and_set_config(
+                pointer_key(org), pointer, {**pointer, "fence": int(pointer.get("fence", 0)) + 1})
+
+    hooked.before["compare_and_set_config"] = fence_after_the_publish
+    with pytest.raises(cs.CatalogWriteConflict):
+        await GenerationalCatalogStore(hooked).save_scope(org, SCOPE, defs("a", "b"))
+    assert "v1_sealed" not in await config.get_config(pointer_key(org), use_cache=False)
+    assert {d.key for d in await GenerationalCatalogStore(config).load(org)} == {f"{SCOPE}/a", f"{SCOPE}/b"}
+
 async def a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable(config: Any, org: str) -> None:  # noqa: ANN401
     await v1_build(config).save_scope(org, SCOPE, frozen_defs("a"))
     hooked = Hooked(config)
@@ -306,6 +360,12 @@ CASES: dict[str, Callable[..., Awaitable[None]]] = {
     "the_next_save_heals_a_rolled_back_scope": the_next_save_heals_a_rolled_back_scope,
     "a_v1_page_written_during_the_heal_survives": a_v1_page_written_during_the_heal_survives_and_the_next_save_finds_it,
     "an_unchanged_save_on_a_sealed_scope_writes_nothing": an_unchanged_save_on_a_sealed_scope_writes_nothing,
+    "an_unchanged_save_on_a_sealed_scope_collects_a_generation_past_its_grace":
+        an_unchanged_save_on_a_sealed_scope_collects_a_generation_past_its_grace,
+    "a_save_whose_mark_loses_to_a_collect_fence_still_ends_sealed":
+        a_save_whose_mark_loses_to_a_collect_fence_still_ends_sealed,
+    "a_save_whose_mark_keeps_losing_raises_never_returns_unsealed":
+        a_save_whose_mark_keeps_losing_raises_never_returns_unsealed,
     "a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable":
         a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable,
     "a_v1_scope_with_no_pointer_loads_and_its_first_save_seals_it":

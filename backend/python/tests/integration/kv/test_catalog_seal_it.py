@@ -5,8 +5,9 @@ tests/integration/pg_runtime/test_catalog_seal_pg.py.
 Needs Docker. A backend whose variable is set (CI) but cannot be reached fails the test; with the variable unset the
 test is skipped (kv_backends.py):
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.kv.yml up -d --wait
-  cd backend/python && pytest tests/integration/kv/test_catalog_seal_it.py -m integration
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.kv.yml up -d --wait
+  cd backend/python && REDIS_IT_HOST=127.0.0.1 REDIS_IT_PORT=6390 ETCD_IT_URL=http://127.0.0.1:2389 \
+    pytest tests/integration/kv/test_catalog_seal_it.py -m integration
 """
 from __future__ import annotations
 

@@ -109,7 +109,8 @@ the v1 pages it read and seals the directory (see [Rollback](#rollback)).
 immutable pages under `/services/attributeCatalog/v2/<org>/<scope>/g/<generation>/`, at most 500 definitions and
 `CATALOG_PAGE_MAX_STORED_BYTES` as stored (the store's ASCII `json.dumps`, so non-ASCII text counts as its escapes,
 then hex ciphertext; etcd refuses a request past 1.5 MiB), then one
-`compare_and_set_config` swaps the scope's `pointer`, so a reader sees one whole save. An unchanged save on a sealed scope writes nothing. A
+`compare_and_set_config` swaps the scope's `pointer`, so a reader sees one whole save. An unchanged save on a sealed scope
+writes nothing but `collect`'s deletes of generations past their grace: a settled scope's syncs are what collect it. A
 generation the pointer left, or one never pointed at, is deleted `CATALOG_GC_GRACE_S` after it stopped being current or was
 created. Pages are created, never overwritten (`create_config_if_absent`). Delete safety comes from the pointer's
 compare-and-set, not from clocks: before its first delete `collect` swaps the pointer it read to the same pointer with
@@ -121,7 +122,10 @@ it stays a few kilobytes whatever the key count or churn. A key new to the scope
 comes back is always bumped. A key over `MAX_KEY_CHARS` is left out of
 the save and counted (`attribute_catalog.keys_refused`); the rest of the scope is saved. A scope with no v2 pointer is
 read from v1, and its first save compares epochs with the v1 pages. After its swap a save deletes the v1 pages it read
-(each only if unchanged since, `delete_config_if_unchanged`), writes the seal and marks the pointer `v1_sealed`; a pointer
+(each only if unchanged since, `delete_config_if_unchanged`), writes the seal and marks the pointer `v1_sealed`. A mark
+that a `collect` fence beat is tried again on the fenced pointer while the generation is still current, and a save that
+cannot mark raises `CatalogWriteConflict`: a save that returned left its scope sealed, so registration that succeeded is
+evidence the scope is sealed. A pointer
 an older build left with a `closing` list is still read, and the next swap drops it. Parsed generations
 are cached by id up to `CATALOG_CACHE_BYTES`. Readers and writers move to it together, with the claim writers.
 
@@ -250,7 +254,10 @@ What happens if a build from the window runs anyway (`app/modules/attributes/cat
   changed). A sealed pointer over a directory that is not exactly the seal is detected with one directory listing on every
   read: `load_scope` raises `CatalogRolledBack` (a `CatalogUnreadable`), and `describe` answers `LOOKUP_UNAVAILABLE` for
   the org, never "no such attribute", until that connector's next save. The stale generation is not served: a field the
-  older build's sync narrowed would reopen.
+  older build's sync narrowed would reopen. `describe` reads through a per-process cache of the org's catalog
+  (`CatalogCache`, `CATALOG_CACHE_SECONDS`, 60 s): a process that loaded the catalog before the v1 write answers from
+  it until the entry expires, as it does after any catalog change, and then answers `LOOKUP_UNAVAILABLE`. Only field
+  metadata is stale in that window, never values or access.
 - The next v2 save logs `attribute_catalog.v1_write_after_v2` (WARNING; `target_org_id`, `scope`, `pages`), publishes a
   new generation even when its definitions did not change, sets every key's epoch one above the highest epoch and floor
   of the old generation (documents may carry shapes no generation recorded), deletes only the v1 pages it read before
