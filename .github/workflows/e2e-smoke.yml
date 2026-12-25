@@ -29,6 +29,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # A throwaway stack on this runner: creating its first organisation sends this token back.
+  PIPESHUB_SETUP_TOKEN: ci-setup-token-${{ github.run_id }}
   PIPESHUB_BASE_URL: http://localhost:3000
 
 jobs:
@@ -198,7 +200,7 @@ jobs:
           # jq reads the credentials from the environment, so quotes or backslashes
           # in a secret stay valid JSON and never appear on a command line.
           jq -n --arg name "Smoke Test" --arg short "SMOKE" '{
-              accountType: "business",
+              accountType: "business", setupToken: $ENV.PIPESHUB_SETUP_TOKEN,
               adminFullName: "\($name) Admin",
               contactEmail: $ENV.PIPESHUB_TEST_USER_EMAIL,
               password: $ENV.PIPESHUB_TEST_USER_PASSWORD,

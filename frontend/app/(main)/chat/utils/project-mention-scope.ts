@@ -1,13 +1,17 @@
 import type { ProjectChatScope } from '@/chat/store';
 import type { CollectionMeta } from '@/chat/types';
+import { HIDDEN_NODE_TYPE } from '@/chat/project-types';
 import type { MentionNode } from '@/chat/utils/node-mentions';
 
-/** The sources a project lists, as the `@` menu's roots: connectors and collections first, then narrower nodes. */
+/**
+ * The sources a project lists, as the `@` menu's roots: connectors and collections first, then narrower nodes. One the
+ * person can't open is left out: there is nothing in it to name.
+ */
 export function projectMentionRoots(scope: ProjectChatScope): MentionNode[] {
   const roots: MentionNode[] = [];
   const seen = new Set<string>();
   const add = (node: MentionNode) => {
-    if (!node.id || seen.has(node.id)) return;
+    if (!node.id || node.nodeType === HIDDEN_NODE_TYPE || seen.has(node.id)) return;
     seen.add(node.id);
     roots.push(node);
   };
