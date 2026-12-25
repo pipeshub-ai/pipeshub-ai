@@ -4,7 +4,7 @@ Layout, under ``/services/attributeCatalog/v2/<org>/<scope>/`` (scope ``*`` is s
 
 - ``g/<generation>/<page>``: pages of definition rows (``rows.py``), each with its key's epoch, written once and never
   rewritten;
-- ``pointer``: ``{"gen", "pages", "count", "digest", "retired", "epoch_floor"}``, swapped with ``compare_and_set_config``.
+- ``pointer``: ``{"gen", "pages", "count", "digest", "retired", "epoch_floor", "fence"}``, swapped with ``compare_and_set_config``.
   It holds nothing per key, so its size does not grow with the scope or its history. While a save that closes keys is
   in flight it also holds ``closing`` (below), bounded by ``CATALOG_CLOSING_MAX_STORED_BYTES``.
 
@@ -30,9 +30,11 @@ older generation could reopen the key after the narrowing. A crash or a failed w
 as v2. A ``closing`` list past ``CATALOG_CLOSING_MAX_STORED_BYTES`` is written as ``["*"]``, which every v1 write
 reads as "leave out every key" until the swap; a ``closing`` a crashed save left behind keeps v1 narrower than v2 until the next save that changes the scope.
 
-A save that stalls for ``CATALOG_PUBLISH_WITHIN_S`` between creating its generation and swapping starts over, so it
-never publishes a generation old enough for ``collect`` to take for abandoned; ``collect`` reads the pointer again
-before it deletes a generation, and a swap that itself outlasted the grace puts back any page that was deleted.
+Deleting is safe because of the pointer's compare-and-set, not because of clocks. Before its first delete, ``collect``
+swaps the pointer it read to the same pointer with ``fence`` one higher, and deletes only if that swap wins. A save that
+read the pointer before the fence can then no longer publish (its swap expects the old pointer), so no generation
+``collect`` deletes can become the pointed one; a save that published first makes the fence swap lose, and nothing is
+deleted. The grace only spares a reader still reading a generation the pointer has left.
 """
 
 from __future__ import annotations
@@ -81,9 +83,6 @@ V2_ROOT = "/services/attributeCatalog/v2"
 _PARSED_FACTOR = 2
 #: Seconds a generation outlives the pointer moving away from it, and an unpointed one its creation.
 CATALOG_GC_GRACE_S = 3_600
-#: Seconds after its creation a generation may still be published. Well under the grace, so a save stalled between
-#: writing its pages and swapping the pointer starts over instead of publishing a generation ``collect`` may delete.
-CATALOG_PUBLISH_WITHIN_S = CATALOG_GC_GRACE_S // 2
 #: Bytes of parsed definitions the read cache keeps across orgs; generations never change, so a hit is never stale.
 CATALOG_CACHE_BYTES = 268_435_456
 #: Pointer swaps tried before a save gives up to a concurrent writer.
@@ -96,6 +95,9 @@ _GENERATIONS = "g"
 _EPOCH = "_epoch"
 #: Pointer field: keys a save in flight is closing in v1, which no other v1 write may list until that save publishes.
 _CLOSING = "closing"
+#: Pointer field ``collect`` raises with a compare-and-set before it deletes, so every save that read the pointer
+#: before then loses its swap.
+_FENCE = "fence"
 #: ``closing`` value that stands for every key of the scope; no key can be ``*`` (a key has a scope and a field id).
 _CLOSING_ALL = "*"
 #: Bytes ``closing`` may take as stored. Past it the list is written as ``[_CLOSING_ALL]``: a pointer near etcd's 1.5 MiB
@@ -218,6 +220,9 @@ class GenerationalCatalogStore:
         closing = raw.get(_CLOSING, [])
         if not isinstance(closing, list) or not all(isinstance(k, str) for k in closing):
             raise CatalogUnreadable(f"catalog pointer of scope {scope} is malformed")
+        fence = raw.get(_FENCE, 0)
+        if not isinstance(fence, int) or isinstance(fence, bool):
+            raise CatalogUnreadable(f"catalog pointer of scope {scope} is malformed")
         return raw
 
     # ---- reads -------------------------------------------------------------------------------------------------
@@ -232,6 +237,17 @@ class GenerationalCatalogStore:
         for scope in v2_scopes:
             out.extend(await self.load_scope(org_id, scope))
         out.extend(await self._load_v1(org_id, skip=set(v2_scopes)))
+        return out
+
+    async def load_scopes(self, org_id: str, scopes: Sequence[str]) -> list[AttributeDefinition]:
+        """``scopes`` only, each from its generation or, for a scope with no pointer, from v1: what ``load`` answers for
+        them, read without listing the org's other scopes."""
+        out: list[AttributeDefinition] = []
+        for scope in dict.fromkeys(scopes):
+            if await self._pointer(org_id, scope) is not None:
+                out.extend(await self.load_scope(org_id, scope))
+            else:
+                out.extend(await self._load_v1_scope(org_id, scope))
         return out
 
     async def load_scope(self, org_id: str, scope: str) -> tuple[AttributeDefinition, ...]:
@@ -326,10 +342,6 @@ class GenerationalCatalogStore:
             now = self._now_ms()
             gen = f"{now:013d}-{secrets.token_hex(4)}"
             await self._write_pages(org_id, scope, gen, pages)
-            if self._now_ms() - now >= CATALOG_PUBLISH_WITHIN_S * 1000:
-                # Stalled long enough that ``collect`` may soon take this generation for abandoned: start over.
-                await asyncio.sleep(0)
-                continue
             grace_ms = CATALOG_GC_GRACE_S * 1000
             retired = [r for r in (pointer or {}).get("retired") or [] if now - int(r.get("at", 0)) < grace_ms]
             if pointer is not None:
@@ -338,15 +350,14 @@ class GenerationalCatalogStore:
                                            "digest": digest, "retired": retired[-MAX_RETIRED:]}
             if floor is not None:
                 new_pointer["epoch_floor"] = floor
+            if pointer is not None and _FENCE in pointer:
+                new_pointer[_FENCE] = pointer[_FENCE]
             if await self._config.compare_and_set_config(directory + _POINTER, copy.deepcopy(pointer), new_pointer):
-                if self._now_ms() - now >= grace_ms:
-                    # The swap itself outlasted the grace: a ``collect`` may have deleted pages it now points at.
-                    await self._write_pages(org_id, scope, gen, pages, restore=True)
                 # target_org_id, not org_id: syncs and backfills save outside a bound org, where org_id is dropped.
                 log_event(logger, "attribute_catalog.saved", level=logging.DEBUG, target_org_id=org_id, scope=scope,
                           definitions=len(rows), pages=len(pages), attempt=attempt + 1)
                 break
-            # Lost to another writer: this generation is never pointed at; the age rule collects it.
+            # Lost to another writer or to a collect's fence: this generation is never pointed at; collect takes it.
             await asyncio.sleep(0)
         else:
             raise CatalogWriteConflict(f"catalog scope {scope} of org {org_id}: pointer kept changing")
@@ -354,21 +365,16 @@ class GenerationalCatalogStore:
         await self._widen_v1(org_id, scope)
         await self.collect(org_id, scope)
 
-    async def _write_pages(self, org_id: str, scope: str, gen: str, pages: list[list[dict[str, Any]]], *,
-                           restore: bool = False) -> None:
-        """Create the generation's pages; never overwrites one. ``restore``: put back only the pages that are gone, with
-        the bytes they had (a generation's pages never change, so a reader sees the same page either way)."""
+    async def _write_pages(self, org_id: str, scope: str, gen: str, pages: list[list[dict[str, Any]]]) -> None:
+        """Create the generation's pages; never overwrites one."""
         base = f"{self._scope_dir(org_id, scope)}{_GENERATIONS}/{gen}/"
-        present = set(await self._config.list_keys_in_directory(base)) if restore else set()
         for n, page in enumerate(pages):
             key = f"{base}{n:05d}"
-            if key in present:
-                continue
             try:
                 created = await self._config.create_config_if_absent(key, page, keep_in_cache=False)
             except ConnectionError as exc:
                 raise StoreWriteFailed(f"catalog scope {scope} of org {org_id} was not saved") from exc
-            if not created and not restore:
+            if not created:
                 # A fresh generation id is random: a page already there is another write's, never this one's.
                 raise StoreWriteFailed(f"catalog scope {scope} of org {org_id} was not saved")
 
@@ -458,28 +464,33 @@ class GenerationalCatalogStore:
 
     async def collect(self, org_id: str, scope: str) -> int:
         """Delete generations no reader can still be on; returns how many pages it deleted. A generation is kept while
-        the pointer names it, while it is retired for less than the grace, and while it is younger than the grace
-        (a write in flight that has not swapped the pointer yet)."""
+        the pointer names it, while it is retired for less than the grace, and while it is younger than the grace. The
+        deletes run only after this call wins a swap of the pointer it read (``fence`` one higher), so a save that read
+        that pointer cannot publish a generation deleted here; with no pointer, nothing is deleted."""
         pointer = await self._pointer(org_id, scope)
+        if pointer is None:
+            return 0
         now = self._now_ms()
         grace_ms = CATALOG_GC_GRACE_S * 1000
         keep = {pointer["gen"]} if pointer else set()
         keep |= {r["gen"] for r in (pointer or {}).get("retired") or [] if now - int(r.get("at", 0)) < grace_ms}
         base = f"{self._scope_dir(org_id, scope)}{_GENERATIONS}/"
-        deleted = 0
-        rechecked: set[str] = set()
+        candidates = []
         for key in sorted(await self._config.list_keys_in_directory(base)):
             gen = key[len(base):].split("/", 1)[0]
             created = generation_created_ms(gen)
             if gen in keep or created is None or now - created < grace_ms:
                 continue
-            if gen not in rechecked:
-                # A save stalled past the grace may have swapped to this generation since the pointer was read above.
-                rechecked.add(gen)
-                current = await self._pointer(org_id, scope)
-                if current is not None and current["gen"] == gen:
-                    keep.add(gen)
-                    continue
+            candidates.append(key)
+        if not candidates:
+            return 0
+        fenced = {**copy.deepcopy(pointer), _FENCE: int(pointer.get(_FENCE, 0)) + 1}
+        if not await self._config.compare_and_set_config(self._scope_dir(org_id, scope) + _POINTER,
+                                                         copy.deepcopy(pointer), fenced):
+            # A save (or another collect) moved the pointer since it was read: the candidates may include its generation.
+            return 0
+        deleted = 0
+        for key in candidates:
             if await self._config.delete_config(key):
                 deleted += 1
         if deleted:

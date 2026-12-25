@@ -11,6 +11,7 @@ import { useAuthStore, useMemberAccountActions, UsersPageHeaderActions } from '@
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 import { asSentence } from '@/lib/api/error-description';
 import { useNewestRequest } from '@/lib/hooks/use-newest-request';
 import { resolveOpener } from '@/lib/hooks/use-focus-return';
@@ -202,8 +203,11 @@ function UsersPageContent() {
 
   // ── Fetch users (server-paginated + server-filtered) ──────────────────
   const beginRequest = useNewestRequest();
+  // The page, search and filters whose rows are shown: a refresh of them that fails keeps the rows.
+  const shownView = useRef<string | null>(null);
   const fetchUsers = useCallback(async () => {
     const isStale = beginRequest();
+    const view = JSON.stringify([page, limit, searchQuery, filters]);
     setLoading(true);
     setError(null);
     try {
@@ -270,6 +274,7 @@ function UsersPageContent() {
         return;
       }
       setUsers(result.users, result.totalCount);
+      shownView.current = result.users.length > 0 ? view : null;
 
       // Restore profile panel when navigating directly to ?panel=profile&userId=xxx
       const pendingId = pendingProfileUserIdRef.current;
@@ -295,7 +300,9 @@ function UsersPageContent() {
     } catch (err: unknown) {
       if (isStale()) return;
       const message = getUserFacingErrorMessage(err, 'Failed to load users');
-      setError(message);
+      // Access was taken away: the rows go too, and a later failure does not bring them back.
+      if (apiErrorStatus(err) === 403) shownView.current = null;
+      if (shownView.current !== view) setError(message);
     } finally {
       if (!isStale()) setLoading(false);
     }

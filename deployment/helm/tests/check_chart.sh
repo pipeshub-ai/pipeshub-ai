@@ -84,6 +84,8 @@ VARIANTS=(
   "dind-run-cap|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set config.sandboxMaxRunTimeoutS=900"
   "dind-live-off|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.enabled=false"
   "dind-live-tuned|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.memHigh=0.85 --set sandbox.dind.liveLimit.cpuThrottle=0.3 --set sandbox.capacity.memoryOvercommit=2"
+  "openshift|-f values-openshift.yaml ${INGRESS[*]} --set ingress.enabled=true --set persistence.accessModes={ReadWriteMany}"
+  "k3s|-f values-k3s.yaml ${INGRESS[*]} --set ingress.enabled=true"
   "cloud|--set hardened=true -f values-cloud.yaml --set config.sandboxMode=e2b ${INGRESS[*]}"
   "cloud-kafka|--set hardened=true -f values-cloud.yaml --set config.sandboxMode=e2b --set messageBroker.type=kafka ${INGRESS[*]}"
   "external-daemon-2-pods|${EXTERNAL[*]} --set replicaCount=2"
@@ -103,6 +105,12 @@ VARIANTS=(
   "eks-parsing|-f values-eks.yaml --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]}"
   "eks-single-az-parsing|-f values-eks.yaml -f values-eks-single-az.yaml --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]} --set redis.builtin.enabled=false --set redis.external.enabled=true --set redis.external.host=redis.example.internal --set redis.clientTls.enabled=true"
   "hardened-parsing|--set hardened=true --set parsing.enabled=true --set config.internalRoutesTrustedCidrs=10.244.0.0/16 --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
+  "gke|-f values-gke.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "gke-hardened|--set hardened=true -f values-gke.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "gke-released-image|--set hardened=true --set image.capabilities=none -f values-gke.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "aks|-f values-aks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "aks-hardened|--set hardened=true -f values-aks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "aks-released-image|--set hardened=true --set image.capabilities=none -f values-aks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
   "old-image-local|-f values-local.yaml --set hardened=false --set image.capabilities=none"
   "old-image-hardened-dind|--set hardened=true --set image.capabilities=none --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
 )
@@ -118,6 +126,7 @@ if ! python3 -m unittest discover -s ../tests -p 'test_*.py' >"$OUT/unittest.log
   cat "$OUT/unittest.log"; failed=1
 fi
 python3 ../tests/check_values_refs.py . || failed=1
+bash ../tests/kind_setup_data_test.sh || failed=1
 
 for entry in "${VARIANTS[@]}"; do
   name="${entry%%|*}"

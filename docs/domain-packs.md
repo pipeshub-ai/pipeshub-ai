@@ -69,10 +69,11 @@ contract 2.0.
 
 ### Relations
 
-The core runs a relation through `app/modules/record_index/relations.py`: `resolve_relation(registry, relation, record_ids,
-view)` with an `AccessCheckedGraphView`, which never walks from and never returns a record the asker cannot read, and the
-resolver's answer is cut to what the asker reads once more. A graph store supplies the view's two ports (raw links and
-children, and the asker's access check).
+`app/modules/record_index/relations.py` holds the helper that runs a relation: `resolve_relation(registry, relation,
+record_ids, view)` with an `AccessCheckedGraphView`, which never walks from and never returns a record the asker cannot
+read, and the resolver's answer is cut to what the asker reads once more. It is a helper, not yet an execution path: no
+query path calls it, so registering a pack's resolvers runs nothing by itself. A caller builds the view with its own two
+ports (a reader of raw links and children, and the asker's access check); no graph store supplies them yet.
 
 ### Aliases: the core always wins
 
