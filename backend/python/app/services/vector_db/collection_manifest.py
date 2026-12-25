@@ -34,7 +34,7 @@ import asyncio
 import time
 from dataclasses import asdict, dataclass
 
-from app.config.configuration_service import delete_config_or_raise
+from app.config.configuration_service import NO_CHANGE, delete_config_or_raise
 from app.core.org_context import spawn_in_request
 
 # The whole-map value of earlier releases: read, never written.
@@ -124,12 +124,16 @@ class CollectionManifestStore:
         """One entry. ``raise_if_unreadable`` raises when the store cannot be read: a caller that acts on absence needs it."""
         return (await self._read(fresh=fresh, raise_if_unreadable=raise_if_unreadable)).get(name)
 
-    async def record(self, entry: ManagedCollection) -> None:
-        """Add or update one entry, never touching another collection's.
+    async def record(self, entry: ManagedCollection, *, only_if_still: ManagedCollection | None = None) -> bool:
+        """Add or update one entry, never touching another collection's. Answers whether it wrote.
 
         No-ops when the stored entry is already identical, so the steady-state
         re-record from ``ensure_collection`` does not write to the KV store on
         every existence-cache miss.
+
+        ``only_if_still`` writes only while the stored entry is exactly that one, checked in the write itself (a
+        compare-and-set on the collection's key, or its create-if-absent), so another process's write since the
+        caller looked is never replaced: restoring a lost model must not overwrite a model a writer just recorded.
         """
         async with self._lock:
             for _ in range(_CREATE_ATTEMPTS):
@@ -138,8 +142,8 @@ class CollectionManifestStore:
                 # Taken before any await: a concurrent fresh read on this store replaces the shared copy.
                 seen = self._seen()
                 existing = entries.get(entry.name)
-                if existing == entry:
-                    return
+                if existing == entry or (only_if_still is not None and existing != only_if_still):
+                    return False
                 if existing is not None and existing.collection_type != entry.collection_type:
                     raise ManifestConflictError(
                         f"Collection '{entry.name}' is already managed as "
@@ -153,11 +157,14 @@ class CollectionManifestStore:
                     # so the type it finds there is checked above before anything is written.
                     if await self._config_service.create_config_if_absent(key, asdict(entry)):
                         self._remember(entry.name, entry)
-                        return
+                        return True
                     continue
-                await self._put(key, asdict(entry))
+                expected = None if only_if_still is None else asdict(only_if_still)
+                if not await self._put(key, asdict(entry), only_if=expected):
+                    self._cache = None  # another process wrote the key since the read: the next read is fresh
+                    return False
                 self._remember(entry.name, entry)
-                return
+                return True
             raise RuntimeError(
                 f"The collection manifest entry for '{entry.name}' kept changing while it was written; it will be retried."
             )
@@ -178,15 +185,27 @@ class CollectionManifestStore:
                 await delete_config_or_raise(self._config_service, key)
             self._remember(name, None)
 
-    async def _put(self, key: str, value: dict) -> None:
+    async def _put(self, key: str, value: dict, *, only_if: dict | None = None) -> bool:
+        """Write ``value``; with ``only_if``, only while the key still holds exactly that. Answers whether it wrote.
+
+        ``update_config`` is a compare-and-set on the stored bytes on every store, across processes, so the check and
+        the write cannot be split by another writer."""
+        wrote = True
+
+        def mutate(current: object) -> object:
+            nonlocal wrote
+            wrote = only_if is None or current == only_if
+            return value if wrote else NO_CHANGE
+
         # set_config answers False on any store failure rather than raising. Ignoring it made record()
         # succeed while nothing was stored, and left the cache claiming the new state: a collection in
         # use that the manifest does not list, which is what makes a delete miss its points.
-        if await self._config_service.update_config(key, lambda _current: value) is False:
+        if await self._config_service.update_config(key, mutate) is False:
             raise RuntimeError(
                 f"Could not save the collection manifest entry {key}; "
                 "the configuration store rejected the write. It will be retried."
             )
+        return wrote
 
     def _seen(self) -> "_Seen":
         return _Seen(dict(self._own_raw), set(self._legacy_names), self._legacy_unusable, dict(self._malformed))

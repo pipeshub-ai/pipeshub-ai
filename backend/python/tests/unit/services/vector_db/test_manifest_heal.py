@@ -100,7 +100,7 @@ class TestProbe:
     async def test_the_building_model_passes(self) -> None:
         result = await _probe(await _store([_point(i, M3) for i in range(200)]))
         assert result.verdict is Verdict.PASS
-        assert result.sampled == 32 and result.median >= 0.999 and result.p5 >= 0.999
+        assert result.sampled == 128 and result.scanned == 200 and result.median >= 0.999 and result.minimum >= 0.999
 
     async def test_another_model_of_the_same_dimension_fails(self) -> None:
         result = await _probe(await _store([_point(i, M3) for i in range(200)]), LARGE)
@@ -114,6 +114,25 @@ class TestProbe:
 
     async def test_a_few_points_of_another_model_keep_it_from_passing(self) -> None:
         assert verdict_of([1.0] * 28 + [0.0] * 4)[0] is Verdict.INCONCLUSIVE
+        # One sampled point of another model is enough: the median and p5 alone would let it through.
+        assert verdict_of([1.0] * 127 + [0.02])[0] is Verdict.INCONCLUSIVE
+
+    def test_five_percent_of_another_models_points_almost_never_pass(self) -> None:
+        # Draws of the probe's size from a collection of 20,000 points, 5 % of another model.
+        rng = random.Random(11)
+        population = [0.999] * 19_000 + [0.0] * 1_000
+        passes = sum(verdict_of(rng.sample(population, 128))[0] is Verdict.PASS for _ in range(2_000))
+        assert passes / 2_000 < 0.005
+
+    async def test_five_percent_of_another_models_points_in_a_real_draw_do_not_pass(self) -> None:
+        points = [_point(i, LARGE if i % 20 == 0 else M3) for i in range(2_000)]
+        assert (await _probe(await _store(points))).verdict is Verdict.INCONCLUSIVE
+
+    async def test_a_bounded_scan_says_so(self) -> None:
+        vdb = await _store([_point(i, M3) for i in range(2_500)])
+        result = await probe_collection(vdb, "records", _Embedder(M3), org_ids=[ORG], multimodal=False, max_scan=1_000)
+        assert result.scan_capped and result.scanned == 1_000
+        assert not (await _probe(vdb)).scan_capped
 
     @pytest.mark.parametrize("vector", [[1] + [0] * (DIM - 1), [2.0] + [0.0] * (DIM - 1)], ids=["ints", "not unit norm"])
     async def test_vectors_that_are_not_unit_floats_are_inconclusive(self, vector) -> None:
@@ -239,6 +258,63 @@ class TestHeal:
         assert await _heal(registry) == []
         assert _line(caplog, "vector.manifest_heal.skipped")["outcome"] == "failure"
 
+    async def test_a_model_recorded_while_the_heal_ran_is_never_replaced(self) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        store = registry.manifest_store
+        read = store._read
+        reads = []
+
+        async def another_writer_lands_after_the_read(**kwargs):  # noqa: ANN202
+            entries = await read(**kwargs)
+            reads.append(kwargs)
+            if len(reads) == 2:  # the write's own fresh read: the other writer lands between it and the write
+                await store.config_service.set_config(
+                    "/services/vectordb/collection_manifest/records",
+                    asdict(ManagedCollection("records", "records", DIM, "single", LARGE)),
+                )
+            return entries
+
+        store._read = another_writer_lands_after_the_read
+        assert await _heal(registry) == []
+        store._read = read
+        assert await _stored_model(registry) == LARGE
+
+    async def test_an_epoch_bound_to_another_model_during_the_scan_is_seen(self, caplog) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        scroll = registry._vector_db_service.scroll
+        config = registry.manifest_store.config_service
+
+        async def relabelled_meanwhile(*args, **kwargs):  # noqa: ANN202
+            await config.set_config(EPOCH_POINTER, {"token": "r2", "model": LARGE})
+            return await scroll(*args, **kwargs)
+
+        registry._vector_db_service.scroll = relabelled_meanwhile
+        assert await _heal(registry) == []
+        assert await _stored_model(registry) is None
+        assert _line(caplog, "vector.manifest_heal.refused")["reason"] == "epoch_binds_another_model"
+
+    async def test_vectors_the_store_cannot_return_are_a_refusal_not_an_empty_index(self, caplog) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        registry._vector_db_service.scroll_with_vectors = AsyncMock(side_effect=VectorsNotFetchable("too many matches"))
+        assert await _heal(registry) == []
+        line = [r for r in caplog.records if r.getMessage() == "vector.manifest_heal.refused"]
+        assert line[0].levelno == logging.WARNING and log_record_fields(line[0])["reason"] == "vectors_not_fetchable"
+
+    async def test_no_org_to_scan_is_a_refusal_not_an_empty_index(self, caplog) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        assert await registry.heal_unnamed_entries(_Embedder(M3), M3, org_ids=[], multimodal=False) == []
+        assert _line(caplog, "vector.manifest_heal.refused")["reason"] == "no_orgs"
+
+    async def test_a_collection_past_the_scan_bound_is_left_to_the_command(self, caplog, monkeypatch) -> None:
+        from app.services.vector_db import collection_registry
+
+        monkeypatch.setattr(collection_registry, "HEAL_SCAN_MAX_POINTS", 1_000)
+        registry = await _registry([_point(i, M3) for i in range(2_500)])
+        assert await _heal(registry) == []
+        line = _line(caplog, "vector.manifest_heal.refused")
+        assert line["reason"] == "scan_capped" and line["scanned_first"] == "lowest point ids"
+        assert line["repair_command"] == REPAIR_COMMAND
+
     async def test_a_vector_store_outage_decides_nothing(self, caplog) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)])
         registry._vector_db_service.scroll = AsyncMock(side_effect=ConnectionError("the vector store did not answer"))
@@ -252,10 +328,11 @@ class TestHeal:
         assert await registry.heal_unnamed_entries(embedder, M3, org_ids=[ORG], multimodal=False) == []
         assert await _stored_model(registry) == LARGE and embedder.calls == []
 
-    async def test_an_entry_without_points_waits_for_its_first_write(self) -> None:
+    async def test_an_entry_without_points_waits_for_its_first_write(self, caplog) -> None:
         registry = await _registry([])
         assert await _heal(registry) == []
         assert await _stored_model(registry) is None
+        assert _line(caplog, "vector.manifest_heal.empty")["collection"] == "records"
 
 
 # ---------------------------------------------------------------------------
@@ -297,6 +374,7 @@ class TestRefusal:
         response = await service.search_with_filters(["q"], "alice", ORG, limit=5)
         assert response["status_code"] == 503 and response["message"] == EMBEDDER_LABEL_MISSING_MESSAGE
         assert "reindex" in response["message"] and "python" not in response["message"]
+        assert "nothing needs to be reindexed" not in response["message"]  # an adopted index can be another model's
         (call,) = [c for c in service.logger.log.call_args_list if c.args[1] == "search.embedder_label_missing"]
         assert call.kwargs["extra"]["repair_command"] == REPAIR_COMMAND
 
@@ -358,7 +436,7 @@ class TestRepairCommand:
 
         assert code == 0 and await _stored_model(registry) is None
         assert f"older whole-map:    {M3}" in shown and "epoch bound to:     no model" in shown
-        assert "probe (configured): pass, 32 points" in shown and f"embedKey {M3}: 0 of 0" in shown
+        assert "probe (configured): pass, 100 of 100 points" in shown and f"embedKey {M3}: 0 of 0" in shown
 
     async def test_apply_writes_on_a_pass(self, caplog) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)])
@@ -371,7 +449,7 @@ class TestRepairCommand:
         registry = await _registry([_point(i, LARGE) for i in range(100)])
         code, _ = await _repair(registry, model=model)
         assert code == 1 and await _stored_model(registry) is None
-        assert _line(caplog, "vector.manifest_repair.refused")["reason"] in {"model_not_configured", "probe_not_passed"}
+        assert _line(caplog, "vector.manifest_repair.refused")["reason"] in {"model_not_configured", "probe_failed"}
 
     async def test_apply_refuses_when_the_epoch_binds_another_model(self, caplog) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)])
@@ -380,12 +458,23 @@ class TestRepairCommand:
         assert code == 1 and await _stored_model(registry) is None
         assert _line(caplog, "vector.manifest_repair.refused")["reason"] == "epoch_binds_another_model"
 
-    async def test_force_writes_without_a_pass_and_says_so(self, caplog) -> None:
+    async def test_force_never_writes_over_a_probe_that_failed(self, caplog) -> None:
         registry = await _registry([_point(i, LARGE) for i in range(100)])
+        code, shown = await _repair(registry, model=M3, force=True)
+        assert code == 1 and await _stored_model(registry) is None and "  written:" not in shown
+        assert _line(caplog, "vector.manifest_repair.refused")["reason"] == "probe_failed"
+
+    async def test_force_writes_over_an_inconclusive_probe_and_says_so(self, caplog) -> None:
+        registry = await _registry([_point(i, LARGE if i % 4 == 0 else M3) for i in range(100)])
         code, shown = await _repair(registry, model=M3, force=True)
         assert code == 0 and await _stored_model(registry) == M3 and "(forced)" in shown
         line = [r for r in caplog.records if r.getMessage() == "vector.manifest_repair.applied"]
         assert line[0].levelno == logging.WARNING and log_record_fields(line[0])["forced"] is True
+
+    async def test_a_failed_probe_says_what_to_do(self) -> None:
+        registry = await _registry([_point(i, LARGE) for i in range(100)])
+        _, shown = await _repair(registry)
+        assert "configure the model that built them" in shown and "reindex" in shown
 
     async def test_force_still_refuses_another_dimension(self, caplog) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)])

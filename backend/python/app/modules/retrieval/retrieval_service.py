@@ -628,12 +628,12 @@ EMBEDDER_MISMATCH_MESSAGE = (
     "Search can't run because the knowledge base was indexed with a different embedding model than the one now "
     "configured. An admin can switch back to that model, or reindex."
 )
-# The index's entry names no model on an install held to a Private mode (EmbedderLabelMissingError): its vectors are not known
-# to be of another model, so "switch back or reindex" would be wrong and costly. Allowlisted by the Node gateway like the messages
-# above; the repair command is named in the admin log line only.
+# The index's entry names no model on an install held to a Private mode (EmbedderLabelMissingError): its vectors are usually
+# the configured model's (the label was lost), but an index adopted from before models were recorded can be another model's.
+# Allowlisted by the Node gateway like the messages above; the repair command is named in the admin log line only.
 EMBEDDER_LABEL_MISSING_MESSAGE = (
-    "Search is paused because the search index is missing its embedding-model label. "
-    "An admin can restore the label; nothing needs to be reindexed."
+    "Search is paused because the search index is missing its embedding-model label. An admin can restore it; "
+    "if the index was built with another embedding model, switch back to that model or reindex."
 )
 _SEARCH_INDEX_FAILURE_MESSAGES = {
     SearchFailureKind.TIMEOUT: SEARCH_INDEX_TIMEOUT_MESSAGE,

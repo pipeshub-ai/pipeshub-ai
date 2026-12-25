@@ -11,8 +11,9 @@ random sample of chunks and compare). Sources are candidates, never proof: only 
 
 ``--apply --model MODEL`` writes MODEL as the entry's model, only when MODEL is the configured embedding model (the
 only one this command can embed with: configure another first), the entry still names none, the probe passes and the
-epoch binds no other model. ``--force`` writes it without the probe and the epoch check, and logs that it did; it still
-refuses when MODEL's dimension is not the collection's. Exit code 1 when nothing was written for a refusal.
+epoch binds no other model. ``--force`` writes it over an inconclusive probe and the epoch check, and logs that it did;
+it still refuses a probe that failed (the vectors are another model's) and a dimension that is not the collection's.
+Unlike the start-up heal, this scans the whole collection. Exit code 1 when nothing was written for a refusal.
 
 The query service runs the same probe at start-up and restores the entry by itself on a pass
 (``CollectionRegistry.heal_unnamed_entries``); this command is for what that left refused.
@@ -29,6 +30,7 @@ from typing import TYPE_CHECKING, TextIO
 
 from app.config.constants.service import config_node_constants
 from app.services.vector_db.collection_manifest import MANIFEST_CONFIG_KEY
+from app.services.vector_db.embed_probe import Verdict
 from app.services.vector_db.embedder_fingerprint import same_embedder
 from app.utils.logging_fields import log_event
 
@@ -138,8 +140,13 @@ def _show(entry: ManagedCollection, legacy: object, found, configured: Configure
     if probe is None:
         lines.append("  probe:              the collection does not exist")
     else:
-        numbers = f"median {probe.median} p5 {probe.p5}" if probe.median is not None else probe.reason
-        lines.append(f"  probe (configured): {probe.verdict.value}, {probe.sampled} points, {numbers}")
+        numbers = f"median {probe.median} p5 {probe.p5} min {probe.minimum}" if probe.median is not None else probe.reason
+        lines.append(f"  probe (configured): {probe.verdict.value}, {probe.sampled} of {probe.scanned} points, {numbers}")
+        if probe.verdict is Verdict.FAIL:
+            lines.append(
+                f"  -> the vectors are not of {configured.model}: configure the model that built them (one of the sources"
+                " above) as the embedding model and run this again, or reindex the knowledge base."
+            )
         sampled_keys = sum(probe.embed_keys.values())
         for name in dict.fromkeys(m for m in (old_model, found.epoch_model, configured.model) if m):
             key = embed_key(configured.provider, name, entry.embedding_dimension, multimodal=configured.multimodal, sparse=sparse)
@@ -162,16 +169,24 @@ async def _apply(
     dimension = len((await configured.embedder.aembed_documents(["dimension"]))[0])
     if dimension != entry.embedding_dimension:
         return refuse("dimension_differs", f"{model} makes {dimension}, the collection holds {entry.embedding_dimension}")
+    probe = found.probe
+    if probe is None:
+        return refuse("collection_missing", "the collection does not exist")
+    # --force overrides an inconclusive probe and the epoch check, never vectors the probe showed are another model's.
+    if probe.verdict is Verdict.FAIL:
+        return refuse("probe_failed", f"the stored vectors are not of {model}")
     if not force:
         if found.epoch_conflict:
             return refuse("epoch_binds_another_model", f"the epoch is bound to {found.epoch_model}")
-        if found.probe is None or not found.restorable:
-            return refuse("probe_not_passed", "the probe did not pass")
-    if not await registry.restore_model(entry.name, configured.model):
-        return refuse("entry_changed", "the entry is gone or names a model now")
+        if probe.verdict is not Verdict.PASS:
+            return refuse("probe_not_passed", "the probe did not pass; --force writes it anyway")
+    reason = await registry.restore_model(entry, configured.model, check_epoch=not force)
+    if reason is not None:
+        return refuse(reason, {"entry_changed": "the entry changed since it was read (another writer named it)",
+                               "epoch_binds_another_model": "the epoch is now bound to another model"}.get(reason, reason))
     log_event(logger, "vector.manifest_repair.applied", level=logging.WARNING if force else logging.INFO,
               collection=entry.name, model=configured.model, forced=force,
-              verdict=found.probe.verdict.value if found.probe else None)
+              verdict=probe.verdict.value)
     out.write(f"  written: {entry.name} names {configured.model}" + (" (forced)" if force else "") + "\n")
     return True
 
@@ -181,7 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--collection")
     parser.add_argument("--apply", action="store_true", help="write --model as the entry's model")
     parser.add_argument("--model")
-    parser.add_argument("--force", action="store_true", help="write without the probe and the epoch check (logged)")
+    parser.add_argument("--force", action="store_true", help="write over an inconclusive probe and the epoch check (logged)")
     return parser
 
 

@@ -423,7 +423,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # serves search never reaches the indexing write path that would
         # otherwise do it, so it has to happen here too.
         async def _reconcile_lexical_scoring() -> None:
-            # An entry that lost its model is restored first, only when its vectors prove the configured model built them.
+            # Same reason: the payload indexes of a collection from an older release are added here, not by a first write.
+            await retrieval_service.collection_registry.reconcile_payload_indexes()
+            try:
+                changed = await retrieval_service.collection_registry.reconcile_lexical_scoring()
+                if changed:
+                    logger.info(f"Updated keyword scoring on collection(s) {changed}")
+            except Exception as reconcile_error:
+                logger.warning(f"Keyword-scoring reconcile failed (non-fatal): {error_text(reconcile_error)}")
+
+        app.state.lexical_reconcile_task = spawn_detached(_reconcile_lexical_scoring())
+
+        # An entry that lost its model is named again only when its vectors prove the configured model built them. A task
+        # of its own: its scan (bounded per collection) and the embedding of the sample must not hold up the reconciles.
+        async def _heal_unnamed_collections() -> None:
             from app.services.vector_db.manifest_repair import heal_at_startup
 
             try:
@@ -435,16 +448,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     )
             except Exception as heal_error:
                 logger.warning(f"Collection model heal failed (non-fatal): {error_text(heal_error)}")
-            # Same reason: the payload indexes of a collection from an older release are added here, not by a first write.
-            await retrieval_service.collection_registry.reconcile_payload_indexes()
-            try:
-                changed = await retrieval_service.collection_registry.reconcile_lexical_scoring()
-                if changed:
-                    logger.info(f"Updated keyword scoring on collection(s) {changed}")
-            except Exception as reconcile_error:
-                logger.warning(f"Keyword-scoring reconcile failed (non-fatal): {error_text(reconcile_error)}")
 
-        app.state.lexical_reconcile_task = spawn_detached(_reconcile_lexical_scoring())
+        app.state.manifest_heal_task = spawn_detached(_heal_unnamed_collections())
 
     # Prepare the coding sandbox backend before a user needs it. On Docker
     # that means pulling the sandbox image and creating the egress network —
@@ -620,7 +625,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Cancel background warmup tasks if still running.
     for _warmup_attr in (
         "embedding_warmup_task", "knn_warmup_task", "sandbox_warmup_task", "rows_warmup_task",
-        "lexical_reconcile_task", "entity_store_warmup_task", "skills_seed_task",
+        "lexical_reconcile_task", "manifest_heal_task", "entity_store_warmup_task", "skills_seed_task",
         "sandbox_alert_task", "orphan_view_sweep_task",
     ):
         warmup_task: asyncio.Task | None = getattr(app.state, _warmup_attr, None)

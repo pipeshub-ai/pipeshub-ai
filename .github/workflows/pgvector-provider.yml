@@ -37,6 +37,8 @@ on:
       - 'backend/python/tests/integration/vector_db/test_org_delete_contract.py'
       - 'backend/python/tests/integration/vector_db/test_connector_purge_slices.py'
       - 'backend/python/tests/integration/vector_db/test_memory_index_real_stores.py'
+      - 'backend/python/tests/integration/vector_db/test_embed_probe_real_stores.py'
+      - 'backend/python/app/services/vector_db/embed_probe.py'
       - 'backend/python/tests/support/memory_index_contract.py'
       - 'backend/python/tests/support/memory_authority.py'
       - 'backend/python/app/modules/memory_index/**'
@@ -147,6 +149,7 @@ jobs:
             tests/integration/vector_db/test_org_delete_contract.py::TestPgVector
             tests/integration/vector_db/test_connector_purge_slices.py::TestPgVector
             tests/integration/vector_db/test_memory_index_real_stores.py::TestPgVector
+            tests/integration/vector_db/test_embed_probe_real_stores.py::TestPgVector
             tests/integration/vector_db/test_pgvector_memory_columns.py
             -m integration -p no:cacheprovider
           )

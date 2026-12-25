@@ -115,6 +115,25 @@ class UnnamedAssessment:
         return self.probe is not None and self.probe.verdict is Verdict.PASS and not self.epoch_conflict
 
 
+# The start-up heal's bound on one collection's scan; past it the repair command, which scans everything, decides.
+HEAL_SCAN_MAX_POINTS = 100_000
+HEAL_SCAN_MAX_SECONDS = 30.0
+
+
+def _heal_refusal(found: UnnamedAssessment, org_ids: list[str]) -> str | None:
+    """Why the start-up heal does not name the model, or None when it may."""
+    probe = found.probe
+    if not org_ids:
+        return "no_orgs"
+    if found.epoch_conflict:
+        return "epoch_binds_another_model"
+    if probe.scan_capped:
+        return "scan_capped"
+    if probe.verdict is not Verdict.PASS:
+        return probe.reason or probe.verdict.value
+    return None
+
+
 @dataclass(frozen=True)
 class _ExistenceEntry:
     """A cached "this collection exists" observation.
@@ -907,9 +926,10 @@ class CollectionRegistry:
         """Give an entry that names no model the configured ``model``, only when its stored vectors prove ``model``
         built them and the epoch binds no other model; never raises. Returns the collections it named.
 
-        Meant for service startup, like :meth:`reconcile_payload_indexes`. A Private floor refuses every search and write
-        of such an entry, and without one the next write would name it with whatever model writes. A read that fails
-        skips the entry: it decides nothing, and the next start tries again.
+        Meant for service startup, beside :meth:`reconcile_payload_indexes`. A Private floor refuses every search and
+        write of such an entry. The scan is bounded (``HEAL_SCAN_MAX_POINTS``, ``HEAL_SCAN_MAX_SECONDS``): a collection
+        past the bound is left to the repair command, which scans all of it. A read that fails skips the entry: it
+        decides nothing, and the next start tries again.
         """
         try:
             managed = await self._manifest_store.list(fresh=True, raise_if_unreadable=True)
@@ -922,35 +942,41 @@ class CollectionRegistry:
                 continue
             try:
                 found = await self.assess_unnamed_entry(
-                    entry.name, embedder, model, org_ids=org_ids, multimodal=multimodal
+                    entry.name, embedder, model, org_ids=org_ids, multimodal=multimodal,
+                    max_scan=HEAL_SCAN_MAX_POINTS, max_scan_seconds=HEAL_SCAN_MAX_SECONDS,
                 )
                 probe = found.probe
-                if probe is None or probe.sampled == 0:
+                if probe is None or (org_ids and probe.scanned == 0):
                     log_event(self._logger, "vector.manifest_heal.empty", level=logging.DEBUG, collection=entry.name)
                     continue
-                if not found.restorable:
-                    log_event(
-                        self._logger, "vector.manifest_heal.refused", level=logging.WARNING,
-                        collection=entry.name, model=model, verdict=probe.verdict.value,
-                        reason="epoch_binds_another_model" if found.epoch_conflict else probe.reason,
-                        sampled=probe.sampled, median=probe.median, p5=probe.p5, epoch_model=found.epoch_model,
-                        repair_command=REPAIR_COMMAND,
-                    )
-                    continue
-                if not await self.restore_model(entry.name, model):
-                    continue
+                reason = _heal_refusal(found, org_ids) or await self.restore_model(entry, model)
             except Exception as e:
                 log_failure(self._logger, "vector.manifest_heal.skipped", e, include_error_text=False, collection=entry.name)
+                continue
+            if reason is not None:
+                log_event(
+                    self._logger, "vector.manifest_heal.refused", level=logging.WARNING,
+                    collection=entry.name, model=model, verdict=probe.verdict.value, reason=reason,
+                    sampled=probe.sampled, median=probe.median, p5=probe.p5, minimum=probe.minimum,
+                    scanned=probe.scanned, epoch_model=found.epoch_model, repair_command=REPAIR_COMMAND,
+                    # A bounded scan saw the points a store pages first: on pgvector the oldest, elsewhere a range of ids.
+                    scanned_first=(
+                        ("oldest points" if self._vector_db_service.get_service_name() == "pgvector" else "lowest point ids")
+                        if probe.scan_capped else None
+                    ),
+                )
                 continue
             log_event(
                 self._logger, "vector.manifest_heal.healed",
                 collection=entry.name, model=model, sampled=probe.sampled, median=probe.median, p5=probe.p5,
+                minimum=probe.minimum,
             )
             healed.append(entry.name)
         return healed
 
     async def assess_unnamed_entry(
         self, name: str, embedder, model: str, *, org_ids: list[str], multimodal: bool,  # noqa: ANN001
+        max_scan: int | None = None, max_scan_seconds: float | None = None,
     ) -> UnnamedAssessment:
         """Probe ``name``'s stored vectors with ``embedder`` (of ``model``) and read the model its epoch is bound to.
         A failed read raises."""
@@ -959,17 +985,24 @@ class CollectionRegistry:
         if not await self._vector_db_service.collection_exists(name):
             return UnnamedAssessment(None, epoch_model, conflict)
         probe = await probe_collection(
-            self._vector_db_service, name, embedder, org_ids=org_ids, multimodal=multimodal
+            self._vector_db_service, name, embedder, org_ids=org_ids, multimodal=multimodal,
+            max_scan=max_scan, max_scan_seconds=max_scan_seconds,
         )
         return UnnamedAssessment(probe, epoch_model, conflict)
 
-    async def restore_model(self, name: str, model: str) -> bool:
-        """Name ``model`` on ``name``'s entry while it names none; False when the entry is gone or names one by now."""
-        current = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
-        if current is None or current.embedding_model:
-            return False
-        await self._manifest_store.record(replace(current, embedding_model=model))
-        return True
+    async def restore_model(self, entry: ManagedCollection, model: str, *, check_epoch: bool = True) -> str | None:
+        """Name ``model`` on ``entry`` while the stored entry is still exactly ``entry``; None once written, else why not.
+
+        The epoch is read again here, not only before the scan (which can take minutes): a relabel for another model
+        moves it before it records its model. The write itself is conditional on the entry (``record(only_if_still=)``),
+        so a model another writer recorded since is never replaced."""
+        if check_epoch:
+            bound = await self._pins().epochs.bound_model(entry.name)
+            if bound and not same_embedder(bound, model):
+                return "epoch_binds_another_model"
+        if not await self._manifest_store.record(replace(entry, embedding_model=model), only_if_still=entry):
+            return "entry_changed"
+        return None
 
     async def _reconcile_lexical(self, name: str, dimension: int) -> bool:
         """Reconcile one collection at most once per process; never raises.
