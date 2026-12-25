@@ -420,8 +420,8 @@ class GenerationalCatalogStore:
                        v1_read: dict[str, ConfigSnapshot]) -> None:
         """After ``published`` is the pointer: delete the v1 pages read before the swap, put the seal, mark the pointer.
         A crash before the mark leaves the pointer unsealed and the scope readable; the next save seals it. Raises
-        ``CatalogWriteConflict`` when the generation stays current but the mark keeps losing, so a save never returns
-        with its scope unsealed."""
+        ``CatalogWriteConflict`` when the generation stays current but the mark keeps losing, or when a later save's
+        generation replaced it and is not marked yet, so a save never returns with its scope unsealed."""
         for key, snapshot in v1_read.items():
             try:
                 await self._config.delete_config_if_unchanged(key, snapshot)
@@ -439,9 +439,13 @@ class GenerationalCatalogStore:
                                                          copy.deepcopy(current), marked):
                 return
             current = await self._pointer(org_id, scope)
-            if current is None or current["gen"] != published["gen"] or current.get(_V1_SEALED):
-                # A later save moved the pointer and seals or carries the seal itself, or this one is marked.
+            if current is None or current.get(_V1_SEALED):
+                # The scope is gone, or its pointer is marked (by this generation's other sealer or a later save).
                 return
+            if current["gen"] != published["gen"]:
+                # A later save published and has not marked yet, and may never (it can die first). This save's
+                # snapshots do not cover that generation, so it is not marked from here: the save reports a conflict.
+                break
             # Only a collect's fence moved: the generation is still current, and left unmarked its reads would not
             # check the v1 directory, so a v1-only write would go unseen.
         raise CatalogWriteConflict(f"catalog scope {scope} of org {org_id}: the seal could not be marked")

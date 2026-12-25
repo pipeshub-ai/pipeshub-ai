@@ -304,6 +304,34 @@ async def a_save_whose_mark_keeps_losing_raises_never_returns_unsealed(config: A
     assert "v1_sealed" not in await config.get_config(pointer_key(org), use_cache=False)
     assert {d.key for d in await GenerationalCatalogStore(config).load(org)} == {f"{SCOPE}/a", f"{SCOPE}/b"}
 
+async def a_save_whose_successor_is_still_unsealed_raises_never_returns(config: Any, org: str) -> None:  # noqa: ANN401
+    """Save A published, then save B published another generation and died before its seal's mark. A's mark loses to
+    B's pointer: A says so rather than returning as if the scope were sealed, and never marks B's generation."""
+    await v1_build(config).save_scope(org, SCOPE, frozen_defs("a"))
+    a = Hooked(config)
+    seal_key = v1_dir(org) + V1_SEAL
+
+    async def b_publishes_and_dies(key: str) -> None:
+        if key != seal_key:
+            return
+        b = Hooked(config)
+
+        async def dies_at_the_seal(k: str) -> None:
+            if k == seal_key:
+                raise ConnectionError("process died")
+
+        b.before["create_config_if_absent"] = dies_at_the_seal
+        with pytest.raises(ConnectionError):
+            await GenerationalCatalogStore(b).save_scope(org, SCOPE, defs("a", "b", "c"))
+
+    a.before["create_config_if_absent"] = b_publishes_and_dies
+    with pytest.raises(cs.CatalogWriteConflict):
+        await GenerationalCatalogStore(a).save_scope(org, SCOPE, defs("a", "b"))
+    assert "v1_sealed" not in await config.get_config(pointer_key(org), use_cache=False)
+    assert {d.key for d in await GenerationalCatalogStore(config).load(org)} == {f"{SCOPE}/{f}" for f in "abc"}
+    await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b", "c"))
+    await assert_sealed(config, org)
+
 async def a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable(config: Any, org: str) -> None:  # noqa: ANN401
     await v1_build(config).save_scope(org, SCOPE, frozen_defs("a"))
     hooked = Hooked(config)
@@ -366,6 +394,8 @@ CASES: dict[str, Callable[..., Awaitable[None]]] = {
         a_save_whose_mark_loses_to_a_collect_fence_still_ends_sealed,
     "a_save_whose_mark_keeps_losing_raises_never_returns_unsealed":
         a_save_whose_mark_keeps_losing_raises_never_returns_unsealed,
+    "a_save_whose_successor_is_still_unsealed_raises_never_returns":
+        a_save_whose_successor_is_still_unsealed_raises_never_returns,
     "a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable":
         a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable,
     "a_v1_scope_with_no_pointer_loads_and_its_first_save_seals_it":

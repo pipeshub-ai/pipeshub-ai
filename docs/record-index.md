@@ -123,9 +123,10 @@ comes back is always bumped. A key over `MAX_KEY_CHARS` is left out of
 the save and counted (`attribute_catalog.keys_refused`); the rest of the scope is saved. A scope with no v2 pointer is
 read from v1, and its first save compares epochs with the v1 pages. After its swap a save deletes the v1 pages it read
 (each only if unchanged since, `delete_config_if_unchanged`), writes the seal and marks the pointer `v1_sealed`. A mark
-that a `collect` fence beat is tried again on the fenced pointer while the generation is still current, and a save that
-cannot mark raises `CatalogWriteConflict`: a save that returned left its scope sealed, so registration that succeeded is
-evidence the scope is sealed. A pointer
+that a `collect` fence beat is tried again on the fenced pointer while the generation is still current. A save that
+cannot mark raises `CatalogWriteConflict`, and so does one whose generation a later save replaced before that save
+marked it (the later writer may have died; this save's snapshots do not cover its generation). A save that returned left
+its scope sealed, so registration that succeeded is evidence the scope is sealed. A pointer
 an older build left with a `closing` list is still read, and the next swap drops it. Parsed generations
 are cached by id up to `CATALOG_CACHE_BYTES`. Readers and writers move to it together, with the claim writers.
 
