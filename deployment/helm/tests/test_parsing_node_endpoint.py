@@ -212,6 +212,11 @@ class ParsingNodeEndpoint(unittest.TestCase):
             with self.subTest(controller=peer):
                 err = render_error(*trusted, "--set-json", "networkPolicy.ingressControllers=" + json.dumps([peer]))
                 self.assertIn("networkPolicy.ingressControllers[0]", err)
+                # So are the Gateway's peers, but only while the route is on.
+                gateway = ["--set-json", "httpRoute.proxies=" + json.dumps([peer]),
+                           "--set-json", 'httpRoute.parentRefs=[{"name":"g","sectionName":"https"}]']
+                self.assertIn("httpRoute.proxies[0]", render_error(*trusted, *gateway, "--set", "httpRoute.enabled=true"))
+                parsing_pod(*trusted, *gateway)
         parsing_pod(*trusted)  # the default controller peer names its namespace
 
     def test_pod_cidrs_trust_the_pod_network_for_the_paid_result_routes_only_with_parsing(self) -> None:

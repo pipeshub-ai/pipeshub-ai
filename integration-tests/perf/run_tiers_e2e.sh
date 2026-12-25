@@ -53,12 +53,15 @@ plan=$(plan_for "$tiers")  # a malformed or duplicated tier list stops here, bef
 echo "$plan"
 [ "$dry" = 1 ] && exit 0
 
+# The stack reads this when it starts; creating the org sends it back.
+export PIPESHUB_SETUP_TOKEN="${PIPESHUB_SETUP_TOKEN:-$(openssl rand -hex 16)}"
+
 # A fresh stack has no org: create one with a throwaway admin (the password is never printed or stored)
 # and skip onboarding, as the benchmark workflows do.
 bootstrap_org() {
   local base=$1 email="bench-$$@example.com" password hdrs session token
   password="Bench-$(openssl rand -hex 12)-1aA"
-  jq -n --arg e "$email" --arg p "$password" '{accountType:"business",adminFullName:"Bench Admin",contactEmail:$e,password:$p,confirmPassword:$p,registeredName:"Bench Org",shortName:"BENCH"}' \
+  jq -n --arg e "$email" --arg p "$password" '{accountType:"business",adminFullName:"Bench Admin",contactEmail:$e,password:$p,confirmPassword:$p,registeredName:"Bench Org",shortName:"BENCH",setupToken:env.PIPESHUB_SETUP_TOKEN}' \
     | curl -sf "$base/api/v1/org" -H "Content-Type: application/json" --data-binary @- >/dev/null || return 1
   hdrs=$(mktemp)
   jq -n --arg e "$email" '{email:$e}' | curl -sf "$base/api/v1/userAccount/initAuth" -H "Content-Type: application/json" --data-binary @- -D "$hdrs" -o /dev/null || return 1
