@@ -36,6 +36,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # A throwaway stack on this runner: creating its first organisation sends this token back.
+  PIPESHUB_SETUP_TOKEN: ci-setup-token-${{ github.run_id }}
   PIPESHUB_BASE_URL: http://localhost:3000
   MESSAGE_BROKER: redis
   COMPOSE_FILE_NEO4J: integration/docker-compose.integration.neo4j.yml
@@ -210,7 +212,7 @@ jobs:
             --arg email "$PIPESHUB_TEST_USER_EMAIL" \
             --arg password "$PIPESHUB_TEST_USER_PASSWORD" \
             '{
-              accountType: "business",
+              accountType: "business", setupToken: $ENV.PIPESHUB_SETUP_TOKEN,
               adminFullName: "Integration Test Admin",
               contactEmail: $email,
               password: $password,
