@@ -259,7 +259,7 @@ describe('a stopped run keeps what it streamed', () => {
       })
 
       it(`${flow.name}: saves what the run said it read as a service agent, and sends it to nobody`, async () => {
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         run.ai.send('TOOL_CALL_START', toolStart('c1'))
         run.ai.send('TOOL_CALL_RESULT', {
           runId: RUN,
@@ -284,7 +284,7 @@ describe('a stopped run keeps what it streamed', () => {
       })
 
       it(`${flow.name}: saves nothing of what a run read as the person`, async () => {
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         run.ai.send('TOOL_CALL_RESULT', { runId: RUN, toolCallId: 'c1', content: 'Record ID: rec-person', status: 'completed' })
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('The launch moved'))
         await settle()
