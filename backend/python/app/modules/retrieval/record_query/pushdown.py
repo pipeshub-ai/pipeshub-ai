@@ -24,8 +24,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from app.modules.attributes.canonical import Case, keyword_set
+from app.modules.attributes.definition import ClaimMethod
 from app.modules.retrieval.record_fields import field, role_edges
 from app.modules.retrieval.record_query.model import (
+    AnyOf,
     EntityCondition,
     ExtensionCondition,
     FieldCondition,
@@ -39,6 +41,7 @@ from app.modules.retrieval.record_query.model import (
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from app.modules.retrieval.record_query.attributes import AttributeBinding
     from app.modules.retrieval.record_query.model import RecordQuery
 
 
@@ -57,11 +60,20 @@ class PushedList(TypedDict):
     values: list[str]  # upper case; any of them
 
 
+class PushedAttribute(TypedDict):
+    needle: str  # the key as a claim map's text holds it: '"<key>":'
+    values: list[str]  # lower case; the source claim map's text holds one of them (empty: any value)
+    chunk: int | None  # the values chunk whose stamp decides the key's connector value; None: no connector value
+
+
 class PushedWalk(TypedDict):
     ids: list[str]  # the roots
     link_relations: list[str]  # RECORD_LINK relations a walk follows one hop out of a root
     depth: int  # PARENT_CHILD levels below a root that count
     record_types: list[str]  # the record types a walk enters; every other record ends it
+    link_direction: str  # "out", "in" or "any": the direction of the link hop
+    root_children: bool  # whether the roots' own PARENT_CHILD children are walked
+    max_nodes: int  # records the walk reads at most
 
 
 class PushedFacts(TypedDict, total=False):
@@ -73,6 +85,8 @@ class PushedFacts(TypedDict, total=False):
     organizations: list[str]
     all_organizations: bool
     links: list[str]
+    # Each row carries ``parentIds``: its PARENT_CHILD parents of its own family, which the engine admits.
+    parents: bool
 
 
 class Pushdown(TypedDict, total=False):
@@ -105,6 +119,20 @@ class Pushdown(TypedDict, total=False):
       put it in the evaluator's canonical form (NFC, Unicode case mapping).
     - ``walk``: only the records walked from ``ids`` (``extensions.Walk``)
       are candidates; the provider returns the walk's edges with them.
+    - ``attributes``: a record is dropped only when the evaluator's verdict
+      for it is provably false: its ``sourceAttributes`` text does not hold
+      ``needle`` with one of ``values`` (lower case), its
+      ``extractedAttributes`` text does not name the key (drafts and
+      rejections are the evaluator's to judge), and, when ``chunk`` is set,
+      the stored text shows its stamp of that chunk equals its
+      ``sourceVersion`` (``stamp_current``). Every other record stays, for
+      the evaluator to decide or count unknown.
+    - ``role_missing``: each entry is a list of person-role edge types; a
+      record with an edge of one of them to a person of the org is dropped
+      (a known miss for "nobody holds the role"), every other record stays.
+    - ``any_attributes``: each entry is a list of key-only
+      ``PushedAttribute``, any of which must keep the record by the same rule
+      (an ``any_of`` of attribute conditions that each need their key).
     """
 
     sources: list[str]
@@ -120,6 +148,9 @@ class Pushdown(TypedDict, total=False):
     state_categories: list[list[str]]
     lists: list[PushedList]
     walk: PushedWalk
+    role_missing: list[list[str]]
+    attributes: list[PushedAttribute]
+    any_attributes: list[list[PushedAttribute]]
     facts: PushedFacts
 
 
@@ -133,10 +164,16 @@ def _keywords(values: Sequence[str]) -> list[str]:
 _WINDOW_FIELDS = ("created", "updated")
 
 
-def pushdown(query: RecordQuery) -> Pushdown:
+def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, holders_only: bool = False) -> Pushdown:
+    """``attributes`` binds the query's attribute keys; a key it does not bind, or binds without the stored claims
+    deciding it (``AttributeBinding.answers``), prunes nothing: every record could be unknown for it.
+
+    ``holders_only``: the caller counts a record only as a holder of a key, by a value or by its claims naming the key
+    (``attributes.NAMED``), never by an unknown value. Both need the key in the record's stored claim text, so every
+    attribute condition keeps just the records whose text holds the key, whatever the key's coverage and stamps."""
     out: dict[str, Any] = {}
     for cond in query.where:
-        _push(cond, out)
+        _push(cond, out, attributes, holders_only=holders_only)
     _hold_to_turn(out, query.turn_window)
     facts = _facts(query)
     if facts:
@@ -162,8 +199,59 @@ def _hold_to_turn(out: dict[str, Any], window: Mapping[str, int] | None) -> None
         out[key] = [max(starts) if starts else None, min(ends) if ends else None]
 
 
-def _push(cond: object, out: dict[str, Any]) -> None:
-    if isinstance(cond, FieldCondition) and cond.missing:
+def _value_needles(values: list[str]) -> list[str]:
+    """The values as a claim map's text holds them, lower case; empty (prune by the key alone) when one of them may be
+    stored escaped or in another normal form: non-ASCII text, a quote or a backslash."""
+    needles = [v.strip().lower() for v in values]
+    if any(not n or not n.isascii() or not n.isprintable() or '"' in n or "\\" in n for n in needles):
+        return []
+    return sorted(set(needles))
+
+
+def _push_attribute(
+    cond: FieldCondition, out: dict[str, Any], attributes: AttributeBinding | None, *, holders_only: bool = False,
+) -> None:
+    if cond.missing is True:
+        # A record without the key is what is asked for; nothing can be dropped.
+        return
+    if holders_only:
+        out.setdefault("attributes", []).append(PushedAttribute(needle=f'"{cond.field}":', values=[], chunk=None))
+        return
+    if attributes is None or not attributes.answers(cond.field):
+        return
+    d = attributes.definitions[cond.field]
+    out.setdefault("attributes", []).append(PushedAttribute(
+        needle=f'"{cond.field}":', values=_value_needles(cond.in_) if cond.in_ is not None else [],
+        chunk=attributes.chunk(cond.field) if ClaimMethod.CONNECTOR in d.claim_methods else None,
+    ))
+
+
+def _push_any_attribute(
+    cond: AnyOf, out: dict[str, Any], attributes: AttributeBinding | None, *, holders_only: bool = False,
+) -> None:
+    """An ``any_of`` whose every branch needs its key: a record holding none of the keys matches no branch."""
+    branches: dict[str, PushedAttribute] = {}
+    for part in cond.any_of:
+        own: dict[str, Any] = {}
+        if isinstance(part, FieldCondition) and part.attribute:
+            _push_attribute(part, own, attributes, holders_only=holders_only)
+        if not own.get("attributes"):
+            return
+        pushed: PushedAttribute = own["attributes"][0]
+        branches[pushed["needle"]] = PushedAttribute(needle=pushed["needle"], values=[], chunk=pushed["chunk"])
+    out.setdefault("any_attributes", []).append([branches[n] for n in sorted(branches)])
+
+
+def _push(
+    cond: object, out: dict[str, Any], attributes: AttributeBinding | None, *, holders_only: bool = False,
+) -> None:
+    if isinstance(cond, FieldCondition) and cond.attribute:
+        _push_attribute(cond, out, attributes, holders_only=holders_only)
+        return
+    if isinstance(cond, AnyOf):
+        _push_any_attribute(cond, out, attributes, holders_only=holders_only)
+        return
+    if isinstance(cond, FieldCondition) and cond.missing is not None:
         # Decided in the engine: a store cannot tell an absent property from one it was not asked to read.
         return
     if isinstance(cond, FieldCondition) and cond.field == "container" and cond.in_:
@@ -188,6 +276,10 @@ def _push(cond: object, out: dict[str, Any]) -> None:
             ends = [x for x in (end, out[cond.field][1]) if x is not None]
             start, end = (max(starts) if starts else None), (min(ends) if ends else None)
         out[cond.field] = [start, end]
+    elif isinstance(cond, PersonCondition) and cond.asks_missing:
+        if cond.person.missing:
+            # A record with an edge of the role is a known miss; every other record stays for the evaluator.
+            out.setdefault("role_missing", []).append(list(role_edges(cond.person.role)))
     elif isinstance(cond, PersonCondition):
         out.setdefault("people", []).append(
             PushedPeople(edges=list(role_edges(cond.person.role)), ids=list(cond.person.ids or ())),
@@ -206,11 +298,13 @@ def _push(cond: object, out: dict[str, Any]) -> None:
             out.setdefault("records", []).append([])
             return
         for part in resolved.conditions:
-            _push(part, out)
+            _push(part, out, attributes, holders_only=holders_only)
         if resolved.walk is not None:
             walk = resolved.walk
             out["walk"] = PushedWalk(ids=list(walk.root_ids), link_relations=list(walk.link_relations),
-                                     depth=walk.depth, record_types=sorted(walk.record_types))
+                                     depth=walk.depth, record_types=sorted(walk.record_types),
+                                     link_direction=walk.link_direction, root_children=walk.root_children,
+                                     max_nodes=walk.max_nodes)
 
 
 def _facts(query: RecordQuery) -> PushedFacts:
@@ -218,8 +312,11 @@ def _facts(query: RecordQuery) -> PushedFacts:
     people: list[str] = []
     organizations: list[str] = []
     links: list[str] = []
+    role_wide: list[str] = []
     for cond in _decided(query):
-        if isinstance(cond, PersonCondition):
+        if isinstance(cond, PersonCondition) and cond.asks_missing:
+            role_wide += role_edges(cond.person.role)
+        elif isinstance(cond, PersonCondition):
             people += cond.person.ids or ()
         elif isinstance(cond, OrganizationCondition):
             organizations += cond.organization.ids
@@ -238,9 +335,13 @@ def _facts(query: RecordQuery) -> PushedFacts:
         facts["links"] = list(dict.fromkeys(links))
     by = query.group_by
     if by is not None and (by.by_person or by.person_role is not None):
-        facts["person_edges"] = list(role_edges(by.person_role))
+        role_wide += role_edges(by.person_role)
+    if role_wide:
+        facts["person_edges"] = list(dict.fromkeys(role_wide))
     if by is not None and by.organization:
         facts["all_organizations"] = True
+    if query.reads_parents:
+        facts["parents"] = True
     return facts
 
 
@@ -261,4 +362,4 @@ def is_selective(pushed: Pushdown) -> bool:
                                         "records", "entities", "walk"))
 
 
-__all__ = ["PushedFacts", "PushedLinks", "PushedList", "PushedPeople", "PushedWalk", "Pushdown", "is_selective", "pushdown"]
+__all__ = ["PushedAttribute", "PushedFacts", "PushedLinks", "PushedList", "PushedPeople", "PushedWalk", "Pushdown", "is_selective", "pushdown"]

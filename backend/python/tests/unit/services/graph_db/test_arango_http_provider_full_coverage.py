@@ -252,6 +252,9 @@ class TestReindexRecordGroupRecords:
 
     @pytest.mark.asyncio
     async def test_no_connector_id(self, connected_provider):
+        # A caller who may open it: only they are told its state.
+        connected_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "u1"})
+        connected_provider.check_access = AsyncMock(side_effect=_grant_asked)
         connected_provider.get_document = AsyncMock(return_value={"id": "rg1"})
         result = await connected_provider.reindex_record_group_records("rg1", 0, "u1", "org1")
         assert result["success"] is False
@@ -278,7 +281,7 @@ class TestReindexRecordGroupRecords:
         connected_provider.check_access = AsyncMock(return_value=AccessCheck())
         result = await connected_provider.reindex_record_group_records("rg1", 0, "u1", "org1")
         assert result["success"] is False
-        assert result["code"] == 403
+        assert result["code"] == 404
 
     @pytest.mark.asyncio
     async def test_negative_depth(self, connected_provider):
@@ -674,10 +677,15 @@ class TestReindexSingleRecord:
 
     @pytest.mark.asyncio
     async def test_deleted_record(self, connected_provider):
-        connected_provider.get_document = AsyncMock(return_value={"isDeleted": True})
+        # A caller who may open it: only they are told its state.
+        connected_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "u1"})
+        connected_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        connected_provider.get_user_kb_permission = AsyncMock(return_value="READER")
+        connected_provider.get_document = AsyncMock(return_value={"origin": "UPLOAD", "isDeleted": True})
         result = await connected_provider.reindex_single_record("r1", "u1", "org1")
         assert result["success"] is False
         assert result["code"] == 400
+        assert result["reason"] == "Cannot reindex deleted record"
 
     @pytest.mark.asyncio
     async def test_user_not_found(self, connected_provider):
@@ -689,6 +697,8 @@ class TestReindexSingleRecord:
 
     @pytest.mark.asyncio
     async def test_unsupported_origin(self, connected_provider):
+        # A caller who may open it: only they are told its state.
+        connected_provider.check_access = AsyncMock(side_effect=_grant_asked)
         connected_provider.get_document = AsyncMock(return_value={"origin": "UNKNOWN", "connectorName": "X"})
         connected_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1"})
         result = await connected_provider.reindex_single_record("r1", "u1", "org1")

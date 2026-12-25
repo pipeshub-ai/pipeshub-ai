@@ -13,6 +13,7 @@ import { AppConfig } from '../../tokens_manager/config/config';
 import { ProjectDto } from '../../projects/types/project.interfaces';
 import { ProjectService } from '../../projects/services/project.service';
 import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
+import { isSourceHandle } from '../../projects/utils/saved-source-names';
 import { ProjectsFeature } from '../../projects/utils/projects-feature';
 import { markScopeDenied } from '../../../libs/middlewares/agent-call-hooks';
 import {
@@ -278,6 +279,12 @@ export function applyProjectScope(
       : {};
   delete requestedFilters.apps;
   delete requestedFilters.kb;
+  // A stand-in for a source the caller can't open finds nothing: it counts as selected, and is not sent on.
+  for (const key of SELECTION_FILTER_KEYS) {
+    const ids = readIdArray(requestedFilters[key]);
+    if (ids?.some(isSourceHandle))
+      requestedFilters[key] = ids.filter((id) => !isSourceHandle(id));
+  }
 
   const projectApps = context.knowledgeScope?.apps ?? [];
   const projectKb = context.knowledgeScope?.kb ?? [];
@@ -385,6 +392,26 @@ export function applyProjectScope(
   );
 }
 
+/** As the search service words a selection with nothing to search (`selection_scope.py`). */
+const SELECTION_EMPTY_MESSAGE =
+  'Nothing in your selection is available to search. The items may have been removed, or you may no longer have access to them.';
+
+/** Whether a request picks stand-ins and no source the project lists. */
+function selectsOnlyStandIns(
+  filters: Record<string, unknown>,
+  listed: ReadonlySet<string>,
+): boolean {
+  const picked = SELECTION_FILTER_KEYS.flatMap(
+    (key) => readIdArray(filters[key]) ?? [],
+  );
+  return (
+    picked.some(isSourceHandle) &&
+    !picked.some((id) => listed.has(id)) &&
+    !readIdArray(filters.apps)?.length &&
+    !readIdArray(filters.kb)?.length
+  );
+}
+
 /**
  * The filters a search run inside a project sends to the AI service: the
  * project's sources, narrowed by what the request selected, worked out by
@@ -402,6 +429,8 @@ export function applyProjectScope(
  *    only when the project lists that id itself; any other is dropped here, so
  *    it can never reach past the project. A request left with no selection
  *    then searches the whole project, as a chat that selected nothing does.
+ *    One that selected only sources the caller can't open (their stand-ins)
+ *    is refused before anything is searched.
  *    Ids an edition added for its own search and names with
  *    `registerProjectSearchCarriedIds` (its search service removes them before
  *    retrieval) are kept as sent; by default there are none.
@@ -425,6 +454,10 @@ export function projectSearchFilters(
   // they are added back after it. Every other id is narrowed to what the project lists.
   const carried = projectSearchCarriedIdsOf(given);
   const kept: Record<string, string[]> = {};
+  if (selectsOnlyStandIns(given, listed)) {
+    // The list, empty: nothing found, not a failure, as for any search that found nothing.
+    throw new NotFoundError(SELECTION_EMPTY_MESSAGE, { accessNotices: [] });
+  }
   const requested = Object.fromEntries(
     Object.entries(given).flatMap(([key, value]) => {
       if (!SELECTION_FILTER_KEYS.includes(key)) return [[key, value]];

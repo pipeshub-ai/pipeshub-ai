@@ -41,6 +41,12 @@ from app.connectors.core.registry.filters import (
     SyncFilterCheck,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.sync_progress import (
+    NO_PROGRESS,
+    NoSyncProgress,
+    SyncProgress,
+    current_sync_progress,
+)
 from app.connectors.core.thread_pool import (
     SharedConnectorThreadPool,
     ThreadPoolLease,
@@ -299,6 +305,16 @@ class BaseConnector(ABC):
     def connector_metadata(self) -> dict[str, Any]:
         """Metadata recorded by the ``@Connector`` decorator."""
         return getattr(self.__class__, '_connector_metadata', {})
+
+    @property
+    def progress(self) -> "SyncProgress | NoSyncProgress":
+        """The running sync's progress, for a connector to report what only it knows.
+
+        ``self.progress.set_units("mailbox", done, total)``, ``expect_total(n)``,
+        ``note_filtered("date")``. Outside a sync (a reindex, a webhook) every
+        report is dropped, so callers never need to check.
+        """
+        return current_sync_progress(self.connector_id) or NO_PROGRESS
 
     @property
     def resilience(self) -> Optional[ResiliencePolicy]:
@@ -570,7 +586,9 @@ class BaseConnector(ABC):
                 self.connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True},
             )
             return
-        spec = SyncSpec(connector_id=self.connector_id, connector_name=self.connector_name.value, org_id=org_id)
+        # A few connectors keep the name as its plain value, not the enum member.
+        connector_name = getattr(self.connector_name, "value", self.connector_name)
+        spec = SyncSpec(connector_id=self.connector_id, connector_name=connector_name, org_id=org_id)
         result = await dispatcher.submit(spec)
         if result is SubmitResult.DECLINED_RUNNING:
             # The running sync may have read the source before this change; its finalizer re-issues the request.

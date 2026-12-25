@@ -7,6 +7,7 @@ import pytest
 from app.core.db import ConnectionLost, DbConfig, KernelDB
 from app.core.db.uow import _prologue_args, read_begin_sql
 from app.core.org_context import for_org
+from app.services.graph_db import attr_rev
 
 
 def _args(**over: object) -> list[str]:
@@ -27,6 +28,15 @@ def test_inlines_every_prologue_setting_read_only() -> None:
                  "set_config('lock_timeout', '1000ms', true)", "set_config('plan_cache_mode', 'force_custom_plan', true)",
                  "set_config('jit', 'off', true)", "set_config('work_mem', '8192kB', true)"):
         assert part in sql
+
+
+@pytest.mark.parametrize(("switch", "value"), [(False, "off"), (True, "on")])
+def test_the_inlined_read_prologue_carries_the_attr_rev_release_switch(monkeypatch: pytest.MonkeyPatch, switch: bool, value: str) -> None:
+    # Start-up checks the switch inside a read unit; a read prologue without it reads as a stale setting once the switch is on.
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", switch)
+    for work_kb in (None, 8192):
+        sql = read_begin_sql("read_committed", _args(work_kb=work_kb))
+        assert sql is not None and f"set_config('pipeshub.attr_rev_write', '{value}', true)" in sql
 
 
 def test_no_work_mem_and_other_isolations() -> None:

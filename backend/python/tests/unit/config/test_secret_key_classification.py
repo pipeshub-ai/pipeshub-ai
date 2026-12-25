@@ -127,9 +127,17 @@ def test_the_fuzz_vectors_get_the_shared_class_and_are_current() -> None:
     generator = _generator()
     fuzz_path = BACKEND / "config" / "secret_key_classification_fuzz.json"
     assert fuzz_path.read_text() == generator.fuzz_file(REGISTRY), "run scripts/gen_secret_key_registry.py"
-    wrong = [(c["key"], classify(c["key"]), c["class"]) for c in json.loads(fuzz_path.read_text())["cases"]
-             if classify(c["key"]) != built_class(c["key"], c["class"])]
+    wrong = [(c["name"], classify(c["name"]), c["class"]) for c in json.loads(fuzz_path.read_text())["cases"]
+             if classify(c["name"]) != built_class(c["name"], c["class"])]
     assert wrong == []
+
+
+def test_the_fuzz_vectors_need_no_secret_scan_exemption() -> None:
+    """The secret scan reads a property called ``key`` (or ``token``, ...) holding a random path as a credential. The
+    rows name their field neutrally, so the file is scanned like any other."""
+    rows = json.loads((BACKEND / "config" / "secret_key_classification_fuzz.json").read_text())["cases"]
+    assert {field for row in rows for field in row} == {"name", "class"}
+    assert "secret_key_classification_fuzz" not in (REPO / "scripts" / "security" / "gitleaks.toml").read_text()
 
 
 @pytest.mark.parametrize("org", ["", "org1"])
