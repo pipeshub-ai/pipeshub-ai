@@ -8,6 +8,13 @@ metadata:
     app.kubernetes.io/component: etcd
 spec:
   replicas: 1
+  # One pod on one ReadWriteOnce volume: a surged second pod cannot attach it or open the data directory, so the
+  # old pod stops first. Not Recreate: an upgrade to it fails on the live rollingUpdate field.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       {{- include "pipeshub-ai.selectorLabels" . | nindent 6 }}
@@ -15,11 +22,14 @@ spec:
   template:
     metadata:
       annotations:
-        {{- include "pipeshub-ai.etcdTls.podAnnotation" . | nindent 8 }}
+        {{- include "pipeshub-ai.etcdTls.podAnnotation" (dict "root" . "client" "server") | nindent 8 }}
       labels:
         {{- include "pipeshub-ai.labels" . | nindent 8 }}
         app.kubernetes.io/component: etcd
     spec:
+      {{- with include "pipeshub-ai.imagePullSecrets" $ }}
+      {{- . | nindent 6 }}
+      {{- end }}
       # Store pods never call the Kubernetes API: no service-account token to steal (SEC-D-10).
       automountServiceAccountToken: false
       securityContext:
@@ -99,7 +109,7 @@ spec:
       volumes:
         - name: etcd-tls
           secret:
-            secretName: {{ include "pipeshub-ai.fullname" . }}-etcd-server-tls
+            secretName: {{ (include "pipeshub-ai.etcdTls.names" . | fromYaml).server | quote }}
             defaultMode: 0440
         - name: etcd-data
           {{- if .Values.etcd.persistence.enabled }}
@@ -135,6 +145,9 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: {{ include "pipeshub-ai.fullname" . }}-etcd
+  annotations:
+    # `helm uninstall` leaves the stored configuration.
+    helm.sh/resource-policy: keep
   labels:
     {{- include "pipeshub-ai.labels" . | nindent 4 }}
     app.kubernetes.io/component: etcd

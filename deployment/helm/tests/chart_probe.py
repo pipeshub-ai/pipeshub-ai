@@ -10,6 +10,13 @@ probe.kafka=true             the release has a Kafka StatefulSet
 probe.liveReplicas=N         the app Deployment has N replicas
 probe.hpa=true               the release owns an app HorizontalPodAutoscaler (probe.hpaRelease names another release)
 probe.autoscaler=true        this build ships an application autoscaler
+probe.secrets.<name>.<key>   the namespace has that Secret key (plain text here)
+probe.owned.<name>=true      that Secret carries this release's Helm ownership annotations
+probe.keep.<name>=true       that Secret carries helm.sh/resource-policy: keep
+probe.external.<name>=true   that Secret carries External Secrets' marks
+probe.otherNamespace.<name>=true  its ownership annotations name another namespace
+probe.ownerKind.<name>=<kind>    it has an owner of that kind, probe.ownerName.<name> (default the chart's ExternalSecret)
+probe.externalSecret=release|keep|theirs  the live ExternalSecret: this release's, that with keep, or someone else's
 probe.hookMax=N              this build's pod range is 2 to N (hooks.replicaRange)
 """
 
@@ -34,6 +41,34 @@ PROBE = r"""
 {{- if (.Values.probe).hpa -}}
 {{- dict "metadata" (dict "annotations" (dict "meta.helm.sh/release-name" (.Values.probe.hpaRelease | default .Release.Name) "meta.helm.sh/release-namespace" .Release.Namespace)) | toJson -}}
 {{- else -}}{}{{- end -}}
+{{- end -}}
+{{- define "pipeshub-ai.live.secret" -}}
+{{- $data := dict -}}
+{{- range $key, $value := get (((.root.Values.probe).secrets) | default dict) .name | default dict -}}{{- $_ := set $data $key ($value | toString | b64enc) -}}{{- end -}}
+{{- $annotations := dict -}}
+{{- if get ((.root.Values.probe).owned | default dict) .name -}}
+{{- $_ := set $annotations "meta.helm.sh/release-name" .root.Release.Name -}}
+{{- $_ := set $annotations "meta.helm.sh/release-namespace" .root.Release.Namespace -}}
+{{- end -}}
+{{- if get ((.root.Values.probe).keep | default dict) .name -}}{{- $_ := set $annotations "helm.sh/resource-policy" "keep" -}}{{- end -}}
+{{- if get ((.root.Values.probe).external | default dict) .name -}}{{- $_ := set $annotations "reconcile.external-secrets.io/data-hash" "x" -}}{{- end -}}
+{{- if get ((.root.Values.probe).otherNamespace | default dict) .name -}}{{- $_ := set $annotations "meta.helm.sh/release-namespace" "elsewhere" -}}{{- end -}}
+{{- $owners := list -}}
+{{- with get ((.root.Values.probe).ownerKind | default dict) .name -}}
+{{- $owner := get (($.root.Values.probe).ownerName | default dict) $.name | default (printf "%s-externalsecret" (include "pipeshub-ai.fullname" $.root)) -}}
+{{- $owners = list (dict "apiVersion" "external-secrets.io/v1" "kind" . "name" $owner) -}}
+{{- end -}}
+{{- dict "data" $data "metadata" (dict "annotations" $annotations "ownerReferences" $owners) | toJson -}}
+{{- end -}}
+{{- define "pipeshub-ai.live.externalSecret" -}}
+{{- $annotations := dict -}}
+{{- with (.root.Values.probe).externalSecret -}}
+{{- $_ := set $annotations "meta.helm.sh/release-name" $.root.Release.Name -}}
+{{- $_ := set $annotations "meta.helm.sh/release-namespace" $.root.Release.Namespace -}}
+{{- if eq . "keep" -}}{{- $_ := set $annotations "helm.sh/resource-policy" "keep" -}}{{- end -}}
+{{- if eq . "theirs" -}}{{- $annotations = dict -}}{{- end -}}
+{{- end -}}
+{{- dict "metadata" (dict "annotations" $annotations) | toJson -}}
 {{- end -}}
 {{- define "pipeshub-ai.hooks.appAutoscaling" -}}{{- if (.Values.probe).autoscaler -}}true{{- end -}}{{- end -}}
 {{- define "pipeshub-ai.hooks.replicaRange" -}}
