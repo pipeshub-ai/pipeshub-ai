@@ -437,16 +437,47 @@ class BundledStoresUseTheAppPasswords(unittest.TestCase):
         given = [*NO_PASSWORDS, *EXISTING, "--set", "mongodb.auth.username=app", "--set", "mongodb.auth.password=app-pw",
                  "--set", "mongodb.auth.database=es", "--set", "redis.auth.password=r",
                  "--set", "mongodb.auth.rootPassword=root-pw"]
-        done = self.live({"mysec.mongodb-password": "app-pw", "mysec.redis-password": "r"}, *given)
+        done = self.live({"mysec.mongodb-username": "app", "mysec.mongodb-password": "app-pw",
+                          "mysec.redis-password": "r"}, *given)
         self.assertEqual(done.returncode, 0, done.stderr)
         # The same user, its password read from the Secret the subchart reads.
         shared = [*NO_PASSWORDS, *EXISTING, *store_refs("other"), "--set", "mongodb.auth.username=app",
                   "--set", "mongodb.auth.database=es"]
-        held = {"mysec.mongodb-username": "root", "mysec.mongodb-password": "app-pw",
+        held = {"mysec.mongodb-username": "app", "mysec.mongodb-password": "app-pw",
                 "other.mongodb-root-password": "x", "other.mongodb-passwords": "app-pw",
                 "mysec.redis-password": "r", "other.redis-password": "r"}
         done = self.live(held, *shared)
         self.assertEqual(done.returncode, 0, done.stderr)
+        # Root with that user's password would not get in.
+        done = self.live({**held, "mysec.mongodb-username": "root"}, *shared)
+        self.assertIn("the bundled MongoDB would not use it", done.stderr)
+
+    def test_each_application_user_is_checked_against_its_own_password(self) -> None:
+        users = ["--set", "mongodb.auth.usernames={one,two}", "--set", "mongodb.auth.databases={a,b}",
+                 "--set", "redis.auth.password=r", "--set", "mongodb.auth.rootPassword=root-pw"]
+        app = {"mysec.redis-password": "r", "mysec.mongodb-username": "two"}
+        for source, args, held in (
+            ("values", [*EXISTING, "--set", "mongodb.auth.passwords={pw-one,pw-two}"], {}),
+            ("store secret", [*EXISTING, *store_refs("other")],
+             {"other.mongodb-passwords": r"pw-one\,pw-two", "other.mongodb-root-password": "root-pw",
+              "other.redis-password": "r"}),
+        ):
+            with self.subTest(source=source):
+                done = self.live({**app, **held, "mysec.mongodb-password": "pw-two"}, *NO_PASSWORDS, *args, *users)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                for wrong in ("pw-one", "root-pw"):
+                    done = self.live({**app, **held, "mysec.mongodb-password": wrong}, *NO_PASSWORDS, *args, *users)
+                    self.assertIn("the bundled MongoDB would not use it", done.stderr, wrong)
+
+    def test_an_application_user_in_the_shared_secret_must_hold_its_password_on_install(self) -> None:
+        args = [*NO_PASSWORDS, *EXISTING, *store_refs("mysec"), "--set", "mongodb.auth.usernames={app}",
+                "--set", "mongodb.auth.databases={es}"]
+        held = {**self.held("app", "app-pw", "root-pw"), "mysec.mongodb-passwords": "app-pw"}
+        done = self.live(held, *args)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.live({**held, "mysec.mongodb-passwords": "another"}, *args)
+        self.assertIn("mongodb-passwords", done.stderr)
+        self.assertNotEqual(done.returncode, 0)
 
     def test_random_store_passwords_are_refused_with_the_flag_to_set(self) -> None:
         for args in (EXISTING, EXTERNAL):
@@ -487,7 +518,7 @@ class BundledStoresUseTheAppPasswords(unittest.TestCase):
         users = ["--set", "mongodb.auth.usernames={app}", "--set", "mongodb.auth.databases={es}",
                  "--set", "redis.auth.password=r", "--set", "mongodb.auth.rootPassword=root-pw"]
         given = [*NO_PASSWORDS, *EXISTING, *users, "--set", "mongodb.auth.passwords={app-pw}"]
-        app = {"mysec.mongodb-password": "app-pw", "mysec.redis-password": "r"}
+        app = {"mysec.mongodb-username": "app", "mysec.mongodb-password": "app-pw", "mysec.redis-password": "r"}
         self.assertEqual(helm(*given).returncode, 0, helm(*given).stderr)
         self.assertEqual(self.live(app, *given).returncode, 0)
         self.assertNotEqual(self.live({**app, "mysec.mongodb-password": "other"}, *given).returncode, 0)
@@ -506,7 +537,7 @@ class BundledStoresUseTheAppPasswords(unittest.TestCase):
         self.assertEqual(ref(env_of(shared)["MONGO_PASSWORD"]), ("mysec", "mongodb-password"))
         given = [*NO_PASSWORDS, *EXISTING, *user, "--set", "redis.auth.password=r",
                  "--set", "mongodb.auth.rootPassword=root-pw", "--set", "mongodb.auth.password=app-pw"]
-        app = {"mysec.mongodb-password": "app-pw", "mysec.redis-password": "r"}
+        app = {"mysec.mongodb-username": "app", "mysec.mongodb-password": "app-pw", "mysec.redis-password": "r"}
         done = self.live(app, *given)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotEqual(self.live({**app, "mysec.mongodb-password": "other"}, *given).returncode, 0)
@@ -534,6 +565,55 @@ class BundledStoresAsTheSubchartsReadThem(unittest.TestCase):
     def test_a_password_redis_generates_is_still_refused(self) -> None:
         done = self.live({}, *self.MONGO, "--set", "global.redis.other=1")
         self.assertIn("the bundled Redis would not use it", done.stderr)
+
+    def templated_password(self, body: str, held: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml") as values_file:
+            values_file.write(body)
+            values_file.flush()
+            return self.live(held, "-f", values_file.name)
+
+    def test_a_templated_password_is_compared_as_the_subchart_renders_it(self) -> None:
+        mongo = "mongodb:\n  auth:\n    existingSecret: mysec\n"
+        redis = "redis:\n  auth:\n    existingSecret: mysec\n"
+        template = '"{{ .Release.Name }}-{{ .Chart.Name }}-pw"'
+        cases = (
+            ("redis", f"{mongo}redis:\n  auth:\n    password: {template}\n",
+             {"mysec.redis-password": "ci-redis-pw"}, "Redis"),
+            ("global redis", f"{mongo}global:\n  redis:\n    password: {template}\n",
+             {"mysec.redis-password": "ci-redis-pw"}, "Redis"),
+            ("mongodb root", f"{redis}mongodb:\n  auth:\n    rootPassword: {template}\n",
+             {"mysec.mongodb-username": "root", "mysec.mongodb-password": "ci-mongodb-pw"}, "MongoDB"),
+            ("mongodb user", f"{redis}mongodb:\n  auth:\n    rootPassword: x\n    usernames: [app]\n"
+             f"    databases: [es]\n    passwords: [{template}]\n",
+             {"mysec.mongodb-username": "app", "mysec.mongodb-password": "ci-mongodb-pw"}, "MongoDB"),
+        )
+        for name, body, held, store in cases:
+            key = "mysec.redis-password" if store == "Redis" else "mysec.mongodb-password"
+            with self.subTest(name=name):
+                done = self.templated_password(body, held)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                # The template itself, escaped for --set-string.
+                done = self.templated_password(body, {**held, key: r"\{\{ .Release.Name \}\}-pw"})
+                self.assertIn(f"the bundled {store} would not use it", done.stderr)
+
+    def test_a_templated_name_reads_the_subcharts_own_chart(self) -> None:
+        for store, chart, others in (("redis", "redis", self.MONGO), ("mongodb", "mongodb", [])):
+            with self.subTest(store=store):
+                secret = f"ci-{chart}-login"
+                others = others or ["--set", f"redis.auth.existingSecret={secret}"]
+                others = [a.replace("mysec", secret) for a in others]
+                body = (f'{store}:\n  auth:\n    existingSecret: '
+                        '"{{ .Release.Name }}-{{ .Chart.Name }}-login"\n')
+                done = self.templated(body, *others, "--set",
+                                      f"secretManagement.existingSecrets.appSecretName={secret}")
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_renamed_subchart_secret_is_still_protected(self) -> None:
+        done = self.live({}, "--is-upgrade", "--set", "redis.fullnameOverride=cache", *self.MONGO,
+                         "--set", "redis.auth.existingSecret=cache", "--set", "mongodb.auth.rootPassword=m",
+                         "--set", "probe.owned.cache=true", "--set-string", "probe.secrets.cache.redis-password=r",
+                         "--set-string", "probe.secrets.mysec.redis-password=r")
+        self.assertIn("kubectl annotate secret cache ", done.stderr)
 
     def templated(self, body: str, *args: str) -> subprocess.CompletedProcess[str]:
         with tempfile.NamedTemporaryFile("w", suffix=".yaml") as values_file:
@@ -571,13 +651,14 @@ class BundledStoresAsTheSubchartsReadThem(unittest.TestCase):
 class SuppliedEtcdCertificatesRestartTheirReaders(unittest.TestCase):
     ARGS = [*BASE, "--set", "etcd.enabled=true", "--set", "config.sandboxMode=broker",
             *[a for k, v in (("server", "s"), ("app", "a"), ("sandboxBroker", "b"))
-              for a in ("--set", f"etcd.tls.existingSecrets.{k}={v}")]]
+              for a in ("--set", f"etcd.tls.existingSecrets.{k}={v}")],
+            "--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log"]
     KEY = "pipeshub.ai/etcd-tls-checksum"
 
-    def checksums(self, app_cert: str | None) -> dict[str, str | None]:
-        held = [] if app_cert is None else [
-            a for name, cert in (("s", "server"), ("a", app_cert), ("b", "broker"))
-            for key in ("tls.crt", "ca.crt") for a in ("--set-string", f"probe.secrets.{name}.{key.replace('.', chr(92) + '.')}={cert}")]
+    def checksums(self, **certs: str) -> dict[str, str | None]:
+        """The annotation of every pod that mounts a certificate, with these (s, a, b) certificates and CAs live."""
+        held = [a for name, cert in certs.items() for key in ("tls", "ca")
+                for a in ("--set-string", f"probe.secrets.{name}.{key}\\.crt={cert}")]
         with probe_chart() as chart:
             done = helm(*self.ARGS, *held, chart=chart)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -586,16 +667,45 @@ class SuppliedEtcdCertificatesRestartTheirReaders(unittest.TestCase):
                 if d and d["kind"] == "Deployment"
                 and any(v.get("name") == "etcd-tls" for v in d["spec"]["template"]["spec"].get("volumes", []))}
 
-    def test_a_renewed_certificate_changes_every_pod_that_holds_one(self) -> None:
-        first, renewed = self.checksums("one"), self.checksums("two")
-        self.assertGreaterEqual(len(first), 3, first)
-        for name, value in first.items():
-            with self.subTest(name=name):
-                self.assertTrue(value)
-                self.assertNotEqual(value, renewed[name])
+    def test_a_renewed_certificate_restarts_only_the_pods_that_hold_it(self) -> None:
+        first = self.checksums(s="server", a="app", b="broker")
+        self.assertEqual(set(first), {APP, f"{APP}-etcd", f"{APP}-parsing", f"{APP}-sandbox-broker"})
+        self.assertTrue(all(first.values()), first)
+        for secret, readers in (("s", {f"{APP}-etcd"}), ("a", {APP, f"{APP}-parsing"}),
+                                ("b", {f"{APP}-sandbox-broker"})):
+            with self.subTest(secret=secret):
+                renewed = self.checksums(**{"s": "server", "a": "app", "b": "broker", secret: "renewed"})
+                self.assertEqual({n for n in first if first[n] != renewed[n]}, readers)
 
     def test_without_a_cluster_to_read_there_is_no_annotation(self) -> None:
-        self.assertEqual(set(self.checksums(None).values()), {None})
+        self.assertEqual(set(self.checksums().values()), {None})
+
+
+@needs_helm
+class OnePodStoresReleaseTheirDiskFirst(unittest.TestCase):
+    """A second pod cannot attach the old pod's ReadWriteOnce claim, or open its data directory, so the old one goes first."""
+
+    def test_no_single_replica_deployment_surges_onto_its_disk(self) -> None:
+        checked = set()
+        for preset, args in EVERYTHING.items():
+            rendered = docs(*BASE, *args)
+            claims = {d["metadata"]["name"]: d["spec"]["accessModes"] for d in rendered
+                      if d["kind"] == "PersistentVolumeClaim"}
+            for d in rendered:
+                # The app has rollout settings of its own (pipeshub-ai.appRollout).
+                if d["kind"] != "Deployment" or d["metadata"]["name"] == APP:
+                    continue
+                volumes = d["spec"]["template"]["spec"].get("volumes", [])
+                disks = [v["persistentVolumeClaim"]["claimName"] for v in volumes if "persistentVolumeClaim" in v]
+                if not any("ReadWriteMany" not in claims.get(c, ["ReadWriteOnce"]) for c in disks):
+                    continue
+                checked.add(d["metadata"]["name"])
+                strategy = d["spec"].get("strategy", {})
+                with self.subTest(preset=preset, deployment=d["metadata"]["name"]):
+                    if strategy.get("type") != "Recreate":
+                        rolling = strategy.get("rollingUpdate", {})
+                        self.assertEqual((rolling.get("maxSurge"), rolling.get("maxUnavailable")), (0, 1), strategy)
+        self.assertIn(f"{APP}-etcd", checked)
 
 
 @needs_helm
@@ -824,6 +934,15 @@ class InstallNotes(unittest.TestCase):
                      ["--set", "image.tag=latest", "--set", "image.digest=sha256:" + "0" * 64]):
             with self.subTest(args=args):
                 self.assertNotIn(" moves.", notes(*BASE, *args))
+
+    def test_the_key_backup_is_saved_to_a_file_not_printed(self) -> None:
+        text = notes(*BASE)
+        self.assertIn("After an uninstall or reinstall that Secret is the only copy of the key.", text)
+        self.assertIn(f"(umask 077; kubectl get secret {APP_SECRET} --namespace default -o yaml > {APP_SECRET}-backup.yaml)",
+                      text)
+        for line in text.splitlines():
+            if "kubectl get secret" in line and APP_SECRET in line:
+                self.assertIn(">", line.split("-o yaml")[-1], line)
 
     def uninstall_notes(self, *args: str) -> tuple[str, str]:
         text = notes(*BASE, *args)

@@ -96,24 +96,25 @@ sandbox-broker: {{ printf "%s-etcd-client-sandbox-broker" $fullname }}
 {{- end }}
 
 {{- /*
-A pod annotation that changes exactly when the set is reissued, so the pods that hold a certificate or trust the CA
-restart onto the new set together. Usage: include "pipeshub-ai.etcdTls.podAnnotation" .
+A pod annotation that changes when the certificates this pod reads do, so it restarts onto them: the chart's own set
+is reissued as a whole, yours one Secret at a time. client is the pod's entry in etcdTls.names.
+Usage: include "pipeshub-ai.etcdTls.podAnnotation" (dict "root" . "client" "server")
 */ -}}
 {{- define "pipeshub-ai.etcdTls.podAnnotation" -}}
-{{- if .Values.etcd.enabled -}}
-{{- if include "pipeshub-ai.etcdTls.supplied" . -}}
+{{- $root := .root -}}
+{{- if $root.Values.etcd.enabled -}}
+{{- if include "pipeshub-ai.etcdTls.supplied" $root -}}
 {{- /* Your own certificates: the processes read them at start, so an upgrade after a renewal restarts them. */ -}}
+{{- $name := index (include "pipeshub-ai.etcdTls.names" $root | fromYaml) .client -}}
 {{- $certificates := "" -}}
-{{- range $name := include "pipeshub-ai.etcdTls.names" . | fromYaml | values | sortAlpha -}}
 {{- range $key := list "ca.crt" "tls.crt" -}}
-{{- $certificates = printf "%s%s" $certificates (include "pipeshub-ai.liveValue" (dict "root" $ "name" $name "key" $key)) -}}
-{{- end -}}
+{{- $certificates = printf "%s%s" $certificates (include "pipeshub-ai.liveValue" (dict "root" $root "name" $name "key" $key)) -}}
 {{- end -}}
 {{- if $certificates -}}
 pipeshub.ai/etcd-tls-checksum: {{ $certificates | sha256sum | trunc 16 | quote }}
 {{- end -}}
 {{- else -}}
-pipeshub.ai/etcd-tls-not-after: {{ (include "pipeshub-ai.etcdTls.state" . | fromYaml).notAfter | quote }}
+pipeshub.ai/etcd-tls-not-after: {{ (include "pipeshub-ai.etcdTls.state" $root | fromYaml).notAfter | quote }}
 {{- end -}}
 {{- end -}}
 {{- end }}

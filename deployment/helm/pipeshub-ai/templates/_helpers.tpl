@@ -380,21 +380,60 @@ an install only; on a running release they may be changed on purpose. Nothing is
 {{- end -}}
 
 {{/*
-A value the bundled subchart renders with tpl (an existingSecret name or key), as that subchart reads it.
-Usage: include "pipeshub-ai.subchartValue" (dict "root" . "chart" "redis" "value" x)
+What the bundled MongoDB or Redis will really use, read as its subchart reads it (existingSecret names, keys and
+passwords go through tpl there, with the subchart's own .Chart and .Values). JSON, "{}" when it is not deployed:
+  existingSecret  the Secret you name for it, "" when it writes its own
+  ownSecret       the Secret it writes then
+  passwordKey     the key of its password (MongoDB: the root one) in whichever of the two it reads
+  password        that password when values give it, else ""
+  rootUser, users MongoDB's root account, and the accounts it creates with their passwords from values, in the order
+                  of the comma-joined mongodb-passwords key
+Usage: include "pipeshub-ai.bundledStore" (dict "root" . "store" "mongodb") | fromJson
 */}}
-{{- define "pipeshub-ai.subchartValue" -}}
-{{- $value := .value | default "" | toString -}}
-{{- if contains "{{" $value -}}
-{{- $value = tpl $value (dict "Values" (index .root.Values .chart) "Release" .root.Release "Chart" .root.Chart "Capabilities" .root.Capabilities "Template" .root.Template) -}}
+{{- define "pipeshub-ai.bundledStore" -}}
+{{- $out := dict -}}
+{{- $sub := index .root.Subcharts .store -}}
+{{- if $sub -}}
+{{- $context := set (merge (dict) $sub) "Template" .root.Template -}}
+{{- $settings := get $sub.Values "auth" -}}
+{{- $existing := tpl ($settings.existingSecret | default "" | toString) $context -}}
+{{- $_ := set $out "existingSecret" $existing -}}
+{{- if eq .store "redis" -}}
+{{- $key := "redis-password" -}}
+{{- if and $existing $settings.existingSecretPasswordKey -}}
+{{- $key = tpl ($settings.existingSecretPasswordKey | toString) $context -}}
 {{- end -}}
-{{- $value -}}
+{{- $_ := set $out "ownSecret" (include "common.names.fullname" $sub) -}}
+{{- $_ := set $out "passwordKey" $key -}}
+{{- /* The parent's global, not the subchart's: the subchart writes a generated password into its own. */ -}}
+{{- $_ := set $out "password" (tpl (((.root.Values.global).redis).password | default $settings.password | default "" | toString) $context) -}}
+{{- else -}}
+{{- $_ := set $out "ownSecret" (include "mongodb.fullname" $sub) -}}
+{{- $_ := set $out "passwordKey" "mongodb-root-password" -}}
+{{- $_ := set $out "password" (tpl ($settings.rootPassword | default "" | toString) $context) -}}
+{{- $_ := set $out "rootUser" ($settings.rootUser | default "root") -}}
+{{- /* The subchart renders the joined list once and splits it again, the singular user and password first. */ -}}
+{{- $names := concat (compact (list $settings.username)) ($settings.usernames | default list) -}}
+{{- $given := concat (compact (list $settings.password)) ($settings.passwords | default list) -}}
+{{- $passwordContext := set (merge (dict) $context) "Values" (dict "mongodbPasswords" $given) -}}
+{{- $passwords := splitList "," (tpl (join "," $given) $passwordContext) -}}
+{{- $users := list -}}
+{{- range $i, $name := $names -}}
+{{- $password := "" -}}
+{{- if lt $i (len $passwords) -}}{{- $password = index $passwords $i -}}{{- end -}}
+{{- $users = append $users (dict "name" ($name | toString) "password" $password) -}}
+{{- end -}}
+{{- $_ := set $out "users" $users -}}
+{{- end -}}
+{{- end -}}
+{{- $out | toJson -}}
 {{- end -}}
 
 {{/* The key of the Redis password in the app's Secret: the one the bundled Redis reads, when it reads that Secret. */}}
 {{- define "pipeshub-ai.redisPasswordKey" -}}
-{{- if and (not (include "pipeshub-ai.createSecrets" .)) .Values.redis.enabled (eq (include "pipeshub-ai.subchartValue" (dict "root" . "chart" "redis" "value" .Values.redis.auth.existingSecret)) (include "pipeshub-ai.redisSecretName" .)) -}}
-{{- include "pipeshub-ai.subchartValue" (dict "root" . "chart" "redis" "value" .Values.redis.auth.existingSecretPasswordKey) | default "redis-password" -}}
+{{- $redisStore := include "pipeshub-ai.bundledStore" (dict "root" . "store" "redis") | fromJson -}}
+{{- if and (not (include "pipeshub-ai.createSecrets" .)) (eq ($redisStore.existingSecret | default "") (include "pipeshub-ai.redisSecretName" .)) -}}
+{{- $redisStore.passwordKey -}}
 {{- else -}}
 redis-password
 {{- end -}}
@@ -412,9 +451,9 @@ cluster can check: `helm template` and Argo CD see no live Secret.
 {{- if not (include "pipeshub-ai.createSecrets" .) -}}
 {{- include "pipeshub-ai.refuseDroppedSecret" (dict "root" . "name" (printf "%s-secrets" (include "pipeshub-ai.fullname" .))) -}}
 {{- end -}}
-{{- $mongodbExisting := include "pipeshub-ai.subchartValue" (dict "root" . "chart" "mongodb" "value" .Values.mongodb.auth.existingSecret) -}}
-{{- $redisExisting := include "pipeshub-ai.subchartValue" (dict "root" . "chart" "redis" "value" .Values.redis.auth.existingSecret) -}}
-{{- $used := list $mongodbExisting $redisExisting -}}
+{{- $stores := list (include "pipeshub-ai.bundledStore" (dict "root" . "store" "mongodb") | fromJson) (include "pipeshub-ai.bundledStore" (dict "root" . "store" "redis") | fromJson) -}}
+{{- $used := list -}}
+{{- range $stores -}}{{- $used = append $used .existingSecret -}}{{- end -}}
 {{- if not (include "pipeshub-ai.createSecrets" .) -}}
 {{- $used = concat $used (list (include "pipeshub-ai.mongodbSecretName" .) (include "pipeshub-ai.redisSecretName" .)) -}}
 {{- end -}}
@@ -424,11 +463,9 @@ cluster can check: `helm template` and Argo CD see no live Secret.
 {{- include "pipeshub-ai.refuseOwnedSecret" (dict "root" $root "name" $name) -}}
 {{- end -}}
 {{- end -}}
-{{- range $store := list "mongodb" "redis" -}}
-{{- $values := index $root.Values $store -}}
-{{- $name := printf "%s-%s" $root.Release.Name $store -}}
-{{- if and $values.enabled $values.auth.existingSecret (has $name $used) -}}
-{{- include "pipeshub-ai.refuseDroppedSecret" (dict "root" $root "name" $name) -}}
+{{- range $store := $stores -}}
+{{- if and $store.existingSecret (has $store.ownSecret $used) -}}
+{{- include "pipeshub-ai.refuseDroppedSecret" (dict "root" $root "name" $store.ownSecret) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -487,66 +524,75 @@ password is given to the subchart and no live Secret contradicts it, or when the
 {{- if not (include "pipeshub-ai.createSecrets" .) -}}
 {{- if and .Values.mongodb.enabled .Values.mongodb.auth.enabled -}}
 {{- $app := include "pipeshub-ai.mongodbSecretName" . -}}
-{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "MongoDB" "appSecret" $app "appKey" "mongodb-password" "existingSecret" (include "pipeshub-ai.subchartValue" (dict "root" . "chart" "mongodb" "value" .Values.mongodb.auth.existingSecret)) "storeKey" "mongodb-root-password" "password" .Values.mongodb.auth.rootPassword "rootUser" (.Values.mongodb.auth.rootUser | default "root") "usernames" (concat (compact (list .Values.mongodb.auth.username)) (.Values.mongodb.auth.usernames | default list)) "userPasswords" (concat (compact (list .Values.mongodb.auth.password)) (.Values.mongodb.auth.passwords | default list)) "ownSecret" (printf "%s-mongodb" .Release.Name) "fix" (printf "Set mongodb.auth.existingSecret=%s. That Secret needs mongodb-root-password (the same value as mongodb-password) and, for a replica set, mongodb-replica-set-key. On an existing release copy the running values from Secret %s-mongodb into it first: the upgrade deletes that Secret, and members with a new replica set key cannot join" $app .Release.Name)) -}}
+{{- $mongodbStore := include "pipeshub-ai.bundledStore" (dict "root" . "store" "mongodb") | fromJson -}}
+{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "MongoDB" "bundled" $mongodbStore "appSecret" $app "appKey" "mongodb-password" "fix" (printf "Set mongodb.auth.existingSecret=%s. That Secret needs mongodb-root-password (the same value as mongodb-password) and, for a replica set, mongodb-replica-set-key. On an existing release copy the running values from Secret %s into it first: the upgrade deletes that Secret, and members with a new replica set key cannot join" $app $mongodbStore.ownSecret)) -}}
 {{- end -}}
 {{- if and .Values.redis.enabled .Values.redis.auth.enabled -}}
 {{- $app := include "pipeshub-ai.redisSecretName" . -}}
-{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "Redis" "appSecret" $app "appKey" (include "pipeshub-ai.redisPasswordKey" .) "existingSecret" (include "pipeshub-ai.subchartValue" (dict "root" . "chart" "redis" "value" .Values.redis.auth.existingSecret)) "storeKey" (include "pipeshub-ai.subchartValue" (dict "root" . "chart" "redis" "value" .Values.redis.auth.existingSecretPasswordKey) | default "redis-password") "password" (((.Values.global).redis).password | default .Values.redis.auth.password) "ownSecret" (printf "%s-redis" .Release.Name) "fix" (printf "Set redis.auth.existingSecret=%s, so Redis reads redis-password from the Secret the app reads. On an existing release put the running password from Secret %s-redis in it first, or restart the app and Redis together" $app .Release.Name)) -}}
+{{- $redisStore := include "pipeshub-ai.bundledStore" (dict "root" . "store" "redis") | fromJson -}}
+{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "Redis" "bundled" $redisStore "appSecret" $app "appKey" (include "pipeshub-ai.redisPasswordKey" .) "fix" (printf "Set redis.auth.existingSecret=%s, so Redis reads redis-password from the Secret the app reads. On an existing release put the running password from Secret %s in it first, or restart the app and Redis together" $app $redisStore.ownSecret)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 
+{{/*
+Compares the password the app logs in with against the one the bundled store holds for that account.
+*/}}
 {{- define "pipeshub-ai.checkStorePassword" -}}
-{{- $same := and (eq (.existingSecret | default "") .appSecret) (or (eq .store "MongoDB") (eq .appKey .storeKey)) -}}
+{{- $bundled := .bundled -}}
+{{- $existing := $bundled.existingSecret -}}
+{{- $key := $bundled.passwordKey -}}
+{{- $password := $bundled.password -}}
+{{- $anyGiven := $password -}}
 {{- /* MongoDB has accounts: the app logs in with the mongodb-username and mongodb-password its Secret declares. */ -}}
 {{- $appUser := "" -}}
+{{- $index := -1 -}}
 {{- if eq .store "MongoDB" -}}
 {{- $appUser = include "pipeshub-ai.liveValue" (dict "root" .root "name" .appSecret "key" "mongodb-username") | b64dec -}}
+{{- range $i, $user := $bundled.users -}}
+{{- if and (eq $user.name $appUser) (ne $appUser $bundled.rootUser) -}}{{- $index = $i -}}{{- end -}}
+{{- if not $appUser -}}{{- $anyGiven = $anyGiven | default $user.password -}}{{- end -}}
 {{- end -}}
-{{- /* An account of your own (neither root nor one the subchart creates) has nothing to do with the root password. */ -}}
-{{- $ownAccount := and $appUser (ne $appUser (.rootUser | default "")) (not (has $appUser (.usernames | default list))) -}}
-{{- if and $same .root.Release.IsInstall (eq $appUser (.rootUser | default "")) $appUser -}}
-{{- $password := include "pipeshub-ai.liveValue" (dict "root" .root "name" .appSecret "key" .appKey) -}}
-{{- $rootPassword := include "pipeshub-ai.liveValue" (dict "root" .root "name" .appSecret "key" .storeKey) -}}
-{{- if and $password $rootPassword (ne $password $rootPassword) -}}
-{{- fail (printf "The app logs in to MongoDB as %s, but mongodb-password and mongodb-root-password differ in Secret %s. Give both the same value, or name an account of your own in mongodb-username." $appUser .appSecret) -}}
+{{- if ge (int $index) 0 -}}
+{{- $key = "mongodb-passwords" -}}
+{{- $password = (index $bundled.users (int $index)).password -}}
+{{- $anyGiven = $password -}}
 {{- end -}}
 {{- end -}}
-{{- if not (or $same $ownAccount) -}}
+{{- /* An account of your own (neither root nor one the subchart creates) has nothing to do with the store's passwords. */ -}}
+{{- if not (and $appUser (ne $appUser $bundled.rootUser) (lt (int $index) 0)) -}}
 {{- $appValue := include "pipeshub-ai.liveValue" (dict "root" .root "name" .appSecret "key" .appKey) -}}
 {{- $storeValue := "" -}}
-{{- if .existingSecret -}}
-{{- $storeValue = include "pipeshub-ai.liveValue" (dict "root" .root "name" .existingSecret "key" .storeKey) -}}
-{{- else if .password -}}
-{{- $storeValue = .password | toString | b64enc -}}
+{{- if and $password (not $existing) -}}
+{{- $storeValue = $password | b64enc -}}
 {{- else -}}
-{{- $storeValue = include "pipeshub-ai.liveValue" (dict "root" .root "name" .ownSecret "key" .storeKey) -}}
+{{- $storeValue = include "pipeshub-ai.liveValue" (dict "root" .root "name" ($existing | default $bundled.ownSecret) "key" $key) -}}
+{{- if and $storeValue (ge (int $index) 0) -}}
+{{- $held := splitList "," ($storeValue | b64dec) -}}
+{{- $storeValue = "" -}}
+{{- if lt (int $index) (len $held) -}}{{- $storeValue = index $held (int $index) | b64enc -}}{{- end -}}
 {{- end -}}
-{{- $given := and (not .existingSecret) .password -}}
+{{- end -}}
+{{- if and (eq $existing .appSecret) (or (eq .store "MongoDB") (eq .appKey $key)) -}}
+{{- /* One Secret for both: a fresh volume is written from it. A running one keeps what it was written with. */ -}}
+{{- if and .root.Release.IsInstall $appUser $appValue $storeValue (ne $appValue $storeValue) -}}
+{{- if ge (int $index) 0 -}}
+{{- fail (printf "The app logs in to MongoDB as %s, but mongodb-password in Secret %s differs from that user's entry in its mongodb-passwords. Give both the same value." $appUser .appSecret) -}}
+{{- end -}}
+{{- fail (printf "The app logs in to MongoDB as %s, but mongodb-password and mongodb-root-password differ in Secret %s. Give both the same value, or name an account of your own in mongodb-username." $appUser .appSecret) -}}
+{{- end -}}
+{{- else -}}
 {{- $agree := and $appValue (eq $appValue $storeValue) -}}
-{{- /* With MongoDB custom users the app may log in as one of them: their passwords count too. */ -}}
-{{- if .usernames -}}
-{{- if .password -}}{{- $given = not .existingSecret -}}{{- end -}}
-{{- $users := list -}}
-{{- if and .userPasswords (not .existingSecret) -}}
-{{- $users = .userPasswords -}}
-{{- $given = true -}}
-{{- else -}}
-{{- $held := include "pipeshub-ai.liveValue" (dict "root" .root "name" (.existingSecret | default .ownSecret) "key" "mongodb-passwords") -}}
-{{- if $held -}}{{- $users = splitList "," ($held | b64dec) -}}{{- end -}}
-{{- end -}}
-{{- range $users -}}
-{{- if and $appValue (eq ($appValue | b64dec) (. | toString)) -}}{{- $agree = true -}}{{- end -}}
-{{- end -}}
-{{- end -}}
+{{- $given := and (not $existing) $anyGiven -}}
 {{- /* The override covers only a Secret you name for the store, and only when neither value can be read. */ -}}
-{{- $trusted := and .root.Values.secretManagement.allowSeparateStoreSecrets .existingSecret (not $appValue) (not $storeValue) -}}
+{{- $trusted := and .root.Values.secretManagement.allowSeparateStoreSecrets $existing (not $appValue) (not $storeValue) -}}
 {{- if not (or $agree (and $given (not $appValue)) $trusted) -}}
 {{- $override := "" -}}
-{{- if and .existingSecret (not $appValue) (not $storeValue) -}}
+{{- if and $existing (not $appValue) (not $storeValue) -}}
 {{- $override = " If the two Secrets already hold the same password and this render cannot read them (helm template, Argo CD), set secretManagement.allowSeparateStoreSecrets=true" -}}
 {{- end -}}
 {{- fail (printf "The app reads the %s password from Secret %s, and the bundled %s would not use it. %s.%s" .store .appSecret .store .fix $override) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

@@ -804,7 +804,8 @@ The Bitnami subcharts generate their own passwords unless told which Secret to r
   and the key from `remoteRefs.mongodbReplicaSetKey`.
   The app logs in with `mongodb-username` and `mongodb-password`. To use an account of your own instead of root, name
   it there; the two passwords then differ, and creating the account is yours.
-  With `mongodb.auth.usernames` (or `username`) the Secret also needs `mongodb-passwords`.
+  With `mongodb.auth.usernames` (or `username`) the Secret also needs `mongodb-passwords`, and an app that logs in as
+  one of those users needs that user's entry there, in the same position, as its `mongodb-password`.
 - `redis.auth.existingSecret=<the app's Redis Secret>` (key `redis-password`, or `redis.auth.existingSecretPasswordKey`).
 
 Passing the same password as `mongodb.auth.rootPassword` / `redis.auth.password` is also accepted. **On a release that

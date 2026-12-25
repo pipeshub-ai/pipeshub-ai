@@ -126,7 +126,7 @@ spec:
   template:
     metadata:
       {{- $podAnnotations := deepCopy (.Values.parsing.podAnnotations | default dict) }}
-      {{- with include "pipeshub-ai.etcdTls.podAnnotation" . | fromYaml }}
+      {{- with include "pipeshub-ai.etcdTls.podAnnotation" (dict "root" . "client" "pipeshub-ai") | fromYaml }}
       {{- $podAnnotations = merge $podAnnotations . }}
       {{- end }}
       {{- with $podAnnotations }}

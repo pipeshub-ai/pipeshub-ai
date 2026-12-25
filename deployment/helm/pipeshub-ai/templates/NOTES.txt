@@ -8,9 +8,10 @@ To learn more about the release, try:
 {{- if include "pipeshub-ai.createSecrets" . }}
 
 KEEP THE ENCRYPTION KEY. Secret {{ include "pipeshub-ai.fullname" . }}-secrets holds secretKey, which encrypts the stored
-credentials; without it they cannot be read. Back it up outside the cluster:
+credentials; without it they cannot be read. After an uninstall or reinstall that Secret is the only copy of the key.
+Save a copy outside the cluster (the file holds your keys, so keep it private):
 
-  kubectl get secret {{ include "pipeshub-ai.fullname" . }}-secrets --namespace {{ .Release.Namespace }} -o yaml
+  (umask 077; kubectl get secret {{ include "pipeshub-ai.fullname" . }}-secrets --namespace {{ .Release.Namespace }} -o yaml > {{ include "pipeshub-ai.fullname" . }}-secrets-backup.yaml)
 {{- end }}
 
 {{- if and .Values.secretManagement.allowSeparateStoreSecrets (not (include "pipeshub-ai.createSecrets" .)) }}

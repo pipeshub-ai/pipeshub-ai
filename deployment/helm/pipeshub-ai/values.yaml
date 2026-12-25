@@ -1473,9 +1473,9 @@ etcd:
   #   turns on, takes the user name from the CN, and once it is on only the name it was turned on with has access: for
   #   another CN on such a release, grant that user the root role first. A new install grants it to whatever CN it has.
   # - sandboxBroker: clientAuth, CN sandbox-broker.
-  # Renewal is yours. The processes read the files at start, so after replacing them run `helm upgrade` (the pods carry
-  # a checksum of the certificates) or `kubectl rollout restart`. To change the CA, ship the old and new CA together in
-  # ca.crt first.
+  # Renewal is yours. The processes read the files at start, so after replacing them run `helm upgrade` (each pod carries
+  # a checksum of the certificates it reads) or `kubectl rollout restart`. etcd is one pod and stops before its
+  # replacement starts, so it is away for that moment. To change the CA, ship the old and new CA together in ca.crt first.
   tls:
     existingSecrets:
       server: ""

@@ -8,6 +8,13 @@ metadata:
     app.kubernetes.io/component: etcd
 spec:
   replicas: 1
+  # One pod on one ReadWriteOnce volume: a surged second pod cannot attach it or open the data directory, so the
+  # old pod stops first. Not Recreate: an upgrade to it fails on the live rollingUpdate field.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       {{- include "pipeshub-ai.selectorLabels" . | nindent 6 }}
@@ -15,7 +22,7 @@ spec:
   template:
     metadata:
       annotations:
-        {{- include "pipeshub-ai.etcdTls.podAnnotation" . | nindent 8 }}
+        {{- include "pipeshub-ai.etcdTls.podAnnotation" (dict "root" . "client" "server") | nindent 8 }}
       labels:
         {{- include "pipeshub-ai.labels" . | nindent 8 }}
         app.kubernetes.io/component: etcd

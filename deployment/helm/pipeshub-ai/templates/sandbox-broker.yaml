@@ -50,7 +50,7 @@ spec:
       app.kubernetes.io/component: sandbox-broker
   template:
     metadata:
-      {{- with include "pipeshub-ai.etcdTls.podAnnotation" . }}
+      {{- with include "pipeshub-ai.etcdTls.podAnnotation" (dict "root" . "client" "sandbox-broker") }}
       annotations:
         {{- . | nindent 8 }}
       {{- end }}
