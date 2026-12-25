@@ -975,7 +975,9 @@ const withCitationProvenance = <C extends CitationEntry | null>(
       : undefined;
   // A stored citation of a source whose link spells folders is answered with the record's own page. A public page
   // has no record: its recordId is its address, so it keeps the address it was cited with.
-  const link = isPage(meta as CitedMeta) ? null : ownPageLink(meta.recordId, meta.connector);
+  const link = isPage(meta as CitedMeta)
+    ? null
+    : ownPageLink(meta.recordId, meta.connector);
   if (
     entry === undefined &&
     link === null &&
@@ -1186,17 +1188,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
 ): Promise<M[]> => {
   const { known, timeoutMs, fresh } = opts;
   const isOthers = (m: M): boolean => ownerOf(m) !== viewer.userId;
-  // The reader's token is limited to some knowledge, and this is not an answer that same limit gave them.
-  const limit = knowledgeLimitOf(viewer.userId);
-  const beyondLimit = (m: M): boolean =>
-    limit !== undefined &&
-    (isOthers(m) ||
-      !madeWithin((m as { sourcesRead?: unknown }).sourcesRead, limit));
-  // Judged by all its run read, cited or not.
-  const judgedWhole = (m: M): boolean => isOthers(m) || beyondLimit(m);
-  // The harness decided this message's citations for this viewer: the ones it showed are readable.
-  const decided = (m: M): boolean =>
-    isOthers(m) && opts.citationsDecided?.(m) === true;
   // The user's own files and filters (the question's, and a card reply's) are used by the turn's
   // answer too; a stopped answer stores none.
   const checked = messages.filter(
@@ -1205,6 +1196,41 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   if (checked.length === 0 && !opts.leadUnknown && !opts.trailUnknown)
     return messages;
 
+  const keptAsk = checked
+    .filter(
+      (m) =>
+        !isOthers(m) &&
+        !('sourcesRead' in m) &&
+        m._id != null &&
+        (m.parts ?? []).some(isKeptAnswer),
+    )
+    .map((m) => String(m._id));
+  const keptReads =
+    keptAsk.length === 0
+      ? undefined
+      : await conversationExtensions().views.readsOfRows?.(
+          viewer.orgId,
+          keptAsk,
+        );
+  /** A row with what its run read, where only the store holds it. */
+  const withReads = (m: M): M => {
+    const sourcesRead = keptReads?.get(String(m._id));
+    return sourcesRead === undefined ? m : { ...m, sourcesRead };
+  };
+  // The reader's token is limited to some knowledge, and this is not an answer that same limit gave them.
+  const limit = knowledgeLimitOf(viewer.userId);
+  const beyondLimit = (m: M): boolean =>
+    limit !== undefined &&
+    (isOthers(m) ||
+      !madeWithin(
+        (withReads(m) as { sourcesRead?: unknown }).sourcesRead,
+        limit,
+      ));
+  // Judged by all its run read, cited or not.
+  const judgedWhole = (m: M): boolean => isOthers(m) || beyondLimit(m);
+  // The harness decided this message's citations for this viewer: the ones it showed are readable.
+  const decided = (m: M): boolean =>
+    isOthers(m) && opts.citationsDecided?.(m) === true;
   // Citations stored as bare ids (archives) are resolved to their record here.
   const bare = new Set<string>();
   for (const m of checked) {
@@ -1255,27 +1281,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       : undefined;
   };
 
-  const keptAsk = checked
-    .filter(
-      (m) =>
-        !isOthers(m) &&
-        !('sourcesRead' in m) &&
-        m._id != null &&
-        (m.parts ?? []).some(isKeptAnswer),
-    )
-    .map((m) => String(m._id));
-  const keptReads =
-    keptAsk.length === 0
-      ? undefined
-      : await conversationExtensions().views.readsOfRows?.(
-          viewer.orgId,
-          keptAsk,
-        );
-  /** A row with what its run read, where only the store holds it. */
-  const withReads = (m: M): M => {
-    const sourcesRead = keptReads?.get(String(m._id));
-    return sourcesRead === undefined ? m : { ...m, sourcesRead };
-  };
   // What a row's run read, cited or not: its text may state any of it (`SourcesRead`).
   const readBy = (m: M): { ids: string[]; unknown: boolean } => {
     const stored = (m as { sourcesRead?: unknown }).sourcesRead;
@@ -1513,8 +1518,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // An answer that says nothing of where it came from. A bare error is the product's own words.
   const namesNoSource = (m: M): boolean =>
     (m.citations ?? []).length === 0 &&
-    (parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.recordIds
-      .length ?? 0) === 0 &&
+    (parseSourcesRead((withReads(m) as { sourcesRead?: unknown }).sourcesRead)
+      ?.recordIds.length ?? 0) === 0 &&
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
   const verdictOf = (m: M, t: number): HiddenMarker | null => {
     // A service agent's run searches as the agent, and its users read what it found: the viewer's own answer of one is
@@ -2317,7 +2322,10 @@ const hitRecord = (h: unknown): string | undefined =>
 const savedHit = (h: unknown): unknown => {
   const meta = (h as CitedDoc | null)?.metadata as
     Record<string, unknown> | undefined;
-  const link = meta && !isPage(meta as CitedMeta) ? ownPageLink(meta.recordId, meta.connector) : null;
+  const link =
+    meta && !isPage(meta as CitedMeta)
+      ? ownPageLink(meta.recordId, meta.connector)
+      : null;
   return link ? { ...(h as object), metadata: { ...meta, ...link } } : h;
 };
 const recordEntries = (s: ViewerSearch): Array<[string, string]> =>

@@ -120,9 +120,11 @@ describe("the answers an asker's own failed run keeps", () => {
 
   describe('on a row that comes without what its run read', () => {
     const bare = (): Row => {
-      const { sourcesRead: _read, ...rest } = row();
-      return rest as Row;
+      const rest = row();
+      delete (rest as { sourcesRead?: unknown }).sourcesRead;
+      return rest;
     };
+    const LIMIT = { apps: [], recordGroups: [], records: ['r-1'] };
     const readsOfRows = sinon.stub();
     let before: ReturnType<typeof conversationExtensions>;
     beforeEach(() => {
@@ -144,16 +146,25 @@ describe("the answers an asker's own failed run keeps", () => {
     });
 
     it('a token limited to some knowledge: an answer the run just gave is judged by it too', async () => {
-      const limited = (known: Readable): Promise<Row> =>
+      const limited = (known: Readable, opts: Parameters<typeof own>[2] = { fresh: () => true }): Promise<Row> =>
         runWithRequestContext({ rootId: 'r' }, () => {
           setContextIdentity({ userId: DANA, orgId: ORG });
-          setContextKnowledgeLimit({ apps: [], recordGroups: [], records: ['r-1'] });
-          return own(bare(), known, { fresh: () => true });
+          setContextKnowledgeLimit(LIMIT);
+          return own(bare(), known, opts);
         });
       const lost = await limited(settled(['r-1'], ['r-2']));
       expect(lost.answerHidden).to.deep.equal({ ...ANSWER_LOST });
       expect(JSON.stringify(lost)).to.not.match(/185k|r-1|r-2/);
       expect(texts(await limited(settled(['r-1', 'r-2'])))[0]).to.equal('Carol earns 185k.');
+      // Read again later, it is judged by the same records, whether or not the same limit gave it.
+      for (const within of [undefined, LIMIT]) {
+        readsOfRows.resolves(new Map([['a2', { recordIds: ['r-1', 'r-2'], complete: true, ...(within && { within }) }]]));
+        expect(texts(await limited(settled(['r-1', 'r-2']), {}))[0]).to.equal('Carol earns 185k.');
+        expect(JSON.stringify(await limited(settled(['r-1'], ['r-2']), {}))).to.not.match(/185k|r-1|r-2/);
+      }
+      // One that read nothing still says nothing of where it came from.
+      readsOfRows.resolves(new Map([['a2', { recordIds: [], complete: true }]]));
+      expect((await limited(settled(['r-1', 'r-2']), {})).answerHidden).to.deep.equal({ ...ANSWER_LOST });
     });
 
     it('a failure to answer fails the check', async () => {
