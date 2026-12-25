@@ -96,7 +96,11 @@ Before you turn on scoped reads:
   `permission.serving.switched_on_with_fields`.
 - If you did either, wait for the rollout to finish, then recover:
   - for a connector, switch it again;
-  - for the deployment, set `ACL_SCOPE_GENERATION` above the current generation and restart the services.
+  - for the deployment, set `ACL_SCOPE_GENERATION` above the current generation and restart every service: that is what makes
+    each one use the new generation. A service that was not restarted moves up to it the next time it reads the shared
+    generation and the read works (`generation.refresh_scope_generation`, every 60 seconds and at the start of every sweep
+    round), never down; it logs `scope_generation.followed` when it moves and `scope_generation.refresh_failed` when a read
+    fails, and the time alone does not prove it has moved.
 - After a roll-back to an older release, the upgrade that returns to this one needs the same deployment recovery once its rollout
   has finished: an older release records no switch of the default and may track no structural change, so the generation may not
   move for the time it ran.
