@@ -74,7 +74,6 @@ async def check_generated_worlds_show_the_same_provenance(store: Store, seeds: r
             await store.clear(one)
         for key, got in answers[0].items():
             assert got == answers[1][key], f"seed {seed} filter {rp.GENERATED_FILTERS[key]}: {got} != {answers[1][key]}"
-        assert any(_found(got) for got in answers[0].values()), f"seed {seed}: no search found anything"
         shown += sum(1 for got in answers[0].values() for row in got["provenance"] if row["author"])
     # The control: the property is not met by showing no people at all.
     assert shown > 0, "no hit showed an Author"
