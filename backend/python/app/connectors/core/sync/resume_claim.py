@@ -371,6 +371,7 @@ async def begin_licence(
     The redeem is idempotent for the current token, so a redelivery always reaches this check; the row, not the store's marker,
     says whether the licence was used."""
     from app.config.constants.arangodb import CollectionNames
+    from app.connectors.core.base.data_processor.link_catchup import carried_stamp
     from app.connectors.core.constants import ConnectorStateKeys
     from app.connectors.core.sync.sync_runner import sync_progress_is_stale
 
@@ -396,7 +397,7 @@ async def begin_licence(
                 {
                     "status": status, start_key: now, "updatedAtTimestamp": now, BOOT_RESUME_TOKEN: token,
                     START_CLOCK: "store", START_AT_STORE: None, START_AT_STORE_FOR: None,
-                    HB_CLOCK: "store", HB_SEEN_VALUE: None, HB_SEEN_AT: None,
+                    HB_CLOCK: "store", HB_SEEN_VALUE: None, HB_SEEN_AT: None, **carried_stamp(doc, now),
                 },
                 {BOOT_RESUME_TOKEN: current, "status": doc.get("status"), start_key: doc.get(start_key), "updatedAtTimestamp": doc.get("updatedAtTimestamp")},
             )
