@@ -23,10 +23,11 @@ config:
   sandboxMode: "off"
 
 # ----- MongoDB: 3 data-bearing members (PSS), no arbiter -----
-# With an arbiter, MongoDB falls back to w:1 and an acknowledged write can roll back on
-# failover; three data members keep majority writes through one failure, so the chart
-# renders w=majority into MONGO_URI and durable agent runs can start. This stays on the
-# Bitnami subchart: the built-in StatefulSet sets fixed user ids, which restricted-v2 refuses.
+# With an arbiter, a write waits for both data members, so one member down stalls every
+# write, and durable agent runs stay off. Three data members keep majority writes through
+# one failure; the chart renders w=majority into MONGO_URI. This stays on the Bitnami
+# subchart: the built-in StatefulSet sets fixed user ids, which restricted-v2 refuses.
+# A release installed with the arbiter: chart README, "Upgrading a release that runs an arbiter".
 mongodb:
   replicaCount: 3
   arbiter:

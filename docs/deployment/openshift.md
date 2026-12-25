@@ -100,7 +100,10 @@ kubectl port-forward -n pipeshub svc/pipeshub-ai 3001:3001
 ```
 
 **5. Publish it:** in your settings file change `enabled: false` to `enabled: true` under `ingress`, then run the command of
-step 3 again. Upgrades use that same command.
+step 3 again. Upgrades use that same command. A release installed while this preset still ran a MongoDB arbiter
+must finish its first upgrade as "Upgrading a release that runs an arbiter" in
+`deployment/helm/pipeshub-ai/README.md` says, right after the `helm upgrade`: until then, one MongoDB pod down stops
+every write.
 
 Without a ReadWriteMany class, run one app pod: set `replicaCount: 1` and `ReadWriteOnce` in the settings file.
 
