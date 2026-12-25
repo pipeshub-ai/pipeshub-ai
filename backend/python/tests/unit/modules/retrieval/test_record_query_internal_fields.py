@@ -123,11 +123,11 @@ def test_missing_works_on_a_single_value_field_too() -> None:
 
 
 @pytest.mark.parametrize("bad", [
-    {"field": "iteration_id", "missing": False},
+    {"field": "iteration_id", "missing": False, "in": ["x"]},
     {"field": "iteration_id", "missing": True, "in": ["x"]},
     {"field": "created", "missing": True, "from": "2026-01-01"},
 ])
-def test_missing_is_true_alone(bad: dict[str, Any]) -> None:
+def test_missing_is_true_or_false_alone(bad: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         FieldCondition.model_validate(bad)
 

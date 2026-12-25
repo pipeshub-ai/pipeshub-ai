@@ -87,7 +87,7 @@ async def _main(argv: list[str]) -> int:
         if index is None:
             return _refuse("the vector store has no record index")
         config = container.config_service()
-        await register_scope_generation(config, logger)
+        await register_scope_generation(config, logger, serving_switch=False)
         # The org this run acts for: the graph runs every statement under one org (PostgreSQL refuses an unbound one).
         with for_org(args.org, job="record_index_backfill"):
             catalog = await CatalogCache(ConfigCatalogStore(config)).catalog(args.org)

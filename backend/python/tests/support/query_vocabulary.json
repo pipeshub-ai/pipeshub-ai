@@ -923,8 +923,7 @@
    "matches"
   ],
   "read_children": [
-   "sorted_out",
-   "sorted_out.replace(\"RETURN \", \"RETURN count(r) AS count, max(elementId(r)) AS last, \", 1)"
+   "sorted_out"
   ],
   "read_nodes": [
    "sorted_out"

@@ -85,7 +85,8 @@ class _Graph:
             return []
         return [self.docs[i] for i in ids if i in self.docs and i not in self.deleted]
 
-    async def get_record_query_rows(self, org_id: str, *, record_ids: list[str], pushdown: dict) -> list[dict[str, Any]]:
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, pushdown: dict) -> list[dict[str, Any]]:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         return [{"_key": i, "recordType": "TICKET", "connectorName": "JIRA", "connectorId": "jira-1",
                  "recordGroupId": self.docs[i]["recordGroupId"], "createdAt": 0, "updatedAt": 0,
                  "version": self.docs[i]["version"],
