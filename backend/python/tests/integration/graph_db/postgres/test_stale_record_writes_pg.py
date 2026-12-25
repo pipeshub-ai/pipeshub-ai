@@ -5,7 +5,6 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_A
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import os
 import uuid
 from typing import TYPE_CHECKING
@@ -13,11 +12,14 @@ from typing import TYPE_CHECKING
 import asyncpg
 import pytest
 
+from app.core.db import DeadlockDetected
 from app.models.entities import FileRecord, RecordType
 from tests.integration.graph_db.stale_record_writes_contract import (
-    RECORDS,
     test_a_record_read_before_a_replace_keeps_the_new_content_fields,  # noqa: F401 -- collected here
     test_a_row_read_for_a_save_cannot_be_changed_before_the_commit,  # noqa: F401
+    test_a_save_takes_nothing_from_the_row_of_another_org,  # noqa: F401
+    test_a_save_that_cannot_keep_the_stored_content_fails_and_writes_nothing,  # noqa: F401
+    test_a_save_that_loses_a_write_conflict_is_run_again,  # noqa: F401
     world,
 )
 
@@ -43,6 +45,11 @@ def org_id(org_ctx: Callable[[str], AbstractContextManager]) -> Iterator[str]:
     org = uuid.uuid4().hex[:24]          # the form the store takes an org id in
     with org_ctx(org):
         yield org
+
+
+@pytest.fixture
+def write_conflict() -> Callable[[], Exception]:
+    return lambda: DeadlockDetected("deadlock detected")
 
 
 async def _files(
@@ -117,23 +124,3 @@ async def test_a_save_takes_as_many_statements_for_500_records_as_for_1(
 
     assert one and len(sent) == one, sent
 
-
-async def test_a_save_takes_nothing_from_a_row_of_another_org_and_leaves_it_as_it_was(
-    graph: PostgresGraphProvider, org_id: str, org_ctx: Callable[[str], AbstractContextManager],
-) -> None:
-    processor, record_id = await world(graph, org_id)
-    stale = await graph.get_file_record_by_id(record_id)
-    assert await graph.update_node(record_id, RECORDS, {"md5Checksum": "theirs", "sizeInBytes": 99})
-    theirs = await graph.get_document(record_id, RECORDS)
-    other = uuid.uuid4().hex[:24]
-    stale.org_id = other
-
-    async def as_the_other_org() -> None:
-        with org_ctx(other):
-            async with processor.data_store_provider.transaction() as tx_store:
-                await tx_store._keep_content_stored_since([stale])
-
-    await asyncio.create_task(as_the_other_org(), context=contextvars.Context())     # a request of its own
-
-    assert (stale.md5_hash, stale.size_in_bytes) == ("old", 3)
-    assert await graph.get_document(record_id, RECORDS) == theirs

@@ -8,32 +8,54 @@ NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD; the defaults match it).
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING
 
+import httpx
 import pytest
+from neo4j.exceptions import TransientError
 
+from app.services.graph_db.arango.arango_http_client import ArangoQueryError
+from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from tests.integration.graph_db.stale_record_writes_contract import (
-    RECORDS,
     logger,
     test_a_record_read_before_a_replace_keeps_the_new_content_fields,  # noqa: F401 -- collected here
     test_a_row_read_for_a_save_cannot_be_changed_before_the_commit,  # noqa: F401
-    world,
+    test_a_save_takes_nothing_from_the_row_of_another_org,  # noqa: F401
+    test_a_save_that_cannot_keep_the_stored_content_fails_and_writes_nothing,  # noqa: F401
+    test_a_save_that_loses_a_write_conflict_is_run_again,  # noqa: F401
 )
 from tests.integration.real_graph import (
+    ARANGO_PASSWORD,
     backend_unavailable,
     connect_arango,
     connect_neo4j,
 )
+from tests.support import it_backends
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable, Iterator
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio, pytest.mark.timeout(300)]
 
 
+@pytest.fixture(scope="module")
+def arango_database() -> Iterator[str]:
+    """A database of this run's own: each edition has its own schema, and two runs must not share one."""
+    name = f"stale_record_writes_{uuid.uuid4().hex[:8]}"
+    yield name
+    url = it_backends.configured("ARANGO_IT_URL")
+    if url:
+        httpx.delete(f"{url}/_db/_system/_api/database/{name}", auth=("root", ARANGO_PASSWORD), timeout=60)
+
+
 @pytest.fixture(params=["neo4j", "arango"])
-async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[object]:
+async def graph(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, arango_database: str,
+) -> AsyncIterator[object]:
     try:
         provider = (
             await connect_neo4j(logger, monkeypatch) if request.param == "neo4j"
-            else await connect_arango(logger, "stale_record_writes_it")
+            else await connect_arango(logger, arango_database)
         )
     except Exception as e:
         backend_unavailable(request.param, e)
@@ -46,15 +68,8 @@ def org_id() -> str:
     return uuid.uuid4().hex[:24]
 
 
-async def test_the_row_of_another_org_is_neither_taken_nor_given_this_org(graph: object, org_id: str) -> None:
-    processor, record_id = await world(graph, org_id)
-    stale = await graph.get_file_record_by_id(record_id)
-    theirs = {"orgId": f"other-{record_id}", "md5Checksum": "theirs", "sizeInBytes": 99}
-    assert await graph.update_node(record_id, RECORDS, theirs)
-
-    async with processor.data_store_provider.transaction() as tx_store:
-        await tx_store._keep_content_stored_since([stale])
-        row = await tx_store.get_record_by_key(record_id)
-
-    assert (stale.md5_hash, stale.size_in_bytes) == ("old", 3)
-    assert row["orgId"] == theirs["orgId"]
+@pytest.fixture
+def write_conflict(graph: object) -> Callable[[], Exception]:
+    if isinstance(graph, ArangoHTTPProvider):
+        return lambda: ArangoQueryError("AQL", 409, '{"errorNum": 1200, "errorMessage": "write-write conflict"}')
+    return lambda: TransientError("Neo.TransientError.Transaction.DeadlockDetected: deadlock detected")
