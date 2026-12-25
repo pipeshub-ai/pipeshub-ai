@@ -262,6 +262,9 @@ async function withSourcesFor<R extends object>(
     () => '',
     rows,
   );
+  // Every caller puts these back by position: with one missing, a row would go uncut.
+  if (viewed.length !== rows.length)
+    throw new InternalServerError('The conversation could not be copied');
   const filtersOf = (row: R): object | undefined =>
     (row as { appliedFilters?: object | null }).appliedFilters ?? undefined;
   const filesAreMembers = await visibilityDeps()

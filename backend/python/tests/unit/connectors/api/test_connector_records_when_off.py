@@ -59,7 +59,7 @@ async def test_an_admin_turning_sync_off_marks_the_off_as_theirs_and_drops_the_c
 
 async def _toggle_traced(
     body: dict[str, Any], *, publish_fails: bool = False, clear_fails: bool = False, record_fails: bool = False,
-    **instance: object,
+    cached: bool = False, **instance: object,
 ) -> tuple[list[tuple[str, Any]], Any]:
     """The toggle with its writes, its event and its cache drops in the order they happened. Answers the trace and the
     toggle's answer (or the HTTPException it raised)."""
@@ -70,6 +70,8 @@ async def _toggle_traced(
     request, graph = _request(body), _graph(stored)
     registry = request.app.state.connector_registry
     registry.get_connector_instance = AsyncMock(return_value=_api_view(stored))
+    if cached:  # a connector built earlier, which a turn-on would reuse without a connection test
+        request.app.container.connectors_map = {"c1": MagicMock()}
 
     async def write(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
         trace.append(("write", kwargs))
@@ -448,20 +450,28 @@ class _StoredApp:
         self.doc.update(updates)
         return True
 
-    async def update_node_fields_if_match(self, key: str, collection: str, updates: dict, expected: dict, *_a: object, **_k: object) -> bool:
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict, expected: dict, *_a: object, unset: tuple = (), **_k: object,
+    ) -> bool:
         self._call("update_node_fields_if_match")
         if any(self.doc.get(f) != v for f, v in expected.items()):
             return False
         self.doc.update(updates)
+        for field in unset:
+            self.doc.pop(field, None)
         return True
 
-    async def update_node_fields_if(self, key: str, collection: str, updates: dict, conditions: list, *_a: object, **_k: object) -> bool:
+    async def update_node_fields_if(
+        self, key: str, collection: str, updates: dict, conditions: list, *_a: object, unset: tuple = (), **_k: object,
+    ) -> bool:
         from app.services.graph_db.conditions import holds
 
         self._call("update_node_fields_if")
         if not all(holds(c, self.doc) for c in conditions):
             return False
         self.doc.update(updates)
+        for field in unset:
+            self.doc.pop(field, None)
         return True
 
 
@@ -1069,12 +1079,14 @@ async def test_a_switch_off_publishes_app_disabled_only_after_its_statement_land
     graph = _StoredApp()
     service = _with_stored_credentials(_refresh_service(graph), refresh_token="old")
     seen: list[object] = []
-    service._send_app_disabled_event = AsyncMock(side_effect=lambda _c: seen.append(graph.doc["isAuthenticated"]) or True)
+    service._send_app_disabled_event = AsyncMock(
+        side_effect=lambda _c, **_k: seen.append((graph.doc["isAuthenticated"], graph.doc["isActive"])) or True,
+    )
     service._notify_switched_off = AsyncMock(return_value=True)
     with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
         assert await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="old")) is True
-    assert seen == [False]                      # the event went out once the connector was switched off under the mark
-    assert graph.doc["isActive"] is True        # the event's consumer owns isActive; nothing wrote it here
+    # The event went out once the connector was signed out and turned off under the mark: it only stops the sync.
+    assert seen == [(False, False)]
 
 
 @pytest.mark.asyncio
@@ -1112,7 +1124,7 @@ async def test_a_direct_write_refused_after_a_sign_in_leaves_it_on_and_tells_no_
     write = graph.update_node_fields_if
 
     async def sign_in_first(key: str, collection: str, updates: dict, conditions: list, *a: object, **k: object) -> bool:
-        if updates == {"isActive": False}:
+        if updates.get("isActive") is False:
             graph.doc.update({CREDENTIALS_REVOKED_AT: None, "isAuthenticated": True})
         return await write(key, collection, updates, conditions, *a, **k)
 
@@ -1123,6 +1135,7 @@ async def test_a_direct_write_refused_after_a_sign_in_leaves_it_on_and_tells_no_
     assert told is False
     assert (graph.doc["isAuthenticated"], graph.doc["isActive"], graph.doc.get(CREDENTIALS_REVOKED_AT)) == (True, True, None)
     service._notify_switched_off.assert_not_awaited()
+    service._send_app_disabled_event.assert_not_awaited()
     deauthenticated.assert_not_called()
     assert logged.call_args.kwargs["reason"] == "mark_removed"
 
@@ -1140,7 +1153,7 @@ async def test_a_direct_write_that_fails_is_not_reported_as_switched_off() -> No
     write = graph.update_node_fields_if
 
     async def store_down_for_is_active(key: str, collection: str, updates: dict, conditions: list, *a: object, **k: object) -> bool:
-        if updates == {"isActive": False}:
+        if updates.get("isActive") is False:
             raise ConnectionError("store blip")
         return await write(key, collection, updates, conditions, *a, **k)
 
@@ -1166,8 +1179,8 @@ async def test_the_scan_finishes_a_switch_off_that_stopped_after_its_statement(b
     service._send_app_disabled_event = AsyncMock(return_value=bus)
     service._notify_switched_off = AsyncMock(return_value=True)
     await _scan(service, graph)
-    service._send_app_disabled_event.assert_awaited_once_with("c1")
-    assert graph.doc["isActive"] is (True if bus else False)      # with the bus up, its consumer writes isActive
+    assert graph.doc["isActive"] is False                         # written first, under the mark, bus up or down
+    service._send_app_disabled_event.assert_awaited_once_with("c1", toggle_seq=0)  # never toggled
     service._notify_switched_off.assert_awaited_once_with("c1")
 
 
@@ -1186,3 +1199,274 @@ async def test_the_scan_leaves_every_other_state_alone(state: dict) -> None:
     await _scan(service, graph)
     service._send_app_disabled_event.assert_not_awaited()
     service._notify_switched_off.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_between_the_scan_read_and_its_finish_publishes_nothing_with_the_bus_up() -> None:
+    """The scan reads an unfinished switch-off; a sign-in lands before it finishes. The finish's own write is refused (the mark
+    is gone, the connector signed in), so it publishes nothing: no consumer stops the reconnected connector, no one is told."""
+    graph = _StoredApp()
+    graph.doc.update({"isAuthenticated": False, "isActive": True, CREDENTIALS_REVOKED_AT: 7})
+    service = _refresh_service(graph)
+    service._send_app_disabled_event = AsyncMock(return_value=True)
+    service._notify_switched_off = AsyncMock(return_value=True)
+    read = graph.get_document
+
+    async def sign_in_after_the_read(key: str, collection: str, *a: object, **k: object) -> dict:
+        doc = await read(key, collection, *a, **k)
+        graph.doc.update({"isAuthenticated": True, CREDENTIALS_REVOKED_AT: None})
+        return doc
+
+    graph.get_document = sign_in_after_the_read
+    await _scan(service, graph)
+    assert (graph.doc["isAuthenticated"], graph.doc["isActive"], graph.doc.get(CREDENTIALS_REVOKED_AT)) == (True, True, None)
+    service._send_app_disabled_event.assert_not_awaited()
+    service._notify_switched_off.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_two_scans_of_an_unfinished_switch_off_tell_the_owner_once() -> None:
+    """Two scanners (two processes, or a scan while the consumer lags) finish the same switch-off: only the one whose write
+    turned it off publishes and tells."""
+    graph = _StoredApp()
+    graph.doc.update({"isAuthenticated": False, "isActive": True, CREDENTIALS_REVOKED_AT: 7})
+    first, second = _refresh_service(graph), _refresh_service(graph)
+    for service in (first, second):
+        service._send_app_disabled_event = AsyncMock(return_value=True)
+        service._notify_switched_off = AsyncMock(return_value=True)
+    await asyncio.gather(_scan(first, graph), _scan(second, graph))
+    await _scan(first, graph)
+    told = first._notify_switched_off.await_count + second._notify_switched_off.await_count
+    published = first._send_app_disabled_event.await_count + second._send_app_disabled_event.await_count
+    assert (told, published, graph.doc["isActive"]) == (1, 1, False)
+
+
+@pytest.mark.asyncio
+async def test_the_app_disabled_event_is_numbered_with_the_connector_toggle() -> None:
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        TokenRefreshService,
+    )
+
+    graph = _StoredApp()
+    graph.doc.update({"toggleSeq": 9, "type": "Jira", "appGroup": "Atlassian", "scope": "team"})
+    service = TokenRefreshService.__new__(TokenRefreshService)
+    service.logger, service.graph_provider = logging.getLogger("t"), graph
+    producer = MagicMock()
+    producer.send_message = AsyncMock()
+    service._messaging_producer = producer
+    assert await service._send_app_disabled_event("c1") is True
+    payload = producer.send_message.await_args.kwargs["message"]["payload"]
+    assert (payload["connectorId"], payload["toggleSeq"]) == ("c1", 9)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored_seq, sent_seq", [(9, 9), (None, 0)])
+async def test_the_switch_off_event_carries_the_toggle_read_before_its_write(stored_seq: int | None, sent_seq: int) -> None:
+    """A sign-in and an enable that land between the switch-off write and the publish number the connector past the event, so
+    the consumer skips it instead of turning the re-enabled connector off."""
+    graph = _StoredApp()
+    graph.doc.update({"isAuthenticated": False, "isActive": True, CREDENTIALS_REVOKED_AT: 7, "toggleSeq": stored_seq,
+                      "type": "Jira", "appGroup": "Atlassian", "scope": "team"})
+    service = _refresh_service(graph)
+    del service._send_app_disabled_event
+    producer = MagicMock()
+    producer.send_message = AsyncMock()
+    service._messaging_producer = producer
+    write = graph.update_node_fields_if
+
+    async def sign_in_and_enable_after_the_write(*a: object, **k: object) -> bool:
+        written = await write(*a, **k)
+        graph.doc.update({"isAuthenticated": True, CREDENTIALS_REVOKED_AT: None, "isActive": True,
+                          "toggleSeq": (stored_seq or 0) + 1})
+        return written
+
+    graph.update_node_fields_if = sign_in_and_enable_after_the_write
+    assert (await service._finish_switch_off("c1", reason="test")).event_sent is True
+    payload = producer.send_message.await_args.kwargs["message"]["payload"]
+    assert payload["toggleSeq"] == sent_seq
+    from app.services.messaging.kafka.handlers.entity import (
+        _superseded_by_a_newer_toggle,
+    )
+
+    assert _superseded_by_a_newer_toggle(payload, graph.doc) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [False, True])
+async def test_a_connector_switched_off_for_a_revoked_sign_in_cannot_be_turned_on_without_signing_in(cached: bool) -> None:
+    """Turned off because the source stopped accepting its sign-in (mark set, signed out): the enable is refused with what to
+    do, before any write, event or connector start, whether or not a built connector is cached."""
+    trace, answer = await _toggle_traced(
+        {"type": "sync", "enabled": True}, cached=cached, isActive=False, isAuthenticated=False, credentialsRevokedAt=5,
+    )
+    assert isinstance(answer, HTTPException) and answer.status_code == 400
+    assert answer.detail == "Sign in again to turn this connector back on."
+    assert trace == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [
+    {"isAuthenticated": True, "credentialsRevokedAt": 5},    # signed in again (a sign-in clears the mark; a strike's mark)
+    {"isAuthenticated": False, "credentialsRevokedAt": None},  # signed out for another reason: the existing checks decide
+])
+async def test_the_revoked_sign_in_refusal_needs_both_the_mark_and_the_sign_out(state: dict) -> None:
+    trace, answer = await _toggle_traced({"type": "sync", "enabled": True}, isActive=False, **state)
+    assert not (isinstance(answer, HTTPException) and answer.detail == "Sign in again to turn this connector back on.")
+
+
+# The same refusal for an OAuth connector that still holds a (rejected) token pair: the OAuth branch's own check only looks for an
+# access token, so the mark and the sign-out must decide before it.
+_ROUTER = "app.connectors.api.router"
+
+
+def _oauth_stored(**o: object) -> dict[str, Any]:
+    return {"_key": "c1", "type": "Drive", "scope": "team", "createdBy": "u1", "authType": "OAUTH", "isActive": False,
+            "isAgentActive": False, "supportsAgent": True, "isConfigured": True, "name": "Drive", "appGroup": "Google Workspace",
+            "isAuthenticated": False, "credentialsRevokedAt": 1_700_000_000_000, "recordsWhenOff": "hide", **o}
+
+
+async def _oauth_toggle(stored: dict[str, Any]) -> tuple[Any, dict[str, int]]:
+    from app.connectors.api.router import toggle_connector_instance
+
+    request = MagicMock()
+    request.state.user = {"userId": "u1", "orgId": "o1", "role": "admin"}
+    request.headers = {}
+    request.json = AsyncMock(return_value={"type": "sync", "enabled": True})
+    request.app.container.logger.return_value = logging.getLogger("t")
+    request.app.container.messaging_producer = AsyncMock()
+    registry = request.app.state.connector_registry = AsyncMock()
+
+    async def get_document(key: str, collection: str, *_a: object, **_k: object) -> dict[str, Any]:
+        return stored if collection == "apps" else {"_key": "o1", "accountType": "free"}
+    graph = AsyncMock()
+    graph.get_document = AsyncMock(side_effect=get_document)
+    graph.begin_transaction = AsyncMock(return_value="txn1")
+    graph.increment_node_field = AsyncMock(return_value=7)
+    registry.get_connector_instance = AsyncMock(return_value={k: v for k, v in stored.items() if k not in ("adminOffAt", "configSaveOffAt")})
+    registry.update_connector_instance = AsyncMock(return_value={"updatedAtTimestamp": 1000})
+    init = AsyncMock()
+
+    async def oauth_config(*_a: object, **_k: object) -> dict[str, Any]:
+        return {"credentials": {"access_token": "stale-but-present", "refresh_token": "rejected"}}
+    with patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock), patch(f"{_ROUTER}.evict_cached_connector", new_callable=AsyncMock), \
+         patch(f"{_ROUTER}.resolve_config_service", return_value=AsyncMock()), patch(f"{_ROUTER}._validate_sync_filter_selections", new_callable=AsyncMock), \
+         patch(f"{_ROUTER}._ensure_connector_initialized", init), patch(f"{_ROUTER}.read_oauth_config", side_effect=oauth_config):
+        try:
+            answer: Any = await toggle_connector_instance("c1", request, graph_provider=graph)
+        except HTTPException as refused:
+            answer = refused
+    return answer, {"writes": registry.update_connector_instance.await_count, "seq": graph.increment_node_field.await_count,
+                    "events": request.app.container.messaging_producer.send_message.await_count, "init": init.await_count}
+
+
+@pytest.mark.asyncio
+async def test_an_oauth_connector_holding_a_rejected_token_cannot_be_turned_on_without_signing_in() -> None:
+    answer, done = await _oauth_toggle(_oauth_stored())
+    assert isinstance(answer, HTTPException) and answer.status_code == 400, (answer, done)
+    assert answer.detail == "Sign in again to turn this connector back on."
+    assert done == {"writes": 0, "seq": 0, "events": 0, "init": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [{"isAuthenticated": True}, {"credentialsRevokedAt": None}])
+async def test_an_oauth_turn_on_goes_through_when_signed_in_or_never_marked(state: dict) -> None:
+    answer, _done = await _oauth_toggle(_oauth_stored(**state))
+    assert not isinstance(answer, HTTPException) and answer["changed"] is True, answer
+
+
+# The owed-notice marker: written with isActive false, removed only once appDisabled and the owner notice are both out.
+_PENDING = ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT
+
+
+def _switched_off_unsent(pending_at: int, **o: object) -> _StoredApp:
+    graph = _StoredApp()
+    graph.doc.update({"isAuthenticated": False, "isActive": False, CREDENTIALS_REVOKED_AT: 7, "toggleSeq": 4, _PENDING: pending_at, **o})
+    return graph
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_sent, told, kept", [
+    (True, True, False),     # both out: removed
+    (True, None, False),     # no one to tell: removed
+    (True, False, True),     # the notice failed: kept for the scan
+    (False, True, True),     # the event did not go out (bus down): kept
+])
+async def test_a_switch_off_removes_its_marker_only_once_the_event_and_the_notice_are_out(
+    event_sent: bool, told: bool | None, kept: bool,
+) -> None:
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    graph = _StoredApp()
+    service = _with_stored_credentials(_refresh_service(graph), refresh_token="old")
+    seen: list[object] = []
+    service._send_app_disabled_event = AsyncMock(side_effect=lambda _c, **_k: seen.append(graph.doc.get(_PENDING)) or event_sent)
+    service._notify_switched_off = AsyncMock(return_value=told)
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        assert await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="old")) is bool(told)
+    assert isinstance(seen[0], int)                        # written with isActive false, before anything is sent
+    assert graph.doc["isActive"] is False
+    assert (_PENDING in graph.doc) is kept, graph.doc
+    assert graph.doc.get(_PENDING, "absent") is not None   # removed, never left null
+
+
+@pytest.mark.asyncio
+async def test_the_scan_sends_an_owed_notice_past_its_lease_with_the_stored_toggle_and_removes_it() -> None:
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        SWITCH_OFF_NOTICE_LEASE_MS,
+    )
+    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+    graph = _switched_off_unsent(get_epoch_timestamp_in_ms() - SWITCH_OFF_NOTICE_LEASE_MS - 1)
+    service = _refresh_service(graph)
+    service._send_app_disabled_event = AsyncMock(return_value=True)
+    service._notify_switched_off = AsyncMock(return_value=True)
+    await _scan(service, graph)
+    service._send_app_disabled_event.assert_awaited_once_with("c1", toggle_seq=4)
+    service._notify_switched_off.assert_awaited_once_with("c1")
+    assert _PENDING not in graph.doc and graph.doc["isActive"] is False
+    await _scan(service, graph)
+    assert (service._send_app_disabled_event.await_count, service._notify_switched_off.await_count) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_notice_keeps_the_marker_and_a_later_scan_sends_it_again() -> None:
+    from app.connectors.core.base.token_service import token_refresh_service as trs
+
+    start = 1_000_000_000_000
+    graph = _switched_off_unsent(start)
+    service = _refresh_service(graph)
+    service._send_app_disabled_event = AsyncMock(return_value=True)
+    service._notify_switched_off = AsyncMock(side_effect=[False, True])
+    with patch(f"{_REFRESH}.get_epoch_timestamp_in_ms", return_value=start + trs.SWITCH_OFF_NOTICE_LEASE_MS):
+        await _scan(service, graph)
+    claimed = start + trs.SWITCH_OFF_NOTICE_LEASE_MS
+    assert graph.doc[_PENDING] == claimed                  # claimed, and kept: the notice did not go out
+    with patch(f"{_REFRESH}.get_epoch_timestamp_in_ms", return_value=claimed + trs.SWITCH_OFF_NOTICE_LEASE_MS - 1):
+        await _scan(service, graph)                        # within the claimer's lease: left to it
+    assert service._notify_switched_off.await_count == 1
+    with patch(f"{_REFRESH}.get_epoch_timestamp_in_ms", return_value=claimed + trs.SWITCH_OFF_NOTICE_LEASE_MS):
+        await _scan(service, graph)
+    assert service._notify_switched_off.await_count == 2 and _PENDING not in graph.doc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [
+    {"isAuthenticated": True, CREDENTIALS_REVOKED_AT: None},   # signed in again (a sign-in also removes the marker)
+    {CREDENTIALS_REVOKED_AT: None},                             # the revoked mark is gone
+])
+async def test_the_scan_sends_no_owed_notice_for_a_connector_no_longer_off_for_a_revoked_sign_in(state: dict) -> None:
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        SWITCH_OFF_NOTICE_LEASE_MS,
+    )
+    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+    graph = _switched_off_unsent(get_epoch_timestamp_in_ms() - SWITCH_OFF_NOTICE_LEASE_MS - 1, **state)
+    service = _refresh_service(graph)
+    service._send_app_disabled_event = AsyncMock(return_value=True)
+    service._notify_switched_off = AsyncMock(return_value=True)
+    await _scan(service, graph)
+    service._notify_switched_off.assert_not_awaited()
+    service._send_app_disabled_event.assert_not_awaited()
+    assert graph.doc[_PENDING] < get_epoch_timestamp_in_ms() - SWITCH_OFF_NOTICE_LEASE_MS   # not claimed

@@ -102,6 +102,7 @@ import EnterpriseSemanticSearch from '../../../../src/modules/enterprise_search/
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { CitationVerificationModel } from '../../../../src/modules/enterprise_search/schema/citation.verification.schema'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
+import { getUserRepository } from '../../../../src/libs/repositories/user'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
@@ -5552,7 +5553,7 @@ describe('Enterprise Search Controller', () => {
         statusCode: 200,
         data: {
           searchResults: [],
-          records: [{ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open', linkedRecords: linked }],
+          records: [{ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open', linkedRecords: linked, headerDetails: ['Status: approved'], editionFields: { status: 'approved' } }],
         },
       } as any)
       let savedSearch: any
@@ -5575,6 +5576,7 @@ describe('Enterprise Search Controller', () => {
       expect(stored).to.deep.equal({ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open' })
       const body = res.json.firstCall.args[0]
       expect(body.searchResponse.records[0].linkedRecords).to.deep.equal(linked)
+      expect(body.searchResponse.records[0].headerDetails).to.deep.equal(['Status: approved'])
     })
 
     it('saves a record and its hits without the searcher\'s provenance (their own folder trail among it)', async () => {
@@ -15749,26 +15751,125 @@ describe('Enterprise Search Controller', () => {
     })
   })
 
+
+  // The run's measurement frames (`includeRetrievalContext`) carry per-call cache counts: each legacy chat controller sends
+  // the flag to the AI backend for an admin (stored role) and drops a member's.
+  describe('measurement frames on the legacy chat controllers', () => {
+
+    const asStored = (role: 'admin' | 'member') =>
+      sinon.stub(getUserRepository(), 'getRoleSnapshot').resolves({ role, kind: 'person' } as never)
+    const person = () => ({ userId: new mongoose.Types.ObjectId(VALID_OID), orgId: new mongoose.Types.ObjectId(VALID_OID2) })
+
+    const nonStreaming = async (): Promise<any> => {
+      const handler = createConversation(createMockAppConfig(), turnDeps())
+      const mockDoc = createMockConversationDoc({ messages: [{ messageType: 'user_query', content: 'hello' }] })
+      mockDoc.save.resolves(mockDoc)
+      mockDoc.toObject.returns({ _id: mockDoc._id, title: 'hello', messages: [] })
+      sinon.stub(ChatSession.prototype, 'save').resolves(mockDoc)
+      stubAppendMessages()
+      let captured: any
+      sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: any) {
+        captured = JSON.parse(this.body)
+        return Promise.resolve({ statusCode: 200, data: { answer: 'a', citations: [], followUpQuestions: [] } } as any)
+      })
+      await handler(createMockRequest({ body: { query: 'hello', includeRetrievalContext: true }, user: person() }), createMockResponse(), createMockNext())
+      return captured
+    }
+
+    const firstSend = async (): Promise<any> => {
+      const handler = streamChat(createMockAppConfig(), turnDeps())
+      sinon.stub(ChatSession.prototype, 'save').resolves(createMockConversationDoc({ messages: [{ messageType: 'user_query', content: 'hello' }] }))
+      const stream = createMockStream()
+      let captured: any
+      let requested!: () => void
+      const asked = new Promise<void>((resolve) => { requested = resolve })
+      sinon.stub(AIServiceCommand.prototype, 'executeStream').callsFake(function (this: any) {
+        captured = JSON.parse(this.body)
+        requested()
+        return Promise.resolve(stream) as any
+      })
+      const res = createMockResponse()
+      res.flush = sinon.stub()
+      void handler(createMockRequest({ body: { query: 'hello', includeRetrievalContext: true }, user: person() }), res)
+      await asked
+      stream.emit('end')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      return captured
+    }
+
+    const followUp = async (): Promise<any> => {
+      const handler = addMessageStream(createMockAppConfig(), turnDeps())
+      const mockDoc = createMockConversationDoc({
+        messages: [{ messageType: 'user_query', content: 'prev' }, { messageType: 'bot_response', content: 'resp' }],
+        modelInfo: {},
+      })
+      mockDoc.messages = [...mockDoc.messages]
+      sinon.stub(ChatSession, 'findOne').returns({ then: (resolve: any) => resolve(mockDoc) } as any)
+      const stream = createMockStream()
+      let captured: any
+      let requested!: () => void
+      const asked = new Promise<void>((resolve) => { requested = resolve })
+      sinon.stub(AIServiceCommand.prototype, 'executeStream').callsFake(function (this: any) {
+        captured = JSON.parse(this.body)
+        requested()
+        return Promise.resolve(stream) as any
+      })
+      const res = createMockResponse()
+      res.flush = sinon.stub()
+      void handler(createMockRequest({ params: { conversationId: VALID_OID }, body: { query: 'follow up', includeRetrievalContext: true }, user: person() }), res)
+      await asked
+      stream.emit('end')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      return captured
+    }
+
+    for (const [name, send] of [['non-streaming chat', nonStreaming], ['first send (stream)', firstSend], ['follow-up (stream)', followUp]] as const) {
+      it(`${name}: drops a member's flag`, async () => {
+        asStored('member')
+        const body = await send()
+        expect(body, 'the AI backend was called').to.be.an('object')
+        expect(body).to.not.have.property('includeRetrievalContext')
+      })
+
+      it(`${name}: sends an admin's flag`, async () => {
+        asStored('admin')
+        expect((await send()).includeRetrievalContext).to.equal(true)
+      })
+
+      it(`${name}: still answers, without the flag, when the role cannot be read`, async () => {
+        sinon.stub(getUserRepository(), 'getRoleSnapshot').rejects(new Error('store down'))
+        const body = await send()
+        expect(body, 'the AI backend was called').to.be.an('object')
+        expect(body).to.not.have.property('includeRetrievalContext')
+      })
+    }
+  })
 })
 
 describe('assignRetrievalContextToPayload', () => {
-  it('forwards the flag when true', () => {
+  it('forwards the flag when true for a caller who may have it', () => {
     const payload: Record<string, unknown> = {}
-    assignRetrievalContextToPayload(payload, { includeRetrievalContext: true })
+    assignRetrievalContextToPayload(payload, { includeRetrievalContext: true }, true)
     expect(payload.includeRetrievalContext).to.equal(true)
+  })
+
+  it("drops a member's flag", () => {
+    const payload: Record<string, unknown> = {}
+    assignRetrievalContextToPayload(payload, { includeRetrievalContext: true }, false)
+    expect(payload).to.not.have.property('includeRetrievalContext')
   })
 
   it('omits the key entirely when absent or false', () => {
     for (const body of [{}, { includeRetrievalContext: false }]) {
       const payload: Record<string, unknown> = {}
-      assignRetrievalContextToPayload(payload, body)
+      assignRetrievalContextToPayload(payload, body, true)
       expect(payload).to.not.have.property('includeRetrievalContext')
     }
   })
 
   it('ignores non-boolean truthy values', () => {
     const payload: Record<string, unknown> = {}
-    assignRetrievalContextToPayload(payload, { includeRetrievalContext: 'yes' })
+    assignRetrievalContextToPayload(payload, { includeRetrievalContext: 'yes' }, true)
     expect(payload).to.not.have.property('includeRetrievalContext')
   })
 

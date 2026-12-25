@@ -183,6 +183,23 @@ describe('HarnessConversationWriter', () => {
       expect(errors.$each[0]).to.deep.include({ message: 'It kept failing.', errorType: 'quarantined' });
     });
 
+    it('names what the run read beside the answers it keeps', async () => {
+      const { rows } = session(stored);
+      const sourcesRead = { recordIds: ['rec-1'], complete: true };
+      await new HarnessConversationWriter().saveRunTranscript(
+        run,
+        {
+          kind: 'failure',
+          code: 'quarantined',
+          message: 'It kept failing.',
+          parts: [{ type: 'text', content: 'An essay.', runId: run.runId }, input],
+          sourcesRead,
+        },
+        {} as never,
+      );
+      expect(rows()[0]).to.deep.include({ messageType: 'error', sourcesRead });
+    });
+
     it('writes the error message as before when the run left none', async () => {
       const { rows } = session(stored);
       await new HarnessConversationWriter().saveRunTranscript(
