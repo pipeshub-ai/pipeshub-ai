@@ -7,8 +7,11 @@ import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import { getProjectRepository } from '../../../libs/repositories/project';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
+import { Logger } from '../../../libs/services/logger.service';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import type { ProjectDto } from '../types/project.interfaces';
+
+const logger = Logger.getInstance({ service: 'ProjectFileAccess' });
 
 /**
  * The stored note that a project's file collection may give more access than the project (`ProjectRepository.accessMark`).
@@ -37,6 +40,10 @@ const STILL_SAVED_MS = 60_000;
 const LIMIT_PATH = '/api/v1/entity/internal/project-access/limit';
 
 const timeOf = (mark: string): number => Number(mark.split(':')[0]) || 0;
+
+/** The note a check found, from the check's own. */
+const noteIn = (checking: string): string =>
+  checking.slice(checking.indexOf(':', CHECKING.length) + 1);
 
 const isChecked = (mark: string | null): boolean =>
   mark?.startsWith(CHECKING) === true &&
@@ -99,12 +106,77 @@ interface LimitBody {
 
 type Limited =
   | { found: false }
-  | { found: true; closed: number; lowered: number; ownersLeft: number };
+  | {
+      found: true;
+      closed: number;
+      lowered: number;
+      ownersLeft: number;
+      /** Whether the project's owner holds the role; an older connectors service doesn't say. */
+      owned?: boolean;
+    };
+
+type TokenConfig = Pick<AppConfig, 'jwtSecret' | 'scopedJwtSecret'>;
+
+const serviceToken = (
+  config: TokenConfig,
+  claims: { orgId: string; userId?: string; scopes: string[] },
+): string =>
+  `Bearer ${new AuthTokenService(
+    config.jwtSecret,
+    config.scopedJwtSecret,
+  ).generateScopedToken(claims, '5m')}`;
+
+/** What the connectors service takes a project's grant with: only after `markAccess`. Without a caller, the owner's grant only. */
+export const grantToken = (
+  config: TokenConfig,
+  orgId: string,
+  userId?: string,
+): string =>
+  serviceToken(config, {
+    orgId,
+    ...(userId && { userId }),
+    scopes: [TokenScopes.PROJECT_FILES_GRANT],
+  });
+
+/** Gives the project's stored owner, and nobody else, the owner's grant. False when it is refused, as for one who is gone or deactivated. */
+async function giveOwner(
+  config: Pick<AppConfig, 'connectorBackend'> & TokenConfig,
+  project: ProjectDto,
+  collectionId: string,
+): Promise<boolean> {
+  const { statusCode } = await new AIServiceCommand({
+    uri: `${config.connectorBackend}/api/v1/kb/${encodeURIComponent(collectionId)}/permissions`,
+    method: HttpMethod.POST,
+    headers: {
+      Authorization: grantToken(config, project.orgId),
+      'Content-Type': 'application/json',
+    },
+    body: {
+      userIds: [project.userId],
+      teamIds: [],
+      role: 'OWNER',
+      byProject: true,
+    },
+    timeoutMs: CHECK_TIMEOUT_MS,
+  }).execute();
+  if (statusCode >= 500) {
+    throw new Error(
+      `Giving a project's owner its files answered ${String(statusCode)}`,
+    );
+  }
+  if (statusCode < 400) return true;
+  logger.warn('The owner of a project could not be given its files', {
+    projectId: project._id,
+    statusCode,
+  });
+  return false;
+}
 
 /**
  * Takes away what the project's files give and the project doesn't, on a service token for its organization: nobody has
- * to be signed in, nor the owner active. The route can't give access. Returns how many grants it took or lowered; throws
- * when that failed, and the project stays marked.
+ * to be signed in, nor the owner active. The route can't give access. A stored owner without the owner's grant is given it,
+ * and another owner's goes at the next check. Returns how many grants it took or lowered; throws when that failed, and the
+ * project stays marked.
  */
 export async function checkFileAccess(
   config: Pick<AppConfig, 'connectorBackend' | 'jwtSecret' | 'scopedJwtSecret'>,
@@ -117,9 +189,7 @@ export async function checkFileAccess(
   if (isChecked(mark) || (mark && began - timeOf(mark) < STILL_SAVED_MS))
     return 0;
   // What an earlier check that never ended had found; '0:' for a project never checked.
-  const before = mark?.startsWith(CHECKING)
-    ? mark.slice(mark.indexOf(':', CHECKING.length) + 1)
-    : (mark ?? '0:');
+  const before = mark?.startsWith(CHECKING) ? noteIn(mark) : (mark ?? '0:');
   const checking = `${CHECKING}${String(began)}:${before}`;
   // A grant marked it since it was listed: the next run takes it.
   if (!(await projects.moveAccessMark(projectId, mark, checking))) return 0;
@@ -128,16 +198,15 @@ export async function checkFileAccess(
   const collectionId = project?.linkedKnowledgeBaseId;
   if (!project || project.orgId !== orgId || !collectionId) return 0;
   const body: LimitBody = { collectionId, ...givenBy(project) };
-  const token = new AuthTokenService(
-    config.jwtSecret,
-    config.scopedJwtSecret,
-  ).generateScopedToken({ orgId, scopes: [TokenScopes.PRINCIPAL_ERASE] }, '5m');
   // When this throws the note stays: the request may still be at work, so grants wait until it no longer counts.
   const response = await new AIServiceCommand<Limited>({
     uri: `${config.connectorBackend}${LIMIT_PATH}`,
     method: HttpMethod.POST,
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: serviceToken(config, {
+        orgId,
+        scopes: [TokenScopes.PRINCIPAL_ERASE],
+      }),
       'Content-Type': 'application/json',
     },
     body,
@@ -149,9 +218,21 @@ export async function checkFileAccess(
       `Limiting project file access answered ${String(response.statusCode)}`,
     );
   }
+  const taken = limited.found ? limited.closed + limited.lowered : 0;
+  let note = checking;
+  let given = false;
+  if (limited.found && limited.owned === false) {
+    // Noted first, as every grant: should this process end here, it is checked as long as any other.
+    const now = String(Date.now());
+    note = `${CHECKING}${now}:${now}:${randomUUID()}`;
+    if (!(await projects.moveAccessMark(projectId, checking, note)))
+      return taken;
+    given = await giveOwner(config, project, collectionId);
+  }
   const settled =
     began - timeOf(before) > LONGEST_GRANT_MS &&
     (!limited.found || limited.ownersLeft === 0);
-  await projects.moveAccessMark(projectId, checking, settled ? '' : before);
-  return limited.found ? limited.closed + limited.lowered : 0;
+  const next = given ? noteIn(note) : settled ? '' : before;
+  await projects.moveAccessMark(projectId, note, next);
+  return taken;
 }

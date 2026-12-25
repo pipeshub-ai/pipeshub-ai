@@ -101,8 +101,8 @@ describe('TokenScopes', () => {
     expect(TokenScopes.RECORD_DOWNLOAD).to.equal('record:download');
   });
 
-  it('should have exactly 31 scopes', () => {
-    expect(Object.keys(TokenScopes)).to.have.lengthOf(32);
+  it('should have exactly 33 scopes', () => {
+    expect(Object.keys(TokenScopes)).to.have.lengthOf(33);
   });
 
   it('should contain only the expected keys', () => {
@@ -134,6 +134,7 @@ describe('TokenScopes', () => {
       'CAPABILITIES_SYNC',
       'PRINCIPAL_ERASE',
       'PROJECT_FILES_LEVEL',
+      'PROJECT_FILES_GRANT',
       'MEMORY_GRAPH',
       'CONVERSATION_ATTACHMENT_REFS',
       'CONVERSATION_PURGE',
@@ -188,6 +189,7 @@ describe('isUserActionScope', () => {
       TokenScopes.ENTITY_USER_WRITE,
       TokenScopes.PRINCIPAL_ERASE,
       TokenScopes.PROJECT_FILES_LEVEL,
+      TokenScopes.PROJECT_FILES_GRANT,
       TokenScopes.MEMORY_GRAPH,
       TokenScopes.CONVERSATION_ATTACHMENT_REFS,
       TokenScopes.CONVERSATION_PURGE,

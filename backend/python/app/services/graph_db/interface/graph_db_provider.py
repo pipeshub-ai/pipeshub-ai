@@ -5119,8 +5119,8 @@ class IGraphDBProvider(ABC):
         """Take away what users, teams and the organization hold on a project's file collection beyond ``users`` (user id to highest role)
         and ``teams`` (team id to highest level, ``common.project_files_limit``), deactivated people's grants included. Never adds a grant or raises a role.
 
-        One transaction, its grants locked before they are judged. Returns ``{closed, lowered, ownersLeft}``; None when ``org_id`` has no
-        such project collection. A failure raises."""
+        One transaction, its grants locked before they are judged. Returns ``{closed, lowered, ownersLeft, owned}``, ``owned`` when
+        the owner ``users`` names holds the role; None when ``org_id`` has no such project collection. A failure raises."""
 
     @abstractmethod
     async def remove_kb_permission(

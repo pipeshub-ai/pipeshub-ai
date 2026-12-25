@@ -26,6 +26,7 @@ from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseServ
 from tests.integration.graph_db.project_files_sharing_support import (
     check_a_limit_only_takes_away,
     check_a_team_that_may_view_changes_no_file,
+    check_an_owner_is_a_user_of_the_organization,
     check_only_the_project_shares_its_files,
     check_what_a_project_gives_its_teams,
     check_who_is_not_let_in_reaches_no_file,
@@ -180,3 +181,7 @@ async def test_who_a_project_does_not_let_in_reaches_none_of_its_files(world: _W
 
 async def test_a_limit_only_takes_away(world: _World) -> None:
     await check_a_limit_only_takes_away(world.service.graph_provider, world.service, world.org_id)
+
+
+async def test_an_owner_of_a_projects_files_is_a_user_of_the_organization(world: _World) -> None:
+    await check_an_owner_is_a_user_of_the_organization(world.service.graph_provider, world.service, world.org_id)

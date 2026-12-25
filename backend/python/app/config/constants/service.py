@@ -102,6 +102,9 @@ class TokenScopes(Enum):
     PRINCIPAL_ERASE = "principal:erase"
     # Node -> connectors: what an existing team grant on a project's files gives, as the stored project says.
     PROJECT_FILES_LEVEL = "project-files:level"
+    # Node's projects -> connectors: give access to a project's files. With a ``userId``, for that owner of the collection;
+    # without, to make the project's stored owner its owner.
+    PROJECT_FILES_GRANT = "project-files:grant"
     # query -> connectors: write a brand-new caller's graph user before its userAdded event arrives.
     USER_NODE_ENSURE = "entity:user:ensure"
     # Node's memory reconciliation -> connectors: the org's chat-record nodes in memory's own graph collection.

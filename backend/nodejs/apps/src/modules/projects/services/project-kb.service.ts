@@ -7,6 +7,7 @@ import {
 } from '../../../libs/errors/http.errors';
 import { BaseError, withCause } from '../../../libs/errors/base.error';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
+import { currentOrgContext } from '../../../libs/context/orgContext';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import {
   executeConnectorCommand,
@@ -19,7 +20,7 @@ import { Logger } from '../../../libs/services/logger.service';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { ProjectDto } from '../types/project.interfaces';
-import { markAccess, whenNotChecked } from './project-access-mark';
+import { grantToken, markAccess, whenNotChecked } from './project-access-mark';
 
 const logger = Logger.getInstance({ service: 'ProjectKnowledgeBase' });
 
@@ -149,6 +150,18 @@ function hiddenKbCreateBody(
   return body;
 }
 
+/** A grant is sent as the project's own: with a service token for the signed-in user, who must own the collection. */
+function grantHeaders(
+  appConfig: AppConfig,
+  headers: Record<string, string>,
+): Record<string, string> {
+  const { orgId, userId, kind } = currentOrgContext();
+  if (kind !== 'user' || !orgId || !userId) {
+    throw new InternalServerError('Project files are shared by a user only');
+  }
+  return { ...headers, authorization: grantToken(appConfig, orgId, userId) };
+}
+
 /**
  * Owns the lifecycle and graph-permission sync of a project's hidden,
  * lazily-created linked Collection (`IProject.linkedKnowledgeBaseId`) —
@@ -178,7 +191,7 @@ export class ProjectKnowledgeBaseService {
     const response = await executeConnectorCommand(
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
       HttpMethod.POST,
-      headers,
+      grantHeaders(appConfig, headers),
       { userIds, teamIds: [], role, byProject: true },
       { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },
     );
@@ -202,7 +215,7 @@ export class ProjectKnowledgeBaseService {
     const response = await executeConnectorCommand(
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
       HttpMethod.POST,
-      headers,
+      grantHeaders(appConfig, headers),
       // On a project's files the role counts for a team too: what the project gives it, for every member alike.
       { userIds: [], teamIds: [teamId], role, byProject: true },
       { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },

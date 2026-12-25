@@ -49,6 +49,10 @@ export const TokenScopes = Object.freeze({
   // Node, when a project is opened -> connectors: what the stored project gives
   // a team that already has access to its files; the org is the token's.
   PROJECT_FILES_LEVEL: 'project-files:level',
+  // Node's projects -> connectors: give access to a project's files. With a
+  // `userId`, for that owner of the collection; without, to make the project's
+  // stored owner its owner. The org is the token's.
+  PROJECT_FILES_GRANT: 'project-files:grant',
   // Node's memory reconciliation -> connectors: the org's chat-record nodes in
   // memory's own graph collection (memory v2 CHAT-3); the org is the token's.
   MEMORY_GRAPH: 'memory:graph',

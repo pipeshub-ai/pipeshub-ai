@@ -21583,7 +21583,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 """,
                 parameters={"kb_id": kb_id, "lower": [{"ref": g.ref, "was": g.role, "role": role} for g, role in limit.lower], "timestamp": timestamp},
                 txn_id=tx)
-        return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left}
+        return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left, "owned": limit.owned}
 
     async def remove_kb_permission(
         self,

@@ -217,7 +217,7 @@ class KbMixin(PgBase):
                 await tx.execute("""/* pipeshub:graph.limit_project_files_lower */ UPDATE graph.edges e SET doc = e.doc || $6::jsonb
                     WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.from_coll = $3 AND e.from_id = $4 AND e.ekey = $5""",
                                  org, kb_id, *g.ref, _j({"role": role, "updatedAtTimestamp": now, "lastUpdatedTimestampAtSource": now}))
-            return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left}
+            return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left, "owned": limit.owned}
 
         return await self._q(go, transaction, write=True)
 

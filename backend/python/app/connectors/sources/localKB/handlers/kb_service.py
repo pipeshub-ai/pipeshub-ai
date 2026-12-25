@@ -58,7 +58,7 @@ from app.connectors.services.vector_cleanup_events import (
     log_cleanup_publish_failure,
 )
 from app.core.db.errors import CommitOutcomeUnknown
-from app.core.org_context import bound_org_id, current_org_id
+from app.core.org_context import bound_org_id, current_org_id, org_of
 from app.connectors.sources.localKB.handlers.delete_lease import hold_delete_lease
 from app.connectors.sources.localKB.push.contract import is_pushed_revision
 from app.connectors.sources.localKB.upload_grant import GrantedDocument
@@ -92,7 +92,7 @@ from app.utils import error_class
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.utils.user_lookup import get_caller_user
+from app.utils.user_lookup import get_caller_user, is_live_identity
 from app.utils.user_messages import DATABASE_UNREACHABLE, PEOPLE_GONE, action_failed, folder_in_trash
 
 if TYPE_CHECKING:
@@ -255,6 +255,7 @@ KB_METHOD_CLASS: dict[str, Literal["write", "read", "exempt"]] = {
     "delete_records_in_kb": "write",
     "delete_records_in_folder": "write",
     "create_kb_permissions": "write",
+    "give_project_files_to_owner": "write",
     "update_kb_permission": "write",
     "remove_kb_permission": "write",
     "upload_records_to_kb": "write",
@@ -2602,6 +2603,36 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to create KB permissions: {str(e)}")
+            return _failed(e, action_failed("share this knowledge base"))
+
+    async def give_project_files_to_owner(self, kb_id: str, owner_id: str) -> dict:
+        """Makes the project's stored owner an owner of its file collection, for Node's background check, which has no user to ask
+        as. Both must be of the request's organization, and the owner active."""
+        org_id = bound_org_id()
+        if not org_id:
+            return _no_org()
+        try:
+            kb = await self.graph_provider.get_document(kb_id, CollectionNames.APPS.value, raise_on_error=True)
+            if kb is None or org_of(kb) != org_id:
+                return {"success": False, "code": 404, "reason": "Knowledge base not found"}
+            refusal = await self._refuse_if_deleting(kb_id, by_project=True)
+            if refusal:
+                return refusal
+            owner = await self.graph_provider.get_user_by_user_id(owner_id, raise_on_error=True, org_id=org_id)
+            if not owner or not is_live_identity(owner):
+                return _people_gone()
+            # Overwrites a lower role they hold.
+            result = await self.graph_provider.create_kb_permissions(
+                kb_id=kb_id, requester_id=owner_id, user_ids=[owner.get("id") or owner["_key"]], team_ids=[], role="OWNER",
+            )
+            if not result.get("success"):
+                return self._mutation_failure(result, "share this knowledge base")
+            if not result.get("grantedCount"):
+                return _people_gone()
+            await notify_kb_records_changed(kb_id, scope_org=org_id)
+            return result
+        except Exception as e:
+            self.logger.error(f"❌ Failed to give a project's files to its owner: {e}")
             return _failed(e, action_failed("share this knowledge base"))
 
     async def _last_owner_refusal(

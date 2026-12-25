@@ -26,6 +26,7 @@ from app.api.middlewares.auth import (
     service_token_org,
 )
 from app.api.record_parents import hide_record_parents_from_reader
+from app.api.middlewares.token_policy import is_service_token
 from app.api.request_body import CLIENT_LEFT, read_json_object
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames, Connectors
 from app.config.constants.service import OAuthScopes, TokenScopes
@@ -57,6 +58,7 @@ from app.connectors.sources.localKB.api.models import (
 from app.connectors.sources.localKB.handlers.kb_service import (
     MAX_TRASH_CURSOR_LENGTH,
     PAGE_BEYOND_LIMIT,
+    PROJECT_FILES_SHARING_REASON,
     ConnectionCheck,
     KnowledgeBaseService,
     _hidden_kb_follows_project_membership,
@@ -1156,8 +1158,9 @@ async def get_folder_children(
     response_model=CreatePermissionsResponse,
     responses={403: {"model": ErrorResponse}},
     # Node's project visibility/member writes (project:write) grant on the project's linked KB.
+    # It sends a service token, as it notes the grant first; nobody else's call is the project's.
     dependencies=[
-        Depends(require_scopes(OAuthScopes.KB_WRITE, OAuthScopes.PROJECT_WRITE)),
+        Depends(require_scopes(OAuthScopes.KB_WRITE, OAuthScopes.PROJECT_WRITE, service_scopes=(TokenScopes.PROJECT_FILES_GRANT,))),
         Depends(kb_scope_or_project_kb(OAuthScopes.KB_WRITE)),
     ],
 )
@@ -1183,17 +1186,24 @@ async def create_kb_permissions(
             )
 
         by_project = body.get("byProject") is True
+        if by_project != is_service_token(request.state.user):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PROJECT_FILES_SHARING_REASON)
+        if by_project and not user_id and (role != "OWNER" or len(user_ids) != 1 or team_ids):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Without a user, only a project's owner can be given access")
         try:
             # Shorter than its caller's wait (30 s in project-kb.service.ts), so that hardly any is written after the caller gave up.
             async with asyncio.timeout(PROJECT_GRANT_SECONDS if by_project else None):
-                result = await kb_service.create_kb_permissions(
-                    kb_id=kb_id,
-                    requester_id=user_id,
-                    user_ids=user_ids,
-                    team_ids=team_ids,
-                    role=role,
-                    by_project=by_project,
-                )
+                if by_project and not user_id:
+                    result = await kb_service.give_project_files_to_owner(kb_id, user_ids[0])
+                else:
+                    result = await kb_service.create_kb_permissions(
+                        kb_id=kb_id,
+                        requester_id=user_id,
+                        user_ids=user_ids,
+                        team_ids=team_ids,
+                        role=role,
+                        by_project=by_project,
+                    )
         except TimeoutError as e:
             # Part of it may be written.
             await notify_kb_records_changed(kb_id, scope_org=org_context.current_org_id())

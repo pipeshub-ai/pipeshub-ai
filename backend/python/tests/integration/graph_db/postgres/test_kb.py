@@ -150,7 +150,7 @@ async def test_a_limit_and_a_change_of_owners_take_turns_so_an_owner_stays(w: Wo
         # "a" gives up the role: the collection is locked, and "b" is counted as the owner who stays.
         assert await w.p.update_node_fields_if_match("kb1", "apps", {}, {"type": "KB"}, transaction=txn)
         assert await w.p.count_kb_owners("kb1", txn, besides=["a"]) == 1
-        limit = asyncio.create_task(w.p.limit_project_files_access("kb1", w.org, {"uid-a": "OWNER"}, []))
+        limit = asyncio.create_task(w.p.limit_project_files_access("kb1", w.org, {"uid-a": "OWNER"}, {}))
         done, _ = await asyncio.wait({limit}, timeout=1)
         assert not done, "the limit judged the owners while they were being changed"
         assert (await w.p.update_kb_permission("kb1", "a", ["a"], [], "READER", transaction=txn))["success"]
@@ -158,7 +158,7 @@ async def test_a_limit_and_a_change_of_owners_take_turns_so_an_owner_stays(w: Wo
     except BaseException:
         await w.p.rollback_transaction(txn)
         raise
-    assert await asyncio.wait_for(limit, 30) == {"closed": 0, "lowered": 0, "ownersLeft": 1}
+    assert await asyncio.wait_for(limit, 30) == {"closed": 0, "lowered": 0, "ownersLeft": 1, "owned": False}
     assert await w.p.count_kb_owners("kb1") == 1
 
 
