@@ -26,6 +26,7 @@ KH_READ_PID=""
 QUERY_PID=""
 AGENT_HARNESS_WORKER_PID=""
 MODEL_GATEWAY_PID=""
+PAID_CALLS_PID=""
 PARSING_PID=""
 EXTRACTION_PID=""
 # The monitoring loop's sleep, which cleanup stops so its final wait does not sit it out.
@@ -140,7 +141,10 @@ cpu_ticks() {
 # wait_ready <name> <pid> <health url>: 0 once the URL answers, 1 if the process died, hung or took too long.
 wait_ready() {
     local name=$1 pid=$2 url=$3
-    local began=$SECONDS last_move=$SECONDS last_ticks="" ticks request_limit
+    local began=$SECONDS last_move=$SECONDS last_ticks="" ticks request_limit insecure_loopback=""
+    # The paid-call endpoint serves a certificate for its Service name; this check dials its own pod over loopback, so it
+    # checks that the port answers, not who does.
+    case "$url" in https://localhost[:/]*) insecure_loopback="-k" ;; esac
 
     log "Waiting for $name health check..."
     while true; do
@@ -148,7 +152,7 @@ wait_ready() {
         request_limit=$((STARTUP_MAX_SECONDS - (SECONDS - began)))
         [ "$request_limit" -le "$STARTUP_STALL_SECONDS" ] || request_limit=$STARTUP_STALL_SECONDS
         [ "$request_limit" -ge 1 ] || request_limit=1
-        if curl -s -f --max-time "$request_limit" "$url" > /dev/null 2>&1; then
+        if curl -s -f $insecure_loopback --max-time "$request_limit" "$url" > /dev/null 2>&1; then
             log "$name health check passed after $((SECONDS - began))s!"
             return 0
         fi
@@ -366,6 +370,25 @@ model_gateway_enabled() {
     env_flag MODEL_GATEWAY_ENABLED "$follows"
 }
 
+# The trusted core's paid-call endpoint (port 8094): the parsing pods' model calls run here when their
+# parsing.podMode is remotePaidCore. The chart sets PAID_CALLS_ENABLED=true on the application pods whenever
+# parsing.enabled; it is off everywhere else.
+paid_calls_enabled() {
+    env_flag PAID_CALLS_ENABLED false
+}
+
+paid_calls_scheme() {
+    if [ -n "${PAID_CALLS_TLS_CERT_FILE:-}" ]; then echo https; else echo http; fi
+}
+
+spawn_paid_calls() {
+    log "Starting paid-call endpoint (port ${PAID_CALLS_PORT:-8094})..."
+    cd /app/python
+    (use_own_pg_login kv; PIPESHUB_SERVICE=paid_calls PAID_CALLS_PORT=${PAID_CALLS_PORT:-8094} exec python -m app.paid_calls_main) &
+    PAID_CALLS_PID=$!
+    log "Paid-call endpoint started with PID: $PAID_CALLS_PID"
+}
+
 start_model_gateway() {
     log "Starting model gateway (port ${MODEL_GATEWAY_PORT:-8096})..."
     cd /app/python
@@ -533,6 +556,7 @@ cleanup() {
     [ -n "$PARSING_PID" ] && kill "$PARSING_PID" 2>/dev/null || true
     [ -n "$EXTRACTION_PID" ] && kill "$EXTRACTION_PID" 2>/dev/null || true
     [ -n "$MODEL_GATEWAY_PID" ] && kill "$MODEL_GATEWAY_PID" 2>/dev/null || true
+    [ -n "$PAID_CALLS_PID" ] && kill "$PAID_CALLS_PID" 2>/dev/null || true
     
     wait
     log "All services stopped."
@@ -620,6 +644,11 @@ fi
 if model_gateway_enabled; then
     start_model_gateway
 fi
+# Both flags are parsed here, before anything is waited for, like the two above.
+paid_calls_enabled || true
+if paid_calls_enabled; then
+    spawn_paid_calls
+fi
 start_docling
 # Conditionally start the standalone Parsing and Extraction services.
 # Set USE_PARSING_SERVICE=true in the environment to enable them.
@@ -667,6 +696,12 @@ wait_url_ready() {
         sleep "${STARTUP_POLL_SECONDS:-2}"
     done
 }
+
+# The endpoint is waited for here, once, like the services above; it is not part of continuous readiness (a pod
+# whose endpoint restarts stays Ready, and the monitor restarts the endpoint below).
+if paid_calls_enabled; then
+    await_services "Paid-call endpoint" "$PAID_CALLS_PID" "$(paid_calls_scheme)://localhost:${PAID_CALLS_PORT:-8094}/health" || exit 1
+fi
 
 # The first failed wait ends the monitor, as it did when the waits were serial.
 if [ "${USE_PARSING_SERVICE:-false}" = "true" ]; then
@@ -718,6 +753,9 @@ while true; do
     fi
     if model_gateway_enabled; then
         keep_running "Model gateway" MODEL_GATEWAY_PID start_model_gateway
+    fi
+    if paid_calls_enabled; then
+        keep_running "Paid-call endpoint" PAID_CALLS_PID spawn_paid_calls
     fi
     if [ "${USE_PARSING_SERVICE:-false}" = "true" ]; then
         if [ "$RUN_LOCAL_PARSING" = "true" ]; then

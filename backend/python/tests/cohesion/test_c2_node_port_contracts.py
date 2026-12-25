@@ -45,6 +45,7 @@ NODE_PORTS: dict[str, str] = {
     "RunLists": "describeExecutionStoreContract",
     "ConversationSeenMarks": "describeConversationSeenContract",
     "PartRegistry": "describePartRegistryContract",
+    "MemoryIndexFeed": "describeMemoryIndexFeedContract",
     "ActorGroupMembership": "describeActorGroupMembershipContract",
     "AgentErasureQueue": "describeAgentErasureQueueContract",
     "AuditAnchorSink": "describeAuditAnchorSinkContract",

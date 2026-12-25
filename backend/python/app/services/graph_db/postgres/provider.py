@@ -20,6 +20,9 @@ from app.services.graph_db.common.record_group_stamp import (
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.postgres.base import NotImplementedInPostgres, PgBase
 from app.services.graph_db.postgres.codegraph import CodeGraphMixin
+from app.services.graph_db.postgres.connector_declarations import (
+    ConnectorDeclarationsMixin,
+)
 from app.services.graph_db.postgres.core import CoreMixin
 from app.services.graph_db.postgres.delete import DeleteMixin
 from app.services.graph_db.postgres.entities import EntityMixin
@@ -35,12 +38,14 @@ from app.services.graph_db.postgres.kg.guard import instrument_writers
 from app.services.graph_db.postgres.kh_browse import KhBrowseMixin
 from app.services.graph_db.postgres.kh_listing import KhListingMixin
 from app.services.graph_db.postgres.legacy_migrations import LegacyMigrationMixin
+from app.services.graph_db.postgres.link_keys import LinkKeysMixin
 from app.services.graph_db.postgres.lookups import LookupsMixin
 from app.services.graph_db.postgres.organizations import OrganizationsMixin
 from app.services.graph_db.postgres.people import PeopleMixin
 from app.services.graph_db.postgres.permissions import PermissionsMixin
 from app.services.graph_db.postgres.property_sweep import PropertySweepMixin
 from app.services.graph_db.postgres.record_filter import RecordFilterMixin
+from app.services.graph_db.postgres.record_index_feed import RecordIndexFeedMixin
 from app.services.graph_db.postgres.records import RecordsMixin
 from app.services.graph_db.postgres.sync_state import SyncStateMixin
 from app.services.graph_db.postgres.taxonomy import TaxonomyMixin
@@ -53,7 +58,7 @@ if TYPE_CHECKING:
 
 __all__ = ["NotImplementedInPostgres", "PostgresGraphProvider", "unimplemented"]
 
-_MIXINS = (CodeGraphMixin, RecordsMixin, PropertySweepMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, PeopleMixin, OrganizationsMixin, IdentityMixin, PermissionsMixin, KbMixin, KbListingsMixin, KhBrowseMixin, KhListingMixin, SyncStateMixin, EntityMixin, EntityReadsMixin, EntityAccessMixin, TaxonomyMixin, LegacyMigrationMixin, ExplorerMixin, RecordFilterMixin, GraphImportMixin, CoreMixin)
+_MIXINS = (CodeGraphMixin, RecordsMixin, LinkKeysMixin, PropertySweepMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, PeopleMixin, OrganizationsMixin, IdentityMixin, PermissionsMixin, KbMixin, KbListingsMixin, KhBrowseMixin, KhListingMixin, SyncStateMixin, EntityMixin, EntityReadsMixin, EntityAccessMixin, TaxonomyMixin, LegacyMigrationMixin, ExplorerMixin, RecordFilterMixin, RecordIndexFeedMixin, ConnectorDeclarationsMixin, GraphImportMixin, CoreMixin)
 for _m in _MIXINS:
     instrument_org_methods(_m)  # the interface does it for methods a subclass defines itself, not for inherited ones
     instrument_writers(_m)  # the kg registry's guard names the provider method that writes the graph
@@ -61,6 +66,7 @@ for _m in _MIXINS:
 
 
 class PostgresGraphProvider(*_MIXINS, PgBase, IGraphDBProvider):
+    captures_writes = False      # the copy's target, never its source
     transaction_sees_later_commits = True      # write transactions are read committed
     ENTITY_INDEX_PAGE_ORDER = "c"      # records page in byte order (the vetted connector page), not the database's default collation
     record_rows_max = 10_000      # its listing reads more per readable document than the other stores (record rows' "too broad" bound)

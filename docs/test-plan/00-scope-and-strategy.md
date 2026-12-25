@@ -20,12 +20,15 @@ across the harness options, a trace from requirements to tests, and the work to 
 | [`05-traceability-and-gaps.md`](05-traceability-and-gaps.md) | Requirements → components → tests, and the ranked gaps |
 | [`06-ci-and-execution.md`](06-ci-and-execution.md) | Lanes, durations, gates, commands, flake quarantine, fixtures, live budget |
 | `data/` | `components.json` (the component map as data), `e2e-factors.json`, `e2e-must-run.json`, the covering arrays (`e2e-pairwise.*`, `e2e-threeway-core.*`) |
-| `generated/` | `inventory.{md,json}` from `scripts/harness_test_inventory.py`; `e2e-matrix.md` from `scripts/e2e_covering_array.py` |
+| `generated/` | `e2e-matrix.md` from `scripts/e2e_covering_array.py`; `journeys.md` and `journey-plan.json` from `scripts/journey_matrix.py`. `inventory.{md,json}` from `scripts/harness_test_inventory.py` is written here but not committed: run the script, or download the `test-inventory` artifact of a pull request's `main.yml` run |
 
 Regenerate the data-driven parts with:
 
 ```bash
-python3 scripts/harness_test_inventory.py          # test files per component (add --check in review, --counts for numbers)
+python3 scripts/harness_test_inventory.py          # tests per component, into generated/ (not committed)
+python3 scripts/harness_test_inventory.py --check  # every harness file has a component; gap totals are current
+python3 scripts/harness_test_inventory.py --base origin/main  # also lists the tests lost since the base
+python3 scripts/harness_test_inventory.py --counts # files and tests per component, and the totals
 python3 scripts/e2e_covering_array.py              # covering arrays (add --check to verify coverage and constraints)
 python3 -m unittest discover -s scripts -p 'test_*.py'   # the tools' own tests (CI: main.yml connector-coverage job)
 ```

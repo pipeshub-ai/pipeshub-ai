@@ -88,6 +88,8 @@ class TokenScopes(Enum):
     CAPABILITIES_READ = "capabilities:read"
     # Node control plane -> query: a user's teams and roles (CPD-11 MembershipPort).
     DIRECTORY_READ = "directory:read"
+    # Node -> query: check one org's citations against their sources (MEM-V2-CIT-3b). Answers results only.
+    CITATION_VERIFY = "citation:verify"
     # Query -> Node: an agent or instance changed, sync it into the control plane (CPD-7's dual write).
     # Never accepted by the Python services.
     CAPABILITIES_SYNC = "capabilities:sync"
@@ -103,6 +105,8 @@ class TokenScopes(Enum):
     MEMORY_GRAPH = "memory:graph"
     # connectors' abandoned-upload sweep -> Node: which chat attachments a message carries. Never accepted here.
     CONVERSATION_ATTACHMENT_REFS = "conversation:attachment-refs"
+    # The access check -> Node: which files of shared chats a person may open now. Never accepted here.
+    CONVERSATION_FILE_READERS = "conversation:file-readers"
     # connectors' janitor -> Node: mark or look up the org's conversations for their lifecycle. Never accepted here.
     CONVERSATION_PURGE = "conversation:purge"
     # The project purge -> Node: remove the token's org's projects deleted longer ago than the grace window.

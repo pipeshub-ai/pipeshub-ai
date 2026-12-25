@@ -261,7 +261,7 @@ def connectors_exact_open_path() -> str:
 
 def refused_record_group_reindex_code() -> int:
     """What ``reindex_record_group_records`` answers a caller who may not reach the record group."""
-    return 403
+    return 404
 
 
 def golden_snapshot(path: Path) -> Path:

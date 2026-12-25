@@ -13,11 +13,11 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.exc import DBAPIError
 
-from db import epoch_lint, locations, surface
+from db import epoch_lint, locations, restore_window, surface
 from db.lib import ddl
 from db.locations import version_locations
 
-from .conftest import BACKEND, _free_port, run_migrate, start_migrate
+from .conftest import BACKEND, MIGRATE_TIMEOUT_S, _free_port, run_migrate, start_migrate
 
 MIGRATE = "pipeshub_migrate"
 
@@ -201,7 +201,7 @@ def test_concurrent_runners_serialise(db):
             assert c.execute("SELECT to_regclass('kernel.schema_epoch')").fetchone()[0] is None
     finally:
         holder.close()
-    out, _ = p.communicate(timeout=120)
+    out, _ = p.communicate(timeout=MIGRATE_TIMEOUT_S)
     assert p.returncode == 0, out
     assert epochs(cluster, name) == BUILT_HEADS
 
@@ -210,7 +210,7 @@ def test_two_runners_at_once_apply_once(db):
     cluster, name = db
     url = cluster.url(name, MIGRATE)
     procs = [start_migrate(url), start_migrate(url)]
-    outs = [p.communicate(timeout=120)[0] for p in procs]
+    outs = [p.communicate(timeout=MIGRATE_TIMEOUT_S)[0] for p in procs]
     assert [p.returncode for p in procs] == [0, 0], outs
     assert epochs(cluster, name) == BUILT_HEADS
     with connect(cluster, name) as c:
@@ -543,7 +543,7 @@ def test_a_held_lock_ends_the_upgrade_at_its_deadline_and_names_the_holder(db, t
     out = r.stdout + r.stderr
     assert r.returncode == 7, out
     assert took < 6 + 15, took                                         # the deadline, one last attempt and the start-up of the runner
-    named = set(re.findall(r"pid (\d+) ", out.split("held after", 1)[-1]))
+    named = set(re.findall(r"pid (\d+) ", out.split("was held by", 1)[-1]))
     assert named == {str(pid)} and "login postgres" in out and "application lock-holder" in out, out   # only the holder: never the runner's own sessions
     assert "SELECT count(*)" not in out                                # no query text
     assert "runs as one transaction and was rolled back" in out, out   # an installed database: the whole upgrade or none of it
@@ -560,9 +560,9 @@ def test_on_an_empty_database_the_deadline_names_the_waiting_revision_and_the_ea
         r = run_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="4", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
         pid = h.info.backend_pid
     out = r.stdout + r.stderr
-    current, _, _ = out.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, _ = out.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert r.returncode == 7 and f"pid {pid} " in current, out
-    assert "a lock revision probe_0002 needs" in out and "those before probe_0002 stay applied" in out and "rolled back" not in out, out
+    assert "still stopped revision probe_0002 after" in out and "those before probe_0002 stay applied" in out and "rolled back" not in out, out
     with connect(cluster, name) as c:                                  # probe_0001 committed before probe_0002 waited
         assert c.execute("SELECT to_regclass('probe.t1') IS NOT NULL").fetchone()[0]
     assert run_migrate(cluster.url(name, MIGRATE), **env).returncode == 0
@@ -583,7 +583,7 @@ def test_at_the_deadline_a_holder_that_already_ended_is_named_only_as_seen_earli
             p.kill()
         early_pid, late_pid = early.info.backend_pid, late.info.backend_pid
     assert p.returncode == 7, out
-    current, _, earlier = out.split("held after", 1)[-1].partition("also seen blocking earlier")
+    current, _, earlier = out.split("was held by", 1)[-1].partition("also seen blocking earlier")
     assert f"pid {late_pid} " in current and "application late-holder" in current, out
     assert f"pid {early_pid} " not in current and "early-holder" not in current, out
     assert f"pid {early_pid} " in earlier and "application early-holder" in earlier, out
@@ -627,7 +627,7 @@ def test_a_blocker_report_whose_session_hangs_still_ends_the_upgrade_at_its_dead
     out = capsys.readouterr().out
     assert code == 7, out
     assert took < 4 + 12, (took, out)                                  # not the minute a hung read takes
-    current, _, earlier = out.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, earlier = out.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert f"pid {pid} " not in current and f"pid {pid} " in earlier, out
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'").fetchone()[0] == 0
@@ -657,7 +657,7 @@ def test_a_prepared_transaction_that_holds_the_lock_is_named_by_its_gid(db, tmp_
         r = run_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="4", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
     finally:
         _end_prepared(cluster, name, "pg14-held")
-    current, _, _ = r.stdout.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, _ = r.stdout.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert r.returncode == 7 and "prepared transaction 'pg14-held'" in current, r.stdout
 
 
@@ -678,7 +678,7 @@ def test_a_prepared_transaction_that_ended_before_the_deadline_is_only_seen_earl
             late_pid = late.info.backend_pid
     finally:
         _end_prepared(cluster, name, "pg14-gone")
-    current, _, earlier = out.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, earlier = out.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert p.returncode == 7 and f"pid {late_pid} " in current, out
     assert "prepared" not in current and "prepared transaction 'pg14-gone'" in earlier, out
 
@@ -694,7 +694,7 @@ def test_only_a_prepared_transaction_whose_lock_conflicts_is_named(db, tmp_path)
     finally:
         _end_prepared(cluster, name, "pg14-writer")
         _end_prepared(cluster, name, "pg14-reader")
-    current, _, _ = r.stdout.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, _ = r.stdout.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert r.returncode == 7 and "prepared transaction 'pg14-writer'" in current, r.stdout
     assert "pg14-reader" not in r.stdout, r.stdout
 
@@ -717,7 +717,7 @@ def test_a_holder_that_rolled_back_to_a_savepoint_before_the_deadline_is_only_se
             p.kill()
         pid = h.info.backend_pid
         h.rollback()
-    current, _, earlier = out.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, earlier = out.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert p.returncode == 7, out
     assert f"pid {pid} " not in current and f"pid {pid} " in earlier, out
 
@@ -731,9 +731,9 @@ def test_a_lock_held_past_the_online_steps_fixed_retries_ends_at_the_deadline_an
     with _holder(cluster, name) as h:
         r = run_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="15", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
         pid = h.info.backend_pid
-    current, _, _ = r.stdout.split("held after", 1)[-1].partition("seen blocking earlier")
+    current, _, _ = r.stdout.split("was held by", 1)[-1].partition("seen blocking earlier")
     assert r.returncode == 7 and f"pid {pid} " in current and "application lock-holder" in current, r.stdout
-    assert "the online step `ALTER TABLE probe.t1 ADD COLUMN IF NOT EXISTS c2 int` needs" in r.stdout, r.stdout     # the statement that waited
+    assert "still stopped the online step `ALTER TABLE probe.t1 ADD COLUMN IF NOT EXISTS c2 int` after" in r.stdout, r.stdout     # the statement that waited
     assert "The upgrade had not started" in r.stdout and "rolled back" not in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c2'").fetchone()[0] == 0
@@ -809,6 +809,47 @@ def test_a_held_lock_is_retried_and_readers_queued_behind_the_wait_get_their_row
             p.kill()
     assert errors == [] and reads > 0, (errors, reads)
     assert p.returncode == 0 and "lock timeout, retrying" in out, out
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c'").fetchone()[0] == 1
+
+
+def test_a_deadlock_the_upgrade_loses_is_retried_and_the_next_attempt_applies_it(db, tmp_path):
+    """A ``.sql`` revision takes two locks in the opposite order to a writer that already holds the second and waits for the first. The
+    upgrade's wait closes the cycle; it waits 1 s (deadlock_timeout) before the check, the writer 60 s, so the upgrade is the one aborted
+    (40P01). The whole attempt is rolled back, the writer finishes, and the next attempt applies the revision."""
+    import threading
+    cluster, name = db
+    first, second = 424243, 424244
+    # lock_timeout above deadlock_timeout for the closing wait: the deadlock check, not the 1 s lock wait, ends it
+    env = _probe_then(tmp_path, cluster, name, f"SELECT pg_advisory_xact_lock({first});\nSELECT pg_sleep(2);\n"
+                      f"SET LOCAL lock_timeout = '30s';\nSELECT pg_advisory_xact_lock({second});\nALTER TABLE probe.t1 ADD COLUMN c int")
+    errors: list[BaseException] = []
+    with psycopg.connect(host="127.0.0.1", port=cluster.port, user="postgres", dbname=name, application_name="deadlock-writer") as w:
+        w.execute("SET deadlock_timeout = '60s'")
+        w.execute("SELECT pg_advisory_xact_lock(%s)", (second,))
+        p = start_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="60", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
+        try:
+            with connect(cluster, name) as c:                          # the upgrade holds the first lock (and sleeps)
+                deadline = time.monotonic() + 60
+                while not c.execute("SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype = 'advisory' "
+                                    "AND l.objid = %s AND l.granted AND a.usename = %s)", (first, MIGRATE)).fetchone()[0]:
+                    assert time.monotonic() < deadline, "the upgrade never took the first lock"
+                    time.sleep(0.05)
+
+            def wait_for_first() -> None:
+                try:
+                    w.execute("SELECT pg_advisory_xact_lock(%s)", (first,))
+                    w.commit()
+                except BaseException as exc:
+                    errors.append(exc)
+            writer = threading.Thread(target=wait_for_first, daemon=True)
+            writer.start()
+            out, _ = p.communicate(timeout=120)
+            writer.join(30)
+        finally:
+            p.kill()
+    assert errors == [] and not writer.is_alive(), errors              # the writer was never the one aborted
+    assert p.returncode == 0 and out.count("deadlock, retrying") == 1, out
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c'").fetchone()[0] == 1
 
@@ -976,6 +1017,240 @@ def test_the_owner_removes_rows_only_of_an_org_that_org_erase_allows_names_with_
         c.execute("ALTER POLICY org_erase ON graph.edges TO pipeshub_owner, pipeshub_node")
         found = c.execute("SELECT rule, object FROM kernel.rls_violations").fetchall()
         assert {("04 unexpected policy org_erase", "graph.edges"), ("142 org_erase policy is missing or differs", "graph.edges")} <= set(found)
+
+
+def test_the_backup_login_reads_only_what_backup_allows_admits(db):
+    """Every org table's backup_read policy asks kernel.backup_allows(org_id), and a global table's SELECT for the backup login
+    follows kernel.settings.backup_reads_global. Here both admit everything, so the backup login reads the install's org and its
+    global tables, as before. A body that admits only that org (as an extra migration location would plant) refuses a row of any
+    other org; one that admits nothing shows none; with the setting off, a re-applied global table loses the backup login's SELECT."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+    mine, other = "a" * 24, "b" * 24
+    seed = "INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT %s, 'records', 'r' || i, '{}' FROM generate_series(1, 5) i"
+    with connect(cluster, name) as c:
+        c.execute(seed, (mine,))
+        wrong = c.execute("SELECT p.polrelid::regclass::text, pg_get_expr(p.polqual, p.polrelid) FROM pg_policy p WHERE p.polname = 'backup_read' "
+                          "AND pg_get_expr(p.polqual, p.polrelid) <> 'kernel.backup_allows(org_id)'").fetchall()
+        assert wrong == []
+        org_rels = [r for (r,) in c.execute("SELECT g.rel::text FROM kernel.rls_registry g WHERE g.class IN ('org', 'lineage') ORDER BY 1")]
+        glob = c.execute("SELECT g.rel::text, g.jobs_access, g.vetted_read, g.vetted_write FROM kernel.rls_registry g "
+                         "WHERE g.class = 'global' ORDER BY 1 LIMIT 1").fetchone()
+        assert org_rels and glob
+
+    def backup_sees() -> tuple[set, bool]:
+        with connect(cluster, name, "pipeshub_backup") as b:
+            orgs = {o for (o,) in b.execute("SELECT DISTINCT org_id FROM graph.nodes")}
+            for rel in org_rels:            # every org relation is readable (no permission error) under any body
+                b.execute(f"SELECT count(*) FROM {rel}")
+            return orgs, b.execute("SELECT has_table_privilege(%s, 'SELECT')", (glob[0],)).fetchone()[0]
+
+    def backup_body(body: str, reads_global: bool) -> None:    # what an extra migration location's run does, as the owner
+        with connect(cluster, name) as c:
+            c.execute("SET ROLE pipeshub_owner")
+            c.execute(f"CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ {body} $fn$")
+            c.execute("UPDATE kernel.settings SET backup_reads_global = %s", (reads_global,))
+            c.execute("SELECT kernel.apply_rls(%s::regclass, 'global', %s, %s, '5s', %s)", glob)
+
+    assert backup_sees() == ({mine}, True)
+    with connect(cluster, name, "pipeshub_backup") as b:    # the default body is inlined: no call per row
+        plan = "\n".join(r for (r,) in b.execute("EXPLAIN (COSTS OFF) SELECT * FROM graph.nodes"))
+        assert "backup_allows" not in plan, plan
+    backup_body(f"SELECT p_org = '{mine}'", False)
+    with connect(cluster, name) as c:       # a row of another org, only to prove the narrowed bodies refuse it
+        c.execute(seed, (other,))
+    try:
+        assert backup_sees() == ({mine}, False)
+        backup_body("SELECT false", False)
+        assert backup_sees() == (set(), False)
+    finally:
+        backup_body("SELECT true", True)
+        with connect(cluster, name) as c:
+            c.execute("DELETE FROM graph.nodes WHERE org_id = %s", (other,))
+    assert backup_sees() == ({mine}, True)
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT count(*) FROM kernel.rls_violations").fetchone()[0] == 0
+        with c.transaction(force_rollback=True):        # the check still pins the policy's text
+            c.execute("ALTER POLICY backup_read ON graph.edges USING (true)")
+            found = c.execute("SELECT rule, object FROM kernel.rls_violations").fetchall()
+            assert ("05 policy differs from template backup_read", "graph.edges") in found
+    with connect(cluster, name) as c:                   # nobody but the backup login (and the owner) can call the hook
+        for role in ("pipeshub_node", "pipeshub_jobs", "pipeshub_restore"):
+            assert c.execute("SELECT has_function_privilege(%s, 'kernel.backup_allows(text)', 'EXECUTE')", (role,)).fetchone()[0] is False
+
+
+def test_global_backup_reads_follow_the_setting_not_who_asks_the_row_rule(db):
+    """kernel.backup_allows is asked only by the backup login (its policies, and db.restore_window on that login's connection).
+    Whether that login reads the global tables is the setting kernel.settings.backup_reads_global, which kernel.apply_rls reads as
+    the migrator: a row rule that depends on who asks (here: only the backup login itself) cannot take the global tables away."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+
+    def reapply_globals(c) -> set:
+        c.execute("SELECT kernel.apply_rls(rel, 'global', jobs_access, vetted_read, '5s', vetted_write) FROM kernel.rls_registry WHERE class = 'global'")
+        return {s for (s,) in c.execute("SELECT has_table_privilege('pipeshub_backup', rel, 'SELECT') FROM kernel.rls_registry WHERE class = 'global'")}
+
+    with connect(cluster, name) as c:
+        c.execute("SET ROLE pipeshub_owner")
+        c.execute("CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE "
+                  "AS $fn$ SELECT current_user = 'pipeshub_backup' $fn$")
+        assert reapply_globals(c) == {True}
+        c.execute("UPDATE kernel.settings SET backup_reads_global = false")
+        assert reapply_globals(c) == {False}
+        c.execute("UPDATE kernel.settings SET backup_reads_global = true")
+        assert reapply_globals(c) == {True}
+
+
+def test_sole_org_refuses_while_the_backup_read_rule_may_hide_rows(db):
+    """db.restore_window export without --org takes the only org whose rows the backup login sees. That is the install's org only
+    while the backup read rule admits every org; under a narrowed rule an org it hides would look absent, so sole_org refuses and
+    asks for --org."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+    mine = "a" * 24
+    with connect(cluster, name) as su, connect(cluster, name, MIGRATE) as migrate, connect(cluster, name, "pipeshub_backup") as backup:
+        def backup_body(body: str) -> None:
+            su.execute("SET ROLE pipeshub_owner")
+            su.execute(f"CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ {body} $fn$")
+            su.execute("RESET ROLE")
+
+        su.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, 'records', 'r1', '{}')", (mine,))
+        assert restore_window.sole_org(migrate, backup) == mine
+        backup_body("SELECT false")                     # the install's own org, hidden
+        with pytest.raises(restore_window.Refused, match="backup read rule"):
+            restore_window.sole_org(migrate, backup)
+        backup_body(f"SELECT p_org = '{mine}'")         # narrowed, though it still admits the org: discovery is still not complete
+        with pytest.raises(restore_window.Refused, match="backup read rule"):
+            restore_window.sole_org(migrate, backup)
+        backup_body("SELECT true")
+        assert restore_window.sole_org(migrate, backup) == mine
+
+
+def test_sole_org_refuses_when_the_backup_read_rule_is_replaced_while_it_lists_orgs(db):
+    """sole_org checks that the rule is the default, then lists orgs table by table. A replacement that commits in between is
+    used by the listing (the policy reads the function through the catalog, not the transaction snapshot), so sole_org reads
+    the function's row again after the listing and refuses when it changed. The replacement is injected at the registry read
+    that starts the listing."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+    mine = "a" * 24
+    with connect(cluster, name) as su, connect(cluster, name, MIGRATE) as migrate, connect(cluster, name, "pipeshub_backup") as backup:
+        def backup_body(body: str) -> None:
+            su.execute("SET ROLE pipeshub_owner")
+            su.execute(f"CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ {body} $fn$")
+            su.execute("RESET ROLE")
+
+        class ReplacedAtListing:
+            def __init__(self, body: str) -> None:
+                self.body = body
+
+            def __getattr__(self, attr: str) -> object:
+                return getattr(migrate, attr)
+
+            def execute(self, query, *args):
+                if self.body and "rls_registry" in str(query):
+                    backup_body(self.body)
+                    self.body = ""
+                return migrate.execute(query, *args)
+
+        su.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, 'records', 'r1', '{}')", (mine,))
+        try:
+            for body in ("SELECT false", "SELECT true"):        # hidden, and replaced by the same body
+                backup_body("SELECT true")
+                with pytest.raises(restore_window.Refused, match="was replaced while"):
+                    restore_window.sole_org(ReplacedAtListing(body), backup)
+            assert restore_window.sole_org(migrate, backup) == mine
+        finally:
+            backup_body("SELECT true")
+
+
+@pytest.mark.parametrize("body", ["SELECT false", "SELECT true"])        # hides the org, and the same body again
+@pytest.mark.parametrize("step", ["open", "export", "sequences"])
+def test_a_backup_snapshot_refuses_when_the_read_rule_is_replaced_during_it(db, tmp_path, step, body):
+    """open, export and sequences read as the backup login in one REPEATABLE READ snapshot. A replacement of the rule committed
+    inside it is used by its later reads (policies reach the function through the catalog, not the snapshot), and a pg_proc
+    SELECT inside it would still see the old row; so the rule's row is read outside the snapshot, before and after, and a change
+    is refused before anything is recorded. The replacement is injected right after the snapshot's own access check."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+    mine = "a" * 24
+    with connect(cluster, name) as su, connect(cluster, name, MIGRATE) as migrate, connect(cluster, name, "pipeshub_backup") as backup:
+        def backup_body(body: str) -> None:
+            su.execute("SET ROLE pipeshub_owner")
+            su.execute(f"CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ {body} $fn$")
+            su.execute("RESET ROLE")
+
+        class ReplacedInSnapshot:
+            def __init__(self, at: int) -> None:
+                self.at = at
+
+            def __getattr__(self, attr: str) -> object:
+                return getattr(backup, attr)
+
+            def execute(self, query, *args):
+                cur = backup.execute(query, *args)
+                if isinstance(query, str) and query.startswith("SELECT kernel.backup_allows("):
+                    self.at -= 1
+                    if self.at == 0:
+                        backup_body(body)
+                return cur
+
+        try:
+            if step == "sequences":
+                restore_window.open_window(su, migrate, backup, mine, "pw-" + "x" * 20, hours=1)
+                with pytest.raises(restore_window.Refused, match="was replaced while"):
+                    restore_window.restore_sequences(migrate, ReplacedInSnapshot(1))
+                assert migrate.execute("SELECT sequences_restored FROM kernel.restore_window").fetchone() == (False,)
+            else:
+                su.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, 'records', 'r1', '{}')", (mine,))
+                with pytest.raises(restore_window.Refused, match="was replaced while"):
+                    if step == "open":           # its first access check runs before the snapshot, its second inside
+                        restore_window.open_window(su, migrate, ReplacedInSnapshot(2), mine, "pw-" + "x" * 20, hours=1)
+                    else:
+                        restore_window.export_org(migrate, ReplacedInSnapshot(1), mine, tmp_path)
+                assert not (tmp_path / "order.txt").exists()
+        finally:
+            backup_body("SELECT true")
+            restore_window.close_window(su, migrate, abandon=True)
+
+
+def test_the_backup_read_rule_downgrades_to_the_open_policy_and_back(db):
+    """The downgrade gives the backup login back what it read before the rule, even where a narrowed rule had taken the global
+    tables' SELECT and nothing re-granted it: every global table is secured again from its registry row."""
+    cluster, name = db
+    url = cluster.url(name, MIGRATE)
+    assert run_migrate(url).returncode == 0
+
+    def quals() -> set:
+        with connect(cluster, name) as c:
+            return {q for (q,) in c.execute("SELECT DISTINCT pg_get_expr(polqual, polrelid) FROM pg_policy WHERE polname = 'backup_read'")}
+
+    def backup_reads_globals() -> set:
+        with connect(cluster, name) as c:
+            return {(r, s, u) for r, s, u in c.execute(
+                "SELECT g.rel::text, has_table_privilege('pipeshub_backup', g.rel, 'SELECT'), has_schema_privilege('pipeshub_backup', c.relnamespace, 'USAGE') "
+                "FROM kernel.rls_registry g JOIN pg_class c ON c.oid = g.rel WHERE g.class = 'global'")}
+
+    before = backup_reads_globals()
+    assert before and all(s and u for _, s, u in before)
+    with connect(cluster, name) as c:       # a narrowed rule, as an extra migration location would plant
+        c.execute("SET ROLE pipeshub_owner")
+        c.execute("CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ SELECT false $fn$")
+        c.execute("UPDATE kernel.settings SET backup_reads_global = false")
+        c.execute("SELECT kernel.apply_rls(rel, 'global', jobs_access, vetted_read, '5s', vetted_write) FROM kernel.rls_registry WHERE class = 'global'")
+        for (rel,) in c.execute("SELECT rel::text FROM kernel.rls_registry WHERE class = 'global'").fetchall():
+            c.execute(f"REVOKE USAGE ON SCHEMA {rel.split('.')[0]} FROM pipeshub_backup")
+    assert not any(s for _, s, _ in backup_reads_globals())
+    r = run_migrate(url, "downgrade", "kernel_0025", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert quals() == {"true"}
+    assert backup_reads_globals() == before
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT to_regprocedure('kernel.backup_allows(text)')").fetchone()[0] is None
+        assert c.execute("SELECT count(*) FROM kernel.rls_violations").fetchone()[0] == 0
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert quals() == {"kernel.backup_allows(org_id)"}
 
 
 def test_a_hold_is_recorded_behind_the_fences_barriers_so_no_writer_in_flight_outlives_it(db):
@@ -1608,10 +1883,25 @@ KV_MATRIX = [
     ("query", "/services/memory_index/watermark/o1/memory/person/u1", True, False),
     ("kv", "/services/memory_index/watermark/o1/memory/person/u1", False, False),
     ("indexing", "/services/memory_index/watermarkx", False, False), ("indexing", "/services/memory_index/other", False, False),
-    # the attribute catalog's generations and pointers (platform_0027): written by connectors, read by query too; indexing and kv neither
+    # the attribute catalog's generations and pointers (platform_0027): written by connectors, read by query too (and by indexing, below); kv never
     ("connectors", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, True), ("query", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, False),
-    *[(r, "/services/attributeCatalog/v2/o1/jira-1/pointer", False, False) for r in ("indexing", "kv")],
+    ("kv", "/services/attributeCatalog/v2/o1/jira-1/pointer", False, False),
     ("connectors", "/services/attributeCatalogx", True, False),
+    # each connector's attribute coverage (platform_0029): written by connectors, read by query too (indexing, below); kv never
+    ("connectors", "/services/attributeCoverage/v1/o1/c1", True, True), ("query", "/services/attributeCoverage/v1/o1/c1", True, False),
+    ("kv", "/services/attributeCoverage/v1/o1/c1", False, False),
+    ("connectors", "/services/attributeCoveragex", True, False),
+    # the record index projector in indexing (platform_0030): it reads the catalog, reads and writes the coverage and its own state; connectors'
+    # org purge deletes that state; kv touches none of it
+    ("indexing", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, False), ("indexing", "/services/attributeCoverage/v1/o1/c1", True, True),
+    # the record index backfill loads the catalog as indexing through GenerationalCatalogStore: the v2 pages, the v1 pages of a
+    # scope not yet saved and the v1 seal it lists; connectors deletes the v1 pages and writes the seal; neither name's near miss
+    ("indexing", "/services/attributeCatalog/v2/o1/jira-1/g/1798159484999-30fb0c01/00000", True, False),
+    ("indexing", "/services/recordIndex/catalog/o1/jira-1/v2", True, False), ("connectors", "/services/recordIndex/catalog/o1/jira-1/v2", True, True),
+    ("indexing", "/services/attributeCatalogx", False, False),
+    *[(r, "/services/recordIndex/projector/o1/projEpoch", True, True) for r in ("indexing", "connectors")],
+    ("query", "/services/recordIndex/projector/o1/projEpoch", True, False), ("kv", "/services/recordIndex/projector/o1/projEpoch", False, False),
+    ("indexing", "/services/recordIndex/projectorx", False, False),
     *[("kv", k, False, False) for k in ("/services/connectors/c1/config", "/services/oauth/jira", "/services/toolset-instances",
                                         "/services/mcp/credentials/i1/u1", "/services/webSearch", "/services/smtp", "crawl:reconcile:c1",
                                         "state:lock:x:leader", "/services/connectors/c1/metadataSchemas/latest",
@@ -2080,6 +2370,50 @@ def test_platform_0027_downgrades_to_the_matrix_of_platform_0026_and_upgrades_ag
     _set_mode(cluster, name, True)
     with _as(cluster, name, "connectors") as c:
         c.execute(UPSERT, (pointer,))
+        c.rollback()
+
+
+def test_platform_0029_downgrades_to_the_matrix_of_platform_0027_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    coverage = "/services/attributeCoverage/v1/o1/c2"
+    # platform_0028 does not touch platform.kv_may, so its matrix is platform_0027's
+    assert run_migrate(url, "downgrade", "platform_0028", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (coverage,))
+    with _as(cluster, name, "connectors") as c:                                  # platform_0027's grants are kept
+        c.execute(UPSERT, ("/services/attributeCatalog/v2/o1/jira-1/pointer3",))
+        c.rollback()
+    with _as(cluster, name, "indexing") as c:                                    # and platform_0026's memory watermarks
+        c.execute(UPSERT, ("/services/memory_index/watermark/o1/memory/person/u4",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        c.execute(UPSERT, (coverage,))
+        c.rollback()
+
+
+def test_platform_0030_downgrades_to_the_matrix_of_platform_0029_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    state = "/services/recordIndex/projector/o1/projEpoch2"
+    assert run_migrate(url, "downgrade", "platform_0029", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "indexing") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (state,))
+    with _as(cluster, name, "connectors") as c:                                  # platform_0029's grants are kept
+        c.execute(UPSERT, ("/services/attributeCoverage/v1/o1/c3",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "indexing") as c:
+        c.execute(UPSERT, (state,))
         c.rollback()
 
 

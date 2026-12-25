@@ -7,6 +7,13 @@ import type { MigrationRuntime } from './runtime';
 
 export const JOB_KIND = 'docstore_migration';
 
+/** Every job kind that keeps the import login open while it runs: this move, and the graph store's copy. Same list as `MIGRATION_JOBS`
+ * in backend/db/surface.py, whose check admits the login only while one of them runs. */
+export const MIGRATION_JOB_KINDS: readonly string[] = [
+  JOB_KIND,
+  'graph_migration',
+];
+
 /** Advisory lock key that orders a `reset` against the batches of a running copy (see JobState.guardWrite). */
 export const COPY_LOCK_KEY = 7_041_201;
 

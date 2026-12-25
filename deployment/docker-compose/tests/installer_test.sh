@@ -738,6 +738,103 @@ check "repairs stale 'kafka' to real profiles" "$(dp arangodb redis kafka)" "gra
 check "missing DATA_STORE yields no graph profile" "$(dp '' redis kafka)" "broker-kafka,sandbox"
 if [[ "$(dp '' redis kafka)" == *"graph-"* ]]; then fail "must not invent a graph profile"; else pass "no graph profile when DATA_STORE empty"; fi
 
+echo "== In-tree installer: the setup token for the first account (real function) =="
+eval "$(extract_fn gen_secret "$INNER_INSTALLER")"
+eval "$(grep '^env_value_storable()' "$INNER_INSTALLER")"
+eval "$(extract_fn setup_token "$INNER_INSTALLER")"
+eval "$(extract_fn setup_token_strip "$INNER_INSTALLER")"
+eval "$(extract_fn setup_token_fault "$INNER_INSTALLER")"
+(
+  unset PIPESHUB_SETUP_TOKEN
+  ENV_FILE="$TMP_ROOT/env_setup_token"; BOLD=""; RESET=""; DIM=""; ENV_STORABLE_HINT="not storable"
+  die() { echo "die: $*"; exit 1; }
+  saved() { sed -n 's/^PIPESHUB_SETUP_TOKEN=//p' "$ENV_FILE"; }
+  printf 'SECRET_KEY=abc\nPIPESHUB_SETUP_TOKEN=\n' >"$ENV_FILE"
+  setup_token ensure
+  first="$(saved)"
+  [[ "$first" =~ ^[0-9a-f]{32}$ ]] && pass "a blank token is filled with 128 random bits" || fail "a blank token is filled with 128 random bits"
+  setup_token ensure
+  check_exact "a saved token is kept" "$(saved)" "$first"
+  printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
+  PIPESHUB_SETUP_TOKEN=chosen-by-the-operator setup_token ensure
+  check_exact "an exported token is the one saved" "$(saved)" "chosen-by-the-operator"
+  : >"$TMP_ROOT/env_setup_bad"
+  if ( PIPESHUB_SETUP_TOKEN='aaaaaaaa$bbbbbbbb' ENV_FILE="$TMP_ROOT/env_setup_bad" setup_token ensure ) >"$TMP_ROOT/bad.out" 2>&1; then
+    fail "a token .env cannot hold stops the install"
+  elif grep -q 'not storable' "$TMP_ROOT/bad.out" && [[ ! -s "$TMP_ROOT/env_setup_bad" ]]; then
+    pass "a token .env cannot hold stops the install"
+  else
+    fail "a token .env cannot hold stops the install"
+  fi
+  printf 'PIPESHUB_SETUP_TOKEN=\n' >"$ENV_FILE"
+  (
+    export PIPESHUB_SETUP_TOKEN=exported-before-env-was-read
+    eval "$(grep '^SETUP_TOKEN_EXPORTED=' "$INNER_INSTALLER")"
+    set -a; . "$ENV_FILE"; set +a
+    setup_token ensure
+  )
+  check_exact "an exported token survives a blank line in .env" "$(saved)" "exported-before-env-was-read"
+  printf 'PIPESHUB_SETUP_TOKEN=\n' >"$ENV_FILE"
+  PIPESHUB_SETUP_TOKEN='  padded-token-0123456789  ' setup_token ensure
+  check_exact "an exported token is saved trimmed, as the app reads it" "$(saved)" "padded-token-0123456789"
+  printf "PIPESHUB_SETUP_TOKEN='               a'\n" >"$ENV_FILE"
+  if ( setup_token ensure ) >"$TMP_ROOT/pad.out" 2>&1; then
+    fail "a saved token that is short once trimmed stops the install"
+  else
+    check "a saved token that is short once trimmed stops the install" "$(cat "$TMP_ROOT/pad.out")" "shorter than 16"
+  fi
+  printf "PIPESHUB_SETUP_TOKEN='                    '\n" >"$ENV_FILE"
+  setup_token ensure
+  [[ "$(saved)" =~ ^[0-9a-f]{32}$ ]] && pass "a blank saved token is replaced by a generated one" || fail "a blank saved token is replaced by a generated one"
+  refused() { ( "$@" ) >"$TMP_ROOT/refused.out" 2>&1 && return 1; grep -q 'shorter than 16' "$TMP_ROOT/refused.out"; }
+  printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
+  if PIPESHUB_SETUP_TOKEN=abc refused setup_token ensure && [[ -z "$(saved)" ]]; then
+    pass "a short exported token stops the install and is not saved"
+  else
+    fail "a short exported token stops the install and is not saved"
+  fi
+  printf 'PIPESHUB_SETUP_TOKEN=abc\n' >"$ENV_FILE"
+  if PIPESHUB_SETUP_TOKEN=a-good-token-0123456789 refused setup_token ensure; then
+    pass "a short saved token stops the install"
+  else
+    fail "a short saved token stops the install"
+  fi
+  # The cases the app and the chart are tested with. A value the app takes may still be one .env cannot hold.
+  while IFS= read -r -d '' name && IFS= read -r -d '' value && IFS= read -r -d '' fault; do
+    printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
+    wanted="$fault"
+    trim="${value#"${value%%[!$' \t\n\v\f\r']*}"}"; trim="${trim%"${trim##*[!$' \t\n\v\f\r']}"}"
+    if [[ -z "$wanted" ]] && ! env_value_storable "$trim"; then wanted="not storable"; fi
+    if ( PIPESHUB_SETUP_TOKEN="$value" setup_token ensure ) >"$TMP_ROOT/case.out" 2>&1; then
+      [[ -z "$wanted" && "$(saved)" == "$trim" ]] && pass "installer, exported: $name" || fail "installer, exported: $name"
+    elif [[ -n "$wanted" ]] && grep -q "$wanted" "$TMP_ROOT/case.out" && [[ -z "$(saved)" ]]; then
+      pass "installer, exported: $name"
+    else
+      fail "installer, exported: $name"
+    fi
+    # One already in .env, on a line of its own.
+    if [[ -n "$fault" && "$value" != *$'\n'* ]]; then
+      printf "PIPESHUB_SETUP_TOKEN='%s'\n" "$value" >"$ENV_FILE"
+      if ( setup_token ensure ) >"$TMP_ROOT/case.out" 2>&1; then
+        fail "installer, saved: $name"
+      else
+        check "installer, saved: $name" "$(cat "$TMP_ROOT/case.out")" "$fault"
+      fi
+    fi
+  done < <(python3 -I -c 'import json,sys
+for c in json.load(open(sys.argv[1], encoding="utf-8")):
+    sys.stdout.buffer.write("".join(c[k] + "\0" for k in ("name", "value", "fault")).encode())' "$(dirname "$INNER_INSTALLER")/../tests/setup-token-cases.json")
+  printf 'PIPESHUB_SETUP_TOKEN=chosen-by-the-operator\n' >"$ENV_FILE"
+  compose_app_exec() { printf '{"exists":false}'; }
+  check "shown while there is no organisation" "$(setup_token show)" "chosen-by-the-operator"
+  compose_app_exec() { return 1; }
+  check "shown when the app cannot be asked" "$(setup_token show)" "chosen-by-the-operator"
+  compose_app_exec() { printf '{"exists":true}'; }
+  check_exact "not shown once the organisation exists" "$(setup_token show)" ""
+)
+grep -qx 'setup_token ensure' "$INNER_INSTALLER" && grep -qx 'setup_token show' "$INNER_INSTALLER" \
+  && pass "the installer saves the token and shows it at the end" || fail "the installer saves the token and shows it at the end"
+
 echo "== In-tree installer: persist_env_var replaces in place =="
 (
   ENV_FILE="$TMP_ROOT/env_persist"
@@ -1326,6 +1423,21 @@ STUB
   printf "$base" >"$work/.env"
   (cd "$work" && PG_MONITOR_PASSWORD=exportedmonitor bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
   check_exact "--reconfigure takes the exported monitoring password" "$(bash_reads)" "exportedmonitor"
+  # The saved setup token wins over an exported one, also when the wizard rewrites .env; one line says so.
+  kept() { sed -n 's/^PIPESHUB_SETUP_TOKEN=//p' "$work/.env"; }
+  for mode in "" --upgrade --reconfigure; do
+    printf "${base}PIPESHUB_SETUP_TOKEN=saved-token-0123456789\n" >"$work/.env"
+    out="$(cd "$work" && PIPESHUB_SETUP_TOKEN=exported-token-0123456789 bash ./install.sh $mode --yes --print-env-only 2>&1)"
+    check_exact "the saved setup token wins over an exported one ${mode:-on reuse}" "$(kept)" "saved-token-0123456789"
+    check_exact "the ignored export is said once ${mode:-on reuse}" "$(grep -c 'exported PIPESHUB_SETUP_TOKEN is ignored' <<<"$out")" "1"
+    check_exact "neither token is printed for that ${mode:-on reuse}" "$(grep 'is ignored' <<<"$out" | grep -c -- '-token-0123456789')" "0"
+    out="$(cd "$work" && env -u PIPESHUB_SETUP_TOKEN bash ./install.sh $mode --yes --print-env-only 2>&1)"
+    check_exact "without an export the saved setup token is kept ${mode:-on reuse}" "$(kept)" "saved-token-0123456789"
+    check_exact "and nothing is said about one ${mode:-on reuse}" "$(grep -c 'is ignored' <<<"$out")" "0"
+    printf "${base}PIPESHUB_SETUP_TOKEN=\n" >"$work/.env"
+    (cd "$work" && PIPESHUB_SETUP_TOKEN=exported-token-0123456789 bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    check_exact "an empty saved setup token takes the exported one ${mode:-on reuse}" "$(kept)" "exported-token-0123456789"
+  done
   # An empty PG_MONITOR_PASSWORD= line is no saved value: sourcing .env must not drop the exported one.
   for mode in "" --upgrade; do
     printf "${base}PG_MONITOR_PASSWORD=\n" >"$work/.env"
@@ -3064,7 +3176,7 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
 (
   for fn in get_existing_val _unquote env_unquoted persist_env_var gen_secret generate_mongo_password volume_exists mongo_container_ids \
             mongo_probe_name stop_mongo_probe start_mongo_probe mongo_user_count mongo_auth_enforced \
-            mongo_root_user_state ensure_mongo_root_user; do
+            mongo_root_user_state give_mongo_app_login ensure_mongo_root_user; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
   done
   die() { printf 'x %s\n' "$*" >&2; exit 1; }
@@ -3165,6 +3277,21 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   PIPESHUB_HARDENED=false ensure_mongo_root_user >/dev/null 2>&1
   check_exact "no volume, compatibility profile: no password is written" "$(grep '^MONGO_PASSWORD=' "$ENV_FILE")" "MONGO_PASSWORD="
   unset NOVOL
+
+  # --upgrade --store-users on a volume that needed its root user: the opt-in found no MongoDB password to give the app a
+  # login under (store_user_credentials), so the repair that adds the root user gives the app its own login as well.
+  : >"$calls"; printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"; MONGO_PASSWORD=""; MOCK_USERS=0; MONGO_APP_PASSWORD=""; MONGO_APP_USERNAME=""
+  out="$(FLAG_STORE_USERS=true ensure_mongo_root_user 2>&1; echo "APP=$MONGO_APP_USERNAME:$MONGO_APP_PASSWORD")"
+  app_pw="$(grep '^MONGO_APP_PASSWORD=' "$ENV_FILE" | cut -d= -f2)"
+  [[ "$app_pw" =~ ^[a-f0-9]{32}$ ]] && pass "--store-users with the root user repair: the app gets a MongoDB password" \
+    || fail "--store-users with the root user repair: the app gets a MongoDB password"
+  check_exact "and the login's name" "$(grep '^MONGO_APP_USERNAME=' "$ENV_FILE" | cut -d= -f2)" "pipeshub_app"
+  check "and Compose gets both from the shell" "$out" "APP=pipeshub_app:$app_pw"
+  [[ -n "$app_pw" && "$(sed "s/APP=pipeshub_app:$app_pw//" <<<"$out")" != *"$app_pw"* ]] && pass "without printing it" \
+    || fail "without printing it"
+  : >"$calls"; printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"; MONGO_PASSWORD=""; MONGO_APP_PASSWORD=""; MONGO_APP_USERNAME=""
+  FLAG_STORE_USERS=false ensure_mongo_root_user >/dev/null 2>&1
+  check_exact "without --store-users the repair gives the app no login" "$(grep -c '^MONGO_APP_' "$ENV_FILE")" "0"
 
   : >"$calls"; printf 'MONGO_PASSWORD=set\n' >"$ENV_FILE"
   ensure_mongo_root_user >/dev/null 2>&1

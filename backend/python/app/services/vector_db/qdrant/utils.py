@@ -19,6 +19,7 @@ from qdrant_client.http.models import (  # type: ignore
     PayloadField,
     QuantizationSearchParams,
     QueryRequest,
+    Range,
     SearchParams,
     ValuesCount,
 )
@@ -115,6 +116,11 @@ def default_rescore(quantization: Optional[DenseQuantization]) -> tuple[Optional
     kind = quantization.kind.value
     encoding = quantization.encoding if kind in ("binary", "turbo") else None
     return _DEFAULT_RESCORE.get((kind, encoding), (DEFAULT_OVERSAMPLING, True))
+
+
+# Every admitted point scored on its full-precision vector: ``ignore`` skips the quantized pass, so no oversampling decides which
+# points reach the rescore.
+EXACT_SEARCH_PARAMS = SearchParams(exact=True, quantization=QuantizationSearchParams(ignore=True))
 
 
 def dense_search_params(quantization: Optional[DenseQuantization] = None, *, acorn: bool = False) -> SearchParams:
@@ -267,6 +273,8 @@ class QdrantUtils:
 
     @staticmethod
     def _generic_to_qdrant(cond: GenericFieldCondition) -> FieldCondition:
+        if cond.is_range():
+            return FieldCondition(key=cond.key, range=Range(gte=cond.gte, lt=cond.lt))
         if cond.values_count_lte is not None:
             # Qdrant expresses an array-length bound natively, alongside an
             # optional match on the same key.
@@ -468,7 +476,7 @@ class QdrantUtils:
                     query=NearestQuery(nearest=req.dense_query),
                     using="dense",
                     limit=req.limit * 2 + TIE_MARGIN,
-                    params=dense_search_params(quantization, acorn=acorn),
+                    params=EXACT_SEARCH_PARAMS if req.exact else dense_search_params(quantization, acorn=acorn),
                     filter=qdrant_filter,
                     with_payload=False,
                 )

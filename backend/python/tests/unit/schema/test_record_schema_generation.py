@@ -66,11 +66,26 @@ PINNED = {
     # 87b9478ccd12d6be1281515a67cee1ed928b5c4934956737e64d50668954d975), which collides with main's 20 above and is recorded
     # here only; 21 is above both.
     21: "0107e0c89bf8ed7945c3b45f7f95a26e8a464b98b052d071940366c6756eae99",  # + pendingVersionRunId
+    # Builds of the claim-write change stamped 20 (19 + extractedAttributes, valuesAsOf, sourceVersion, attrRev, changedAt:
+    # 3152206e5c47bdecfc71661e14784d3deb8e68c26aaf621378000c5c3b664dd1) and 21 (+ the resolved values Neo4j keeps on the record node:
+    # b4a9df948af02c3e07e9d06ac46ba320090acfc9280f76793b3d9e536f703923), which collide with main's 20 and 21 above and are recorded
+    # here only; 22 is above both.
+    22: "aa3d6c91a2a2336164a9caa4d42542a77bcbab09f039180115c85f0f168729aa",  # 21 + the claim fields (extractedAttributes, valuesAsOf, sourceVersion, attrRev, changedAt) and the resolved values (rv_*, rvFence, rvHash)
+    # Builds of the link-keys change stamped 19 (18 + linkKeysDigest, linkRefsDigest, linksJoinPending:
+    # 1550aa824f9aa348d3ec902bac32512c66c80743b6a704629782150e1baf3385) and 22 (21 + the same fields:
+    # c2c20029add58880d23602f434ab2236460785b7ccefd526daf7d5d1c218e28e), which collide with main's 19 and 22 above and are
+    # recorded here only; 23 is above both.
+    23: "876d5d04fc9de6cd32872b66ea9f91d0b1cc4ce4e3aea88f427034f078e8b857",  # 22 + linkKeysDigest, linkRefsDigest, linksJoinPending (links between records of different connectors)
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
     1: "dc77da539f5b1945ade1c17b978919b1eea54a4ad46b0a210670978ef85114d6",  # + repoKey
     2: "dca9132d25e5109d8e5297f64fc30ce5080db23ce356888bd04205be58e6b77d",  # + BOX PERSONAL connectorName
+    3: "b8b8121def2dddc0fc7c66e1a0311299e9c96cedd46e7e90ae7283f0df6b87a9",  # + hideWeburl
+    # Builds of the claim-write change stamped 3 for their own rule (2 + sourceAttributes, attrRev, changedAt:
+    # 0884c4e6172d90617aec4bcd12a0d84c27ff88bbce74bbc8b63d583b9fef23eb), which collides with main's 3 above and is recorded
+    # here only; 4 is above both.
+    4: "7748e9c7d68b5c7e8db83c7d18ef1208ed57f7458307d139ef1929ea778ccf65",  # 3 + sourceAttributes, attrRev, changedAt (group subjects)
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
@@ -95,6 +110,17 @@ APPS_PINNED = {
     # and 13 (c665d55a2a604692354bdca08452c16356f1d01a0d51d5c28da1c1d0360f383d: + handedOffSeq) collide with those above and are
     # recorded here only; 14 is above both.
     14: "83c2dc2d988acd7b13fe3d5a29e4f106bc8e32c01102f6274932ef924f9c6f53",  # + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq
+    # Builds of the connector-declarations change stamped 13 for their own rule (12 + connectorDeclaration:
+    # 800236d223fa7b95607e94d8427a34c7b309a589114cd766a7bd732508a4169e), which collides with main's 13 above and is recorded
+    # here only; 15 is above both.
+    15: "69ea6f6fa7b342211a87d3001a0af8027f6f8729e76273027cffaef1dd345e76",  # + connectorDeclaration
+    # Builds of the sync progress change stamped 7, 8, 11, 12, 13 and 15 for their own rule, on whatever main had then:
+    # f0f5912ff2fe5e812fd418f99cd5e0f21697c9f8e32d05767bcb45f121840237, 18608a56d3e0530838d25f7d8bc2c76d73596ce7f6f08ae2207cae9f04cb26d3,
+    # 69c5efaddb33fed512d86a8f15a65914e56979e40fca8aac21fd2be662ddd461, 82042bbd2fd2cc531e5b40f2701063376b532cb4cd3add5c3ec401b66c4743b6,
+    # 63769dfffcdaff1cd3c55f6e59d21f73ce883d694fbc01aa92ca045135771280 and
+    # fd71353785f0d8d455bc176e7f6273aa5a3a2c2b2cf0f2c64884ca271f6af5d4. They collide with main's own; 16 is above them all.
+    16: "6840a2a5b69ae2ad7b48b7369e52c42a5f22c440fcb3754a01c499e536471e5b",  # + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
+    17: "6a628f3866e0f6132c0ee794557d2ac9bb35a5977b81179774096584d49c13b5",  # + switchOffNoticePendingAt
 }
 
 

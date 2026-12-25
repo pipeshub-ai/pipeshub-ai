@@ -25,6 +25,7 @@ from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.sync_coordinator import SyncLease
+from app.connectors.core.sync.sync_progress import parse_run_history
 from app.connectors.core.sync.sync_runner import run_sync_task
 from tests.support.data_store import runs_in_its_transaction
 from tests.support.in_memory_config import InMemoryConfigService
@@ -75,6 +76,29 @@ async def test_a_finished_full_sync_unlinks_what_it_did_not_see() -> None:
     assert call.kwargs == {"window_start_ms": 1000, "windowed_group_types": frozenset({"T"})}
     assert not _owed(gp)
     assert connector.data_entities_processor._full_sync_run("c1") is None, "the run is forgotten"
+
+
+def _total(total: int | None) -> dict:
+    return {"success": total is not None, "data": {"stats": {"total": total}} if total is not None else None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stats", "removed"),
+    [([_total(82), _total(68)], 14), ([_total(82), _total(None)], 0), ([RuntimeError("store down"), _total(68)], 0)],
+    ids=["what left the counts", "after unreadable", "before unreadable"],
+)
+async def test_the_records_an_unlink_takes_out_of_the_counts_are_shown_as_removed(stats: list, removed: int) -> None:
+    """The unlink answers with links, not records, and an unlinked group takes its records along."""
+    gp = _graph_provider()
+    gp.get_connector_stats = AsyncMock(side_effect=stats)
+    connector = _connector(None)
+    connector.run_sync = _writes_one_record(connector)
+
+    await run_sync_task(connector, "c1", gp, _LOG, start_status=AppStatus.FULL_SYNCING.value)
+
+    written = [c.args[2][ConnectorStateKeys.SYNC_RUNS] for c in gp.update_node.await_args_list if ConnectorStateKeys.SYNC_RUNS in c.args[2]]
+    assert parse_run_history(written[-1])[0]["counts"]["removedCounted"] == removed
 
 
 @pytest.mark.asyncio

@@ -10,7 +10,8 @@
 |---|---|---|---|---|---|
 | **Lint and types** | every PR | `main.yml`: ruff on changed Python files (warning only), F811 shadowed tests (fails), pyright on changed files, ESLint on changed frontend files (warning only), actionlint | S | 10 min | required (F811, pyright, actionlint) |
 | **Scripts and coverage tools** | every PR | `main.yml` job `connector-coverage`: `python3 -m unittest discover -s scripts -p 'test_*.py'` (runs this plan's `test_harness_test_inventory.py` and `test_e2e_covering_array.py`) | U | 2 min | required |
-| **Plan data check** (new, QA-35) | PRs touching `docs/test-plan/data/**`, `scripts/*inventory*`, `scripts/e2e_covering_array.py`, or any test tree | `python3 scripts/e2e_covering_array.py --check`; `python3 scripts/harness_test_inventory.py --check` | S | 5 min | required |
+| **Test map check** | every PR; nightly on main | `main.yml` job `connector-coverage` (nightly: `unit-test.yml` `harness-test-inventory`): `python3 scripts/harness_test_inventory.py --check` fails on a map that does not load, an unclaimed harness file, stale gap totals or a committed inventory; on a PR `--base` also lists the tests lost against the base. The inventory is the `test-inventory` artifact | S | 5 min | required |
+| **Covering array check** (new, QA-35) | PRs touching `docs/test-plan/data/**` or `scripts/e2e_covering_array.py` | `python3 scripts/e2e_covering_array.py --check` | S | 5 min | required |
 | **Node unit and coverage gate** | PRs touching Node | `unit-test.yml` `nodejs-unit-tests`, with a MongoDB replica set and Redis: `npm run test:coverage-gate` = `npm test` (unit; holds the `domain/` and `application/` floor) + `npm run test:itest` (`tests/modules/**/*.mongo.itest.ts`, `*.redis.itest.ts`) + `npm run coverage:check` (one threshold check, `.c8rc.json`, on the V8 coverage of both runs) | U, K, C, cohesion, I (store adapters) | ~25 min | required; coverage gate (§1a) |
 | **Python unit** | PRs touching Python | `unit-test.yml` `python-unit-tests`: `coverage run -m pytest tests/unit` (fail under 89.8); `pytest tests/evals tests/harness_replay`; `pytest tests/cohesion tests/contracts -m "not docker and not slow"` (CI-1); `pytest tests/integration` (no infra) | U, P, K, replay, cohesion | ~40 min | required; coverage gate |
 | **Frontend unit** | every PR (`main.yml`) | `npm run i18n:check && npm run i18n:keys && npm run test:i18n`; `npm run test:unit:coverage` (vitest over `app/**` and `lib/**`, thresholds in `frontend/vitest.config.ts`) | U, N-ux (keys only) | ~5 min | required; coverage thresholds |
@@ -100,12 +101,11 @@ frontend vitest and Node mocha; `scripts/verify.sh --list` shows what would run.
    rows; the upgrade suite with runs in flight; isolation lane once QA-25's runner exists (until then the release
    notes say runc only was verified).
 5. **Counts only grow** (the execution plan §5 regression rule): a test removed must be named in the PR with the test
-   that replaces it. A test function removed shows in the diff of its own test file. A claimed test file removed or moved,
-   or one whose recorded level or file-level markers change, shows in its line of `generated/inventory.md`, which
-   `scripts/harness_test_inventory.py --check` keeps current; `skip`, `skipif` and `xfail` are not recorded, so
-   skipping a test leaves that line as it was. To compare totals, run `--counts` on the PR and on its base; a base
-   older than `--counts` has the total as `claimedTests` in its committed `generated/inventory.json`. A test file no
-   component claims has no line and is not in the totals; in the harness areas it is listed under the unmapped files.
+   that replaces it. A test function removed shows in the diff of its own test file; `scripts/harness_test_inventory.py
+   --base` lists files that are gone or have fewer tests in the PR's job summary, with a warning on the PR. It compares
+   counts per file, so it does not see one test swapped for another in the same file; `skip`, `skipif` and `xfail` are
+   not counted, so skipping a test is not seen either. To compare totals by hand, run `--counts` on the PR and on its
+   base.
 6. **Skips:** a real-service lane fails on any skip (backend matrix rule; `PXH_REQUIRE_DOCKER=1` for Docker). A
    platform skip (no `runsc`, no KVM) is allowed only with a reason string naming the
    lane that runs the case.
@@ -157,9 +157,15 @@ Lanes that call a real model run only where an operator supplies a key and opts 
 
 - Every lane uploads junit XML; the nightly summary lists failures by component (path → component via
   `data/components.json`).
-- `generated/inventory.md` is regenerated in the PR that adds, moves or re-marks a test file; `--check` fails a stale one (QA-35).
-  It holds no counts, so a test added to an existing file leaves it unchanged unless the test changes the file's
-  recorded level or markers (a first `@pytest.mark.slow`, say), which needs a regeneration that `--check` enforces.
-  `--check` prints the totals in the CI log.
+- `generated/inventory.{md,json}` is written on demand by `scripts/harness_test_inventory.py` and is not committed: every
+  PR that adds a test would rewrite it and conflict with the others. CI builds it for each PR and nightly on main and
+  uploads it as the `test-inventory` artifact. `--check` (QA-35) fails a harness file no component
+  claims, stale gap totals, and a committed inventory. A new file under `tests/cohesion/` or `tests/contracts/` needs no
+  component, because a change there runs the whole suite. The inventory lists such a file as unmapped unless a
+  component's glob already claims it (`test_durable_*.py`, for one).
+- **A branch that changed the inventory before it was removed** conflicts on it once (deleted on main, modified on the
+  branch). Delete it on the branch too: `git rm -q --ignore-unmatch docs/test-plan/generated/inventory.json docs/test-plan/generated/inventory.md`
+  (`--ignore-unmatch`: after a merge of main, one of the two may already be gone),
+  commit and push; no merge of main is needed for this. Resolving the conflict by keeping the branch's copy fails `--check`.
 - The e2e lanes write one line per row: row id, stack, oracle expectation, observed route, card, outcome, effects,
   pass or fail, so a red row shows which factor combination broke.

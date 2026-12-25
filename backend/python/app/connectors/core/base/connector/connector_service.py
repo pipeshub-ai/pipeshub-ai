@@ -1,12 +1,13 @@
 import asyncio
 import copy
 import json
+import logging
 import weakref
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from logging import Logger
-from typing import Any, ClassVar, Literal, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional
 
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -28,6 +29,10 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.constants import INTERNAL_CONNECTOR_GROUP_NAME
 from app.connectors.core.interfaces.connector.apps import App, AppGroup
+from app.connectors.core.interfaces.connector.declaration import (
+    ConnectorDeclaration,
+    DeclarationError,
+)
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.filters import (
     FilterCollection,
@@ -36,6 +41,12 @@ from app.connectors.core.registry.filters import (
     SyncFilterCheck,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.sync_progress import (
+    NO_PROGRESS,
+    NoSyncProgress,
+    SyncProgress,
+    current_sync_progress,
+)
 from app.connectors.core.thread_pool import (
     SharedConnectorThreadPool,
     ThreadPoolLease,
@@ -55,11 +66,18 @@ from app.services.notification.types import (
 from app.services.rate_budget import AccountBudget, account_budget, family_for_connector
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.resilience import ResiliencePolicy
+from app.utils import error_class
+from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 DEFAULT_CONNECTOR_NOTIFICATION_LINK = "workspace/connectors/"
 INITIAL_NOTIFICATION_BACKOFF = 3600 * 1000 # 1 hour in ms
 MAX_NOTIFICATION_BACKOFF = 604800 * 1000 # 7 days in ms
+# A declaration write is one small node update; past this a slow graph must not hold up the sync or setup waiting on it.
+DECLARATION_WRITE_TIMEOUT_S = 10.0
 
 
 class ConnectorInitError(Exception):
@@ -192,6 +210,21 @@ async def dispose_connector(connector: object) -> None:
             await connector.release_entities_processor()
 
 
+async def publish_connector_declaration(connector: object, graph_provider: "IGraphDBProvider | None" = None) -> bool:
+    """:meth:`BaseConnector.publish_declaration` for any connector object; False for one that is not a BaseConnector."""
+    if not isinstance(connector, BaseConnector):
+        return False
+    return await connector.publish_declaration(graph_provider)
+
+
+async def init_connector(connector: object) -> bool:
+    """``init()``, then, once it succeeded, the connector's declaration: what every setup path runs."""
+    initialized = await connector.init()
+    if initialized:
+        await publish_connector_declaration(connector)
+    return initialized
+
+
 class BaseConnector(ABC):
     """Base abstract class for all connectors"""
     logger: Logger
@@ -272,6 +305,16 @@ class BaseConnector(ABC):
     def connector_metadata(self) -> dict[str, Any]:
         """Metadata recorded by the ``@Connector`` decorator."""
         return getattr(self.__class__, '_connector_metadata', {})
+
+    @property
+    def progress(self) -> "SyncProgress | NoSyncProgress":
+        """The running sync's progress, for a connector to report what only it knows.
+
+        ``self.progress.set_units("mailbox", done, total)``, ``expect_total(n)``,
+        ``note_filtered("date")``. Outside a sync (a reindex, a webhook) every
+        report is dropped, so callers never need to check.
+        """
+        return current_sync_progress(self.connector_id) or NO_PROGRESS
 
     @property
     def resilience(self) -> Optional[ResiliencePolicy]:
@@ -622,6 +665,60 @@ class BaseConnector(ABC):
         The default checks nothing, so the filters are not even read: every record is reindexed.
         """
         return None
+
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        """What this connector instance writes, per record type: the person roles, how the members of a root record
+        are stored, the source fields behind a normalised field and the source values stored as no value
+        (``app.connectors.core.interfaces.connector.declaration``). Describe only what the code writes today; a change
+        to how something is written raises ``version`` and that part's ``since``.
+
+        Stored on the connector's node at setup, at the start of each sync, and when the connector calls
+        :meth:`publish_declaration`. None (the default) declares nothing now and leaves what is stored: a connector
+        that learns part of its declaration from the source (a site's field ids) returns None until it has read it."""
+        return None
+
+    async def publish_declaration(self, graph_provider: "IGraphDBProvider | None" = None) -> bool:
+        """Store :meth:`connector_declaration` on this connector's node; True when it was written.
+
+        Never raises: a declaration that cannot be stored leaves the connector as it was declared before, or
+        undeclared, and a reader treats an undeclared connector by what its records show."""
+        try:
+            declaration = self.connector_declaration()
+            if declaration is None:
+                return False
+            text = declaration.validate()
+        except DeclarationError as e:
+            # The connector's own code is wrong; the sync goes on without the declaration.
+            error_class.log_failure(self.logger, "connector_declaration.refused", e, connector_id=self.connector_id)
+            return False
+        except Exception as e:
+            # Building it can read source data (a site's field names), so the error text may hold it.
+            error_class.log_failure(
+                self.logger, "connector_declaration.refused", e, include_error_text=False,
+                connector_id=self.connector_id,
+            )
+            return False
+        try:
+            graph = graph_provider or self.data_store_provider.graph_provider
+            written = await asyncio.wait_for(
+                graph.set_connector_declaration(self.data_entities_processor.org_id, self.connector_id, text),
+                timeout=DECLARATION_WRITE_TIMEOUT_S,
+            )
+        except Exception as e:
+            error_class.log_failure(
+                self.logger, "connector_declaration.write_failed", e, include_error_text=False,
+                connector_id=self.connector_id,
+            )
+            return False
+        if written is None:
+            log_event(self.logger, "connector_declaration.no_connector", level=logging.WARNING, connector_id=self.connector_id)
+            return False
+        log_event(
+            self.logger, "connector_declaration.written" if written else "connector_declaration.unchanged",
+            level=logging.INFO if written else logging.DEBUG,
+            connector_id=self.connector_id, declaration_version=declaration.version,
+        )
+        return written
 
     @classmethod
     @abstractmethod

@@ -652,6 +652,201 @@ describe('MessageList — scrolling', () => {
     expect(loadOlder).not.toHaveBeenCalled();
   });
 
+  describe('at the very top, where the browser does not keep the reader in place', () => {
+    const page = (n: number): ThreadMessage[] => [
+      user(`p${n}-u`, `Question on page ${n}`),
+      assistant(`p${n}-a`, `Answer on page ${n}`),
+    ];
+    const pagination = (currentPage: number, hasOlderMessages = true) => ({
+      messagePagination: { currentPage, hasOlderMessages, isLoadingOlder: false },
+    });
+    /** Rows of one height, one under the other. The list is as tall as they and the spacer, and never less than the view. */
+    const heightFromRows = (rowHeight: number) => {
+      const rows = () => [...scroller().querySelectorAll('article')];
+      const rect = HTMLElement.prototype.getBoundingClientRect;
+      HTMLElement.prototype.getBoundingClientRect = function rowRect(this: HTMLElement) {
+        const row = this.querySelector(':scope > article');
+        if (!row) return rect.call(this);
+        const top = rows().indexOf(row as HTMLElement) * rowHeight - scroller().scrollTop;
+        return { ...rect.call(this), top, y: top, bottom: top + rowHeight, height: rowHeight };
+      };
+      Object.defineProperty(Element.prototype, 'scrollHeight', {
+        configurable: true,
+        get(this: Element) {
+          if (!this.classList.contains('chat-message-scroll')) return 0;
+          const spacer = [...this.children].find(
+            (el): el is HTMLElement => el instanceof HTMLElement && el.getAttribute('aria-hidden') === 'true' && el.style.minHeight !== ''
+          );
+          const content = rows().length * rowHeight + (parseFloat(spacer?.style.minHeight ?? '') || 0);
+          return Math.max(geometry.viewportHeight, content);
+        },
+      });
+    };
+    const landed = async () => {
+      await act(async () => {
+        await Promise.resolve();
+        flushFrames();
+        await Promise.resolve();
+      });
+    };
+
+    it('stays on the row being read when an older page lands above it, and can ask for the next one', async () => {
+      heightFromRows(600);
+      thread.messages = TWO_TURNS;
+      const slotId = openConversation('conv-1', pagination(1));
+      loadOlder.mockImplementation(async () => {
+        const next = useChatStore.getState().slots[slotId].messagePagination!.currentPage + 1;
+        thread.messages = [...page(next), ...thread.messages];
+        useChatStore.getState().updateSlot(slotId, pagination(next));
+      });
+
+      render(<MessageList />);
+      settle();
+      scrollTo(0);
+      await landed();
+
+      expect(loadOlder).toHaveBeenCalledTimes(1);
+      expect(scroller().scrollTop).toBe(600);
+
+      scrollTo(0);
+      await landed();
+      expect(loadOlder).toHaveBeenCalledTimes(2);
+      expect(scroller().scrollTop).toBe(600);
+    });
+
+    it.each([
+      ['keeps the row in place when a list shorter than the view starts to overflow', 4, 600],
+      ['stays at the top when the older rows still fit the view', 1, 0],
+    ])('%s', async (_name, rowsAdded, expectedTop) => {
+      heightFromRows(150);
+      thread.messages = TWO_TURNS;
+      // Two rows of 150px in a view of 500px: a browser has nowhere to scroll, so it opens at the top.
+      const slotId = openConversation('conv-1', { ...pagination(1), savedScrollTop: 0 });
+      loadOlder.mockImplementation(async () => {
+        const older = Array.from({ length: rowsAdded }, (_, i) => page(i + 2)).reverse().flat();
+        thread.messages = [...older, ...thread.messages];
+        useChatStore.getState().updateSlot(slotId, pagination(2, false));
+      });
+      render(<MessageList />);
+      settle();
+      expect(scroller().scrollTop).toBe(0);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Load older messages' }));
+      await landed();
+
+      expect(loadOlder).toHaveBeenCalledTimes(1);
+      expect(scroller().scrollTop).toBe(expectedTop);
+      // A browser scrolls no further than this.
+      expect(scroller().scrollHeight - 500).toBeGreaterThanOrEqual(expectedTop);
+    });
+
+    it.each([1, 60, 119])('holds the row being read, not the button, when a page lands with the list at %ipx', async (top) => {
+      heightFromRows(600);
+      thread.messages = TWO_TURNS;
+      const slotId = openConversation('conv-1', pagination(1));
+      loadOlder.mockImplementation(async () => {
+        const next = useChatStore.getState().slots[slotId].messagePagination!.currentPage + 1;
+        thread.messages = [...page(next), ...thread.messages];
+        useChatStore.getState().updateSlot(slotId, pagination(next));
+      });
+      render(<MessageList />);
+      settle();
+      // jsdom does not hold a place, so this does what a browser does: it holds the first item that allows it, and
+      // scrolls by the rows added above that item.
+      const items = screen.getByRole('button', { name: 'Load older messages' }).parentElement!.parentElement!.children;
+      const held = [...items].find((el) => (el as HTMLElement).style.overflowAnchor !== 'none')!;
+      const rowsAbove = () =>
+        [...scroller().querySelectorAll('article')].filter(
+          (row) => held.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING
+        ).length;
+      const before = rowsAbove();
+
+      scrollTo(top);
+      scroller().scrollTop += (rowsAbove() - before) * 600;
+      await landed();
+      await landed();
+
+      expect(scroller().scrollTop).toBe(top + 600);
+      expect(loadOlder).toHaveBeenCalledTimes(1);
+    });
+
+    it('goes on to the next page when one adds nothing above, and stops at the last', async () => {
+      heightFromRows(600);
+      thread.messages = TWO_TURNS;
+      const slotId = openConversation('conv-1', pagination(1));
+      loadOlder.mockImplementation(async () => {
+        const next = useChatStore.getState().slots[slotId].messagePagination!.currentPage + 1;
+        useChatStore.getState().updateSlot(slotId, pagination(next, next < 3));
+      });
+
+      render(<MessageList />);
+      settle();
+      scrollTo(0);
+      await landed();
+      await landed();
+      await landed();
+
+      expect(loadOlder).toHaveBeenCalledTimes(2);
+    });
+
+    it('offers a button that asks again after a page failed to load, and does not ask by itself', async () => {
+      thread.messages = TWO_TURNS;
+      openConversation('conv-1', pagination(1));
+
+      render(<MessageList />);
+      settle();
+      scrollTo(0);
+      await landed();
+      await landed();
+      expect(loadOlder).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Load older messages' }));
+      expect(loadOlder).toHaveBeenCalledTimes(2);
+    });
+
+    it('tells a screen reader that a page failed, and nothing when one lands', () => {
+      const failed = "Couldn't load older messages. Try again.";
+      const loading = (currentPage: number) => ({
+        messagePagination: { currentPage, hasOlderMessages: true, isLoadingOlder: true },
+      });
+      thread.messages = TWO_TURNS;
+      const slotId = openConversation('conv-1', pagination(1));
+      render(<MessageList />);
+      settle();
+      const live = screen.getByRole('button', { name: 'Load older messages' }).parentElement!.querySelector('[aria-live="polite"]')!;
+      const patch = (next: Parameters<typeof openConversation>[1]) =>
+        act(() => useChatStore.getState().updateSlot(slotId, next!));
+      expect(live.textContent).toBe('');
+
+      patch(loading(1));
+      patch(pagination(1));
+      expect(live.textContent).toBe(failed);
+
+      patch(loading(1));
+      expect(live.textContent).toBe('');
+      patch(pagination(2));
+      expect(live.textContent).toBe('');
+    });
+
+    it('keeps the button, with its focus, while a page loads, and hands focus to the list after the last page', () => {
+      thread.messages = TWO_TURNS;
+      const slotId = openConversation('conv-1', pagination(1));
+      render(<MessageList />);
+      settle();
+      const button = screen.getByRole('button', { name: 'Load older messages' });
+      expect(button.className).toContain('touch-size');
+      act(() => button.focus());
+
+      act(() => useChatStore.getState().updateSlot(slotId, { messagePagination: { currentPage: 1, hasOlderMessages: true, isLoadingOlder: true } }));
+      expect(document.activeElement).toBe(button);
+      expect(button.getAttribute('aria-busy')).toBe('true');
+
+      act(() => useChatStore.getState().updateSlot(slotId, pagination(2, false)));
+      expect(screen.queryByRole('button', { name: 'Load older messages' })).toBeNull();
+      expect(document.activeElement).toBe(scroller());
+    });
+  });
+
   it('brings a newly sent question into view even if the reader had scrolled up', () => {
     thread.messages = TWO_TURNS;
     geometry.rowTop = { 'What is our refund policy?': 0, 'Who approves exceptions?': 600 };

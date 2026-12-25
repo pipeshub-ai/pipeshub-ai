@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -37,6 +38,14 @@ def test_every_collection_has_one_label_and_every_edge_collection_one_type() -> 
     assert {n for n, _ in EDGE_COLLECTIONS} <= set(types.values())
     assert types["RECORD_LINK"] == "recordLinks" and types["NODE_RELATION"] == "nodeRelations"
     assert not (DERIVED_LABELS | NOT_GRAPH.keys()) & (labels.keys() | types.keys())
+
+
+def test_every_label_the_provider_constrains_is_copied_or_left_out_on_purpose() -> None:
+    """``ensure_schema`` gives every node collection it writes a unique id constraint (memory's own too): each such label maps to a
+    collection, or the copy would refuse a store that merely ran the schema."""
+    constrained = {re.search(r"FOR \(\w+:(\w+)\)", c)[1] for c in _reader()._p._generate_unique_id_constraints()}
+    assert "Memoryitems" in constrained
+    assert sorted(constrained - label_map().keys() - NOT_GRAPH.keys()) == []
 
 
 def test_a_node_reads_as_the_provider_reads_it() -> None:

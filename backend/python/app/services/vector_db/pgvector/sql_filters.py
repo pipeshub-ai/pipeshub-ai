@@ -12,7 +12,8 @@ this module compiles everything else, and reports which joins the fragment needs
 | connectorIds / recordGroupIds / rootRecordGroupIds / pathIds / aclScope | an EXISTS on ``group_members`` (PK-prefix probe) |
 | scopeStamp / scopeFieldsVersion / scopeGeneration | an EXISTS on ``point_groups`` (PK probe)                    |
 | values_count_lte on a membership array           | ``cardinality(coalesce(g.<array>, '{}')) <= n`` (absent = holds) |
-| metadata.blockType, metadata.unitKind, metadata.scope, metadata.itemKind (a search may require or exclude them) | an ``EXISTS`` probe of ``point_text`` by primary key |
+| gte / lt on metadata.saidAt (memory points)      | ``p.said_at``, ``[gte, lt)``, or the payload where it is NULL (no other key takes a range) |
+| metadata.blockType, metadata.unitKind, metadata.scope, metadata.itemKind, metadata.embedEpoch (a search may require or exclude them) | an ``EXISTS`` probe of ``point_text`` by primary key |
 | any other payload key                            | ``pt.payload #>> '{a,b}'`` on ``point_text``                 |
 """
 
@@ -39,11 +40,15 @@ PROMOTED = {
     "metadata.partitionKey": "p.partition_key",
     "metadata.status": "p.item_status",
 }
+# Integer keys a range may bound, as columns of the point row (retrieval_0014); the payload keeps them too, so reads are unchanged, and
+# a row written before the column, or by an older build after it, is still found by its payload.
+RANGED = {"metadata.saidAt": "p.said_at"}
 # Payload keys a search may require, as a primary-key probe of ``point_text`` (the search statements read ``points`` alone, so a
 # join would change every statement's shape; the probe exists only where the condition does).
 # ``metadata.scope`` and ``metadata.itemKind`` are a memory point's: the scope is rewritten by a payload merge when a conversation
 # moves, so it stays in the payload; the kind narrows a memory search to parts, claims or kept memories.
-PROBED = frozenset({"metadata.blockType", "metadata.unitKind", "metadata.scope", "metadata.itemKind"})
+# ``metadata.embedEpoch``: a memory search reads only the points of the collection's current epoch token.
+PROBED = frozenset({"metadata.blockType", "metadata.unitKind", "metadata.scope", "metadata.itemKind", "metadata.embedEpoch"})
 # group_members.kind and the point_groups column of each membership array
 MEMBERSHIP = {
     "connectorIds": (1, "connector_ids"),
@@ -97,6 +102,10 @@ class _Builder:
 
     def condition(self, cond: FieldCondition, clause: str) -> str:
         parts: list[str] = []
+        if cond.is_range():
+            if clause != "must":
+                raise ValueError(f"a range on '{cond.key}' is only supported in the MUST clause, not {clause.upper()}")
+            return self._range(cond)
         vals = values_of(cond)
         if vals is not None:
             parts.append(self._match(cond.key, vals))
@@ -139,6 +148,22 @@ class _Builder:
         self.needs_text = True
         path = self.bind(key.split("."), "text[]")
         return f"pt.payload #>> {path} = ANY({self.bind(vals, 'text[]')})"
+
+    def _range(self, cond: FieldCondition) -> str:
+        """Closed-open ``[gte, lt)`` on an integer column. A row whose column is NULL is judged by the integer its payload holds (a
+        primary-key probe, for such rows only); a point without the value in either is outside."""
+        if cond.key not in RANGED:
+            raise PgVectorUnsupportedError(f"a range filter is supported on {sorted(RANGED)} only, not '{cond.key}'")
+        column = RANGED[cond.key]
+        ends = [f">= {self.bind(int(cond.gte), 'bigint')}"] if cond.gte is not None else []
+        ends += [f"< {self.bind(int(cond.lt), 'bigint')}"] if cond.lt is not None else []
+        path = self.bind(cond.key.split("."), "text[]")
+        # CASE: only a JSON number is cast, whatever order the planner evaluates the conditions in
+        held = f"CASE WHEN jsonb_typeof(px.payload #> {path}) = 'number' THEN (px.payload #>> {path})::numeric END"
+        return (
+            f"({' AND '.join(f'{column} {end}' for end in ends)}) OR ({column} IS NULL AND EXISTS (SELECT 1 FROM retrieval.point_text px "
+            f"WHERE px.org_id = ${self.org} AND px.point_sk = p.point_sk AND {' AND '.join(f'{held} {end}' for end in ends)}))"
+        )
 
     def _count(self, key: str, bound: int) -> str:
         if key not in MEMBERSHIP:
