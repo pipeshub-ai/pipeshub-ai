@@ -59812,7 +59812,11 @@ paths:
             default: createdAt
         - name: sortOrder
           in: query
-          description: Sort direction
+          description: |
+            Accepted, and returned in the response's `filters`, but it does not
+            change the order of the page: `createdAt` keeps the stored order
+            whichever direction is asked for, and `messageType` and `content`
+            sort ascending.
           schema:
             type: string
             enum: [asc, desc]
@@ -70318,8 +70322,11 @@ paths:
         - name: sortOrder
           in: query
           description: |
-            Sort direction. `asc` sorts ascending; any other value, including
-            an unrecognised one, is read as `desc` and is not refused.
+            Accepted, and returned in the response's `filters`, where any value
+            other than `asc`, including an unrecognised one, is read as `desc`
+            and is not refused. It does not change the order of the page:
+            `createdAt` keeps the stored order whichever direction is asked
+            for, and `messageType` and `content` sort ascending.
           schema:
             type: string
             default: desc
