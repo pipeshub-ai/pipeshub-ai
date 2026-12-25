@@ -1053,11 +1053,19 @@ def _whole_read_decision(
     asks for more than one document; otherwise `_vetoed_decision`. Several titles given exactly are alike, and
     `_vetoed_decision` judges them as such."""
     target, reason = _vetoed_decision(request, records, titles)
-    exact = _exact_records(request, dict(titles or {}), mimes or {}) if records else set()
-    # The veto can hide a join (an absent second document): the request is judged against every title too.
-    if len(exact) == 1 and not {reason, _ranked_decision(request, records, titles)[1]} & _TWO_DOCUMENTS:
-        return exact.pop(), "exact_name"
-    return target, reason
+    titles = dict(titles or {})
+    exact = _exact_records(request, titles, mimes or {}) if records else set()
+    if len(exact) != 1:
+        return target, reason
+    record = exact.pop()
+    # The veto can hide a join (an absent second document): the request is judged against every title too. A join is
+    # judged on the words, whichever rule the ranking reached first ("\"HR Policy\" and the travel policy").
+    if {reason, _ranked_decision(request, records, titles)[1]} & _TWO_DOCUMENTS or any(
+        _joined(request, _visible_words(titles[record]), words)
+        for other, words in _name_matches(request, titles).items() if other != record
+    ):
+        return target, reason
+    return record, "exact_name"
 
 
 def _vetoed_decision(

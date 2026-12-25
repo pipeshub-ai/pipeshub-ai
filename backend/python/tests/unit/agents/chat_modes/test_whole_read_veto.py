@@ -155,6 +155,20 @@ def test_an_exact_name_reads_nothing_when_the_request_asks_for_two_documents(req
     assert _whole_read_target(request_text, _order("4A2B2C2D"), titles) is None
 
 
+_FOUR = {"a": "Harbourline Services Overview", "b": "Board Pack Notes.pdf", "c": "HR Policy", "d": "Travel Policy"}
+
+
+@pytest.mark.parametrize(("request_text", "titles", "order"), [
+    # The join is judged on the words, not on which rule the ranking reached first.
+    ('Summarize "HR Policy" and the travel policy', _FOUR, "4A2B2C2D"),
+    ('Summarize "HR Policy Manual" and the Harbourline overview', {**_FOUR, "c": "HR Policy Manual"}, "4A2C1B1D"),
+])
+def test_an_exact_name_joined_to_another_named_document_reads_nothing(
+    request_text: str, titles: dict[str, str], order: str,
+) -> None:
+    assert _whole_read_target(request_text, _order(order), titles) is None
+
+
 def test_titles_given_exactly_alike_are_judged_as_alike() -> None:
     titles = {"a": "HR Policy", "b": "HR Policy", "c": "Travel Policy"}
     assert _whole_read_decision('Summarize "HR Policy"', _order("6A2B1C"), titles)[1] != "exact_name"
