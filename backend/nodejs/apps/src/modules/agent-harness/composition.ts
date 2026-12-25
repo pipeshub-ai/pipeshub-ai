@@ -1978,6 +1978,15 @@ export function sharedCitations(
     : undefined;
 }
 
+/** Whether a memory reached an ended run (`ExecutionService.memoryReached`); undefined where no run service is bound. */
+export function runMemoryCheck(
+  container: Container,
+): ((orgId: string, runId: string) => Promise<boolean>) | undefined {
+  if (!container.isBound(AGENT_HARNESS_EXECUTION_SERVICE)) return undefined;
+  const runs = container.get<ExecutionService>(AGENT_HARNESS_EXECUTION_SERVICE);
+  return (orgId, runId) => runs.memoryReached(orgId, runId);
+}
+
 /**
  * The artifact check of shared conversation reads (SS0), for the routes the
  * conversation module owns. Unbound: shared reads hide every artifact.

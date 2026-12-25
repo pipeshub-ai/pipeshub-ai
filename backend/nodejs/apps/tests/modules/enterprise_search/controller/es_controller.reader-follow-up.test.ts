@@ -9,6 +9,7 @@ import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.se
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
+import { configureHeldSources } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { historyForModel, newReadable, redactConversationFor, sourcesGivenBy, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
@@ -162,10 +163,14 @@ const readAs = async (userId: string, query: Record<string, string> = {}): Promi
 const answersOf = (messages: any[]) => messages.filter((m) => m.messageType === 'bot_response')
 
 describe('a follow-up built on answers hidden from a reader, in a build whose answers carry no label', () => {
-  beforeEach(() => resetVisibility())
+  beforeEach(() => {
+    resetVisibility()
+    configureHeldSources(undefined, async () => false)
+  })
   afterEach(() => {
     sinon.restore()
     resetVisibility()
+    configureHeldSources(undefined)
   })
 
   it('stays hidden from every reader who cannot see the answers it repeats', async () => {
@@ -355,8 +360,8 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
         ] as First[]) {
           storeReads(await chat(first))
           const why = JSON.stringify(first)
-          expect(await contents(READER_C), why).to.deep.equal([ALL[0], 'hidden', 'hidden'])
-          expect(answersOf(await readAs(READER_C))[1].answerHidden, why).to.deep.equal({ redacted: true, reason: 'sources_not_known' })
+          // Nothing says here whose the memory is, so the first answer is closed too.
+          expect(await contents(READER_C), why).to.deep.equal(['hidden', 'hidden', 'hidden'])
           expect(await contents(OWNER), why).to.deep.equal(ALL)
         }
       })
@@ -505,10 +510,14 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
 })
 
 describe('the rows before a page, in a build whose answers carry no label', () => {
-  beforeEach(() => resetVisibility())
+  beforeEach(() => {
+    resetVisibility()
+    configureHeldSources(undefined, async () => false)
+  })
   afterEach(() => {
     sinon.restore()
     resetVisibility()
+    configureHeldSources(undefined)
   })
 
   const stamp = (rows: any[]) =>
@@ -566,10 +575,14 @@ describe('the rows before a page, in a build whose answers carry no label', () =
  * the rows the live test read as each reader, shaped by the per-record view (#6619's cut) and the reader check together.
  */
 describe("another person's answer a reader may see, in a build whose answers carry no label", () => {
-  beforeEach(() => resetVisibility())
+  beforeEach(() => {
+    resetVisibility()
+    configureHeldSources(undefined, async () => false)
+  })
   afterEach(() => {
     sinon.restore()
     resetVisibility()
+    configureHeldSources(undefined)
   })
 
   const RUN = 'owner-run-0001'
@@ -723,10 +736,14 @@ const answersOnlyChat = (): any[] =>
   ].map((row, i) => ({ _id: nextId(), sessionId: SESSION, orgId: ORG, seq: i + 1, createdAt: new Date(Date.UTC(2026, 10, 27, 11, i)), ...row }))
 
 describe('a chat others read, its later answers given the earlier answers only', () => {
-  beforeEach(() => resetVisibility())
+  beforeEach(() => {
+    resetVisibility()
+    configureHeldSources(undefined, async () => false)
+  })
   afterEach(() => {
     sinon.restore()
     resetVisibility()
+    configureHeldSources(undefined)
   })
 
   it('a reader sees each answer that states nothing hidden, and loses one only once it cites what they cannot open', async () => {

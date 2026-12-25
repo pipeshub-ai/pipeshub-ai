@@ -25,6 +25,7 @@ import { testCipher } from '../support/data-protection';
 import { InMemoryRecordReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-record-access';
 import { RunConversationView } from '../../../../src/modules/agent-harness/ports/conversation-reader';
 import { redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils';
+import { configureHeldSources } from '../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { FAILED_FOR_OTHERS } from '../../../../src/modules/agent-harness/projection/audiences';
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command';
@@ -996,10 +997,22 @@ describe('agent-harness projection: RunStreamService', () => {
       return String(snapshot.find((s) => s['final'] === true)!['answer']);
     };
     // These rows are the whole chat: its store holds nothing before them.
-    beforeEach(() => configureVisibility({ rowsUpTo: async () => [] }));
+    beforeEach(() => {
+      configureVisibility({ rowsUpTo: async () => [] });
+      configureHeldSources(undefined, async () => false);
+    });
     afterEach(() => {
       sinon.restore();
+      configureHeldSources(undefined);
       resetVisibility();
+    });
+
+    it('an answer whose run a memory reached is not sent to the viewer, though every source is theirs to read', async () => {
+      const world = new World('agent_quick_tool_call');
+      readable([FILE]);
+      configureHeldSources(undefined, async () => true);
+      const sink = await watch(world, conversation(world, { answer: { sourcesGiven: undefined } }));
+      expect(sink.body).to.include(NOTICE).and.not.include('You get 25 days of paid leave a year.');
     });
 
     it('withheld: no answer text, citation, step or earlier answer reaches the viewer', async () => {

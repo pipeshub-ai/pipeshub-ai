@@ -240,7 +240,7 @@ describe('a chat others read: a later turn is given the earlier answers, not wha
           expect(run.answer()?.earlierResults).to.equal(true)
           const last = (await readAs(run, BEN)).pop()
           if (shown) expect(last?.content).to.equal('It is 4.2M.')
-          else expect(last?.answerHidden).to.deep.equal({ redacted: true, reason: 'sources_not_known' })
+          else expect(last?.answerHidden).to.deep.equal({ redacted: true, reason: 'no_access' })
           expect((await readAs(run, OWNER)).pop()?.content).to.equal('It is 4.2M.')
         })
       }

@@ -6,6 +6,7 @@ import {
   namesAllItRead,
   newReadable,
   redactMessagesFor,
+  configureHeldSources,
   sourcesGivenBy,
   viewerOf,
   type Readable,
@@ -49,7 +50,7 @@ const ownerOf = (m: ViewerMessage): string | undefined =>
 const step = (toolName: string) => ({ type: 'tool_call', toolCallId: 't1', toolName, status: 'completed' })
 
 describe('an answer is judged by the sources of the answers it was given', () => {
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never))
+  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), listMessages: sinon.stub().resolves([]) } as never))
   afterEach(() => {
     setConversationRepository()
     sinon.restore()
@@ -780,6 +781,8 @@ describe('an answer is judged by the sources of the answers it was given', () =>
   })
 
   describe('a follow-up in a chat from before runs kept what they read', () => {
+    beforeEach(() => configureHeldSources(undefined, async () => false))
+    afterEach(() => configureHeldSources(undefined))
     const TEXT = { type: 'text', content: 'It is so.' }
     const SEARCH = { ...step('knowledgegraph__search'), args: '{"query":"plans"}', resultPreview: 'found' }
     const OLD = { citations: [cite('rec-1')], parts: [SEARCH, TEXT] }

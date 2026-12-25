@@ -387,6 +387,12 @@ describe('sourcesRead: what a durable run read', () => {
           transition,
         });
       expect(transcripts).to.have.length(1);
+      const [kept] = transcripts;
+      const read = kept?.kind === 'answer' ? parseSourcesRead(kept.completion.sourcesRead) : undefined;
+      expect(await service.memoryReached(run.orgId, RUN_ID), 'as its journal says later').to.equal(read?.memories === true);
+      expect(await service.memoryReached(run.orgId, 'run-of-an-ordinary-chat'), 'not a run of this service').to.equal(false);
+      const emptied = Object.assign(Object.create(service) as ExecutionService, { runEvents: async () => [] });
+      expect(await emptied.memoryReached(run.orgId, RUN_ID), 'a run whose journal is gone').to.equal(true);
       return transcripts[0]!;
     }
 
@@ -490,8 +496,7 @@ describe('sourcesRead: what a durable run read', () => {
       });
 
       it('a memory without sources adds none, in either', async () => {
-        expect((await listOf(memory()))?.recordIds ?? []).to.deep.equal([]);
-        expect((await listOf(memory()))?.complete ?? true).to.equal(true);
+        expect(await listOf(memory())).to.deep.equal({ recordIds: [], complete: true, callsCounted: true, memories: true });
         expect(await listOf(searchedFirst, memory())).to.deep.equal({ recordIds: ['rec-open'], complete: true, callsCounted: true, memories: true });
       });
     });
