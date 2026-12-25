@@ -41,9 +41,10 @@ sub netaliases { my $n = shift || {}; return { map { $_ => join(",", sort @{ ($n
 sub same { return canon($_[0]) eq canon($_[1]) }
 
 my @diff;
-# the restore steps run pg-entrypoint.sh, the image's own (pg-restore.sh gives --entrypoint to every one); a wrapper on either service
-# would not be applied to them, and what it sets (a repository path, credentials) would be missing: set it in environment: on both
-push @diff, "entrypoint (the restore runs the image's own; set what a wrapper sets in environment: on both services)"
+# the restore steps that name no entrypoint of their own run the image's, and those that do (perl, sh, pg_controldata, the server) would
+# not run a wrapper at all: a wrapper on either service would reach only some of the steps, and what it sets (a repository path,
+# credentials) would be missing from the others: set it in environment: on both
+push @diff, "entrypoint (the restore steps would not all run it; set what a wrapper sets in environment: on both services)"
   if defined $sched->{entrypoint} || defined $copy->{entrypoint};   # Compose writes an unset key as null
 
 my %keys = map { $_ => 1 } keys(%$sched), keys(%$copy);

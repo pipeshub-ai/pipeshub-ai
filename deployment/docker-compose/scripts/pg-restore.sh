@@ -59,14 +59,26 @@ grep -qx pg-backup <<<"$services" \
 
 # pg-restore-copy extends pg-backup in docker-compose.postgres-backup.yml only; a Compose file of the operator's that changes pg-backup
 # (another repository, a mounted credential) would not reach it, and the restore would read an older repository without an error. Refused
-# here, before anything is touched (exit 2), naming what differs (scripts/pg-restore-compare.pl). Needs only Docker: it runs in the image.
+# here, before anything is touched (exit 2), naming what differs (scripts/pg-restore-compare.pl). The two resolved services carry the
+# repository's credentials, so they go only to a runtime already trusted with them: the image the scheduler runs, started with no
+# network, no capability and a read-only root, and only after the host has seen that pg-restore-copy runs that same image (so the image
+# that restores is the one that compared, and no image is shown another service's secrets). Needs only Docker.
 pair="$(compose config --format json pg-backup pg-restore-copy)" || {
   echo "pg-restore: Compose cannot resolve the pg-backup and pg-restore-copy services (above); use the compose files of docker-compose.postgres-backup.yml" >&2; exit 2; }
+# `docker compose config` prints services at four spaces and their keys at six, on every release
+svc_image() { awk -v s="$1" '$0 == "    \"" s "\": {" { f = 1; next } f && /^    }/ { f = 0 }
+  f && /^      "image": "/ { sub(/^      "image": "/, ""); sub(/",?$/, ""); print; exit }' <<<"$pair"; }
+sched_image="$(svc_image pg-backup)"; copy_image="$(svc_image pg-restore-copy)"
+[ -n "$sched_image" ] && [ -n "$copy_image" ] || {
+  echo "pg-restore: the configuration check could not run (no image found for pg-backup or pg-restore-copy); nothing was restored" >&2; exit 5; }
+[ "$sched_image" = "$copy_image" ] || {
+  echo "pg-restore: pg-backup runs $sched_image but pg-restore-copy runs $copy_image; the restore must run the scheduler's image (give pg-restore-copy the same image in your Compose file); nothing was restored" >&2; exit 2; }
 # the program is read first: a missing or empty file must not become `perl -e ''`, which succeeds without comparing anything
 compare_pl="$(cat scripts/pg-restore-compare.pl)" && [ -n "$compare_pl" ] || {
   echo "pg-restore: the configuration check could not run (scripts/pg-restore-compare.pl is missing or empty); nothing was restored" >&2; exit 5; }
 rc=0
-compose run --rm --no-deps -T --entrypoint perl pg-restore-copy -e "$compare_pl" <<<"$pair" || rc=$?
+docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 \
+  --entrypoint perl "$sched_image" -e "$compare_pl" <<<"$pair" || rc=$?
 case "$rc" in
   0) ;;
   10) exit 2 ;;
@@ -117,7 +129,7 @@ compose run --rm --no-deps -T -u root --cap-add CHOWN --cap-add FOWNER -v "$volu
   -c 'chown postgres:postgres /pgbackrest-restore && chmod 0700 /pgbackrest-restore'
 # pg1-path through the environment, not the command line: pgBackRest copies command-line options into the restored restore_command, and
 # the server that replays the WAL has its data at another path (the stack's server at /var/lib/postgresql/data)
-compose run --rm --no-deps -T -v "$volume:/pgbackrest-restore" -e PGBACKREST_PG1_PATH=/pgbackrest-restore --entrypoint pg-entrypoint.sh pg-restore-copy "${restore[@]}"
+compose run --rm --no-deps -T -v "$volume:/pgbackrest-restore" -e PGBACKREST_PG1_PATH=/pgbackrest-restore pg-restore-copy "${restore[@]}"
 trap - EXIT   # from here on the copy stays, to inspect
 
 if [ "$in_place" = 1 ]; then

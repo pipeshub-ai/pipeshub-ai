@@ -29,9 +29,13 @@ check "pg-restore.sh starts the copy in one service" "$(wc -w <<<"$svc" | tr -d 
 # every `compose run` (one per physical command, wherever on its line it starts: a function body included) names pg-restore-copy and
 # never pg-backup
 runs="$(grep -oE '(^|[^a-z_-])(compose|dc)( +-[^ ]+( +[^-][^ ]*)?)* +run +[^;|<)]*' <<<"$joined" || true)"
-check "pg-restore.sh runs 6 one-offs" "$(grep -c . <<<"$runs")" 6
+check "pg-restore.sh runs 5 one-offs through compose" "$(grep -c . <<<"$runs")" 5
+check "the comparison runs in the scheduler's image, with no network" \
+  "$(grep -c 'docker run --rm -i --network none .*--entrypoint perl "\$sched_image"' <<<"$joined")" 1
+check "the restore step keeps the image's own entrypoint (an image may prepare the repository's configuration in it)" \
+  "$(grep -c -- '--entrypoint pg-entrypoint.sh' <<<"$joined")" 0
 check "each of them is in the copy's service, none in the scheduler's" \
-  "$(grep -cE ' pg-restore-copy( |$)' <<<"$runs") $(grep -cE ' pg-backup( |$)' <<<"$runs" || true)" "6 0"
+  "$(grep -cE ' pg-restore-copy( |$)' <<<"$runs") $(grep -cE ' pg-backup( |$)' <<<"$runs" || true)" "5 0"
 
 pw() { head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 { for v in PG_ADMIN_PASSWORD PG_NODE_PASSWORD PG_CONNECTORS_PASSWORD PG_INDEXING_PASSWORD PG_QUERY_PASSWORD PG_JOBS_PASSWORD PG_MIGRATE_PASSWORD PG_BACKUP_PASSWORD PG_KV_PASSWORD; do echo "$v=$(pw)"; done
@@ -60,7 +64,7 @@ for p in '*' "$all_profiles"; do
     "$($DOCKER ps -aq --filter "label=com.docker.compose.project=$proj" --filter label=com.docker.compose.service=pg-restore-copy | wc -l | tr -d ' ')" 0
 done
 
-dc up -d --no-deps --no-build pg-backup >/dev/null 2>&1 || { echo "FAIL: pg-backup did not start"; dc up -d --no-deps --no-build pg-backup 2>&1 | tail -5; exit 1; }
+dc up -d --no-deps --no-build pg-backup >"$work/up1.log" 2>&1 || { cat "$work/up1.log"; echo "FAIL: pg-backup did not start"; dc up -d --no-deps --no-build pg-backup 2>&1 | tail -5; exit 1; }
 sched="$(dc ps -q pg-backup)"
 bk() { $DOCKER exec -i "$sched" "$@"; }
 hold=/var/run/postgresql/pgbackrest-gap-hold.d
@@ -166,11 +170,21 @@ rc=0; "$work/tree/dc/scripts/pg-restore.sh" latest --into "$ovr" > "$work/r.log"
 check "a missing comparison program exits 5 before anything is restored" \
   "$rc $(grep -c 'configuration check could not run' "$work/r.log") $(grep -c '^pg-restore: restoring' "$work/r.log") $($DOCKER volume ls -q --filter "name=^$ovr\$" | wc -l | tr -d ' ')" "5 1 0 0"
 
-# a check that cannot run says so, with its own exit code, and restores nothing
-printf 'services:\n  pg-restore-copy:\n    environment:\n      - PERL5OPT=-MNo::Such::Module\n' > "$work/noperl.yml"
+# The comparison sees both services' credentials, so it runs only in the scheduler's image, and only after the host has seen that
+# pg-restore-copy runs that image. An image that is not the scheduler's is never started (here it does not even exist: the old code
+# started the comparison in pg-restore-copy's image and could not run)
+printf 'services:\n  pg-restore-copy:\n    image: no-such.invalid/pg-restore-copy:1\n' > "$work/img.yml"
+rc="$(COMPOSE_FILE="$COMPOSE_FILE:$work/img.yml" restore env)"
+check "pg-restore-copy on another image is refused by the host, before any image is started" \
+  "$rc $(grep -c 'pg-restore-copy runs no-such.invalid/pg-restore-copy:1' "$work/r.log") $(grep -c 'could not run' "$work/r.log")" "2 1 0"
+printf 'services:\n  pg-backup:\n    image: no-such.invalid/pg-backup:1\n' > "$work/img.yml"
+rc="$(COMPOSE_FILE="$COMPOSE_FILE:$work/img.yml" restore env)"
+check "the same for a scheduler-only image override" "$rc $(grep -c 'pg-backup runs no-such.invalid/pg-backup:1' "$work/r.log")" "2 1"
+# a check that cannot run says so, with its own exit code, and restores nothing: both services on an image without perl
+printf 'services:\n  pg-backup:\n    image: busybox:stable\n  pg-restore-copy:\n    image: busybox:stable\n' > "$work/noperl.yml"
 rc="$(COMPOSE_FILE="$COMPOSE_FILE:$work/noperl.yml" restore env)"
-check "a check that cannot run exits 5 with its cause and creates nothing" \
-  "$rc $(grep -c "configuration check could not run" "$work/r.log") $(grep -c "Can't locate No/Such/Module.pm" "$work/r.log") $($DOCKER volume ls -q --filter "name=^$ovr\$" | wc -l | tr -d ' ')" "5 1 1 0"
+check "a check that cannot run exits 5 with its message and creates nothing" \
+  "$rc $(grep -c "configuration check could not run" "$work/r.log") $($DOCKER volume ls -q --filter "name=^$ovr\$" | wc -l | tr -d ' ')" "5 1 0"
 $DOCKER volume rm "$ovr" >/dev/null 2>&1 || true
 
 # install.sh --stop and --uninstall, as it runs them (down with every installer profile): a copy that is up goes with the stack, the
