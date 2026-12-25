@@ -4,8 +4,10 @@ A re-upsert of N typed records (Jira tickets: a record and its type row each) wi
 ``MAX_RATIO`` times as long as with it off, with and without a caller transaction. The bump was once a request per record on
 ArangoDB and a nested update per type row on PostgreSQL, which made the cost grow faster than the batch.
 
-Each side is timed ``ROUNDS`` times, alternating, and the fastest of each is compared, so a busy host slows both alike. Run
-on a quiet host before the release that turns the switch on.
+Each side is timed ``ROUNDS`` times, alternating, and the fastest of each is compared, so a busy host slows both alike. Every
+off round must leave each record's ``attrRev`` where it was and every on round must move it by one; otherwise the ratio
+compares two runs of the same work and passes whatever the bump costs. Run on a quiet host before the release that turns the
+switch on.
 
 Environment: NEO4J_IT_URI/NEO4J_IT_PASSWORD, ARANGO_IT_URL/ARANGO_IT_PASSWORD, PG_CORE_URL (scripts/prepare_pg_test_db.sh).
 """
@@ -50,6 +52,12 @@ async def _upsert_seconds(provider: object, org: str, keys: list[str], *, caller
     return time.perf_counter() - started
 
 
+async def _revs(provider: object, org: str) -> dict[str, object]:
+    """Each of ``org``'s records' ``attrRev``, read outside the timed upserts."""
+    nodes = await provider.get_nodes_by_filters(CollectionNames.RECORDS.value, {"orgId": org}, raise_on_error=True)
+    return {n["_key"]: n.get("attrRev") for n in nodes}
+
+
 async def _arango_computed_values(provider: object, *, put: list | None = None) -> list:
     """The records collection's computed values; with ``put``, set them first. Outside the timed upserts: a properties change
     takes the collection's exclusive lock."""
@@ -88,7 +96,12 @@ async def test_the_switch_costs_the_batch_upsert_at_most_the_ratio(
             for i in range(ROUNDS):
                 for switch in (False, True):
                     await _switch(provider, backend, switch, monkeypatch, original)
+                    before = await _revs(provider, org)
                     times[switch].append(await _upsert_seconds(provider, org, keys, caller_txn=caller_txn, name=f"n{i}{switch}"))
+                    after = await _revs(provider, org)
+                    assert sorted(before) == sorted(after) == sorted(keys)
+                    moved = {k: (before[k], after[k]) for k in keys if after[k] != (before[k] + 1 if switch else before[k])}
+                    assert not moved, f"{backend} switch={switch}: attrRev (before, after) {list(moved.items())[:3]}"
         finally:
             if backend == "arango":
                 await _arango_computed_values(provider, put=original)

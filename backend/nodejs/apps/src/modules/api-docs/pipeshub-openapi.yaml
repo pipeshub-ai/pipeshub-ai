@@ -19311,7 +19311,8 @@ components:
       additionalProperties: false
       description: |
         Immediate POST `/search` response: persisted search id plus the raw retrieval payload.
-        `searchId` is absent when the request set `saveHistory` to `false`.
+        `searchId` is absent when the request set `saveHistory` to `false`, and when the answer has no
+        `searchResults` and `storageIncomplete` is `true` (records matched by name only): that answer is not saved.
         SDK-oriented modeling: named fields only at this level; dynamic-key maps inside `searchResponse` use
         `additionalProperties` with a `$ref` (e.g. `virtual_to_record_map`) rather than boolean `additionalProperties: true`,
         so generated clients retain typed values where possible.
@@ -19321,7 +19322,7 @@ components:
         searchId:
           type: string
           format: objectId
-          description: The saved search, for `GET /search/{searchId}`. Absent when `saveHistory` is `false`.
+          description: The saved search, for `GET /search/{searchId}`. Absent when `saveHistory` is `false`, and when the answer has no `searchResults` and `storageIncomplete` is `true` (it is not saved, so it is never read back later as a search that matched nothing).
         searchResponse:
           $ref: '#/components/schemas/SemanticSearchAiResponse'
     PersistedSemanticSearchBoundingBox:
@@ -65012,7 +65013,11 @@ paths:
         with ranked matches, each carrying a relevance score and the
         source document's metadata. Past searches can be retrieved via
         `GET /search`. With `saveHistory: false` nothing is saved and
-        there is no `searchId`.
+        there is no `searchId`. Nothing is saved either when the answer has
+        no `searchResults` and `storageIncomplete` is `true` (records matched
+        by name only, in `unindexedMatches`): a saved search keeps neither the
+        flag nor those matches, so it would read back later as a search that
+        matched nothing.
 
         **Scopes:** an OAuth token needs `semantic:read` or `semantic:write`; either one is enough, so
         the requirement below names the smaller one.
