@@ -150,6 +150,7 @@ export function createCitationBackfillTask(
         result.skipped = page.length - result.processed;
         if (page.length < BACKFILL_PAGE) {
           // Epoch ms UTC, as every stored time.
+          // secret-writes: not a configuration key (the time an org's backfill was done, never a secret)
           if (!ctx.task.dryRun) await kv.set(doneKey(orgId), ctx.now.getTime());
           return nextOrg();
         }
