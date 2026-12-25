@@ -1107,10 +1107,10 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
 
   saved_env docker-compose.https.yml
   out="$(run "$work/docker-compose.https.yml" --yes --print-env-only)"
-  check_exact "an absolute path of a saved file is the same file" "$(printf '%s' "$out" | grep -E 'docker compose .*-f' | head -1 | grep -o 'docker-compose.https.yml' | wc -l | tr -d ' ')" "1"
+  check_exact "an absolute path of a saved file is the same file" "$(printf '%s' "$out" | awk '/docker compose .*-f/ && !seen++' | grep -o 'docker-compose.https.yml' | wc -l | tr -d ' ')" "1"
   saved_env "$work/docker-compose.https.yml"
   out="$(run docker-compose.https.yml --yes --print-env-only)"
-  check_exact "and a relative path of a saved absolute one" "$(printf '%s' "$out" | grep -E 'docker compose .*-f' | head -1 | grep -o 'docker-compose.https.yml' | wc -l | tr -d ' ')" "1"
+  check_exact "and a relative path of a saved absolute one" "$(printf '%s' "$out" | awk '/docker compose .*-f/ && !seen++' | grep -o 'docker-compose.https.yml' | wc -l | tr -d ' ')" "1"
 
   saved_env docker-compose.gone.yml
   status=0; out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES bash ./install.sh --upgrade --yes --print-env-only 2>&1)" || status=$?
