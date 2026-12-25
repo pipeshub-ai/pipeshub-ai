@@ -628,14 +628,15 @@ class TestEveryRecordAnswerIsReadyFirst:
 
     def test_no_route_serializes_a_record_without_awaiting_the_reader(self) -> None:
         import ast
-        from pathlib import Path
 
-        app_root = Path(__file__).resolve().parents[3] / "app"
-        owner = app_root / "services" / "graph_db" / "common" / "utils.py"
+        from tests.support.app_tree import APP, may_contain_name, sources
+
+        owner = APP / "services" / "graph_db" / "common" / "utils.py"
+        # the rule is on a called name, so a file that cannot spell ``api_record`` holds no call
         callers = [
-            f"{path.relative_to(app_root)}:{node.lineno}"
-            for path in app_root.rglob("*.py") if path != owner
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig")))
+            f"{path.relative_to(APP)}:{node.lineno}"
+            for path, text in sources() if path != owner and may_contain_name(text, "api_record")
+            for node in ast.walk(ast.parse(text))
             if isinstance(node, ast.Call)
             and getattr(node.func, "id", getattr(node.func, "attr", None)) in ("api_record", "api_records")
         ]
