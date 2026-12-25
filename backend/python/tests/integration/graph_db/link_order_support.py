@@ -339,24 +339,30 @@ async def case_state_removal_races_a_save_that_recreates_it(store: LinkStore) ->
     t_mat = await store.begin()
     removed = await store.graph.materialise_links(store.org_id, dict(_holders(work)), transaction=t_mat)
     assert removed["removed"] == 1 and removed["cleared"] == 1, removed
-    # The save's reference write is where it meets the open materialise: the commit below runs once the save has
-    # started that write, so the two overlap, instead of after a guessed delay that a slow save outlasts.
-    reached = asyncio.Event()
-    write_refs = store.graph.replace_record_refs
-
-    async def noting(*args: object, **kwargs: object) -> list[str]:
-        reached.set()
-        return await write_refs(*args, **kwargs)
-
-    store.graph.replace_record_refs = noting
-    try:
-        save = asyncio.create_task(store.save("issue-1", f"{SITE}/browse/PA-1", [WIKI_PASTED], phase2=False))
-        await asyncio.wait_for(reached.wait(), 60)
-        assert not save.done()
+    # The save is started while the materialise is open and given time to reach its first write that meets it. Where
+    # that is differs by store (Neo4j's record upsert waits on the holder node the materialise wrote; PostgreSQL's
+    # reference write waits on the state row), so the case waits on the save's progress, not on one call.
+    t_save = await store.begin()
+    pending = asyncio.ensure_future(
+        store.write("issue-1", f"{SITE}/browse/PA-1", [WIKI_PASTED], txn=t_save))
+    await asyncio.wait([pending], timeout=WAIT_FOR_A_LOCK_S)
+    if pending.done() and pending.exception() is None:
+        # A store that let the save through: the materialise commits last, the worse order for the save.
+        await store.graph.commit_transaction(t_save)
         await store.graph.commit_transaction(t_mat)
-    finally:
-        del store.graph.replace_record_refs
-    added = await asyncio.wait_for(save, 60)
+        added = pending.result()
+    else:
+        # Still waiting on the materialise's lock, or refused as a write conflict: either way the save lands after it.
+        await store.graph.commit_transaction(t_mat)
+        try:
+            added = await asyncio.wait_for(pending, 60)
+            await store.graph.commit_transaction(t_save)
+        except Exception as exc:
+            with contextlib.suppress(Exception):
+                await store.graph.rollback_transaction(t_save)
+            if not store.transient(exc):
+                raise
+            added = await store.save("issue-1", f"{SITE}/browse/PA-1", [WIKI_PASTED], phase2=False)
     assert added.holders, work
     await store.runner.run(added, trigger="save")
     assert await store.links() == {("issue-1", "page-1")}
@@ -434,6 +440,41 @@ async def case_every_form_of_a_page_address_joins(store: LinkStore) -> None:
     assert ("t-titled", "bare-page") in await store.links()
     await store.reconcile()
     assert await store.owed() == ([], [])
+
+
+async def case_short_links_of_a_root_or_custom_context_join(store: LinkStore) -> None:
+    """A Data Center site served at the root, or under a context path of its own, writes a page's short link at
+    ``<site><context>/x/TINY``: a ticket pasting it joins the page, saved before or after it. A ``/x/`` address on
+    another site joins nothing."""
+    root, custom = "https://wiki.corp.example", "https://h.example/docs"
+    await store.save("t-root", f"{SITE}/browse/PG-1", [f"{root}/x/{_tiny(12345)}"])
+    await store.save("root-page", f"{root}/spaces/OPS/pages/12345")
+    await store.save("custom-page", f"{custom}/spaces/OPS/pages/12345")
+    await store.save("t-custom", f"{SITE}/browse/PG-2", [f"{custom}/x/{_tiny(12345)}"])
+    await store.save("t-other", f"{SITE}/browse/PG-3", ["https://example.com/x/status"])
+    await store.reconcile()
+    assert await store.links() == {("t-root", "root-page"), ("t-custom", "custom-page")}
+    assert await store.owed() == ([], [])
+
+
+async def case_a_stale_copy_keeps_the_newer_link_digest(store: LinkStore) -> None:
+    """A writer that read a record, then upserts it after a newer save committed new link facts (a MIME repair, say),
+    leaves the stored digests alone: an upsert that omits a field keeps it, on every store."""
+    a, b = f"{SITE}/wiki/spaces/ENG/pages/61/A", f"{SITE}/wiki/spaces/ENG/pages/62/B"
+    await store.save("page", f"{SITE}/browse/PS-1", [a])
+    first = await store.stored("page")
+    stale = Record.from_arango_base_record(first)
+    await store.save("page", f"{SITE}/browse/PS-1", [a, b])
+    second = (await store.stored("page"))["linkRefsDigest"]
+    assert second and second != first["linkRefsDigest"]
+
+    stale.mime_type = "text/plain"
+    await store.graph.batch_upsert_records([stale])
+
+    stored = await store.stored("page")
+    assert stored["mimeType"] == "text/plain"
+    assert stored["linkRefsDigest"] == second
+    assert stored["linkKeysDigest"] == first["linkKeysDigest"]
 
 
 async def case_concurrent_worlds(make_store: Callable[[], Awaitable[LinkStore]]) -> None:

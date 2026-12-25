@@ -20,6 +20,7 @@ from app.connectors.core.base.data_processor.record_links import (
     MAX_LINKED_URLS,
     read_address,
 )
+from app.connectors.core.interfaces.connector.addresses import address_parts
 from app.connectors.core.registry.address_families import REGISTRY
 from app.models.entities import RecordType, RelatedExternalRecord
 
@@ -200,9 +201,27 @@ def keys_at(
             _, generic = read_address(weburl, generic_only=True)
             if generic is not None:
                 add(GENERIC_FAMILY, generic.url)
+        for served in scheme.also_served_at(target):
+            if (alias := _generic_alias(served)) is not None:
+                add(GENERIC_FAMILY, alias)
         if scheme.bare_key is not None and (issue := scheme.bare_key.key_at(target.url)) and origin:
             add(scheme.family, _bare_payload(issue), origin)
     return RecordKeys(tuple(sorted(found.values())), dependent, origin)
+
+
+def _generic_alias(address: str) -> str | None:
+    """The generic key payload of an address a record publishes, or None when the generic reading would lose part of
+    it: a reader that folded path case would make ``/x/OT`` and ``/x/ot`` one key, joining another page."""
+    # A scheme that reads it keys a paste of it under its own family: the generic key would meet nothing.
+    if read_address(address)[0] is not None:
+        return None
+    _, generic = read_address(address, generic_only=True)
+    if generic is None:
+        return None
+    published, read = address_parts(address), address_parts(generic.url)
+    if published is None or read is None or read.path != published.path.rstrip("/"):
+        return None
+    return generic.url
 
 
 def keys_digest(keys: RecordKeys) -> str:

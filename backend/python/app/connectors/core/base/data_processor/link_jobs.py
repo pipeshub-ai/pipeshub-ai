@@ -17,6 +17,7 @@ for the whole deployment. Never on the save path; never reads through the query 
 from __future__ import annotations
 
 import asyncio
+import bisect
 import contextlib
 import time
 import uuid
@@ -134,6 +135,8 @@ class LinkReconciler:
         # A real transaction for one backfill page: its facts and digests commit together.
         self.transaction = transaction
         self.runner = LinkRunner(provider, logger, clock=monotonic)
+        # The org the last tick's backfill stopped in: the next tick starts after it.
+        self._backfill_last_org: str | None = None
 
     async def holder_lane(self, *, grace_ms: int = LINK_WORK_GRACE_MS, deadline: float | None = None) -> int:
         now = self.clock_ms()
@@ -250,9 +253,10 @@ class LinkReconciler:
             backfilled = 0
             # The page budget is the tick's, shared by every org.
             pages_left = LINK_BACKFILL_PAGES_PER_TICK
-            for org_id in await orgs():
+            for org_id in self._backfill_order(await orgs()):
                 if pages_left <= 0 or self.monotonic() >= deadline:
                     break
+                self._backfill_last_org = org_id
                 try:
                     with for_org(org_id, job="link_backfill"):
                         step = await self.backfill_org(org_id, pages=pages_left)
@@ -266,6 +270,13 @@ class LinkReconciler:
                 backfilled += step.done
             out["backfilled"] = backfilled
         return out
+
+    def _backfill_order(self, orgs: list[str]) -> list[str]:
+        """Every org once, in id order, from the one after where the last tick stopped: an org whose backlog fills
+        each tick's budget does not hold back the orgs after it."""
+        ids = sorted(set(orgs))
+        start = bisect.bisect_right(ids, self._backfill_last_org) if self._backfill_last_org is not None else 0
+        return ids[start:] + ids[:start]
 
 
 class _Direct:

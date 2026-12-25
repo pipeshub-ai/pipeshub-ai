@@ -32,7 +32,7 @@ from app.connectors.core.base.data_processor.record_refs import (
     references_of,
     refs_digest,
 )
-from app.models.entities import RecordType
+from app.models.entities import Record, RecordType
 from app.services.graph_db.common.link_marks import OwedLinkHolder, OwedLinkKey
 from tests.unit.connectors.core.links.link_world import (
     ORG,
@@ -63,6 +63,20 @@ def _stored(spec: Spec, keys_digest_: str | None, refs_digest_: str | None = Non
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Phase 1
+
+
+def test_a_record_read_from_the_store_writes_back_no_link_digest() -> None:
+    """A read-then-upsert caller (a MIME repair, say) must not put back the digests it read: a save that committed new
+    link facts in between would keep its facts under the older digest, and a later save computing that digest again
+    would skip the fact write."""
+    row = {**_page().record().to_arango_base_record(), "linkKeysDigest": "keys-1", "linkRefsDigest": "refs-1"}
+    read = Record.from_arango_base_record(row)
+    assert (read.link_keys_digest, read.link_refs_digest) == ("keys-1", "refs-1")
+
+    written = read.to_arango_base_record()
+
+    assert "linkKeysDigest" not in written
+    assert "linkRefsDigest" not in written
 
 
 def test_a_later_save_that_puts_the_stored_facts_back_drops_the_queued_write() -> None:
@@ -240,6 +254,22 @@ async def test_the_backfill_reads_at_most_the_ticks_pages_across_all_orgs() -> N
     assert len(store.read) == link_jobs.LINK_BACKFILL_PAGES_PER_TICK
     assert set(store.read) == {"org-1"}
     assert LINK_BACKFILL_PAGE == len(await store.link_backfill_page("x", None, LINK_BACKFILL_PAGE))
+
+
+async def test_an_org_with_a_long_backfill_does_not_hold_the_others_back() -> None:
+    """Each tick starts at the org after the one the last tick stopped in, so an org that fills every tick's budget
+    takes its turn with the others instead of before them."""
+    store = _Pages()
+    reconciler = LinkReconciler(store, _Quiet(), clock_ms=lambda: 1)  # type: ignore[arg-type]
+
+    async def orgs() -> list[str]:
+        return ["org-3", "org-1", "org-2"]
+
+    for _ in range(4):
+        await reconciler.tick(orgs)
+
+    per_tick = link_jobs.LINK_BACKFILL_PAGES_PER_TICK
+    assert store.read[::per_tick] == ["org-1", "org-2", "org-3", "org-1"]
 
 
 # ---------------------------------------------------------------------------------------------------------------------

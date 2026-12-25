@@ -99,3 +99,74 @@ def test_an_address_that_names_no_page_is_not_read_as_one(address: str) -> None:
     parts = address_parts(address)
     assert parts is not None
     assert ConfluenceScheme().parse(parts) is None
+
+
+# A Data Center site served at the root, or under a context path of its own, writes its short links at
+# ``<site><context>/x/TINY``. The URL alone cannot tell that from another site's ``/x/`` path, so the scheme does not
+# read it: a paste of it is a generic address. The page publishes that address as one more key, so the two meet.
+ROOT_SITE = "https://wiki.corp.example"
+CUSTOM_SITE = "https://h.example"
+
+
+def _keys(url: str) -> set[str]:
+    return {k.key for k in keys_of(ORG, _page(url)).keys}
+
+
+@pytest.mark.parametrize(("stored", "short"), [
+    (f"{ROOT_SITE}/spaces/OPS/pages/12345", f"{ROOT_SITE}/x/OT"),
+    (f"{ROOT_SITE}/spaces/OPS/pages/12345/Runbook", f"{ROOT_SITE}/x/OT/"),
+    (f"{CUSTOM_SITE}/docs/spaces/OPS/pages/12345", f"{CUSTOM_SITE}/docs/x/OT"),
+    (f"{CUSTOM_SITE}/docs/pages/viewpage.action?pageId=12345", f"{CUSTOM_SITE}/docs/x/OT"),
+], ids=["root context", "root context, titled page, pasted with a slash", "custom context", "custom context, viewpage"])
+def test_a_page_on_a_root_or_custom_context_is_found_by_its_short_link(stored: str, short: str) -> None:
+    assert _tiny(12345) == "OT"
+
+    assert _reference(short) in _keys(stored)
+
+
+def test_a_short_link_on_another_site_names_no_page() -> None:
+    reference = _reference("https://example.com/x/status")
+
+    assert all(reference not in _keys(url) for url in (
+        f"{ROOT_SITE}/spaces/OPS/pages/12345", f"{CUSTOM_SITE}/docs/spaces/OPS/pages/12345", STORED,
+        "https://example.com/spaces/OPS/pages/12345",
+    ))
+
+
+def test_a_short_link_keeps_its_case() -> None:
+    upper, lower = _reference(f"{ROOT_SITE}/x/OT"), _reference(f"{ROOT_SITE}/x/ot")
+
+    assert upper != lower
+    assert lower not in _keys(f"{ROOT_SITE}/spaces/OPS/pages/12345")
+
+
+def test_a_cloud_page_gains_no_key() -> None:
+    assert ConfluenceScheme().also_served_at(ConfluenceScheme().parse(address_parts(STORED))) == ()
+    assert len(_keys(STORED)) == 1
+    assert len(_keys("https://wiki.corp.example/confluence/spaces/OPS/pages/12345")) == 1
+
+
+@pytest.mark.parametrize("page_id", [1, 9, 64, 4096, 12345, 7340036, 2_147_483_647, 98_765_432_101,
+                                     *(7 ** n for n in range(1, 22)), *(2 ** n for n in range(1, 63))])
+def test_the_short_link_a_page_publishes_is_the_one_its_site_writes(page_id: int) -> None:
+    [served] = ConfluenceScheme().also_served_at(
+        ConfluenceScheme().parse(address_parts(f"{ROOT_SITE}/spaces/OPS/pages/{page_id}")))
+
+    assert served == f"{ROOT_SITE}/x/{_tiny(page_id)}"
+    assert tiny_page_id(_tiny(page_id)) == str(page_id)
+
+
+def test_a_reader_that_folds_path_case_adds_no_short_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.core.base.data_processor import record_refs
+
+    real = record_refs.read_address
+
+    def folding(url: str, *, generic_only: bool = False):  # noqa: ANN202
+        scheme, target = real(url, generic_only=generic_only)
+        if generic_only and target is not None:
+            return scheme, type(target)(target.url.lower(), target.candidates, target.record_type)
+        return scheme, target
+
+    monkeypatch.setattr(record_refs, "read_address", folding)
+
+    assert len(_keys(f"{ROOT_SITE}/spaces/OPS/pages/12345")) == 1

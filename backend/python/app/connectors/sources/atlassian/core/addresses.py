@@ -108,6 +108,12 @@ def tiny_page_id(tiny: str) -> str | None:
     return page_id if _PAGE_ID.fullmatch(page_id) else None
 
 
+def tiny_of(page_id: str) -> str:
+    """The short link (``/x/TINY``) of a page id, as its site writes it: the inverse of :func:`tiny_page_id`."""
+    raw = base64.b64encode(int(page_id).to_bytes(8, "little")).decode()
+    return raw.rstrip("=").rstrip("A").replace("/", "-").replace("+", "_")
+
+
 def _page(parts: AddressParts) -> tuple[str, str, str | None] | None:
     """``(context path, page id, canonical path)`` of a Confluence page address; the canonical path is None for a
     form that names no space."""
@@ -152,3 +158,15 @@ class ConfluenceScheme(AddressScheme):
         if page is None:
             return target.url
         return _PAGE_IDENTITY.format(base=f"{parts.origin}{page[0]}", page_id=page[1])
+
+    def also_served_at(self, target: LinkTarget) -> tuple[str, ...]:
+        """The page's short link on a site served at the root or under a context path other than ``/wiki`` and
+        ``/confluence``: this scheme reads only those, so the page publishes the short link it has elsewhere."""
+        parts = address_parts(target.url)
+        page = _page(parts) if parts is not None else None
+        if page is None:
+            return ()
+        short = f"{page[0]}/x/{tiny_of(page[1])}"
+        if _CONFLUENCE_TINY.match(short):
+            return ()
+        return (f"{parts.origin}{short}",)

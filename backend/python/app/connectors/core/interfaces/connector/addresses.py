@@ -132,6 +132,12 @@ class AddressScheme:
         identity are one record. A scheme whose site serves one record at several addresses overrides it."""
         return target.url
 
+    def also_served_at(self, target: LinkTarget) -> tuple[str, ...]:
+        """More addresses the record at ``target`` is served at that this scheme cannot read back from the address
+        alone (another site may use the same shape for something else). A paste of one is a generic address, so the
+        record also lives at the generic key of each."""
+        return ()
+
     def linking_forms(self, target: LinkTarget) -> tuple[str, ...]:
         """More forms a link to ``target`` may have been stored under before link
         records kept the canonical form (a pull request's tab, say)."""

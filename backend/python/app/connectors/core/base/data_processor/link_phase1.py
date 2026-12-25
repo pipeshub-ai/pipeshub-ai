@@ -73,6 +73,7 @@ def prepare_record_links(record: Record, existing: Record | None, *, reads_links
     stored_keys = existing.link_keys_digest if existing is not None else None
     stored_refs = existing.link_refs_digest if existing is not None else None
     record.link_keys_digest = record.link_refs_digest = None
+    record.mark_link_digests_written()
     facts = _PENDING_LINK_FACTS.get()
     if facts is None:
         return

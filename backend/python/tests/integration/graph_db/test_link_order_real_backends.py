@@ -133,5 +133,13 @@ async def test_every_form_of_a_page_address_joins_the_page(make_store) -> None:
     await cases.case_every_form_of_a_page_address_joins(await make_store())
 
 
+async def test_a_short_link_of_a_root_or_custom_context_site_joins_the_page(make_store) -> None:
+    await cases.case_short_links_of_a_root_or_custom_context_join(await make_store())
+
+
+async def test_a_stale_copy_upserted_after_a_newer_save_keeps_its_link_digest(make_store) -> None:
+    await cases.case_a_stale_copy_keeps_the_newer_link_digest(await make_store())
+
+
 async def test_two_hundred_overlapping_worlds_all_join(make_store) -> None:
     await cases.case_concurrent_worlds(make_store)

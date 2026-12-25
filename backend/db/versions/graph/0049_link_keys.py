@@ -30,8 +30,9 @@ def upgrade():
 
 
 def downgrade():
-    for name in FUNCTIONS:
-        op.execute(f"DROP FUNCTION IF EXISTS graph.{name}(jsonb, int)")
+    # Literal statements: every name is this file's own (``FUNCTIONS``, ``ONLINE_INDEXES``; a unit test pins that each is dropped).
+    op.execute("DROP FUNCTION IF EXISTS graph.system_owed_link_states(jsonb, int)")
+    op.execute("DROP FUNCTION IF EXISTS graph.system_owed_link_keys(jsonb, int)")
     op.execute("DELETE FROM kernel.function_registry WHERE proc::oid NOT IN (SELECT oid FROM pg_proc)")
-    for ix in ONLINE_INDEXES:
-        op.execute(f"DROP INDEX IF EXISTS graph.{ix['name']}")
+    op.execute("DROP INDEX IF EXISTS graph.nodes_link_state_owed")
+    op.execute("DROP INDEX IF EXISTS graph.nodes_link_key_owed")
