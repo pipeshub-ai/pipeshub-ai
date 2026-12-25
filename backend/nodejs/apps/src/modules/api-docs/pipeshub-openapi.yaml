@@ -22910,8 +22910,9 @@ components:
       additionalProperties: false
       description: |
         Message pagination returned inside the `conversation` object. The
-        handler paginates backwards from the end of the stored message array,
-        then sorts the selected page in memory before serialization.
+        handler paginates backwards from the end of the stored message array.
+        The selected page keeps the stored order, unless `sortBy` names
+        `messageType` or `content`, which sorts the page by that field.
       required:
         - page
         - limit
@@ -59787,8 +59788,9 @@ paths:
 
         - `page`: Page number (default: 1)
         - `limit`: Messages per page (default: 20)
-        - `sortBy`: Sort field (default: createdAt)
-        - `sortOrder`: 'asc' or 'desc' (default: desc)
+        - `sortBy`: `createdAt` (default) keeps the order the messages are
+          stored in; `messageType` or `content` sorts the page by that field
+        - `sortOrder`: accepted, but it does not reorder the page
 
         **Access Control:**
 
@@ -59830,14 +59832,24 @@ paths:
             default: 20
         - name: sortBy
           in: query
-          description: Field to sort messages by
+          description: |
+            How the page's messages are ordered. `createdAt`, the default,
+            keeps the order the messages are stored in, which is the order of
+            the conversation. Their timestamps are not compared: in a private
+            copy of a shared chat, the stand-in for another person's turn
+            carries the time of the copy. `messageType` and `content` sort
+            the page by that field.
           schema:
             type: string
             enum: [createdAt, messageType, content]
             default: createdAt
         - name: sortOrder
           in: query
-          description: Sort direction
+          description: |
+            Accepted, and returned in the response's `filters`, but it does not
+            change the order of the page: `createdAt` keeps the stored order
+            whichever direction is asked for, and `messageType` and `content`
+            sort ascending.
           schema:
             type: string
             enum: [asc, desc]
@@ -59981,7 +59993,9 @@ paths:
                         $ref: '#/components/schemas/ConversationScheduleOrigin'
                       messages:
                         type: array
-                        description: Page of messages, sliced by `pagination` and ordered by `sortingMessages`
+                        description: |
+                          Page of messages, sliced by `pagination`. In the order they are
+                          stored, unless `sortBy` names `messageType` or `content`.
                         items:
                           type: object
                           additionalProperties: false
@@ -70282,7 +70296,7 @@ paths:
         - Agents
       summary: Get agent conversation by ID
       description: |
-        Returns the conversation with paginated/sorted messages and filter metadata.
+        Returns the conversation with one page of its messages and filter metadata.
 
         **Message Pagination:**
 
@@ -70329,7 +70343,13 @@ paths:
             default: 20
         - name: sortBy
           in: query
-          description: Field to sort messages by
+          description: |
+            How the page's messages are ordered. `createdAt`, the default,
+            keeps the order the messages are stored in, which is the order of
+            the conversation. Their timestamps are not compared: in a private
+            copy of a shared chat, the stand-in for another person's turn
+            carries the time of the copy. `messageType` and `content` sort
+            the page by that field.
           schema:
             type: string
             enum: [createdAt, messageType, content]
@@ -70337,8 +70357,11 @@ paths:
         - name: sortOrder
           in: query
           description: |
-            Sort direction. `asc` sorts ascending; any other value, including
-            an unrecognised one, is read as `desc` and is not refused.
+            Accepted, and returned in the response's `filters`, where any value
+            other than `asc`, including an unrecognised one, is read as `desc`
+            and is not refused. It does not change the order of the page:
+            `createdAt` keeps the stored order whichever direction is asked
+            for, and `messageType` and `content` sort ascending.
           schema:
             type: string
             default: desc

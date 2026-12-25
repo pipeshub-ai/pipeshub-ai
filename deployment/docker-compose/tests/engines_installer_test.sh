@@ -251,7 +251,7 @@ if [[ "$1" == compose ]]; then
   done
   set -- "${args[@]}"
   case "$1" in
-    version) [[ "${2:-}" == --short ]] && echo "2.29.0" || echo "Docker Compose version v2.29.0"; exit 0 ;;
+    version) [[ "${2:-}" == --short ]] && echo "2.29.1" || echo "Docker Compose version v2.29.1"; exit 0 ;;
     ps)
       svc="${*: -1}"
       [[ ",${FAIL_PS:-}," != *",$svc,"* ]] || { echo "ps $svc failed" >&2; exit 1; }
