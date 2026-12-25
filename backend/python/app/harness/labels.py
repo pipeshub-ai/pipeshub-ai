@@ -52,6 +52,7 @@ from harness_core.effects.flow import ConversationGrants, grants_from_wire
 from harness_core.engines.durable.ledger import HARNESS_OUTCOMES
 from harness_core.kernel.durable.slots import PRE_RUN_SLOT_PREFIX
 from harness_core.kernel.fold import FoldIncompatible, fold_run
+from harness_core.memories import MEMORY_LABEL_PREFIX
 from harness_core.provenance.ledger import ProvenanceFact, ProvenanceLedger
 from harness_core.provenance.types import (
     NO_ATTRIBUTES,
@@ -845,14 +846,19 @@ def spec_pins_history(spec: RunSpec) -> bool:
 MEMORY_SOURCE_PREFIX: Final = "memory:"
 
 
-def _gave_memory(entries: JsonValue | None, *, key: str | None = None) -> bool:
-    """A recall slot or a tool call that handed the model at least one memory; with ``key``, only entries naming one
+def _names_memory(entry: Mapping[str, JsonValue]) -> bool:
+    """A ``skillLabels`` entry of a memory the run looked up: named by its skill, or by a key of its own, as before."""
+    return "memory" in entry or str(entry.get("skill")).startswith(MEMORY_LABEL_PREFIX)
+
+
+def _gave_memory(entries: JsonValue | None, *, looked_up: bool = False) -> bool:
+    """A recall slot or a tool call that handed the model at least one memory; ``looked_up``: only entries naming one
     (a call's ``skillLabels`` also carries skills). Anything unreadable counts as given: the safe side."""
     if entries is None:
         return False
     if not isinstance(entries, list):
         return True
-    return any(not isinstance(e, dict) or key is None or key in e for e in entries)
+    return any(not isinstance(e, dict) or not looked_up or _names_memory(e) for e in entries)
 
 
 class SessionSourceLedger:
@@ -932,7 +938,7 @@ class SessionSourceLedger:
             elif event.type == CITATIONS_EVENT:
                 for source, described in described_sources(event.data):
                     _ = self._titled.setdefault(source, described)
-                if _gave_memory(event.data.get("skillLabels"), key="memory"):
+                if _gave_memory(event.data.get("skillLabels"), looked_up=True):
                     self._memory.add(self._memory_source(run))
 
     def label_for(self, run_id: str) -> TurnLabel:
