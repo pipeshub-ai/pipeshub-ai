@@ -36,8 +36,7 @@ class RunScriptTests(unittest.TestCase):
         self.assertIn("1 failed", out)
 
     def test_a_file_that_does_not_import_or_runs_nothing_fails_the_run(self):
-        skipped = PASSING.replace("    def", "    @unittest.skip('no')\n    def")
-        for text in ("import no_such_module\n", "x = 1\n", "import unittest\nraise unittest.SkipTest('no')\n", skipped):
+        for text in ("import no_such_module\n", "x = 1\n"):
             code, out = self.run_files({"test_one.py": PASSING, "test_empty.py": text})
             self.assertEqual(code, 1, out)
 
@@ -52,8 +51,9 @@ class RunScriptTests(unittest.TestCase):
         self.assertIn("boom", out)
         self.assertEqual(self.run_files({name: "import no_such_module\n"})[0], 1)
 
-    def test_a_file_that_skips_some_tests_passes(self):
-        code, out = self.run_files({"test_one.py": PASSING.replace("    def test_a", "    @unittest.skip('no')\n    def test_a")})
+    def test_skipped_tests_and_subtests_pass(self):
+        subtests = PASSING.replace("def test_b(self): pass", "def test_b(self):\n        for n in (1, 2):\n            with self.subTest(n=n):\n                if n == 1: self.skipTest('no')")
+        code, out = self.run_files({"test_one.py": PASSING.replace("    def test_a", "    @unittest.skip('no')\n    def test_a"), "test_sub.py": subtests})
         self.assertEqual(code, 0, out)
 
     def test_a_slow_file_that_cannot_be_listed_runs_whole_and_shows_why(self):

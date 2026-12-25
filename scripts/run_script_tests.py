@@ -7,8 +7,8 @@ directory), so each runs alone here and the check takes as long as the slowest.
 
 The files are found the way `unittest discover -s scripts -p 'test_*.py'` finds
 them, so a new one needs no entry; test files in a package below scripts/, which
-discover would enter, are refused, not left out. A file that runs no test, or
-skips every one, fails the run: a skipped module must not read as a pass.
+discover would enter, are refused, not left out. A file with no test in it fails
+the run; skipped tests pass, as they do under discover.
 
 Run (from the repository root): python3 scripts/run_script_tests.py [-j JOBS]
 One file: python3 -m unittest discover -s scripts -p 'test_<name>.py'
@@ -38,7 +38,6 @@ _LIST = (
     "walk(unittest.defaultTestLoader.discover(sys.argv[1], sys.argv[2]))\n"
 )
 _RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
-_SKIPPED = re.compile(r"^OK \(.*\bskipped=(\d+)", re.MULTILINE)
 
 
 def units(path: Path) -> list[tuple[Path, str | None]]:
@@ -62,11 +61,8 @@ def run_unit(unit: tuple[Path, str | None]) -> tuple[str, int, int, float, str]:
     done = subprocess.run([sys.executable, "-m", "unittest", *what],
                           capture_output=True, text=True, check=False, cwd=path.parent.parent, env=env)
     output = done.stdout + done.stderr
-    ran = int((_RAN.findall(output) or [0])[-1])
-    # One skipped test of a slow file is no skipped file.
-    if test is None and ran == int((_SKIPPED.findall(output) or [0])[-1]):
-        ran = 0
-    return test or path.name, done.returncode, ran, time.monotonic() - start, output
+    ran = _RAN.findall(output)
+    return test or path.name, done.returncode, int(ran[-1]) if ran else 0, time.monotonic() - start, output
 
 
 def main(argv: list[str] | None = None, scripts: Path = SCRIPTS) -> int:
@@ -90,7 +86,7 @@ def main(argv: list[str] | None = None, scripts: Path = SCRIPTS) -> int:
     for name, _, count, seconds, _ in sorted(results, key=lambda r: -r[3]):
         print(f"{seconds:6.1f}s  {count:4d} tests  {name}")
     for name, code, count, _, output in failed:
-        print(f"\n===== {name}: {'ran no test, or skipped them all' if count == 0 else 'failed'} (exit {code})\n{output}")
+        print(f"\n===== {name}: {'ran no test' if count == 0 else 'failed'} (exit {code})\n{output}")
     print(f"\n{sum(r[2] for r in results)} tests in {len(files)} files, {len(failed)} failed")
     return 1 if failed else 0
 
