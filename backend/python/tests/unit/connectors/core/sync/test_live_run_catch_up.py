@@ -354,6 +354,15 @@ def test_a_released_licence_leaves_a_newer_run_that_kept_the_token_alone() -> No
     assert g.row["status"] == "SYNCING" and g.row["lastSyncStartedAtTimestamp"] == NOW + 5000
 
 
+def test_a_run_that_starts_between_the_releases_read_and_its_write_is_left_alone() -> None:
+    """The start is part of the release's compare-and-set: a newer run's start landing after the read refuses the write."""
+    g = Graph(_row(status="IDLE"))
+    assert _begin(g) is True
+    g.move_on_read = {"lastSyncStartedAtTimestamp": NOW + 5000}
+    asyncio.run(rc.release_licence(g, "c1", "t1"))
+    assert g.row["status"] == "SYNCING" and g.row[rc.BOOT_RESUME_TOKEN] == "t1" and g.row["lastSyncStartedAtTimestamp"] == NOW + 5000
+
+
 def test_a_status_that_changes_between_the_read_and_the_release_is_left_alone() -> None:
     g = Graph(_row(**{rc.BOOT_RESUME_TOKEN: "t1"}), move_on_read={"status": "DELETING"})
     asyncio.run(rc.release_licence(g, "c1", "t1"))

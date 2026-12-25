@@ -1625,6 +1625,13 @@ async def run_sync_task(
             )
             name = getattr(getattr(connector, "connector_name", None), "value", None)
             platform_events.emit("connector.sync.start_not_recorded", connector=name if isinstance(name, str) else "unknown")
+            if resync_served:
+                # Whether the write never landed or landed with every reply lost, the request this run was serving is not known to be served:
+                # it goes back (setting the flag is idempotent), so the finish or the stale repair still re-issues it.
+                try:
+                    await graph_provider.update_node(connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True})
+                except Exception as restore_error:
+                    error_class.log_failure(logger, "sync_step.failed", restore_error, level=logging.WARNING, step="restore_pending_resync")
             connector.last_sync_summary = {"stopReason": "start_not_recorded"}
             start_failed = True
             raise not_recorded
