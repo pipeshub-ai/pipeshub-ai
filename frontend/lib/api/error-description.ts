@@ -42,6 +42,33 @@ export function errorToastIdOf(error: unknown): string | undefined {
   return typeof error === 'object' && error !== null ? toastedErrors.get(error) : undefined;
 }
 
+// Which request each failed call was: a notice about it ends when that request succeeds.
+const failurePlaces = new WeakMap<object, string>();
+
+export function markFailurePlace(error: unknown, place: string): void {
+  if (typeof error === 'object' && error !== null) failurePlaces.set(error, place);
+}
+
+/** The requests each notice on show is about, and how it is taken away. Kept here: the store is not imported. */
+const noticePlaces = new Map<string, { places: Set<string>; end: (id: string) => void }>();
+
+export function noteFailureNotice(id: string, error: unknown, end: (id: string) => void): void {
+  const place = typeof error === 'object' && error !== null ? failurePlaces.get(error) : undefined;
+  if (!place) return;
+  const notice = noticePlaces.get(id) ?? { places: new Set<string>(), end };
+  notice.places.add(place);
+  noticePlaces.set(id, notice);
+}
+
+/** A request succeeded: a notice about nothing but its earlier failure ends. */
+export function endFailureNotices(place: string): void {
+  for (const [id, { places, end }] of noticePlaces) {
+    if (!places.delete(place) || places.size > 0) continue;
+    noticePlaces.delete(id);
+    end(id);
+  }
+}
+
 // The API client's error toasts raised in the current task, and when the last
 // one was. Kept here, not in the toast store, so `error-toast.ts` needs nothing
 // new from the store (tests mock the store with only the calls they use).

@@ -1,6 +1,6 @@
 import { isAxiosError } from 'axios';
 import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
-import { asSentence, describeFailure, isUntoldFailure } from '@/lib/api/error-description';
+import { asSentence, describeFailure, errorToastIdOf, isUntoldFailure } from '@/lib/api/error-description';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { toast } from '@/lib/store/toast-store';
 
@@ -91,6 +91,11 @@ export function toastItemFailures(
     names.push(nameOf(f.id));
     namesByReason.set(reasons[i], names);
   });
+  // Each request already has the API client's notice, and an error is never replaced: this one says them all.
+  for (const f of told) {
+    const own = errorToastIdOf(f.error);
+    if (own) toast.dismiss(own);
+  }
   return toast.error(title, {
     description: Array.from(namesByReason, ([reason, names]) => `${names.join(', ')}: ${reason}`).join('\n'),
     showCloseButton: true,

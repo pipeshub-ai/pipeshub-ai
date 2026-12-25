@@ -2,6 +2,7 @@ import axios, { AxiosError, InternalAxiosRequestConfig, isAxiosError } from 'axi
 import { useAuthStore } from '@/config';
 import { ErrorType, extractApiErrorMessage, processError, ProcessedError } from './api-error';
 import { showErrorToast } from './error-toast';
+import { endFailureNotices, markFailurePlace } from './error-description';
 import {
   refreshOrSignOut,
   sessionOver,
@@ -106,10 +107,16 @@ export async function decodeErrorBody(data: unknown): Promise<unknown> {
   }
 }
 
+/** Which request this is, for the notices about it. */
+const placeOf = (config: { method?: string; url?: string }) => `${(config.method ?? 'get').toUpperCase()} ${config.url ?? ''}`;
+
 function rejectShown(
   processedError: ProcessedError,
-  config: { suppressErrorToast?: boolean | ((error: ProcessedError) => boolean) } | undefined,
+  config:
+    | { method?: string; url?: string; suppressErrorToast?: boolean | ((error: ProcessedError) => boolean) }
+    | undefined,
 ): Promise<never> {
+  if (config) markFailurePlace(processedError, placeOf(config));
   const suppress = config?.suppressErrorToast;
   const suppressed = typeof suppress === 'function' ? suppress(processedError) : suppress;
   if (!suppressed && missingSetupOf(processedError) === null) {
@@ -209,7 +216,11 @@ apiClient.interceptors.request.use(
 // All concurrent 401s collapse onto the same in-flight refresh via the
 // shared lock in `token-refresh.ts`.
 apiClient.interceptors.response.use(
-  (response) => (sessionEnded(response.config) ? dropped() : response),
+  (response) => {
+    if (sessionEnded(response.config)) return dropped();
+    endFailureNotices(placeOf(response.config));
+    return response;
+  },
   async (error: AxiosError) => {
     // A rejection from the request interceptor lands here too, with no
     // request config; it is already the error the caller should see.

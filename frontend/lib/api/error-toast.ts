@@ -1,6 +1,6 @@
 import { i18n } from '@/lib/i18n';
 import { isToastActive, toast } from '@/lib/store/toast-store';
-import { ErrorType, getUserFacingErrorMessage, ProcessedError } from './api-error';
+import { ErrorType, getUserFacingErrorMessage, isProcessedError, ProcessedError } from './api-error';
 import { getStoredSettingsErrorKind, isStoredSettingsErrorShownInline } from './stored-settings-error';
 import {
   asSentence,
@@ -9,6 +9,7 @@ import {
   isUntoldFailure,
   markApiErrorToast,
   markErrorToasted,
+  noteFailureNotice,
 } from './error-description';
 import { missingSetupOf } from './setup-required';
 
@@ -95,8 +96,10 @@ export function showErrorToast(error: ProcessedError, deferred = false): void {
   const dedupeKey = `${title}\n${base}`;
   const existingId = activeErrorToasts.get(dedupeKey);
   if (existingId) {
-    // On screen or still waiting behind an Undo toast: either way, already said.
+    // On screen or still waiting behind an Undo toast: renewed, not queued again.
     if (isToastActive(existingId)) {
+      toast.renew(existingId, { description });
+      noteFailureNotice(existingId, error, toast.dismiss);
       markErrorToasted(error, existingId);
       markApiErrorToast(existingId);
       return;
@@ -112,6 +115,7 @@ export function showErrorToast(error: ProcessedError, deferred = false): void {
   });
 
   activeErrorToasts.set(dedupeKey, id);
+  noteFailureNotice(id, error, toast.dismiss);
   markErrorToasted(error, id);
   markApiErrorToast(id);
 }
@@ -133,8 +137,21 @@ export function toastApiFailure(error: unknown, title: string, fallback?: string
   const shownId = errorToastIdOf(error);
   if (shownId && isToastActive(shownId)) {
     toast.update(shownId, { title });
+    noteFailureNotice(shownId, error, toast.dismiss);
     return shownId;
   }
   const description = describeFailure(error, fallback ?? i18n.t('errorToast.somethingWentWrongDescription'));
-  return toast.error(title, { description, showCloseButton: true });
+  // The reference differs on every request, so it does not make this a different failure.
+  const requestId = isProcessedError(error) ? error.requestId : undefined;
+  const failureKey = `${title}\n${requestId ? description.split(requestId).join('') : description}`;
+  const shown = activeErrorToasts.get(failureKey);
+  if (shown && isToastActive(shown)) {
+    toast.renew(shown, { description });
+    noteFailureNotice(shown, error, toast.dismiss);
+    return shown;
+  }
+  const id = toast.error(title, { description, showCloseButton: true });
+  activeErrorToasts.set(failureKey, id);
+  noteFailureNotice(id, error, toast.dismiss);
+  return id;
 }

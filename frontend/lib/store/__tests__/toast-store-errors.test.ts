@@ -1,0 +1,210 @@
+/** An error or a refusal is shown at once: no other notice holds it back, and it takes no other notice away. */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast, useToastStore } from '../toast-store';
+
+const shown = () => useToastStore.getState().toasts.filter((t) => !t.isExiting && !t.isWaiting).map((t) => t.title);
+const action = { label: 'View', onClick: () => {} };
+const outage = () => toast.error('Services unavailable', { duration: null, action });
+
+describe('errors beside notices that hold the others back', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useToastStore.getState().clearAll();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a refusal shows at once beside an outage notice, and each closes on its own', () => {
+    const standing = outage();
+    const refused = toast.error('Refused');
+    expect(shown()).toEqual(['Refused', 'Services unavailable']);
+    vi.advanceTimersByTime(6000 + 300);
+    expect(shown()).toEqual(['Services unavailable']);
+    toast.dismiss(standing);
+    expect(shown()).toEqual([]);
+    expect(refused).not.toBe(standing);
+  });
+
+  it('closing the outage notice leaves the refusal', () => {
+    const standing = outage();
+    toast.error('Refused');
+    toast.dismiss(standing);
+    expect(shown()).toEqual(['Refused']);
+  });
+
+  it('an outage notice raised over an error stays when the next notice comes', () => {
+    outage();
+    toast.success('Saved');
+    expect(shown()).toEqual(['Saved', 'Services unavailable']);
+    vi.advanceTimersByTime(4000 + 300);
+    expect(shown()).toEqual(['Services unavailable']);
+  });
+
+  it('an Undo raised under an outage notice shows at once, and keeps its time', () => {
+    outage();
+    toast.success('Archived', { action });
+    expect(shown()).toEqual(['Archived', 'Services unavailable']);
+    toast.info('Copied');
+    expect(shown()).toEqual(['Archived', 'Services unavailable']);
+    vi.advanceTimersByTime(4000);
+    expect(shown()).toEqual(['Copied', 'Services unavailable']);
+  });
+
+  it('an error beside an Undo leaves the Undo its own time, and what waits does not cut the error short', () => {
+    toast.success('Archived', { action });
+    toast.info('Copied');
+    vi.advanceTimersByTime(3000);
+    toast.error('Refused');
+    expect(shown()).toEqual(['Refused', 'Archived']);
+    vi.advanceTimersByTime(999);
+    expect(shown()).toEqual(['Refused', 'Archived']);
+    vi.advanceTimersByTime(1);
+    expect(shown()).toEqual(['Refused']);
+    vi.advanceTimersByTime(5000 + 300);
+    expect(shown()).toEqual(['Copied']);
+  });
+
+  it('progress waiting behind an Undo shows its failure at once', () => {
+    toast.success('Archived', { action });
+    const saving = toast.loading('Saving');
+    toast.update(saving, { variant: 'error', title: 'Could not save' });
+    expect(shown()).toEqual(['Could not save', 'Archived']);
+    vi.advanceTimersByTime(4000);
+    expect(shown()).toEqual(['Could not save']);
+    vi.advanceTimersByTime(2000 + 300);
+    expect(shown()).toEqual([]);
+  });
+
+  it('a second error with a button does not take the first one away', () => {
+    outage();
+    toast.error('Some tools were removed', { action });
+    toast.error('Refused');
+    expect(shown()).toEqual(['Refused', 'Some tools were removed', 'Services unavailable']);
+  });
+
+  it('a pause on the Undo stays when an error comes beside it', () => {
+    const archived = toast.success('Archived', { action });
+    useToastStore.getState().hold('pointer', archived);
+    toast.error('Refused');
+    vi.advanceTimersByTime(6000 + 300);
+    expect(shown()).toEqual(['Archived']);
+    useToastStore.getState().hold('pointer', null);
+    vi.advanceTimersByTime(4000);
+    expect(shown()).toEqual([]);
+  });
+
+  it('pointing at a card keeps that one only', () => {
+    toast.success('Archived', { action });
+    const refused = toast.error('Refused');
+    useToastStore.getState().hold('pointer', refused);
+    vi.advanceTimersByTime(60_000);
+    expect(shown()).toEqual(['Refused']);
+    useToastStore.getState().hold('pointer', null);
+    vi.advanceTimersByTime(6000 + 300);
+    expect(shown()).toEqual([]);
+  });
+
+  it('a card kept by focus stays kept when the pointer leaves another', () => {
+    const one = toast.error('One failed');
+    const two = toast.error('Two failed');
+    useToastStore.getState().hold('focus', one);
+    useToastStore.getState().hold('pointer', two);
+    useToastStore.getState().hold('pointer', null);
+    vi.advanceTimersByTime(60_000);
+    expect(shown()).toEqual(['One failed']);
+  });
+
+  it('errors beyond the places there are wait, and each gets its whole time and keeps its button', () => {
+    for (const n of [1, 2, 3, 4, 5]) toast.error(`Failed ${n}`, { action });
+    expect(shown()).toEqual(['Failed 3', 'Failed 2', 'Failed 1']);
+    vi.advanceTimersByTime(6000);
+    expect(shown()).toEqual(['Failed 5', 'Failed 4']);
+    vi.advanceTimersByTime(5999);
+    expect(useToastStore.getState().toasts.filter((t) => !t.isExiting).every((t) => !!t.action)).toBe(true);
+    expect(shown()).toEqual(['Failed 5', 'Failed 4']);
+    vi.advanceTimersByTime(1);
+    expect(shown()).toEqual([]);
+  });
+
+  it('errors with no clock never take the last place from one with a clock', () => {
+    for (const n of [1, 2, 3]) toast.error(`Standing ${n}`, { duration: null });
+    expect(shown()).toEqual(['Standing 2', 'Standing 1']);
+    toast.error('Refused');
+    expect(shown()).toEqual(['Refused', 'Standing 2', 'Standing 1']);
+  });
+
+  it('progress that fails when every place is taken waits its turn', () => {
+    const saving = toast.loading('Saving');
+    for (const n of [1, 2, 3]) toast.error(`Failed ${n}`);
+    const uploading = toast.loading('Uploading');
+    toast.update(uploading, { variant: 'error', title: 'Could not upload' });
+    expect(shown()).not.toContain('Could not upload');
+    vi.advanceTimersByTime(6000);
+    expect(shown()).toContain('Could not upload');
+    expect(saving).not.toBe(uploading);
+  });
+
+  it('an error’s time stops while the page is in a background tab', () => {
+    let state: DocumentVisibilityState = 'visible';
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => state);
+    const goTo = (next: DocumentVisibilityState) => {
+      state = next;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    toast.error('Refused');
+    vi.advanceTimersByTime(1000);
+    goTo('hidden');
+    toast.error('Also refused');
+    vi.advanceTimersByTime(60_000);
+    expect(shown()).toEqual(['Also refused', 'Refused']);
+    goTo('visible');
+    vi.advanceTimersByTime(4999);
+    expect(shown()).toEqual(['Also refused', 'Refused']);
+    vi.advanceTimersByTime(1);
+    expect(shown()).toEqual(['Also refused']);
+    visibility.mockRestore();
+  });
+});
+
+describe('the same error raised again', () => {
+  const errors = () => useToastStore.getState().toasts.filter((t) => !t.isExiting && t.variant === 'error');
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useToastStore.getState().clearAll();
+  });
+  afterEach(() => {
+    useToastStore.getState().clearAll();
+    vi.useRealTimers();
+  });
+
+  it('is one notice, with its time started again', () => {
+    const first = toast.error('Save failed');
+    vi.advanceTimersByTime(5000);
+    expect(toast.error('Save failed')).toBe(first);
+    vi.advanceTimersByTime(5000);
+    expect(errors()).toHaveLength(1);
+    vi.advanceTimersByTime(2000);
+    expect(errors()).toHaveLength(0);
+  });
+
+  it('is one notice when a loading card turns into it', () => {
+    const first = toast.error('Save failed');
+    const loading = toast.loading('Saving');
+    toast.update(loading, { variant: 'error', title: 'Save failed' });
+    expect(errors().map((t) => t.id)).toEqual([first]);
+    toast.dismiss(loading);
+    expect(errors()).toHaveLength(0);
+  });
+
+  it('stays two when the words differ, or when each carries its own button', () => {
+    toast.error('Save failed', { description: 'No space' });
+    toast.error('Save failed', { description: 'No access' });
+    expect(errors()).toHaveLength(2);
+    useToastStore.getState().clearAll();
+    toast.error('Reindex failed', { action: { label: 'Try Again', onClick: () => {} } });
+    toast.error('Reindex failed', { action: { label: 'Try Again', onClick: () => {} } });
+    expect(errors()).toHaveLength(2);
+  });
+});
