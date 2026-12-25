@@ -103,6 +103,7 @@ async def _run(
     if graph_out is not None:
         graph_out.append(services["graph_provider"])
     request = MagicMock()
+    request.state.user = {}  # a caller without a knowledge limit
     request.body = AsyncMock(return_value=json.dumps(body).encode())
     request.headers = {}
     request.app.state.toolset_registry = MagicMock()
