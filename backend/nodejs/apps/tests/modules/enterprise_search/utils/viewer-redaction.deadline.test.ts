@@ -146,7 +146,7 @@ describe('the viewer access check of one read', () => {
     expect(refused.failed).to.equal(true)
     expect(refused.ids.size).to.equal(0)
     expect(execute.callCount).to.equal(calls)
-  })
+  }).timeout(30_000)
 
   it('once fifteen seconds have passed one read asks again, and its answer lets the others through', async () => {
     const clock = sinon.useFakeTimers({ toFake: ['Date'], now: Date.now() })

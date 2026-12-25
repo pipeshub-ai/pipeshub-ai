@@ -136,7 +136,8 @@ describe('the access check breaker, a slow service and a busy process', () => {
     const OTHER = { userId: 'dddddddddddddddddddddddd', orgId: 'eeeeeeeeeeeeeeeeeeeeeeee' }
 
     const mine = await readableRecordIds(healthy.appConfig, VIEWER, ['a1'], [], undefined, DEADLINE_MS)
-    const theirs = await readableRecordIds(healthy.appConfig, OTHER, ['b1'], [], undefined, DEADLINE_MS)
+    // Time enough for a busy runner: an open breaker would fail this read at once, whatever its deadline.
+    const theirs = await readableRecordIds(healthy.appConfig, OTHER, ['b1'], [], undefined, 8_000)
 
     expect(mine.failed, "the slow organization's read still fails closed").to.equal(true)
     expect(mine.ids.size).to.equal(0)

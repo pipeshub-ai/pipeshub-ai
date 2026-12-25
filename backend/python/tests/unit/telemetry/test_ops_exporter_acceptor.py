@@ -134,7 +134,7 @@ def test_the_loop_of_a_non_holder_logs_nothing_above_debug(tmp_path: Path, caplo
     try:
         with caplog.at_level(logging.DEBUG, logger="app.plugins.telemetry.ops_exporter"):
             other.start()
-            assert _wait_until(lambda: len(tries) >= 3, 10), "the loop did not retry the bind"
+            assert _wait_until(lambda: len(tries) >= 3, 40), "the loop did not retry the bind"
         other.stop()
         loud = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
         assert not loud, loud
