@@ -14,6 +14,7 @@ that only shrinks. A new reference anywhere in the closure fails until it moves 
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -90,9 +91,10 @@ def _dynamic_import_target(node: ast.AST) -> str | None:
     return None
 
 
-def closure(entries: tuple[str, ...] = ENTRY_MODULES) -> dict[str, Path]:
-    """Every ``app`` module reachable from ``entries`` through any import statement (and each module's parent packages)."""
-    seen: dict[str, Path] = {}
+def _parsed_closure(entries: tuple[str, ...]) -> Iterator[tuple[str, Path, ast.Module]]:
+    """Every ``app`` module reachable from ``entries`` through any import statement (and each module's parent packages), with
+    its syntax tree: each file is parsed once, and its tree dropped before the next."""
+    seen: set[str] = set()
     stack = list(entries)
     while stack:
         module = stack.pop()
@@ -101,11 +103,16 @@ def closure(entries: tuple[str, ...] = ENTRY_MODULES) -> dict[str, Path]:
         path = module_file(module)
         if path is None:
             continue
-        seen[module] = path
-        stack.extend(_imports(ast.parse(path.read_text()), module, path.name == "__init__.py"))
+        seen.add(module)
+        tree = ast.parse(path.read_text())
+        yield module, path, tree
+        stack.extend(_imports(tree, module, path.name == "__init__.py"))
         parts = module.split(".")
         stack.extend(".".join(parts[:k]) for k in range(1, len(parts)))
-    return seen
+
+
+def closure(entries: tuple[str, ...] = ENTRY_MODULES) -> dict[str, Path]:
+    return {module: path for module, path, _ in _parsed_closure(entries)}
 
 
 def _aliases(tree: ast.AST, paid_names: frozenset[str]) -> dict[str, str]:
@@ -189,14 +196,15 @@ class _Scan(ast.NodeVisitor):
 
 
 def references(source: str, module: str, paid_names: frozenset[str] = PAID_NAMES) -> list[Reference]:
-    tree = ast.parse(source)
+    return _tree_references(ast.parse(source), module, paid_names)
+
+
+def _tree_references(tree: ast.Module, module: str, paid_names: frozenset[str] = PAID_NAMES) -> list[Reference]:
     scan = _Scan(module, paid_names, _aliases(tree, paid_names))
     scan.visit(tree)
     return scan.found
 
 
 def scan_closure(entries: tuple[str, ...] = ENTRY_MODULES) -> list[Reference]:
-    found: list[Reference] = []
-    for module, path in sorted(closure(entries).items()):
-        found.extend(references(path.read_text(), module))
-    return found
+    found = {module: _tree_references(tree, module) for module, _, tree in _parsed_closure(entries)}
+    return [reference for _, references_of in sorted(found.items()) for reference in references_of]
