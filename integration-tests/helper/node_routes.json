@@ -708,6 +708,7 @@
     "validateRequest",
     "<anonymous>",
     "refuseNonOwnerTurn",
+    "keepChatScopeForMcp",
     "<anonymous>",
     "<anonymous>",
     "authorize",
@@ -3589,6 +3590,7 @@
     "<anonymous>",
     "validateRequest",
     "refuseNonOwnerTurn",
+    "keepChatScopeForMcp",
     "<anonymous>",
     "<anonymous>",
     "refuseNonOwnerTurn",
@@ -4219,6 +4221,14 @@
   {
    "method": "POST",
    "path": "/api/v1/conversations/internal/exists",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/internal/files/readable",
    "middleware": [
     "handler",
     "validateRequest"
@@ -6368,7 +6378,8 @@
    "path": "/api/v1/org",
    "middleware": [
     "<anonymous>",
-    "validateRequest"
+    "validateRequest",
+    "<anonymous>"
    ]
   },
   {
