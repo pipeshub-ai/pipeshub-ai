@@ -24,7 +24,8 @@ from app.services.graph_db.neo4j import neo4j_provider
 APP = Path(__file__).resolve().parents[4] / "app"
 PROVIDER = "services/graph_db/neo4j/neo4j_provider.py"
 #: Every module under app/ that runs a Cypher delete (``test_no_other_module_runs_a_cypher_delete`` keeps this true).
-MODULES = (PROVIDER, "services/graph_db/neo4j/kh_scope.py", "modules/named_entities/graph_ops.py",
+LINK_KEYS = "services/graph_db/neo4j/link_keys.py"
+MODULES = (PROVIDER, LINK_KEYS, "services/graph_db/neo4j/kh_scope.py", "modules/named_entities/graph_ops.py",
            "scripts/connector_deletion_integration_test.py")
 HELPER = "_cypher_log_deletion"
 SUBJECT_LABELS = frozenset({"Record", "RecordGroup", "App"})
@@ -55,6 +56,9 @@ NOT_A_SUBJECT: dict[tuple[str, str, str], str] = {
     (PROVIDER, "delete_records_recursive", "t"): "the type nodes of the records the statement deletes and logs",
     (PROVIDER, "delete_single_record", "t"): "the type nodes of the record the statement deletes and logs",
     (PROVIDER, "purge_trashed_records", "t"): "the type nodes of the records the statement deletes and logs",
+    (PROVIDER, "purge_trashed_records", "st"): "the link state node of the record the statement deletes and logs",
+    (LINK_KEYS, "hard_delete_marks", "link_st"): "link state nodes (label LINK_STATE_LABEL) of records a hard delete logs",
+    (LINK_KEYS, "materialise_links", "s"): "a link state node (label LINK_STATE_LABEL) left with no work and no links",
     (PROVIDER, "delete_records_and_relations", "n"): "type nodes by type label (_record_type_labels) of a record already deleted and logged",
     ("services/graph_db/neo4j/kh_scope.py", "_ensure_meta_constraint", "extra"): "duplicate KhScopeMeta nodes",
     ("modules/named_entities/graph_ops.py", "<module>", "*"): "named entity values, their aliases and mention links",
