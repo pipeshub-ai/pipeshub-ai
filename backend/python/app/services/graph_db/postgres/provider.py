@@ -54,8 +54,6 @@ from app.services.graph_db.postgres.trash import TrashMixin
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from app.services.permissions.ports import StampGraph
-
 __all__ = ["NotImplementedInPostgres", "PostgresGraphProvider", "unimplemented"]
 
 _MIXINS = (CodeGraphMixin, RecordsMixin, LinkKeysMixin, PropertySweepMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, PeopleMixin, OrganizationsMixin, IdentityMixin, PermissionsMixin, KbMixin, KbListingsMixin, KhBrowseMixin, KhListingMixin, SyncStateMixin, EntityMixin, EntityReadsMixin, EntityAccessMixin, TaxonomyMixin, LegacyMigrationMixin, ExplorerMixin, RecordFilterMixin, RecordIndexFeedMixin, ConnectorDeclarationsMixin, GraphImportMixin, CoreMixin)
@@ -75,17 +73,15 @@ class PostgresGraphProvider(*_MIXINS, PgBase, IGraphDBProvider):
     kh_collection_dated_by_ingest = False      # the listing dates every row by kg.records created_ms / updated_ms (``listing_ts``): its own date first
 
     def serves(self, method: str) -> bool:
-        """See :meth:`IGraphDBProvider.serves`: every method but the ones still stubbed or refused."""
-        return method not in _STUBBED and method not in _REFUSED
-
-    def permission_stamp_graph(self) -> "StampGraph":
-        """Not served yet: scope fields stay on the stale marker here and no sweep starts (`graph_serves_scope_fields` asks `serves`)."""
-        raise NotImplementedInPostgres("PostgresGraphProvider.permission_stamp_graph is not implemented")
+        """See :meth:`IGraphDBProvider.serves`: every method but the ones still stubbed or served in part."""
+        return method not in _STUBBED and method not in _READ_ONLY
 
 
 _STUBBED: set[str] = set()
-#: Concrete interface methods this provider overrides only to refuse (`NotImplementedInPostgres`).
-_REFUSED = frozenset({"permission_stamp_graph"})
+#: Methods that work here for reads only. The stamp graph answers why a person can or cannot see a record, but it has no
+#: `subtree_records`, so nothing writes scope fields from it: `graph_serves_scope_fields` asks `serves`, the writers write the stale
+#: marker, and no sweep, back-fill or rewrite starts.
+_READ_ONLY = frozenset({"permission_stamp_graph"})
 
 
 def unimplemented() -> list[str]:

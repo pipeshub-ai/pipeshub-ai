@@ -64,8 +64,8 @@ def scope_fields_enabled() -> bool:
 
 
 def graph_serves_scope_fields(graph_provider: object) -> bool:
-    """Whether this graph store can compute scope fields: it has a permission stamp graph (Neo4j and ArangoDB; PostgreSQL refuses it,
-    `IGraphDBProvider.serves`). Where it cannot, writers write the stale marker without trying, and no sweep starts: with
+    """Whether this graph store can compute scope fields: it has a permission stamp graph to write them from (Neo4j and ArangoDB; PostgreSQL's
+    is for reads only, `IGraphDBProvider.serves`). Where it cannot, writers write the stale marker without trying, and no sweep starts: with
     the filter mode legacy, nothing reads the fields there."""
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
