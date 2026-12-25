@@ -53,6 +53,7 @@ from app.agents.chat_modes.private_mode import (
 from app.agents.chat_modes.setup import enrich_chat_identity
 from app.api.middlewares.auth import (
     connection_limit,
+    may_receive_measurement_frames,
     require_scopes,
     require_service_token,
 )
@@ -66,7 +67,7 @@ from app.config.constants.ai_models import validate_reasoning_effort
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.config.constants.service import OAuthScopes, TokenScopes, config_node_constants
 from app.containers.query import QueryAppContainer
-from app.core.org_context import bound_org_id, spawn_in_request
+from app.core.org_context import bound_org_id, org_of, spawn_in_request
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.legacy.errors import ResolvedTurnRefused
 from app.harness.legacy.resolved_request import resolved_turn_for, with_resolved_stages
@@ -153,6 +154,7 @@ from app.services.chat_attachments.uploads import (
     attachment_documents,
     attachment_record_doc,  # noqa: F401 - the upload route's record, read by its tests here
     mark_sent,
+    recorded_uploader,
     uploads_tracked,
     write_attachment_graph,
 )
@@ -1611,6 +1613,32 @@ async def _records_owned_by(
     }
 
 
+async def _records_of_a_removed(
+    graph_provider: IGraphDBProvider, org_id: str, user_id: str, record_ids: list[str]
+) -> list[dict[str, Any]]:
+    """Of the org's records, those that name as uploader a person whose account is gone, and the OWNER edge with it; none
+    while the account is there."""
+    if not record_ids or await _resolve_user_keys(graph_provider, org_id, [user_id]):
+        return []
+    rows = await await_or_503(graph_provider.get_nodes_by_field_in(
+        CollectionNames.RECORDS.value, "id", record_ids, raise_on_error=True,
+    ))
+    return [
+        {**row, "id": str(row.get("id") or row.get("_key"))}
+        for row in rows if org_of(row) == org_id and recorded_uploader(row) == user_id
+    ]
+
+
+async def _records_theirs_to_give(
+    graph_provider: IGraphDBProvider, org_id: str, grantor_user_id: str, record_ids: list[str]
+) -> set[str]:
+    """The records whose chat grants are the grantor's to give and take: those they own, or, once their account is
+    gone, those that name them."""
+    return await _records_owned_by(graph_provider, org_id, grantor_user_id, record_ids) or {
+        row["id"] for row in await _records_of_a_removed(graph_provider, org_id, grantor_user_id, record_ids)
+    }
+
+
 async def _user_record_pairs(
     graph_provider: IGraphDBProvider, org_id: str, user_ids: list[str], record_ids: list[str]
 ) -> tuple[list[tuple[str, str]], list[dict[str, Any] | None]]:
@@ -1649,12 +1677,8 @@ async def _grant_reader_permissions(
     if not missing and not direct_only:
         return 0
 
-    owned = await _records_owned_by(
-        graph_provider,
-        org_id,
-        grantor_user_id,
-        list(dict.fromkeys([rid for _, rid in missing] + [rid for (_, rid), _ in direct_only])),
-    )
+    wanted = list(dict.fromkeys([rid for _, rid in missing] + [rid for (_, rid), _ in direct_only]))
+    owned = await _records_theirs_to_give(graph_provider, org_id, grantor_user_id, wanted)
     ts = get_epoch_timestamp_in_ms()
     edges: list[dict[str, Any]] = [
         {
@@ -1712,7 +1736,7 @@ async def _revoke_reader_permissions(
     if not readers and not also_direct:
         return 0
 
-    owned = await _records_owned_by(
+    owned = await _records_theirs_to_give(
         graph_provider,
         org_id,
         grantor_user_id,
@@ -1826,9 +1850,11 @@ async def _grantor_chat_attachments(
     attachments the grantor uploaded may be shared or unshared through them, never
     a collection file or connector record the grantor happens to own."""
     grantor_keys = await _resolve_user_keys(graph_provider, org_id, [grantor_user_id])
-    return await _owned_chat_attachments(
-        graph_provider, org_id, grantor_keys[0] if grantor_keys else None, record_ids,
-    )
+    if not grantor_keys:
+        ids = list(dict.fromkeys(r for r in record_ids if r))
+        theirs = await _records_of_a_removed(graph_provider, org_id, grantor_user_id, ids)
+        return [row["id"] for row in theirs if is_chat_attachment(row, org_id)]
+    return await _owned_chat_attachments(graph_provider, org_id, grantor_keys[0], record_ids)
 
 
 async def _org_user_keys(
@@ -3156,7 +3182,15 @@ async def _parse_chat_query(
         search_type=_search_type,
         streaming=streaming,
     )
-    return query_info, resolved
+    return await measurement_frames_decided(request, query_info), resolved
+
+
+async def measurement_frames_decided(request: Request, query_info: "ChatQuery") -> "ChatQuery":
+    """The run's measurement frames carry per-call cache counts: only an admin or a service account keeps the flag.
+    Decided before the response starts, while a token Node refuses can still be answered 401."""
+    if query_info.includeRetrievalContext and not await may_receive_measurement_frames(request):
+        return query_info.model_copy(update={"includeRetrievalContext": False})
+    return query_info
 
 
 @router.post(

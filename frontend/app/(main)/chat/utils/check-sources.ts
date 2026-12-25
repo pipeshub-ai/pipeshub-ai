@@ -3,7 +3,10 @@ import type { NodeType } from '@/app/(main)/knowledge-base/types';
 import { useChatStore } from '@/chat/store';
 import { isHiddenSource } from '@/chat/project-types';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
+import { openChatNow } from '@/chat/utils/open-scope';
 import { SELECTION_KEYS } from '@/chat/utils/tree-selection';
+import { i18n } from '@/lib/i18n';
+import { toast } from '@/lib/store/toast-store';
 import { isGoneError } from '@/lib/api/api-error';
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { getOrgIdFromToken } from '@/lib/utils/jwt';
@@ -108,4 +111,17 @@ export function checkSources(filters: Partial<Record<SelectionKey, readonly unkn
 /** What a question waits for before it goes: the checks still running. Null when there are none. */
 export function sourceChecksDone(): Promise<void> | null {
   return running.size > 0 ? atMost(Promise.all(running)) : null;
+}
+
+/**
+ * Asks once more about the sources of a question that is about to be refused, as none of them could be opened: access can
+ * be given back. False when another chat was opened, or an answer started in this one, meanwhile; the person is told.
+ */
+export async function askedAgainHere(filters: Parameters<typeof checkSources>[0], slotId: string): Promise<boolean> {
+  const askedIn = openChatNow();
+  await checkSources(filters);
+  const slot = useChatStore.getState().slots[slotId];
+  if (slot && !slot.isStreaming && !slot.remoteRunInProgress && openChatNow() === askedIn) return true;
+  toast.info(i18n.t('chat.notSentChatChanged'));
+  return false;
 }

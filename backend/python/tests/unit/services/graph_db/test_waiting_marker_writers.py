@@ -120,31 +120,58 @@ def test_a_statement_that_knows_the_status_it_writes_sets_or_removes_the_label_d
     assert "FOREACH" in _cypher_kh_state_for("n", "Record", {"indexingStatus"})                                        # only the names of the keys: derived
 
 
+#: Generic writers (a ``collection`` parameter) that need no marking, and why.
+GENERIC_WRITERS_WITHOUT_MARKING = {
+    "batch_create_edges": "edges, not records",
+    "create_edge": "edges",
+    "batch_insert_documents": "the client call itself; its callers mark",
+    "delete_nodes": "removal",
+    # Fixed non-record collections or edges: a record never reaches them (checked by reading each).
+    "_created_ends": "edges", "add_taxonomy_aliases": "taxonomy nodes", "batch_update_connector_status": "apps",
+    "create_edges_if_absent": "edges", "create_taxonomy_node_if_absent": "taxonomy nodes", "ensure_app_membership": "edges",
+    "ensure_taxonomy_hierarchy_edge": "edges", "increment_node_field": "counters on named non-status fields",
+    "migrate_legacy_relation_edge": "edges", "move_taxonomy_edges": "edges", "update_edge": "edges",
+    "update_sync_point_if": "sync points", "upsert_sync_point": "sync points", "_upsert_sync_point_once": "sync points",
+    "create_sync_point_if_absent": "sync points",
+    "upsert_authenticated_as": "authenticatedAs edges; the collection names the account's node, which it updates with nothing",
+    "_aql_log_removed": "the deletion log row of a removed document (deletionLog, never a record)",
+    "_aql_remove_record_values": "the tombstone of a removed record's resolved values (recordValues, never a record); "
+                                 "the collection only says whether the removed document was a record",
+    "_aql_bump_typed_record": "rewrites a record with nothing (an empty UPDATE), so its status and marker stay as stored",
+    "_aql_replacement": "the value of a REPLACE: update_node_if_match marks the node it is given before using it",
+}
+_GENERIC_WRITE = re.compile(r"\b(INSERT|UPDATE|REPLACE|UPSERT)\b|batch_insert_documents|update_document|patch_document|batch_update|insert_document")
+_MARKING_DELEGATES = ("self.batch_upsert_nodes(", "self._upsert_nodes(", "self.update_node(", "self.batch_update_nodes(", "aql_parts(",
+                      "self.create_node_if_absent(", "self.update_node_fields_if_match(")
+
+
+def unmarked_generic_writers(functions: dict[str, str]) -> list[str]:
+    """The functions with a ``collection`` parameter that write the documents they are given, neither mark them nor hand them to
+    one that does, and are not listed with their reason."""
+    found = []
+    for name, body in functions.items():
+        head = body.split(")", 1)[0]
+        if "collection" not in head or not _GENERIC_WRITE.search(body) or "waiting_marked(" in body:
+            continue
+        if name not in GENERIC_WRITERS_WITHOUT_MARKING and not any(k in body for k in _MARKING_DELEGATES):
+            found.append(name)
+    return sorted(found)
+
+
 def test_every_arango_writer_that_takes_a_collection_and_a_document_marks_or_delegates() -> None:
     """A generic writer can be handed a record: any function with a ``collection`` parameter that inserts, updates, replaces or upserts the documents it is given
     must mark them (``waiting_marked``), or hand them to one that does, or be listed with its reason. Writers of fixed non-record collections do not take one."""
-    writes = re.compile(r"\b(INSERT|UPDATE|REPLACE|UPSERT)\b|batch_insert_documents|update_document|patch_document|batch_update|insert_document")
-    found = {}
-    for name, body in _functions(ARANGO).items():
-        head = body.split(")", 1)[0]
-        if "collection" in head and writes.search(body) and "waiting_marked(" not in body:
-            found[name] = body
-    delegating_or_unrelated = {
-        # name: why it needs no marking
-        "batch_create_edges": "edges, not records",
-        "create_edge": "edges",
-        "batch_insert_documents": "the client call itself; its callers mark",
-        "delete_nodes": "removal",
-        # Fixed non-record collections or edges: a record never reaches them (checked by reading each).
-        "_created_ends": "edges", "add_taxonomy_aliases": "taxonomy nodes", "batch_update_connector_status": "apps",
-        "create_edges_if_absent": "edges", "create_taxonomy_node_if_absent": "taxonomy nodes", "ensure_app_membership": "edges",
-        "ensure_taxonomy_hierarchy_edge": "edges", "increment_node_field": "counters on named non-status fields",
-        "migrate_legacy_relation_edge": "edges", "move_taxonomy_edges": "edges", "update_edge": "edges",
-        "update_sync_point_if": "sync points", "upsert_sync_point": "sync points", "create_sync_point_if_absent": "sync points", "_upsert_sync_point_once": "sync points",
-        "upsert_authenticated_as": "authenticatedAs edges; the collection names the account's node, which it updates with nothing",
-        "_aql_log_removed": "the deletion log row of a removed document (deletionLog, never a record)",
-        "_aql_bump_typed_record": "rewrites a record with nothing (an empty UPDATE), so its status and marker stay as stored",
-        "_aql_replacement": "the value of a REPLACE: update_node_if_match marks the node it is given before using it",
-    }
-    unexplained = sorted(n for n in found if n not in delegating_or_unrelated and not any(k in found[n] for k in ("self.batch_upsert_nodes(", "self._upsert_nodes(", "self.update_node(", "self.batch_update_nodes(", "aql_parts(", "self.create_node_if_absent(", "self.update_node_fields_if_match(")))
+    unexplained = unmarked_generic_writers(_functions(ARANGO))
     assert not unexplained, f"generic writers that can receive a record and neither mark nor delegate: {unexplained}"
+
+
+@pytest.mark.parametrize("statement", [
+    'f"UPSERT {{_key: @k}} INSERT @d REPLACE @d IN {collection}"',
+    'f"FOR d IN @@c FILTER d._key == @k REPLACE d WITH @doc IN @@c"',
+    'f"INSERT @doc INTO {collection}"',
+])
+def test_a_planted_generic_writer_that_does_not_mark_is_caught(statement: str) -> None:
+    planted = f"async def put_document(self, collection: str, doc: dict) -> None:\n    await self.q({statement})\n"
+    assert unmarked_generic_writers({"put_document": planted}) == ["put_document"]
+    marked = planted.replace("await", "doc = waiting_marked(collection, doc)\n    await")
+    assert unmarked_generic_writers({"put_document": marked}) == []

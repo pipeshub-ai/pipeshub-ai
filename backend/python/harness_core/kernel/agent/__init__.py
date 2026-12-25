@@ -931,6 +931,7 @@ class Agent:
                 response.usage.cache_read_tokens, response.usage.cache_write_tokens,
                 # The model this agent asked for: a sub-agent on its own model shares its parent's budget.
                 model=spec.model.model or None,
+                cache_write_1h_tokens=response.usage.cache_write_1h_tokens,
             )
 
         if isinstance(response_msg, AssistantMessage) and response_msg.tool_calls:

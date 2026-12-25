@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.agents.actions.knowledge_graph.ops.record_query import render
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.record_index import lookup
 from app.modules.record_index.catalog import (
     AttributeDefinition,
@@ -16,13 +17,12 @@ from app.modules.record_index.catalog import (
     Visibility,
     definitions_to_rows,
 )
-from app.modules.record_index.stores import (
-    CATALOG_ROOT,
-    ConfigCatalogStore,
-    StoreWriteFailed,
-)
+from app.modules.record_index.stores import CATALOG_ROOT, StoreWriteFailed
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
+from tests.support.catalog_seal_cases import v1_build
 from tests.support.config_double import bridge_cas_class
+from tests.support.embedding_config import config_service
+from tests.unit.modules.attributes.fixtures import v1_store_c2c731c5 as frozen
 
 
 class _Config:
@@ -125,7 +125,7 @@ def test_an_unreadable_catalog_says_so_rather_than_answering_none() -> None:
 def test_the_catalog_lists_its_orgs_directory_never_every_key_nor_an_org_whose_id_starts_alike() -> None:
     config = _config()
     config.data[f"{CATALOG_ROOT}/org-2/jira-9/00000"] = definitions_to_rows([_defn("jira-9", "c1", "Story points")])
-    loaded = asyncio.run(ConfigCatalogStore(config).load("org"))  # type: ignore[arg-type]
+    loaded = asyncio.run(GenerationalCatalogStore(config).load("org"))  # type: ignore[arg-type]
     assert sorted({d.connector_id for d in loaded}) == ["hr-1", "jira-1", "jira-2"]
     assert config.full_scans == 0
 
@@ -160,7 +160,7 @@ def test_render_puts_the_lookup_after_the_values() -> None:
 
 def test_a_catalog_write_the_store_did_not_save_raises() -> None:
     with pytest.raises(StoreWriteFailed):
-        asyncio.run(ConfigCatalogStore(_Config(saves=False)).save_scope(  # type: ignore[arg-type]
+        asyncio.run(GenerationalCatalogStore(_Config(saves=False)).save_scope(  # type: ignore[arg-type]
             "org", "jira-1", [_defn("jira-1", "c1", "Story points")]))
 
 
@@ -229,3 +229,63 @@ def test_a_misspelt_name_is_matched_off_the_event_loop(monkeypatch: pytest.Monke
     lines = asyncio.run(lookup.describe_attributes(_config(), "org", ["jira-1"], ["Story pionts"], {}))
     assert on_loop == [False]
     assert any("Closest attributes" in line for line in lines)
+
+
+def test_one_unreadable_scope_leaves_the_other_sources_attributes_found_and_says_which_source_was_not_read() -> None:
+    config = config_service()
+
+    async def lines_for(readable: list[str]) -> list[str]:
+        lookup._caches.clear()
+        return await lookup.describe_attributes(config, "org", readable, ["story points", "sprint"],
+                                                {"jira-1": "Jira EU", "jira-2": "Jira US"})
+
+    async def run() -> None:
+        store = GenerationalCatalogStore(config)
+        await store.save_scope("org", "jira-1", [_defn("jira-1", "c1", "Story points")])
+        await store.save_scope("org", "jira-2", [_defn("jira-2", "c2", "Sprint")])
+        # The oldest v1-only build saves jira-2 after v2 sealed it: that scope reads as rolled back.
+        await v1_build(config).save_scope("org", "jira-2", [frozen.AttributeDefinition(
+            key="jira-2/c3", label="Old", type=frozen.AttributeType.KEYWORD, connector_name="JIRA", connector_id="jira-2")])
+
+        lines = await lines_for(["jira-1", "jira-2"])
+        assert lookup.LOOKUP_UNAVAILABLE not in lines
+        assert "- Story points (number, from Jira EU; key jira-1/c1)" in lines
+        assert "Attributes of Jira US could not be read; a name not found here may still be one of them." in lines
+        assert 'No attribute named like "sprint" in the sources that could be read.' in lines
+        assert not [line for line in lines if "in the sources you can open" in line]
+
+        lines = await lines_for(["jira-1"])
+        assert not [line for line in lines if "could not be read" in line], "a source the asker cannot read is not named"
+        assert 'No attribute named like "sprint" in the sources you can open.' in lines
+
+    asyncio.run(run())
+
+
+def test_an_outage_on_another_sources_seal_is_unavailable_and_never_cached_as_a_source_not_read() -> None:
+    """A seal the store did not serve is an outage, not a scope whose catalog is bad: describe answers that the lookup
+    is unavailable, the process keeps no catalog naming the source as not read, and the next read after the store
+    answers finds every attribute."""
+    config = config_service()
+    real = config.get_config
+    down = {"on": False}
+
+    async def seal_down(key: str, *args: object, **kwargs: object) -> object:
+        if down["on"] and key == f"{CATALOG_ROOT}/org/jira-2/v2":
+            raise ConnectionError("store down")
+        return await real(key, *args, **kwargs)
+
+    async def run() -> None:
+        store = GenerationalCatalogStore(config)
+        await store.save_scope("org", "jira-1", [_defn("jira-1", "c1", "Story points")])
+        await store.save_scope("org", "jira-2", [_defn("jira-2", "c2", "Sprint")])
+        config.get_config = seal_down  # type: ignore[method-assign]
+        lookup._caches.clear()
+        down["on"] = True
+        lines = await lookup.describe_attributes(config, "org", ["jira-1", "jira-2"], ["sprint"], {"jira-2": "Jira US"})
+        assert lines == [lookup.LOOKUP_UNAVAILABLE]
+        down["on"] = False
+        lines = await lookup.describe_attributes(config, "org", ["jira-1", "jira-2"], ["sprint"], {"jira-2": "Jira US"})
+        assert not [line for line in lines if "could not be read" in line]
+        assert "- Sprint (number, from Jira US; key jira-2/c2)" in lines
+
+    asyncio.run(run())

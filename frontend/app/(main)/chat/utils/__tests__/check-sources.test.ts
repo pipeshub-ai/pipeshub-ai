@@ -16,7 +16,7 @@ import { useChatStore } from '@/chat/store';
 import { useToastStore } from '@/lib/store/toast-store';
 import type { AppliedFilterNode } from '@/chat/types';
 import { clearSessionCache } from '@/lib/api/session-cache';
-import { checkSources, sourceChecksDone } from '../check-sources';
+import { askedAgainHere, checkSources, sourceChecksDone } from '../check-sources';
 import { isPlainChat, nothingOpenIn, openTurnScope, picksAreClosed, withoutClosedSources } from '../open-scope';
 
 const refusal = (statusCode: number) => ({ type: ErrorType.NOT_FOUND, message: 'no', statusCode });
@@ -114,6 +114,31 @@ describe('checkSources', () => {
     answer({});
     await vi.advanceTimersByTimeAsync(0);
     expect(sourceChecksDone()).toBeNull();
+  });
+
+  it('holds no question for a check of a session that has ended', () => {
+    hub.getNodeChildren.mockReturnValue(new Promise(() => {}));
+    void checkSources({ apps: ['slow'] });
+    expect(sourceChecksDone()).not.toBeNull();
+    clearSessionCache();
+    expect(sourceChecksDone()).toBeNull();
+  });
+});
+
+describe('askedAgainHere', () => {
+  it('is true once the sources were asked about, unless an answer started or another chat was opened', async () => {
+    useChatStore.setState({ collectionMetaCache: { back: closed } });
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().setActiveSlot(slotId);
+    expect(await askedAgainHere({ apps: ['back'] }, slotId)).toBe(true);
+    expect(meta().back?.unavailable).toBe(false);
+
+    hub.getNodeChildren.mockImplementationOnce(async () => useChatStore.getState().updateSlot(slotId, { isStreaming: true }));
+    expect(await askedAgainHere({ apps: ['back'] }, slotId)).toBe(false);
+    useChatStore.getState().updateSlot(slotId, { isStreaming: false });
+    hub.getNodeChildren.mockImplementationOnce(async () => useChatStore.getState().clearActiveSlot());
+    expect(await askedAgainHere({ apps: ['back'] }, slotId)).toBe(false);
+    expect(useToastStore.getState().toasts).toHaveLength(2);
   });
 });
 

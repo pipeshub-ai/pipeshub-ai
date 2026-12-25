@@ -15,7 +15,7 @@ logger = create_logger("jira_field_discovery")
 
 # connector_id -> (monotonic time stored, ids). Entries expire so renamed or
 # recreated fields are picked up without a restart.
-_discovery_cache: dict[str, tuple[float, dict[str, str]]] = {}
+_discovery_cache: dict[str, tuple[float, dict[str, list[str]]]] = {}
 DISCOVERY_TTL_S = 24 * 3600.0
 
 
@@ -49,8 +49,10 @@ async def discover_custom_field_ids(
     *,
     is_cloud: bool,
     connector_id: str,
-) -> dict[str, str]:
-    """Map CUSTOM_FIELD_SCHEMAS keys to ``customfield_XXXXX`` ids for this connector."""
+) -> dict[str, list[str]]:
+    """Map CUSTOM_FIELD_SCHEMAS keys to every matching ``customfield_XXXXX`` id for this connector.
+
+    ``filled_field_ids`` picks the one an issue fills."""
     cached = _discovery_cache.get(connector_id)
     if cached is not None and time.monotonic() - cached[0] < DISCOVERY_TTL_S:
         return cached[1]
@@ -70,7 +72,7 @@ async def discover_custom_field_ids(
         return cached[1] if cached is not None else {}
 
     fields_list = _parse_fields_response(response.json())
-    discovered = {key: ids[0] for key, ids in custom_field_ids_by_key(fields_list).items()}
+    discovered = custom_field_ids_by_key(fields_list)
 
     _discovery_cache[connector_id] = (time.monotonic(), discovered)
     return discovered
@@ -101,3 +103,14 @@ def custom_field_ids_by_key(
                 if field_id and str(field_id) not in found.get(registry_key, []):
                     found.setdefault(registry_key, []).append(str(field_id))
     return found
+
+
+def filled_field_ids(issue: dict[str, Any], field_ids: dict[str, list[str]]) -> dict[str, str]:
+    """For each registry key, the first of its fields that this issue fills, else the first.
+
+    A site can have two fields of one name, one of them never used."""
+    values = issue.get("fields") or {}
+    return {
+        key: next((i for i in ids if values.get(i) not in (None, "", [])), ids[0])
+        for key, ids in field_ids.items() if ids
+    }
