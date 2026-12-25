@@ -865,6 +865,22 @@ export class SessionExistsError extends Error {
   }
 }
 
+/**
+ * `currentPartVersions` on a store that reads the text and the conversation state apart (MongoDB): some rows kept
+ * changing across every try, so no version of theirs could be paired with a state. Not an outage: `settled` are the
+ * rows that held still, each paired with its state; `unsettledIds` the ones left out. A reader that must not serve a
+ * row it could not pin (the serve gate) lets it propagate; one that omits and counts such a row may use both.
+ */
+export class PartVersionsUnsettledError extends Error {
+  constructor(
+    readonly settled: PartVersionDto[],
+    readonly unsettledIds: string[],
+  ) {
+    super('Message revisions kept moving while their conversations were read');
+    this.name = 'PartVersionsUnsettledError';
+  }
+}
+
 /** A session in progress and when it last showed a sign of life (epoch ms). */
 export interface IdleRunSession {
   orgId: string;
