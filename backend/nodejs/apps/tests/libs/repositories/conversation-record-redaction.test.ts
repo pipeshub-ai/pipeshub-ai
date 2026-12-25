@@ -337,6 +337,31 @@ describe('conversation record redaction', () => {
       );
     });
 
+    it('a failure that cannot say what it read loses its earlier answers only when a reference is the record', () => {
+      const failure = (id: string) =>
+        answer({
+          messageType: 'error',
+          content: 'This run took too long.',
+          sourcesRead: undefined,
+          citations: [],
+          referenceData: [{ id, name: 'Pay' }],
+          parts: [
+            { type: 'text', content: 'Carol earns 185k.', keptAnswer: true },
+            { type: 'text', content: 'This run took too long.', isFinal: true },
+          ],
+        });
+      const change = rowWithoutRecords(failure('gone'), gone, false)!;
+      expect(change).to.not.have.property('content');
+      expect(change.parts).to.deep.equal([
+        { type: 'text', content: '', keptAnswer: true },
+        { type: 'text', content: 'This run took too long.', isFinal: true },
+      ]);
+      expect(rowWithoutRecords(failure('kept'), gone, false) ?? {}).to.not.have.any.keys(
+        'content',
+        'parts',
+      );
+    });
+
     it('is removed whole when it only cites the record, or only read it', () => {
       const cited = rowWithoutRecords(
         answer({ sourcesRead: { recordIds: ['kept'] } }),
