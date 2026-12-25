@@ -812,6 +812,9 @@ class ImageLabels(Sandbox):
         done = self.built()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_auto_is_what_the_chart_makes_of_it_for_a_release(self) -> None:
+        self.assertEqual(release.chart_capabilities(), {"sandbox-broker", "agent-harness", "secret-key-file"})
+
     def test_an_image_without_its_version_or_a_capability_is_not_released(self) -> None:
         chart = sorted(release.chart_capabilities())
         cases = [{release.VERSION_LABEL: None}, {release.VERSION_LABEL: ""}, {release.VERSION_LABEL: "1.3.0"},
