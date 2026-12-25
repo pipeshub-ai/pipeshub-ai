@@ -3819,7 +3819,7 @@
   "tests/integration/graph_db/postgres/test_sync_lookups.py::test_a_full_page_of_one_checksum_runs_the_statement_unnarrowed": 0.11,
   "tests/integration/graph_db/postgres/test_turn_reuse.py::test_a_turn_reads_the_user_and_the_search_scope_once": 0.88,
   "tests/integration/graph_db/postgres/test_turn_reuse.py::test_access_lost_during_the_turn_is_refused_though_the_scope_was_read_before": 0.94,
-  "tests/integration/graph_db/postgres/test_turn_reuse.py::test_a_user_who_is_not_there_yet_is_looked_up_again": 0.49
+  "tests/integration/graph_db/postgres/test_turn_reuse.py::test_a_user_who_is_not_there_yet_is_looked_up_again": 0.49,
   "tests/integration/graph_db/postgres/test_source_account_writers.py::test_credentials_moved_to_another_account_remove_the_link_and_what_it_read": 4.14,
   "tests/integration/graph_db/postgres/test_source_account_writers.py::test_the_linked_account_lookup_answers_only_for_this_connectors_account_under_its_key": 1.21,
   "tests/integration/graph_db/postgres/test_source_account_writers.py::test_the_linked_account_id_is_read_from_the_source_account_the_sign_in_names": 1.06
