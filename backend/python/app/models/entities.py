@@ -998,6 +998,18 @@ class Record(StampedOnce):
         }
 
     @staticmethod
+    def stored_content_from_arango(record_doc: dict) -> dict[str, Any]:
+        """Constructor kwargs for what a stored record says about its content, which every record type reads back:
+        a typed record without them has no stored document to open, and saving it again empties them. Whoever puts
+        new content on a record that was read sets or clears the size and checksum itself."""
+        return {
+            "storage_document_id": record_doc.get("storageDocumentId"),
+            "size_in_bytes": record_doc.get("sizeInBytes"),
+            "md5_hash": record_doc.get("md5Checksum"),
+            "push_origin": record_doc.get(PUSH_ORIGIN_FIELD) is True,
+        }
+
+    @staticmethod
     def dates_from_arango(record_doc: dict) -> dict[str, Any]:
         """Constructor kwargs for the version time and the stated document date of a stored record."""
         via = record_doc.get(STATED_DOCUMENT_DATE_VIA_FIELD)
@@ -1065,20 +1077,17 @@ class Record(StampedOnce):
             is_placeholder=arango_base_record.get("isPlaceholder", False),
 
             edition_fields=edition_fields_of(arango_base_record),
-            md5_hash=arango_base_record.get("md5Checksum"),
-            size_in_bytes=arango_base_record.get("sizeInBytes"),
             reason=arango_base_record.get("reason"),
-            storage_document_id=arango_base_record.get("storageDocumentId"),
             # Must round-trip: dropping this on read would silently reset a
             # node to OPEN on the next write, widening access rather than
             # narrowing it.
             access_rule=read_access_rule(arango_base_record),
             uploaded_by=arango_base_record.get("uploadedBy"),
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
-            push_origin=arango_base_record.get(PUSH_ORIGIN_FIELD) is True,
             link_keys_digest=arango_base_record.get("linkKeysDigest"),
             link_refs_digest=arango_base_record.get("linkRefsDigest"),
             **Record.delete_state_from_arango(arango_base_record),
+            **Record.stored_content_from_arango(arango_base_record),
             **Record.dates_from_arango(arango_base_record),
         )
         parsed._stored_run = {
@@ -1195,7 +1204,6 @@ class FileRecord(Record):
 
             edition_fields=edition_fields_of(arango_base_record),
             is_file=arango_base_file_record.get("isFile", True),
-            size_in_bytes=size if (size := arango_base_record.get("sizeInBytes")) is not None else arango_base_file_record.get("sizeInBytes"),
             extension=arango_base_file_record.get("extension"),
             path=arango_base_file_record.get("path"),
             local_fs_relative_path=arango_base_file_record.get("localFsRelativePath"),
@@ -1205,13 +1213,14 @@ class FileRecord(Record):
             crc32_hash=arango_base_file_record.get("crc32Hash"),
             sha1_hash=arango_base_file_record.get("sha1Hash"),
             sha256_hash=arango_base_file_record.get("sha256Hash"),
-            storage_document_id=arango_base_record.get("storageDocumentId"),
             virtual_record_id=arango_base_record.get("virtualRecordId"),
             access_rule=read_access_rule(arango_base_record),
             uploaded_by=arango_base_record.get("uploadedBy"),
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
-            push_origin=arango_base_record.get(PUSH_ORIGIN_FIELD) is True,
             **Record.delete_state_from_arango(arango_base_record),
+            **Record.stored_content_from_arango(arango_base_record)
+            # A file written before the record carried its own size keeps it on the file document.
+            | {"size_in_bytes": size if (size := arango_base_record.get("sizeInBytes")) is not None else arango_base_file_record.get("sizeInBytes")},
             **Record.dates_from_arango(arango_base_record),
             **Record.progress_state_from_arango(arango_base_record),
         )
@@ -1373,6 +1382,7 @@ class MessageRecord(Record):
             involved_user_source_ids=message_doc.get("involvedUserSourceIds", []),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -1507,6 +1517,7 @@ class MailRecord(Record):
             label_ids=mail_doc.get("labelIds", []),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -1576,6 +1587,7 @@ class WebpageRecord(Record):
             access_rule=read_access_rule(record_doc),
             edition_fields=edition_fields_of(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -1691,6 +1703,7 @@ class LinkRecord(Record):
             parent_node_id=record_doc.get("parentNodeId"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -1788,6 +1801,7 @@ class CommentRecord(Record):
             comment_selection=comment_doc.get("commentSelection"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -2122,6 +2136,7 @@ class TicketRecord(Record):
             **TicketRecord.fields_from_arango(ticket_doc),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -2295,6 +2310,7 @@ class ProjectRecord(Record):
             **ProjectRecord.fields_from_arango(project_doc),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -2383,6 +2399,7 @@ class ProductRecord(Record):
             list_price=product_doc.get("listPrice"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -2725,6 +2742,7 @@ class DealRecord(Record):
             close_date=deal_doc.get("closeDate"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -2928,6 +2946,7 @@ class SQLViewRecord(Record):
             access_rule=read_access_rule(record_doc),
             ddl=view_doc.get("ddl"),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -3040,6 +3059,7 @@ class SQLTableRecord(Record):
             comment=table_doc.get("comment"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -3181,6 +3201,7 @@ class SQLColumnRecord(Record):
             profiled_at=column_doc.get("profiledAt"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
         )
 
@@ -3417,6 +3438,7 @@ class PullRequestRecord(Record):
             state_category=pr_doc.get("stateCategory"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -3641,7 +3663,6 @@ class ArtifactRecord(Record):
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
             source_updated_at=record_doc.get("sourceLastModifiedTimestamp"),
             virtual_record_id=record_doc.get("virtualRecordId"),
-            size_in_bytes=record_doc.get("sizeInBytes"),
             preview_renderable=record_doc.get("previewRenderable", True),
             hide_weburl=bool(record_doc.get("hideWeburl")),
             description=artifact_doc.get("description", ""),
@@ -3660,6 +3681,7 @@ class ArtifactRecord(Record):
             versions=deserialize_artifact_versions(artifact_doc.get("versions")),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -3915,8 +3937,6 @@ class CodeFileRecord(Record):
             is_placeholder=arango_base_record.get("isPlaceholder", False),
 
             edition_fields=edition_fields_of(arango_base_record),
-            md5_hash=arango_base_record.get("md5Checksum"),
-            size_in_bytes=arango_base_record.get("sizeInBytes"),
             reason=arango_base_record.get("reason"),
             file_path=arango_base_code_file_record.get("filePath"),
             file_hash=arango_base_code_file_record.get("fileHash"),
@@ -3927,6 +3947,7 @@ class CodeFileRecord(Record):
             source_over_size_limit=arango_base_code_file_record.get("sourceOverSizeLimit"),
             access_rule=read_access_rule(arango_base_record),
             **Record.delete_state_from_arango(arango_base_record),
+            **Record.stored_content_from_arango(arango_base_record),
             **Record.dates_from_arango(arango_base_record),
         )
 
@@ -4492,6 +4513,7 @@ class MeetingRecord(Record):
             recording_url=meeting_doc.get("recordingUrl"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
