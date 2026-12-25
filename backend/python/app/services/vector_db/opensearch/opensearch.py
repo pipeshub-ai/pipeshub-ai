@@ -109,6 +109,7 @@ from app.services.vector_db.models import (
 )
 from app.services.vector_db.opensearch.config import OpenSearchConfig
 from app.services.vector_db.opensearch.errors import classify_opensearch_search_error
+from app.services.vector_db.opensearch.record_index import OpenSearchRecordIndexWriter
 from app.services.vector_db.opensearch.utils import (
     DEFAULT_MAX_TERMS_COUNT,
     PAGE_CONTENT_FIELD,
@@ -557,6 +558,14 @@ class OpenSearchService(IVectorDBService):
 
     def get_capabilities(self) -> VectorDBCapabilities:
         return _OS_CAPABILITIES
+
+    def record_index_writer(self) -> OpenSearchRecordIndexWriter:
+        def client() -> AsyncOpenSearch:
+            if (c := self.client) is None:
+                raise RuntimeError("OpenSearch config not loaded. Call connect() first.")
+            return c
+
+        return OpenSearchRecordIndexWriter(client)
 
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
         return classify_opensearch_search_error(error)

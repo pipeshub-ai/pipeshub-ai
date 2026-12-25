@@ -81,7 +81,7 @@ async def test_a_failed_chunk_write_leaves_the_issue_changed_and_on_the_retry_li
     connector.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock(side_effect=ConnectionError("down"))
     connector._settle_after_dependents["ext-t1"] = 1_700_000_000_000
     await connector._write_values_chunk_one([_ticket("t1", {"conn-jira-cov/customfield_10016": 8}, stored=5)])
-    failure_line(caplog.records, "jira.claims.chunk_failed", "unavailable", logging.WARNING, "down")
+    failure_line(caplog.records, "jira.claims.chunk_failed", "unavailable", logging.WARNING, "down", handler="write_first_chunk")
     assert "ext-t1" not in connector._settle_after_dependents
     assert "ext-t1" in connector._issues_to_retry
     assert connector._claims_unwritten
