@@ -1,4 +1,4 @@
-{{- if not (or (include "pipeshub-ai.external.qdrant" .) (include "pipeshub-ai.external.postgres" .)) }}
+{{- if not (include "pipeshub-ai.external.qdrant" .) }}
 {{- /* Refuses, on helm upgrade, a Qdrant image its running release cannot step to (README "Upgrading Qdrant"). */}}
 {{- include "pipeshub-ai.qdrantUpgradeCheck" . }}
 {{- $tls := include "pipeshub-ai.qdrantTls" . }}

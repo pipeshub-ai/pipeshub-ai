@@ -13,12 +13,14 @@ seccomp/qdrant-io-uring-arm64.json
 templates/NOTES.txt
 templates/_edition.tpl
 templates/_etcd_tls.tpl
+templates/_external.tpl
 templates/_helpers.tpl
 templates/_networkpolicy.tpl
 templates/_rename.tpl
 templates/arango-deployment.yaml
 templates/deployment.yaml
 templates/etcd-deployment.yaml
+templates/external-validate.yaml
 templates/externalsecret.yaml
 templates/gke-policies.yaml
 templates/harness-metrics-agent.yaml

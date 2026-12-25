@@ -133,8 +133,7 @@ image:
   # execution, the agent harness off). `live-probes` (the app's /api/v1/health/live route) is not in "auto": the
   # liveness probe stays on /api/v1/health until you add it. Nor is `ready-probes` (the app's /api/v1/health/ready
   # route): the readiness probe stays on /api/v1/health until you add it.
-  # `postgres-only` and `external-store-tls` (see postgresql.external and the external TLS switches) are in no
-  # release up to 1.3.
+  # `external-store-tls` (the external Qdrant and Neo4j TLS switches) is in no release up to 1.3.
   capabilities: "auto"
 
 # More pull secrets for the pods this chart templates; the bundled Bitnami MongoDB and Redis read only
@@ -2106,48 +2105,3 @@ gke:
   backendPolicy: {}
   # HealthCheckPolicy spec.default. An HTTP check of the app's readiness path on port 3001 is added unless you set config.
   healthCheckPolicy: {}
-
-# -----------------------------------------------------------------------------
-# PostgreSQL as the only store (documents, graph, vectors, configuration and
-# queues), on a server you run: chart README, "External stores". New installs
-# only. Needs messageBroker.type=postgres, every bundled store turned off, and
-# an app image newer than release 1.3.0 with `postgres-only` added to
-# image.capabilities.
-# -----------------------------------------------------------------------------
-postgresql:
-  external:
-    enabled: false
-    host: ""
-    port: 5432
-    database: pipeshub
-    # Always TLS with the certificate and host name verified (verify-full):
-    # put the server's CA bundle in storeTls.ca.
-    # Secret with the keys node-password, connectors-password, indexing-password,
-    # query-password, kv-password, jobs-password, migrate-password and
-    # backup-password. The values go into URLs, so use URL-safe ones.
-    existingSecret: ""
-    # A transaction pooler in front of the server (PgBouncer). Empty host: the
-    # app connects directly.
-    pooler:
-      host: ""
-      port: 6432
-      preparedStatements: false
-  # Creates the roles and extensions before each migration. Off: create them
-  # yourself with `python -m db.bootstrap_roles`.
-  bootstrap:
-    enabled: true
-    adminUsername: ""
-    # Secret with the key admin-password.
-    existingSecret: ""
-  # The migration and maintenance image, built from backend/db/Dockerfile.
-  # An empty tag follows image.tag.
-  migrate:
-    image:
-      repository: ""
-      tag: ""
-    activeDeadlineSeconds: 3600
-    resources:
-      limits:
-        memory: 1Gi
-      requests:
-        memory: 256Mi

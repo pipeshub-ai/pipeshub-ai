@@ -1,6 +1,5 @@
 {{/*
-Stores you run yourself: MongoDB, Neo4j, Qdrant and Kafka (<store>.external), and PostgreSQL as the only store
-(postgresql.external). Redis has redis.external. Every block is off by default. Credentials are read from a Secret
+Stores you run yourself: MongoDB, Neo4j, Qdrant and Kafka (<store>.external). Redis has redis.external. Every block is off by default. Credentials are read from a Secret
 you create; the chart renders no password for these stores.
 Each "is it external" define answers "true" or "", and reads through parentheses so a values file without the block
 (helm upgrade --reuse-values) means off.
@@ -9,7 +8,6 @@ Each "is it external" define answers "true" or "", and reads through parentheses
 {{- define "pipeshub-ai.external.neo4j" -}}{{ if ((.Values.neo4j).external).enabled }}true{{ end }}{{- end -}}
 {{- define "pipeshub-ai.external.qdrant" -}}{{ if ((.Values.qdrant).external).enabled }}true{{ end }}{{- end -}}
 {{- define "pipeshub-ai.external.kafka" -}}{{ if ((.Values.kafka).external).enabled }}true{{ end }}{{- end -}}
-{{- define "pipeshub-ai.external.postgres" -}}{{ if ((.Values.postgresql).external).enabled }}true{{ end }}{{- end -}}
 
 {{- define "pipeshub-ai.external.redisSecret" -}}
 {{- if and ((.Values.redis).external).enabled .Values.redis.external.existingSecret }}{{ .Values.redis.external.existingSecret }}{{ end -}}
@@ -23,7 +21,7 @@ Each "is it external" define answers "true" or "", and reads through parentheses
 {{/*
 Refuses an app image that lacks what a setting needs: image.capabilities must list .cap, and a release tag up to 1.3.0
 is refused whatever it lists, since no such release has it.
-Usage: (dict "root" . "cap" "postgres-only" "setting" "postgresql.external")
+Usage: (dict "root" . "cap" "external-store-tls" "setting" "qdrant.external.tls.enabled")
 */}}
 {{- define "pipeshub-ai.external.needsImage" -}}
 {{- $image := .root.Values.image -}}
@@ -53,19 +51,8 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
 {{- toJson $map -}}
 {{- end -}}
 
-{{- define "pipeshub-ai.live.pgPlacement" -}}
-{{- lookup "apps/v1" "Deployment" .Release.Namespace (printf "%s-pg-placement" (include "pipeshub-ai.fullname" .)) | toJson -}}
-{{- end -}}
-
 {{- define "pipeshub-ai.external.validate" -}}
-{{- $pg := include "pipeshub-ai.external.postgres" . -}}
 {{- $broker := include "pipeshub-ai.brokerType" . -}}
-{{- if and (eq $broker "postgres") (not $pg) -}}
-{{- fail "messageBroker.type=postgres needs postgresql.external.enabled=true: this chart runs no PostgreSQL of its own. Set it (chart README, \"External stores\"), or use messageBroker.type=redis." -}}
-{{- end -}}
-{{- if and .Release.IsUpgrade (not $pg) (include "pipeshub-ai.live.pgPlacement" . | fromJson) -}}
-{{- fail "This release keeps its data in PostgreSQL (postgresql.external); turning that off would start it on empty stores, and nothing here copies the data back. Keep postgresql.external.enabled=true." -}}
-{{- end -}}
 {{- if include "pipeshub-ai.external.redisSecret" . -}}
   {{- if not .Values.redis.auth.enabled -}}
     {{- fail "redis.external.existingSecret needs redis.auth.enabled=true: with authentication off the password is not used." -}}
@@ -137,57 +124,13 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
     {{- fail "kafka.external.enabled=true on a release that runs the chart's Kafka is not supported: the app keeps the broker list it stored, and queued events would be left behind. Keep the chart's Kafka, or install anew." -}}
   {{- end -}}
 {{- end -}}
-{{- if $pg -}}
-  {{- if ne $broker "postgres" -}}
-    {{- fail "postgresql.external.enabled=true makes PostgreSQL the only store: also set messageBroker.type=postgres." -}}
-  {{- end -}}
-  {{- if or .Values.mongodb.enabled .Values.mongodb.builtin.enabled .Values.redis.enabled .Values.redis.builtin.enabled .Values.redis.external.enabled .Values.neo4j.enabled .Values.arango.enabled .Values.etcd.enabled (include "pipeshub-ai.external.mongodb" .) (include "pipeshub-ai.external.neo4j" .) (include "pipeshub-ai.external.qdrant" .) (include "pipeshub-ai.external.kafka" .) -}}
-    {{- fail "postgresql.external.enabled=true uses no other store: set mongodb.enabled, mongodb.builtin.enabled, redis.enabled, redis.builtin.enabled, redis.external.enabled, neo4j.enabled, arango.enabled, etcd.enabled and every <store>.external.enabled to false." -}}
-  {{- end -}}
-  {{- if eq (include "pipeshub-ai.sandboxMode" .) "broker" -}}
-    {{- fail "config.sandboxMode=broker keeps the broker's settings in Redis or etcd, which postgresql.external.enabled does not run: use docker, e2b or off." -}}
-  {{- end -}}
-  {{- include "pipeshub-ai.external.needsImage" (dict "root" . "cap" "postgres-only" "setting" "postgresql.external") -}}
-  {{- $p := .Values.postgresql.external -}}
-  {{- $_ := required "postgresql.external.host is required" $p.host -}}
-  {{- include "pipeshub-ai.external.checkHost" (dict "name" "postgresql.external.host" "value" $p.host) -}}
-  {{- include "pipeshub-ai.external.checkHost" (dict "name" "postgresql.external.pooler.host" "value" (($p.pooler).host | default "")) -}}
-  {{- $_ := required "postgresql.external.existingSecret is required: a Secret holding the role passwords (chart README, \"External stores\")" $p.existingSecret -}}
-  {{- if not (include "pipeshub-ai.storeTlsCaSet" .) -}}
-    {{- fail "postgresql.external needs storeTls.ca (secretName or configMapName): the CA bundle the server's certificate is verified against." -}}
-  {{- end -}}
-  {{- $_ := required "postgresql.migrate.image.repository is required: build the image from backend/db/Dockerfile and push it to your registry" ((.Values.postgresql.migrate).image).repository -}}
-  {{- if .Values.postgresql.bootstrap.enabled -}}
-    {{- $_ := required "postgresql.bootstrap.adminUsername is required (or set postgresql.bootstrap.enabled=false and create the roles yourself)" .Values.postgresql.bootstrap.adminUsername -}}
-    {{- $_ := required "postgresql.bootstrap.existingSecret is required: a Secret holding the administrator password (key admin-password)" .Values.postgresql.bootstrap.existingSecret -}}
-  {{- end -}}
-  {{- if .Release.IsUpgrade -}}
-    {{- $live := include "pipeshub-ai.live.appDeployment" . | fromJson -}}
-    {{- if and $live (not (contains "\"DOC_STORE\",\"value\":\"postgres\"" (toJson $live))) -}}
-      {{- fail "postgresql.external is for a new install: this release already runs other stores, and nothing here copies their data. Install a new release for PostgreSQL." -}}
-    {{- end -}}
-  {{- end -}}
-{{- end -}}
 {{- /* The Bitnami standalone claim is part of the manifest, so turning the subchart off deletes it with the data. */ -}}
-{{- if and .Release.IsUpgrade (not .Values.mongodb.enabled) (or $pg (include "pipeshub-ai.external.mongodb" .)) -}}
+{{- if and .Release.IsUpgrade (not .Values.mongodb.enabled) (include "pipeshub-ai.external.mongodb" .) -}}
   {{- $claim := include "pipeshub-ai.live.mongodbClaim" . | fromJson -}}
   {{- if and $claim (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $claim) .Release.Name) (ne (dig "metadata" "annotations" "helm.sh/resource-policy" "" $claim) "keep") -}}
     {{- fail (printf "Turning the bundled MongoDB off would delete PVC %s-mongodb and its data. Keep it first: kubectl -n %s annotate pvc %s-mongodb helm.sh/resource-policy=keep" .Release.Name .Release.Namespace .Release.Name) -}}
   {{- end -}}
 {{- end -}}
-{{- end -}}
-
-{{/* Where and how the migration job and maintenance pods run, as the app's pods do. */}}
-{{- define "pipeshub-ai.external.podPlacement" -}}
-{{- $selector := include "pipeshub-ai.compactMap" (.Values.nodeSelector | default dict) -}}
-{{- if $selector }}
-nodeSelector:
-  {{- $selector | nindent 2 }}
-{{- end }}
-{{- with .Values.tolerations }}
-tolerations:
-  {{- toYaml . | nindent 2 }}
-{{- end }}
 {{- end -}}
 
 {{- define "pipeshub-ai.external.secretEnv" -}}
@@ -265,74 +208,5 @@ tolerations:
   value: {{ $sasl | quote }}
 {{ include "pipeshub-ai.external.secretEnv" (dict "name" "KAFKA_USERNAME" "secret" $k.existingSecret "key" ($k.usernameKey | default "username")) }}
 {{ include "pipeshub-ai.external.secretEnv" (dict "name" "KAFKA_PASSWORD" "secret" $k.existingSecret "key" ($k.passwordKey | default "password")) }}
-{{- end }}
-{{- end -}}
-
-{{/*
-The query string of every PostgreSQL URL. Always verify-full with the CA file: Node's driver and libpq read the other
-modes differently.
-*/}}
-{{- define "pipeshub-ai.external.pgQuery" -}}
-{{- printf "?sslmode=verify-full&sslrootcert=%s" (include "pipeshub-ai.storeTlsCaPath" .) -}}
-{{- end -}}
-
-{{/*
-A PostgreSQL URL whose password is the container's own .var, expanded by the kubelet from the env entry before it.
-Usage: (dict "root" . "user" "pipeshub_jobs" "var" "PG_JOBS_PASSWORD" "pooled" true)
-*/}}
-{{- define "pipeshub-ai.external.pgUrl" -}}
-{{- $p := .root.Values.postgresql.external -}}
-{{- $host := $p.host -}}
-{{- $port := $p.port | default 5432 -}}
-{{- if and .pooled ($p.pooler).host }}{{ $host = $p.pooler.host }}{{ $port = $p.pooler.port | default 6432 }}{{ end -}}
-{{- printf "%s://%s:$(%s)@%s:%v/%s%s" (.scheme | default "postgresql") (urlquery .user) .var $host (int $port) ($p.database | default "pipeshub") (include "pipeshub-ai.external.pgQuery" .root) -}}
-{{- end -}}
-
-{{- define "pipeshub-ai.external.postgresEnv" -}}
-{{- $p := .Values.postgresql.external -}}
-# PostgreSQL is the only store. Passwords come from your Secret and must be URL-safe.
-- name: DOC_STORE
-  value: "postgres"
-- name: DATA_STORE
-  value: "postgres"
-- name: VECTOR_DB_TYPE
-  value: "pgvector"
-- name: MESSAGE_BROKER
-  value: "postgres"
-- name: REDIS_MODE
-  value: "postgres"
-- name: CRAWL_SCHEDULER
-  value: "postgres"
-{{- range $role := list "node" "connectors" "indexing" "query" "kv" "jobs" }}
-{{ include "pipeshub-ai.external.secretEnv" (dict "name" (printf "PG_%s_PASSWORD" (upper $role)) "secret" $p.existingSecret "key" (printf "%s-password" $role)) }}
-{{- end }}
-{{- $urls := list
-      (list "PG_NODE_URL" "pipeshub_node_login" "PG_NODE_PASSWORD")
-      (list "PG_JOBS_URL" "pipeshub_jobs" "PG_JOBS_PASSWORD")
-      (list "PGVECTOR_JOBS_DSN" "pipeshub_jobs" "PG_JOBS_PASSWORD")
-      (list "PG_CORE_QUERY_URL" "pipeshub_query_login" "PG_QUERY_PASSWORD")
-      (list "PG_CORE_INDEXING_URL" "pipeshub_indexing_login" "PG_INDEXING_PASSWORD")
-      (list "PG_CORE_CONNECTORS_URL" "pipeshub_connectors_login" "PG_CONNECTORS_PASSWORD")
-      (list "PG_CORE_KH_READ_URL" "pipeshub_connectors_login" "PG_CONNECTORS_PASSWORD")
-      (list "PG_CORE_URL" "pipeshub_kv_login" "PG_KV_PASSWORD") }}
-{{- range $urls }}
-- name: {{ index . 0 }}
-  value: {{ include "pipeshub-ai.external.pgUrl" (dict "root" $ "user" (index . 1) "var" (index . 2) "pooled" true) | quote }}
-{{- end }}
-- name: PG_RUNTIME_SERVICE
-  value: "kv"
-{{- if ($p.pooler).host }}
-# LISTEN needs a session, so it bypasses the transaction pooler.
-- name: PG_LISTEN_URL
-  value: {{ include "pipeshub-ai.external.pgUrl" (dict "root" . "user" "pipeshub_kv_login" "var" "PG_KV_PASSWORD") | quote }}
-- name: PG_POOLER
-  value: "pgbouncer_txn"
-{{- if $p.pooler.preparedStatements }}
-- name: PG_POOLER_PREPARED
-  value: "1"
-{{- end }}
-{{- else }}
-- name: PG_POOLER
-  value: "none"
 {{- end }}
 {{- end -}}

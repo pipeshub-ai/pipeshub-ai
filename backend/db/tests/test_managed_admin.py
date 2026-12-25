@@ -14,7 +14,6 @@ from db import bootstrap_roles, lint, surface
 
 from .conftest import (
     EXTENSIONS,
-    MANAGED_EXTENSIONS,
     VETTED,
     _drop_roles,
     fresh_database,
@@ -356,32 +355,3 @@ def test_known_gap_an_administrator_that_holds_bypassrls_fails_the_catalog_check
         if made:
             with cluster.admin() as su:
                 su.execute("DROP ROLE azure_pg_admin")
-
-
-def test_the_bootstrap_installs_extensions_as_an_administrator_that_is_not_a_superuser(cluster):
-    """``PG_BOOTSTRAP_EXTENSIONS`` on a managed service: the administrator may create the extension but holds no SET on the
-    schema's owner. The trusted extensions stand for every extension the service lets its administrator create."""
-    with cluster.admin() as su:
-        su.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
-        _drop_roles(su)
-        su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(ADMIN)))
-        su.execute(sql.SQL("CREATE ROLE {} " + ADMIN_ATTRS).format(_ident(ADMIN)))
-        su.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(_ident(DB), _ident(ADMIN)))
-    try:
-        trusted = ["pg_trgm", "btree_gin"]
-        with psycopg.connect(host="127.0.0.1", port=cluster.port, user=ADMIN, dbname=DB, autocommit=True) as c:
-            bootstrap_roles.bootstrap(c, VETTED, extensions=trusted)
-            with cluster.admin(DB) as su:          # vector is untrusted on a stock server: here the superuser stands for the service
-                su.execute("CREATE EXTENSION vector WITH SCHEMA ext")
-            bootstrap_roles.bootstrap(c, VETTED, extensions=MANAGED_EXTENSIONS)     # the next upgrade's run, everything in place
-            assert c.execute("SELECT pg_has_role('pipeshub_owner', 'SET') OR pg_has_role('pipeshub_owner', 'USAGE')").fetchone()[0] is False
-        with cluster.admin(DB) as su:
-            assert su.execute("SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname = 'ext'").fetchone()[0] == "pipeshub_owner"
-        r = _migrate(cluster, DB)
-        assert r.returncode == 0, r.stdout
-        assert _violations(cluster, DB) == []
-    finally:
-        with cluster.admin() as su:
-            su.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
-            _drop_roles(su)
-            su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(ADMIN)))

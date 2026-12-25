@@ -52,7 +52,7 @@ pods of the same store reach each other on any port (replication, election). The
 {{- if .Values.parsing.enabled }}{{ $clients = append $clients "parsing" }}{{ end -}}
 {{- $_ := set $stores "etcd" (dict "selectors" (list (merge (dict "app.kubernetes.io/component" "etcd") $chart)) "ports" (list 2379) "clients" $clients) -}}
 {{- end -}}
-{{- if not (or (include "pipeshub-ai.external.qdrant" .) (include "pipeshub-ai.external.postgres" .)) }}{{ $_ := set $stores "qdrant" (dict "selectors" (list (merge (dict "app.kubernetes.io/component" "qdrant") $chart)) "ports" (list 6333 6334) "clients" (list "main")) }}{{ end -}}
+{{- if not (include "pipeshub-ai.external.qdrant" .) }}{{ $_ := set $stores "qdrant" (dict "selectors" (list (merge (dict "app.kubernetes.io/component" "qdrant") $chart)) "ports" (list 6333 6334) "clients" (list "main")) }}{{ end -}}
 {{- if .Values.neo4j.enabled }}{{ $_ := set $stores "neo4j" (dict "selectors" (list (merge (dict "app.kubernetes.io/component" "neo4j") $chart)) "ports" (list 7687 7474) "clients" (list "main")) }}{{ end -}}
 {{- if .Values.arango.enabled }}{{ $_ := set $stores "arango" (dict "selectors" (list (merge (dict "app.kubernetes.io/component" "arango") $chart)) "ports" (list 8529) "clients" (list "main")) }}{{ end -}}
 {{- if and (eq (include "pipeshub-ai.brokerType" .) "kafka") (not (include "pipeshub-ai.external.kafka" .)) -}}
