@@ -25,6 +25,7 @@ import os
 import re
 import socket
 import threading
+import time
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlsplit
@@ -286,8 +287,20 @@ def _lookup_within(host: str, seconds: float | None) -> list[tuple[Any, ...]] | 
     return found[0] if found else None
 
 
-def _connect_timeout(request: httpx.Request) -> float | None:
-    return request.extensions.get("timeout", {}).get("connect")
+def _lookup_budget(request: httpx.Request) -> float | None:
+    """How long the lookup before a proxied request may take: half its connect timeout, so that looking up
+    and then connecting stay within it. None: the request has no connect timeout."""
+    # A request sent again (an auth retry) starts from its own timeout, not from what the last lookup left.
+    connect = request.extensions.setdefault("pipeshub_connect_timeout", request.extensions.get("timeout", {}).get("connect"))
+    return None if connect is None else connect / 2
+
+
+def _charge_lookup(request: httpx.Request, started: float) -> None:
+    """Take the time the lookup used off the connect timeout."""
+    connect = request.extensions.get("pipeshub_connect_timeout")
+    if connect is not None:
+        left = max(connect - (time.monotonic() - started), connect / 2)
+        request.extensions["timeout"] = {**request.extensions["timeout"], "connect": left}
 
 
 def _refuse(request: httpx.Request, reason: str | None) -> None:
@@ -302,6 +315,9 @@ def _check_proxied_requests(client: httpx.Client | httpx.AsyncClient, endpoint: 
     typed = bool(endpoint)
 
     def proxied(request: httpx.Request) -> bool:
+        # A name taken off the proxy for pointing here is looked up again on every request.
+        if _mount_pattern(request.url) in getattr(client, "_egress_self_mounts", ()):
+            return True
         return client._transport_for_url(request.url) is not client._transport
 
     if isinstance(client, httpx.AsyncClient):
@@ -310,22 +326,24 @@ def _check_proxied_requests(client: httpx.Client | httpx.AsyncClient, endpoint: 
                 return
             host, infos = request.url.host, None
             if literal_ip(host) is None:
-                with anyio.move_on_after(_connect_timeout(request)), contextlib.suppress(OSError, UnicodeError):
+                started, budget = time.monotonic(), _lookup_budget(request)
+                with anyio.move_on_after(budget), contextlib.suppress(OSError, UnicodeError):
                     infos = await anyio.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+                _charge_lookup(request, started)
             _refuse(request, _refusal_behind_proxy(host, infos, allow_private=allow_private, typed=typed))
-            if _is_this_server(host, infos):
-                # httpx picks the transport after this hook, so this request already goes direct.
-                _mount_direct(client, request.url)
+            # httpx picks the transport after this hook, so the route set here is this request's.
+            _route_this_server(client, request.url, direct=_is_this_server(host, infos))
     else:
         def check(request: httpx.Request) -> None:
             if not proxied(request):
                 return
             host, infos = request.url.host, None
             if literal_ip(host) is None:
-                infos = _lookup_within(host, _connect_timeout(request))
+                started, budget = time.monotonic(), _lookup_budget(request)
+                infos = _lookup_within(host, budget)
+                _charge_lookup(request, started)
             _refuse(request, _refusal_behind_proxy(host, infos, allow_private=allow_private, typed=typed))
-            if _is_this_server(host, infos):
-                _mount_direct(client, request.url)
+            _route_this_server(client, request.url, direct=_is_this_server(host, infos))
 
     check._egress_check = True  # type: ignore[attr-defined]
     hooks = client.event_hooks
@@ -340,11 +358,30 @@ def _dial_internal_directly(client: httpx.Client | httpx.AsyncClient, url: httpx
         _mount_direct(client, url)
 
 
+def _mount_pattern(url: httpx.URL) -> URLPattern:
+    return URLPattern(f"all://[{url.host}]" if ":" in url.host else f"all://{url.host}")
+
+
 def _mount_direct(client: httpx.Client | httpx.AsyncClient, url: httpx.URL) -> None:
     """Take *url*'s host off the proxy, to the client's own (guarded) transport."""
-    pattern = URLPattern(f"all://[{url.host}]" if ":" in url.host else f"all://{url.host}")
+    pattern = _mount_pattern(url)
     client._mounts = dict(sorted({**client._mounts, pattern: None}.items()))
-    client._egress_direct_mounts = (*getattr(client, "_egress_direct_mounts", ()), pattern)
+    mounted = getattr(client, "_egress_direct_mounts", ())
+    if pattern not in mounted:
+        client._egress_direct_mounts = (*mounted, pattern)
+
+
+def _route_this_server(client: httpx.Client | httpx.AsyncClient, url: httpx.URL, *, direct: bool) -> None:
+    """Dial *url*'s host here while its name points to this server, and hand it back to the proxy once it does not."""
+    pattern = _mount_pattern(url)
+    taken = getattr(client, "_egress_self_mounts", frozenset())
+    if direct:
+        _mount_direct(client, url)
+        client._egress_self_mounts = taken | {pattern}
+    elif pattern in taken:
+        client._mounts = {key: value for key, value in client._mounts.items() if key != pattern}
+        client._egress_direct_mounts = tuple(p for p in client._egress_direct_mounts if p != pattern)
+        client._egress_self_mounts = taken - {pattern}
 
 
 def guard_httpx_client(client: httpx.Client | httpx.AsyncClient, endpoint: str | None) -> None:

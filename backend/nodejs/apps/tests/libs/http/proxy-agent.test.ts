@@ -3,7 +3,10 @@ import { execFile } from 'child_process';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { promisify } from 'util';
-import { envProxyAgentOptions } from '../../../src/libs/http/proxy-agent';
+import {
+  assertNativeProxySupport,
+  envProxyAgentOptions,
+} from '../../../src/libs/http/proxy-agent';
 import { TelemetryService } from '../../../src/plugins/telemetry-push/telemetry.service';
 
 const run = promisify(execFile);
@@ -141,6 +144,40 @@ describe('outbound calls behind a forward proxy', () => {
       https_proxy: 'http://proxy:3128',
       NO_PROXY: 'a.test',
     });
+  });
+
+  it('refuses a managed proxy on a Node without agent proxy support', () => {
+    const env = { NODE_USE_ENV_PROXY: '1', PIPESHUB_HTTPS_PROXY: 'http://u:secret@proxy:3128' };
+    for (const version of ['22.0.0', '22.20.0', '23.11.0', '24.4.1']) {
+      expect(() => assertNativeProxySupport(env, version), version).to.throw(
+        version,
+      );
+      expect(() => assertNativeProxySupport(env, version), version).not.to.throw(
+        /secret/,
+      );
+    }
+    for (const version of ['22.21.0', '22.24.0', '24.5.0', '25.0.0', '26.13.0']) {
+      expect(() => assertNativeProxySupport(env, version), version).not.to.throw();
+    }
+    // Without a PIPESHUB_* proxy nothing depends on the support.
+    expect(() =>
+      assertNativeProxySupport({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://proxy:3128' }, '22.0.0'),
+    ).not.to.throw();
+  });
+
+  it('stops the API at start on such a Node', async function () {
+    this.timeout(120000);
+    const stderr = await child(
+      `
+        Object.defineProperty(process.versions, 'node', { value: '22.20.0' });
+        require('./src/index');
+      `,
+      {},
+    ).then(
+      () => '',
+      (error: { stderr: string }) => error.stderr,
+    );
+    expect(stderr).to.contain('PIPESHUB_HTTP_PROXY').and.to.contain('22.20.0');
   });
 
   it('sends the S3 client through the proxy', async function () {

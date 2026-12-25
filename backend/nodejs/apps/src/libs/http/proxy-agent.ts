@@ -31,3 +31,25 @@ export function envProxyAgentOptions(
     ),
   };
 }
+
+/**
+ * Agents take `proxyEnv` from Node 22.21 and 24.5. An older release ignores it and connects
+ * directly, past the proxy the operator set, so the start stops there instead.
+ */
+export function assertNativeProxySupport(
+  env: NodeJS.ProcessEnv = process.env,
+  version: string = process.versions.node,
+): void {
+  if (!envProxyAgentOptions(env).proxyEnv) return;
+  const [major = 0, minor = 0] = version.split('.').map(Number);
+  if (
+    (major === 22 && minor >= 21) ||
+    (major === 24 && minor >= 5) ||
+    major >= 25
+  ) {
+    return;
+  }
+  throw new Error(
+    `PIPESHUB_HTTP_PROXY / PIPESHUB_HTTPS_PROXY need Node 22.21 or a later 22, or 24.5 or later; this is Node ${version}.`,
+  );
+}

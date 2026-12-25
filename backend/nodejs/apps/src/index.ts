@@ -16,12 +16,14 @@ import axios from 'axios';
 import axiosRetry from 'axios-retry';
 import { installUpstreamLogging } from './libs/http/upstream-call';
 import { RETRY_POLICY } from './libs/http/retry-policy';
+import { assertNativeProxySupport } from './libs/http/proxy-agent';
 
 // Loads environment variables
 config({ quiet: true });
 enforceTlsFloor();
 applyStoreUmbrella();
 checkStartup();
+assertNativeProxySupport();
 // The imports above created the logger before .env was loaded.
 Logger.applyEnv();
 // Every default-instance axios call, each retry included, writes its upstream.call.end line.

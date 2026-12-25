@@ -6,8 +6,10 @@ Clients run in a fresh interpreter, because the settings apply when the ``app`` 
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime
 import json
+import logging
 import os
 import re
 import socket
@@ -46,6 +48,7 @@ from app.utils.model_egress import (
     guarded_async_client,
 )
 from app.utils.outbound_proxy import _hosts_in, is_internal_name, settings
+from tests.support.log_capture import assert_not_logged, logged_line
 
 # Each client case starts a fresh interpreter that imports the application.
 pytestmark = pytest.mark.timeout(240)
@@ -80,7 +83,19 @@ class _Server:
         self.sock = socket.create_server(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
         self.handle = handle
-        threading.Thread(target=self._serve, daemon=True).start()
+        self.threads = [threading.Thread(target=self._serve, daemon=True)]
+        self.closing = False
+        self.threads[0].start()
+
+    def close(self) -> None:
+        """Stop serving and wait for the threads. A connection wakes ``accept``: closing alone does not on Linux."""
+        self.closing = True
+        with contextlib.suppress(OSError):
+            socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+        for thread in self.threads:  # the first is the accept loop, so the list is complete once it is joined
+            thread.join(15)
+            assert not thread.is_alive()
+        self.sock.close()
 
     def _serve(self) -> None:
         while True:
@@ -88,7 +103,12 @@ class _Server:
                 conn, _ = self.sock.accept()
             except OSError:
                 return
-            threading.Thread(target=self._one, args=(conn,), daemon=True).start()
+            if self.closing:
+                conn.close()
+                return
+            worker = threading.Thread(target=self._one, args=(conn,), daemon=True)
+            self.threads.append(worker)
+            worker.start()
 
     def _one(self, conn: socket.socket) -> None:
         conn.settimeout(10)
@@ -157,7 +177,7 @@ def _certificates(directory: Path) -> tuple[Path, Path, Path]:
 def proxy():  # noqa: ANN201
     server = _Proxy()
     yield server
-    server.sock.close()
+    server.close()
 
 
 def _clean_env() -> dict[str, str]:
@@ -229,7 +249,7 @@ def test_external_calls_use_the_proxy_and_internal_ones_do_not(proxy: _Proxy) ->
     for client in CLIENTS:
         assert by_call[client, "http://api.external.test/out"] == "ok"
         assert by_call[client, direct[0]] == "ok"
-    origin.sock.close()
+    origin.close()
 
 
 @pytest.mark.parametrize("trusted", [True, False])
@@ -247,7 +267,7 @@ def test_a_private_ca_is_trusted_only_when_configured(proxy: _Proxy, tmp_path: P
     proxy.tunnel_to = origin.port
     env = {"PIPESHUB_HTTPS_PROXY": proxy.url, **({"PIPESHUB_CA_CERT_FILE": str(ca)} if trusted else {})}
     answers = _get(env, [(c, "https://api.external.test/") for c in CLIENTS])
-    origin.sock.close()
+    origin.close()
 
     assert len(proxy.seen) >= len(CLIENTS)
     if trusted:
@@ -622,7 +642,7 @@ async def test_a_service_of_this_install_is_dialled_directly(behind_proxy: _Prox
     origin = _Server(lambda conn: (_head(conn), conn.sendall(_REPLY)))
     assert await _model_call(f"http://{name}:{origin.port}/search") == "ok"
     assert behind_proxy.seen == []
-    origin.sock.close()
+    origin.close()
 
 
 @pytest.mark.parametrize("url", ["http://10.0.0.5:11434/v1", "http://model-server:8000/v1", "http://[fd00::5]:8000/v1"])
@@ -765,7 +785,7 @@ def test_a_refused_tunnel_does_not_put_the_password_in_the_error() -> None:
     assert line.startswith("407")
     assert "Proxy-Authorization" not in line
     assert base64.b64encode(b"user:s3cr3t-pass").decode() not in line
-    refuse.sock.close()
+    refuse.close()
 
 
 # --- one rule for every proxy variable ------------------------------------------------------------------
@@ -860,7 +880,7 @@ def test_a_star_turns_the_proxy_off_for_every_client(proxy: _Proxy, name: str) -
     env = {"PIPESHUB_HTTP_PROXY": proxy.url, name: "a.test,*"}
     assert json.loads(_run(code, env, json.dumps(calls))) == ["ok"] * len(CLIENTS)
     assert proxy.seen == []
-    origin.sock.close()
+    origin.close()
 
 
 @pytest.mark.parametrize("status", [407, 500])
@@ -919,7 +939,7 @@ def test_no_client_shows_the_proxy_password(status: int) -> None:
     assert str(status) in done.stdout
     for secret in (password, base64.b64encode(f"svc:{password}".encode()).decode()):
         assert secret not in everything, everything[max(everything.find(secret) - 300, 0):][:600]
-    refusing.sock.close()
+    refusing.close()
 
 
 # --- names for this server, and vendor addresses --------------------------------------------------------
@@ -930,7 +950,7 @@ async def test_a_name_for_this_server_is_dialled_here_not_by_the_proxy(behind_pr
     origin = _Server(lambda conn: (_head(conn), conn.sendall(_REPLY)))
     assert await _model_call(f"http://{host}:{origin.port}/v1") == "ok"
     assert behind_proxy.seen == []
-    origin.sock.close()
+    origin.close()
 
 
 def test_the_blocking_client_dials_this_server_itself(behind_proxy: _Proxy) -> None:
@@ -940,7 +960,30 @@ def test_the_blocking_client_dials_this_server_itself(behind_proxy: _Proxy) -> N
     guard_httpx_client(client, url)
     assert client.get(url).text == "ok"
     assert behind_proxy.seen == []
-    origin.sock.close()
+    origin.close()
+
+
+@pytest.mark.parametrize("blocking", [False, True])
+async def test_a_name_is_dialled_here_only_while_it_points_to_this_server(
+    behind_proxy: _Proxy, monkeypatch: pytest.MonkeyPatch, blocking: bool,
+) -> None:
+    origin = _Server(lambda conn: (_head(conn), conn.sendall(_REPLY)))
+    name = "moving.external.test"
+    url = f"http://{name}:{origin.port}/v1"
+    client = httpx.Client(timeout=5) if blocking else httpx.AsyncClient(timeout=5)
+    guard_httpx_client(client, url)
+    through_proxy = []
+    for address in ("127.0.0.1", "93.184.216.34", "127.0.0.1", "93.184.216.34"):
+        monkeypatch.setitem(MODEL_NAMES, name, address)
+        response = client.get(url) if blocking else await client.get(url)
+        assert response.text == "ok"
+        through_proxy.append(len(behind_proxy.seen))
+    assert through_proxy == [0, 1, 1, 2]
+    if blocking:
+        client.close()
+    else:
+        await client.aclose()
+    origin.close()
 
 
 def test_bedrock_does_not_hand_this_server_to_the_proxy(behind_proxy: _Proxy) -> None:
@@ -1007,6 +1050,35 @@ async def test_a_hanging_lookup_counts_as_no_answer_after_the_connect_timeout(
     assert time.monotonic() - started < 10
     assert answer == "ok" if listed else "can't be looked up" in answer
     assert hanging_dns.seen == ([f"GET {url} HTTP/1.1"] if listed else [])
+
+
+@pytest.mark.parametrize("blocking", [False, True])
+async def test_the_time_spent_looking_a_name_up_comes_off_the_connect_timeout(
+    hanging_dns: _Proxy, monkeypatch: pytest.MonkeyPatch, blocking: bool,
+) -> None:
+    url = "http://model.slow.test/v1"
+    monkeypatch.setenv("PIPESHUB_PROXY_ALLOWED_HOSTS", "model.slow.test")
+    left: list[float] = []
+
+    def note(request: httpx.Request) -> None:
+        left.append(request.extensions["timeout"]["connect"])
+
+    async def note_async(request: httpx.Request) -> None:
+        note(request)
+
+    started = time.monotonic()
+    if blocking:
+        client = httpx.Client(timeout=1)
+        guard_httpx_client(client, url)
+        client.event_hooks = {"request": [*client.event_hooks["request"], note]}
+        assert client.get(url).text == "ok"
+    else:
+        async with guarded_async_client(url, timeout=1) as client:
+            client.event_hooks = {"request": [*client.event_hooks["request"], note_async]}
+            assert (await client.get(url)).text == "ok"
+    waited = time.monotonic() - started
+    assert 0 < left[0] <= 0.5
+    assert waited >= 0.4, "the lookup was not given its share"  # wall-clock-ok: a lower bound on a 0.5 s wait
 
 
 def test_requests_waiting_on_one_hanging_name_share_one_lookup(hanging_dns: _Proxy) -> None:
@@ -1132,7 +1204,7 @@ def test_every_client_reads_an_exclusion_the_same_way(proxy: _Proxy, entry: str)
 @pytest.mark.parametrize("entry", ["10.0.0.0/8", "wiki.corp.test:8080", "10.*"])
 def test_an_exclusion_that_cannot_work_everywhere_is_warned_about(entry: str, caplog) -> None:
     settings({"PIPESHUB_HTTP_PROXY": "http://proxy:3128", "NO_PROXY": entry})
-    assert "NO_PROXY" in caplog.text and entry in caplog.text
+    logged_line(caplog.records, logging.WARNING, "NO_PROXY", entry)
 
 
 # --- operators' own CA bundles --------------------------------------------------------------------------
@@ -1165,14 +1237,15 @@ def test_an_unreadable_curl_bundle_is_reported_under_its_own_name_only(tmp_path:
     ca, _, _ = _certificates(tmp_path)
     out = settings({"PIPESHUB_CA_CERT_FILE": str(ca), "CURL_CA_BUNDLE": str(tmp_path)})
     assert out["REQUESTS_CA_BUNDLE"] == out["CURL_CA_BUNDLE"] == out["SSL_CERT_FILE"]
-    assert "CURL_CA_BUNDLE" in caplog.text and "REQUESTS_CA_BUNDLE" not in caplog.text
+    logged_line(caplog.records, logging.WARNING, "CURL_CA_BUNDLE")
+    assert_not_logged(caplog.records, "REQUESTS_CA_BUNDLE")
 
 
 def test_an_unreadable_library_bundle_does_not_stop_the_start(tmp_path: Path, caplog) -> None:
     ca, _, _ = _certificates(tmp_path)
     out = settings({"PIPESHUB_CA_CERT_FILE": str(ca), "REQUESTS_CA_BUNDLE": str(tmp_path)})
     assert out["REQUESTS_CA_BUNDLE"] == out["SSL_CERT_FILE"]
-    assert "REQUESTS_CA_BUNDLE" in caplog.text
+    logged_line(caplog.records, logging.WARNING, "REQUESTS_CA_BUNDLE")
 
 
 def test_each_product_variable_wins_over_its_own_standard_variable_only() -> None:
@@ -1336,7 +1409,8 @@ def test_one_line_says_what_does_not_use_a_standard_proxy(env: dict[str, str], n
 def test_an_ignored_standard_value_is_cleared_and_named(caplog) -> None:
     out = settings({"PIPESHUB_HTTPS_PROXY": _OURS, "HTTP_PROXY": f"socks5://svc:{_CANARY}@o.test:1"})
     assert out["HTTP_PROXY"] == out["http_proxy"] == ""
-    assert "HTTP_PROXY is ignored" in caplog.text and _CANARY not in caplog.text
+    logged_line(caplog.records, logging.WARNING, "HTTP_PROXY is ignored")
+    assert_not_logged(caplog.records, _CANARY)
 
 
 @pytest.mark.parametrize("raw", [
@@ -1345,8 +1419,9 @@ def test_an_ignored_standard_value_is_cleared_and_named(caplog) -> None:
 ])
 def test_an_excluded_entry_from_a_pasted_url_is_named_by_position_only(raw: str, caplog) -> None:
     settings({"PIPESHUB_HTTP_PROXY": _OURS, "NO_PROXY": raw})
-    assert "NO_PROXY: entry " in caplog.text  # by position
-    assert _CANARY not in caplog.text.lower() and "1234" not in caplog.text
+    last = len(raw.replace(" ", ",").split(","))
+    logged_line(caplog.records, logging.WARNING, "NO_PROXY: entry", f" {last}")  # by position
+    assert_not_logged(caplog.records, _CANARY, "1234")
 
 
 def test_the_ca_bundle_is_written_without_a_writable_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1399,7 +1474,8 @@ def test_a_pasted_url_never_reaches_a_client(name: str, raw: str, caplog) -> Non
     entries = out["NO_PROXY"].split(",")
     assert {"a.test", "10.0.0.0/8", "b.test:80", "::1"} <= set(entries)
     assert not any(_CANARY in e or "@" in e or "://" in e for e in entries)
-    assert f"{name}: entry 2" in caplog.text and _CANARY not in caplog.text
+    logged_line(caplog.records, logging.WARNING, f"{name}: entry 2")
+    assert_not_logged(caplog.records, _CANARY)
 
 
 @pytest.mark.parametrize("raw", [f"http://u:{_CANARY},x@h.test:1", f"u:{_CANARY},x@h.test:1"])
