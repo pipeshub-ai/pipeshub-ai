@@ -729,3 +729,24 @@ class TestRepairNeverDropsAWriterMeanwhile:
 
         assert added is False
         assert kv.data[key] == writer
+
+    @pytest.mark.asyncio
+    async def test_a_model_recorded_after_the_repair_read_of_a_whole_map_entry_is_kept(self) -> None:
+        kv = FakeKV()
+        key = MANIFEST_ENTRY_PREFIX + "a"
+        kv.data[MANIFEST_CONFIG_KEY] = {"a": {"unexpected_field": True}}  # malformed, and only in the whole-map value
+        writer = asdict(ManagedCollection("a", "records", 1024, "single", self.MODEL))
+        adopter = kv.as_config_service()
+        read_for_update = adopter.read_config_for_update
+
+        async def writer_lands_after_the_read(k, *args, **kwargs):  # noqa: ANN202
+            snapshot = await read_for_update(k, *args, **kwargs)
+            if k == key and k not in kv.data:
+                kv.data[k] = writer  # another process records the collection, under its own key, with its model
+            return snapshot
+
+        adopter.read_config_for_update = writer_lands_after_the_read
+        added = await CollectionManifestStore(adopter, MagicMock()).record(_entry("a"), only_if_absent=True)
+
+        assert added is False
+        assert kv.data[key] == writer

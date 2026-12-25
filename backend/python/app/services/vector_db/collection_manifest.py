@@ -232,7 +232,10 @@ class CollectionManifestStore:
             if snapshot.value != observed:
                 continue
             if name in seen.legacy_names:
-                await self._put(key, dict(_FORGOTTEN), only_if=observed)
+                if observed is None:  # only the whole-map value holds it: tombstone only while the key is still absent
+                    await self._config_service.create_config_if_absent(key, dict(_FORGOTTEN))
+                else:
+                    await self._put(key, dict(_FORGOTTEN), only_if=observed)
                 continue
             try:
                 await self._config_service.delete_config_if_unchanged(key, snapshot)
