@@ -333,14 +333,21 @@ primary and every write stops. Durable agent runs also stay off until then
 Run the commands below on the primary. `<release>-mongodb-0` is the primary
 unless a failover happened; `db.hello().primary` on any member names it, and
 `rs.reconfig` and `rs.remove` fail with `NotWritablePrimary` anywhere else.
+Define this once in your shell, with the primary's pod:
+
+```bash
+on_primary() {
+  kubectl exec -n <ns> <release>-mongodb-0 -- mongosh -u root -p "$MONGO_ROOT_PASSWORD" \
+    --authenticationDatabase admin --quiet --eval "$1"
+}
+```
 
 1. Check that the three data members vote. Wait until `<release>-mongodb-2`
-   is `SECONDARY` (`rs.status()`), then list the config:
+   is `SECONDARY` (`on_primary 'rs.status().members.forEach(m => print(m.name, m.stateStr))'`),
+   then list the config:
 
    ```bash
-   kubectl exec -n <ns> <release>-mongodb-0 -- mongosh -u root -p "$MONGO_ROOT_PASSWORD" \
-     --authenticationDatabase admin --quiet --eval \
-     'rs.conf().members.forEach(m => print(m.host, "votes:", m.votes, "priority:", m.priority))'
+   on_primary 'rs.conf().members.forEach(m => print(m.host, "votes:", m.votes, "priority:", m.priority))'
    ```
 
    Each of the three `<release>-mongodb-N` hosts must show `votes: 1`. A new
@@ -348,17 +355,13 @@ unless a failover happened; `db.hello().primary` on any member names it, and
    and `priority: 0`, and it is not given its vote later. Give it the vote:
 
    ```bash
-   kubectl exec -n <ns> <release>-mongodb-0 -- mongosh -u root -p "$MONGO_ROOT_PASSWORD" \
-     --authenticationDatabase admin --quiet --eval \
-     'c = rs.conf(); x = c.members.find(m => m.host.startsWith("<release>-mongodb-2.")); x.votes = 1; x.priority = 1; rs.reconfig(c)'
+   on_primary 'c = rs.conf(); x = c.members.find(m => m.host.startsWith("<release>-mongodb-2.")); x.votes = 1; x.priority = 1; rs.reconfig(c)'
    ```
 
 2. Remove the arbiter:
 
    ```bash
-   kubectl exec -n <ns> <release>-mongodb-0 -- mongosh -u root -p "$MONGO_ROOT_PASSWORD" \
-     --authenticationDatabase admin --eval \
-     'rs.remove("<release>-mongodb-arbiter-0.<release>-mongodb-arbiter-headless.<ns>.svc.cluster.local:27017")'
+   on_primary 'rs.remove("<release>-mongodb-arbiter-0.<release>-mongodb-arbiter-headless.<ns>.svc.cluster.local:27017")'
    ```
 
 3. Run the check of step 1 again: three hosts, each with `votes: 1`, and no
