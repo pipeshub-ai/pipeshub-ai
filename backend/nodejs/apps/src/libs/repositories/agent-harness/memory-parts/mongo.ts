@@ -4,6 +4,7 @@ import { idOperator } from '../../id-filter-guard/mongo';
 import { MongoUnitOfWork, sessionOf } from '../../mongo';
 import { isReplicaSet } from '../../../utils/replica-set';
 import {
+  authorOfPartition,
   holderCurrent,
   type PartRegistration,
   type PartRow,
@@ -498,6 +499,44 @@ export class MongoPartRegistry implements PartRegistry {
       { $limit: limit },
     ]);
     return rows.map((row) => row._id);
+  }
+
+  async contentKeysOf(
+    orgId: string,
+    partitionKey: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]> {
+    const authorId = authorOfPartition(partitionKey);
+    if (authorId === null) return [];
+    // By author (the `org_author` index): a partition is its author's, so the key names the same rows.
+    const rows = await AgentMemoryPartModel.find(
+      {
+        orgId,
+        authorId,
+        partitionKey,
+        ...(after !== null ? { contentKey: { $gt: after } } : {}),
+      },
+      { contentKey: 1, _id: 0 },
+    )
+      .sort({ contentKey: 1 })
+      .limit(Math.max(limit, 1))
+      .lean<Array<{ contentKey: string }>>();
+    return rows.map((row) => row.contentKey);
+  }
+
+  async partitionsAfter(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]> {
+    const keys = (
+      await AgentMemoryPartModel.distinct('partitionKey', { orgId })
+    )
+      .map(String)
+      .filter((key) => after === null || key > after)
+      .sort();
+    return keys.slice(0, Math.max(limit, 1));
   }
 
   async ping(): Promise<void> {
