@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+from typing import TYPE_CHECKING, Any
 
 from tests.support.config_double import bridge_cas_class
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 
 class FakeGraph:
+    """A transaction writes at once; ``in_transaction`` runs, once, as one opens, for what another writer did just before it."""
+
+    logger = logging.getLogger("fake-graph")
+
     def __init__(self) -> None:
+        self.in_transaction: Callable[[], None] | None = None
         self.docs: dict[str, dict[str, dict[str, Any]]] = {}
         # (edge collection, from coll, from key, to coll, to key) -> properties
         self.edges: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
@@ -23,12 +32,28 @@ class FakeGraph:
     def edge(self, coll: str, fc: str, fk: str, tc: str, tk: str) -> dict[str, Any] | None:
         return self.edges.get((coll, fc, fk, tc, tk))
 
+    async def begin_transaction(self, read: list[str], write: list[str], *, explicit: bool | None = None) -> str:
+        assert explicit is True
+        meanwhile, self.in_transaction = self.in_transaction, None
+        if meanwhile:
+            meanwhile()
+        return "txn"
+
+    async def commit_transaction(self, transaction: str) -> None: ...
+
+    async def rollback_transaction(self, transaction: str) -> None: ...
+
+    def opens_explicit_transaction(self, explicit: bool | None) -> bool:
+        return explicit is not False
+
+    def is_write_conflict(self, error: BaseException) -> bool:
+        return False
+
+    async def lock_external_app_memberships(self, grants: list, transaction: str | None = None, *, lock: bool = True) -> list:
+        return []
+
     async def get_all_orgs(self, **_: Any) -> list[dict]:  # noqa: ANN401
         return [dict(d) for d in self.docs.get("organizations", {}).values()]
-
-    async def get_edge(self, fk: str, fc: str, tk: str, tc: str, coll: str, **_: Any) -> dict[str, Any] | None:  # noqa: ANN401
-        edge = self.edge(coll, fc, fk, tc, tk)
-        return None if edge is None else dict(edge)
 
     async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, **_: Any) -> dict | None:  # noqa: ANN401
         return next((dict(d) for d in self.docs.get("users", {}).values() if d.get("userId") == user_id), None)
@@ -111,6 +136,25 @@ class FakeGraph:
         return [
             {**props, "_from": f"{k[1]}/{k[2]}", "_to": f"{k[3]}/{k[4]}"}
             for k, props in self.edges.items() if k[0] == edge_collection and k[1] == fc and k[2] == fk
+        ]
+
+    async def get_edges_to_node(self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
+        tc, _, tk = node_id.partition("/")
+        return [
+            {**props, "from_id": k[2], "from_collection": k[1], "to_id": k[4], "to_collection": k[3]}
+            for k, props in self.edges.items() if k[0] == edge_collection and k[3] == tc and k[4] == tk
+        ]
+
+    async def get_edge(
+        self, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str,
+        transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
+        return self.edge(collection, from_collection, from_id, to_collection, to_id)
+
+    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+        return [
+            {"teamId": k[4], "role": props.get("role")} for k, props in self.edges.items()
+            if k[:4] == ("permission", "users", user_key, "teams") and self.docs.get("teams", {}).get(k[4], {}).get("orgId") == org_id
         ]
 
     async def edge_neighbors(self, collection: str, keys: list[str], *, match: Any, **_: Any) -> dict[str, list[str]]:  # noqa: ANN401
