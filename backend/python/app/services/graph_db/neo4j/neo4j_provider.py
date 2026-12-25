@@ -1316,6 +1316,22 @@ _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 _RECORD_ID_INDEX = "record_id_unique"
 _RECORD_ID_SEEK_HINT = "USING INDEX SEEK rec:Record(id)"
 # The record-filter copies read: without it the planner seeks by orgId, which in one org is every record, once per vrid.
+# The children ``r`` of ``p`` the walk below a seed (or the App) goes on to: those check_access can also take the hop up from, i.e. with a
+# hierarchy edge beside the inheritance edge, live, and with a rule that lets inheritance through (``_kh_v3_granted_hop`` without its grant,
+# which makes a node a seed of its own). A child the check refuses on every path is neither a result nor walked below. Both edges are needed,
+# so the walk expands from the side with fewer edges (degrees the store keeps): children with only one of the two edges cost nothing, and the
+# walk's cost follows what the user can read.
+_WALK_RULE = "NOT coalesce(r.isDeleted, false) AND coalesce(r.accessRule, 'OPEN') IN ['STRICT', 'OPEN']"
+_WALK_HIERARCHY = "kh_wh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']"
+_CYPHER_WALK_CHILDREN = (
+    "CALL (p) { WITH p, COUNT { (p)<-[:INHERIT_PERMISSIONS]-() } <= COUNT { (p)-[:NODE_RELATION]->() } AS kh_up "
+    "CALL (p, kh_up) { "
+    f"WITH p, kh_up WHERE kh_up MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) WHERE elementId(r) > $after AND {_WALK_RULE}"
+    f" AND EXISTS {{ (p)-[kh_wh:NODE_RELATION]->(r) WHERE {_WALK_HIERARCHY} }} RETURN r "
+    "UNION "
+    f"WITH p, kh_up WHERE NOT kh_up MATCH (p)-[kh_wh:NODE_RELATION]->(r) WHERE elementId(r) > $after AND {_WALK_HIERARCHY} AND {_WALK_RULE}"
+    " AND EXISTS { (r)-[:INHERIT_PERMISSIONS]->(p) } RETURN r } RETURN r } "
+)
 _VRID_COPIES_INDEX = "record_virtual_record_id"
 _VRID_COPIES_HINT = "USING INDEX SEEK r:Record(virtualRecordId)"
 _VRID_COPIES_HINT_WARNING = "The virtual-record copies index %s is not ready; reading the copies without it until it is: %s"
@@ -11188,12 +11204,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # One pass over the children, or, for a parent with more than a page of them, a page of them in node id order.
                 if page is None:
                     return await read(
-                        f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) {sorted_out}",
-                        {"ids": list(ids)},
+                        f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid {_CYPHER_WALK_CHILDREN}{sorted_out}",
+                        {"ids": list(ids), "after": ""},
                     )
                 return await read(
-                    "UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) "
-                    "WHERE elementId(r) > $after WITH r ORDER BY elementId(r) LIMIT $page "
+                    f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid {_CYPHER_WALK_CHILDREN}"
+                    "WITH r ORDER BY elementId(r) LIMIT $page "
                     + sorted_out.replace("RETURN ", "RETURN count(r) AS count, max(elementId(r)) AS last, ", 1),
                     {"ids": list(ids), "after": after, "page": page},
                 )
