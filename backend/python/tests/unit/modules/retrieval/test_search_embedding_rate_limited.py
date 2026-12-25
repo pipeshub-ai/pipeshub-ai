@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import openai
 import pytest
+import requests
 
 from app.agents.chat_modes import prefetch
 from app.api.routes.search import (
@@ -365,6 +366,8 @@ async def test_a_query_embedding_that_takes_too_long_answers_503_try_again(
     openai.APITimeoutError(request=httpx.Request("POST", "http://embeddings.test")),
     httpx.ConnectTimeout("x"),
     VoyageAPIError("x", status_code=504),
+    requests.exceptions.ConnectTimeout("connect timed out"),
+    requests.exceptions.ReadTimeout("read timed out"),
 ])
 def test_a_timeout_of_the_providers_own_client_counts_too(error: Exception) -> None:
     with pytest.raises(retrieval.QueryEmbeddingTimedOutError), retrieval._naming_provider_failures():

@@ -65100,7 +65100,7 @@ paths:
             those `chunks`, `incomplete: true`, and a `message` that says why.
           headers:
             Retry-After:
-              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests or the model took too long to respond; other 503s may also carry it.
+              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests or the call to the model timed out. Not sent when the whole search ran out of time; other 503s may also carry it.
               schema:
                 type: integer
           content:
@@ -65325,7 +65325,7 @@ paths:
             `records`, and a record whose content is not indexed yet is in `unindexedMatches`.
           headers:
             Retry-After:
-              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests or the model took too long to respond; other 503s may also carry it.
+              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests or the call to the model timed out. Not sent when the whole search ran out of time; other 503s may also carry it.
               schema:
                 type: integer
           content:
