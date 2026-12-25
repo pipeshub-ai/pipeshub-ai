@@ -12,7 +12,11 @@ import itertools
 
 import pytest
 
-from app.agents.chat_modes.setup import WHOLE_READ_REASONS, _whole_read_decision, _whole_read_target
+from app.agents.chat_modes.setup import (
+    WHOLE_READ_REASONS,
+    _whole_read_decision,
+    _whole_read_target,
+)
 
 FILE = "Summarize Q3-2024-Board-Pack.pdf"
 SPOKEN = ["Summarize the Q3 2024 board pack", "Summarize the third quarter 2024 board pack"]

@@ -651,6 +651,9 @@ _REASON_CASES = [
     ("Summarize the Tidewatch programme notes.", _order("7A1B"), TITLES, "named_off_ranking"),
     ("Summarize the document", _order("6A4B"), {}, "unnamed_split"),
     ("Summarize the document", _order("6A3B1C"), {}, "unnamed_share"),
+    # The only title of the quarter asked for is of another year.
+    ("Summarize Q3-2024-Board-Pack.pdf", _order("6A2B"), {"a": "Q3-2023-Board-Pack.pdf", "b": "HR Policy"},
+     "named_absent"),
 ]
 
 

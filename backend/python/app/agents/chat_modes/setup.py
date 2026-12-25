@@ -806,7 +806,7 @@ _QUARTER_WORD_RE: Final = re.compile(r"q[1-4]")
 # log line).
 WHOLE_READ_REASONS: Final = frozenset({
     "no_passages", "compares", "named_tie_off_ranking", "named_lead_too_small", "contained_title_joined",
-    "named_joined", "named", "named_off_ranking", "unnamed_split", "unnamed_share",
+    "named_joined", "named", "named_off_ranking", "unnamed_split", "unnamed_share", "named_absent",
 })
 # Every way of writing a quarter is one word, "q1" to "q4": "Q3", "third quarter" and "3rd quarter" name the same
 # quarter, and no other quarter. An ordinal is a quarter only before "quarter" ("the 3rd report" is not one). A title
@@ -978,7 +978,72 @@ def _whole_read_target(request: str, records: list[str], titles: Mapping[str, st
     return _whole_read_decision(request, records, titles)[0]
 
 
+# Identifiers by shape, so no word list: a year, a dotted version, a code of one series (letters then digits: "v2" and
+# "v3" are one series, "FY26" another). A quarter is `_QUARTER_WORD_RE`. A bare number is none: it is a count or a page
+# as often as a name ("SOC 3 Report").
+_YEAR_RE: Final = re.compile(r"(?:19|20)\d\d")
+_VERSION_RE: Final = re.compile(r"\d+(?:\.\d+)+")
+_CODE_RE: Final = regex.compile(r"(\p{L}+)\d+")
+
+
+def _identifiers(text: str) -> dict[str, set[str]]:
+    """The identifiers ``text`` states, by class (a code's class is its series)."""
+    found: dict[str, set[str]] = {}
+    for word in _word_list(text):
+        if _QUARTER_WORD_RE.fullmatch(word):
+            kind = "quarter"
+        elif _YEAR_RE.fullmatch(word):
+            kind = "year"
+        elif _VERSION_RE.fullmatch(word):
+            kind = "version"
+        elif code := _CODE_RE.fullmatch(word):
+            kind = "code:" + code.group(1)
+        else:
+            continue
+        found.setdefault(kind, set()).add(word)
+    return found
+
+
+def _contradicted(request: str, titles: Mapping[str, str]) -> dict[str, set[str]]:
+    """The records whose title holds an identifier of a class the request states, and none of the request's own of
+    that class ("Q3-2023-Board-Pack" for "Q3-2024-Board-Pack"), with the classes it contradicts."""
+    asked = _identifiers(request)
+    if not asked:
+        return {}
+    out: dict[str, set[str]] = {}
+    for record, title in titles.items():
+        held = _identifiers(title)
+        classes = {kind for kind, ids in asked.items() if held.get(kind) and not held[kind] & ids}
+        if classes:
+            out[record] = classes
+    return out
+
+
 def _whole_read_decision(
+    request: str, records: list[str], titles: Mapping[str, str] | None = None,
+) -> tuple[str | None, str]:
+    """`_ranked_decision` with the titles that contradict an identifier the request states (`_contradicted`) out of
+    the naming: a title of another year, quarter, version or code is not the document asked for, and per-word naming
+    cannot see that ("Q3-2024-Board-Pack" shares each of its words with a Q3-2023 or a Q4-2024 sibling). None
+    (``named_absent``) when one was dropped and no record left states the identifier it contradicted: the document
+    asked for was not retrieved."""
+    if not records:
+        return None, "no_passages"
+    titles = dict(titles or {})
+    dropped = _contradicted(request, titles)
+    if not dropped:
+        return _ranked_decision(request, records, titles)
+    asked = _identifiers(request)
+    held = [_identifiers(titles.get(r, "")) for r in set(records) - set(dropped)]
+    if any(not any(ids.get(kind, set()) & asked[kind] for ids in held) for kind in set().union(*dropped.values())):
+        return None, "named_absent"
+    # The passages stay as retrieved: a dropped record still leads the ranking and counts in the share, so the veto
+    # never makes a weakly named or minor record the clear target; it is only never read itself.
+    target, reason = _ranked_decision(request, records, {r: t for r, t in titles.items() if r not in dropped})
+    return (None, "unnamed_split") if target in dropped else (target, reason)
+
+
+def _ranked_decision(
     request: str, records: list[str], titles: Mapping[str, str] | None = None,
 ) -> tuple[str | None, str]:
     """The record read whole, and why (one of `WHOLE_READ_REASONS`). The one record a whole-document request is about, judged on the passages the retrieval returned
