@@ -29,6 +29,7 @@ import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import { buildChatArtifact } from './utils/build-chat-artifact';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
 import { stripAnswerMarkers } from './utils/parse-download-markers';
+import { earlierReplies } from './utils/earlier-replies';
 import { debugLog } from './debug-logger';
 import {
   loadHistoricalMessages,
@@ -60,6 +61,7 @@ import { notifyAnswerFinishedInBackground } from './utils/background-finish';
 import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
 import { noteDateRefusal } from './utils/date-refusal';
+import { purgeJustClosedChat } from './utils/purge-temporary-chat';
 import { noteQuestionsSentHere } from './utils/restore-applied-filters';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { chatHarnessField, turnHarnessChoice } from './assistant-harness';
@@ -102,6 +104,7 @@ import {
   StreamDroppedError,
   StreamError,
 } from '@/lib/api/stream-errors';
+import { announceStreamFailure } from '@/lib/api/stream-failures';
 import {
   readAccessNotices,
   type AccessNotice,
@@ -245,6 +248,12 @@ interface PendingStop {
  * addressed once `conversation_created` arrives.
  */
 const pendingStops = new Map<string, PendingStop>();
+
+/** The person closed this temporary chat before the server named it: deleted now that it has. */
+function deleteIfClosed(slotId: string, convId: string): void {
+  if (!useChatStore.getState().slots[slotId]?.temporaryChatDeleted) return;
+  void purgeJustClosedChat(convId);
+}
 
 /** The server gave the run its own id: the cancel must name that id, and later lookups use it. */
 function movePendingStop(fromRunId: string | null, toRunId: string): void {
@@ -634,16 +643,25 @@ export function withEditedQuestion(
 export function editWasNotTaken(error: unknown): boolean {
   return (
     error instanceof ChatStreamError ||
-    (error instanceof StreamError && error.status !== undefined)
+    // An ended session stops the request before it goes out.
+    (error instanceof StreamError && (error.status !== undefined || error.kind === 'sessionExpired'))
+  );
+}
+
+/** What a turn that failed says, in the server's words when they are written for a person. */
+function failedTurnText(error: unknown): string {
+  return (
+    refusedTurnText(error as { code?: string }) ??
+    chatExtension.stream.refusalText?.(error) ??
+    failedRowText(error, i18n.t('chatStream.errorFallback'), chatExtension.stream.knowsErrorCode)
   );
 }
 
 /**
- * A regenerate or an edit the server turned down leaves the old answer on screen, which says nothing by itself, so the
- * reason goes in a toast, in the server's words. A dropped connection says nothing: the run may still be going there.
- * Nor does a 5xx: it names no reason the asker can use.
+ * An edit the server turned down puts the old question back, which says nothing by itself, so the reason goes in a
+ * toast, in the server's words. A dropped connection says nothing: the run may still be going there.
  */
-function notifyRegenerateFailed(error: unknown, editLost: boolean): void {
+function notifyEditFailed(error: unknown, editLost: boolean): void {
   const refused = error instanceof ChatStreamError || (error instanceof StreamError && error.status !== undefined && error.status < 500);
   const own = refused ? chatExtension.stream.refusalText?.(error) : null;
   const reason = refused ? own ?? error.message : '';
@@ -652,6 +670,7 @@ function notifyRegenerateFailed(error: unknown, editLost: boolean): void {
   const fixedLine = own == null && error instanceof StreamError && error.kind === 'unavailable';
   if (editLost && (!reason || fixedLine)) toast.error(i18n.t('chat.editNotSaved'));
   else if (reason) toast.error(reason);
+  else announceStreamFailure(error);
 }
 
 /**
@@ -814,11 +833,17 @@ function notifyToolApprovalFailed(detail: string): void {
   });
 }
 
+/**
+ * The thread with a failed turn's row. `parts`: what had streamed of it; the answers the run gave before a message it
+ * then took stay with that message, as the stored failure keeps them.
+ */
 function withStreamingErrorMessage(
   currentMessages: ThreadMessageLike[],
   errorText: string,
-  streamError?: ChatStreamErrorInfo
+  streamError?: ChatStreamErrorInfo,
+  parts: MessagePart[] = [],
 ): ThreadMessageLike[] {
+  const answered = earlierReplies(parts);
   const failedMetadata = (metadata?: ThreadMessageLike['metadata']) => ({
     ...metadata,
     custom: {
@@ -826,6 +851,7 @@ function withStreamingErrorMessage(
       failed: true,
       createdAt: new Date().toISOString(),
       ...(streamError ? { streamError } : {}),
+      ...(answered.length > 0 ? { persistedParts: answered } : {}),
     },
   });
   const last = currentMessages[currentMessages.length - 1];
@@ -1431,7 +1457,8 @@ export async function streamMessageForSlot(
                   custom: {
                     ...session?.userRowCustom,
                     createdAt: new Date().toISOString(),
-                    ...((request.agentId || hasComposerApplied(request.appliedFilters)) && request.appliedFilters
+                    // A project question asked with every source off keeps its empty scope: the chat goes on with it.
+                    ...((request.agentId || request.noSources || hasComposerApplied(request.appliedFilters)) && request.appliedFilters
                       ? { appliedFilters: request.appliedFilters }
                       : {}),
                     ...(request.attachments?.length ? { attachments: request.attachments } : {}),
@@ -1458,6 +1485,7 @@ export async function streamMessageForSlot(
   store.updateSlot(slotId, {
     isStreaming: true,
     ...chatExtension.stream.startFields(),
+    regenerateFailure: null,
     streamingQuestion,
     streamingContent: '',
     currentStatusMessage: null,
@@ -1639,10 +1667,18 @@ export async function streamMessageForSlot(
           const stopId = typeof stopRaw === 'string' ? stopRaw.trim() : '';
           if (stopId) stop.convId = stopId;
         }
+        const raw = (data as SSEConnectedEvent | undefined)?.conversationId;
+        const earlyId = typeof raw === 'string' ? raw.trim() : '';
+        if (isNewConversation && earlyId) {
+          deleteIfClosed(slotId, earlyId);
+          // Named only after its Stop has settled: kept, so that closing it deletes it and a next question goes on in it.
+          const parked = useChatStore.getState().slots[slotId];
+          if (parked?.isTemporaryChat && !parked.convId && !parked.runId && !parked.isStreaming) {
+            useChatStore.getState().updateSlot(slotId, { convId: earlyId });
+          }
+        }
         if (!slotIsOnRun(slotId, streamRunId)) return;
         if (isNewConversation) {
-          const raw = (data as SSEConnectedEvent | undefined)?.conversationId;
-          const earlyId = typeof raw === 'string' ? raw.trim() : '';
           if (earlyId) {
             // Sidebar title comes from the SSE `connected` payload (same value persisted
             // on the conversation row). No extra GET — avoids loading full message history.
@@ -2118,6 +2154,7 @@ export async function streamMessageForSlot(
         // Resolve temp → real convId
         const currentStore = useChatStore.getState();
         if (isNewConversation && newConvId) {
+          if (!slotBeforeComplete?.convId) deleteIfClosed(slotId, newConvId);
           currentStore.resolveSlotConvId(slotId, newConvId);
           if (!slot.isTemporaryChat) {
             currentStore.resolvePendingConversation(
@@ -2242,6 +2279,9 @@ export async function streamMessageForSlot(
           debugLog.flush('stream-rejected', { slotId });
           return;
         }
+        // The run's own failure is in the server's logs, unless the connection was lost first. A resumed card's is a toast.
+        const sendFailure = error instanceof ChatStreamError ? lost : error;
+        if (sendFailure && !resumeAskUserQuestion && !reuseRowId) announceStreamFailure(sendFailure);
         // A queued question refused before its answer began goes back to the head of its queue with the reason, and
         // leaves the thread as it was, so it is not shown twice.
         const refused = !resumeAskUserQuestion && !reuseRowId && !isNewConversation ? refusedQueuedSend(request, error) : null;
@@ -2272,15 +2312,13 @@ export async function streamMessageForSlot(
         const dateRefusal = noteDateRefusal(slotId, error, request.filters?.dates);
         const err =
           dateRefusal ??
-          refusedTurnText(error as { code?: string }) ??
-          chatExtension.stream.refusalText?.(error) ??
-          failedRowText(error, i18n.t('chatStream.errorFallback'), chatExtension.stream.knowsErrorCode);
+          failedTurnText(error);
         // Before the chat reads as free, or what waits would go out at once.
         if (cannotRun(streamErrorInfo(error))) holdQueue(slotId);
         // A failed answer to a card leaves the card as it was, to answer again.
         const failedMessages = resumeAskUserQuestion || reuseRowId
           ? currentMessages
-          : withStreamingErrorMessage(currentMessages, err, streamErrorInfo(error) ?? { code: ANSWER_FAILED });
+          : withStreamingErrorMessage(currentMessages, err, streamErrorInfo(error) ?? { code: ANSWER_FAILED }, latestParts);
         // The run's own error frame: the run began, so the server stores its failure. A send refused before it did not.
         if (failedMessages !== currentMessages && error instanceof ChatStreamError) failedRow = failedMessages[failedMessages.length - 1];
         useChatStore.getState().updateSlot(slotId, {
@@ -2381,6 +2419,7 @@ export async function streamMessageForSlot(
     if (!slotIsOnRun(slotId, streamRunId)) return;
 
     console.error('[streaming] Fatal error for slot', slotId, error);
+    if (!resumeAskUserQuestion && !reuseRowId && !useChatStore.getState().slots[slotId]?.stopping) announceStreamFailure(error);
     const cardSays = cardSaysFailure(error);
     const slotNow = useChatStore.getState().slots[slotId];
     const pendingNow = slotNow?.pendingAskUserQuestion;
@@ -2480,6 +2519,25 @@ export async function streamRegenerateForSlot(
     if (edit && editWasNotTaken(error)) useChatStore.getState().updateSlot(editBoxSlotId, { composerRestore: edit.query });
   };
 
+  /** Said once the slot is settled. A run that may still be going on the server (`dropped`) has not failed. */
+  const sayFailed = (error: unknown, dropped: boolean): void => {
+    if (edit || dropped) {
+      notifyEditFailed(error, Boolean(edit) && !dropped);
+      return;
+    }
+    // The old answer stays on screen, so the failure is said under it, on its Answer tab.
+    useChatStore.getState().updateSlot(slotId, {
+      activeExpandedMessageId: null,
+      regenerateFailure: {
+        messageId,
+        text: failedTurnText(error),
+        streamError: streamErrorInfo(error),
+        retry: () => void streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, undefined, answers),
+      },
+    });
+    announceStreamFailure(error);
+  };
+
   slot.abortController?.abort();
 
   // Derive the effective agent id early — the slot may not have it yet when
@@ -2503,6 +2561,9 @@ export async function streamRegenerateForSlot(
     }
   }
   resolvedModel ??= { modelKey: '', modelName: '', modelFriendlyName: '' };
+  // Closed while the list was on its way.
+  const slotNow = useChatStore.getState().slots[slotId];
+  if (!slotNow || slotNow.temporaryChatDeleted) return;
 
   const abortController = new AbortController();
   const runId = generateRunId();
@@ -2530,6 +2591,7 @@ export async function streamRegenerateForSlot(
       : {}),
     isStreaming: true,
     ...chatExtension.stream.startFields(),
+    regenerateFailure: null,
     regenerateMessageId: messageId,
     streamingAssistantId: messageId,
     streamingContent: '',
@@ -2903,7 +2965,7 @@ export async function streamRegenerateForSlot(
         stopping: false,
       });
       if (dropped) followRemoteRun(slotId, editConvId);
-      notifyRegenerateFailed(error, Boolean(edit) && !dropped);
+      sayFailed(error, dropped);
       debugLog.flush('regenerate-error', { slotId });
     },
 
@@ -3035,6 +3097,7 @@ export async function streamRegenerateForSlot(
     if (!aborted) {
       console.error('[streaming] Fatal regenerate error for slot', slotId, error);
     }
+    const stopped = useChatStore.getState().slots[slotId]?.stopping;
     const dropped = turnIsAskedAgain && !aborted && !editWasNotTaken(error);
     if (!aborted) keepRefusedEdit(error);
     useChatStore.getState().updateSlot(slotId, {
@@ -3054,7 +3117,7 @@ export async function streamRegenerateForSlot(
     });
     if (dropped) followRemoteRun(slotId, editConvId);
     // The question is back as it was: say so, or the edit looks taken and nothing happens.
-    if (!aborted) notifyRegenerateFailed(error, Boolean(edit) && !dropped);
+    if (!aborted && !stopped) sayFailed(error, dropped);
     debugLog.flush(aborted ? 'regenerate-aborted' : 'regenerate-fatal-error', { slotId });
   }
 }
@@ -3335,7 +3398,10 @@ function commitLegacyStopAfterGrace(slotId: string, cancel: CancelHandle): void 
           return;
         }
         const parked = useChatStore.getState().slots[slotId];
-        if (parked && !parked.isStreaming && !parked.convId && parked.remoteRunInProgress) {
+        if (
+          parked && !parked.isStreaming && parked.remoteRunInProgress
+          && (!parked.convId || parked.convId === lateConvId)
+        ) {
           useChatStore.getState().updateSlot(slotId, { remoteRunInProgress: false });
         }
       });
@@ -3563,7 +3629,12 @@ export async function followDurableRunInSlot(
         }
         useChatStore.getState().updateSlot(slotId, {
           isStreaming: false,
-          messages: withStreamingErrorMessage(slot.messages, refusedTurnText(error as { code?: string }) ?? error.message, streamErrorInfo(error)),
+          messages: withStreamingErrorMessage(
+            slot.messages,
+            refusedTurnText(error as { code?: string }) ?? error.message,
+            streamErrorInfo(error),
+            slot.streamingParts,
+          ),
           streamingContent: '',
           streamingParts: [],
           streamingCitationMaps: null,

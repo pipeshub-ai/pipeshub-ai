@@ -41,6 +41,9 @@ export const shapeAppliedFilters = (v: unknown): Obj => ({
       list((v as Obj)[k]).map((i) => pick(i, FILTER_ITEM)),
     ]),
   ),
+  ...(isObj(v) && typeof v.narrowed === 'boolean'
+    ? { narrowed: v.narrowed }
+    : {}),
   // Kept only when the turn sent them, as the document schemas do (no default).
   ...(isObj(v) && Array.isArray(v.people)
     ? {
@@ -106,6 +109,10 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'sourcesRead',
   ]);
   const v = isObj(m) ? m : {};
+  if (Array.isArray(v.filesPutBy))
+    out.filesPutBy = v.filesPutBy.map((f) =>
+      pick(f, ['recordId', 'userId', 'assumed']),
+    );
   if (isObj(v.errorStop))
     out.errorStop = pick(v.errorStop, ['scope', 'reason']);
   if (isObj(v.command)) {

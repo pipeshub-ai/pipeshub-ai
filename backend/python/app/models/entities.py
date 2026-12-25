@@ -48,7 +48,9 @@ from app.models.source_dates import (
 )
 from app.models.stamps import StampedOnce
 from app.models.work_state import StateCategory, state_category_of
+from app.modules.attributes.claims import encode_map
 from app.modules.indexing.record_diagnostics import STORED_RUN_FIELDS
+from app.services.graph_db import attr_rev
 from app.utils.jinja_templates import one_line
 from app.utils.text_fragments.cache import TtlCache
 from app.utils.time_conversion import (
@@ -115,8 +117,9 @@ def _sources(*names: str) -> frozenset[str]:
 
 
 #: Sources whose access is never finer than the container a record sits in (a bucket, a repository, a collection,
-#: one person's own account): whoever reads the record reads every folder above it, so its stored path (which some
-#: readers open locally) and its source link are answered as stored. Not on it: SMB/CIFS (permissions can be set on
+#: one person's own account), so their source link is answered as stored, and their stored path (which some readers
+#: open locally) to a reader of the record's containers; any other reader gets a path rebuilt from their own trail
+#: (``app/api/record_parents.py``). Not on it: SMB/CIFS (permissions can be set on
 #: each file), GitLab (links carry the group path, and a project member's view of a private parent
 #: group is not proven), the demo fixtures (links are whatever a fixture holds).
 SOURCE_PATH_AS_STORED = _sources(
@@ -542,6 +545,16 @@ class SourcePerson(BaseModel):
 #: schema without the field, never meets one it would reject. The next release turns it on.
 SOURCE_ATTRIBUTES_WRITE = False
 
+#: The connectors whose values reach ``sourceAttributes`` through the claim writer once ``attr_rev.ATTR_REV_WRITE`` is on: their
+#: upsert records only the source version, and the claim writer merges the values after it commits. Any other connector's upsert
+#: keeps writing the map itself, so turning the switch on loses none of its values.
+CLAIM_WRITING_CONNECTORS = frozenset({Connectors.JIRA})
+
+
+def writes_claims(connector: object) -> bool:
+    """Whether ``connector``'s values go through the claim writer (both switches on and the connector listed)."""
+    return SOURCE_ATTRIBUTES_WRITE and attr_rev.ATTR_REV_WRITE and connector in CLAIM_WRITING_CONNECTORS
+
 
 def parse_source_attributes(raw: object) -> dict[str, Any] | None:
     """``TicketRecord.source_attributes`` from its stored JSON text; None when absent or unreadable."""
@@ -615,6 +628,7 @@ class Record(StampedOnce):
     incarnation_id: str | None = Field(default=None, description="Names the life of the stored vertex: minted by the graph store at insert, changed only by a restore from the trash. None for a record stored before it existed.")
     source_created_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the record creation in the source system")
     source_updated_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the record update in the source system")
+    source_version: int | None = Field(default=None, description="A claims writer's version stamp of this read: the upsert's sourceVersion, which its chunk reads carry. Kept apart from source_updated_at, which such a connector may hold back to its last complete read. None: source_updated_at")
     source_timestamp_origin: str | None = Field(default=None, description="Knowledge-base uploads only: what set the source timestamps (app.models.source_dates.SourceTimestampOrigin)")
     source_version_at: int | None = Field(default=None, description="Epoch ms the source system saved the content version this record holds (a file version, a revision, a commit, an object's content write). Valid only while source_version_revision equals external_revision_id")
     source_version_revision: str | None = Field(default=None, description="The external_revision_id source_version_at was read for. Internal: never returned by the API")
@@ -636,6 +650,10 @@ class Record(StampedOnce):
     # Set by the processor when this write decides the version time: its three keys are then written even as null, so a
     # stale stored pair or marker is removed (the upserts merge). Otherwise they are written only once set.
     _version_time_written: bool = PrivateAttr(default=False)
+    # Set by the link write path (``prepare_record_links``) on the record it prepared: the link digests are written
+    # only then. A record that was only read from the store carries the digests it read, and putting them back could
+    # undo a save that committed new link facts after the read.
+    _link_digests_written: bool = PrivateAttr(default=False)
 
     @field_validator("stated_document_at")
     @classmethod
@@ -667,6 +685,10 @@ class Record(StampedOnce):
     is_internal: bool = Field(default=False, description="Flag indicating if record is internal")
     is_placeholder: bool = Field(default=False, description="Stub parent created for a not-yet-synced or out-of-scope ancestor; reconciled when the real record syncs")
     push_origin: bool = Field(default=False, description="Created by an API push; indexing never fetches a remote image for it")
+    # Digests of where the record lives and what it refers to (record_refs); a save whose digests did not change writes
+    # no link fact. Internal: never returned by an API.
+    link_keys_digest: str | None = Field(default=None, description="Digest of the link keys the record lives at")
+    link_refs_digest: str | None = Field(default=None, description="Digest of the references the record stores")
 
     # Processing flags
     is_vlm_ocr_processed: bool | None = Field(default=False, description="Flag indicating if VLM OCR processing has been used to process the record")
@@ -757,6 +779,9 @@ class Record(StampedOnce):
     def mark_version_time_written(self) -> None:
         self._version_time_written = True
 
+    def mark_link_digests_written(self) -> None:
+        self._link_digests_written = True
+
     def _format_person(self, name: str | None, email: str | None) -> str:
         """Helper to format a person with name and/or email"""
         if name and email:
@@ -812,11 +837,14 @@ class Record(StampedOnce):
 
         if self.edition_fields:
             # Imported here: that module imports this one.
-            from app.connectors.core.base.source_metadata import source_metadata
+            from app.connectors.core.base.source_metadata import (
+                shown_edition_fields,
+                source_metadata,
+            )
 
             # Each on one line here too: the values are the source's words, and a line break in one would start a header line.
             # NEL as well, which ``str.splitlines`` breaks a line on.
-            reader_lines = source_metadata().context_lines(self.edition_fields)
+            reader_lines = source_metadata().context_lines(shown_edition_fields(self.edition_fields, self.org_id))
             lines.extend(one_line(line).replace("\x85", "\\x85") for line in reader_lines)
 
         if self.semantic_metadata:
@@ -920,9 +948,22 @@ class Record(StampedOnce):
         # Written only when set: an older Arango schema rejects the key, even as false.
         if self.push_origin:
             base[PUSH_ORIGIN_FIELD] = True
+        # Omitted unless the link write path prepared this record and set them, so every other writer leaves the
+        # stored digests (Neo4j `SET n +=`), including one that read them before a newer save.
+        if self._link_digests_written:
+            if self.link_keys_digest is not None:
+                base["linkKeysDigest"] = self.link_keys_digest
+            if self.link_refs_digest is not None:
+                base["linkRefsDigest"] = self.link_refs_digest
         # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
         if SOURCE_ATTRIBUTES_WRITE and self.source_attributes is not None:
-            base["sourceAttributes"] = json.dumps(self.source_attributes, sort_keys=True) if self.source_attributes else None
+            if writes_claims(self.connector_name):
+                # The claim writer owns the map: it merges the values after this upsert commits, so a write here would
+                # replace the keys of every other chunk. The upsert records the version its fields were read at.
+                base["sourceVersion"] = self.source_version if self.source_version is not None else self.source_updated_at
+            else:
+                # The claim writer's encoding: the stores' attribute prune reads this text as the reader compares it.
+                base["sourceAttributes"] = encode_map(self.source_attributes)
         return base
 
     @staticmethod
@@ -961,6 +1002,9 @@ class Record(StampedOnce):
         """Constructor kwargs for the version time and the stated document date of a stored record."""
         via = record_doc.get(STATED_DOCUMENT_DATE_VIA_FIELD)
         return {
+            # Read back so a rewrite of the stored record (a close, an access rewrite) keeps the version its claims were
+            # read at; without it the upsert fell back to source_updated_at, which such a rewrite may set to 0.
+            "source_version": record_doc.get("sourceVersion"),
             "source_version_at": record_doc.get(SOURCE_VERSION_TIME_FIELD),
             "source_version_revision": record_doc.get(SOURCE_VERSION_REVISION_FIELD),
             "source_version_pending_at": record_doc.get(SOURCE_VERSION_PENDING_FIELD),
@@ -1032,6 +1076,8 @@ class Record(StampedOnce):
             uploaded_by=arango_base_record.get("uploadedBy"),
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
             push_origin=arango_base_record.get(PUSH_ORIGIN_FIELD) is True,
+            link_keys_digest=arango_base_record.get("linkKeysDigest"),
+            link_refs_digest=arango_base_record.get("linkRefsDigest"),
             **Record.delete_state_from_arango(arango_base_record),
             **Record.dates_from_arango(arango_base_record),
         )
@@ -3627,6 +3673,8 @@ class RecordGroup(StampedOnce):
     stored_connector_name: object = Field(default=None, exclude=True, repr=False)
     connector_id: str = Field(description="Unique identifier for the connector configuration instance")
     web_url: str | None = Field(default=None, description="Web URL of the record group")
+    # None leaves hideWeburl out of the stored group: a store whose record-group schema predates it refuses a group that carries it.
+    hide_weburl: bool | None = Field(default=None, description="Flag indicating if web URL should be hidden; None when the group does not set it")
     group_type: RecordGroupType | None = Field(description="Type of the record group")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group creation")
     updated_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group update")
@@ -3679,6 +3727,7 @@ class RecordGroup(StampedOnce):
             "accessRule": self.access_rule.value,
             "permissionModel": (self.permission_model.value if self.permission_model else None),
             "webUrl": self.web_url,
+            **({"hideWeburl": self.hide_weburl} if self.hide_weburl is not None else {}),
             "createdAtTimestamp": self.created_at,
             "updatedAtTimestamp": self.updated_at,
             "sourceCreatedAtTimestamp": self.source_created_at,
@@ -3711,6 +3760,7 @@ class RecordGroup(StampedOnce):
             access_only=bool(arango_base_record_group.get("accessOnly", False)),
             group_type=arango_base_record_group.get("groupType", RecordGroupType.KB),
             web_url=arango_base_record_group.get("webUrl"),
+            hide_weburl=None if (hide := arango_base_record_group.get("hideWeburl")) is None else bool(hide),
             created_at=arango_base_record_group.get("createdAtTimestamp", get_epoch_timestamp_in_ms()),
             updated_at=arango_base_record_group.get("updatedAtTimestamp", get_epoch_timestamp_in_ms()),
             source_created_at=arango_base_record_group.get("sourceCreatedAtTimestamp"),

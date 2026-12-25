@@ -1726,7 +1726,8 @@ class TestThisRepository(unittest.TestCase):
 
     def test_every_image_copies_npm_from_a_stage_that_replaced_its_bundled_tar(self) -> None:
         # CVE-2026-140242: npm's bundled tar is swapped in the node-runtime stage, so each image that copies npm
-        # from it (and the root Dockerfile, which copies npm again over the base) gets the fixed copy.
+        # from it (and the root Dockerfile, which copies npm again over the base) gets the fixed copy, and the stage
+        # proves npm still packs and installs with it.
         copy = "COPY --from=node-runtime /usr/local/lib/node_modules/npm "
         dockerfiles = [p for p in sc._walk(REAL_REPO, pattern=re.compile(r"^Dockerfile"), skip_top=("docs",))
                        if copy in p.read_text(encoding="utf-8")]
@@ -1735,8 +1736,11 @@ class TestThisRepository(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             stage = re.search(r"^FROM [^\n]* AS node-runtime\n(.*?)(?=^FROM )", text, re.M | re.S)
             self.assertIsNotNone(stage, path)
-            self.assertIn("npm pack --silent tar@7.5.24", stage.group(1), path)
-            self.assertIn("node_modules/npm/node_modules/tar", stage.group(1), path)
+            # Instructions only: the commands must run, not appear in a comment.
+            run = "\n".join(line for line in stage.group(1).splitlines() if not line.lstrip().startswith("#"))
+            self.assertIn("npm pack --silent tar@7.5.24", run, path)
+            self.assertIn("node_modules/npm/node_modules/tar", run, path)
+            self.assertIn("npm ci --ignore-scripts --offline", run, path)
 
     def test_sec_sc_07_the_runtime_lock_keeps_the_existing_pins(self) -> None:
         locks, _ = sc.load_locks(REAL_REPO)

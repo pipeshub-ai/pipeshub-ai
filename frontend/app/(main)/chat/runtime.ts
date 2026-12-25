@@ -284,6 +284,14 @@ export function buildStreamChatRequestForSlot(
   // Project context is hydrated from the URL/workspace (`useProjectScopeHydration`), the same
   // way `agentId` is read from the URL above. The server re-applies the allow-list regardless.
   const projectScope = effectiveAgentId ? null : currentState.projectScope;
+  // What was narrowed for the slot's project before this page read that project (handed over by the project page, or
+  // restored from the chat's last question): it holds for a question asked meanwhile.
+  const pickAhead =
+    !effectiveAgentId &&
+    !projectScope &&
+    Boolean(currentSlot.projectId) &&
+    currentState.projectKnowledgeScopeRestoredFor === currentSlot.projectId;
+  const projectPicked = projectScope || pickAhead ? currentState.projectKnowledgeScope : null;
   const projectIdForCaps = effectiveAgentId
     ? null
     : currentSlot.projectId ?? projectScope?.projectId ?? null;
@@ -291,7 +299,7 @@ export function buildStreamChatRequestForSlot(
   const toolsSel = effectiveAgentId
     ? currentState.agentStreamTools
     : isUniversalAgentMode
-      ? projectScope
+      ? projectScope || (pickAhead && currentState.projectStreamTools)
         ? currentState.projectStreamTools
         : currentState.universalAgentStreamTools
       : null;
@@ -323,8 +331,8 @@ export function buildStreamChatRequestForSlot(
   const isWebSearch = currentState.settings.queryMode === 'web-search' && !isUniversalAgentMode;
   const resolvedScopedKnowledge = isAgent
     ? resolvedAgentKnowledge
-    : projectScope && !isWebSearch
-      ? (currentState.projectKnowledgeScope ?? projectScope.knowledgeDefaults)
+    : !isWebSearch
+      ? (projectPicked ?? projectScope?.knowledgeDefaults ?? null)
       : null;
 
   const chatFilters: ChatKnowledgeFilters = resolvedScopedKnowledge
@@ -387,10 +395,10 @@ export function buildStreamChatRequestForSlot(
   const sentFilters: ChatKnowledgeFilters = projectUnnarrowed ? { apps: [], kb: [], ...turnFilters } : resolvedFilters;
   // Every project source turned off is not nothing picked: the server then searches only the project's own files.
   // A retry reads it back from the question, which keeps an empty scope for it (nothing narrowed keeps the defaults).
-  const projectPick = !isAgent && projectScope && !isWebSearch ? currentState.projectKnowledgeScope : null;
+  const projectPick = !isWebSearch ? projectPicked : null;
   const noSources =
     !isAgent &&
-    Boolean(projectScope) &&
+    Boolean(projectScope || projectPick) &&
     !isWebSearch &&
     mentionIds.size === 0 &&
     (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(projectPick)));
@@ -430,7 +438,15 @@ export function buildStreamChatRequestForSlot(
       : undefined;
   // A resent question carries the people it was first sent with; otherwise the composer's go with it.
   const appliedFilters: AppliedFilters | undefined =
-    resent ?? (placeApplied ? { ...placeApplied, ...composerApplied } : undefined);
+    resent ??
+    (placeApplied
+      ? {
+          ...placeApplied,
+          // Named sources scope one question, so the lists alone can't tell a reopened chat what it goes on with.
+          ...(!isAgent && (projectScope || projectPick) && !isWebSearch ? { narrowed: !unnarrowed } : {}),
+          ...composerApplied,
+        }
+      : undefined);
 
   const sendFields = outgoingMessage
     ? chatExtension.send.requestFields(currentSlot, outgoingMessage, { isAgent })
@@ -1457,6 +1473,13 @@ export function buildExternalStoreConfig(
         return;
       }
 
+      // Closed while the send still waits below, a temporary chat must not go out, least of all as an ordinary one;
+      // and whether a new chat is temporary stays as it was when it was sent.
+      const waiting = (sendPending: boolean) => {
+        if (!currentSlot.convId) useChatStore.getState().updateSlot(targetSlotId, { sendPending });
+      };
+      waiting(true);
+
       // Sending on without choosing keeps the primary answer and drops the branch.
       const settling = settleBeforeSend(targetSlotId);
       if (settling) await settling;
@@ -1472,6 +1495,7 @@ export function buildExternalStoreConfig(
           message,
         })
       ) {
+        waiting(false);
         return;
       }
 
@@ -1480,7 +1504,10 @@ export function buildExternalStoreConfig(
         (msgAttachments && msgAttachments.length > 0
           ? ATTACHMENT_ONLY_STREAM_QUERY
           : '');
-      if (!apiQuery) return;
+      if (!apiQuery) {
+        waiting(false);
+        return;
+      }
 
       // A message sent before the page's model list arrives would go out with no
       // model and be rejected; wait for the list, as regenerate does.
@@ -1490,6 +1517,9 @@ export function buildExternalStoreConfig(
           console.warn('[runtime] Failed to fetch models before sending:', error);
         });
       }
+
+      waiting(false);
+      if (useChatStore.getState().slots[targetSlotId]?.temporaryChatDeleted) return;
 
       const request = buildStreamChatRequestForSlot(targetSlotId, apiQuery, message);
       if (!request) return;

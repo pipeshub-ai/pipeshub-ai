@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.pipeshub.com/harness/v2/ext/pipeshub/memory-scope.schema.json",
+  "title": "PipeshubMemoryScopeRef",
+  "description": "Where a memory item lives (memory v2, design 3.2): a person, a conversation, an agent or a project; team, product and org are bound only by an edition that keeps shared scopes. Scope is a property of the conversation that holds an item, never part of any id. The $defs are the value sets the serve gate decides on, generated for every language so none hand-copies them.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "id"
+  ],
+  "properties": {
+    "kind": {
+      "$ref": "#/$defs/MemoryScopeKind"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    }
+  },
+  "$defs": {
+    "MemoryScopeKind": {
+      "description": "The kinds of place a memory item can live in.",
+      "x-constant": "MEMORY_SCOPE_KINDS",
+      "enum": [
+        "person",
+        "conversation",
+        "agent",
+        "project",
+        "team",
+        "product",
+        "org"
+      ]
+    },
+    "MemoryItemStatus": {
+      "description": "The one status of a claim or kept memory (design 3.3). superseded is derived per reader, never stored; outdated-but-once-true is kept with a closed validTo, not a status.",
+      "x-constant": "MEMORY_ITEM_STATUSES",
+      "enum": [
+        "proposed",
+        "kept",
+        "hidden",
+        "superseded",
+        "stale",
+        "unverified",
+        "suspended",
+        "erased"
+      ]
+    },
+    "MemoryItemOrigin": {
+      "description": "Where an item's text came from: typed, pasted or attached by the person, imported history, derived from what a run read, or unknown where the entry point sends no paste marks.",
+      "x-constant": "MEMORY_ITEM_ORIGINS",
+      "enum": [
+        "typed",
+        "pasted",
+        "attached",
+        "imported",
+        "derived",
+        "unknown"
+      ]
+    },
+    "MemoryServePath": {
+      "description": "How an item would leave memory: pushed into a run (hook), by a call the model made (tool), or the person's own export and Memories page, which feed no model (export).",
+      "x-constant": "MEMORY_SERVE_PATHS",
+      "enum": [
+        "hook",
+        "tool",
+        "export"
+      ]
+    }
+  },
+  "examples": [
+    {
+      "kind": "person",
+      "id": "u1"
+    },
+    {
+      "kind": "conversation",
+      "id": "s1"
+    }
+  ]
+}

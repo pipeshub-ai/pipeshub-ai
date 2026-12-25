@@ -47,6 +47,7 @@ _ROUTERS = {
     "artifacts": ("app.connectors.api.artifacts_router", "artifacts_router"),
     "parsing": ("app.api.routes.parsing", "router"),
     "extraction": ("app.api.routes.extraction", "router"),
+    "citation_verification": ("app.api.routes.citation_verification", "router"),
 }
 
 # Every route that admits a service token, with the scopes it admits.
@@ -55,6 +56,9 @@ _SERVICE_TOKEN_ROUTES = {
     ("agent", "GET", "/{agent_id}/internal/deletion"): {"agent:erase"},
     # WP-51: the usage report and budget notices name agents by key, for the token's org only.
     ("agent", "POST", "/internal/names"): {"agent:names"},
+    # MEM-V2-CIT-3b: Node's citation checks, for the token's org only.
+    ("citation_verification", "POST", "/citations/internal/verify"): {"citation:verify"},
+    ("citation_verification", "POST", "/citations/internal/locate-blocks"): {"citation:verify"},
     # Node's control plane (CPD-7): one org's legacy capability facts for its migration and sync.
     ("control_plane_drivers", "GET", "/legacy/capabilities"): {"capabilities:read"},
     ("control_plane_drivers", "GET", "/directory/users/{userId}/teams"): {"directory:read"},

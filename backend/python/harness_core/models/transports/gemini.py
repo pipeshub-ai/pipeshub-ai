@@ -581,29 +581,32 @@ class GeminiTransport(LLMTransport):
 
         def _int(name: str) -> int:
             value = getattr(usage, name, 0) if usage is not None else 0
-            return value if isinstance(value, int) else 0
+            return value if isinstance(value, int) and value > 0 else 0
 
         # thoughts_token_count is billed output that never appears as text, so
         # excluding it would under-report what a reasoning turn actually cost.
         output = _int("candidates_token_count") + _int("thoughts_token_count")
+        # The API leaves a zero count out of its JSON, so a body with usage and no cached count read nothing.
         return self._record_usage(
-            _int("prompt_token_count"), output, _int("cached_content_token_count"),
+            _int("prompt_token_count"), output, _int("cached_content_token_count") if usage is not None else None,
             reasoning=_int("thoughts_token_count"),
         )
 
     def _record_usage(
-        self, input_tokens: int, output_tokens: int, cache_read: int, *, reasoning: int = 0,
+        self, input_tokens: int, output_tokens: int, cache_read: int | None, *, reasoning: int = 0,
     ) -> TokenUsage:
+        """``cache_read`` None: the response said nothing about its cache."""
         self.total_input_tokens += input_tokens
         self.total_output_tokens += output_tokens
-        self.total_cache_read_tokens += cache_read
+        self.total_cache_read_tokens += cache_read or 0
         self.total_llm_calls += 1
         return TokenUsage(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            cache_read_tokens=cache_read,
+            cache_read_tokens=cache_read or 0,
             cache_write_tokens=0,
             reasoning_tokens=reasoning,
+            cache_reported=cache_read is not None,
         )
 
     def _stop_reason(self, chunk: Any, has_tool_calls: bool, context: str) -> StopReason:

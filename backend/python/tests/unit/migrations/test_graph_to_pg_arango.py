@@ -11,16 +11,21 @@ from app.migrations.graph_to_pg.model import EDGE, NODE
 from app.migrations.graph_to_pg.ports import Stream, UnknownShape
 from app.migrations.graph_to_pg.readers import arango
 from app.services.graph_db.arango.arango_http_provider import ADDED_EDGE_COLLECTIONS
+from app.services.graph_db.memory_collections import (
+    MEMORY_ITEMS,
+    MEMORY_NODE_COLLECTIONS,
+)
 
 
 def _created() -> set[str]:
     """What ``ArangoHTTPProvider.ensure_schema`` creates."""
-    return {*(c.value for c in CollectionNames), *extra_node_collections(), *ADDED_EDGE_COLLECTIONS}
+    return {*(c.value for c in CollectionNames), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS, *ADDED_EDGE_COLLECTIONS}
 
 
 def test_every_collection_the_provider_creates_has_a_mapping() -> None:
     assert sorted(_created() - arango._NODES - arango._EDGES) == []
     assert not arango._NODES & arango._EDGES
+    assert MEMORY_ITEMS in arango._NODES        # memory's chat-record nodes are copied, not refused as unknown
 
 
 async def test_the_streams_are_every_known_collection_and_an_unknown_one_stops_the_copy() -> None:
