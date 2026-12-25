@@ -240,6 +240,11 @@ def test_a_year_or_quarter_in_a_name_after_a_time_word_still_vetoes(request_text
     assert _whole_read_decision(request_text, _order("6A2B"), titles) == (None, "named_absent")
 
 
+@pytest.mark.parametrize("titles", [{"a": "v2.1", "b": "v2.1 API Spec"}, {"a": "API Spec v2.10", "b": "API Spec v2.1"}])
+def test_a_comparison_is_logged_as_one_whatever_the_veto_drops(titles: dict[str, str]) -> None:
+    assert _whole_read_decision("Compare the v2 and v3 API specs", _order("6A2B"), titles) == (None, "compares")
+
+
 def test_a_year_naming_the_document_still_vetoes_another_year() -> None:
     from app.agents.chat_modes.setup import _contradicted
 

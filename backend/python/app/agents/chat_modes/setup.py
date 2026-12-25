@@ -1113,7 +1113,7 @@ def _vetoed_decision(
         return None, "no_passages"
     titles = dict(titles or {})
     dropped = _contradicted(request, titles)
-    if not dropped:
+    if not dropped or _MULTI_TARGET_RE.search(request):  # a comparison reads none either way; log it as one
         return _ranked_decision(request, records, titles)
     asked, words = _identifiers(request), _words(_DOTTED_CODE_RE.sub(" ", request))
     held = [_identifiers(titles.get(r, "")) for r in set(records) - set(dropped)]
