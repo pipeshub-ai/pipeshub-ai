@@ -4,8 +4,9 @@
 
 One run writes at most ``--max-pages`` pages per connector and prints ``unfinished`` when there are more: run it again. It
 resumes at its saved position, so it can be stopped and repeated. A ``write_pending`` connector had a write the index had not
-finished; its page is written again on the next run. Exit code 1 when a connector failed, or when the stores cannot hold a
-record index (the vector store has none, or the graph store does not serve record query rows): then nothing is written.
+finished; its page is written again on the next run. Exit code 1 when a connector failed, when the stores cannot hold a
+record index (the vector store has none, or the graph store does not serve record query rows), or when the org's attribute
+catalog cannot be read: then nothing is written.
 """
 
 from __future__ import annotations
@@ -61,6 +62,10 @@ async def _main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     from app.containers.indexing import IndexingAppContainer
     from app.core.org_context import for_org
+    from app.modules.attributes.catalog_store import (
+        CatalogUnreadable,
+        GenerationalCatalogStore,
+    )
     from app.modules.indexing.vector_membership_backfill import (
         _resolve_indexing_pipeline,
     )
@@ -69,10 +74,7 @@ async def _main(argv: list[str]) -> int:
         unavailable_reason,
     )
     from app.modules.record_index.catalog import CatalogCache
-    from app.modules.record_index.stores import (
-        ConfigCatalogStore,
-        ConfigCheckpointStore,
-    )
+    from app.modules.record_index.stores import ConfigCheckpointStore
     from app.services.permissions.wiring import register_scope_generation
 
     container = IndexingAppContainer.init("record_index_backfill")
@@ -87,10 +89,14 @@ async def _main(argv: list[str]) -> int:
         if index is None:
             return _refuse("the vector store has no record index")
         config = container.config_service()
-        await register_scope_generation(config, logger)
+        await register_scope_generation(config, logger, serving_switch=False)
         # The org this run acts for: the graph runs every statement under one org (PostgreSQL refuses an unbound one).
         with for_org(args.org, job="record_index_backfill"):
-            catalog = await CatalogCache(ConfigCatalogStore(config)).catalog(args.org)
+            try:
+                catalog = await CatalogCache(GenerationalCatalogStore(config)).catalog(args.org)
+            except CatalogUnreadable:
+                # Built without its attributes, every document would read as having none of them.
+                return _refuse("the attribute catalog of the org cannot be read; sync its connectors and run again")
             job = RecordIndexBackfill(graph_provider, index, ConfigCheckpointStore(config), catalog=catalog,
                                       max_pages=args.max_pages)
             return await backfill_connectors(job, args.org, args.connector, restart=args.restart)

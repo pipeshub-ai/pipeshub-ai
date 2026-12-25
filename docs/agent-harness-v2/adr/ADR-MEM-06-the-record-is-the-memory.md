@@ -969,11 +969,53 @@ E4's reader check, for kept memories (the only memory a run is given on main):
   given, so their holders are already in that run's label.
 - **Not built:** the actor's release (E4), and the holder check in the per-record view (Open).
 
+E3 and E8's change feed (the memory index's marks, which tell the projector what the parts registry changed):
+
+- **A mark is part of the registry write it is for.** Each `PartRegistry` write (`putHolders`, `removeHolders`,
+  `setSessionState`, `eraseAuthor`) marks what it changed through `PartChangeMarks` inside its own unit: the feed's
+  sequence and changed contents (`MemoryIndexFeed.mark`, or `reset` for a person's erasure) and the projector's
+  wake-up row in the outbox. On a MongoDB replica set the three share the write's transaction; on PostgreSQL the feed
+  and the outbox join the unit the registry opened. So a failed mark rolls the write back, and the retry (the next
+  sync, the erasure job's next attempt) finds the change again and marks it. A conversation's erasure, memory-off and
+  a sync can no longer leave the feed unaware, and erased text no longer waits for the full pass to leave the index.
+- **What is marked** is what the write changed: the holders it replaced, removed or suspended or resumed, before and
+  after (`changedContents`). A move or a link changes no content and is not marked. A person's erasure resets their
+  partition even when nothing was left to erase, so a retry still resets.
+- **Every registry that writes parts takes the marks** (`createPartRegistry(marks)` in the parts binder, the
+  conversation erasure step and the person's erasure). The argument is required: the org's erasure, which changes no
+  holder, passes `null`. The org's erasure deletes the feed's rows beside the registry's
+  (`withMemoryParts`), as before.
+- Tested in the shared contract (`tests/stores/contract/memory-parts.contract.ts`, "durable index marks") on a MongoDB
+  replica set and on PostgreSQL: a mark or a wake-up that is written and then fails leaves the registry, the feed and
+  the outbox as they were, for a sync, a deleted conversation, a conversation erasure, memory-off and a person's
+  erasure, and the retry marks it.
+  The same contract writes one person's conversations in parallel and checks that every write commits its own mark,
+  and checks that a person with nothing left to erase is still reset.
+- **Contention.** Every write that changes a person's contents now writes that person's feed row in its own
+  transaction, and a sync runs up to 100 conversations' writes in parallel. On a MongoDB replica set (mongo 7.0, one
+  member, one Node process, a loaded host) the review measured N parallel writes to one person's N conversations:
+
+  | N | put / memory-off / remove, no marks | with marks | failed |
+  | --- | --- | --- | --- |
+  | 10 | 82 / 25 / 44 ms | 259 / 166 / 162 ms | 0 |
+  | 50 | 154 / 74 / 106 ms | 1553 / 850 / 2189 ms | 0 |
+  | 100 | 157 / 61 / 122 ms | 3176 / 2013 / 2787 ms | 0 |
+
+  Every write committed, and the sequence ended at exactly 3N: conflicting writes retry, none is lost or doubled. A
+  burst of 100 delays its marks by seconds, against the day a lost mark used to wait. **Before B1 serves from the
+  index**, measure the same on PostgreSQL (where the writes queue on the row lock) and with two Node processes.
+
 ## Deviations
 
 - The reference set rides the turn label as its own field rather than beside it. Labels already join the turns a
   run saw on main, which is the reference set E4 describes for a one-person conversation; record sources and
   memory holders stay separate fields, and only `passingAnswers` reads `memories`.
+- The feed's marks were first written after the registry write had committed, in a separate write (#8730), so a mark
+  that failed left the change unmarked until the projector's full pass. They are now part of the write's own unit
+  (As built). A standalone MongoDB server, which has no transactions, still marks after each write: the harness does
+  not run there (it needs a replica set or PostgreSQL), so no parts are written on one. Rejected: a durable intent
+  written before the write and cleared after, with a sweeper. It covers the standalone server only, which writes no
+  parts, and a sweeper that clears the intent of a slow write before that write's own mark would reopen the gap.
 
 ## Owner amendments
 None recorded yet. The 2026-12-24 amendments under Status came from review and await the owner.
