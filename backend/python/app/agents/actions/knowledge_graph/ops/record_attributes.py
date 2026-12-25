@@ -29,6 +29,8 @@ from app.modules.record_index.lookup import (
     catalog_cache,
     catalog_store,
     not_declared_line,
+    unread_lines,
+    unread_scopes,
 )
 from app.modules.record_index.packs import pack_registry
 from app.modules.retrieval.record_query import attributes as attr
@@ -121,12 +123,24 @@ class Catalog:
     readable: frozenset[str] = frozenset()
     #: Keys served by this process (domain packs, core keys): not in the store, so never confirmed.
     local: frozenset[str] = frozenset()
+    #: Scopes the asker could see whose stored catalog could not be read: a key or name of theirs is never "not found".
+    unread: frozenset[str] = frozenset()
     #: Drops the process's cached catalog of the org, once a confirmed scope differs from it.
     drop_cached: Callable[[], None] | None = None
     _coverage: dict[str, asyncio.Future[Mapping[str, str]]] = field(default_factory=dict, compare=False, repr=False)
     _scopes: dict[str, asyncio.Future[Sequence[AttributeDefinition]]] = field(default_factory=dict, compare=False,
                                                                              repr=False)
     _confirmed: set[str] = field(default_factory=set, compare=False, repr=False)
+
+    def require_read(self, keys: Iterable[str]) -> None:
+        """Raise when a key belongs to a scope that could not be read. Any key of that scope answers alike, so the
+        answer tells none that exists apart from one that does not.
+
+        Raises:
+            CatalogUnreadable: the scope of a key is in ``unread``.
+        """
+        if any(k not in self.definitions and k.split("/", 1)[0] in self.unread for k in keys):
+            raise CatalogUnreadable("CatalogUnreadable")
 
     async def _coverage_of(self, connector_id: str, deadline: float | None) -> Mapping[str, str]:
         task = self._coverage.get(connector_id)
@@ -199,7 +213,8 @@ class Catalog:
 
 
 async def load_catalog(state: ChatState, context: EntityAccessContext) -> Catalog:
-    """The asker's view of the org's catalog: definitions of sources they can read, none restricted or row-only.
+    """The asker's view of the org's catalog: definitions of sources they can read, none restricted or row-only. A scope
+    of theirs that could not be read is in ``unread``; one of a source they cannot open is not told.
 
     Raises:
         CatalogUnreadable: no configuration service, or the catalog could not be read (never read as "no attributes").
@@ -227,7 +242,8 @@ async def load_catalog(state: ChatState, context: EntityAccessContext) -> Catalo
         catalog_cache(config).invalidate(context.org_id)
 
     return Catalog(attr.visible(every, context.app_ids), every, load_coverage, load_scopes,
-                   readable=frozenset(context.app_ids), local=frozenset(d.key for d in local), drop_cached=drop_cached)
+                   readable=frozenset(context.app_ids), local=frozenset(d.key for d in local),
+                   unread=unread_scopes(catalog.unreadable, context.app_ids), drop_cached=drop_cached)
 
 
 @dataclass
@@ -452,7 +468,8 @@ async def describe_lines(
     """``describe``: each attribute key named, and each name looked up, with its values over the query's matches."""
     names = query.attribute_lookups
     keys = [n for n in query.describe if n in catalog.definitions]
-    lines: list[str] = []
+    lines: list[str] = unread_lines(catalog.unread, context.app_names) if names else []
+    where = "in the sources that could be read" if catalog.unread else "on records you can open"
     found = await _confirmed_by_name(state, context, catalog, names, apps=apps, anchor=anchor,
                                      correlation_id=correlation_id, deadline=deadline)
     wanted = list(dict.fromkeys([*keys, *(k for hits, _ in found.values() for k in hits)]))
@@ -473,7 +490,7 @@ async def describe_lines(
         if not hits:
             lines.append(not_declared_line(name))
             # Only a check that read every candidate may say none is held.
-            lines.append(f'No attribute named like "{name}" on records you can open.' if complete
+            lines.append(f'No attribute named like "{name}" {where}.' if complete
                          else NAME_NOT_FOUND_IN_SCOPE_MSG.format(name=name))
             continue
         lines.append(f'Attributes named like "{name}" (filter, group or total on one by its key):')

@@ -711,7 +711,7 @@ class LinkDouble:
 
         return await self.statement(body, None)
 
-    async def get_document(self, key: str, collection: str) -> dict | None:
+    async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict | None:
         return self.committed_get("nodes:" + collection, key, None)
 
     async def batch_upsert_nodes(self, docs: list[dict], collection: str) -> bool:
