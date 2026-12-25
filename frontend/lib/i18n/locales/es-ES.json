@@ -79,6 +79,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Pensando…",
+    "takingLonger": "Está tardando más de lo habitual. Puedes seguir esperando o detenerlo.",
     "refiningResponse": "Refinando la respuesta…",
     "errorFallback": "Se ha producido un error. Inténtelo de nuevo.",
     "reconnecting": "Reconectando…",
@@ -1336,6 +1337,8 @@
     },
     "loadFailedTitle": "No se pudo cargar este chat",
     "loadFailedDescription": "Comprueba tu conexión e inténtalo de nuevo.",
+    "loadRefusedTitle": "Este chat no está disponible",
+    "loadRefusedDescription": "Puede que se haya eliminado o que no tengas acceso.",
     "toasts": {
       "stopStreamTitle": "Deteniendo…",
       "stopStreamDescription": "La respuesta se detendrá en breve. Se conservará cualquier respuesta parcial.",
@@ -2096,6 +2099,8 @@
       "keysHintTick": "↑ ↓ para moverte · Intro para elegir · Alt+Intro para marcar · → para abrir una fuente · Esc para cerrar",
       "tooManySources": "Un mensaje puede nombrar hasta {{max}} fuentes. Quita algunas y vuelve a enviarlo.",
       "projectFiles": "Archivos del proyecto",
+      "internalSearchOff": "La búsqueda interna está desactivada, así que no se buscará en las fuentes elegidas.",
+      "internalSearchTurnOn": "Activar la búsqueda interna",
       "notInProject": "No está en este proyecto, así que no se envía: {{names}}",
       "projectSourcesFailed": "No se pudieron cargar algunas fuentes del proyecto.",
       "someSourcesNotSearched": "Algunas fuentes no se buscaron. Abre una fuente para buscar dentro de ella."
@@ -2135,6 +2140,8 @@
       "description": "Revisa el enlace o pregunta a la persona que te lo compartió.",
       "back": "Volver a los chats"
     },
+    "loadOlderMessages": "Cargar mensajes anteriores",
+    "loadOlderMessagesFailed": "No se pudieron cargar los mensajes anteriores. Inténtalo de nuevo.",
     "latestMessages": "Mensajes más recientes",
     "questionRail": "Preguntas en este chat",
     "sendFeedback": "Enviar comentarios",
@@ -2630,6 +2637,8 @@
         "alreadyMembersSkipped_one": "{{count}} dirección ya pertenece a un miembro, así que no se le envió invitación.",
         "alreadyMembersSkipped_many": "{{count}} de direcciones ya pertenecen a miembros, así que no se les enviaron invitaciones.",
         "alreadyMembersSkipped_other": "{{count}} direcciones ya pertenecen a miembros, así que no se les enviaron invitaciones.",
+        "noSeatsTitle": "No se invitó a todos",
+        "noSeatsDescription": "No había plazas libres para las direcciones que siguen en la lista. Cuando se eliminen usuarios o se añadan plazas, vuelve a enviar.",
         "alreadyMembersTitle": "Ya son miembros: no se enviaron invitaciones",
         "alreadyMembersDescription_one": "Esta dirección ya pertenece a un miembro activo.",
         "alreadyMembersDescription_many": "Todas las direcciones ya pertenecen a miembros activos.",
@@ -6439,7 +6448,9 @@
         "title": "El índice de búsqueda no cabe en la memoria de la base de datos vectorial",
         "message": "El índice de búsqueda necesita unos {{needed}} GB de memoria para ser rápido; la base de datos vectorial tiene unos {{available}} GB, así que las búsquedas leen del disco y van aún más lentas cuando se ejecutan varias a la vez.",
         "messageHost": "El índice de búsqueda necesita unos {{needed}} GB de memoria para ser rápido; el servidor de la base de datos vectorial solo tiene unos {{available}} GB en total, así que las búsquedas leen del disco y van aún más lentas cuando se ejecutan varias a la vez.",
-        "guide": "Guía de dimensionamiento de la base de datos vectorial"
+        "guide": "Guía de dimensionamiento de la base de datos vectorial",
+        "layoutColdTitle": "Parte del índice de búsqueda se lee desde el disco",
+        "layoutColdMessage": "Parte de lo que lee cada búsqueda se guarda en disco, así que las búsquedas son más lentas de lo necesario. La guía de dimensionamiento explica cómo mantenerla en memoria."
       }
     },
     "tenants": {
@@ -7324,6 +7335,7 @@
       },
       "notForProduction": "No apta para producción",
       "unlimitedSeats": "Ilimitados",
+      "seatsInUse": "{{used}} de {{seats}} en uso",
       "fields": {
         "type": "Plan",
         "licensee": "Con licencia para",
@@ -7406,6 +7418,9 @@
         "seatsChanged": "Plazas cambiadas.",
         "seatsGoDown": "El número de usuarios bajará a {{seats}} el {{date}}. Hasta entonces conservas las plazas que pagaste.",
         "seatsHint": "Más usuarios: la diferencia por el resto del período se cobra ahora. Menos usuarios: se aplica en la próxima renovación, sin abono.",
+        "seatsHintCancelled": "Esta suscripción termina el {{date}}, así que no hay una renovación en la que aplicar un número menor. Más usuarios: la diferencia por el resto del período se cobra ahora.",
+        "seatsRenewalShort": "Ahora {{used}} personas ocupan una plaza, pero desde el {{date}} solo se cubren {{seats}}. Elimina usuarios o elige un número mayor antes de esa fecha. De lo contrario, no podrás añadir usuarios nuevos y las funciones de pago dejarán de funcionar 14 días después.",
+        "seatsTooMany": "Para más de {{max}} usuarios, escribe a {{email}}.",
         "manageSubscription": "Gestionar suscripción",
         "subscriptionLoadFailed": "No se pudo leer la suscripción. La clave de aquí sigue funcionando; inténtalo más tarde.",
         "errors": {
@@ -7428,6 +7443,7 @@
           "seats_in_use": "Ya hay más personas con plaza. Elige un número mayor o quita personas primero.",
           "payment_failed": "La tarjeta fue rechazada, así que no cambió nada. Actualízala en Gestionar suscripción.",
           "subscription_not_active": "La suscripción no está activa. Resuélvelo primero en Gestionar suscripción.",
+          "subscription_cancelled": "Esta suscripción está cancelada, así que no hay una renovación en la que aplicar un número menor.",
           "license_expired": "La clave de aquí ha terminado. Se sustituye en la próxima actualización diaria, o abre Gestionar suscripción.",
           "license_revoked": "Esta suscripción se revocó.",
           "rate_limited": "Demasiadas solicitudes. Espera un minuto y vuelve a intentarlo.",
@@ -9753,6 +9769,9 @@
     "editedByYou": "Editado por ti",
     "unknownOrigin": "Esto proviene de contenido de origen desconocido. Solo tú puedes verlo y no se usa hasta que lo aceptes.",
     "followedOutsideContent": "Esto se sugirió después de que el asistente leyera contenido de fuera de tu organización, como una página web o un correo externo. Comprueba que es algo que quieres antes de aceptarlo.",
+    "targetChanged": "El recuerdo que esto corrige cambió después de sugerirse. Si lo aceptas, sustituirá a la versión actual.",
+    "targetChangedTo": "El recuerdo que esto corrige cambió después de sugerirse. Si lo aceptas, sustituirá a la versión actual: «{{content}}».",
+    "targetDeleted": "El recuerdo que esto corrige se eliminó después de sugerirse. Si lo aceptas, se guardará como un recuerdo nuevo.",
     "status": {
       "pending": "Sin revisar",
       "proposed": "Pendiente de revisión",
@@ -9789,7 +9808,8 @@
       "notReviewable": "Este recuerdo ya se revisó.",
       "policyInvalid": "Revisa los ajustes de memoria.",
       "replaceUnknown": "Ese recuerdo no se puede sustituir aquí.",
-      "forgetNotApproved": "Este recuerdo no se olvidó: no se pudo confirmar tu aprobación de esa solicitud. Puedes eliminarlo aquí."
+      "forgetNotApproved": "Este recuerdo no se olvidó: no se pudo confirmar tu aprobación de esa solicitud. Puedes eliminarlo aquí.",
+      "changed": "Este recuerdo ha cambiado mientras tanto. Vuelve a cargar para ver su versión actual."
     },
     "notSaving": "El agente no guarda recuerdos nuevos mientras el chat de agente persistente está desactivado. Aún puedes revisar, editar y eliminar lo guardado aquí."
   },
@@ -12239,8 +12259,9 @@
     "graceKeyWithoutSync": "Tu clave de licencia empieza el {{start}}, pero no incluye copiar los accesos de los orígenes. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, quedarán limitados a las personas que los crearon, también cuando empiece la clave. No se elimina nada.",
     "graceKeyEnded": "Tu clave de licencia terminó el {{ended}}. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "openLicensePage": "Abrir la configuración de la licencia",
-    "seatsOver": "Tu instalación tiene {{used}} usuarios activos; tu licencia cubre {{seats}}. A partir del {{date}} no podrás añadir usuarios nuevos y las funciones de pago dejarán de funcionar.",
-    "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos y las funciones de pago están desactivadas hasta que elimines usuarios o instales una clave con más usuarios.",
+    "seatsFull": "Las {{seats}} plazas de tu licencia están ocupadas, contando los usuarios invitados y los desactivados. Para añadir a alguien más, añade plazas o elimina usuarios.",
+    "seatsOver": "Tu instalación tiene {{used}} usuarios, contando los invitados y los desactivados; tu licencia cubre {{seats}}. No puedes añadir usuarios nuevos y las funciones de pago dejarán de funcionar el {{date}}.",
+    "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos y las funciones de pago están desactivadas hasta que elimines usuarios (desactivarlos no libera plazas) o instales una clave con más usuarios.",
     "syncEndingKeyEnded": "Tu clave de licencia terminó el {{ended}}. Su periodo de gracia mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "syncEndingKeyEnds": "Tu clave de licencia termina el {{ended}}. Con su periodo de gracia, los conectores de toda la empresa siguen copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada."
   },

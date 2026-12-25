@@ -162,6 +162,41 @@ export class InMemoryPartRegistry implements PartRegistry {
 
   async ping(): Promise<void> {}
 
+  async contentKeysOf(
+    orgId: string,
+    partitionKey: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]> {
+    return [...this.parts.values()]
+      .filter(
+        (p) =>
+          p.orgId === orgId &&
+          p.partitionKey === partitionKey &&
+          (after === null || p.contentKey > after),
+      )
+      .map((p) => p.contentKey)
+      .sort()
+      .slice(0, Math.max(limit, 1));
+  }
+
+  async partitionsAfter(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]> {
+    return [
+      ...new Set(
+        [...this.parts.values()]
+          .filter((p) => p.orgId === orgId)
+          .map((p) => p.partitionKey),
+      ),
+    ]
+      .filter((key) => after === null || key > after)
+      .sort()
+      .slice(0, Math.max(limit, 1));
+  }
+
   async orgs(): Promise<string[]> {
     return [
       ...new Set([

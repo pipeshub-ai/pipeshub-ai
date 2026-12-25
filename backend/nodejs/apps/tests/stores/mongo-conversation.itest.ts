@@ -34,6 +34,7 @@ import {
   forgetMissingIndexWarnings,
 } from '../../src/libs/repositories/conversation/list/mongo-hints';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeMemoryServeGateContract } from './contract/memory-serve-gate.contract';
 import { describeChatRecordsContract } from './contract/chat-records.contract';
 import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
 import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
@@ -112,6 +113,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     editionPolicies: true,
     aclVersions: true,
     newId: () => new mongoose.Types.ObjectId().toHexString(),
+    verifications: new MongoCitationVerificationStore(),
     storeRawAppliedFilters: async (sessionId, appliedFilters) => {
       const { matchedCount } = await ChatSessionMessage.collection.updateMany(
         { sessionId: new mongoose.Types.ObjectId(sessionId) },
@@ -126,6 +128,11 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       );
       expect(matchedCount).to.equal(1);
     },
+  });
+
+  describeMemoryServeGateContract({
+    repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
   });
 
   describeConversationChangeContract({

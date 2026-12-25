@@ -13,6 +13,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
 from app.connectors.core.address_policy import connector_public_only
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.read_gate import RecordReadGate
 from app.models.entities import (
@@ -635,6 +636,7 @@ class _RecordResolver:
         try:
             typed = await self._graph_provider.get_record_by_id(record_id)
             if isinstance(typed, Record) and typed.id == record_id:
+                await prepare_shown_fields([typed])
                 return typed.to_llm_context(frontend_url=self._frontend_url)
         except Exception:
             logger.debug("Typed record unavailable for %s", record_id, exc_info=True)
