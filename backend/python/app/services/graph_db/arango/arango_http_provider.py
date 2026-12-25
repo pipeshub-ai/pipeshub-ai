@@ -257,6 +257,11 @@ from app.services.graph_db.common.record_people_summary import (
     check_people_summary_args,
     pick_people_summary,
 )
+from app.services.graph_db.common.record_query_fragments import (
+    Dialect,
+    fragments_for,
+    stamp_prefix,
+)
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
@@ -283,6 +288,7 @@ from app.services.graph_db.common.record_visibility import (
     aql_holds_vrid,
     aql_live_record,
     aql_placeholder_filter,
+    aql_queryable_record,
     aql_record_visibility,
     aql_searchable_record,
     indexed_copy_fields,
@@ -511,6 +517,7 @@ if TYPE_CHECKING:
         Sequence,
     )
 
+    from app.modules.retrieval.entity_permissions import AdmittedIds
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
     from app.services.graph_db.common.record_filter_spec import PeopleSpec
     from app.services.graph_db.copy_fence import CopyFence
@@ -26811,11 +26818,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         return [dict(row) for row in rows or [] if row and row.get("id")]
 
-    async def find_users(self, org_id: str, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
+    async def find_users(
+        self, org_id: str, query: str, *, limit: int = 10, match_email: bool = True,
+    ) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.find_users`."""
         # lower(), not casefold(): the stored side is LOWER(), which keeps "ß".
         wanted = " ".join((query or "").split()).lower()
-        if not org_id or not wanted:
+        if not org_id or not wanted or ("@" in wanted and not match_email):
             return []
         users = CollectionNames.USERS.value
         if "@" in wanted:
@@ -26839,10 +26848,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER u.orgId == @org_id
                     LET email = LOWER(NOT_NULL(u.email, ""))
                     LET name = {name}
-                    LET exact = email == @q OR name == @q OR {parts} == @q
+                    LET exact = (@match_email AND email == @q) OR name == @q OR {parts} == @q
                     FILTER exact OR (LENGTH(@q) >= 3 AND (STARTS_WITH(name, @q)
                         OR LENGTH(SPLIT(name, " ")[* FILTER STARTS_WITH(CURRENT, @q)]) > 0
-                        OR STARTS_WITH(SPLIT(email, "@")[0], @q)))
+                        OR (@match_email AND STARTS_WITH(SPLIT(email, "@")[0], @q))))
                     SORT name, u._key
                     RETURN {{person: email != "" ? email : CONCAT("id:", u._key), exact: exact}}
             )
@@ -26863,7 +26872,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 RETURN {{id: o._key, fullName: o.fullName, email: o.email}}
         """
         rows = await self.execute_query(
-            query_aql, bind_vars={"org_id": org_id, "q": wanted, "limit": max(1, limit)},
+            query_aql, bind_vars={"org_id": org_id, "q": wanted, "limit": max(1, limit), "match_email": match_email},
         )
         return [dict(row) for row in rows or [] if row and row.get("id")]
 
@@ -27390,7 +27399,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             f"""(IS_SAME_COLLECTION("{CollectionNames.USERS.value}", p)
                                 OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", p))
                                 AND p.orgId == @org_id AND pr.edgeType IN @person_edges""",
-            "{role: pr.edgeType, id: p._key, name: p.fullName, email: p.email}",
+            "{role: pr.edgeType, id: p._key, collection: PARSE_IDENTIFIER(p).collection, name: p.fullName, email: p.email}",
             " OR ".join(people_decide) or None,
         )
         organizations = self._record_query_linked(
@@ -27426,6 +27435,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         "recordGroupId": r.recordGroupId, "webUrl": r.webUrl,
                         "createdAt": r.sourceCreatedAtTimestamp, "updatedAt": r.sourceLastModifiedTimestamp,
                         "version": r.version, "sourceAttributes": r.sourceAttributes,
+                        "extractedAttributes": r.extractedAttributes, "valuesAsOf": r.valuesAsOf,
+                        "sourceVersion": r.sourceVersion,
                         "ticket": t == null ? null : {{
                             status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,
                             resolvedAt: t.resolvedAtTimestamp, dueAt: t.dueDateTimestamp,
@@ -27445,6 +27456,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         }},
                         "people": people, "organizations": organizations, "links": links,
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,
+                        "hasIndexedCopy": r.hasIndexedCopy,
                         "virtualRecordId": r.virtualRecordId, "contentRev": r.contentRev, "mimeType": r.mimeType,
                         "entities": entities,
                     }}"""
@@ -27532,8 +27544,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         and only variables the query references are bound."""
         bind_vars: dict[str, Any] = {}
         where = [
-            "rec.orgId == @org_id AND rec.isDeleted != true",
-            aql_searchable_record("rec", "completed"),
+            aql_queryable_record("rec"),
             "rec.connectorId IN @connector_ids",
             self._entity_within_aql("rec"),
         ]
@@ -27635,6 +27646,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             AND LENGTH(t.{prop}[* FILTER NOT REGEX_TEST(TO_STRING(CURRENT), "^[ -~]*$")
                                 OR UPPER(TRIM(TO_STRING(CURRENT))) IN @lists_{i}]) == 0
                         LIMIT 1 RETURN 1) == 0""")
+        # Known misses only (``Pushdown.attributes``): a record goes only when its source claims lack the key or every
+        # wanted value, its extracted claims do not name the key, and its stamp of the key's chunk is shown current.
+        for i, entry in enumerate(pushed.get("attributes", [])):
+            where.append(self._record_query_attribute_kept(entry, f"attr_{i}", bind_vars))
+        for i, branches in enumerate(pushed.get("any_attributes", [])):
+            where.append("(" + " OR ".join(
+                self._record_query_attribute_kept(entry, f"any_attr_{i}_{j}", bind_vars)
+                for j, entry in enumerate(branches)) + ")")
 
         seed = record_query_seed(pushed)
         loop = self._record_query_seed_aql(seed, pushed, bind_vars)
@@ -27682,6 +27701,22 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             """
         return query, bind_vars
 
+    @staticmethod
+    def _record_query_attribute_kept(entry: Mapping[str, Any], name: str, bind_vars: dict[str, Any]) -> str:
+        """Whether a record stays for one pushed attribute condition; binds its variables under ``name``."""
+        bind_vars[f"{name}_needle"] = str(entry["needle"])
+        bind_vars[f"{name}_values"] = [str(v) for v in entry["values"]]
+        source = 'TO_STRING(NOT_NULL(rec.sourceAttributes, ""))'
+        kept = [
+            f"(CONTAINS({source}, @{name}_needle) AND (LENGTH(@{name}_values) == 0 "
+            f"OR LENGTH(FOR v IN @{name}_values FILTER CONTAINS(LOWER({source}), v) LIMIT 1 RETURN 1) > 0))",
+            f'CONTAINS(TO_STRING(NOT_NULL(rec.extractedAttributes, "")), @{name}_needle)',
+        ]
+        if entry.get("chunk") is not None:
+            bind_vars[f"{name}_stamp"] = stamp_prefix(int(entry["chunk"]))
+            kept.append("NOT " + fragments_for(Dialect.AQL).stamp_current("rec", f"{name}_stamp"))
+        return "(" + " OR ".join(kept) + ")"
+
     async def get_record_query_candidates(
         self,
         org_id: str,
@@ -27713,7 +27748,6 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "org_id": org_id,
                 "connector_ids": list(connector_ids),
                 "within": within_param(within),
-                "completed": ProgressStatus.COMPLETED.value,
                 "scan_cap": cap,
             },
             **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
@@ -28043,11 +28077,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         self,
         org_id: str,
         *,
-        record_ids: list[str],
+        admitted: AdmittedIds,
         pushdown: Pushdown,
         timeout_seconds: float | None = None,
     ) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_record_query_rows`."""
+        admitted.check_org(org_id)
+        record_ids = list(admitted.ids)
         if not org_id or not record_ids:
             return []
         # Which classified entities the query names each row links to: the scan

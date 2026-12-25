@@ -106,7 +106,8 @@ describe reads through it (`record_index/lookup.py`); v1 is read only for a scop
 for a release that reads v1 alone. Pages of 500 definitions under `/services/recordIndex/catalog/<org>/<scope>/`,
 rewritten in place, so a reader between two page writes can miss a definition.
 
-**v2 store** (`app/modules/attributes/catalog_store.py`, `GenerationalCatalogStore`): each save is a new generation of
+**v2 store** (`app/modules/attributes/catalog_store.py`, `GenerationalCatalogStore`, the store of record: a connector's
+attribute kit saves through it and `describe` reads it through `record_index/lookup.py`'s cache): each save is a new generation of
 immutable pages under `/services/attributeCatalog/v2/<org>/<scope>/g/<generation>/`, at most 500 definitions and
 `CATALOG_PAGE_MAX_STORED_BYTES` as stored (the store's ASCII `json.dumps`, so non-ASCII text counts as its escapes,
 then hex ciphertext; etcd refuses a request past 1.5 MiB), then one

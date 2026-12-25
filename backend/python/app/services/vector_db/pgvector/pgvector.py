@@ -111,6 +111,7 @@ _CAPABILITIES = VectorDBCapabilities(
 )
 MAX_SEARCH_LIMIT = 1000   # results one request asks for at most; a leg is twice that many rows, as the prefetch of the other providers
 _MAX_LEG = 2 * MAX_SEARCH_LIMIT
+EXACT_SEARCH_MAX_POINTS = 100_000
 MAX_SCROLL_LIMIT = 10_000   # rows one scroll page returns at most: the ceiling the other backends have (OpenSearch caps a page at 10,000)
 # The legs of a search run together, a pooled connection each. Per database and event loop (each loop has its own pool, and providers built
 # per call share one database), at most pool_max // 2 searches run their legs at once: the others wait here, before their budgets start,
@@ -275,6 +276,11 @@ class PgVectorService(IVectorDBService):
         # Sync framing. A flush runs the insert and then, for points that already exist, the update: the larger one is bounded.
         per_flush = 736 + 2 * max(len(writes._INSERT_NEW.encode()), len(writes._UPDATE_OLD.encode()))
         return WireCosts(per_point=256, dense_per_dim=13, sparse_per_nnz=20, payload_factor=1.0, per_key=0, text_escaped=False, per_flush=per_flush)
+
+    def exact_search_max_points(self) -> int:
+        """The exact tiers' reach (``e0x`` scans up to 4 x ``n_e0`` candidates), read from this store's tuning so there is no second
+        constant to drift from it; bounded so one search's vrid list stays a size every store's filter takes."""
+        return min(4 * self._cfg.search.n_e0, EXACT_SEARCH_MAX_POINTS)
 
     def get_capabilities(self) -> VectorDBCapabilities:
         return _CAPABILITIES
@@ -729,7 +735,8 @@ class PgVectorService(IVectorDBService):
         cfg = self._cfg.search
         q = dense.Query(org, coll.collection_id, space.space_id, space.dim, space.metric, writes.halfvec_text(req.dense_query), scope, leg)
         bq_ok = self._bq.get((org, space.space_id), True) and self.pg_capabilities.bit_hnsw
-        found, sizing = await dense.search(self._assert_connected()[0], self._sizer, q, cfg, bq_ok=bq_ok)
+        exact = {"exact": True} if req.exact else {}
+        found, sizing = await dense.search(self._assert_connected()[0], self._sizer, q, cfg, bq_ok=bq_ok, **exact)
         self._after_dense(q, found, sizing, space.space_id)
         return found.rows, found.degraded
 
