@@ -70,7 +70,9 @@ default), nothing reads the stamps and this costs nothing. Before you turn on sc
 1. Wait until the rollout has finished and no pod of the previous release is running. Do not set `ACL_FILTER_MODE=scopes` in
    the same upgrade that brings this release.
 2. Set `ACL_SCOPE_GENERATION` above the current generation and restart the services. Every stamp of an older generation is
-   stale, so each connector is served legacy until the sweep has finished a new pass for it.
+   stale, so each connector is served legacy until the sweep has finished a new pass for it. A service that started before
+   the new generation was created moves up to it within a minute and at the start of every sweep round
+   (`generation.refresh_scope_generation`); it never moves down.
 3. Then switch to `scopes`.
 
 If you switched before doing step 2, do it now: until then a stamp left stale by the rollout can leave a readable record out of

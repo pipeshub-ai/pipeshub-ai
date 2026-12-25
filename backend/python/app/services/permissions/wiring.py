@@ -8,6 +8,7 @@ from .cache import ViewerScopeCache
 from .mode import AclFilterMode
 
 if TYPE_CHECKING:
+    import asyncio
     import logging
 
     from app.config.configuration_service import ConfigurationService
@@ -51,16 +52,28 @@ async def register_permission_epochs(config_service: ConfigurationService, logge
         logger.warning("permission epochs not registered: %s", type(exc).__name__)
 
 
+_generation_follower: dict[str, asyncio.Task | None] = {"task": None}  # held so the task is not collected while it sleeps
+
+
 async def register_scope_generation(config_service: ConfigurationService, logger: logging.Logger) -> None:
-    """Move the scope generation when the scope fields were switched on after being off (see `generation`). With the fields off and
-    never enabled this reads one config key and writes nothing."""
-    from .generation import init_scope_generation
+    """Move the scope generation when the scope fields were switched on after being off (see `generation`), and, with the fields on and the
+    generation read, follow later moves for as long as the process runs (`generation.follow_scope_generation`). With the fields off and never
+    enabled this reads one config key and writes nothing."""
+    from app.core.org_context import spawn_detached
+
+    from .generation import follow_scope_generation, init_scope_generation
     from .mode import scope_fields_enabled
     from .pending import require_filter_terms
 
     if scope_fields_enabled():
         require_filter_terms()  # raises: a service must not start registering roots that no filter can hide
-    await init_scope_generation(config_service, logger)
+    generation = await init_scope_generation(config_service, logger)
+    if generation is None or generation < 0:
+        return
+    previous = _generation_follower["task"]
+    if previous is not None and not previous.done():
+        previous.cancel()
+    _generation_follower["task"] = spawn_detached(follow_scope_generation(config_service, logger), name="scope-generation")
 
 
 class _ScopesAtUse:
