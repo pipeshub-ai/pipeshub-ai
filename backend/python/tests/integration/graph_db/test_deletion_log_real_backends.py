@@ -87,6 +87,11 @@ async def _gone(provider: Any, keys: list[str], coll: str) -> bool:  # noqa: ANN
     return all([await provider.get_document(k, coll) is None for k in keys])
 
 
+async def _all_kept(provider: Any, keys: list[str], coll: str) -> bool:  # noqa: ANN401
+    # Not ``not _gone``: that holds while any one node is left, so a rollback that lost one of two would pass.
+    return all([await provider.get_document(k, coll) is not None for k in keys])
+
+
 async def _groups(provider: Any, org: str) -> list[str]:  # noqa: ANN401
     return [await _group(provider, org), await _group(provider, org)]
 
@@ -191,7 +196,7 @@ async def test_a_rolled_back_delete_leaves_no_row(graph, primitive: str) -> None
     keys = await setup(provider, org)
     since = int(time.time() * 1000) - 5_000
     await _in_transaction(provider, lambda txn: delete(provider, org, keys, txn), commit=False)
-    assert not await _gone(provider, keys, _coll(primitive))
+    assert await _all_kept(provider, keys, _coll(primitive))
     assert not _nodes(await _log(provider, org, since), _coll(primitive)) & set(keys)
 
 

@@ -1,0 +1,40 @@
+# Your own MongoDB (or MongoDB Atlas) instead of the bundled one, which then does not start. Set in .env
+#
+#   MONGO_URI='mongodb+srv://user:password@cluster.example.com/?retryWrites=true&w=majority'
+#   # REPLICA_SET_AVAILABLE=false       only for a standalone server, without a replica set
+#
+# Keep the single quotes: install.sh reads .env with Bash, where & and $ would cut or change the value.
+#
+# then either
+#
+#   PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-mongodb.yml ./install.sh      (with .env already holding the values)
+#   docker compose -f docker-compose.yml -f docker-compose.external-mongodb.yml -p pipeshub-ai up -d
+#
+# TLS is part of the connection string (mongodb+srv:// or tls=true). For a private CA put its PEM file in ./store-ca (or
+# STORE_CA_DIR) and add tlsCAFile=/etc/pipeshub/store-ca/<file> to MONGO_URI.
+#
+# NO DATA IS COPIED. On an install that already runs the bundled MongoDB, move the data first (mongodump, mongorestore),
+# then `docker compose -p pipeshub-ai rm -sf mongodb` once; the mongodb_data volume stays. MONGO_APP_PASSWORD and the mongodb-users
+# service do not apply: create the app's user on your server (readWrite and collMod on MONGO_DB_NAME).
+#
+# Needs Docker Compose v2.24.4 or later.
+
+services:
+  # Kept in the project under a profile nothing turns on, so other files that name it still render.
+  mongodb:
+    profiles: [bundled-mongodb]
+  mongodb-users:
+    profiles: [bundled-mongodb]
+
+  pipeshub-ai:
+    environment:
+      - MONGO_URI=${MONGO_URI:?Set MONGO_URI in .env to the connection string of your MongoDB}
+    volumes:
+      - ${STORE_CA_DIR:-./store-ca}:/etc/pipeshub/store-ca:ro,z
+    depends_on:
+      mongodb:
+        condition: service_healthy
+        required: false
+      mongodb-users:
+        condition: service_completed_successfully
+        required: false

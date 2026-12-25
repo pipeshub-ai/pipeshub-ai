@@ -42,6 +42,8 @@ STAGE_STATE_PROPERTIES = frozenset({
 RECORD_PROPERTIES = frozenset({
     "deferralPending", "strandRepublish", "waitingMarker",   # the stranded sweep's seeks of waits that are pending and of uploads it may re-send (set with the wait or the restore/push)
     "incarnationId",      # names the life of the vertex; identity, not pipeline state. Minted at insert, changed only by a restore
+    "linkKeysDigest", "linkRefsDigest",   # what a save last wrote of the record's link keys and references, so an unchanged save writes neither
+    "linksJoinPending",   # set while links to the record are still being joined; readers say so instead of reading the record as unlinked
     "accessRule", "connectorId", "connectorName", "contentRev", "createdAtTimestamp", "definition",
     "deleteBatchId", "deleteSource", "deletedAtTimestamp", "deletedByUserId", "duplicateReconcileAttempts",
     "duplicateReconcileDueAt", "duplicateReconcilePending", "embedDeliveryId", "embedDigest", "embedDone",

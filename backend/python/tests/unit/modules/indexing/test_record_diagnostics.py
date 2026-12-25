@@ -591,6 +591,7 @@ class TestTheCountRuleOfEveryRevisionWriter:
             ("events/events.py", "EventProcessor._attach_to_finished_twin"): (1, "a match condition"),
             ("events/events.py", "EventProcessor._put_back_kept_record"): (2, "puts back the revision the event found when the parser's count keeps the index, conditional on the revision this run wrote"),
             ("services/graph_db/interface/graph_db_provider.py", "copy_enrichment_fields"): (2, "builds the fields a duplicate copy is written with when its twin is indexed (a copy that waited QUEUED has no revision of its own, and takes the twin's); the attach and the promotion statement write them with the owed markers, in the same statement as the status"),
+            ("modules/record_index/projection.py", "core_row"): (1, "the record index's copy of a record's core fields; no record write"),
             ("events/events.py", "EventProcessor._skip_same_bytes"): (1, "the revision the skip is for, passed to the redrive; no record write"),
             ("events/events.py", "EventProcessor._restore_indexed_fields"): (1, "a match condition"),
             ("events/events.py", "EventProcessor._adopt_parser_identity"): (1, "a match condition"),
