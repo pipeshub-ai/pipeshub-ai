@@ -359,6 +359,43 @@ extraSecretData: {}
 extraEnv: []
 extraEnvFrom: []
 
+# Forward proxy for the app and parsing pods' outbound calls, as http://[user:password@]host:port with
+# the port. Percent-encode any character in the user name or password other than letters, digits and
+# - . _ ~ ! $ & ' ( ) * + , ; =. Without httpProxy or httpsProxy, HTTP_PROXY / HTTPS_PROXY set in the pod
+# behave as before (only part of the traffic uses them, and the log says so). Setting either sends all of
+# it through the proxy: a bad value stops the start; each wins over its own variable only (with only
+# httpsProxy set, plain http calls still use an HTTP_PROXY injected into the pod: set httpProxy too or
+# remove it); an unusable standard variable is ignored with a warning; and the hosts in noProxy, NO_PROXY
+# and no_proxy add up (* alone turns the proxy off; an entry that is part of a URL is left out). Python's
+# urllib and some Google Node libraries do not exempt IPv6 metadata addresses; no cloud credential lookup
+# uses them that way.
+# Then reached directly without being listed: this release's stores and services, the cloud metadata and
+# credential addresses, and hosts in server variables that are bare names or private addresses; for AI
+# model and web search endpoints (Bedrock excepted) also bare names, private IP
+# addresses and names for the pod itself. Everything else goes to the proxy, private addresses included
+# (connectors, object storage, Bedrock, MCP servers, sign-in): list your private hosts in noProxy
+# (PIPESHUB_NO_PROXY), domain suffixes with a leading dot. The proxy must filter destinations (loopback,
+# link-local, cloud metadata, internal networks): PipesHub checks some addresses before handing a request
+# over, but the proxy looks the name up again. With networkPolicy enabled, its egress rules must also
+# allow the proxy. For a proxy URL with a password, leave these empty and set PIPESHUB_HTTPS_PROXY in
+# extraEnv with a secretKeyRef (parsing pods: parsing.extraEnv).
+# proxyResolvedHosts (PIPESHUB_PROXY_ALLOWED_HOSTS): names only the proxy can resolve, comma-separated,
+# *.example.com for a domain; any other unresolvable name is refused. A listed name that does not
+# resolve in the pod is not checked at all. Where pods cannot resolve public names, list the domains of
+# your connector vendors and model providers.
+outboundProxy:
+  httpProxy: ""
+  httpsProxy: ""
+  noProxy: ""
+  proxyResolvedHosts: ""
+
+# A private CA (a TLS-inspecting proxy, or internal HTTPS services), PEM, in an existing ConfigMap. It is
+# trusted in addition to the public roots. It is read at start: after changing the ConfigMap, restart the
+# pods (kubectl rollout restart deployment).
+caBundle:
+  configMapName: ""
+  key: ca.crt
+
 # Obsolete. AWS SDK v3 always signs with Signature V4, so SSE-KMS buckets
 # no longer need a preload. Left in place so a values file that still sets
 # it does not fail the render; the mounted script is a no-op.

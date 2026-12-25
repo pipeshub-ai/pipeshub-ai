@@ -2435,6 +2435,7 @@ their final indentation (12 spaces), so include it directly after `env:` on the 
 adds what is specific to its role after it (the main pod: Node and the agent harness).
 */}}
 {{- define "pipeshub-ai.appEnv" }}
+{{- include "pipeshub-ai.outboundEnv" . }}
             # Core environment settings
             - name: PORT
               value: {{ .Values.config.backendPort | quote }}
