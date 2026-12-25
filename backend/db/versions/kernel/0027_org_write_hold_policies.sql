@@ -281,8 +281,7 @@ WITH RECURSIVE s AS (
 
 -- kernel_0024's wrapper, with check 04 accepting the hold policies where they have exactly their shape, check 143 requiring them
 -- everywhere and check 144 the function's EXECUTE for every role.
-DROP VIEW kernel.rls_violations;
-CREATE VIEW kernel.rls_violations WITH (security_invoker = true) AS
+CREATE OR REPLACE VIEW kernel.rls_violations WITH (security_invoker = true) AS
 SELECT c.rule, c.object FROM kernel.rls_violations_core c
   WHERE NOT (c.rule = '42 vetted role pipeshub_vetted_kernel holds SELECT outside its schema' AND c.object IN (SELECT rel::text FROM kernel.vetted_extension_reads))
     AND NOT EXISTS (SELECT 1 FROM kernel.job_gate_grants j WHERE c.rule = '42 vetted role ' || j.owner || ' holds SELECT outside its schema' AND c.object = j.rel)
