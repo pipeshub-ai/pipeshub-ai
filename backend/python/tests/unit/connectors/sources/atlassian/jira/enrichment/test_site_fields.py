@@ -133,6 +133,20 @@ def test_a_type_that_points_elsewhere_is_never_shown(kind: str) -> None:
     assert _lines([_field(1, "Other project", kind)], {1: {"key": "SEC", "name": "Secret"}}) == []
 
 
+@pytest.mark.parametrize("name", ["Notes", "Severity"])
+@pytest.mark.parametrize("custom", [
+    "com.vendor.secure:secret",
+    "ari:cloud:ecosystem::extension/a/b/static/secret",
+    "com.atlassian.plugins.atlassian-connect-plugin:app__secret",
+    "com.atlassian.jira.other:textfield",
+])
+def test_a_field_an_app_adds_is_never_asked_for(custom: str, name: str) -> None:
+    """An app may hide its own field from some people, and Jira's field list does not say so."""
+    fields = [_field(1, name, custom=custom)]
+    assert asked_field_ids(parse_site_fields(fields)) == []
+    assert _lines(fields, {1: "SECRET"}) == []
+
+
 def test_a_type_an_app_defines_is_never_shown() -> None:
     fields = [_field(1, "Parent Link", custom="com.atlassian.jpo:jpo-custom-field-parent"),
               _field(2, "Linked asset", custom="com.example.app:issue-picker")]
@@ -142,7 +156,7 @@ def test_a_type_an_app_defines_is_never_shown() -> None:
 @pytest.mark.parametrize(("kind", "raw", "shown"), [
     ("cascadingselect", {"value": "EU", "child": {"value": "Berlin"}}, "EU / Berlin"),
     ("multiselect", [{"value": "A"}, {"value": "B"}], "A, B"),
-    ("userpicker", {"displayName": "Alice", "emailAddress": "a@example.com"}, "Alice (a@example.com)"),
+    ("userpicker", {"displayName": "Alice", "emailAddress": "a@example.com"}, "Alice"),
     ("float", 2.5, "2.5"),
     ("float", 0.0, "0"),
     ("float", 0, "0"),

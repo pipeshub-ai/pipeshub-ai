@@ -114,7 +114,8 @@ def _value_text(raw: Any) -> str:  # noqa: ANN401 - a Jira field value
             child = raw.get("child")
             parts = (raw["value"], child.get("value") if isinstance(child, dict) else None)
             return " / ".join(str(part) for part in parts if part not in (None, ""))
-        return str(_format_person(raw) or "")
+        # The issue is read with the connector's account, which may be given an email address the asker is not.
+        return str(_format_person({**raw, "emailAddress": None}) or "")
     if isinstance(raw, float) and raw.is_integer():
         return str(int(raw))
     return "" if raw is None else str(raw)
