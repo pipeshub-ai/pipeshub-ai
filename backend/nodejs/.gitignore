@@ -28,6 +28,8 @@ coverage
 
 # c8 test coverage
 .c8_output
+.c8_itest
+.c8_itest.log
 
 # Test build output
 dist-test

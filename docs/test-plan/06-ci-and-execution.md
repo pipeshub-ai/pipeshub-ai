@@ -12,7 +12,7 @@
 | **Scripts and coverage tools** | every PR | `main.yml` job `connector-coverage`: `python3 -m unittest discover -s scripts -p 'test_*.py'` (runs this plan's `test_harness_test_inventory.py` and `test_e2e_covering_array.py`) | U | 2 min | required |
 | **Test map check** | every PR; nightly on main | `main.yml` job `connector-coverage` (nightly: `unit-test.yml` `harness-test-inventory`): `python3 scripts/harness_test_inventory.py --check` fails on a map that does not load, an unclaimed harness file, stale gap totals or a committed inventory; on a PR `--base` also lists the tests lost against the base. The inventory is the `test-inventory` artifact | S | 5 min | required |
 | **Covering array check** (new, QA-35) | PRs touching `docs/test-plan/data/**` or `scripts/e2e_covering_array.py` | `python3 scripts/e2e_covering_array.py --check` | S | 5 min | required |
-| **Node unit and coverage gate** | PRs touching Node | `unit-test.yml` `nodejs-unit-tests`, with a MongoDB replica set and Redis: `npm run test:coverage-gate` = `npm test` (unit; holds the `domain/` and `application/` floor) + `npm run test:itest` (`tests/modules/**/*.mongo.itest.ts`, `*.redis.itest.ts`) + `npm run coverage:check` (one threshold check, `.c8rc.json`, on the V8 coverage of both runs) | U, K, C, cohesion, I (store adapters) | ~25 min | required; coverage gate (§1a) |
+| **Node unit and coverage gate** | PRs touching Node | `unit-test.yml` `nodejs-unit-tests`, with a MongoDB replica set and Redis: `npm run test:coverage-gate` = `npm test` (unit; holds the `domain/` and `application/` floor) and `npm run test:itest` (`tests/modules/**/*.mongo.itest.ts`, `*.redis.itest.ts`) side by side, then `npm run coverage:check` (one threshold check, `.c8rc.json`, on the V8 coverage of both runs) | U, K, C, cohesion, I (store adapters) | ~15 min | required; coverage gate (§1a) |
 | **Python unit** | PRs touching Python | `unit-test.yml` `python-unit-tests`: `coverage run -m pytest tests/unit` (fail under 89.8); `pytest tests/evals tests/harness_replay`; `pytest tests/cohesion tests/contracts -m "not docker and not slow"` (CI-1); `pytest tests/integration` (no infra) | U, P, K, replay, cohesion | ~40 min | required; coverage gate |
 | **Frontend unit** | every PR (`main.yml`) | `npm run i18n:check && npm run i18n:keys && npm run test:i18n`; `npm run test:unit:coverage` (vitest over `app/**` and `lib/**`, thresholds in `frontend/vitest.config.ts`) | U, N-ux (keys only) | ~5 min | required; coverage thresholds |
 | **Harness infrastructure** | PRs touching the harness paths (path filter widened by FX CI-2) | `agent-harness-infrastructure.yml`: `mongodb-replica-set` (`agent_harness_replset_test.sh`: all `*.mongo.itest.ts`, with Redis), `journal-failover` (3-member RS), `mongodb-replica-set-default`, `sandbox-contract`, `harness-docker-lane` (`pytest -n 2 -m "docker and not slow" tests/unit tests/cohesion`, `PXH_REQUIRE_DOCKER=1`) | I | 30 + 15 + 15 + 25 + 75 min | required for those paths |
@@ -39,8 +39,8 @@
 ### 1a. The Node coverage gate (COV1)
 
 Store adapters are tested on real stores (level I), so the gate counts those tests: unit tests and the Mongo and
-Redis itests write V8 coverage into one directory (`.c8_output`), and `c8 report --check-coverage` checks the two
-together. A unit test over a fake collection, written only to move the figure, is no longer needed and should not
+Redis itests run side by side (`scripts/coverage-gate.mjs`), their V8 coverage is put in one directory
+(`.c8_output`), and `c8 report --check-coverage` checks the two together. A unit test over a fake collection, written only to move the figure, is no longer needed and should not
 be written.
 
 Each store is measured in the lane that runs it (WP-121, after main's merge): the gate counts the Mongo and Redis

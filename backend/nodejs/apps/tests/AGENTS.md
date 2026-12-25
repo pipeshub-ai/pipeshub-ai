@@ -102,7 +102,7 @@ From `backend/nodejs/apps`:
 
 ```bash
 npm test                                   # whole unit suite, 4 workers
-npm run test:ci                            # npm test, test:itest (MONGO_IT_URI, REDIS_IT_URL), then the coverage gate
+npm run test:ci                            # npm test and test:itest (MONGO_IT_URI, REDIS_IT_URL) side by side, then the coverage gate
 npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --grep 'describe or it text'
 npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --no-parallel   # serial, as the redis-cluster job runs it
 ```

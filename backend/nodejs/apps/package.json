@@ -18,7 +18,7 @@
     "coverage:logic": "c8 report --reporter=text-summary --include \"src/modules/*/domain/**/*.ts\" --include \"src/modules/*/application/**/*.ts\" --check-coverage --lines 97.2 --functions 97.2 --branches 90 --statements 97.2",
     "coverage:check": "c8 report --check-coverage --reporter=text-summary --reporter=lcov && npm run --silent coverage:harness",
     "coverage:harness": "c8 report --reporter=text-summary --include \"src/modules/agent-harness/**/*.ts\" --include \"src/modules/control-plane/**/*.ts\" --include \"src/libs/repositories/agent-harness/**/*.ts\" --exclude \"**/*.d.ts\" --exclude \"src/libs/repositories/**/pg.ts\" --check-coverage --lines 96.7 --functions 94.4 --branches 90.4 --statements 96.7",
-    "test:coverage-gate": "npm test && npm run test:itest && npm run coverage:check",
+    "test:coverage-gate": "node scripts/coverage-gate.mjs \"npm test\" \"npm run test:itest\" \"npm run coverage:check\"",
     "test:ci": "npm run test:coverage-gate",
     "test:coverage-check": "npm run test:coverage-gate",
     "test:pg": "cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --no-config --require reflect-metadata --require ts-node/register --extension ts --exit --timeout 120000 tests/libs/db/*.itest.ts",
