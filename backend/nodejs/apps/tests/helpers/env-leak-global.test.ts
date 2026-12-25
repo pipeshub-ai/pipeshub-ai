@@ -29,6 +29,30 @@ describe('env-leak-global: a test file that leaves process.env changed fails', (
     }
   });
 
+  it('in a serial run, names how many files ran rather than each of them, and says a test-less file blames the next', () => {
+    const KEY = 'ENV_LEAK_GLOBAL_PROBE';
+    const saved = process.env[KEY];
+    const hooks = createEnvLeakHooks();
+    try {
+      hooks.beforeAll();
+      hooks.beforeEach.call({ currentTest: { file: '/x/tests/a.test.ts' } } as never);
+      hooks.beforeEach.call({ currentTest: { file: '/x/tests/b.test.ts' } } as never);
+      process.env[KEY] = 'left behind';
+      let message = '';
+      try {
+        hooks.afterAll();
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).to.match(/^one of the 2 files of this run left process\.env changed: ENV_LEAK_GLOBAL_PROBE \(set\)/);
+      expect(message).to.not.contain('a.test.ts');
+      expect(message).to.contain('no test to run');
+    } finally {
+      if (saved === undefined) delete process.env[KEY];
+      else process.env[KEY] = saved;
+    }
+  });
+
   it('passes a file that puts back what it changed', () => {
     const hooks = createEnvLeakHooks();
     hooks.beforeAll();

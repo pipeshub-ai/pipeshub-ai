@@ -9,7 +9,8 @@
  * the file's root `afterAll`, naming the file and the keys. Values are never printed: they can be secrets.
  *
  * In parallel mode (the default) each file is its own run and is named. A serial run (`--no-parallel`) has one root
- * `afterAll`: the change is reported for the run, with the files it ran.
+ * `afterAll`: the change is reported for the run, with how many files it ran. A file with no test to run gets no hooks,
+ * so its change is reported with the next file that runs one.
  *
  * Restore what a test changes with `tests/helpers/env-guard.ts` (`envGuard`), or save and put back the keys it sets.
  * A file that cannot do that yet is listed in `KNOWN_LEAKS` with the keys and the reason; the list only shrinks.
@@ -65,10 +66,13 @@ export const createEnvLeakHooks = () => {
       baseline = snapshot();
       const keys = unlistedChanges(files, before, baseline);
       if (keys.length === 0) return;
-      const where = files.length === 1 ? files[0] : `the run (${files.length} files: ${files.join(', ')})`;
+      // A serial run has one root afterAll: name the count, not thousands of files.
+      const where = files.length === 1 ? files[0] : `one of the ${files.length} files of this run`;
       throw new Error(
         `${where} left process.env changed: ${keys.join(', ')}. ` +
-          'Restore what a test sets (tests/helpers/env-guard.ts) before the file ends.',
+          'Restore what a test sets (tests/helpers/env-guard.ts) before the file ends. ' +
+          'Mocha runs no hooks for a file with no test to run (all skipped, or none matching --grep), so the key may ' +
+          'come from such a file that ran just before.',
       );
     },
   };
