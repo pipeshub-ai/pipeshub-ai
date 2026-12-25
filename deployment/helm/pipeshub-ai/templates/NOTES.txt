@@ -523,5 +523,5 @@ For more information, visit: https://pipeshub.com
 {{- with $moved }}
 
 External stores: {{ join ", " . }}. A render without cluster access (helm template, Argo CD) cannot check that the data
-was moved or that their Secrets exist: check both yourself before you switch a running release.
+was moved or that their Secrets exist: check both yourself before you switch a running release, in either direction.
 {{- end }}

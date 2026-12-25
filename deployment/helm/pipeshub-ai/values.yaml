@@ -1193,11 +1193,15 @@ storeTls:
     key: ca.crt
 
 mongodb:
+  # The subchart's own setting; read to recognise its workloads.
+  nameOverride: ""
   # A MongoDB you run (chart README, "External stores"). Also set
   # mongodb.enabled=false and mongodb.builtin.enabled=false.
   external:
     # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
     dataMoved: false
+    # true once what was written externally was copied back; turning `enabled` off again asks for it.
+    dataMovedBack: false
     enabled: false
     # Secret holding the whole connection URI, credentials and TLS options
     # included. A private CA: storeTls.ca plus
@@ -1309,6 +1313,8 @@ mongodb:
     enabled: false
 
 redis:
+  # The subchart's own setting; read to recognise its workloads.
+  nameOverride: ""
   # The API needs Redis 6.2 or later: it takes single-use sign-in codes with GETDEL.
   # A managed Redis (MemoryDB, ElastiCache) must run engine 6.2 or later as well.
   # Set to false (with redis.external.enabled=true, or redis.builtin.enabled=true)
@@ -1407,6 +1413,8 @@ redis:
   external:
     # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
     dataMoved: false
+    # true once what was written externally was copied back; turning `enabled` off again asks for it.
+    dataMovedBack: false
     # Secret holding the password, instead of redis.auth.password.
     existingSecret: ""
     passwordKey: redis-password
@@ -1651,8 +1659,6 @@ zookeeper:
 kafka:
   # Kafka brokers you run, with messageBroker.type=kafka. New installs only.
   external:
-    # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
-    dataMoved: false
     enabled: false
     # Comma-separated host:port list.
     brokers: ""
@@ -1720,6 +1726,8 @@ qdrant:
   external:
     # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
     dataMoved: false
+    # true once what was written externally was copied back; turning `enabled` off again asks for it.
+    dataMovedBack: false
     enabled: false
     host: ""
     port: 6333
@@ -1846,6 +1854,8 @@ neo4j:
   external:
     # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
     dataMoved: false
+    # true once what was written externally was copied back; turning `enabled` off again asks for it.
+    dataMovedBack: false
     enabled: false
     # e.g. neo4j+s://<id>.databases.neo4j.io
     uri: ""

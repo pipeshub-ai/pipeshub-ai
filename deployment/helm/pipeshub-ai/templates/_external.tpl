@@ -31,16 +31,59 @@ Usage: (dict "root" . "cap" "external-store-tls" "setting" "qdrant.external.tls.
 {{- end -}}
 {{- end -}}
 
+{{- define "pipeshub-ai.live.objects" -}}
+{{- toJson (dict "items" ((lookup "apps/v1" .kind .root.Release.Namespace "").items | default list)) -}}
+{{- end -}}
+
 {{/* The release namespace's StatefulSets and Deployments, as {"items": [...]}. */}}
 {{- define "pipeshub-ai.live.workloads" -}}
-{{- $sets := (lookup "apps/v1" "StatefulSet" .Release.Namespace "").items | default list -}}
-{{- $deployments := (lookup "apps/v1" "Deployment" .Release.Namespace "").items | default list -}}
+{{- $sets := (include "pipeshub-ai.live.objects" (dict "root" . "kind" "StatefulSet") | fromJson).items -}}
+{{- $deployments := (include "pipeshub-ai.live.objects" (dict "root" . "kind" "Deployment") | fromJson).items -}}
 {{- toJson (dict "items" (concat $sets $deployments)) -}}
 {{- end -}}
 
-{{/* Non-empty when the cluster can be read: "{}" under `helm template` and a client-side dry run. */}}
-{{- define "pipeshub-ai.live.secretList" -}}
-{{- lookup "v1" "Secret" .Release.Namespace "" | toJson -}}
+{{/*
+Non-empty when the cluster can be read: "{}" under `helm template` and a client-side dry run. Every namespace holds
+this ConfigMap; a namespace that does not exist yet has no Secrets to check either.
+*/}}
+{{- define "pipeshub-ai.live.rootCA" -}}
+{{- lookup "v1" "ConfigMap" .Release.Namespace "kube-root-ca.crt" | toJson -}}
+{{- end -}}
+
+{{/* The stores this render takes from outside the chart, recorded on the app Deployment for the next upgrade. */}}
+{{- define "pipeshub-ai.external.recorded" -}}
+{{- $stores := list -}}
+{{- range $store := list "mongodb" "redis" "neo4j" "qdrant" -}}
+  {{- if ((index $.Values $store).external | default dict).enabled -}}{{- $stores = append $stores $store -}}{{- end -}}
+{{- end -}}
+{{- join "," $stores -}}
+{{- end -}}
+
+{{/*
+A data-moved confirmation is for one switch in one direction. --reuse-values and a shared values file keep it, so one
+that does not match the direction is refused, and going back to the chart's own store needs its own.
+*/}}
+{{- define "pipeshub-ai.external.confirmationCheck" -}}
+{{- $recorded := list -}}
+{{- if .Release.IsUpgrade -}}
+  {{- $app := include "pipeshub-ai.live.appDeployment" . | fromJson -}}
+  {{- $recorded = splitList "," (dig "metadata" "annotations" "pipeshub.ai/external-stores" "" $app) -}}
+{{- end -}}
+{{- range $store := list "mongodb" "redis" "neo4j" "qdrant" -}}
+  {{- $external := (index $.Values $store).external | default dict -}}
+  {{- if $external.enabled -}}
+    {{- if $external.dataMovedBack -}}
+      {{- fail (printf "%s.external.dataMovedBack=true is set while %s.external.enabled is: it confirms going back to the chart's own store only. Add --set %s.external.dataMovedBack=false. Nothing was changed." $store $store $store) -}}
+    {{- end -}}
+  {{- else -}}
+    {{- if $external.dataMoved -}}
+      {{- fail (printf "%s.external.dataMoved=true is set while %s.external.enabled is not: it confirms one move out. Add --set %s.external.dataMoved=false (to go back to the chart's own store, also %s.external.dataMovedBack=true). Nothing was changed." $store $store $store $store) -}}
+    {{- end -}}
+    {{- if and (has $store $recorded) (not $external.dataMovedBack) -}}
+      {{- fail (printf "This release uses an external store for %s, and these values turn %s.external off: the app would start on the chart's own store, empty or holding the data from before the move, and what was written since is not copied back. Copy it first, then add --set %s.external.dataMovedBack=true. To return to the revision before the move, run helm rollback %s. Nothing was changed." $store $store $store $.Release.Name) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -82,12 +125,21 @@ not start, and the store they used is removed by the same upgrade. .keys lists t
 */}}
 {{- define "pipeshub-ai.external.secretCheck" -}}
 {{- $root := .root -}}
+{{- /* Not echoed: a URI with its password is easily pasted into the wrong field. */ -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" (toString .name)) -}}
+  {{- fail (printf "The Secret name given for %s is not a Secret name: put the name of a Secret you created there, not its content." .setting) -}}
+{{- end -}}
+{{- range .keys -}}
+  {{- if not (regexMatch "^[-._a-zA-Z0-9]+$" (toString .)) -}}
+    {{- fail (printf "A key name given for %s is not a Secret key: put the name of the key there, not its value." $.setting) -}}
+  {{- end -}}
+{{- end -}}
 {{- $createdByThisRelease := and $root.Values.secretManagement.externalSecrets.enabled (eq .name (include "pipeshub-ai.secretName" $root)) -}}
-{{- if and (include "pipeshub-ai.live.secretList" $root | fromJson) (not $createdByThisRelease) -}}
+{{- if and (include "pipeshub-ai.live.rootCA" $root | fromJson) (not $createdByThisRelease) -}}
   {{- $data := (include "pipeshub-ai.live.secret" (dict "root" $root "name" .name) | fromJson).data | default dict -}}
   {{- $missing := list -}}
   {{- range .keys -}}
-    {{- if not (hasKey $data .) -}}{{- $missing = append $missing . -}}{{- end -}}
+    {{- if not (index $data .) -}}{{- $missing = append $missing . -}}{{- end -}}
   {{- end -}}
   {{- if $missing -}}
     {{- fail (printf "Secret %s with key(s) %s, named for %s, is not in namespace %s. Create it first; nothing was changed." .name (join ", " $missing) .setting $root.Release.Namespace) -}}
@@ -104,7 +156,7 @@ not start, and the store they used is removed by the same upgrade. .keys lists t
 {{- end -}}
 {{- $ipv6 := and .bareIPv6 (regexMatch "^[0-9a-fA-F.]*:[0-9a-fA-F.]*:[0-9a-fA-F:.]*$" $host) -}}
 {{- if or (regexMatch "[/?#\\s]" $host) (and (contains ":" $host) (not $ipv6) (not (regexMatch "^\\[[0-9a-fA-F:.]+\\]$" $host))) -}}
-{{- fail (printf "%s is %q: give the host name alone, without a scheme, port or path." .name $host) -}}
+{{- fail (printf "%s must be the host name alone, without a scheme, port, path or query." .name) -}}
 {{- end -}}
 {{- end -}}
 
@@ -122,6 +174,7 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
 
 {{- define "pipeshub-ai.external.validate" -}}
 {{- $broker := include "pipeshub-ai.brokerType" . -}}
+{{- include "pipeshub-ai.external.confirmationCheck" . -}}
 {{- if include "pipeshub-ai.external.redisSecret" . -}}
   {{- if not .Values.redis.auth.enabled -}}
     {{- fail "redis.external.existingSecret needs redis.auth.enabled=true: with authentication off the password is not used." -}}

@@ -205,8 +205,11 @@ class ExternalStoreTest(unittest.TestCase):
 
 # `helm template` cannot look anything up: answer the chart's live reads from values instead.
 LIVE = {
-    "pipeshub-ai.live.workloads": '{{- dict "items" (.Values.probeWorkloads | default list) | toJson -}}',
-    "pipeshub-ai.live.secretList": '{{- if .Values.probeCluster }}{"kind":"SecretList","items":[]}{{- else }}{}{{- end }}',
+    "pipeshub-ai.live.objects": ('{{- $kind := .kind -}}{{- $items := list -}}{{- range .root.Values.probeWorkloads | default list -}}'
+                                 '{{- if eq .kind $kind -}}{{- $items = append $items . -}}{{- end -}}{{- end -}}'
+                                 '{{- dict "items" $items | toJson -}}'),
+    "pipeshub-ai.live.rootCA": '{{- if .Values.probeCluster }}{"kind":"ConfigMap"}{{- else }}{}{{- end }}',
+    "pipeshub-ai.live.appDeployment": '{{- .Values.probeApp | default dict | toJson -}}',
     "pipeshub-ai.live.secret": '{{- index (.root.Values.probeSecrets | default dict) .name | default dict | toJson -}}',
     "pipeshub-ai.live.mongodbClaim": '{{- if .Values.probeClaim }}{{ .Values.probeClaim | toJson }}{{- else }}{}{{- end }}',
     "pipeshub-ai.live.kafkaStatefulSet": '{{- if .Values.probeKafka }}{"metadata":{"name":"k"}}{{- else }}{}{{- end }}',
@@ -355,6 +358,92 @@ class MovingAStoreOutTest(SwitchingBase):
             self.assertEqual(there.returncode, 0, there.stderr)
             unreadable = helm(*values, chart=self.chart)
             self.assertEqual(unreadable.returncode, 0, unreadable.stderr)
+
+
+BUNDLED = {"mongodb": MONGO, "redis": REDIS, "neo4j": NEO4J, "qdrant": QDRANT}
+
+
+def app_on(*stores: str) -> list[str]:
+    annotations = {"pipeshub.ai/external-stores": ",".join(stores)}
+    return ["--set-json", "probeApp=" + json.dumps({"metadata": {"name": "ci-pipeshub-ai", "annotations": annotations}})]
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class MovingBackTest(SwitchingBase):
+    def test_the_release_records_which_stores_are_outside(self) -> None:
+        def recorded(*args: str) -> str | None:
+            app = next(d for d in render(*args) if d["kind"] == "Deployment" and d["metadata"]["name"] == "ci-pipeshub-ai")
+            return app["metadata"].get("annotations", {}).get("pipeshub.ai/external-stores")
+
+        self.assertEqual(recorded(*MONGO, *NEO4J, *QDRANT, *REDIS), "mongodb,redis,neo4j,qdrant")
+        self.assertIsNone(recorded())
+
+    def test_going_back_to_the_bundled_store_needs_its_own_confirmation(self) -> None:
+        for store in BUNDLED:
+            with self.subTest(store=store):
+                refused = self.upgrade(*app_on(store))
+                self.assertNotEqual(refused.returncode, 0)
+                for named in (f"{store}.external.dataMovedBack", "helm rollback"):
+                    self.assertIn(named, refused.stderr)
+                for args in (["--set", f"{store}.external.dataMovedBack=true"], []):
+                    accepted = self.upgrade(*(args or app_on()), *(app_on(store) if args else []))
+                    self.assertEqual(accepted.returncode, 0, accepted.stderr)
+                install = helm(*app_on(store), chart=self.chart)
+                self.assertEqual(install.returncode, 0, install.stderr)
+
+    def test_a_confirmation_kept_from_an_earlier_switch_is_refused(self) -> None:
+        for store, values in BUNDLED.items():
+            for args, flag in ((["--set", f"{store}.external.dataMoved=true"], "dataMoved"),
+                               (values + ["--set", f"{store}.external.dataMovedBack=true"], "dataMovedBack")):
+                with self.subTest(store=store, flag=flag):
+                    refused = helm(*args, chart=self.chart)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn(f"{store}.external.{flag}=true", refused.stderr)
+        self.assertNotIn("dataMoved", yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))["kafka"]["external"])
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class RefusalConditionsTest(SwitchingBase):
+    def test_every_claim_of_a_scaled_store_is_named_and_an_install_asks_nothing(self) -> None:
+        values, _, running, _ = MOVES["Redis"]
+        for replicas, claim in ((2, "data-ci-redis-master-1"), (0, "data-ci-redis-master-0")):
+            scaled = json.loads(json.dumps(running))
+            scaled["spec"]["replicas"] = replicas
+            refused = self.upgrade(*values, "--set-json", "probeWorkloads=" + json.dumps([scaled]))
+            self.assertIn(claim, refused.stderr)
+        install = helm(*values, "--set-json", "probeWorkloads=" + json.dumps([running]), chart=self.chart)
+        self.assertEqual(install.returncode, 0, install.stderr)
+
+    def test_a_uri_pasted_into_a_name_is_refused_and_not_printed(self) -> None:
+        uri = "mongodb://root:hunter2@db.example.com/es"
+        for args in (MONGO + ["--set", "mongodb.external.existingSecret=" + uri], MONGO + ["--set", "mongodb.external.uriKey=" + uri],
+                     NEO4J + ["--set", "neo4j.external.passwordKey=" + uri], KAFKA + ["--set", "kafka.external.usernameKey=" + uri],
+                     REDIS + ["--set", "redis.external.existingSecret=" + uri],
+                     QDRANT + ["--set", "qdrant.external.host=q.example.com?api-key=hunter2"],
+                     REDIS + ["--set", "redis.external.clusterEndpoints=u:hunter2@c.example.com:6379", "--set", "redis.external.host=",
+                              "--set", "redis.mode=cluster", "--set", "celery.brokerUrl=redis://other:6379/0"]):
+            with self.subTest(args=args[-1]):
+                refused = helm(*args, "--set", "probeCluster=true", chart=self.chart)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertNotIn("hunter2", refused.stderr + refused.stdout)
+
+    def test_an_empty_key_is_as_good_as_none(self) -> None:
+        held = {"my-mongo": {"data": {"mongodb-uri": ""}}}
+        refused = helm(*MONGO, "--set", "probeCluster=true", "--set-json", "probeSecrets=" + json.dumps(held), chart=self.chart)
+        self.assertNotEqual(refused.returncode, 0)
+
+    def test_the_secret_external_secrets_is_about_to_create_is_not_expected_yet(self) -> None:
+        eso = ["--set", "secretManagement.externalSecrets.enabled=true", "--set", "probeCluster=true",
+               "--set", "secretManagement.externalSecrets.secretStoreRef.name=s",
+               "--set", "secretManagement.externalSecrets.remoteRefs.redisPassword.key=k"]
+        own = helm(*REDIS, *eso, "--set", "redis.external.existingSecret=ci-pipeshub-ai-secrets", chart=self.chart)
+        self.assertNotIn("named for redis.external", own.stderr)
+        other = helm(*REDIS, *eso, chart=self.chart)
+        self.assertIn("named for redis.external", other.stderr)
+
+    def test_no_new_right_is_needed_to_read_secrets(self) -> None:
+        templates = "".join(p.read_text(encoding="utf-8") for p in (CHART / "templates").iterdir() if p.is_file())
+        self.assertNotRegex(templates, r'lookup "v1" "Secret" [^ ]+ ""')
 
 
 if __name__ == "__main__":

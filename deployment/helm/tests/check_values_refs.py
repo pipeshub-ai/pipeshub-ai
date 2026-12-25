@@ -23,9 +23,6 @@ import yaml
 OPTIONAL = {
     "autoscaling",  # only NOTES.txt reads it, to warn about values this chart ignores
     "mongodb.auth.rootPassword",
-    # The subcharts' own name settings, read with `default` to recognise their workloads.
-    "mongodb.nameOverride",
-    "redis.nameOverride",
     "redis.auth.password",
 }
 

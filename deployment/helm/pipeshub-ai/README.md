@@ -869,18 +869,30 @@ With `networkPolicy.enabled`, a store whose address is inside `networkPolicy.clu
 `networkPolicy.extraEgress` rule. The same is needed for any external store when
 `networkPolicy.appExternalEgress` is off or narrowed.
 
-Nothing copies data. Point a new install at external stores; for an existing release, move the data yourself
-first. An upgrade that would move a running release off its MongoDB, Redis, Neo4j, ArangoDB or Qdrant is refused,
-naming the store and the volume claims that stay, until you add `--set <store>.external.dataMoved=true` (`neo4j` for
+### Switching a running release
+
+Nothing copies data. Point a new install at external stores; for an existing release, move the data yourself first.
+An upgrade that would move a running release off its MongoDB, Redis, Neo4j, ArangoDB or Qdrant is refused, naming
+the store and the volume claims that stay, until you add `--set <store>.external.dataMoved=true` (`neo4j` for
 ArangoDB). The new server otherwise starts empty, and Redis holds the stored configuration and queued events.
-`helm rollback` returns to the bundled store and its volumes; what was written to the external one is not copied back.
+
+To return to the revision before the move, use `helm rollback`. To go back by changing values, copy what was written
+externally back first; the upgrade is refused until you set `<store>.external.dataMovedBack=true`. Each confirmation is
+for one move: `dataMoved` set while the store is not external, or `dataMovedBack` while it is, is refused, so set the
+old one to `false` when you switch direction (`--reuse-values` keeps it). A values file shared by several releases
+confirms the move for all of them. A release whose Redis was external before this chart version is recorded only after
+one upgrade with this version, so going back in that first upgrade is not asked about. Going back to the default
+MongoDB replica set also needs `mongodb.auth.replicaSetKey`, as its Secret went with the subchart.
+
 A standalone subchart MongoDB claim would be deleted with the subchart, so the upgrade is also refused until it is
-annotated `helm.sh/resource-policy=keep`. Moving a release from the chart's Kafka to an external one is refused.
+annotated `helm.sh/resource-policy=keep`. Moving a release from the chart's Kafka to an external one is refused;
+moving from Redis Streams to an external Kafka is not, and events still queued in Redis are not moved.
 
 Where the chart can read the cluster it also refuses a Secret or key named for an external store that is not there.
-`helm template`, a client-side dry run and Argo CD cannot read it: there the chart renders without these checks, and
-it cannot check that the data was moved, that a standalone claim is annotated, or that the Secrets exist. Check those
-yourself before you sync a running release.
+With `--create-namespace`, create the namespace and the Secrets first. `helm template`, a client-side dry run and
+Argo CD cannot read the cluster: there the chart renders without these checks, and it cannot check that the data was
+moved, that a standalone claim is annotated, or that the Secrets exist. Check those yourself before you sync a running
+release.
 The app keeps the Kafka broker list it first stored, so changing `kafka.external.brokers` later has no effect.
 
 ### Redis databases and Redis Cluster
