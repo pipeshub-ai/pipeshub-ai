@@ -982,19 +982,26 @@ _SPAN_EDGES: Final = ".,;:!?()[]\"'\u2018\u2019\u201c\u201d"
 _TWO_DOCUMENTS: Final = frozenset({"compares", "named_joined", "contained_title_joined"})
 
 
-def _exact_records(request: str, titles: Mapping[str, str], mimes: Mapping[str, str]) -> set[str]:
-    """The records whose title the request gives exactly (`title_hits.is_named`): as a quoted term, or as a run of
+def _exact_records(
+    request: str, titles: Mapping[str, str], mimes: Mapping[str, str],
+) -> tuple[set[str], set[str]]:
+    """The records whose title the request gives exactly (`title_hits.is_named`): as a quoted term, then as a run of
     words that ends in one typed as a file name ("the Board Pack 2024.pdf" gives "Board Pack 2024.pdf"), no longer
     than the longest title."""
     if not titles:
-        return set()
-    spans = {next(group for group in m.groups() if group) for m in _QUOTED.finditer(request)}
+        return set(), set()
+    quoted = {next(group for group in m.groups() if group) for m in _QUOTED.finditer(request)}
+    typed: set[str] = set()
     words = request.split()
     longest = max(len(title.split()) for title in titles.values())
     for end, word in enumerate(words, 1):
         if _FILE_SHAPED_RE.search(word):
-            spans.update(" ".join(words[start:end]).strip(_SPAN_EDGES) for start in range(max(0, end - longest), end))
-    return {record for record, title in titles.items() if any(is_named(title, mimes.get(record), s) for s in spans)}
+            typed.update(" ".join(words[start:end]).strip(_SPAN_EDGES) for start in range(max(0, end - longest), end))
+
+    def named(spans: set[str]) -> set[str]:
+        return {record for record, title in titles.items() if any(is_named(title, mimes.get(record), s) for s in spans)}
+
+    return named(quoted), named(typed)
 
 
 def _whole_read_target(request: str, records: list[str], titles: Mapping[str, str] | None = None) -> str | None:
@@ -1054,10 +1061,15 @@ def _whole_read_decision(
     `_vetoed_decision` judges them as such."""
     target, reason = _vetoed_decision(request, records, titles)
     titles = dict(titles or {})
-    exact = _exact_records(request, titles, mimes or {}) if records else set()
-    if len(exact) != 1:
+    quoted, typed = _exact_records(request, titles, mimes or {}) if records else (set(), set())
+    if len(quoted) == 1:
+        record = quoted.pop()
+    elif not quoted and len(typed) == 1 and not (target not in typed and reason in {"named", "named_off_ranking"}):
+        # An unquoted name ends where its file-shaped word does, so a title equal to that prefix ("Q3-2024") never
+        # replaces the record the request names more fully ("the Q3-2024 board pack").
+        record = typed.pop()
+    else:
         return target, reason
-    record = exact.pop()
     # The veto can hide a join (an absent second document): the request is judged against every title too. A join is
     # judged on the words, whichever rule the ranking reached first ("\"HR Policy\" and the travel policy").
     if {reason, _ranked_decision(request, records, titles)[1]} & _TWO_DOCUMENTS or any(

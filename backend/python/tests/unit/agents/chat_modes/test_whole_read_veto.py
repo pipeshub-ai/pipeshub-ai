@@ -169,6 +169,24 @@ def test_an_exact_name_joined_to_another_named_document_reads_nothing(
     assert _whole_read_target(request_text, _order(order), titles) is None
 
 
+@pytest.mark.parametrize(("request_text", "titles"), [
+    # An unquoted name shaped like a file ends where the file-shaped word ends; a title equal to that prefix is not
+    # what the request names more fully.
+    ("Summarize the Q3-2024 board pack", {"a": "Q3-2024", "b": "Q3-2024 Board Pack"}),
+    ("Summarize the 2024-03-12 standup notes", {"a": "2024-03-12", "b": "2024-03-12 Standup Notes"}),
+    ("Summarize the v2.1 API spec", {"a": "v2.1", "b": "v2.1 API Spec"}),
+])
+def test_an_unquoted_prefix_of_the_name_does_not_replace_the_record_named_more_fully(
+    request_text: str, titles: dict[str, str],
+) -> None:
+    assert _whole_read_decision(request_text, _order("9A1B"), titles) == ("b", "named_off_ranking")
+
+
+def test_a_quoted_title_keeps_its_priority_over_a_fuller_name() -> None:
+    titles = {"a": "Q3-2024", "b": "Q3-2024 Board Pack"}
+    assert _whole_read_decision('Summarize "Q3-2024" board pack', _order("1B9A"), titles) == ("a", "exact_name")
+
+
 def test_titles_given_exactly_alike_are_judged_as_alike() -> None:
     titles = {"a": "HR Policy", "b": "HR Policy", "c": "Travel Policy"}
     assert _whole_read_decision('Summarize "HR Policy"', _order("6A2B1C"), titles)[1] != "exact_name"
@@ -226,7 +244,7 @@ def test_the_veto_only_turns_a_contradicted_read_into_none_or_the_record_the_req
     assert changes, "the grid exercises the veto"
     for request, titles, _, before, after in changes:
         if after[1] == "exact_name":
-            assert _exact_records(request, titles, {}) == {after[0]}
+            assert after[0] in set().union(*_exact_records(request, titles, {}))
             continue
         dropped = _contradicted(request, titles)
         assert dropped, f"a decision changed with no title contradicting the request: {request!r} {titles}"
@@ -244,7 +262,7 @@ def test_nothing_changes_where_no_title_contradicts_the_request_or_is_given_exac
     )
 
     for request, records, titles in _grid():
-        if not _contradicted(request, titles) and not _exact_records(request, titles, {}):
+        if not _contradicted(request, titles) and not any(_exact_records(request, titles, {})):
             assert _whole_read_decision(request, records, titles) == _ranked_decision(request, records, titles)
 
 
