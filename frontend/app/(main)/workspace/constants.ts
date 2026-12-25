@@ -108,6 +108,11 @@ export const INVITE_ROLE_OPTIONS: RoleOptionDef[] = ALL_ROLE_OPTIONS.filter(
   (r) => r.value !== USER_ROLES.GUEST
 );
 
+/** The invite's 409 for an account whose permanent deletion has started; the other 409 means "already members". */
+export function isAccountBeingDeletedMessage(message: string | undefined): boolean {
+  return Boolean(message?.includes('being permanently deleted'));
+}
+
 export const MAX_ORG_ADMINS_API_MESSAGE =
   'An organization can have at most 5 admins.';
 

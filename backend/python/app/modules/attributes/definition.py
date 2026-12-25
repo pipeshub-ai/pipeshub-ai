@@ -274,6 +274,7 @@ class AttributeDefinition:
         return next((label for option, label in self.enum_values if option == option_id), None)
 
     def projection_shape(self) -> tuple[object, ...]:
-        """The fields that shape an index document: a change to any of them bumps ``key_epoch``."""
+        """The fields that shape an index document: a change to any of them bumps ``key_epoch``. ``claim_methods`` is one:
+        the resolver takes a value only from a method the key allows, so dropping one changes what is projected."""
         return (self.type, self.visibility, self.row_only, self.effective_capabilities, self.volatile, self.status,
-                self.supersedes, self.values_chunk, self.cardinality)
+                self.supersedes, self.values_chunk, self.cardinality, frozenset(self.claim_methods))

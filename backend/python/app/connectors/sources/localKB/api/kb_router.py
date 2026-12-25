@@ -70,7 +70,7 @@ from app.connectors.sources.localKB.upload_grant import (
 from app.containers.connector import ConnectorAppContainer
 from app.core import org_context
 from app.modules.record_metadata.schemas import MetadataSchemaRegistry
-from app.services.graph_db.common.utils import api_record
+from app.services.graph_db.common.utils import shown_api_record
 from app.services.storage_documents import StorageDocuments
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import get_document_or_503
@@ -1374,7 +1374,7 @@ async def update_record(
 
         # The stored document, as the record endpoint returns it.
         if isinstance(result.get("updatedRecord"), dict):
-            result = {**result, "updatedRecord": api_record(result["updatedRecord"], keep=UPDATE_RESPONSE_DOCUMENTED_FIELDS)}
+            result = {**result, "updatedRecord": await shown_api_record(result["updatedRecord"], keep=UPDATE_RESPONSE_DOCUMENTED_FIELDS)}
 
         # Enrich response with required fields for UpdateRecordResponse
         graph_provider = request.app.state.graph_provider
