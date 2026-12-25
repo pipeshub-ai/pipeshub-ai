@@ -16127,9 +16127,22 @@ components:
         isFinal:
           type: boolean
           description: |
-            Set on the single root-level `text` part carrying the answer. Every
+            Set on the single root-level `text` part carrying the answer. A root
+            `text` part followed by a `user_input` part the run took
+            (`consumed` is not `false`), with nothing between them but
+            `reasoning`, `plan`, `notice` or `context_compacted` parts, can
+            be its answer to the message before; a failed or stopped run marks it `keptAnswer`. Every
             other root `text` part is an abandoned preamble turn. Never set on
             child parts nested under a `sub_agent`.
+        keptAnswer:
+          type: boolean
+          description: |
+            On a `text` part of a run that failed or was stopped: an answer the run gave before a message it then took.
+        answerHidden:
+          allOf:
+            - $ref: '#/components/schemas/HiddenAnswer'
+          description: |
+            This part's `content` is withheld and replaced by a short notice. The other parts are unchanged.
         truncatedBy:
           type: string
           enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
@@ -55555,7 +55568,9 @@ paths:
 
         **Access:** any role on the record's knowledge base may reindex it, `READER` included.
         For a connector record, read access to the record is enough. A record of a disabled
-        connector is refused with `409`, a record in the trash with `400`.
+        connector is refused with `409`, an uploaded file in the trash with `400`; both are told
+        only to a caller who may open the record. Nobody can open a connector record in the trash,
+        so it is answered like any record the caller has no access to.
 
         **Request:** only `depth`, `statusFilters` and `force` are read; other body fields and any
         query parameter are ignored. The body is optional. `force: true` re-parses and re-indexes the
@@ -55588,7 +55603,7 @@ paths:
           description: |
             - `depth` not a whole number from -1 to 100, `statusFilters` not a list of strings, or
               a body that is not an object (`VALIDATION_ERROR`)
-            - The record is in the trash: `Cannot reindex deleted record`
+            - The uploaded file is in the trash: `Cannot reindex deleted record`
             - The record belongs to a GitHub/GitLab repository-wide code graph and cannot be
               reindexed on its own. Reindex the whole repository with
               `POST /knowledgeBase/reindex/record-group/{recordGroupId}`, or run a connector
@@ -55675,7 +55690,7 @@ paths:
 
         **Access:** the caller needs access to the record group (an organization-wide
         connector gives it to every member; a personal one only to its owner); without it the
-        answer is `403`. A record group of a disabled connector is refused with `409`.
+        answer is the `404` of an unknown ID. A record group of a disabled connector is refused with `409`.
 
         **Request:** only `depth` and `statusFilters` are read; other body fields (`force`
         included) and any query parameter are ignored. The body is optional.
@@ -55708,7 +55723,7 @@ paths:
           description: |
             - `depth` not a whole number from -1 to 100, `statusFilters` not a list of strings, or
               a body that is not an object (`VALIDATION_ERROR`)
-            - The record group has no connector
+            - The record group has no connector (told only to a caller with access to it)
             - `recordGroupId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
               `#`, `%`, a control character) or is `.` or `..` (`HTTP_BAD_REQUEST`)
 
@@ -55724,17 +55739,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: |
-            - OAuth token is missing the required kb:write scope
-            - The caller has no access to the record group
+          description: OAuth token is missing the required kb:write scope
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            `Record group not found: <recordGroupId>`: no record group has this id (a knowledge
-            base id or folder id is not a record group id).
+            `Record group not found: <recordGroupId>`: no record group with this id is visible to
+            the caller: it does not exist, or the caller has no access to it (a knowledge base id or
+            folder id is not a record group id).
           content:
             application/json:
               schema:
@@ -74079,9 +74093,9 @@ paths:
         connector types default server-side to `FAILED`-only.
 
         The connector must be enabled for sync (`409` otherwise). A knowledge
-        base is also found for a member who holds a role on it; one without a
-        role is refused with `403`. A team connector of another user is
-        answered `404` to a member, as if it did not exist.
+        base is also found for a member who holds a role on it. A knowledge base
+        without a role, like a team connector of another user, is answered
+        `404` to a member, as if it did not exist.
 
         Fields of the body other than `statusFilters` and `stages` are dropped without an error.
 
@@ -74144,7 +74158,7 @@ paths:
         '403':
           description: |
             The OAuth token has neither the `connector:sync` nor the `kb:write`
-            scope, or the ID is a knowledge base on which the caller holds no role.
+            scope, or the ID is a knowledge base on which the caller's role is too low.
           content:
             application/json:
               schema:
@@ -74152,7 +74166,8 @@ paths:
         '404':
           description: |
             No connector instance with this ID is visible to the caller: it does
-            not exist, or it is another user's team or personal connector.
+            not exist, it is another user's team or personal connector, or it is
+            a knowledge base on which the caller holds no role.
           content:
             application/json:
               schema:
