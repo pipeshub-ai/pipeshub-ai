@@ -15,11 +15,16 @@ older_code_compatible = ("no build writes, arms or acks the capture tables outsi
                          "refuses to run otherwise; the restore role and the graph writers lose only writes no build makes")
 
 _DIR = Path(__file__).parent
-_0001 = (_DIR / "0001_graph_capture.sql").read_text(encoding="utf-8")
-_0002 = (_DIR / "0002_graph_rollback_log.sql").read_text(encoding="utf-8")
-STAMP_0001 = re.search(r"^CREATE FUNCTION migration\.capture_stamp\(\).*?^END \$fn\$;", _0001, re.S | re.M).group(0)
-GUARD_0002 = re.search(r"^CREATE FUNCTION migration\.rollback_log_guard\(\).*?^END \$fn\$;", _0002, re.S | re.M).group(0)
-GUARD_EXEMPTION = re.search(r"^SELECT kernel\.exempt_trigger\('migration\.rollback_log_guard\(\)'.*?'security-review'\);", _0002, re.S | re.M).group(0)  # its body hash
+
+
+def _earlier_bodies() -> tuple[str, str, str]:
+    """0001's stamp, 0002's guard and its exemption (its body hash), read only by a downgrade: an edit that breaks a pattern then
+    fails the downgrade, not every migrate run."""
+    _0001 = (_DIR / "0001_graph_capture.sql").read_text(encoding="utf-8")
+    _0002 = (_DIR / "0002_graph_rollback_log.sql").read_text(encoding="utf-8")
+    return (re.search(r"^CREATE FUNCTION migration\.capture_stamp\(\).*?^END \$fn\$;", _0001, re.S | re.M).group(0),
+            re.search(r"^CREATE FUNCTION migration\.rollback_log_guard\(\).*?^END \$fn\$;", _0002, re.S | re.M).group(0),
+            re.search(r"^SELECT kernel\.exempt_trigger\('migration\.rollback_log_guard\(\)'.*?'security-review'\);", _0002, re.S | re.M).group(0))
 
 
 def _raw(sql: str) -> None:
@@ -32,9 +37,10 @@ def upgrade():
 
 
 def downgrade():
-    _raw(STAMP_0001.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1))
-    _raw(GUARD_0002.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1))
-    _raw(GUARD_EXEMPTION)
+    stamp_0001, guard_0002, guard_exemption = _earlier_bodies()
+    _raw(stamp_0001.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1))
+    _raw(guard_0002.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1))
+    _raw(guard_exemption)
     op.execute("GRANT DELETE ON migration.capture_heartbeat TO pipeshub_connectors, pipeshub_indexing, pipeshub_query")
     op.execute("GRANT INSERT, UPDATE ON migration.capture_cursor TO pipeshub_import")
     op.execute("ALTER TABLE migration.capture_heartbeat DROP CONSTRAINT capture_heartbeat_pkey, DROP COLUMN instance, ADD PRIMARY KEY (owner_role, pod)")

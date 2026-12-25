@@ -74,10 +74,15 @@ class PostgresChangeFeed:
     """Partial ``ChangeFeed``: ``read``, ``ack``, ``acked`` and ``keys_since``. ``db`` is a connection of the import role, which logs in
     only while a ``graph_migration`` job runs (``backend/db/surface.py``); ``cursor_db`` is one of the migrate role, the only role that
     may move the cursor. ``epoch`` is the move's, and ``lease_s`` how long a heartbeat holds the floor: the same value the writers
-    fence themselves by. Markers come in the same order as intents, with no org."""
+    fence themselves by. ``cursor_db`` is used outside a transaction and by one task at a time: an ack inside an open transaction is
+    not durable until it commits, and that transaction's xmin holds the feed back. Markers come in the same order as intents, with no
+    org."""
 
     def __init__(self, db: asyncpg.Connection, cursor_db: asyncpg.Connection, epoch: int, lease_s: float, consumer: str = "graph") -> None:
-        self.db, self.cursor_db, self.epoch, self.lease_s, self.consumer = db, cursor_db, epoch, float(lease_s), consumer
+        lease_s = float(lease_s)
+        if not lease_s > 0:  # a lease of 0 counts no heartbeat, so the floor is empty and a key still being written is handed out
+            raise ValueError("lease_s must be a positive number of seconds")
+        self.db, self.cursor_db, self.epoch, self.lease_s, self.consumer = db, cursor_db, epoch, lease_s, consumer
 
     async def read(self, after: Point, limit: int) -> list[Change]:
         return (await self._page(after, limit, _END))[0]

@@ -662,8 +662,8 @@ def test_an_org_export_leaves_the_graph_move_bookkeeping_out_and_sequences_still
             assert admin.execute("INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', 'r10') "
                                  "RETURNING seq", (NEW_ORG,)).fetchone()[0] > tops[0]
     finally:
+        migrate.execute(CAPTURE_OFF)                                      # first: a failed close must not leave capture armed
         restore_window.close_window(admin, migrate, abandon=True)
-        migrate.execute(CAPTURE_OFF)
         admin.execute("DELETE FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))
         admin.execute("DELETE FROM migration.graph_rollback_log WHERE org_id = %s", (NEW_ORG,))
         for s, (last, called) in zip(seqs, saved, strict=True):
@@ -694,8 +694,8 @@ def test_the_restore_login_cannot_write_capture_or_rollback_log_rows(conns):
         assert admin.execute("SELECT (SELECT count(*) FROM migration.graph_capture WHERE org_id = %s) "
                              "+ (SELECT count(*) FROM migration.graph_rollback_log WHERE org_id = %s)", (NEW_ORG, NEW_ORG)).fetchone()[0] == 0
     finally:
+        migrate.execute(CAPTURE_OFF)                                      # first: a failed close must not leave capture armed
         restore_window.close_window(admin, migrate, abandon=True)
-        migrate.execute(CAPTURE_OFF)
         admin.execute("DELETE FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))
         admin.execute("DELETE FROM migration.graph_rollback_log WHERE org_id = %s", (NEW_ORG,))
         for s, (last, called) in zip(seqs, before, strict=True):
