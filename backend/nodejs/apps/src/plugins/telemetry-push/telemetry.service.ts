@@ -7,6 +7,7 @@ import { Mutex } from 'async-mutex';
 import { inject, injectable } from 'inversify';
 import axios from 'axios';
 import * as https from 'https';
+import { envProxyAgentOptions } from '../../libs/http/proxy-agent';
 import { Logger } from '../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
 import { keyValues, SERVICE_NAME } from '../telemetry/constants';
@@ -529,6 +530,7 @@ export class TelemetryService implements ITelemetryService {
 
   private createHttpsAgent(): https.Agent {
     return new https.Agent({
+      ...envProxyAgentOptions(),
       rejectUnauthorized: true,
       minVersion: 'TLSv1.2',
       maxVersion: 'TLSv1.3',

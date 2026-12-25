@@ -2,6 +2,7 @@ import dns from 'dns';
 import https from 'https';
 import net from 'net';
 import { InvalidClientError } from '../../../libs/errors/oauth.errors';
+import { envProxyAgentOptions } from '../../../libs/http/proxy-agent';
 import { isWebUrl } from '../../../libs/utils/zod-formats';
 
 /**
@@ -201,6 +202,10 @@ function fetchFailure(what: string, error: unknown): InvalidClientError {
 
 type Getter = (url: URL) => Promise<string>;
 
+// With a PIPESHUB_* proxy, never the global agent: through the proxy, `guardedLookup` would check the
+// proxy's address and the proxy would resolve the client's host.
+const directAgent = new https.Agent();
+
 const httpsGet: Getter = (url) =>
   new Promise((resolve, reject) => {
     const host = url.hostname.replace(/^\[|\]$/g, '');
@@ -212,6 +217,7 @@ const httpsGet: Getter = (url) =>
     const req = https.get(
       url,
       {
+        agent: envProxyAgentOptions().proxyEnv ? directAgent : undefined,
         lookup: guardedLookup,
         headers: { accept: 'application/json' },
         // `timeout` is an idle timeout that every chunk resets; the signal caps the whole fetch.
