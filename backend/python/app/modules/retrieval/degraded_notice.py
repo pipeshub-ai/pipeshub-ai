@@ -15,6 +15,12 @@ from typing import Any, ParamSpec, TypeVar
 STORAGE_UNAVAILABLE = "storage_unavailable"
 #: What a page or answer that lost such a record says: the results are incomplete, not that nothing more matched.
 STORAGE_INCOMPLETE_MESSAGE = "Some sources couldn't be read just now, so these results are incomplete."
+#: An answer's key that says storage lost some or all of its matches. Merges read this, never the message's words.
+STORAGE_INCOMPLETE_FLAG = "storageIncomplete"
+#: What an answer says when no readable record remains and storage could not read some of it: an outage (503).
+STORAGE_OUTAGE_MESSAGE = (
+    "The matching documents couldn't be read from storage just now, so no results are shown. Please try again in a minute."
+)
 
 _P = ParamSpec("_P")
 _T = TypeVar("_T")

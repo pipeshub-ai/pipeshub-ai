@@ -6,6 +6,7 @@ import { expect } from 'chai';
 import type { SemanticSearchRepository } from '../../../src/libs/repositories/semantic-search';
 import type { NewSearchHit } from '../../../src/libs/repositories/semantic-search';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
+import { unverified, type CitationVerificationWriter } from '../../../src/libs/repositories/citation-verification';
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 
 export interface SemanticSearchFixture {
@@ -17,6 +18,10 @@ export interface SemanticSearchFixture {
   countHits(ids: string[]): Promise<number>;
   /** Moves a search's creation time (to test date ranges and ordering). */
   setCreatedAt(searchId: string, at: Date): Promise<void>;
+  /** The same store's citation verification rows (CIT-3b: they go with their citations); absent for a shadow pair. */
+  verifications?: CitationVerificationWriter;
+  /** True when a failed unit of work rolls back (replica set, PostgreSQL). */
+  transactional?: boolean;
 }
 
 export function describeSemanticSearchContract(fx: SemanticSearchFixture): void {
@@ -423,6 +428,42 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       const b = await make(org, alice);
       await repo.delete(org, alice, a._id);
       expect(await fx.countHits(b.citationIds as string[])).to.equal(2);
+    });
+
+    it('QA-CIT3b-4: delete drops the rows in the caller\'s unit: a unit that fails keeps the hits and their rows', async function () {
+      const v = fx.verifications;
+      if (!v || !fx.transactional) return this.skip();
+      const s = await make(org, alice);
+      const hitIds = s.citationIds as string[];
+      for (const id of hitIds)
+        expect(await v.recordVerification(org, { citationId: id, status: 'verified', verifiedRevision: null, checks: [], policy: { mode: 'on_event', maxAgeMs: null } }, unverified(id, 'on_event'))).to.equal(true);
+      let failed: unknown;
+      try {
+        await fx.uow.run(async (tx) => {
+          await repo.delete(org, alice, s._id, undefined, tx);
+          throw new Error('the caller fails after the delete');
+        }, { org });
+      } catch (error) {
+        failed = error;
+      }
+      expect(failed).to.be.instanceOf(Error);
+      expect(await fx.countHits(hitIds)).to.equal(2);
+      expect([...(await v.getVerifications(org, hitIds)).keys()].sort()).to.deep.equal([...hitIds].sort());
+    });
+
+    it('CIT-3b: delete and deleteVisible take the verification rows of the hits they delete', async function () {
+      const v = fx.verifications;
+      if (!v) return this.skip();
+      const a = await make(org, alice);
+      const b = await make(org, alice);
+      const kept = await make(org, bob);
+      const all = [a, b, kept].flatMap((s) => s.citationIds as string[]);
+      for (const id of all)
+        expect(await v.recordVerification(org, { citationId: id, status: 'verified', verifiedRevision: null, checks: [], policy: { mode: 'on_event', maxAgeMs: null } }, unverified(id, 'on_event'))).to.equal(true);
+      await repo.delete(org, alice, a._id);
+      expect([...(await v.getVerifications(org, all)).keys()].sort()).to.deep.equal([...(b.citationIds as string[]), ...(kept.citationIds as string[])].sort());
+      await repo.deleteVisible(org, alice, {});
+      expect([...(await v.getVerifications(org, all)).keys()].sort()).to.deep.equal([...(kept.citationIds as string[])].sort());
     });
 
     it('works inside a unit of work', async () => {

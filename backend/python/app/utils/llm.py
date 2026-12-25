@@ -170,6 +170,15 @@ async def _read_ai_models(config_service: ConfigurationService) -> dict[str, Any
         raise AISettingsUnavailableError(AI_SETTINGS_UNREADABLE) from e
 
 
+def embedding_identity(config: dict | None) -> str | None:
+    """``provider:model`` of an embedding config, the way the entity store and the memory index name what they embed with
+    (the first of a comma list)."""
+    if not config or not config.get("provider"):
+        return None
+    models = str((config.get("configuration") or {}).get("model") or "")
+    return f"{config['provider']}:{next((m.strip() for m in models.split(',') if m.strip()), '')}"
+
+
 def indexing_model_identity(ai_models: dict[str, Any], role: str = "indexing") -> str:
     """Which model serves ``role``, without instantiating it (for stage fingerprints).
 

@@ -1,0 +1,30 @@
+# The parsing container on a PostgreSQL-only install. Layer it after both files it joins:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.postgres-only.yml -f docker-compose.parsing.yml \
+#     -f docker-compose.postgres-only.parsing.yml -p pipeshub-ai up -d --build
+#
+# docker-compose.parsing.yml alone reads the app's configuration from Redis, which this install does not run.
+# Needs Docker Compose v2.24.4 or later (!reset).
+
+services:
+  parsing:
+    environment:
+      - DOC_STORE=postgres
+      - DATA_STORE=postgres
+      - VECTOR_DB_TYPE=pgvector
+      - KV_STORE_TYPE=postgres
+      - MESSAGE_BROKER=postgres
+      - REDIS_MODE=postgres
+      # Parsing only reads the configuration, so it takes the key-value login, as it does inside the app container.
+      - PG_CORE_URL=postgresql://pipeshub_kv_login:${PG_KV_PASSWORD:?PG_KV_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub?sslmode=disable
+      - PG_CORE_KV_URL=postgresql://pipeshub_kv_login:${PG_KV_PASSWORD:?PG_KV_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub?sslmode=disable
+      - PG_RUNTIME_SERVICE=kv
+      - PG_POOLER_PREPARED=1
+      - PG_LISTEN_URL=postgresql://pipeshub_kv_login:${PG_KV_PASSWORD:?PG_KV_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub?sslmode=disable
+    depends_on:
+      redis: !reset null
+      etcd: !reset null
+      pgbouncer:
+        condition: service_healthy
+      pipeshub-migrate:
+        condition: service_completed_successfully
