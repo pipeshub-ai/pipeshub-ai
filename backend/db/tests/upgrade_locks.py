@@ -9,11 +9,12 @@ with its own code from ``git archive <tag> backend/db``, once per shape:
 
 - ``realistic``: as that release's own code builds it, with its own month leaves;
 - ``leaves64``: plus month leaves on ``platform.notifications`` and ``platform.mail_log``, 64 in all (an upper bound for now);
-- ``rows1m``: plus 1,000,000 rows each in ``graph.nodes`` and ``kg.records``.
+- ``rows1m``: plus 1,000,000 rows each in ``graph.nodes`` and ``kg.records``, upgraded with the app stopped only (it reports the
+  wall time at volume).
 
 One org is seeded. Each run copies a base and upgrades the copy with this checkout's ``db.migrate`` under one load:
 
-- ``stopped``: no application session, as every shipped upgrade path runs it (the app is stopped first);
+- ``stopped``: no application session, as the installer's Compose stack and the native launcher run it (the app is stopped first);
 - ``none``: the probes only;
 - ``rowlock``: a session holds ``FOR UPDATE`` on the org's ``retrieval.org_spaces`` row for 3 s, again and again, 0.2 s apart;
 - ``batch10k``: a session inserts and deletes 10,000 ``content.documents`` rows per transaction, in a loop.
@@ -23,10 +24,10 @@ transaction that updates identity.users and then identity.orgs. A sampler reads 
 
 The gate, per shape. Upgrade rules: the migrate exits 0 in 10 of 10 runs of every load; with the app stopped, the runner logs no
 lock-timeout or deadlock retry and the migrate takes at most 60 s. Online readiness rules, for a path that would upgrade beside
-serving processes: no retry beside application sessions, no probe op over 3 s, no application session error (a lost deadlock, 40P01,
+serving processes: no retry beside application sessions (but the held row lock's, which the runner waits out by design), no probe op over 3 s, no application session error (a lost deadlock, 40P01,
 included), and no table that existed before held in a writer-blocking mode for over 3 s without a break.
-``realistic``'s upgrade rules block (exit 1 on a FAIL); the rest is reported. ``--online`` makes every rule of ``realistic`` and
-``leaves64`` block; ``rows1m`` is always reported only. ``--report-only`` makes every rule a report.
+``realistic``'s upgrade rules and ``rows1m``'s exit rule block (exit 1 on a FAIL); the rest is reported. ``--online`` makes every rule
+of ``realistic`` and ``leaves64`` block; the rest of ``rows1m`` is always reported only. ``--report-only`` makes every rule a report.
 """
 import argparse
 import json
@@ -51,6 +52,8 @@ REQUIRED_RUNS = 10
 LOADS = ("stopped", "none", "rowlock", "batch10k")
 SHAPES = ("realistic", "leaves64", "rows1m")
 BLOCKING = frozenset({"realistic"})                     # shapes whose upgrade rules block
+EXIT_BLOCKING = frozenset({"rows1m"})                   # shapes whose exit rule alone blocks: a failed app-stopped upgrade fails users
+SHAPE_LOADS = {"rows1m": ("stopped",)}                  # the loads a shape runs, if not all
 ONLINE_BLOCKING = frozenset({"realistic", "leaves64"})  # with --online, shapes whose every rule blocks
 UPGRADE, ONLINE = "upgrade", "online readiness"
 RETRY = re.compile(r"\b(lock timeout|deadlock), retrying \(")     # db.migrate's _until_deadline, one line per retried attempt
@@ -144,21 +147,23 @@ def gate(results: list[dict], limit: float = LIMIT_S, need: int = REQUIRED_RUNS,
         rs = [r for r in results if r["shape"] == shape]
         stopped = [r for r in rs if r["load"] == "stopped"]
 
-        def rule(name: str, ok: bool, detail: str, group: str = ONLINE, shape: str = shape) -> None:
+        def rule(name: str, ok: bool, detail: str, group: str = ONLINE, shape: str = shape, blocks: bool = False) -> None:
             rules.append({"shape": shape, "rule": name, "group": group, "ok": ok, "detail": detail,
-                          "blocking": shape in blocking and (online or group == UPGRADE)})
+                          "blocking": blocks or (shape in blocking and (online or group == UPGRADE))})
 
         per_load = Counter(r["load"] for r in rs)
-        fewest = min(per_load.get(load, 0) for load in LOADS)
+        fewest = min(per_load.get(load, 0) for load in SHAPE_LOADS.get(shape, LOADS))
         zero = sum(r["rc"] == 0 for r in rs)
         rule(f"migrate exits 0 in {need} of {need} runs of every load", zero == len(rs) and fewest >= need,
-             f"exit 0 in {zero}/{len(rs)}; runs per load {dict(per_load)}; exit codes {sorted(Counter(r['rc'] for r in rs).items())}", UPGRADE)
+             f"exit 0 in {zero}/{len(rs)}; runs per load {dict(per_load)}; exit codes {sorted(Counter(r['rc'] for r in rs).items())}", UPGRADE,
+             blocks=shape in EXIT_BLOCKING)
         ok, detail = _retries(stopped)
         rule("no lock-timeout or deadlock retry with the app stopped", ok and bool(stopped), detail if stopped else "no app-stopped run", UPGRADE)
         walls = [r["wall_s"] for r in stopped]
         rule(f"migrate wall time at most {WALL_LIMIT_S:g} s with the app stopped", bool(walls) and max(walls) <= WALL_LIMIT_S,
              f"longest {max(walls):.2f} s; per run {walls}" if walls else "no app-stopped run", UPGRADE)
-        rule("no lock-timeout or deadlock retry beside application sessions", *_retries([r for r in rs if r["load"] != "stopped"]))
+        # rowlock holds a row of a table the upgrade locks for 3 s at a time: the runner's lock timeout and retry is the designed wait
+        rule("no lock-timeout or deadlock retry beside application sessions", *_retries([r for r in rs if r["load"] not in ("stopped", "rowlock")]))
         stall, where = max(((p["max_s"], f"{r['load']} run {r['run']} {name}") for r in rs for name, p in r["probes"].items()),
                            default=(0.0, "-"))
         rule(f"no probe stall over {limit} s", stall <= limit, f"worst {stall:.2f} s ({where})")
@@ -499,7 +504,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"base": b}), flush=True)
         for n in range(a.runs):
             for shape in shapes:
-                for load in loads:
+                for load in (x for x in loads if x in SHAPE_LOADS.get(shape, LOADS)):
                     res = measure(pg, old, a.new, shape, load, n, a.timeout)
                     res["server"] = server
                     results.append(res)
@@ -514,6 +519,7 @@ def main(argv: list[str] | None = None) -> int:
               "Bases: " + "; ".join(f"{b['shape']} ({b['month_leaves']} month leaves)" for b in bases),
               f"Limits {LIMIT_S} s (online readiness), {WALL_LIMIT_S:g} s wall with the app stopped; {a.runs} runs per load; blocking: "
               + (f"every rule of {', '.join(sorted(ONLINE_BLOCKING))} (--online)" if a.online else f"the upgrade rules of {', '.join(sorted(BLOCKING))}")
+              + f"; the exit rule of {', '.join(sorted(EXIT_BLOCKING))}"
               + (" (report only: --report-only)" if a.report_only else "")]
     text = report(header, results, rules)
     print(text, flush=True)

@@ -6,7 +6,7 @@ from unittest import mock
 import pytest
 
 from . import upgrade_locks as ul
-from .upgrade_locks import AE, LOADS, PROBES, SHARE, exit_code, gate, holds, window, worst_stall
+from .upgrade_locks import AE, LOADS, SHARE, exit_code, gate, holds, window, worst_stall
 
 
 def sample(t, **pids):
@@ -200,4 +200,4 @@ def test_measure_starts_an_application_session_only_beside_a_load(monkeypatch, l
     monkeypatch.setattr(ul, "Loop", lambda name, *a, **kw: made.append(name) or real_loop(name, *a, **kw))
     res = ul.measure(("127.0.0.1", 1), None, None, "realistic", load, 0, 60)
     assert res["rc"] == 0
-    assert made == ([] if load == "stopped" else [*PROBES, "rowlock"])
+    assert made == ([] if load == "stopped" else [*ul.PROBES, "rowlock"])

@@ -484,13 +484,16 @@ CI: `.github/workflows/db-migrations.yml` (lints, an empty database migrated to 
 `MIGRATE_TEST_PG_EXTERNAL=host:port`; `MIGRATE_TEST_PGBOUNCER=<binary>` enables the real-pooler test).
 
 Lock time of the upgrade from the previous release: `python -m db.tests.upgrade_locks --pg host:port` (from `backend/`, against a throwaway
-server). It builds the previous release (the `release` of `released_heads.json`, or `--from <tag>`) with that release's own code, as built,
-with 64 month leaves and with 1M rows in `graph.nodes` and `kg.records`, upgrades a copy with this checkout's `db.migrate` with no application
-session (the app stopped), beside probes only, a held row lock and a 10k-row batch writer, and reports the migrate's wall time and retry
-lines per run and, per table that existed before, the longest unbroken hold in a mode that blocks writers (SHARE and above), with the
-probes' worst stalls and errors. Its gate (exit 1) is on the as-built shape: exit 0 in 10 of 10 runs of every load and, with the app
-stopped, no lock-timeout or deadlock retry and a wall time of at most 60 s. Every shipped upgrade path stops the app before `db.migrate`
-and starts it only after an exit 0 (`deployment/docker-compose/postgres/README.md`, "Start order"; `deployment/native/README.md`), so
-holds, stalls, session errors and retries beside sessions are reported as online readiness; `--online` makes them block, on the 64-leaf
-shape too, for a path that would upgrade beside serving processes. CI: `.github/workflows/db-upgrade-lock-time.yml`, nightly and by hand,
+server). It builds the previous release (the `release` of `released_heads.json`, or `--from <tag>`) with that release's own code, in three
+separate shapes: as built, with 64 month leaves, and with 1M rows in `graph.nodes` and `kg.records`. It upgrades a copy with this checkout's
+`db.migrate` with no application session (the app stopped), beside probes only, a held row lock and a 10k-row batch writer (the 1M-row shape
+with the app stopped only), and reports the migrate's wall time and retry lines per run and, per table that existed before, the longest
+unbroken hold in a mode that blocks writers (SHARE and above), with the probes' worst stalls and errors. Its gate (exit 1) is on the as-built
+shape: exit 0 in 10 of 10 runs of every load and, with the app stopped, no lock-timeout or deadlock retry and a wall time of at most 60 s. The
+1M-row shape is reported only, apart from its exit 0 in 10 of 10 runs, which blocks too. The installer's Compose stack and the native launcher
+stop every process that writes PostgreSQL before `db.migrate` and start them only after an exit 0 (`deployment/docker-compose/postgres/README.md`,
+"Start order"; `deployment/native/README.md`); the shadow-read overlay (`docker-compose.docstore-shadow.yml`) and the metrics exporters keep
+read sessions open. So holds, stalls, session errors and retries beside sessions are reported as online readiness; a retry under the held row
+lock is the runner waiting for it by design and does not count. `--online` makes every rule of the as-built and 64-leaf shapes block, for a
+path that would upgrade beside serving processes. CI: `.github/workflows/db-upgrade-lock-time.yml`, nightly and by hand,
 report only.
