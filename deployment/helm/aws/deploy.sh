@@ -460,7 +460,7 @@ purge_cluster_data() {
   if deleted_on="$(aws secretsmanager describe-secret --secret-id "${CLUSTER}/secret-key" \
       --query DeletedDate --output text 2>/dev/null)"; then
     if [[ -n "$deleted_on" && "$deleted_on" != None ]]; then
-      note "${CLUSTER}/secret-key is already scheduled for deletion"
+      note "${CLUSTER}/secret-key is already scheduled for deletion. This purge does not extend the time left to restore it"
     else
       aws secretsmanager delete-secret --secret-id "${CLUSTER}/secret-key" --recovery-window-in-days 30 >/dev/null
       note "scheduled ${CLUSTER}/secret-key for deletion in 30 days"
@@ -1057,7 +1057,7 @@ list_destroy_targets() {
   if $PURGE; then
     note "  - database volumes and snapshots of ${CLUSTER}, backup plan ${CLUSTER}-daily and vault ${CLUSTER}"
     note "  - s3://${bucket} with every file and version in it"
-    note "  - secret-key: the saved copy ${CLUSTER}/secret-key and the cluster's. Secrets Manager can restore the saved copy for 30 days. After that, unless a copy below holds it, nothing encrypted with it can be read again"
+    note "  - secret-key: the saved copy ${CLUSTER}/secret-key and the cluster's. Secrets Manager can restore the saved copy for 30 days after the first --purge. After that, unless a copy below holds it, nothing encrypted with it can be read again"
   fi
   if [[ -z "$DOMAIN" ]]; then
     note "  - no DNS record (pass --domain to remove the one that points at this load balancer)"

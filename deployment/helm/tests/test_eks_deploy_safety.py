@@ -745,12 +745,13 @@ class OwnClusterDestroy(EksCase):
         self.assertIn("restore-secret --region us-east-1 --secret-id " + SAVED, self.output)
         self.assert_ok(self.destroy("--purge"))
         self.assertIn("already scheduled for deletion", self.output)
+        self.assertIn("does not extend", self.output)
 
     def test_purge_says_until_when_the_key_can_be_restored(self):
         self.installed(KEY_A)
         result = self.destroy("--purge", yes=False, stdin="n\n")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("for 30 days", self.output)
+        self.assertIn("for 30 days after the first --purge", self.output)
 
     def test_throttled_describe_cluster_is_not_a_missing_cluster(self):
         self.installed(KEY_A)
