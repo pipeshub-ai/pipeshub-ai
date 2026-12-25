@@ -109,31 +109,34 @@ class Catalog:
     load_coverage: Callable[[str], Awaitable[Mapping[str, str]]]
     _coverage: dict[str, asyncio.Future[Mapping[str, str]]] = field(default_factory=dict, compare=False, repr=False)
 
-    async def _coverage_of(self, connector_id: str) -> Mapping[str, str]:
+    async def _coverage_of(self, connector_id: str, deadline: float | None) -> Mapping[str, str]:
         task = self._coverage.get(connector_id)
         if task is None:
             task = self._coverage[connector_id] = asyncio.ensure_future(self.load_coverage(connector_id))
         try:
-            # Shielded: one holder check cancelled at its deadline must not cancel the read the others wait on.
-            return await asyncio.shield(task)
+            # Shielded: a waiter that times out at its deadline must not cancel the read the others wait on. Bounded by
+            # what is left of the question's deadline, so a slow read fails the question instead of outliving it.
+            return await asyncio.wait_for(asyncio.shield(task), timeout=_left(deadline))
         except Exception as exc:
             raise CoverageUnavailable(connector_id) from exc
 
-    async def covered(self, binding: attr.AttributeBinding) -> attr.AttributeBinding:
+    async def covered(self, binding: attr.AttributeBinding, *, deadline: float | None = None) -> attr.AttributeBinding:
         """``binding`` with its ``indexed`` keys: a connector key answers only while its coverage says ``indexed``.
+        ``deadline`` is the question's (``question_deadline``).
 
         Raises:
-            CoverageUnavailable: a connector's coverage could not be read.
+            CoverageUnavailable: a connector's coverage could not be read before the deadline.
         """
         needing = [d for d in binding.definitions.values() if attr.needs_coverage(d)]
         connectors = sorted({d.connector_id for d in needing})
-        states = dict(zip(connectors, await asyncio.gather(*(self._coverage_of(c) for c in connectors)), strict=True))
+        states = dict(zip(connectors, await asyncio.gather(*(self._coverage_of(c, deadline) for c in connectors)),
+                          strict=True))
         indexed = frozenset(d.key for d in needing if states[d.connector_id].get(d.key) == INDEXED)
         return dataclasses.replace(binding, indexed=indexed)
 
-    async def binding(self, keys: Iterable[str]) -> attr.AttributeBinding:
+    async def binding(self, keys: Iterable[str], *, deadline: float | None = None) -> attr.AttributeBinding:
         keys = [k for k in keys if k in self.definitions]
-        return await self.covered(attr.AttributeBinding({k: self.definitions[k] for k in keys}))
+        return await self.covered(attr.AttributeBinding({k: self.definitions[k] for k in keys}), deadline=deadline)
 
 
 async def load_catalog(state: ChatState, context: EntityAccessContext) -> Catalog:
@@ -194,7 +197,8 @@ async def holders(
     # key or a person condition evaluated over rows stripped of people matches nothing, and the holders read as none.
     result = await run_record_query(
         state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
-        user_id=knowledge_user_id_of(state), attributes=await catalog.binding(query.attribute_keys), anchor=anchor,
+        user_id=knowledge_user_id_of(state), attributes=await catalog.binding(query.attribute_keys, deadline=deadline),
+        anchor=anchor,
         scan_cap=scan_cap, deadline_seconds=_left(deadline), until_deadline=until_deadline,
         people_and_companies=knowledge_graph_policy_in(state).people_and_companies,
     )
@@ -323,7 +327,7 @@ async def bind_held(
         await require_held(state, context, catalog, query.attribute_keys, apps=apps, anchor=anchor,
                            correlation_id=correlation_id, deadline=deadline, narrowing=narrowing_of(query))
         raise
-    return await catalog.covered(bound)
+    return await catalog.covered(bound, deadline=deadline)
 
 
 def _day(epoch_ms: float) -> str:
@@ -454,7 +458,7 @@ async def held_keys(
         })
         result = await run_record_query(
             state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
-            user_id=knowledge_user_id_of(state), attributes=await catalog.binding(left), anchor=anchor,
+            user_id=knowledge_user_id_of(state), attributes=await catalog.binding(left, deadline=deadline), anchor=anchor,
             scan_cap=cap, deadline_seconds=_left(deadline), until_deadline=True,
         )
         scans += 1

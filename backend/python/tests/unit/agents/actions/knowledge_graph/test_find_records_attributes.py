@@ -4,6 +4,7 @@ at most ten values in the asker's scope, the hint when a value matched nothing, 
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import logging
@@ -23,7 +24,7 @@ from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.utils.clock import use_clock, use_monotonic
-from tests.support.log_capture import logged_line
+from tests.support.log_capture import assert_text_free, logged_line
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
 from tests.unit.modules.retrieval.test_record_query_attributes import (
     CONTEXT,
@@ -760,7 +761,27 @@ async def test_an_unreadable_coverage_document_fails_the_question_and_is_not_an_
             assert await _find(world, **args) == (False, ra.COVERAGE_UNREADABLE_MSG)
         line = logged_line(caplog.records, logging.WARNING, "record_query.coverage_unreadable")
         assert line.connector_id == JIRA and line.error_class == type(error).__name__
-        assert "down" not in caplog.text and "malformed" not in caplog.text
+        assert_text_free(caplog.records, "down", "malformed")
+
+
+@pytest.mark.parametrize("args", [{"where": [{"field": SEVERITY, "in": ["High"]}]}, {"describe": ["severity"]}])
+async def test_a_coverage_read_that_outlives_the_question_deadline_fails_the_question(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, args: dict[str, Any],
+) -> None:
+    never = asyncio.Event()
+
+    async def stuck(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
+        async def load(_connector_id: str) -> dict[str, str]:
+            await never.wait()
+            return {}
+
+        return _catalog(attr.visible(EVERY, context.app_ids), EVERY, load)
+
+    monkeypatch.setattr(op, "load_catalog", stuck)
+    monkeypatch.setattr(ra, "DEADLINE_SECONDS", 0.2)
+    with caplog.at_level(logging.WARNING):
+        assert await asyncio.wait_for(_find(world, **args), 5) == (False, ra.COVERAGE_UNREADABLE_MSG)
+    assert logged_line(caplog.records, logging.WARNING, "record_query.coverage_unreadable").error_class == "TimeoutError"
 
 
 async def test_a_connector_with_more_fields_than_one_chunk_reads_no_chunk_from_its_place(
