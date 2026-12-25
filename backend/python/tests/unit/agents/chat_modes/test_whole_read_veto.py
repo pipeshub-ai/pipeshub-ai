@@ -209,6 +209,30 @@ def test_an_incidental_year_still_vetoes_the_title_it_contradicts() -> None:
     assert _whole_read_decision(request_text, _order("6A2B"), titles) == (None, "named_absent")
 
 
+@pytest.mark.parametrize(("text", "identifiers"), [
+    # A dotted version is one identifier however the title words split it, with its series' letters or without.
+    ("API Spec v2.1", {"code:v": {"v2.1"}}), ("Summarize the v2.10 API spec", {"code:v": {"v2.10"}}),
+    ("Release-Notes-v2.1.pdf", {"code:v": {"v2.1"}}), ("Release Notes 4.2.1", {"version": {"4.2.1"}}),
+    ("Release Notes 2.1", {"version": {"2.1"}}), ("API Spec v2", {"code:v": {"v2"}}),
+])
+def test_a_dotted_version_is_one_identifier(text: str, identifiers: dict[str, set[str]]) -> None:
+    from app.agents.chat_modes.setup import _identifiers
+
+    assert _identifiers(text) == identifiers
+
+
+@pytest.mark.parametrize(("titles", "order", "expected"), [
+    # v2.1 is not v2: with only v2 and v3 retrieved, the asked version is absent.
+    ({"a": "API Spec v2", "b": "API Spec v3"}, "1B9A", (None, "named_absent")),
+    ({"a": "API Spec v2.1", "b": "API Spec v2"}, "1B9A", ("a", "named_off_ranking")),
+    ({"a": "API Spec v2.10", "b": "API Spec v2.1"}, "9A1B", ("b", "named_off_ranking")),
+])
+def test_a_dotted_version_contradicts_its_series_other_versions(
+    titles: dict[str, str], order: str, expected: tuple[str | None, str],
+) -> None:
+    assert _whole_read_decision("Summarize the v2.1 API spec", _order(order), titles) == expected
+
+
 def test_titles_given_exactly_alike_are_judged_as_alike() -> None:
     titles = {"a": "HR Policy", "b": "HR Policy", "c": "Travel Policy"}
     assert _whole_read_decision('Summarize "HR Policy"', _order("6A2B1C"), titles)[1] != "exact_name"
@@ -236,6 +260,8 @@ GRID_TITLES: list[dict[str, str]] = [
     # A contradicting title the request names by no other word.
     {"a": "Board Pack", "b": "Invoice 2023-114"}, {"a": "API Spec", "b": "Tooling v2 migration"},
     {"a": "Board Pack 2024", "b": "HR Policy"},
+    # A dotted version beside other versions of its series.
+    {"a": "API Spec v2.1", "b": "API Spec v2"}, {"a": "API Spec v2.10", "b": "API Spec v2.1"},
 ]
 GRID_REQUESTS = [
     FILE, *SPOKEN, "Summarize the board pack", "List every item in the 2023 board pack", "Summarize the v3 API spec",

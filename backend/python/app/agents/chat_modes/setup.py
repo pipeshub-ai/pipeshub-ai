@@ -1015,6 +1015,8 @@ def _whole_read_target(request: str, records: list[str], titles: Mapping[str, st
 _YEAR_RE: Final = re.compile(r"(?:19|20)\d\d")
 _VERSION_RE: Final = re.compile(r"\d+(?:\.\d+)+")
 _CODE_RE: Final = regex.compile(r"(\p{L}+)\d+")
+# A dotted version of a lettered series ("v2.1"), which the title words split in two ("v2", "1"): one identifier.
+_DOTTED_CODE_RE: Final = regex.compile(r"(?<![\p{L}\p{N}])(\p{L}+)\d+(?:\.\d+)+")
 
 
 def _identifier(word: str) -> tuple[str, str] | None:
@@ -1035,7 +1037,9 @@ def _identifier(word: str) -> tuple[str, str] | None:
 def _identifiers(text: str) -> dict[str, set[str]]:
     """The identifiers ``text`` states, by class."""
     found: dict[str, set[str]] = {}
-    for word in _word_list(text):
+    for m in _DOTTED_CODE_RE.finditer(text.casefold()):
+        found.setdefault("code:" + m.group(1), set()).add(m.group(0))
+    for word in _word_list(_DOTTED_CODE_RE.sub(" ", text)):
         if found_id := _identifier(word):
             found.setdefault(found_id[0], set()).add(found_id[1])
     return found
@@ -1097,13 +1101,13 @@ def _vetoed_decision(
     dropped = _contradicted(request, titles)
     if not dropped:
         return _ranked_decision(request, records, titles)
-    asked, words = _identifiers(request), _words(request)
+    asked, words = _identifiers(request), _words(_DOTTED_CODE_RE.sub(" ", request))
     held = [_identifiers(titles.get(r, "")) for r in set(records) - set(dropped)]
     # Only a dropped title the request also names by another word ("board pack" in "Q3-2023-Board-Pack") is a sign
     # that the document asked for is that title's sibling; an unrelated one ("Invoice 2023-114") says nothing.
     siblings = [
         kinds for record, kinds in dropped.items()
-        if any(_identifier(w) is None for w in _visible_words(titles[record]) & words)
+        if any(_identifier(w) is None for w in _visible_words(_DOTTED_CODE_RE.sub(" ", titles[record])) & words)
     ]
     if any(not any(ids.get(kind, set()) & asked[kind] for ids in held) for kind in set().union(*siblings)):
         return None, "named_absent"
