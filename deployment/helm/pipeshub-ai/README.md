@@ -885,8 +885,10 @@ An upgrade that would move a running release off its MongoDB, Redis, Neo4j, Aran
 the store and the volume claims that stay, until you add `--set <store>.external.dataMoved=true` (`neo4j` for
 ArangoDB). The new server otherwise starts empty, and Redis holds the stored configuration and queued events.
 
-To return to the revision before the move, use `helm rollback`. To go back by changing values, copy what was written
-externally back first; the upgrade is refused until you set `<store>.external.dataMovedBack=true`. Each confirmation is
+To return to the revision before the move, use `helm rollback`. With Helm 3 that fails for ArangoDB and for a
+standalone subchart MongoDB (`no PersistentVolumeClaim with the name ... found`, although the claim is kept: Helm 3
+cannot take back a claim it left behind). There use Helm 4, or go back by changing values. To go back by changing
+values, copy what was written externally back first; the upgrade is refused until you set `<store>.external.dataMovedBack=true`. Each confirmation is
 for one move: `dataMoved` set while the store is not external, or `dataMovedBack` while it is, is refused, so set the
 old one to `false` when you switch direction (`--reuse-values` keeps it). A values file shared by several releases
 confirms the move for all of them. A release whose Redis was external before this chart version is recorded only after

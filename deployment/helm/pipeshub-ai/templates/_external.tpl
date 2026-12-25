@@ -115,7 +115,7 @@ store, .setting the values key, .components and .chart say which of the release'
   {{- end -}}
 {{- end -}}
 {{- if $running -}}
-{{- fail (printf "%s.external.enabled=true moves %s away from the one this release runs (%s). Its data is not copied: the app would start on whatever the external store holds. Copy the data first, then add --set %s.external.dataMoved=true. Volume claims that hold the old data and are not deleted: %s. To go back after switching, run helm rollback %s. Nothing was changed." .setting .name (join ", " $running) .setting (join ", " $claims | default "none, so that data is lost with the pods") $root.Release.Name) -}}
+{{- fail (printf "%s.external.enabled=true moves %s away from the one this release runs (%s). Its data is not copied: the app would start on whatever the external store holds. Copy the data first, then add --set %s.external.dataMoved=true. Volume claims that hold the old data and are not deleted: %s. To go back after switching, run helm rollback %s.%s Nothing was changed." .setting .name (join ", " $running) .setting (join ", " $claims | default "none, so that data is lost with the pods") $root.Release.Name (ternary " With Helm 3 that rollback fails for ArangoDB and a standalone subchart MongoDB: go back by changing the values instead (chart README)." "" (has .name (list "ArangoDB" "MongoDB")))) -}}
 {{- end -}}
 {{- end -}}
 
@@ -125,8 +125,9 @@ not start, and the store they used is removed by the same upgrade. .keys lists t
 */}}
 {{- define "pipeshub-ai.external.secretCheck" -}}
 {{- $root := .root -}}
+{{- $name := toString .name -}}
 {{- /* Not echoed: a URI with its password is easily pasted into the wrong field. */ -}}
-{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" (toString .name)) -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $name) -}}
   {{- fail (printf "The Secret name given for %s is not a Secret name: put the name of a Secret you created there, not its content." .setting) -}}
 {{- end -}}
 {{- range .keys -}}
@@ -134,15 +135,15 @@ not start, and the store they used is removed by the same upgrade. .keys lists t
     {{- fail (printf "A key name given for %s is not a Secret key: put the name of the key there, not its value." $.setting) -}}
   {{- end -}}
 {{- end -}}
-{{- $createdByThisRelease := and $root.Values.secretManagement.externalSecrets.enabled (eq .name (include "pipeshub-ai.secretName" $root)) -}}
+{{- $createdByThisRelease := and $root.Values.secretManagement.externalSecrets.enabled (eq $name (include "pipeshub-ai.secretName" $root)) -}}
 {{- if and (include "pipeshub-ai.live.rootCA" $root | fromJson) (not $createdByThisRelease) -}}
-  {{- $data := (include "pipeshub-ai.live.secret" (dict "root" $root "name" .name) | fromJson).data | default dict -}}
+  {{- $data := (include "pipeshub-ai.live.secret" (dict "root" $root "name" $name) | fromJson).data | default dict -}}
   {{- $missing := list -}}
   {{- range .keys -}}
     {{- if not (index $data .) -}}{{- $missing = append $missing . -}}{{- end -}}
   {{- end -}}
   {{- if $missing -}}
-    {{- fail (printf "Secret %s with key(s) %s, named for %s, is not in namespace %s. Create it first; nothing was changed." .name (join ", " $missing) .setting $root.Release.Namespace) -}}
+    {{- fail (printf "Secret %s with key(s) %s, named for %s, is not in namespace %s. Create it first; nothing was changed." $name (join ", " $missing) .setting $root.Release.Namespace) -}}
   {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -223,6 +224,10 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
   {{- $_ := required "neo4j.external.uri is required, e.g. neo4j+s://<host>:7687" .Values.neo4j.external.uri -}}
   {{- if contains "@" (toString .Values.neo4j.external.uri) -}}
     {{- fail "neo4j.external.uri holds a user or password, which would be stored in the Deployment: remove it, set neo4j.external.username and put the password in neo4j.external.existingSecret." -}}
+  {{- end -}}
+  {{- /* A query otherwise carries the routing context, which stays allowed. */ -}}
+  {{- if regexMatch "(?i)[?&][^=&]*(password|passwd|pwd|secret|token|credential)[^=&]*=" (toString .Values.neo4j.external.uri) -}}
+    {{- fail "neo4j.external.uri holds a credential in its query, which would be stored in the Deployment: remove it and put the password in neo4j.external.existingSecret." -}}
   {{- end -}}
   {{- if not (regexMatch "^(neo4j|bolt)(\\+s)?://" (toString .Values.neo4j.external.uri)) -}}
     {{- fail "neo4j.external.uri must start with neo4j://, neo4j+s://, bolt:// or bolt+s://." -}}

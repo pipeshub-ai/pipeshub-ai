@@ -294,6 +294,8 @@ class MovingAStoreOutTest(SwitchingBase):
                 live = ["--set-json", "probeWorkloads=" + json.dumps([running])]
                 refused = self.upgrade(*values, *live)
                 self.assertNotEqual(refused.returncode, 0)
+                if store in ("MongoDB", "ArangoDB"):
+                    self.assertIn("With Helm 3", refused.stderr)
                 for named in (store, claim, confirm, "helm rollback"):
                     self.assertIn(named, refused.stderr)
                 confirmed = self.upgrade(*values, *live, "--set", f"{confirm}=true")
@@ -419,13 +421,34 @@ class RefusalConditionsTest(SwitchingBase):
         for args in (MONGO + ["--set", "mongodb.external.existingSecret=" + uri], MONGO + ["--set", "mongodb.external.uriKey=" + uri],
                      NEO4J + ["--set", "neo4j.external.passwordKey=" + uri], KAFKA + ["--set", "kafka.external.usernameKey=" + uri],
                      REDIS + ["--set", "redis.external.existingSecret=" + uri],
-                     QDRANT + ["--set", "qdrant.external.host=q.example.com?api-key=hunter2"],
-                     REDIS + ["--set", "redis.external.clusterEndpoints=u:hunter2@c.example.com:6379", "--set", "redis.external.host=",
-                              "--set", "redis.mode=cluster", "--set", "celery.brokerUrl=redis://other:6379/0"]):
+                     QDRANT + ["--set", "qdrant.external.host=q.example.com?api-key=hunter2"]):
             with self.subTest(args=args[-1]):
                 refused = helm(*args, "--set", "probeCluster=true", chart=self.chart)
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertNotIn("hunter2", refused.stderr + refused.stdout)
+
+    def test_a_password_in_a_cluster_endpoint_or_a_uri_query_is_refused(self) -> None:
+        # No probeCluster: the missing-Secret refusal must not be what stops these.
+        cluster = [*REDIS, "--set", "redis.external.host=", "--set", "redis.mode=cluster",
+                   "--set", "celery.brokerUrl=redis://other:6379/0", "--set"]
+        ok = helm(*cluster, "redis.external.clusterEndpoints=c.example.com:6379", chart=self.chart)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        for args, value in ((cluster + ["redis.external.clusterEndpoints=u:hunter2@c.example.com:6379"], "clusterEndpoints"),
+                            (NEO4J + ["--set", "neo4j.external.uri=bolt://g.example.com?password=hunter2"], "neo4j.external.uri"),
+                            (NEO4J + ["--set", "neo4j.external.uri=neo4j://g.example.com?region=eu&Token=hunter2"],
+                             "neo4j.external.uri")):
+            with self.subTest(args=args[-1]):
+                refused = helm(*args, chart=self.chart)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(value, refused.stderr)
+                self.assertNotIn("hunter2", refused.stderr + refused.stdout)
+        routing = helm(*NEO4J, "--set", "neo4j.external.uri=neo4j://g.example.com:7687?region=eu", chart=self.chart)
+        self.assertEqual(routing.returncode, 0, routing.stderr)
+
+    def test_a_number_for_a_secret_name_gets_a_plain_answer(self) -> None:
+        result = helm(*MONGO, "--set", "mongodb.external.existingSecret=123", "--set", "probeCluster=true", chart=self.chart)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Secret 123 with key(s) mongodb-uri", result.stderr)
 
     def test_an_empty_key_is_as_good_as_none(self) -> None:
         held = {"my-mongo": {"data": {"mongodb-uri": ""}}}
