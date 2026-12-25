@@ -87,6 +87,19 @@ describe('the store record follows a move of the documents', () => {
     expect(said).to.contain('vectors=milvus').and.not.contain('code to set')
   })
 
+  it('a move whose record cannot be written says the data moved and not to move it again', async function () {
+    if (process.getuid?.() === 0) this.skip()
+    sinon.stub(offline, 'migrateOffline').resolves({ ok: true } as never)
+    const stderr = sinon.stub(process.stderr, 'write').returns(true)
+    fs.chmodSync(dir, 0o555)
+    const code = await run(['migrate', '--offline'])
+    fs.chmodSync(dir, 0o755)
+    const said = stderr.getCalls().map((c) => String(c.args[0])).join('')
+    stderr.restore()
+    expect(code).to.equal(0)
+    expect(said).to.contain('The data has moved').and.contain('Do not run the move again')
+  })
+
   it('a dry run or a refused move changes nothing', async () => {
     sinon.stub(offline, 'migrateOffline').resolves({ ok: true } as never)
     sinon.stub(online, 'cutover').resolves({ ok: false, stage: 'F0', steps: [] })

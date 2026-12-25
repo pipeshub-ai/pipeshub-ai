@@ -1876,6 +1876,20 @@ describe('Application', () => {
         checkStores({ ...process.env, ETCD_URL: '' }).refusal ?? '',
       )![1]!;
 
+    for (const [record, markEmpty] of [
+      ['format=1\nkey-value=etcd\n', false],
+      ['format=1\n', true],
+    ] as const)
+      it(`marks an empty etcd as done: ${markEmpty}`, async () => {
+        fs.writeFileSync(file(), record);
+        const check = sandbox
+          .stub(kvMigrationModule, 'checkAndMigrateIfNeeded')
+          .resolves({ success: true, migratedKeys: ['/a'], failedKeys: [], skippedKeys: [] });
+        etcd(true, false);
+        await new Application().preInitMigration();
+        expect(check.firstCall.args[1]).to.deep.equal({ markEmpty });
+      });
+
     it('takes no completed flag set before this start as proof, and copies nothing', async () => {
       fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
       etcd(true, true);
@@ -1916,14 +1930,24 @@ describe('Application', () => {
       delete process.env.PIPESHUB_STORES_CHANGE;
     });
 
-    for (const was of ['redis', 'postgres'])
-      it(`never copies etcd over Redis when the record says ${was}`, async () => {
-        fs.writeFileSync(file(), `format=1\nkey-value=${was}\n`);
-        etcd(true, false);
-        const migrate = copy();
-        await new Application().preInitMigration();
-        expect(migrate.called).to.be.false;
-      });
+    it('never copies etcd over Redis when the record says redis', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+      etcd(true, false);
+      const migrate = copy();
+      await new Application().preInitMigration();
+      expect(migrate.called).to.be.false;
+    });
+
+    // the process monitor checks this for the container; `npm start` has only this
+    it('stops the API itself on stores other than the recorded ones, before any is read', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=postgres\n');
+      etcd(true, false);
+      const migrate = copy();
+      const message = await refused();
+      expect(message).to.contain('PIPESHUB_STORES_CHANGE=move-');
+      expect(migrate.called).to.be.false;
+      expect(recorded()).to.equal('format=1\nkey-value=postgres\n');
+    });
 
     it('starts an install that never used etcd but has ETCD_URL', async () => {
       fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');

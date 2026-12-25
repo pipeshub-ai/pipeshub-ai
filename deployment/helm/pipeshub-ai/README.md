@@ -654,6 +654,8 @@ The chart names every store to the app, so a new default in the application neve
 The graph database, key-value store, broker and Redis mode are in the pods' `env`. The document store (`DOC_STORE`),
 vector store (`VECTOR_DB_TYPE`), `REDIS_DB` and `REDIS_KV_PREFIX` come from the `<fullname>-store-defaults`
 ConfigMap, which the pods read before `extraEnvFrom`: an `extraEnv` or `extraEnvFrom` entry of the same name wins.
+The sandbox broker reads the app's configuration store but gets neither, so with `config.sandboxMode=broker` keep the
+default `REDIS_DB` and `REDIS_KV_PREFIX`.
 The crawl scheduler is not named: unless you set `CRAWL_SCHEDULER`, it follows `redis.mode`.
 Do not change which store a running release uses without moving its data first.
 

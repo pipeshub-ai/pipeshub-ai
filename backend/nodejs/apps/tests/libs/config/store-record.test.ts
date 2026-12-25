@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
+import { randomBytes } from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -14,6 +15,7 @@ import {
   recordEtcdCopy,
   recordStores,
 } from '../../../src/libs/config/store-record'
+import { loadConfigurationManagerConfig } from '../../../src/modules/configuration_manager/config/config'
 
 let dir: string
 const base = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
@@ -69,6 +71,38 @@ describe('store record', () => {
     expect(configuredStores({ PIPESHUB_STORE: 'postgres' })['key-value']).to.equal('postgres')
     expect(configuredStores({ KV_STORE_TYPE: 'etcd3' })['key-value']).to.equal('etcd')
     expect(configuredStores({ VECTOR_DB_TYPE: ' PgVector ' }).vectors).to.equal('pgvector')
+  })
+
+  it('resolves every setting as the services do', () => {
+    const { resolution } = JSON.parse(
+      fs.readFileSync(path.join(__dirname, '../../../../../../contracts/deployment/store-settings.json'), 'utf8'),
+    ) as { resolution: Record<string, [string | null, string | null][] | string> }
+    for (const [kind, { setting, names }] of Object.entries(KINDS)) {
+      const cases = resolution[setting] as [string | null, string | null][]
+      expect(cases, setting).to.be.an('array')
+      for (const [value, store] of cases) {
+        const got = configuredStores(value === null ? {} : { [setting]: value })[kind as keyof typeof KINDS]
+        const said = `${setting}=${JSON.stringify(value)}`
+        // a value the service refuses must not pass for a store
+        if (store === null) expect(names, said).to.not.include(got)
+        else expect(got, said).to.equal(store)
+      }
+    }
+  })
+
+  it('reads KV_STORE_TYPE as the Node services do', () => {
+    const before = process.env.KV_STORE_TYPE
+    const secret = process.env.SECRET_KEY
+    process.env.SECRET_KEY ||= randomBytes(32).toString('hex')
+    for (const value of ['', 'redis ', 'Postgres', 'etcd3', 'REDIS']) {
+      process.env.KV_STORE_TYPE = value
+      expect(loadConfigurationManagerConfig().storeType, value).to.equal(
+        { redis: 'redis', postgres: 'postgres', etcd: 'etcd3' }[configuredStores({ KV_STORE_TYPE: value })['key-value'] as 'redis'],
+      )
+    }
+    if (before === undefined) delete process.env.KV_STORE_TYPE
+    else process.env.KV_STORE_TYPE = before
+    if (secret === undefined) delete process.env.SECRET_KEY
   })
 
   it('names the settings and defaults of the shared contract', () => {
@@ -183,6 +217,16 @@ describe('store record', () => {
       expect(sync.calledBefore(rename)).to.equal(true)
       const [first, second] = rename.getCalls().map((c) => String(c.args[0]))
       expect(first).to.contain(os.hostname()).and.not.equal(second)
+      sinon.restore()
+    })
+
+    it('flushes the directory after the rename, so the new name survives a crash', async () => {
+      const sync = sinon.spy(fs, 'fsyncSync')
+      const open = sinon.spy(fs, 'openSync')
+      const rename = sinon.spy(fs, 'renameSync')
+      await recordStores(base(), yes)
+      expect(open.getCalls().some((c) => c.args[0] === dir)).to.equal(true)
+      expect(sync.lastCall.calledAfter(rename.firstCall)).to.equal(true)
       sinon.restore()
     })
 

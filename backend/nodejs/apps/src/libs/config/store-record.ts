@@ -12,6 +12,7 @@ import os from 'os';
 import path from 'path';
 
 import { docStore } from '../repositories/store-select';
+import { kvStoreName } from './kv-store-name';
 import { applyStoreUmbrella } from './storeUmbrella';
 
 export const RECORD_FILE = 'stores.record';
@@ -25,12 +26,10 @@ export const DEFAULT_DATA_DIR = '/data/pipeshub';
 export type StoreKind = 'documents' | 'graph' | 'vectors' | 'key-value';
 export type Stores = Record<StoreKind, string>;
 
-const lower = (v: string | undefined, fallback: string): string =>
-  (v ?? '').trim().toLowerCase() || fallback;
-
 /**
- * Each kind: the setting that picks it, the names the application resolves it to, and how. The defaults are the code's own
- * (contracts/deployment/store-settings.json; a test keeps the two equal).
+ * Each kind: the setting that picks it, the names the application resolves it to, and how: exactly as the service that
+ * opens the store does, so a value it reads otherwise never passes. The cases and the code's defaults are in
+ * contracts/deployment/store-settings.json; tests keep them equal.
  */
 export const KINDS: Readonly<
   Record<
@@ -50,21 +49,19 @@ export const KINDS: Readonly<
   graph: {
     setting: 'DATA_STORE',
     names: ['arangodb', 'neo4j', 'postgres'],
-    resolve: (env) => lower(env.DATA_STORE, 'arangodb'),
+    // the Python graph factory: not trimmed, and a blank value is refused
+    resolve: (env) => (env.DATA_STORE ?? 'arangodb').toLowerCase(),
   },
   vectors: {
     setting: 'VECTOR_DB_TYPE',
     names: ['qdrant', 'opensearch', 'redis', 'pgvector'],
-    resolve: (env) => lower(env.VECTOR_DB_TYPE, 'qdrant'),
+    // the Python vector factory
+    resolve: (env) => (env.VECTOR_DB_TYPE ?? 'qdrant').trim().toLowerCase(),
   },
   'key-value': {
     setting: 'KV_STORE_TYPE',
     names: ['redis', 'postgres', 'etcd'],
-    // as both services read it: any other value is etcd
-    resolve: (env) => {
-      const v = lower(env.KV_STORE_TYPE, 'redis');
-      return v === 'redis' || v === 'postgres' ? v : 'etcd';
-    },
+    resolve: kvStoreName,
   },
 };
 const ALL = Object.keys(KINDS) as StoreKind[];
@@ -78,6 +75,8 @@ export function configuredStores(env: NodeJS.ProcessEnv): Stores {
 }
 
 export const recordPath = (env: NodeJS.ProcessEnv): string =>
+  // The directory is the operator's own environment setting and the file name is fixed: no request reaches either.
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
   path.join(env.PIPESHUB_DATA_DIR || DEFAULT_DATA_DIR, RECORD_FILE);
 
 export type StoreRecord =
@@ -124,6 +123,20 @@ export function readRecord(file: string): StoreRecord {
     : { state: 'ok', fields };
 }
 
+/** So that a rename in it survives a crash. Not every file system allows it, and the rename has happened either way. */
+function syncDirectory(dir: string): void {
+  try {
+    const fd = fs.openSync(dir, 'r');
+    try {
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    // nothing to do
+  }
+}
+
 /** A temporary file, flushed, then renamed over the record: a reader sees the old record or the new one. */
 export function writeRecord(file: string, fields: Map<string, string>): void {
   // replicas on one volume can share a process id
@@ -142,6 +155,7 @@ export function writeRecord(file: string, fields: Map<string, string>): void {
       fs.closeSync(fd);
     }
     fs.renameSync(temp, file);
+    syncDirectory(path.dirname(file));
   } catch (error) {
     fs.rmSync(temp, { force: true });
     throw error;
@@ -359,7 +373,6 @@ function recordMoved(
   const file = recordPath(env);
   const record = readRecord(file);
   if (record.state === 'none') return undefined;
-  const manual = `After switching ${KINDS[kind].setting}, the start will print the ${CHANGE_ENV} code to set.`;
   // a start does not check the stores against such a record, so it prints no code
   if (record.state !== 'ok')
     return `The store record ${file} was left as it is (${record.why}); a start does not check the stores against it.`;
@@ -369,7 +382,10 @@ function recordMoved(
     writeRecord(file, record.fields);
     return undefined;
   } catch (error) {
-    return `The store record ${file} could not be written: ${(error as Error).message}. ${manual}`;
+    return [
+      `The data has moved, but the store record ${file} could not be written: ${(error as Error).message}.`,
+      `Do not run the move again. Switch ${KINDS[kind].setting} and start; if the start refuses and prints a code, set ${CHANGE_ENV} to it.`,
+    ].join(' ');
   }
 }
 

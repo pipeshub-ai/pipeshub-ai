@@ -7,9 +7,19 @@ import {
   MigrationConfig,
   MigrationResult,
   checkAndMigrateIfNeeded,
+  MIGRATION_FLAG_KEY,
 } from '../../../../src/libs/keyValueStore/migration/kvStoreMigration.service'
 
 describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
+  // the copy's own lock is covered under "one start copies at a time"
+  beforeEach(() => {
+    sinon.stub(KVStoreMigrationService.prototype as any, 'lockCopy').resolves({
+      copied: false,
+      keep: async () => true,
+      release: async () => {},
+    })
+  })
+
   afterEach(() => {
     sinon.restore()
   })
@@ -123,14 +133,26 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
     })
 
     describe('isMigrationCompleted', () => {
-      it('should return false when Redis connection fails', async () => {
-        const service = new KVStoreMigrationService({
-          etcd: { host: 'non-existent', port: 2379 },
-          redis: { host: 'non-existent', port: 1 },
+      const unreadable = () => {
+        const quit = sinon.stub().rejects(new Error('Connection is closed.'))
+        sinon.stub(KVStoreMigrationService.prototype as any, 'redisProvider').returns({
+          createClient: () => ({ get: sinon.stub().rejects(new Error('read ECONNRESET')), quit }),
         })
+      }
 
-        const result = await service.isMigrationCompleted()
-        expect(result).to.be.false
+      it('throws when the flag cannot be read: unreadable is not "not completed"', async () => {
+        unreadable()
+        const error = await new KVStoreMigrationService(mockConfig).isMigrationCompleted().then(() => undefined, (e: Error) => e)
+        expect(error?.message).to.contain('nothing was copied').and.contain('ECONNRESET')
+      })
+
+      it('copies nothing when the flag cannot be read', async () => {
+        unreadable()
+        const etcd = sinon.stub(KVStoreMigrationService.prototype, 'isEtcdAvailable').resolves(true)
+        const migrate = sinon.stub(KVStoreMigrationService.prototype, 'migrate')
+        const error = await checkAndMigrateIfNeeded(mockConfig).then(() => undefined, (e: Error) => e)
+        expect(error).to.be.instanceOf(Error)
+        expect(etcd.called || migrate.called).to.be.false
       })
     })
 
@@ -380,22 +402,29 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(result.failedKeys).to.be.empty
     })
 
-    it('migrate does not set the completed flag when etcd held no keys', async () => {
-      const service = new KVStoreMigrationService(mockConfig)
+    for (const [name, options, flagged] of [
+      // no record says the settings are in etcd: as before, an empty etcd is not asked again over newer Redis settings
+      ['sets the completed flag when etcd held no keys', undefined, true],
+      // the record does: nothing was copied, and the next start must try again
+      ['does not set it for an empty etcd that must hold the settings', { markEmpty: false }, false],
+    ] as const)
+      it(`migrate ${name}`, async () => {
+        const service = new KVStoreMigrationService(mockConfig)
 
-      sinon.stub(service, 'isEtcdAvailable').resolves(true)
-      sinon.stub(service as any, 'connect').resolves()
-      sinon.stub(service as any, 'disconnect').resolves()
-      const flag = sinon.stub(service as any, 'setMigrationCompleted').resolves()
-      ;(service as any).etcdClient = {
-        getAll: sinon.stub().returns({ keys: sinon.stub().resolves([]) }),
-      }
+        sinon.stub(service, 'isEtcdAvailable').resolves(true)
+        sinon.stub(service as any, 'connect').resolves()
+        sinon.stub(service as any, 'disconnect').resolves()
+        sinon.stub(service as any, 'publishCacheInvalidation').resolves()
+        const flag = sinon.stub(service as any, 'setMigrationCompleted').resolves()
+        ;(service as any).etcdClient = {
+          getAll: sinon.stub().returns({ keys: sinon.stub().resolves([]) }),
+        }
 
-      const result = await service.migrate()
+        const result = await service.migrate(options)
 
-      expect(result.success).to.be.true
-      expect(flag.called).to.be.false
-    })
+        expect(result.success).to.be.true
+        expect(flag.called).to.equal(flagged)
+      })
 
     it('migrate should use default keyPrefix when not configured', async () => {
       const configNoPrefix: MigrationConfig = {
@@ -425,6 +454,80 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       await service.migrate()
 
       expect(mockSetStub.firstCall.args[0]).to.include('pipeshub:kv:key1')
+    })
+  })
+
+  describe('one start copies at a time', () => {
+    const flag = `pipeshub:kv:${MIGRATION_FLAG_KEY}`
+    // one Redis for every start, with the few commands the copy uses
+    const redisOf = (data: Map<string, string>) => ({
+      get: async (k: string) => data.get(k) ?? null,
+      set: async (k: string, v: string, ...options: unknown[]) => {
+        if (options.includes('NX') && data.has(k)) return null
+        data.set(k, v)
+        return 'OK'
+      },
+      eval: async (script: string, _keys: number, k: string, token: string) => {
+        if (data.get(k) !== token) return 0
+        if (script.includes("'del'")) data.delete(k)
+        return 1
+      },
+      publish: async () => 0,
+      quit: async () => 'OK',
+    })
+    const start = (data: Map<string, string>, etcd: Record<string, string>, beforeGet = async () => {}) => {
+      const service = new KVStoreMigrationService(mockConfig)
+      sinon.stub(service, 'isEtcdAvailable').resolves(true)
+      sinon.stub(service as any, 'connect').callsFake(async () => {
+        ;(service as any).redisClient = redisOf(data)
+        ;(service as any).etcdClient = {
+          getAll: () => ({ keys: async () => Object.keys(etcd) }),
+          get: (k: string) => ({ string: async () => (await beforeGet(), etcd[k]) }),
+          close: async () => {},
+        }
+      })
+      return service
+    }
+
+    beforeEach(() => {
+      ;(KVStoreMigrationService.prototype as any).lockCopy.restore()
+    })
+
+    it('a second start writes nothing while the first copies, nor after it', async () => {
+      const data = new Map<string, string>()
+      let second: MigrationResult | undefined
+      const first = await start(data, { '/a': 'etcd' }, async () => {
+        second = await start(data, { '/a': 'etcd' }).migrate()
+      }).migrate()
+      expect(first.migratedKeys).to.deep.equal(['/a'])
+      expect(second!.success).to.equal(false)
+      expect(second!.error).to.contain('another start is copying')
+      expect(second!.migratedKeys).to.be.empty
+
+      // it had looked for the flag before the first set it
+      data.set('pipeshub:kv:/a', 'saved since')
+      const late = await start(data, { '/a': 'etcd' }).migrate()
+      expect(late).to.include({ success: true })
+      expect(late.migratedKeys).to.be.empty
+      expect(data.get('pipeshub:kv:/a')).to.equal('saved since')
+      expect([...data.keys()].sort()).to.deep.equal(['pipeshub:kv:/a', flag])
+    })
+
+    it('stops writing once its lock is gone', async () => {
+      const data = new Map<string, string>()
+      const result = await start(data, { '/a': '1', '/b': '2' }, async () => {
+        for (const k of data.keys()) if (k.includes('/locks/')) data.set(k, 'another')
+      }).migrate()
+      expect(result.success).to.equal(false)
+      expect(data.has('pipeshub:kv:/a') || data.has('pipeshub:kv:/b') || data.has(flag)).to.equal(false)
+    })
+
+    it('gives the lock back after a failed copy', async () => {
+      const data = new Map<string, string>()
+      await start(data, { '/a': '1' }, async () => {
+        throw new Error('etcd went away')
+      }).migrate()
+      expect([...data.keys()]).to.be.empty
     })
   })
 

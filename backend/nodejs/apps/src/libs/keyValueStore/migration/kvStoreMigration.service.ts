@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Etcd3 } from 'etcd3';
 import { etcdCredentials, type EtcdTlsFiles } from '../etcd-tls';
 import { Logger } from '../../services/logger.service';
@@ -33,6 +34,21 @@ export interface MigrationResult {
 
 // Migration flag key (without prefix - prefix is added when accessing)
 export const MIGRATION_FLAG_KEY = '/migrations/etcd_to_redis';
+/** Held by the one start that copies. It expires, so that a copy that died does not block the next. */
+// not under /migrations/: that namespace holds recorded flags that the services read
+const MIGRATION_LOCK_KEY = '/locks/etcd_to_redis';
+const LOCK_MS = 60_000;
+// Each acts on the lock only while it is still this start's; the lock is one key, so this also works on a cluster.
+const RENEW_LOCK = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) end return 0";
+const RELEASE_LOCK = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0";
+
+interface CopyLock {
+  /** A copy finished since this start last looked. */
+  copied: boolean;
+  /** Extends the lock; false once it is another's. */
+  keep: () => Promise<boolean>;
+  release: () => Promise<void>;
+}
 
 /**
  * Service to migrate configuration data from etcd to Redis.
@@ -62,7 +78,8 @@ export class KVStoreMigrationService {
   }
 
   /**
-   * Check if migration has already been completed
+   * Whether the completed flag is set. Throws when it cannot be read: taken as "not completed", a passing Redis error
+   * would copy etcd over settings saved since the copy.
    */
   async isMigrationCompleted(): Promise<boolean> {
     let redis: RedisClient | null = null;
@@ -76,11 +93,12 @@ export class KVStoreMigrationService {
       return value === 'true';
     } catch (error) {
       this.logger.error('Failed to check migration flag', { error });
-      return false;
+      throw new Error(
+        `Could not read the etcd copy flag in Redis, so nothing was copied: ${(error as Error).message}`,
+      );
     } finally {
-      if (redis) {
-        await redis.quit();
-      }
+      // a client that failed to read may fail to close too, and that error must not replace the first
+      await redis?.quit().catch(() => undefined);
     }
   }
 
@@ -92,6 +110,27 @@ export class KVStoreMigrationService {
     const flagKey = `${keyPrefix}${MIGRATION_FLAG_KEY}`;
     await this.redisClient!.set(flagKey, 'true');
     this.logger.info(`Migration flag set at ${flagKey}`);
+  }
+
+  /**
+   * One start copies at a time: a second would write etcd's values over settings saved in Redis once the first had
+   * finished and started serving. Null when another start holds the lock.
+   */
+  private async lockCopy(): Promise<CopyLock | null> {
+    const redis = this.redisClient!;
+    const keyPrefix = this.config.redis.keyPrefix || 'pipeshub:kv:';
+    const key = `${keyPrefix}${MIGRATION_LOCK_KEY}`;
+    const token = randomUUID();
+    if ((await redis.set(key, token, 'PX', LOCK_MS, 'NX')) !== 'OK') return null;
+    // read again under the lock: the flag may have been set after this start's first look
+    const copied = (await redis.get(`${keyPrefix}${MIGRATION_FLAG_KEY}`)) === 'true';
+    return {
+      copied,
+      keep: async () => (await redis.eval(RENEW_LOCK, 1, key, token, LOCK_MS)) === 1,
+      release: async () => {
+        await redis.eval(RELEASE_LOCK, 1, key, token).catch(() => undefined);
+      },
+    };
   }
 
   /**
@@ -158,9 +197,10 @@ export class KVStoreMigrationService {
   }
 
   /**
-   * Migrate all data from etcd to Redis
+   * Migrate all data from etcd to Redis. `markEmpty`: an etcd that held no keys still counts as done, so that it is not
+   * asked again and copied over settings saved in Redis since. False where etcd is known to hold the settings.
    */
-  async migrate(): Promise<MigrationResult> {
+  async migrate({ markEmpty = true } = {}): Promise<MigrationResult> {
     const result: MigrationResult = {
       success: false,
       migratedKeys: [],
@@ -168,6 +208,7 @@ export class KVStoreMigrationService {
       skippedKeys: [],
     };
 
+    let lock: CopyLock | null = null;
     try {
       this.logger.info('Starting etcd to Redis migration...');
 
@@ -181,6 +222,18 @@ export class KVStoreMigrationService {
 
       // Connect to both stores
       await this.connect();
+      lock = await this.lockCopy();
+      if (!lock) {
+        result.error =
+          'another start is copying etcd to Redis, so this one copied nothing. Start again.';
+        this.logger.error(result.error);
+        return result;
+      }
+      if (lock.copied) {
+        this.logger.info('Another start has copied etcd to Redis.');
+        result.success = true;
+        return result;
+      }
 
       // Get all keys from etcd
       const allKeys = await this.etcdClient!.getAll().keys();
@@ -196,6 +249,8 @@ export class KVStoreMigrationService {
             // Store in Redis with the same key (preserving encryption)
             const keyPrefix = this.config.redis.keyPrefix || 'pipeshub:kv:';
             const fullKey = `${keyPrefix}${key}`;
+            if (!(await lock.keep()))
+              throw new Error('the copy lock was lost: another start may be copying');
             await this.redisClient!.set(fullKey, value);
 
             result.migratedKeys.push(key);
@@ -212,8 +267,8 @@ export class KVStoreMigrationService {
 
       result.success = result.failedKeys.length === 0;
 
-      // Set migration flag if successful. An etcd with nothing in it was not copied: a later start must try again.
-      if (result.success && result.migratedKeys.length > 0) {
+      // Set migration flag if successful
+      if (result.success && (markEmpty || result.migratedKeys.length > 0)) {
         await this.setMigrationCompleted();
         await this.publishCacheInvalidation();
       }
@@ -230,6 +285,7 @@ export class KVStoreMigrationService {
       this.logger.error('Migration failed', { error });
       return result;
     } finally {
+      await lock?.release();
       await this.disconnect();
     }
   }
@@ -273,6 +329,7 @@ export class KVStoreMigrationService {
  */
 export async function checkAndMigrateIfNeeded(
   config: MigrationConfig,
+  options: { markEmpty?: boolean } = {},
 ): Promise<MigrationResult | null> {
   const logger = Logger.getInstance({ service: 'KVStoreMigration' });
   const migrationService = new KVStoreMigrationService(config);
@@ -293,5 +350,5 @@ export async function checkAndMigrateIfNeeded(
 
   // etcd is available
   logger.info('etcd is available. Checking for data to migrate...');
-  return await migrationService.migrate();
+  return await migrationService.migrate(options);
 }

@@ -121,6 +121,8 @@ import {
   etcdNotCopied,
   recordEtcdCopy,
   recordStores,
+  checkStores,
+  StoreRecordRefused,
 } from './libs/config/store-record';
 import { installOrgErase } from './modules/user_management/services/org-erase.boot';
 import type { EntitiesEventProducer } from './modules/user_management/services/entity_events.service';
@@ -1796,6 +1798,10 @@ export class Application {
   async preInitMigration(): Promise<void> {
     const logger = Logger.getInstance(loggerConfig);
     await loadPlugins();
+    // The process monitor makes this check before it starts any service; a direct start of the API has only this one.
+    const stores = checkStores(process.env);
+    if (stores.warning) logger.warn(stores.warning);
+    if (stores.refusal) throw new StoreRecordRefused(stores.refusal);
     const configurationManagerConfig = loadConfigurationManagerConfig();
 
     if (
@@ -1828,19 +1834,10 @@ export class Application {
         tls: configurationManagerConfig.redisConfig.tls,
       },
     };
-    // a flag an earlier start set says nothing about what etcd holds now
-    if (
-      copy === 'required' &&
-      (await new KVStoreMigrationService(
-        migrationConfig,
-      ).isMigrationCompleted())
-    ) {
-      throw etcdCopiedEarlier(
-        process.env,
-        `${migrationConfig.redis.keyPrefix}${MIGRATION_FLAG_KEY}`,
-      );
-    }
-    const migrationResult = await checkAndMigrateIfNeeded(migrationConfig);
+    // `required`: the settings are in etcd, so an empty answer is not a copy and the next start tries again
+    const migrationResult = await checkAndMigrateIfNeeded(migrationConfig, {
+      markEmpty: copy !== 'required',
+    });
 
     if (migrationResult !== null) {
       if (migrationResult.success) {
@@ -1864,8 +1861,18 @@ export class Application {
       if (
         migrationResult?.success !== true ||
         migrationResult.migratedKeys.length === 0
-      )
-        throw etcdNotCopied(process.env);
+      ) {
+        // a flag an earlier start set says nothing about what etcd holds now
+        const earlier = await new KVStoreMigrationService(
+          migrationConfig,
+        ).isMigrationCompleted();
+        throw earlier
+          ? etcdCopiedEarlier(
+              process.env,
+              `${migrationConfig.redis.keyPrefix}${MIGRATION_FLAG_KEY}`,
+            )
+          : etcdNotCopied(process.env);
+      }
       const warning = recordEtcdCopy(process.env);
       if (warning) logger.warn(warning);
     }
