@@ -18,7 +18,7 @@ from __future__ import annotations
 from app.config.constants.arangodb import CollectionNames
 
 DELETION_LOG = "deletionLog"
-NEO4J_LABEL = "DeletionLog"
+DELETION_LOG_NEO4J_LABEL = "DeletionLog"
 
 #: The collections whose hard deletes are logged: the subjects of the record index.
 LOGGED_COLLECTIONS = (CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value)

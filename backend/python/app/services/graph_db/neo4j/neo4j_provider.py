@@ -203,7 +203,10 @@ from app.schema.node_schema_registry import (
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
 from app.services.featureflag.platform_settings import is_kh_scope_listing_enabled
 from app.services.graph_db import attr_rev, edge_effects
-from app.services.graph_db.attr_rev import STORE_SET_FIELDS
+from app.services.graph_db.attr_rev import (
+    RECORD_FIELDS_A_REPLACE_KEEPS,
+    STORE_SET_FIELDS,
+)
 from app.services.graph_db.common.app_visibility import (
     cypher_app_not_deleting,
     cypher_app_served,
@@ -345,8 +348,11 @@ from app.services.graph_db.dated_scope import (
     rows_within,
     scope_for,
 )
-from app.services.graph_db.deletion_log import NEO4J_LABEL as _DELETION_LOG_LABEL
-from app.services.graph_db.deletion_log import SCOPE_CONNECTOR, SCOPE_ORG
+from app.services.graph_db.deletion_log import (
+    DELETION_LOG_NEO4J_LABEL,
+    SCOPE_CONNECTOR,
+    SCOPE_ORG,
+)
 from app.services.graph_db.entity_index_queries import (
     APP_STATUS_DELETING,
     ENTITY_INDEX_SOURCES,
@@ -943,7 +949,7 @@ def _cypher_log_deletion(v: str) -> str:
     if not attr_rev.ATTR_REV_WRITE:
         return ""
     return (f"FOREACH (_ IN CASE WHEN {v}:Record OR {v}:RecordGroup OR {v}:App THEN [1] ELSE [] END | "
-            f"CREATE (:{_DELETION_LOG_LABEL} {{orgId: coalesce({v}.orgId, head(COLLECT {{ MATCH (dlApp:App {{id: {v}.connectorId}}) RETURN dlApp.orgId }})), "
+            f"CREATE (:{DELETION_LOG_NEO4J_LABEL} {{orgId: coalesce({v}.orgId, head(COLLECT {{ MATCH (dlApp:App {{id: {v}.connectorId}}) RETURN dlApp.orgId }})), "
             f"scope: 'node', coll: CASE WHEN {v}:Record THEN 'records' WHEN {v}:RecordGroup THEN 'recordGroups' ELSE 'apps' END, "
             f"connectorId: CASE WHEN {v}:App THEN {v}.id ELSE {v}.connectorId END, nodeId: {v}.id, deletedAt: timestamp()}}))")
 
@@ -973,7 +979,7 @@ def _cypher_replace_keeping(v: str, label: str) -> str:
     counts on from it) and its claims, which only the claim writers write (``attr_rev.RECORD_FIELDS_A_REPLACE_KEEPS``)."""
     if label != Neo4jLabel.RECORDS.value:
         return f"SET {v} = $node"
-    kept = ", ".join(f"{f}: {v}.{f}" for f in attr_rev.RECORD_FIELDS_A_REPLACE_KEEPS)
+    kept = ", ".join(f"{f}: {v}.{f}" for f in RECORD_FIELDS_A_REPLACE_KEEPS)
     return f"WITH {v}, {{{kept}}} AS replaceKeeps\n            SET {v} = $node\n            SET {v} += replaceKeeps\n            WITH {v}"
 
 
@@ -2737,7 +2743,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         indexes.extend(named_entity_neo4j_indexes())
         indexes.extend(_STAGE_STATE_INDEXES)
         # the change feed reads an org's deletion log rows by time
-        indexes.append(f"CREATE INDEX deletion_log_at IF NOT EXISTS FOR (n:{_DELETION_LOG_LABEL}) ON (n.orgId, n.deletedAt)")
+        indexes.append(f"CREATE INDEX deletion_log_at IF NOT EXISTS FOR (n:{DELETION_LOG_NEO4J_LABEL}) ON (n.orgId, n.deletedAt)")
         indexes.append(_KH_CHILDREN_ORDER_DDL)
         # the flagged (external-collaborator) app memberships: the reaper and the memberships a write without a transaction makes again
         indexes.append("CREATE INDEX user_app_external IF NOT EXISTS FOR ()-[r:USER_APP_RELATION]-() ON (r.isExternalUser)")
@@ -15526,7 +15532,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         ``elementId``. The range on ``deletedAt`` stays a plain ``>=`` so ``deletion_log_at`` still serves it."""
         rows = await self.client.execute_query(
             f"""
-            MATCH (d:{_DELETION_LOG_LABEL})
+            MATCH (d:{DELETION_LOG_NEO4J_LABEL})
             WHERE d.orgId = $org_id AND d.deletedAt >= $since
               AND ($after IS NULL OR d.deletedAt > $since OR elementId(d) > $after)
             RETURN d.orgId AS orgId, d.scope AS scope, d.coll AS coll, d.connectorId AS connectorId, d.nodeId AS nodeId,
@@ -15546,7 +15552,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         if not attr_rev.ATTR_REV_WRITE:
             return
         await self.client.execute_query(
-            f"CREATE (:{_DELETION_LOG_LABEL} {{orgId: $org_id, scope: $scope, coll: null, connectorId: $connector_id, "
+            f"CREATE (:{DELETION_LOG_NEO4J_LABEL} {{orgId: $org_id, scope: $scope, coll: null, connectorId: $connector_id, "
             "nodeId: null, deletedAt: timestamp()})",
             parameters={"org_id": org_id, "scope": scope, "connector_id": connector_id if scope == SCOPE_CONNECTOR else None},
             txn_id=transaction,
@@ -15556,7 +15562,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """See :meth:`IGraphDBProvider.trim_deletion_log`: in the order ``read_deletion_log`` reads."""
         rows = await self.client.execute_query(
             f"""
-            MATCH (d:{_DELETION_LOG_LABEL})
+            MATCH (d:{DELETION_LOG_NEO4J_LABEL})
             WHERE d.orgId = $org_id AND d.deletedAt < $before
             WITH d ORDER BY d.deletedAt, elementId(d) LIMIT $limit
             DELETE d
@@ -15569,7 +15575,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def purge_deletion_log(self, org_id: str) -> int:
         """See :meth:`IGraphDBProvider.purge_deletion_log`."""
         rows = await self.client.execute_query(
-            f"MATCH (d:{_DELETION_LOG_LABEL}) WHERE d.orgId = $org_id DELETE d RETURN count(*) AS removed",
+            f"MATCH (d:{DELETION_LOG_NEO4J_LABEL}) WHERE d.orgId = $org_id DELETE d RETURN count(*) AS removed",
             parameters={"org_id": org_id},
         )
         return int(rows[0]["removed"]) if rows else 0

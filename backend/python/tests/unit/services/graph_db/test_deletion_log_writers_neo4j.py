@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from app.services.graph_db import attr_rev
-from app.services.graph_db.deletion_log import NEO4J_LABEL
+from app.services.graph_db.deletion_log import DELETION_LOG_NEO4J_LABEL
 from app.services.graph_db.neo4j import neo4j_provider
 
 APP = Path(__file__).resolve().parents[4] / "app"
@@ -196,7 +196,7 @@ def test_a_second_statement_without_the_row_is_found_though_the_function_logs_on
 def test_the_helper_creates_a_row_with_the_switch_on_and_nothing_with_it_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
     on = neo4j_provider._cypher_log_deletion("v")
-    assert f"CREATE (:{NEO4J_LABEL} {{" in on
+    assert f"CREATE (:{DELETION_LOG_NEO4J_LABEL} {{" in on
     for field in ("orgId:", "scope: 'node'", "coll:", "connectorId:", "nodeId: v.id", "deletedAt: timestamp()"):
         assert field in on
     assert "v:Record" in on and "v:RecordGroup" in on and "v:App" in on
