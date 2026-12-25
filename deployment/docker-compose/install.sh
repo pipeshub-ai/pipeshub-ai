@@ -2372,18 +2372,18 @@ engines_compose_files() {
   for entry in "${entries[@]}"; do
     [[ -n "$entry" ]] || continue
     [[ -f "$entry" ]] || die "COMPOSE_FILE in ${ENV_FILE} names ${entry}, which is not in ${SCRIPT_DIR}."
-    files+=(-f "$entry")
+    files+=(-f "$(docker_cli_path "$entry")")
   done
   for (( i = 3; i < ${#BASE_COMPOSE_FILES[@]}; i += 2 )); do
     f="${BASE_COMPOSE_FILES[i]}"; have=false
     for entry in "${entries[@]}"; do [[ "$entry" == "$f" ]] && have=true; done
-    $have || files+=(-f "$f")
+    $have || files+=(-f "$(docker_cli_path "$f")")
   done
   # The CA override is not in BASE_COMPOSE_FILES; without it an engine restart recreates the app with no custom CAs.
   if (( ${#files[@]} > 0 )) && [[ -f "$CA_COMPOSE_FILE" ]]; then
     have=false
     for entry in "${entries[@]}"; do [[ "$entry" -ef "$CA_COMPOSE_FILE" ]] && have=true; done
-    $have || files+=(-f "$CA_COMPOSE_FILE")
+    $have || files+=(-f "$(docker_cli_path "$CA_COMPOSE_FILE")")
   fi
   (( ${#files[@]} > 0 )) || return 0
   COMPOSE_FILES=("${files[@]}")
@@ -3256,9 +3256,81 @@ resolve_banner_dirs() {
 # Compose --progress tty|plain from a TTY flag. Keep this explicit instead of
 # `--progress auto`: auto is the same split inside Compose, but would re-detect
 # independently of the health-wait spinner. One _is_tty drives both.
-resolve_compose_progress() { # args: is_tty (true|false) -> tty|plain
-  [[ "$1" == true ]] && { echo tty; return; }
+#
+# Git Bash mintty is a TTY to bash ([[ -t 1 ]]) but not a Windows console.
+# docker.exe --progress tty then dies with "failed to get console: The handle
+# is invalid." Pass IS_WINDOWS as the second arg so that path stays plain.
+resolve_compose_progress() { # args: is_tty (true|false) [is_windows (true|false)] -> tty|plain
+  if [[ "$1" == true && "${2:-false}" != true ]]; then
+    echo tty
+    return
+  fi
   echo plain
+}
+
+# Git Bash (MSYS) rewrites arguments that look like POSIX paths when it invokes
+# docker.exe. That turns container paths such as /tmp/hc.json into
+# C:/Program Files/Git/tmp/hc.json. Disable it for every subsequent docker call,
+# and give docker.exe Windows mixed paths for host files (-f, --env-file).
+docker_cli_path() {
+  if ${IS_WINDOWS:-false} && command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+# Leave .env (database passwords, signing secrets) readable by its owner only.
+# Git Bash's chmod does not change an NTFS ACL, so a file that inherits a
+# shared folder's ACL stays readable by other users; replace the ACL instead.
+restrict_env_file() { # args: path -> non-zero when access could not be limited
+  if ${IS_WINDOWS:-false}; then
+    command -v icacls >/dev/null 2>&1 || return 1
+    local win_path="$1"
+    command -v cygpath >/dev/null 2>&1 && win_path="$(cygpath -w "$1")"
+    # MSYS would rewrite /reset, /inheritance:r and /grant:r as paths.
+    # /inheritance:r drops only inherited ACEs and /grant:r replaces only that
+    # user's grant, so /reset first clears explicit ACEs left for other accounts.
+    (
+      export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+      icacls "$win_path" /reset >/dev/null 2>&1 &&
+        icacls "$win_path" /inheritance:r /grant:r "${USERNAME:-$(whoami)}:F" >/dev/null 2>&1
+    )
+  else
+    chmod 600 "$1" 2>/dev/null
+  fi
+}
+
+# Copy .env (path) beside it as .env.bak.<time> and print the copy's path. The empty copy is limited to its owner
+# before the secrets are written to it; non-zero, with no copy left, when that cannot be done.
+backup_env_file() { # args: path -> backup path
+  local backup
+  backup="${1}.bak.$(date +%Y%m%d%H%M%S)"
+  if ! { : >"$backup" && restrict_env_file "$backup" && cat "$1" >"$backup"; }; then
+    rm -f "$backup"
+    return 1
+  fi
+  printf '%s\n' "$backup"
+}
+
+apply_windows_docker_cli_compat() {
+  ${IS_WINDOWS:-false} || return 0
+  # Without cygpath the host paths below would reach docker.exe as /c/...,
+  # which it cannot open once MSYS conversion is off; keep MSYS converting.
+  if ! command -v cygpath >/dev/null 2>&1; then
+    warn "cygpath not found; leaving Git Bash path conversion on for docker."
+    return 0
+  fi
+  export MSYS_NO_PATHCONV=1
+  export MSYS2_ARG_CONV_EXCL='*'
+  COMPOSE_FILE="$(docker_cli_path "$COMPOSE_FILE")"
+  ENV_FILE="$(docker_cli_path "$ENV_FILE")"
+  # COMPOSE_FILES was built from the unconverted paths before the OS was known.
+  local i
+  for i in "${!COMPOSE_FILES[@]}"; do
+    [[ "${COMPOSE_FILES[$i]}" == -f ]] && continue
+    COMPOSE_FILES[$i]="$(docker_cli_path "${COMPOSE_FILES[$i]}")"
+  done
 }
 
 # PIPESHUB_PROJECT wins. Else COMPOSE_PROJECT_NAME in this directory's .env so
@@ -3677,6 +3749,8 @@ case "$OS_TYPE" in
     ;;
 esac
 
+apply_windows_docker_cli_compat
+
 # Docker binary — use --version (no daemon required)
 if ! command -v docker >/dev/null 2>&1; then
   die "Docker is not installed. Install it from https://docs.docker.com/get-docker/ and re-run."
@@ -3760,7 +3834,7 @@ elif $FLAG_REMOVE_CA_CERTS; then
   success "Removed the custom CA certificates from the configuration; the app will use the default CA list."
 fi
 
-[[ -f "$CA_COMPOSE_FILE" ]] && COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")
+[[ -f "$CA_COMPOSE_FILE" ]] && COMPOSE_FILES+=(-f "$(docker_cli_path "$CA_COMPOSE_FILE")")
 COMPOSE_FILES_SHOWN="$(printf '%q ' "${COMPOSE_FILES[@]}")"
 COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
 
@@ -4991,12 +5065,10 @@ if ! ${SKIP_WIZARD:-false}; then
   # ── 13. WRITE .env ──────────────────────────────────────────────────────────
   header "Writing .env"
 
-  # Backup existing .env before overwriting. The backup holds the same secrets,
-  # so lock it down to owner-only too (don't rely on the caller's umask).
+  # Backup existing .env before overwriting. The backup holds the same secrets, so it is limited to its owner too.
   if [[ -f "$ENV_FILE" ]]; then
-    _backup="${ENV_FILE}.bak.$(date +%Y%m%d%H%M%S)"
-    cp "$ENV_FILE" "$_backup"
-    chmod 600 "$_backup" 2>/dev/null || true
+    _backup="$(backup_env_file "$ENV_FILE")" \
+      || die "Could not back up $ENV_FILE with access limited to your account, so it was left unchanged. On Windows, icacls must be on PATH."
     info "Backed up existing .env to $(basename "$_backup")"
   fi
 
@@ -5310,7 +5382,10 @@ fi  # end wizard
 
 # Reused .env files from older installs may still be 644. Always lock them
 # before we print secrets in the summary or start containers.
-if [[ -f "$ENV_FILE" ]] && ! chmod 600 "$ENV_FILE"; then
+if [[ -f "$ENV_FILE" ]] && ! restrict_env_file "$ENV_FILE"; then
+  if $IS_WINDOWS; then
+    die "Could not restrict permissions on $ENV_FILE. It holds secrets: in its Properties > Security > Advanced, disable inheritance, leave only your account, and re-run."
+  fi
   die "Could not restrict permissions on $ENV_FILE"
 fi
 
@@ -6832,8 +6907,10 @@ _USE_BUILD=false
 # progress is the majority install path. Forced `--progress plain` on a TTY
 # prints a new line per layer tick and floods the log. Captured stdout (CI,
 # tee, redirect) still gets plain so cursor-escape frames do not explode.
+# Git Bash: spinner can still use _is_tty; Compose progress must not (see
+# resolve_compose_progress).
 _is_tty=false; [[ -t 1 ]] && _is_tty=true
-_PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty")")
+_PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty" "$IS_WINDOWS")")
 
 # The bundled model server, just before the start of a real launch (once the images are verified). Compose leaves a
 # running service of a profile that is no longer selected: a launch without the bundled server removes this project's
