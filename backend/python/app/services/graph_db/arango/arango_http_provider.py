@@ -1695,6 +1695,8 @@ _AQL_WALK_STOP = "record.isDeleted == true OR (record.accessRule != null AND rec
 _AQL_WALK_HOP = (f"NOT ({_AQL_WALK_STOP})"
                  f" AND LENGTH(FOR kh_wh IN {CollectionNames.NODE_RELATIONS.value} FILTER kh_wh._to == record._id"
                  f" AND kh_wh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] LIMIT 1 RETURN 1) > 0")
+# The same stop on a node a pinned read climbs through, from a record up to a seed: it is reached, and not climbed from.
+_AQL_CLIMB_STOP = _AQL_WALK_STOP.replace("record.", "ancestor.")
 _AQL_DEDUPED_RETURN = "RETURN DISTINCT {virtualRecordId: pair.virtualRecordId, recordId: pair.recordId}"
 _AQL_DATED_RETURN = "RETURN pair"
 # The row a connector read adds when its records may hold members of a declared group the walk does not reach (``_declared_members``).
@@ -31561,8 +31563,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         """
         Get a mapping of virtualRecordId -> recordId for a specific connector covering all permission paths.
         With ``with_dates`` and ``limit``, at most ``limit`` dated rows (``record_filter_readable``).
-        With ``virtual_record_ids``, only the records of those ids, each kept when a seed is among its inheritance
-        ancestors within the walk's depth: the records the walk down from the seeds reaches, read from the records up.
+        With ``virtual_record_ids``, only the records of those ids, each kept when it is a seed or climbs to one by
+        the walk's own hops within its depth: the records the walk down from the seeds reaches, read from the records up.
 
         The records that inherit, at any depth, from a record or record group granted
         to the user, or from the App when the user passes its gate, and the records that belong
@@ -31730,13 +31732,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 FOR v IN @vrids
                     FOR record IN {CollectionNames.RECORDS.value} {pin_hint}
                         FILTER record.virtualRecordId == v
+                        // A seed itself, or a record the walk below would return: it passes the walk's test, and climbs to a seed through
+                        // nodes the walk goes below. The stop is each node's own, so no route hides another.
                         FILTER appWide ? record.orgId == @orgId : LENGTH(
-                            FOR ancestor IN 0..{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {CollectionNames.INHERIT_PERMISSIONS.value}
+                            FOR ancestor IN 1..{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {CollectionNames.INHERIT_PERMISSIONS.value}
+                                PRUNE {_AQL_CLIMB_STOP}
                                 OPTIONS {{uniqueVertices: "global", order: "bfs"}}
                                 FILTER ancestor._id IN seedIds
                                 LIMIT 1
                                 RETURN 1
-                        ) > 0
+                        ) > 0 AND {_AQL_WALK_HOP} OR record._id IN seedIds
                         {pinned_kept}
             )"""
             query = f"""

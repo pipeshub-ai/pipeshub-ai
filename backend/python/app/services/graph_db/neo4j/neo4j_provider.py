@@ -1330,14 +1330,22 @@ _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 # The unique id index of records (``_unique_id_constraint``): a by-id read of a page names it so the org tested beside the id cannot move the seek to (orgId, id).
 _RECORD_ID_INDEX = "record_id_unique"
 _RECORD_ID_SEEK_HINT = "USING INDEX SEEK rec:Record(id)"
+
+
+def _walk_rule(node: str) -> str:
+    return f"NOT coalesce({node}.isDeleted, false) AND coalesce({node}.accessRule, 'OPEN') IN ['STRICT', 'OPEN']"
+
+
 # The record-filter copies read: without it the planner seeks by orgId, which in one org is every record, once per vrid.
 # The children ``r`` of ``p`` the walk below a seed (or the App) goes on to: those check_access can also take the hop up from, i.e. with a
 # hierarchy edge beside the inheritance edge, live, and with a rule that lets inheritance through (``_kh_v3_granted_hop`` without its grant,
 # which makes a node a seed of its own). A child the check refuses on every path is neither a result nor walked below. Both edges are needed,
 # so the walk expands from the side with fewer edges (degrees the store keeps): children with only one of the two edges cost nothing, and the
 # walk's cost follows what the user can read.
-_WALK_RULE = "NOT coalesce(r.isDeleted, false) AND coalesce(r.accessRule, 'OPEN') IN ['STRICT', 'OPEN']"
+_WALK_RULE = _walk_rule("r")
 _WALK_HIERARCHY = "kh_wh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']"
+# The same hop taken up, from the child ``kh_wc`` to its parent ``kh_wp`` (a read pinned to some records climbs from them to the seeds).
+_WALK_UP = f"{_WALK_HIERARCHY} AND {_walk_rule('kh_wc')} AND EXISTS {{ (kh_wc)-[:INHERIT_PERMISSIONS]->(kh_wp) }}"
 _CYPHER_WALK_CHILDREN = (
     "CALL (p) { WITH p, COUNT { (p)<-[:INHERIT_PERMISSIONS]-() } <= COUNT { (p)-[:NODE_RELATION]->() } AS kh_up "
     "CALL (p, kh_up) { "
@@ -11089,8 +11097,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         its time bounds read, for a shared timeline walk (``dated_scope``);
         with ``limit`` too, at most that many rows (``record_filter_readable``).
         With ``limit``, of an app-level App at most ``limit`` records are asked of check_access; one left over raises ``ReadBudgetExceeded``.
-        With ``virtual_record_ids``, only the records of those ids, each kept when a seed is among its inheritance
-        ancestors within the walk's depth: the records the walk down from the seeds reaches, read from the records up
+        With ``virtual_record_ids``, only the records of those ids, each kept when it is a seed or climbs to one by
+        the walk's own hops within its depth: the records the walk down from the seeds reaches, read from the records up
         (of an app-level App, its records of those ids, each decided by ``check_access``).
 
         The records that inherit, at any depth, from a record or record group granted
@@ -11266,15 +11274,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     MATCH (r:Record {{virtualRecordId: v}})
                     {hint}
                     WHERE {matches}
-                    {inherits}
+                    {inherits  # vocabulary: closed (one of the arms below, each built from constants and the walk helper)
+                    }
                     WITH DISTINCT r
                     RETURN r.virtualRecordId AS virtualId, r.id AS recordId{member}
                     """
                 # Of an app-level app, as in the whole read: a member is kept as read, and only the others are asked of check_access.
                 member = f", {_CYPHER_APP_MEMBER} AS member" if decide else ""
                 pinned = {**parameters, "vrids": virtual_record_ids, "seeds": seeds, "declaredScope": declared_scope}
-                arms = ["AND r.orgId = $orgId" if app_wide else f"""MATCH (r)-[:INHERIT_PERMISSIONS*0..{hops}]->(a)
-                    WHERE elementId(a) IN $seeds"""] if seeds else []
+                # Of any other app, a seed itself, or a record that climbs to one by the hops the walk below takes down (``_WALK_UP``).
+                climbed = self._kh_v3_reached("r", _WALK_UP, "pin", child="kh_wc", parent="kh_wp", rel="kh_wh", hops=hops)
+                arms = ["AND r.orgId = $orgId" if app_wide else  # vocabulary: closed (climbed is the walk helper's text over constants)
+                        f"AND (elementId(r) IN $seeds OR any(kh_a IN {climbed} WHERE elementId(kh_a) IN $seeds))"] if seeds else []
                 if declared_scope:
                     arms.append("AND EXISTS { (r)-[:BELONGS_TO]->(kh_dg:RecordGroup) WHERE kh_dg.id IN $declaredScope }")
                 rows = []
