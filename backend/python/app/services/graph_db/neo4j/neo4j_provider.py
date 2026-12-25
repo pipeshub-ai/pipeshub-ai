@@ -355,8 +355,11 @@ from app.services.graph_db.dated_scope import (
     rows_within,
     scope_for,
 )
-from app.services.graph_db.deletion_log import NEO4J_LABEL as _DELETION_LOG_LABEL
-from app.services.graph_db.deletion_log import SCOPE_CONNECTOR, SCOPE_ORG
+from app.services.graph_db.deletion_log import (
+    DELETION_LOG_NEO4J_LABEL,
+    SCOPE_CONNECTOR,
+    SCOPE_ORG,
+)
 from app.services.graph_db.entity_index_queries import (
     APP_STATUS_DELETING,
     ENTITY_INDEX_SOURCES,
@@ -485,6 +488,8 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    release_addresses,
+    split_stub_peers,
 )
 from app.services.graph_db.vector_membership_queries import (
     PAGE_RECORD_FIELDS,
@@ -666,10 +671,9 @@ def _cypher_shown_weburl(v: str) -> str:
 
 
 def _cypher_kh_date(v: str, source: str, ingest: str) -> str:
-    """A knowledge hub date: the source's own for a connector node, the upload's
-    for a collection item (its source date is the file's, not when it was added)."""
-    return (f"CASE WHEN {v}.connectorName = 'KB' THEN coalesce({v}.{ingest}, 0) "
-            f"ELSE coalesce({v}.{source}, {v}.{ingest}, 0) END")
+    """A knowledge hub date: the node's own source date when it has one (a collection item's is the file's own date),
+    else when it was added or synced, else 0. The same for every node, as PostgreSQL's ``listing_ts``."""
+    return f"coalesce({v}.{source}, {v}.{ingest}, 0)"
 
 
 _APP_CHECK_CHUNK = 2000  # records of an app-level app handed to check_access at once, as on PostgreSQL
@@ -962,7 +966,7 @@ def _cypher_log_deletion(v: str) -> str:
     if not attr_rev.ATTR_REV_WRITE:
         return ""
     return (f"FOREACH (_ IN CASE WHEN {v}:Record OR {v}:RecordGroup OR {v}:App THEN [1] ELSE [] END | "
-            f"CREATE (:{_DELETION_LOG_LABEL} {{orgId: coalesce({v}.orgId, head(COLLECT {{ MATCH (dlApp:App {{id: {v}.connectorId}}) RETURN dlApp.orgId }})), "
+            f"CREATE (:{DELETION_LOG_NEO4J_LABEL} {{orgId: coalesce({v}.orgId, head(COLLECT {{ MATCH (dlApp:App {{id: {v}.connectorId}}) RETURN dlApp.orgId }})), "
             f"scope: 'node', coll: CASE WHEN {v}:Record THEN 'records' WHEN {v}:RecordGroup THEN 'recordGroups' ELSE 'apps' END, "
             f"connectorId: CASE WHEN {v}:App THEN {v}.id ELSE {v}.connectorId END, nodeId: {v}.id, deletedAt: timestamp()}}))")
 
@@ -2803,7 +2807,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         indexes.extend(_STAGE_STATE_INDEXES)
         indexes.extend(LINK_KEY_SCHEMA)
         # the change feed reads an org's deletion log rows by time
-        indexes.append(f"CREATE INDEX deletion_log_at IF NOT EXISTS FOR (n:{_DELETION_LOG_LABEL}) ON (n.orgId, n.deletedAt)")
+        indexes.append(f"CREATE INDEX deletion_log_at IF NOT EXISTS FOR (n:{DELETION_LOG_NEO4J_LABEL}) ON (n.orgId, n.deletedAt)")
         indexes.append(_KH_CHILDREN_ORDER_DDL)
         # the flagged (external-collaborator) app memberships: the reaper and the memberships a write without a transaction makes again
         indexes.append("CREATE INDEX user_app_external IF NOT EXISTS FOR ()-[r:USER_APP_RELATION]-() ON (r.isExternalUser)")
@@ -8775,7 +8779,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return None
 
         peers = await self._list_graph_users_by_email(email, org_id)
-        stub_keys: list[str] = []
+        stub_peers: list[dict] = []
         for peer in peers:
             kind = classify_email_peer(user_id, keep_key, peer)
             if kind == "self":
@@ -8785,9 +8789,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "Email already belongs to another login user in the graph",
                     conflicting_user_id=str(peer.get("userId") or ""),
                 )
-            peer_key = graph_user_key(peer)
-            if peer_key:
-                stub_keys.append(peer_key)
+            stub_peers.append(peer)
+        stub_keys, released = await split_stub_peers(self, org_id, stub_peers)
 
         connector_ids = await connector_ids_of_users(self, stub_keys)
         txn = await self.begin_transaction(
@@ -8795,6 +8798,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             list(VERIFIED_EMAIL_WRITE_COLLECTIONS),
         )
         try:
+            # First: where each statement commits by itself, a refusal here must leave the stubs as they were.
+            await release_addresses(self, stub_peers, released, txn)
             for stub_key in stub_keys:
                 await self._absorb_graph_user_stub(keep_key, stub_key, txn)
             await self.batch_upsert_nodes(
@@ -15721,7 +15726,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         ``elementId``. The range on ``deletedAt`` stays a plain ``>=`` so ``deletion_log_at`` still serves it."""
         rows = await self.client.execute_query(
             f"""
-            MATCH (d:{_DELETION_LOG_LABEL})
+            MATCH (d:{DELETION_LOG_NEO4J_LABEL})
             WHERE d.orgId = $org_id AND d.deletedAt >= $since
               AND ($after IS NULL OR d.deletedAt > $since OR elementId(d) > $after)
             RETURN d.orgId AS orgId, d.scope AS scope, d.coll AS coll, d.connectorId AS connectorId, d.nodeId AS nodeId,
@@ -15741,7 +15746,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         if not attr_rev.ATTR_REV_WRITE:
             return
         await self.client.execute_query(
-            f"CREATE (:{_DELETION_LOG_LABEL} {{orgId: $org_id, scope: $scope, coll: null, connectorId: $connector_id, "
+            f"CREATE (:{DELETION_LOG_NEO4J_LABEL} {{orgId: $org_id, scope: $scope, coll: null, connectorId: $connector_id, "
             "nodeId: null, deletedAt: timestamp()})",
             parameters={"org_id": org_id, "scope": scope, "connector_id": connector_id if scope == SCOPE_CONNECTOR else None},
             txn_id=transaction,
@@ -15751,7 +15756,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         """See :meth:`IGraphDBProvider.trim_deletion_log`: in the order ``read_deletion_log`` reads."""
         rows = await self.client.execute_query(
             f"""
-            MATCH (d:{_DELETION_LOG_LABEL})
+            MATCH (d:{DELETION_LOG_NEO4J_LABEL})
             WHERE d.orgId = $org_id AND d.deletedAt < $before
             WITH d ORDER BY d.deletedAt, elementId(d) LIMIT $limit
             DELETE d
@@ -15764,7 +15769,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     async def purge_deletion_log(self, org_id: str) -> int:
         """See :meth:`IGraphDBProvider.purge_deletion_log`."""
         rows = await self.client.execute_query(
-            f"MATCH (d:{_DELETION_LOG_LABEL}) WHERE d.orgId = $org_id DELETE d RETURN count(*) AS removed",
+            f"MATCH (d:{DELETION_LOG_NEO4J_LABEL}) WHERE d.orgId = $org_id DELETE d RETURN count(*) AS removed",
             parameters={"org_id": org_id},
         )
         return int(rows[0]["removed"]) if rows else 0
@@ -16846,7 +16851,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             )
             # A placeholder is reachable for browsing, but it is not a readable record: it is refused here
             # exactly like a record the user cannot read.
-            if record_id not in checked.node_ids or record_id in checked.placeholder_ids:
+            if not checked.opens(record_id) or record_id in checked.placeholder_ids:
                 return None
 
             # Build comprehensive access query
@@ -26203,6 +26208,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                         hasIndexedCopy: coalesce(ok.hasIndexedCopy, false),
                         isInternal: coalesce(ok.isInternal, false),
                         isPlaceholder: coalesce(ok.isPlaceholder, false),
+                        chatFile: ok:Record AND (coalesce(ok.connectorName, '') = 'ATTACHMENTS' OR coalesce(ok.recordType, '') = 'ARTIFACT')
+                            AND NOT EXISTS { MATCH (kh_ca:App {id: ok.connectorId}) },
                         groupIds: [(ok)-[:BELONGS_TO]->(kh_og:RecordGroup) | kh_og.id]}) AS items"""
         query = f"""
         CALL () {{
@@ -31793,7 +31800,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             checked = await self.check_access(
                 user_key, org_id, node_ids=[node_id], transaction=transaction,
             )
-            if node_id not in checked.node_ids:
+            if not checked.opens(node_id):
                 return None
             rows = await self.client.execute_query(
                 query,
@@ -32723,7 +32730,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_team_with_users")
             return None
 
-    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
         team_label = collection_to_label(CollectionNames.TEAMS.value)
         user_label = collection_to_label(CollectionNames.USERS.value)
         permission_rel = edge_collection_to_relationship(CollectionNames.PERMISSION.value)
@@ -32733,7 +32740,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         RETURN team.id AS teamId, p.role AS role
         ORDER BY teamId
         """
-        results = await self.client.execute_query(query, parameters={"user_key": user_key, "org_id": org_id})
+        results = await self.client.execute_query(
+            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+        )
         return [{"teamId": row["teamId"], "role": row["role"]} for row in results or []]
 
     async def get_user_teams(

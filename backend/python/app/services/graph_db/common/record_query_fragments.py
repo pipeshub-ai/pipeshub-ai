@@ -178,7 +178,7 @@ class CypherFragments:
     KINDS = _HIERARCHY_KINDS
 
     def live_record(self, alias: str) -> str:
-        return cypher_live_record(_checked(alias))
+        return cypher_live_record(_checked(alias))  # vocabulary: closed (an alias the callers write; _checked refuses anything but a plain name)
 
     def stamp_current(self, alias: str, prefix: str) -> str:
         r, p = _checked(alias), _checked(prefix)

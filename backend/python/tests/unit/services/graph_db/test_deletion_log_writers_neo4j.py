@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from app.services.graph_db import attr_rev
-from app.services.graph_db.deletion_log import NEO4J_LABEL
+from app.services.graph_db.deletion_log import DELETION_LOG_NEO4J_LABEL
 from app.services.graph_db.neo4j import neo4j_provider
 from app.services.graph_db.neo4j.link_keys import LINK_STATE_LABEL
 
@@ -64,8 +64,11 @@ NOT_A_SUBJECT: dict[tuple[str, str, str], str] = {
     (PROVIDER, "delete_records_recursive", "t"): "the type nodes of the records the statement deletes and logs",
     (PROVIDER, "delete_single_record", "t"): "the type nodes of the record the statement deletes and logs",
     (PROVIDER, "purge_trashed_records", "t"): "the type nodes of the records the statement deletes and logs",
+    (PROVIDER, "purge_trashed_records", "st"): "the link state nodes of the records the statement deletes and logs",
     (PROVIDER, "delete_records_and_relations", "n"): "type nodes by type label (_record_type_labels) of a record already deleted and logged",
     ("services/graph_db/neo4j/kh_scope.py", "_ensure_meta_constraint", "extra"): "duplicate KhScopeMeta nodes",
+    ("services/graph_db/neo4j/link_keys.py", "hard_delete_marks", "link_st"): "link state nodes; the caller's statement deletes and logs their records",
+    ("services/graph_db/neo4j/link_keys.py", "materialise_links", "s"): "a link state node with no work left",
     ("modules/named_entities/graph_ops.py", "<module>", "*"): "named entity values, their aliases and mention links",
     ("scripts/connector_deletion_integration_test.py", "cleanup_connector_nodes", "*"): "a manual test script removing its own test data",
     ("scripts/connector_deletion_integration_test.py", "cleanup_isoftype_target", "*"): "a manual test script removing its own test data",
@@ -246,7 +249,7 @@ def test_a_second_statement_without_the_row_is_found_though_the_function_logs_on
 def test_the_helper_creates_a_row_with_the_switch_on_and_nothing_with_it_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
     on = neo4j_provider._cypher_log_deletion("v")
-    assert f"CREATE (:{NEO4J_LABEL} {{" in on
+    assert f"CREATE (:{DELETION_LOG_NEO4J_LABEL} {{" in on
     for field in ("orgId:", "scope: 'node'", "coll:", "connectorId:", "nodeId: v.id", "deletedAt: timestamp()"):
         assert field in on
     assert "v:Record" in on and "v:RecordGroup" in on and "v:App" in on
