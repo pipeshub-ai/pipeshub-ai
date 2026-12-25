@@ -5,10 +5,11 @@ runner whose other three cores sat idle, in a required check of every pull
 request. The files share no state (each builds its fixtures in a temporary
 directory), so each runs alone here and the check takes as long as the slowest.
 
-The files are found the way `unittest discover -s scripts -p 'test_*.py'` finds
-them, so a new one needs no entry; test files in a package below scripts/, which
-discover would enter, are refused, not left out. A file with no test in it fails
-the run; skipped tests pass, as they do under discover.
+The files are the ones `unittest discover -s scripts -p 'test_*.py'` loads, so a
+new one needs no entry: those in scripts/ and those in a package below it (a
+folder is entered only when it and every folder above it has an __init__.py). A
+file with no test in it fails the run; skipped tests pass, as they do under
+discover.
 
 Run (from the repository root): python3 scripts/run_script_tests.py [-j JOBS]
 One file: python3 -m unittest discover -s scripts -p 'test_<name>.py'
@@ -69,14 +70,14 @@ def main(argv: list[str] | None = None, scripts: Path = SCRIPTS) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 1)
     jobs = parser.parse_args(argv).jobs
-    files = sorted(scripts.glob("test_*.py"))
-    if not files:
+    found = [p for p in scripts.rglob("test_*.py")
+             if all((d / "__init__.py").is_file() for d in p.parents if scripts in d.parents)]
+    if not found:
         print(f"no test_*.py in {scripts}", file=sys.stderr)
         return 1
-    nested = sorted(str(p.relative_to(scripts)) for p in scripts.rglob("test_*.py") if p.parent != scripts and (p.parent / "__init__.py").exists())
-    if nested:
-        print(f"not run here, move them to {scripts} or run them in a step of their own: {nested}", file=sys.stderr)
-        return 1
+    # One process per file name: discover, started at scripts/ so that a package's imports resolve, loads the file of
+    # that name wherever it lies.
+    files = sorted({scripts / p.name for p in found})
     work = [unit for path in files for unit in units(path)]
     # The slow files' tests first, so the longest of them does not start last.
     work.sort(key=lambda unit: unit[1] is None)
@@ -87,7 +88,7 @@ def main(argv: list[str] | None = None, scripts: Path = SCRIPTS) -> int:
         print(f"{seconds:6.1f}s  {count:4d} tests  {name}")
     for name, code, count, _, output in failed:
         print(f"\n===== {name}: {'ran no test' if count == 0 else 'failed'} (exit {code})\n{output}")
-    print(f"\n{sum(r[2] for r in results)} tests in {len(files)} files, {len(failed)} failed")
+    print(f"\n{sum(r[2] for r in results)} tests in {len(found)} files, {len(failed)} failed")
     return 1 if failed else 0
 
 

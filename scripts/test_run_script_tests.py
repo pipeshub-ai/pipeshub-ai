@@ -17,7 +17,7 @@ class RunScriptTests(unittest.TestCase):
             scripts = Path(tmp) / "scripts"
             scripts.mkdir()
             for name, text in files.items():
-                (scripts / name).parent.mkdir(exist_ok=True)
+                (scripts / name).parent.mkdir(parents=True, exist_ok=True)
                 (scripts / name).write_text(text, encoding="utf-8")
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -63,11 +63,16 @@ class RunScriptTests(unittest.TestCase):
         self.assertIn("gone", out)
         self.assertIn("test_two.py", out)
 
-    def test_a_test_file_in_a_package_is_refused(self):
-        code, out = self.run_files({"test_one.py": PASSING, "pkg/__init__.py": "", "pkg/test_in.py": PASSING})
+    def test_a_test_file_in_a_package_runs_and_one_discover_would_not_enter_does_not(self):
+        never = "raise SystemExit(1)\n"
+        code, out = self.run_files({"test_one.py": PASSING, "pkg/__init__.py": "", "pkg/test_in.py": PASSING,
+                                    "plain/test_out.py": never, "plain/pkg/__init__.py": "", "plain/pkg/test_deep.py": never})
+        self.assertEqual(code, 0, out)
+        self.assertIn("4 tests in 2 files, 0 failed", out)
+        self.assertIn("test_in.py", out)
+        code, out = self.run_files({"pkg/__init__.py": "", "pkg/test_in.py": PASSING.replace("def test_b(self): pass", "def test_b(self): self.fail('boom')")})
         self.assertEqual(code, 1)
-        self.assertIn("pkg/test_in.py", out)
-        self.assertEqual(self.run_files({"test_one.py": PASSING, "plain/test_in.py": PASSING})[0], 0)
+        self.assertIn("boom", out)
 
     def test_the_slow_files_exist(self):
         for name in run_script_tests.PER_TEST_FILES:
