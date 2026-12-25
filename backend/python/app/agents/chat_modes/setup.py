@@ -28,6 +28,7 @@ import asyncio
 import dataclasses
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -104,7 +105,7 @@ RETRIEVED_IMAGES_NOTE = (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from app.agent_loop_lib.core.types import Goal
     from app.agents.agent_loop.context import AgentContext
@@ -977,13 +978,20 @@ def _naming_strength(words: set[str]) -> int:
 
 # A word typed as a file name: an extension, or a "-", "_" or "." inside it ("Q3-2024-Board-Pack.pdf", "v2.1").
 _FILE_SHAPED_RE: Final = re.compile(r"\w[-_.]\w")
-# `_QUOTED` with no upper bound: a title given in quotes can be longer than a term.
+# `_QUOTED` with the bound of a title rather than a term. The bound also stops an unclosed quote in a long request from
+# being scanned to the end of its line at every apostrophe.
 _QUOTED_TITLE: Final = re.compile(
-    r"(?<!\w)(?:'([^'\n]{3,})'|\"([^\"\n]{3,})\"|\u2018([^\u2019\n]{3,})\u2019|\u201c([^\u201d\n]{3,})\u201d)(?!\w)"
+    r"(?<!\w)(?:'([^'\n]{3,300})'|\"([^\"\n]{3,300})\"|\u2018([^\u2019\n]{3,300})\u2019|\u201c([^\u201d\n]{3,300})\u201d)"
+    r"(?!\w)"
 )
 _SPAN_EDGES: Final = ".,;:!?()[]\"'\u2018\u2019\u201c\u201d"
 # Reasons that say the request asks for more than one document: an exact name of one of them reads none.
 _TWO_DOCUMENTS: Final = frozenset({"compares", "named_joined", "contained_title_joined"})
+
+
+def _name_key(text: str) -> str:
+    """A name as `title_hits.is_named` compares it: outer quotes off, NFKC, case folded, spaces collapsed."""
+    return " ".join(unicodedata.normalize("NFKC", text.strip().strip("\"\u201c\u201d")).casefold().split())
 
 
 def _exact_records(
@@ -991,21 +999,34 @@ def _exact_records(
 ) -> tuple[set[str], set[str]]:
     """The records whose title the request gives exactly (`title_hits.is_named`): as a quoted term, then as a run of
     words that ends in one typed as a file name ("the Board Pack 2024.pdf" gives "Board Pack 2024.pdf"), no longer
-    than the longest title."""
+    than the longest title. A span is looked up by its name and by its name less an extension, so `is_named` checks
+    only a title it may name, however long the request."""
     if not titles:
         return set(), set()
-    quoted = {next(group for group in m.groups() if group) for m in _QUOTED_TITLE.finditer(request)}
-    typed: set[str] = set()
-    words = request.split()
-    longest = max(len(title.split()) for title in titles.values())
-    for end, word in enumerate(words, 1):
-        if _FILE_SHAPED_RE.search(word):
-            typed.update(" ".join(words[start:end]).strip(_SPAN_EDGES) for start in range(max(0, end - longest), end))
+    by_name: dict[str, set[str]] = {}
+    for record, title in titles.items():
+        key = _name_key(title)
+        for name in {key, key.rpartition(".")[0]} - {""}:
+            by_name.setdefault(name, set()).add(record)
 
-    def named(spans: set[str]) -> set[str]:
-        return {record for record, title in titles.items() if any(is_named(title, mimes.get(record), s) for s in spans)}
+    def named(spans: Iterable[str], *, normal: bool = False) -> set[str]:
+        found: set[str] = set()
+        for span in spans:
+            key = span if normal else _name_key(span)
+            for name in {key, key.rpartition(".")[0]} - {""}:
+                found |= {r for r in by_name.get(name, ()) if r not in found and is_named(titles[r], mimes.get(r), span)}
+        return found
 
-    return named(quoted), named(typed)
+    # The request is normalised once, and a run is built only as long as some title is.
+    words = _name_key(request).split()
+    lengths = {len(key.split()) for key in by_name}
+    typed = (
+        " ".join(words[end - length:end]).strip(_SPAN_EDGES)
+        for end, word in enumerate(words, 1) if ("-" in word or "_" in word or "." in word) and _FILE_SHAPED_RE.search(word)
+        for length in lengths if length <= end
+    )
+    quoted = (next(group for group in m.groups() if group) for m in _QUOTED_TITLE.finditer(request))
+    return named(quoted), named(typed, normal=True)
 
 
 def _whole_read_target(request: str, records: list[str], titles: Mapping[str, str] | None = None) -> str | None:
@@ -1017,14 +1038,23 @@ def _whole_read_target(request: str, records: list[str], titles: Mapping[str, st
 # "v3" are one series, "FY26" another). A quarter is `_QUARTER_WORD_RE`. A bare number is none: it is a count or a page
 # as often as a name ("SOC 3 Report").
 _YEAR_RE: Final = re.compile(r"(?:19|20)\d\d")
+_DIGIT_RE: Final = re.compile(r"\d")
 _VERSION_RE: Final = re.compile(r"\d+(?:\.\d+)+")
 _CODE_RE: Final = regex.compile(r"(\p{L}+)\d+")
 # A dotted version of a lettered series ("v2.1"), which the title words split in two ("v2", "1"): one identifier.
-_DOTTED_CODE_RE: Final = regex.compile(r"(?<![\p{L}\p{N}])(\p{L}+)\d+(?:\.\d+)+")
+_DOTTED_CODE_RE: Final = re.compile(r"(?<![^\W_])([^\W\d_]+)\d+(?:\.\d+)+")
+_DOTTED_RE: Final = re.compile(r"\d\.\d")
+# A range of years ("2024-2026", "2024-25") holds every year in it.
+_YEAR_RANGE_RE: Final = re.compile(r"(?<!\d)((?:19|20)\d\d)\s*[-\u2013]\s*((?:19|20)?\d\d)(?!\d)")
+# A bare number with points is a version only within two words of one of these ("4.2 release notes", "Release Notes
+# 4.1"), so a rating ("4.5 stars") or an address ("10.0.0.1") is no identifier. A lettered one ("v2.1") needs none.
+_VERSION_WORDS: Final = frozenset({"version", "release", "ver", "build", "revision", "rev"})
 
 
 def _identifier(word: str) -> tuple[str, str] | None:
     """The class of identifier ``word`` is (a code's class is its series), and its one form; None for any other word."""
+    if not _DIGIT_RE.search(word):
+        return None
     if _QUARTER_WORD_RE.fullmatch(word):
         return "quarter", word
     if _YEAR_RE.fullmatch(word):
@@ -1041,38 +1071,75 @@ def _identifier(word: str) -> tuple[str, str] | None:
 # A year or quarter standing right after one of these words, as a word of its own, is a time ("what changed since
 # 2023", "from 2022 to 2024"), not part of a document's name, so it is no identifier. Not after "the" ("after the 2023
 # audit" names one) or inside a file name, and "from" only opening a range ("the board pack from Q3 2024" names one).
-# Leaving one out only gives back the decision without the veto, so a short closed list is safe in any language.
+# The list is short and closed. A year it leaves out gets the decision without the veto; a time word it lacks ("in",
+# "during", or one in another language) leaves the year an identifier, so a title of another year is vetoed then.
 _TIME_ID: Final = r"(?:q[1-4]|(?:19|20)\d\d|(?:first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter)(?![\w-]|\.\w)"
 _TIME_IDS: Final = rf"{_TIME_ID}(?:\s+{_TIME_ID})*"
-_TIME_RE: Final = regex.compile(
+# Each time word of `_TIME_RE` holds one of these, so a text with none needs no scan for it.
+_TIME_TRIGGERS: Final = ("since", "before", "after", "til", "as", "prior", "from", "between")
+_TIME_RE: Final = re.compile(
     rf"(?<![\w-])(?:(?:since|before|after|until|till|as\s+of|prior\s+to)\s+{_TIME_IDS}"
     rf"|from\s+{_TIME_IDS}\s+(?:to|until|till)\s+{_TIME_IDS}|between\s+{_TIME_IDS}\s+and\s+{_TIME_IDS})",
-    regex.IGNORECASE,
+    re.IGNORECASE,
 )
+
+
+# The words that can be identifiers, as `_word_list` reads them: those with a digit (a dotted number is one), and a
+# quarter spelled out. Each is found by one scan of the text, so a long request is not read word by word.
+_DIGIT_WORD_RE: Final = re.compile(r"(?<![^\W_])(?:\d+(?:\.\d+)+|[^\W_]*\d[^\W_]*)(?![^\W_])")
+_SPELLED_QUARTER_RE: Final = re.compile(r"(?<![^\W_])(first|second|third|fourth|1st|2nd|3rd|4th)\s+quarters?(?![^\W\d_])")
+_WORD_RE: Final = re.compile(r"[^\W\d_]+")
 
 
 def _identifiers(text: str) -> dict[str, set[str]]:
     """The identifiers ``text`` states, by class, less the years and quarters a time word introduces."""
     found: dict[str, set[str]] = {}
-    text = _TIME_RE.sub(" ", text)
-    for m in _DOTTED_CODE_RE.finditer(text.casefold()):
-        found.setdefault("code:" + m.group(1), set()).add(m.group(0))
-    for word in _word_list(_DOTTED_CODE_RE.sub(" ", text)):
-        if found_id := _identifier(word):
+    text = text.casefold()
+    spelled = "quarter" in text and _SPELLED_QUARTER_RE.search(text) is not None
+    if not (spelled or _DIGIT_RE.search(text)):
+        return found
+    if any(word in text for word in _TIME_TRIGGERS):
+        text = _TIME_RE.sub(" ", text)
+    if _DOTTED_RE.search(text):
+        for m in _DOTTED_CODE_RE.finditer(text):
+            found.setdefault("code:" + m.group(1), set()).add(m.group(0))
+        text = _DOTTED_CODE_RE.sub(" ", text)
+    for m in _YEAR_RANGE_RE.finditer(text) if "-" in text or "\u2013" in text else ():
+        first, last = int(m.group(1)), int(m.group(2))
+        last += first // 100 * 100 if last < 100 else 0
+        if first < last <= first + 30:
+            found.setdefault("year", set()).update(str(year) for year in range(first, last + 1))
+    for m in _SPELLED_QUARTER_RE.finditer(text) if spelled else ():
+        found.setdefault("quarter", set()).add("q" + _QUARTER_OF[m.group(1)])
+    for m in _DIGIT_WORD_RE.finditer(text):
+        found_id = _identifier(m.group(0))
+        if found_id and found_id[0] == "version":
+            near = _WORD_RE.findall(text[max(0, m.start() - 60):m.start()])[-2:] + _WORD_RE.findall(text[m.end():m.end() + 60])[:2]
+            if not _VERSION_WORDS.intersection(_word(w) for w in near):
+                continue
+        if found_id:
             found.setdefault(found_id[0], set()).add(found_id[1])
     return found
 
 
-def _contradicted(request: str, titles: Mapping[str, str]) -> dict[str, set[str]]:
-    """The records whose title holds an identifier of a class the request states, and none of the request's own of
-    that class ("Q3-2023-Board-Pack" for "Q3-2024-Board-Pack"), with the classes it contradicts."""
-    asked = _identifiers(request)
+def _holds(held: set[str], asked: set[str]) -> bool:
+    """Whether a title's identifiers of a class hold one asked for: the same, or a minor version of an asked major
+    ("v2.1" for "v2"). Not the reverse: "API Spec v2" says nothing of v2.1."""
+    return bool(held & asked) or any(h.startswith(a + ".") for h in held if "." in h for a in asked)
+
+
+def _contradicted(
+    request: str, titles: Mapping[str, str], asked: Mapping[str, set[str]] | None = None,
+) -> dict[str, set[str]]:
+    """The records whose title holds an identifier of a class the request states (``asked``, when already read), and
+    none the request asks for ("Q3-2023-Board-Pack" for "Q3-2024-Board-Pack"), with the classes it contradicts."""
+    asked = _identifiers(request) if asked is None else asked
     if not asked:
         return {}
     out: dict[str, set[str]] = {}
     for record, title in titles.items():
         held = _identifiers(title)
-        classes = {kind for kind, ids in asked.items() if held.get(kind) and not held[kind] & ids}
+        classes = {kind for kind, ids in asked.items() if held.get(kind) and not _holds(held[kind], ids)}
         if classes:
             out[record] = classes
     return out
@@ -1082,67 +1149,92 @@ def _whole_read_decision(
     request: str, records: list[str], titles: Mapping[str, str] | None = None, mimes: Mapping[str, str] | None = None,
 ) -> tuple[str | None, str]:
     """The one record whose title the request gives exactly (`_exact_records`, ``exact_name``), unless the request
-    asks for more than one document; otherwise `_vetoed_decision`. Several titles given exactly are alike, and
-    `_vetoed_decision` judges them as such."""
-    target, reason = _vetoed_decision(request, records, titles)
+    asks for more than one document or names another one more fully; otherwise `_vetoed_decision`. Several titles
+    given exactly are alike, and `_vetoed_decision` judges them as such."""
     titles = dict(titles or {})
+    asked = _identifiers(request)
+    dropped = _contradicted(request, titles, asked)
+    target, reason = _vetoed_decision(request, records, titles, asked, dropped)
     quoted, typed = _exact_records(request, titles, mimes or {}) if records else (set(), set())
-    # An unquoted name ends where its file-shaped word does, so a title equal to that prefix ("Q3-2024") never replaces
-    # a record the request names more fully ("the Q3-2024 board pack"), however the ranking judged it.
-    kept = {r: t for r, t in titles.items() if r not in _contradicted(request, titles)}
-    fuller = set(_name_matches(request, kept)) - typed or (target not in typed and reason in {"named", "named_off_ranking"})
+    if not quoted and not typed:
+        return target, reason
+    others = set(_name_matches(request, {r: t for r, t in titles.items() if r not in dropped}))
     if len(quoted) == 1:
-        record = quoted.pop()
-    elif not quoted and len(typed) == 1 and not fuller:
-        record = typed.pop()
+        record = next(iter(quoted))
+        # A quoted phrase ("the \"Leave\" section of the HR Policy") is not the document asked for when the request
+        # names another title by words of its own and that title does not hold the quoted one.
+        words = _visible_words(titles[record])
+        fuller = any(not words <= _visible_words(titles[r]) for r in others - quoted)
+    elif not quoted and len(typed) == 1:
+        record = next(iter(typed))
+        # An unquoted name ends where its file-shaped word does, so a title equal to that prefix ("Q3-2024") never
+        # replaces a record the request names more fully ("the Q3-2024 board pack"), however the ranking judged it.
+        fuller = bool(others - typed) or (target not in typed and reason in {"named", "named_off_ranking"})
     else:
         return target, reason
-    if reason in _TWO_DOCUMENTS or _joined_to_another(request, record, titles):
+    if fuller or reason in _TWO_DOCUMENTS or _joined_to_another(request, record, titles):
         return target, reason
     return record, "exact_name"
 
 
 def _joined_to_another(request: str, record: str, titles: Mapping[str, str]) -> bool:
     """Whether the request joins ``record``'s title to another title it names, judged on the words, whichever rule
-    the ranking reached first ("\"HR Policy\" and the travel policy", "the 2024 board pack and HR policy")."""
+    the ranking reached first ("\"HR Policy\" and the travel policy", "the 2024 board pack and HR policy"). A title
+    whose words all sit in this one is never named, so its join is judged by `_contained_title_joined` ("\"Board Pack
+    Notes\" and the board pack")."""
+    words = _visible_words(titles[record])
+    if any(_joined(request, words, other) for r, other in _name_matches(request, titles).items() if r != record):
+        return True
     return any(
-        _joined(request, _visible_words(titles[record]), words)
-        for other, words in _name_matches(request, titles).items() if other != record
+        _contained_title_joined(request, words, contained)
+        for r, title in titles.items() if r != record and (contained := _visible_words(title)) <= words
     )
 
 
 def _vetoed_decision(
-    request: str, records: list[str], titles: Mapping[str, str] | None = None,
+    request: str, records: list[str], titles: dict[str, str], asked: Mapping[str, set[str]],
+    dropped: Mapping[str, set[str]],
 ) -> tuple[str | None, str]:
-    """`_ranked_decision` with the titles that contradict an identifier the request states (`_contradicted`) out of
-    the naming: a title of another year, quarter, version or code is not the document asked for, and per-word naming
-    cannot see that ("Q3-2024-Board-Pack" shares each of its words with a Q3-2023 or a Q4-2024 sibling). None
-    (``named_absent``) when one the request also names by another word was dropped and no record left states the
-    identifier it contradicted: the document asked for was not retrieved."""
+    """`_ranked_decision` with the titles that contradict an identifier the request states (``dropped``, of
+    `_contradicted`) out of the naming: a title of another year, quarter, version or code is not the document asked
+    for, and per-word naming cannot see that ("Q3-2024-Board-Pack" shares each of its words with a Q3-2023 or a
+    Q4-2024 sibling). None (``named_absent``) when one the request also names by another word was dropped and no
+    record left holds the identifier it contradicted with those words too: the document asked for was not retrieved."""
     if not records:
         return None, "no_passages"
-    titles = dict(titles or {})
-    dropped = _contradicted(request, titles)
     whole = _ranked_decision(request, records, titles)
     # A request for two documents reads none whichever title the veto drops, and a dropped one can be the second.
     if not dropped or whole[1] in _TWO_DOCUMENTS:
         return whole
-    asked, words = _identifiers(request), _words(_DOTTED_CODE_RE.sub(" ", request))
+    # The request's words as written: a title word (plural "s" dropped, `_word`) is in it as itself or with the "s".
+    words = set(_TITLE_TOKEN_RE.findall(_DOTTED_CODE_RE.sub(" ", request.casefold())))
 
-    def related(record: str) -> bool:
-        # The request names the title by a word that is not an identifier ("board pack" in "Q3-2023-Board-Pack").
-        title_words = _visible_words(_DOTTED_CODE_RE.sub(" ", titles.get(record, "")))
-        return any(_identifier(w) is None for w in title_words & words)
+    def naming(record: str) -> set[str]:
+        # The request's words that name the title and are not identifiers ("board pack" in "Q3-2023-Board-Pack").
+        return {
+            w for w in _visible_words(_DOTTED_CODE_RE.sub(" ", titles[record]))
+            if (w in words or w + "s" in words) and _identifier(w) is None
+        }
 
-    # A dropped sibling says the document asked for may be absent ("Invoice 2023-114" says nothing), and only a
-    # sibling left can hold its identifier ("HR Policy 2024" holds the year of "the 2024 board pack" and is not it).
-    held = [_identifiers(titles[r]) for r in set(records) - set(dropped) if r in titles and related(r)]
-    siblings = [kinds for record, kinds in dropped.items() if related(record)]
-    if any(not any(ids.get(kind, set()) & asked[kind] for ids in held) for kind in set().union(*siblings)):
-        return None, "named_absent"
+    # A dropped title the request names by other words is a sibling of the document asked for ("Invoice 2023-114"
+    # is not), and a record left is that document only if it holds the identifier and every word naming a sibling
+    # dropped on it ("Q3-2024-Board-Minutes" holds 2024 but not the pack, "HR Policy 2024" neither).
+    siblings = {r: n for r in dropped if (n := naming(r))}
+    left = [
+        (_identifiers(titles[r]), _visible_words(_DOTTED_CODE_RE.sub(" ", titles[r])))
+        for r in set(records) - set(dropped) if r in titles
+    ] if siblings else []
+    for kind in set().union(*(dropped[r] for r in siblings)):
+        needs = [n for r, n in siblings.items() if kind in dropped[r]]
+        if not any(_holds(ids.get(kind, set()), asked[kind]) and any(n <= held for n in needs) for ids, held in left):
+            return None, "named_absent"
     # The passages stay as retrieved: a dropped record still leads the ranking and counts in the share, so the veto
     # never makes a weakly named or minor record the clear target; it is only never read itself.
-    target, reason = _ranked_decision(request, records, {r: t for r, t in titles.items() if r not in dropped})
+    kept = {r: t for r, t in titles.items() if r not in dropped}
+    # With every title dropped this is what `_ranked_decision` gives with none, without reading the request again.
+    target, reason = _ranked_decision(request, records, kept) if kept else (
+        (None, "compares") if _MULTI_TARGET_RE.search(request) else _share_target(records)
+    )
     if target in dropped or (reason == "unnamed_share" and target != whole[0]):
         # A dropped record is never read, and with its name gone the share rule must not read one it did not.
         return None, "unnamed_split"

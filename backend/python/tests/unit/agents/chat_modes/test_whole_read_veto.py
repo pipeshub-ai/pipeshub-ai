@@ -276,15 +276,15 @@ def test_a_dotted_version_contradicts_its_series_other_versions(
     assert _whole_read_decision("Summarize the v2.1 API spec", _order(order), titles) == expected
 
 
-@pytest.mark.parametrize(("request_text", "titles", "order"), [
-    # The veto drops the board pack of another year; the request still asks for two documents.
-    ("Summarize the 2024 board pack and HR policy", {"a": "Board Pack 2023", "b": "HR Policy 2024"}, "6B2A"),
-    ("Summarize the 2024 board pack and HR policy", {"a": "Board Pack 2023", "b": "HR Policy 2024"}, "6A2B"),
+@pytest.mark.parametrize(("request_text", "titles", "order", "reason"), [
+    # The veto drops the board pack of another year; the request still asks for two documents, one of them absent.
+    ("Summarize the 2024 board pack and HR policy", {"a": "Board Pack 2023", "b": "HR Policy 2024"}, "6B2A", "named_joined"),
+    ("Summarize the 2024 board pack and HR policy", {"a": "Board Pack 2023", "b": "HR Policy 2024"}, "6A2B", "named_absent"),
 ])
 def test_two_documents_joined_read_none_whichever_title_the_veto_drops(
-    request_text: str, titles: dict[str, str], order: str,
+    request_text: str, titles: dict[str, str], order: str, reason: str,
 ) -> None:
-    assert _whole_read_decision(request_text, _order(order), titles) == (None, "named_joined")
+    assert _whole_read_decision(request_text, _order(order), titles) == (None, reason)
 
 
 def test_an_unquoted_prefix_does_not_win_beside_a_title_the_request_names_more_fully() -> None:
@@ -314,6 +314,131 @@ def test_the_veto_makes_no_share_read_the_rule_without_it_did_not(request_text: 
     # Dropping "Tooling v2 migration" leaves no title named, and the share rule would read the API spec instead.
     titles = {"a": "API Spec", "b": "Tooling v2 migration"}
     assert _whole_read_decision(request_text, _order("6A2B"), titles) == (None, "unnamed_split")
+
+
+_QUOTED_SECTIONS = [
+    # A quoted section or phrase inside a request about another document is not that document's exact name.
+    ('Summarize the "Leave" section of the HR Policy', {"a": "Leave", "b": "HR Policy"}, "6B2A"),
+    ("Summarize the Q3 report's \"Outlook\" section", {"a": "Outlook", "b": "Q3 Report"}, "6B2A"),
+    ("Summarize the Q3 report's \"Outlook\" section", {"a": "Outlook", "b": "Q3 Report"}, "2A6B"),
+    ('Summarize the "Risks" section of the board pack', {"a": "Risks", "b": "Board Pack"}, "6A2B"),
+    ('Summarize the "Introduction" chapter of the employee handbook', {"a": "Introduction", "b": "Employee Handbook"}, "6A2B"),
+    ('Summarize the notes that mention "Budget"', {"a": "Budget", "b": "Meeting Notes"}, "6A2B"),
+]
+
+
+@pytest.mark.parametrize(("request_text", "titles", "order"), _QUOTED_SECTIONS)
+def test_a_quoted_phrase_does_not_replace_the_document_the_request_names(
+    request_text: str, titles: dict[str, str], order: str,
+) -> None:
+    from app.agents.chat_modes.setup import _ranked_decision
+
+    assert _whole_read_decision(request_text, _order(order), titles) == _ranked_decision(request_text, _order(order), titles)
+
+
+_OTHER_DOCUMENT_OF_THE_YEAR = [
+    # The asked sibling's year or version is held by a different document: that is not the one asked for.
+    (FILE, {"a": "Q3-2023-Board-Pack.pdf", "b": "Q3-2024-Board-Minutes.pdf"}),
+    ("Summarize the Q3 2024 board pack", {"a": "Board Pack Q3 2023", "b": "Board Minutes Q3 2024"}),
+    ("Summarize the v3 API spec", {"a": "API Spec v2", "b": "API Changelog v3"}),
+    ("Summarize the 2024 travel policy", {"a": "Travel Policy 2023", "b": "Travel Expense FAQ 2024"}),
+    ("Summarize the travel policy as it applied in 2024", {"a": "Travel Policy 2023", "b": "Travel Expense FAQ 2024"}),
+]
+
+
+@pytest.mark.parametrize(("request_text", "titles"), _OTHER_DOCUMENT_OF_THE_YEAR)
+def test_another_document_holding_the_asked_identifier_is_not_the_one_asked_for(
+    request_text: str, titles: dict[str, str],
+) -> None:
+    assert _whole_read_decision(request_text, _order("6A2B"), titles) == (None, "named_absent")
+
+
+def test_an_exact_name_joined_to_a_title_it_contains_reads_nothing() -> None:
+    titles = {"a": "Board Pack", "b": "Board Pack Notes", "c": "Travel Policy"}
+    request_text = 'Summarize "Board Pack Notes" and the board pack'
+    assert _whole_read_decision(request_text, _order("6C1A1B"), titles) == (None, "named_lead_too_small")
+
+
+_NOT_CONTRADICTIONS = [
+    # A range of years holds every year in it.
+    ("Summarize the roadmap for 2025", {"a": "Roadmap 2024-2026", "b": "Travel Policy"}),
+    ("Summarize the 2025 budget", {"a": "Budget 2024-25", "b": "Travel Policy"}),
+    # A number with a point is a version only beside a version word: not a rating or an address.
+    ("Summarize the release notes rated 4.5 stars", {"a": "Release Notes 2.0", "b": "Travel Policy"}),
+    ("Summarize the server setup guide for 10.0.0.1", {"a": "Server Setup Guide 10.0.0.2", "b": "Travel Policy"}),
+    # A major version asked for holds its minor versions.
+    ("Summarize the v2 API spec", {"a": "API Spec v2.1", "b": "Travel Policy"}),
+    ("Summarize the version 4.2 release notes", {"a": "Release Notes version 4.2.1", "b": "Travel Policy"}),
+]
+
+
+@pytest.mark.parametrize(("request_text", "titles"), _NOT_CONTRADICTIONS)
+def test_a_title_compatible_with_the_asked_identifier_is_not_vetoed(request_text: str, titles: dict[str, str]) -> None:
+    from app.agents.chat_modes.setup import _contradicted
+
+    assert _contradicted(request_text, titles) == {}
+    assert _whole_read_decision(request_text, _order("6A2B"), titles) == ("a", "named")
+
+
+def test_a_minor_version_asked_for_still_vetoes_its_major() -> None:
+    # The reverse is not held: "API Spec v2" says nothing of v2.1.
+    titles = {"a": "API Spec v2", "b": "API Spec v3"}
+    assert _whole_read_decision("Summarize the v2.1 API spec", _order("1B9A"), titles) == (None, "named_absent")
+
+
+_STACK = "Summarize this error\n" + "".join(
+    f'  File "/srv/app/module_{i}.py", line {i * 7}, in handler_{i}\n    result = step_{i}(payload)\n' for i in range(240)
+)
+_FILES = "Summarize these: " + " ".join(f"report-{i:04d}-final.pdf" for i in range(2000))
+_UNTERMINATED = 'Summarize "' + "the quarterly figures and the board notes " * 2000
+_LONG = " ".join(
+    f"Summarize the Q{1 + i % 4} {2015 + i % 10} board pack v{i % 9} and note what changed in section {i}."
+    for i in range(1300)
+)
+_TITLES_30 = {f"r{i}": f"Module {i} Handler Notes {2015 + i % 10}" for i in range(30)}
+_TITLES_100 = {f"r{i}": f"Board Pack Q{1 + i % 4} {2015 + i % 10} part {i}.pdf" for i in range(100)}
+LONG_CASES = {"stack": (_STACK, _TITLES_30), "files": (_FILES, _TITLES_100), "quote": (_UNTERMINATED, _TITLES_100),
+              "long": (_LONG, _TITLES_100)}
+
+
+@pytest.mark.parametrize("case", list(LONG_CASES))
+def test_a_long_request_costs_about_what_the_rule_without_the_veto_costs(
+    case: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    from app.agents.chat_modes import setup
+
+    request_text, titles = LONG_CASES[case]
+    records = [r for r in titles for _ in range(2)]
+    calls = {"is_named": 0, "request_parsed": 0}
+    is_named, identifiers = setup.is_named, setup._identifiers
+
+    def counted_is_named(*args: object) -> bool:
+        calls["is_named"] += 1
+        return is_named(*args)
+
+    def counted_identifiers(text: str) -> dict[str, set[str]]:
+        calls["request_parsed"] += text == request_text
+        return identifiers(text)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(setup, "is_named", counted_is_named)
+        patch.setattr(setup, "_identifiers", counted_identifiers)
+        setup._whole_read_decision(request_text, records, titles)
+    # Each span is a lookup, so only a title it may name is checked; the request is read for identifiers once.
+    assert calls["is_named"] <= len(titles) and calls["request_parsed"] == 1
+
+    def best(decide: object) -> float:
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            decide(request_text, records, titles)  # type: ignore[operator]
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    # A generous bound for a shared machine; the measured ratios are reported with the change.
+    assert best(setup._whole_read_decision) <= max(6 * best(setup._ranked_decision), 0.5)
 
 
 def test_titles_given_exactly_alike_are_judged_as_alike() -> None:
@@ -348,6 +473,12 @@ GRID_TITLES: list[dict[str, str]] = [
     # A file-shaped prefix beside a fuller title, a second document of another year, and a long quoted title.
     {"a": "v2.1", "b": "v2.1 Guide"}, {"a": "Board Pack 2023", "b": "HR Policy 2024"},
     {"a": "Board Pack Notes for the Annual General Meeting 2024 draft", "b": "Board Pack Notes for the Annual General Meeting 2024"},
+    # The reviewed cases: quoted sections, another document of the asked year, a contained title joined, ranges,
+    # decimals and addresses, major and minor versions, an incidental code.
+    *(titles for _, titles, _ in _QUOTED_SECTIONS[::2]), {"a": "Budget", "b": "Meeting Notes"},
+    *(titles for _, titles in _OTHER_DOCUMENT_OF_THE_YEAR[:4]),
+    {"a": "Board Pack", "b": "Board Pack Notes", "c": "Travel Policy"},
+    *(titles for _, titles in _NOT_CONTRADICTIONS), {"a": "Onboarding Doc B1", "b": "Travel Policy"},
 ]
 GRID_REQUESTS = [
     FILE, *SPOKEN, "Summarize the board pack", "List every item in the 2023 board pack", "Summarize the v3 API spec",
@@ -359,9 +490,12 @@ GRID_REQUESTS = [
     "Summarize the 2024 board pack", "Summarize the board pack and what changed since 2023",
     "Summarize the v2.1 guide", "Summarize v2.1", "Summarize the 2024 board pack and HR policy",
     'Summarize "Board Pack Notes for the Annual General Meeting 2024"',
+    *dict.fromkeys(request for request, _, _ in _QUOTED_SECTIONS), 'Summarize "Q3-2024" board pack',
+    *(request for request, _ in _OTHER_DOCUMENT_OF_THE_YEAR[1:]), 'Summarize "Board Pack Notes" and the board pack',
+    *(request for request, _ in _NOT_CONTRADICTIONS), "Summarize the onboarding doc for team B2",
 ]
 GRID_ORDERS = {
-    2: ["6A2B", "2A6B", "3A3B", "1B9A"], 3: ["5A2B1C", "1C5A2B", "3A3B2C", "2C6A1B"],
+    2: ["6A2B", "2A6B", "3A3B", "1B9A", "6B2A"], 3: ["5A2B1C", "1C5A2B", "3A3B2C", "2C6A1B", "6C1A1B"],
     4: ["4A2B2C2D", "4A2C1B1D", "1C4A2B2D", "2D2C4A1B"],
 }
 
@@ -400,7 +534,7 @@ def test_the_veto_only_turns_a_contradicted_read_into_none_or_the_record_the_req
         assert dropped, f"a decision changed with no title contradicting the request: {request!r} {titles}"
         assert after[0] not in dropped, "a contradicting title is never read"
         # A read only moves off a record the request contradicts, or onto one where there was none.
-        assert after[0] is None or before[0] is None or before[0] in dropped
+        assert after[0] in (None, before[0]) or before[0] is None or before[0] in dropped
         # And onto one only through an identifier the request states as a name, not as a time.
         assert not (before[0] is None and after[0] is not None) or _identifiers(request)
         assert after[1] in WHOLE_READ_REASONS
