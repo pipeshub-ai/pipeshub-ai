@@ -84,6 +84,16 @@ def test_an_unreadable_value_is_counted_not_guessed() -> None:
     assert notes.unreadable_values == 1
 
 
+def test_a_value_too_large_for_a_float_is_counted_unreadable_not_raised() -> None:
+    notes = BuildNotes()
+    doc = build_document(_row(), org_id="org", record_version=1, access=ACCESS, notes=notes,
+                         catalog=_catalog(_attr("c_pts", "Story points", AttributeType.NUMBER),
+                                          _attr("c_date", "Go-live", AttributeType.DATE)),
+                         source_attributes={"jira-1/c_pts": 10**400, "jira-1/c_date": 10**400})
+    assert not any(e["k"].startswith("jira-1/") for e in [*doc.attr_num, *doc.attr_date])
+    assert notes.unreadable_values == 2
+
+
 def test_a_long_multi_select_is_cut_and_counted() -> None:
     notes = BuildNotes()
     values = [f"v{i}" for i in range(MAX_VALUES_PER_ATTRIBUTE + 7)]
