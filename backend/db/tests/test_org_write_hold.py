@@ -269,7 +269,7 @@ def test_a_hold_refuses_an_upsert_over_a_held_row(hdb, org):
 
 # 8 -----------------------------------------------------------------------------------------------------------------------------------
 @BINDINGS
-def test_a_hold_refuses_an_update_that_moves_a_row_into_the_held_org(hdb, org):
+def test_a_hold_refuses_an_update_that_gives_a_row_the_held_org(hdb, org):
     with tx(hdb) as c:
         seed(c)
         plant(c, f"SELECT p_org IS DISTINCT FROM '{B}'")
@@ -299,7 +299,7 @@ def test_check_144_reports_the_function_not_executable_by_every_role(hdb):
     with tx(hdb) as c:
         seed(c)
         c.execute(f"REVOKE EXECUTE ON FUNCTION {FN} FROM PUBLIC")
-        assert ("144 org write hold function is missing or not executable by PUBLIC", FN.replace(",", ", ")) in violations(c)
+        assert ("144 org write hold function is missing or not executable by PUBLIC", FN) in violations(c)
         as_(c, "pipeshub_jobs", A)
         with pytest.raises(psycopg.errors.InsufficientPrivilege, match="permission denied for function org_write_allowed"):
             with c.transaction():

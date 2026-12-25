@@ -210,6 +210,9 @@
  "kernel/0025_planner_guard.sql": {
   "constraint-missing-not-valid": 1
  },
+ "kernel/0027_org_write_hold_policies.sql": {
+  "ban-drop-view": 1
+ },
  "kg/0006_restamp_queue.sql": {
   "prefer-bigint-over-int": 1
  },
