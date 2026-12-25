@@ -70,6 +70,9 @@ export const runFailureFields = (
     : {}),
   ...(transcript.stop !== undefined ? { errorStop: transcript.stop } : {}),
   runOutcome: failedOutcome(transcript),
+  ...(transcript.sourcesRead !== undefined
+    ? { sourcesRead: transcript.sourcesRead }
+    : {}),
 });
 
 /**

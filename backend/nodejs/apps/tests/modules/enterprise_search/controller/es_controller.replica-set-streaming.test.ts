@@ -5,7 +5,7 @@ import mongoose from 'mongoose'
 import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { InMemoryChatStore, fakeReplicaSetSession, oid, settle } from './chat-test-harness'
-import { Controller, delta, finalAnswer, flows, startStream, appConfig } from './streaming-flows'
+import { Controller, delta, finalAnswer, flows, startStream, appConfig, overFailure } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -80,7 +80,7 @@ describe('es_controller on a replica set: streamed answers are saved after the r
 
     it(`${flow.name}: an answer that fails mid-stream is still recorded as failed`, async () => {
       const session = fakeReplicaSetSession()
-      const run = await startStream(flow, controller, () => {
+      const run = await startStream(overFailure(flow), controller, () => {
         // The request's session, then a fresh one for each later unit (the failure's save and its change row).
         const start = sinon.stub(mongoose, 'startSession').callsFake(() => Promise.resolve(fakeReplicaSetSession() as never))
         start.onFirstCall().resolves(session as never)
