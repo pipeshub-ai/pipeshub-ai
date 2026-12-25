@@ -7,12 +7,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.agents.chat_modes.attachments import ResolvedAttachments
+from app.agents.chat_modes.policy import resolve_chat_mode_policy
+from app.agents.chat_modes.setup import _turn_filters
 from app.api.routes import agent as agent_routes
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.harness.knowledge.service import Container
 from app.modules.agents.knowledge_scope import resolve_agent_filters
 from app.modules.retrieval import selection_scope
-from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
+from app.services.graph_db.interface.graph_db_provider import (
+    STRICT_SCOPE_FILTER_KEY,
+    AccessibleContainers,
+)
 from harness_core.knowledge.publications import Principal
 from tests.support.knowledge_publications import NOW, ORG, publications_over, publish
 
@@ -159,6 +165,20 @@ async def test_a_person_with_only_the_publication_is_not_refused(graph, publicat
     assert await selection_scope.unreadable_scope_error(graph, "alice", ORG, filters) is None
     admitted = await publications.published_map(Principal(org_id=ORG, user_id="alice"), filters)
     assert set(admitted) == {"v-r-pub-kb"}
+
+
+@pytest.mark.parametrize("filters", [None, {}, {"apps": [], "kb": []}])
+async def test_a_quick_search_that_picks_nothing_is_not_refused(graph, publications, filters: dict | None) -> None:
+    """The search-only modes send the request's own filters, which name no source when none is picked."""
+    await publish(publications, "apps/pub-kb", {"alice"}, "answer_only", pid="p1")
+    query = {"filters": filters}
+    got = await _turn_filters(
+        query, {"userId": "alice"}, ORG, resolve_chat_mode_policy("internal_search"), graph, ResolvedAttachments(), MagicMock(),
+    )
+    assert set(await publications.published_map(Principal(org_id=ORG, user_id="alice"), got)) == {"v-r-pub-kb"}
+    for user, sent in (("bob", filters), ("alice", {**(filters or {}), STRICT_SCOPE_FILTER_KEY: True})):
+        refused = await selection_scope.unreadable_scope_error(graph, user, ORG, sent)
+        assert refused is not None and refused[0] == "accessible_records_not_found"
 
 
 @pytest.mark.parametrize("container", ["apps/hidden-kb", "apps/wiki", PART.id])

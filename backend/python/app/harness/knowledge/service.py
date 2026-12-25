@@ -13,7 +13,7 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, Connectors
 from app.core.org_context import org_of
 from app.harness.knowledge.directory import GraphPublicationDirectory, split_container
 from app.harness.knowledge.graph import Doc, doc, docs, graph_of, text
@@ -306,6 +306,18 @@ class KnowledgePublications:
             if self._in_grant(container, filters):
                 found.setdefault(container.id, container)
         return list(found.values())
+
+    async def collections_for(self, user_id: str | None, org_id: str) -> list[str]:
+        """The whole collections published to the user, by id. A published part of one never stands for the collection,
+        and a hidden one stays out, as it does from the user's own list."""
+        found: list[str] = []
+        for container in await self.containers_for(user_id, org_id):
+            if container.collection != CollectionNames.APPS.value:
+                continue
+            app = doc(await self._graph.get_document(container.key, CollectionNames.APPS.value))
+            if app is not None and app.get("type") == Connectors.KNOWLEDGE_BASE.value and not app.get("isHidden"):
+                found.append(container.key)
+        return found
 
     @staticmethod
     def _in_grant(container: Container, filters: Mapping[str, Any] | None) -> bool:

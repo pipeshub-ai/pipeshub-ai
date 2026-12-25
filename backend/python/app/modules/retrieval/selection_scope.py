@@ -775,10 +775,15 @@ async def unreadable_scope_error(
         user_id, org_id, {key: (filters or {})[key] for key in CONTAINER_SCOPE_FILTER_KEYS if key in (filters or {})},
     )
     if containers.fallback_reason is None and containers.is_empty:
-        # What is published to the user is searched too, though they hold no role on it. Only where the turn names its
-        # sources: the assistant's list names each published collection it offers, so a turn that names none has none.
+        # What is published to the user is searched too, though they hold no role on it: a source the turn names, else
+        # any collection the assistant would offer. A strict turn that names none reaches none.
         publications = KnowledgePublications(graph_provider, getattr(graph_provider, "config_service", None))
-        if requested_scope_ids(filters) is not None and await publications.containers_for(user_id, org_id, filters):
+        if requested_scope_ids(filters) is not None:
+            reached = bool(await publications.containers_for(user_id, org_id, filters))
+        else:
+            strict = (filters or {}).get(STRICT_SCOPE_FILTER_KEY)
+            reached = not strict and bool(await publications.collections_for(user_id, org_id))
+        if reached:
             return None
         return "accessible_records_not_found", ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE
     return None

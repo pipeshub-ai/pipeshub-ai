@@ -4326,24 +4326,6 @@ async def _assistant_api_toolset_tools(
 PUBLISHED_COLLECTION_LABEL = "Published collection"
 
 
-async def _published_collection_ids(
-    graph_provider: IGraphDBProvider, config_service: ConfigurationService, user_id: str, org_id: str,
-) -> list[str]:
-    """The collections published to the user. A search admits a published record only when its source is in the scope.
-
-    Whole collections only: a published part of one never adds the collection, and the code tools take the assistant's
-    apps as apps the user can open. A hidden collection stays out, as it does from the user's own list.
-    """
-    ids: dict[str, None] = {}
-    for container in await KnowledgePublications(graph_provider, config_service).containers_for(user_id, org_id):
-        if container.collection != CollectionNames.APPS.value:
-            continue
-        app = await graph_provider.get_document(container.key, CollectionNames.APPS.value)
-        if app and app.get("type") == Connectors.KNOWLEDGE_BASE.value and not app.get("isHidden"):
-            ids[container.key] = None
-    return list(ids)
-
-
 async def get_assistant_agent(
     user_id: str,
     org_id: str,
@@ -4513,7 +4495,9 @@ async def get_assistant_agent(
 
         try:
             listed = {source["connectorId"] for source in knowledge_sources}
-            published = await _published_collection_ids(graph_provider, config_service, user_id, org_id)
+            # A search admits a published record only when its source is in the scope. Collections only: the code tools take
+            # the assistant's apps as apps the user can open.
+            published = await KnowledgePublications(graph_provider, config_service).collections_for(user_id, org_id)
             knowledge_sources.extend(
                 {
                     "connectorId": collection_id,
