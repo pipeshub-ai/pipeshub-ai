@@ -2528,13 +2528,14 @@ export const buildFiltersMetadata = (
         sortBy: {
           values: ['createdAt', 'messageType', 'content'],
           default: 'createdAt',
-          description: 'Field to sort messages by',
+          description:
+            'Field to sort the page by; createdAt keeps the stored order',
           current: sortOptions?.field || 'createdAt',
         },
         sortOrder: {
           values: ['asc', 'desc'],
           default: 'desc',
-          description: 'Sort order for messages',
+          description: 'Accepted, but it does not reorder the page',
           current: sortOptions?.direction === 1 ? 'asc' : 'desc',
         },
       },
