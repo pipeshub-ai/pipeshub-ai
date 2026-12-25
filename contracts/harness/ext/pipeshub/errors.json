@@ -949,6 +949,17 @@
       }
     },
     {
+      "code": "MEMORY_CHANGED",
+      "status": 409,
+      "retryable": false,
+      "group": "memory",
+      "meaning": "The memory, or the one a correction replaces, was replaced or deleted since it was read.",
+      "nextAction": {
+        "kind": "reload",
+        "text": "This memory changed meanwhile. Reload to see its current version."
+      }
+    },
+    {
       "code": "MEMORY_NOT_REVIEWABLE",
       "status": 409,
       "retryable": false,
@@ -1023,6 +1034,17 @@
       "nextAction": {
         "kind": "ask_owner",
         "text": "You cannot reach these files. Ask the conversation's owner to share it with you."
+      }
+    },
+    {
+      "code": "WORKSPACE_OWNER_CHANGING",
+      "status": 409,
+      "retryable": true,
+      "group": "workspace",
+      "meaning": "The conversation changed owner; its workspace is held until the previous owner's manifests, fork and skill heads and write leases are deleted. Sealed objects and the session key stay (ADR-OWD-16).",
+      "nextAction": {
+        "kind": "wait_then_retry",
+        "text": "Your workspace is being set up; the previous owner's files will not be in it. Wait a few minutes and retry. After an hour, ask whoever runs PipesHub."
       }
     },
     {

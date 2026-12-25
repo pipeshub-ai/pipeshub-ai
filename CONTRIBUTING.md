@@ -218,7 +218,7 @@ npm ci
 PORT=3001 npm run dev
 ```
 
-Open `http://localhost:3001`. On Windows PowerShell, use `Copy-Item` instead of `cp` and `$env:PORT = '3001'`.
+Open `http://localhost:3001`. Creating the first account asks for a setup token: set `PIPESHUB_SETUP_TOKEN` in `backend/.env`, or copy the one the API logs when it first starts. On Windows PowerShell, use `Copy-Item` instead of `cp` and `$env:PORT = '3001'`.
 
 ### Health check
 
@@ -399,7 +399,7 @@ workflow*, and (where the workflow has a push trigger) on every push to `main`.
 | Label | Runs |
 | --- | --- |
 | `ci:full` | Every heavy workflow below |
-| `ci:db` | pg-runtime, node-pg-runtime, pg-stores, pgvector-provider, db-migrations, docstore-migrate, permission-conformance, postgres-image, backend-matrix, storage-backends |
+| `ci:db` | pg-runtime, node-pg-runtime, pg-stores, pgvector-provider, db-migrations, docstore-migrate, graph-migrate, permission-conformance, postgres-image, backend-matrix, storage-backends, graph-migrate-neo4j |
 | `ci:harness` | Agent harness infrastructure, harness E2E and the harness fault suite |
 | `ci:e2e` | E2E smoke, Published Hub and ARM64 first-run, integration and SDK tests, the Helm install, desktop and native bundle builds |
 | `ci:sdk` | Only the SDK tests (TypeScript, Python and Go) |

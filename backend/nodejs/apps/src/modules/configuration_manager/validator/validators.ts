@@ -1302,7 +1302,8 @@ export const connectionIdentityForwardingSchema = z.object({
         .default({}),
       jwtAudience: z.string().trim().max(256).optional(),
       serviceAuth: z.enum(['apiKey', 'jwt']).default('apiKey'),
-      // Absent keeps the stored key; an empty string clears it.
+      // Absent keeps the stored key; an empty string clears it. The request sanitiser trims every string first, so a key
+      // of only spaces arrives here empty and clears the key too (the dialog sends none for a blank field).
       serviceApiKey: z.string().max(512).optional(),
     })
     .strict()

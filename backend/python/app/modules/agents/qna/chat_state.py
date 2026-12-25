@@ -104,6 +104,8 @@ class ChatState(TypedDict):
     knowledge_user_id: str
     # The agent record says it is a service-account agent: its actions use the agent's own connections.
     service_agent: bool
+    # Whose provider prompt cache this run may share: the authenticated caller.
+    cache_principal_id: str
     user_email: str
     send_user_info: bool
     conversation_id: str | None
@@ -682,6 +684,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "artifact_owner_user_id": chat_query.get("artifact_owner_user_id") or user_info.get("userId", ""),
         "knowledge_user_id": chat_query.get("knowledgeUserId") or user_info.get("userId", ""),
         "service_agent": bool(chat_query.get("service_agent")),
+        "cache_principal_id": chat_query.get("cache_principal_id") or f"user:{user_info.get('userId', '')}",
         "user_email": user_info.get("userEmail", ""),
         "send_user_info": user_info.get("sendUserInfo", True),
         "conversation_id": chat_query.get("conversationId"),

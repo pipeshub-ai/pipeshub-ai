@@ -268,7 +268,7 @@ export interface RunAdmissionServiceOptions {
    * Decides which other participants' turns pass for the sender (P2.5a), with
    * the sender's own credential. Absent: none does; every one stays a stub.
    */
-  turnLabels?: Pick<SharedCitationService, 'passingTurns'>;
+  turnLabels?: Pick<SharedCitationService, 'passingAnswers'>;
   /** The run's root span (P9, `HARNESS_OTEL`); absent: none is recorded. */
   tracer?: HarnessTracer;
   /**
@@ -336,7 +336,7 @@ export class RunAdmissionService {
   private readonly references?: RecordReadAccess;
   private readonly roles?: SessionRoleLookup;
   private readonly collaboratorTurns?: CollaboratorTurnsSetting;
-  private readonly turnLabels?: Pick<SharedCitationService, 'passingTurns'>;
+  private readonly turnLabels?: Pick<SharedCitationService, 'passingAnswers'>;
   private readonly repin?: (context: PolicyContext) => Promise<void>;
   private readonly quotaCaps?: AdmissionQuotaCapsSource;
   private readonly codingEngine?: RunAdmissionServiceOptions['codingEngine'];
@@ -879,10 +879,11 @@ export class RunAdmissionService {
       return [];
     }
     if (candidates.length === 0) return [];
-    const passed = await this.turnLabels.passingTurns(
+    const passed = await this.turnLabels.passingAnswers(
       {
         authorization: request.authorization,
         orgId: request.orgId,
+        userId: request.actorId,
         sessionId: request.sessionId,
         surface: 'admission',
       },

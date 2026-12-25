@@ -2,10 +2,12 @@
 part of this edition, so neither has a route."""
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import ValidationError
 
 from app.api.routes import mcp_servers
@@ -14,7 +16,13 @@ from app.api.routes.mcp_servers import (
     get_my_tool_rules,
     update_my_tool_rules,
 )
+from tests.support.bound_org import bound_like_auth
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService, route_request
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from fastapi import Response
 
 _ORG = "/services/mcp/instances/inst-1"
 _PERSONAL = "/services/mcp/user-instances/org-1/user-1/inst-p"
@@ -27,6 +35,24 @@ def _store() -> FakeConfigService:
         _ORG: {**base, "_id": "inst-1", "createdBy": "admin-1"},
         _PERSONAL: {**base, "_id": "inst-p", "createdBy": "user-1", "scope": "personal"},
     })
+
+
+async def _put_my_rules(store: FakeConfigService, instance_id: str, body: dict[str, Any]) -> httpx.Response:
+    """The save as a client sends it, so FastAPI validates the body."""
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def authenticate(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        request.state.user = {"userId": "user-1", "orgId": "org-1"}
+        with bound_like_auth(request.state.user):
+            return await call_next(request)
+
+    app.include_router(mcp_servers.router)
+    app.state.config_service = store
+    app.state.mcp_registry = MagicMock()
+    with patch("app.agents.mcp.service.is_mcp_enabled", new=AsyncMock(return_value=True)):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+            return await client.put(f"/api/v1/mcp-servers/instances/{instance_id}/my-tool-rules", json=body)
 
 
 class TestValidation:
@@ -43,6 +69,25 @@ class TestMyRules:
             await update_my_tool_rules(route_request(store, user_id="user-1"), instance_id, ToolRulesBody(tools={"create_issue": "allow"}))
             assert await get_my_tool_rules(route_request(store, user_id="user-1"), instance_id) == {"tools": {"create_issue": "allow"}}
         assert "/services/mcp/user-tool-rules/user-1/inst-1" in store.data
+
+    @pytest.mark.parametrize("body", [{}, {"tools": None}, {"rules": {"create_issue": "allow"}}])
+    async def test_a_save_without_tools_is_refused_and_keeps_the_rules(self, body: dict[str, Any]) -> None:
+        store = _store()
+        await update_my_tool_rules(route_request(store, user_id="user-1"), "inst-1", ToolRulesBody(tools={"delete_issue": "block"}))
+
+        answer = await _put_my_rules(store, "inst-1", body)
+
+        assert answer.status_code == 422
+        assert await get_my_tool_rules(route_request(store, user_id="user-1"), "inst-1") == {"tools": {"delete_issue": "block"}}
+
+    async def test_an_empty_tools_clears_the_rules(self) -> None:
+        store = _store()
+        await update_my_tool_rules(route_request(store, user_id="user-1"), "inst-1", ToolRulesBody(tools={"delete_issue": "block"}))
+
+        answer = await _put_my_rules(store, "inst-1", {"tools": {}})
+
+        assert answer.status_code == 200
+        assert await get_my_tool_rules(route_request(store, user_id="user-1"), "inst-1") == {"tools": {}}
 
     async def test_theirs_are_nobody_elses(self) -> None:
         store = _store()

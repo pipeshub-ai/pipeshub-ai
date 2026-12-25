@@ -83,7 +83,7 @@ services:
     environment:
       - DOC_STORE=postgres
       - PG_POOLER=pgbouncer_txn
-      - PG_NODE_URL=postgresql://pipeshub_node_login:${PG_NODE_PASSWORD}@pgbouncer:6432/${PG_DATABASE}
-      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD}@pgbouncer:6432/${PG_DATABASE}
+      - PG_NODE_URL=postgresql://pipeshub_node_login:${PG_NODE_PASSWORD}@pgbouncer:6432/${PG_DATABASE}?sslmode=disable
+      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD}@pgbouncer:6432/${PG_DATABASE}?sslmode=disable
       # LISTEN cannot go through a transaction pooler: one direct connection per process.
-      - PG_LISTEN_URL=postgresql://pipeshub_node_login:${PG_NODE_PASSWORD}@postgres:5432/${PG_DATABASE}
+      - PG_LISTEN_URL=postgresql://pipeshub_node_login:${PG_NODE_PASSWORD}@postgres:5432/${PG_DATABASE}?sslmode=disable

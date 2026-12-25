@@ -82,7 +82,8 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
               LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
               LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
-              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN PIPESHUB_REQUIRE_HEALTHY; do
+              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN PIPESHUB_REQUIRE_HEALTHY \
+              PIPESHUB_SETUP_TOKEN; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -181,7 +182,71 @@ _unquote() {
 # The repository this run was given, before the saved one fills in for it (apply_requested_image_repo).
 _ASKED_IMAGE="${PIPESHUB_IMAGE:-}"
 PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
-PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_unquote "$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)")}"
+# The files a run is given are added to the saved ones, never put in their place: a later run names only what it adds
+# (HTTPS on an install with its own databases), and leaving a saved file out would bring back the bundled store it
+# replaced. A list that names every saved file is taken in its own order. --replace-overrides takes the given list as it
+# is, and saves it, to drop a file on purpose.
+# One name per file, however its path is written.
+override_key() { # args: path -> absolute, symlinked directories resolved
+  local f="$1" d
+  [[ "$f" == /* ]] || f="$(pwd)/${f#./}"
+  if d="$(cd "$(dirname "$f")" 2>/dev/null && pwd -P)"; then f="${d}/$(basename "$f")"; fi
+  printf '%s' "$f"
+}
+# A colon-separated list as one line per file: "key<newline>"; empty entries skipped.
+override_keys() { # args: list
+  local f
+  local -a list=()
+  IFS=':' read -r -a list <<< "$1"
+  for f in ${list[@]+"${list[@]}"}; do [[ -z "$f" ]] || printf '%s\n' "$(override_key "$f")"; done
+}
+# The saved files the given list does not name, space-separated.
+saved_overrides_not_given() { # args: saved given
+  local f out="" given
+  local -a list=()
+  given="$(override_keys "$2")"
+  IFS=':' read -r -a list <<< "$1"
+  for f in ${list[@]+"${list[@]}"}; do
+    [[ -z "$f" ]] || grep -qxF -- "$(override_key "$f")" <<< "$given" || out="${out:+${out} }${f}"
+  done
+  printf '%s' "$out"
+}
+merge_compose_overrides() { # args: saved given -> the colon-separated list this run uses
+  local saved="$1" given="$2" all out="" f key seen base
+  local -a list=()
+  [[ -n "$given" ]] || { printf '%s' "$saved"; return 0; }
+  if [[ -z "$(saved_overrides_not_given "$saved" "$given")" ]]; then all="$given"; else all="${saved}:${given}"; fi
+  base="$(override_key docker-compose.yml)"
+  seen="$base"
+  IFS=':' read -r -a list <<< "$all"
+  for f in ${list[@]+"${list[@]}"}; do
+    [[ -n "$f" ]] || continue
+    key="$(override_key "$f")"
+    grep -qxF -- "$key" <<< "$seen" && continue
+    seen="${seen}"$'\n'"${key}"
+    out="${out:+${out}:}${f#./}"
+  done
+  printf '%s' "$out"
+}
+# Read ahead of the option loop, which runs after the file list is built.
+REPLACE_OVERRIDES=false; _STOP_ONLY=false
+for _arg in "$@"; do
+  case "$_arg" in --replace-overrides) REPLACE_OVERRIDES=true ;; --stop) _STOP_ONLY=true ;; esac
+done
+_saved_overrides="$(_unquote "$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)")"
+if $REPLACE_OVERRIDES; then
+  [[ -n "${PIPESHUB_COMPOSE_OVERRIDES+set}" ]] \
+    || die "--replace-overrides saves a new list in place of the one in .env: give it in PIPESHUB_COMPOSE_OVERRIDES (empty for no extra files)."
+else
+  if [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]]; then
+    _added="$(saved_overrides_not_given "$_saved_overrides" "$PIPESHUB_COMPOSE_OVERRIDES")"
+    if [[ -n "$_added" ]]; then
+      warn "Added from .env: ${_added}. To use only the files you named, and save that list, add --replace-overrides."
+      warn "To drop one file, edit the PIPESHUB_COMPOSE_OVERRIDES line of ${ENV_FILE}."
+    fi
+  fi
+  PIPESHUB_COMPOSE_OVERRIDES="$(merge_compose_overrides "$_saved_overrides" "${PIPESHUB_COMPOSE_OVERRIDES:-}")"
+fi
 # The PostgreSQL metrics exporters start wherever PostgreSQL runs; off, saved in .env, keeps them off on later runs. A name of its
 # own because sourcing .env below would put the saved value back over an exported PIPESHUB_PG_METRICS.
 PG_METRICS_CHOICE="${PIPESHUB_PG_METRICS:-$(_unquote "$(_saved_env_val PIPESHUB_PG_METRICS)")}"
@@ -205,7 +270,12 @@ if [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]]; then
   IFS=':' read -r -a _compose_overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"
   for _override in "${_compose_overrides[@]}"; do
     [[ -n "$_override" ]] || continue
-    [[ -f "$_override" ]] || die "PIPESHUB_COMPOSE_OVERRIDES: $_override not found"
+    if [[ ! -f "$_override" ]]; then
+      # Stopping needs no file of the stack: `down --remove-orphans` removes its containers and keeps every volume.
+      $_STOP_ONLY || die "PIPESHUB_COMPOSE_OVERRIDES: $_override not found. If it is no longer used, remove it from the PIPESHUB_COMPOSE_OVERRIDES line of ${ENV_FILE}."
+      warn "PIPESHUB_COMPOSE_OVERRIDES: $_override not found; stopping without it."
+      continue
+    fi
     BASE_COMPOSE_FILES+=(-f "$_override")
   done
 fi
@@ -241,6 +311,7 @@ FLAG_BUILD=false
 FLAG_NO_PULL=false
 OFFLINE_BUNDLE="${PIPESHUB_OFFLINE_BUNDLE:-}"
 FLAG_ROTATE_SIGNING_SECRETS=false
+FLAG_STORE_USERS=false
 FLAG_REMOVE_CA_CERTS=false
 FLAG_SKIP_GVISOR=false
 FLAG_INSTALL_GVISOR=false
@@ -291,6 +362,11 @@ Options:
                        OAuth access token stops working. Requires an
                        existing .env. Combine with --upgrade to rotate during
                        an image refresh. Pass --yes to skip the confirm prompt.
+      --store-users    Give the app its own MongoDB and ArangoDB logins (no administrator rights), and
+                       add the logins a move to PostgreSQL uses apart from it (an ArangoDB fencer, a
+                       Neo4j migrator). A new install has them; an existing one keeps the app on the
+                       administrator's login until this is passed (with --upgrade). Writes the
+                       passwords to .env; the *-users services create the logins at the next start
       --ca-cert FILE   Trust an internal CA (PEM or DER) for outbound HTTPS, e.g.
                        to a self-hosted wiki. Repeat for several CAs (root and
                        intermediates). Replaces any CAs set by an earlier run
@@ -348,6 +424,9 @@ Options:
       --uninstall      Stop and remove ALL data volumes (irreversible)
       --delete-postgres  With --uninstall: also delete the PostgreSQL data volume. Without it, --yes keeps that volume, with the
                        files, settings and search index its data needs, and an interactive run asks.
+      --replace-overrides
+                       Take PIPESHUB_COMPOSE_OVERRIDES as the whole list of extra files and save it, instead of adding it to
+                       the list in .env (empty for none). With an install, --upgrade or --reconfigure
   -h, --help           Show this help
 
 Environment overrides (bypass prompts in CI):
@@ -365,7 +444,9 @@ Environment overrides (bypass prompts in CI):
   PIPESHUB_SANDBOX_IMAGE code sandbox image, a full reference (default: pipeshubai/pipeshub-sandbox:<tag>;
                          a prebuilt install writes it to .env as SANDBOX_DOCKER_IMAGE)
   PIPESHUB_COMPOSE_OVERRIDES  extra compose files, colon-separated, layered over docker-compose.yml
-                         (relative paths start in this directory; saved in .env with PIPESHUB_IMAGE)
+                         (relative paths start in this directory; saved in .env with PIPESHUB_IMAGE).
+                         Files named here are added to the saved ones; remove one by editing .env,
+                         or give the whole list with --replace-overrides
   PIPESHUB_ENV_EXTRA     file whose lines are appended to a newly written .env (no keys the
                          installer writes itself; relative paths start in this directory)
   PIPESHUB_PUBLIC_URL    public HTTPS URL (e.g. https://pipeshub.yourdomain.com)
@@ -403,6 +484,7 @@ while [[ $# -gt 0 ]]; do
     --reconfigure)       FLAG_RECONFIGURE=true ;;
     --upgrade)           FLAG_UPGRADE=true ;;
     --rotate-signing-secrets) FLAG_ROTATE_SIGNING_SECRETS=true ;;
+    --store-users)       FLAG_STORE_USERS=true ;;
     --skip-gvisor)       FLAG_SKIP_GVISOR=true ;;
     --install-gvisor)    FLAG_INSTALL_GVISOR=true ;;
     --enable-engines)    FLAG_ENABLE_ENGINES=true ;;
@@ -422,6 +504,7 @@ while [[ $# -gt 0 ]]; do
     --ca-cert)           [[ $# -lt 2 ]] && die "--ca-cert requires a FILE argument (e.g. --ca-cert ./internal-ca.pem)"; CLI_CA_CERTS+=("$2"); shift ;;
     --remove-ca-certs)   FLAG_REMOVE_CA_CERTS=true ;;
     --delete-postgres)   FLAG_DELETE_POSTGRES=true ;;
+    --replace-overrides) ;;  # read before the file list is built
     -h|--help)           usage; exit 0 ;;
     *) die "Unknown option: $1. Use --help for usage." ;;
   esac
@@ -439,6 +522,13 @@ if [[ -n "$OFFLINE_BUNDLE" ]]; then
   # The tag the bundle's images carry; the signature over this line is checked before anything is loaded.
   if [[ -z "$CLI_VERSION" && -z "${PIPESHUB_VERSION:-}" && -f "$OFFLINE_BUNDLE" ]]; then
     CLI_VERSION="$(sed -n 's/^version \([A-Za-z0-9._-]*\)$/\1/p' "$OFFLINE_BUNDLE" | sed -n 1p)"
+  fi
+fi
+
+if $REPLACE_OVERRIDES; then
+  if $FLAG_STOP || $FLAG_UNINSTALL || $FLAG_DOCTOR || $FLAG_ADD_CLAUDE_CODE \
+      || { { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } && [[ -f "$ENV_FILE" ]] && ! $FLAG_UPGRADE && ! $FLAG_RECONFIGURE; }; then
+    die "--replace-overrides saves a new list of files, so it goes with a run that starts the stack (install, --upgrade or --reconfigure)."
   fi
 fi
 
@@ -538,6 +628,56 @@ heal_regenerable_credentials() {
     info "Generated ${key} in ${ENV_FILE} (SEC-D-06, ADR-KEY-02)."
   done
 }
+
+# The stores' own logins (mongodb-users, arango-users and neo4j-users in docker-compose.yml): the app's, with no administrator
+# rights, and the ArangoDB fencer's and Neo4j migrator's that a move to PostgreSQL uses apart from it. A store whose volume is not
+# created yet gets them; an existing one only when asked (--store-users), so an upgrade keeps the app on the administrator's login
+# it ran with. A saved value is always kept, in the form .env holds it (quotes too). Sets the variables; prints nothing.
+# A saved login value in a form `. .env` and Compose read alike: the installer exports what it sources, and Compose prefers that
+# to its own reading of .env. A single-quoted value, and a variable reference (braced or not) unquoted or in double quotes, stay as
+# written (both read them alike); any other goes through sourceable_env_value, which single-quotes a ~ that Bash would expand
+# and Compose would not. Dies, naming the key and never the value, on one no form keeps ($$, $(...), a backslash, a comment).
+store_user_saved() { # args: key -> the saved value in that form, "" when unset
+  local v r re='^([A-Za-z0-9_.:/@%+=,-]|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*)*$'
+  v="$(existing_or_new "$1" "")"
+  if [[ ${#v} -ge 2 && "$v" == \'*\' && "${v:1:${#v}-2}" != *[\'\\]* ]]; then printf '%s' "$v"; return 0; fi
+  if [[ "$v" == *\$* ]]; then
+    r="$v"; [[ ${#r} -lt 2 || "$r" != \"*\" ]] || r="${r:1:${#r}-2}"
+    if [[ "$r" =~ $re ]]; then printf '%s' "$v"; return 0; fi
+  elif r="$(sourceable_env_value "$v")"; then
+    printf '%s' "$r"; return 0
+  fi
+  die "${1} in ${ENV_FILE} would be read one way by this installer and another by Compose. Write it in single quotes, or with only letters, digits, . _ : / @ % + = , - and variable references, then run again."
+}
+store_user_password() { # args: key generate(true|false) -> the saved value; else a new one when asked; else nothing
+  local v
+  v="$(store_user_saved "$1")" || exit
+  [[ -n "$v" || "$2" != true ]] || v="$(gen_secret 16)"
+  printf '%s' "$v"
+}
+store_user_credentials() { # args: asked(true|false) mongo_password; reads PROJECT_NAME, DATA_STORE
+  local mongo=false arango=false neo4j=false
+  if [[ -n "$(_unquote "$2")" ]]; then   # without it MongoDB checks no login (ensure_mongo_root_user adds one first)
+    mongo="$1"; volume_exists "${PROJECT_NAME}_mongodb_data" || mongo=true
+  fi
+  case "${DATA_STORE:-}" in
+    arangodb) arango="$1"; volume_exists "${PROJECT_NAME}_arango_data" || arango=true ;;
+    neo4j) neo4j="$1"; volume_exists "${PROJECT_NAME}_neo4j_data" || neo4j=true ;;
+  esac
+  MONGO_APP_PASSWORD="$(store_user_password MONGO_APP_PASSWORD "$mongo")"
+  ARANGO_APP_PASSWORD="$(store_user_password ARANGO_APP_PASSWORD "$arango")"
+  ARANGO_FENCER_PASSWORD="$(store_user_password ARANGO_FENCER_PASSWORD "$arango")"
+  NEO4J_MIGRATOR_PASSWORD="$(store_user_password NEO4J_MIGRATOR_PASSWORD "$neo4j")"
+  # A password saved without its name (the opt-in Compose file of an earlier release named the user pipeshub_app by default).
+  MONGO_APP_USERNAME="$(store_user_saved MONGO_APP_USERNAME)"
+  [[ -z "$MONGO_APP_PASSWORD" || -n "$MONGO_APP_USERNAME" ]] || MONGO_APP_USERNAME=pipeshub_app
+  ARANGO_APP_USERNAME="$(store_user_saved ARANGO_APP_USERNAME)"
+  [[ -z "$ARANGO_APP_PASSWORD" || -n "$ARANGO_APP_USERNAME" ]] || ARANGO_APP_USERNAME=pipeshub_app
+}
+# Saved in this order, each password before its name: a save cut short leaves at most a password without its name, which the
+# next run names (above), never a name without its password, which mongodb-users and arango-users refuse to start on.
+STORE_USER_ENV_KEYS=(MONGO_APP_PASSWORD MONGO_APP_USERNAME ARANGO_APP_PASSWORD ARANGO_APP_USERNAME ARANGO_FENCER_PASSWORD
+                     NEO4J_MIGRATOR_PASSWORD)
 
 # SEC-D-08: the host address the app port is published on. Docker's published ports bypass ufw and firewalld, so
 # keeping the app on this machine has to be the bind address. An explicit choice wins; otherwise a public URL means other
@@ -1111,6 +1251,64 @@ print(host)
 ENV_STORABLE_HINT="it holds a character that cannot be saved in .env as written (only letters, digits and . _ : / ? = % + , @ [ ] - are read the same by this installer and by Compose)"
 env_value_storable() { local re='^[][A-Za-z0-9._:/?=%+,@-]*$'; [[ "$1" =~ $re ]]; }
 
+# Creating the first organisation needs this token, so nobody else can claim a new instance. `ensure` saves one in
+# .env before the app starts (an exported PIPESHUB_SETUP_TOKEN wins over a new one) and refuses one the app would
+# refuse; `show` prints it at the end while there is no organisation yet. The app trims the value, so it is trimmed here.
+# Taken now: sourcing .env later overwrites the exported value with the file's, blank line included.
+SETUP_TOKEN_EXPORTED="${PIPESHUB_SETUP_TOKEN:-}"
+# A token without the bytes 0x09 to 0x0D and 0x20 at its ends: what the app, the chart and bootstrap-first-run.sh
+# strip, and nothing else, whatever the locale.
+setup_token_strip() { # args: token
+  local LC_ALL=C value="$1" blank=$' \t\n\v\f\r'
+  value="${value#"${value%%[!$blank]*}"}"
+  printf '%s' "${value%"${value##*[!$blank]}"}"
+}
+# Why a stripped token is not one (16 to 256 printable ASCII characters, as the app has it); empty if it is.
+setup_token_fault() { # args: token
+  local LC_ALL=C other='[! -~]'
+  if [[ "$1" == *[[:cntrl:]]* ]]; then
+    echo "holds a control character (a tab or line break, for example), which a setup token may not"
+  elif [[ "$1" == *$other* ]]; then
+    echo "holds a character outside ASCII (an accented letter, a non-breaking space or a byte order mark, for example), which a setup token may not"
+  elif (( ${#1} < 16 )); then
+    echo "is shorter than 16 characters"
+  elif (( ${#1} > 256 )); then
+    echo "is longer than 256 characters"
+  fi
+}
+setup_token() { # args: ensure|show
+  local value saved answer fault exported
+  saved="$(setup_token_strip "$(env_unquoted PIPESHUB_SETUP_TOKEN)")"
+  if [[ "$1" == ensure ]]; then
+    value="${saved:-${SETUP_TOKEN_EXPORTED:-${PIPESHUB_SETUP_TOKEN:-}}}"
+    value="$(setup_token_strip "$value")"
+    [[ -n "$value" ]] || value="$(gen_secret 16)"
+    fault="$(setup_token_fault "$value")"
+    [[ -z "$fault" ]] \
+      || die "PIPESHUB_SETUP_TOKEN${saved:+ in ${ENV_FILE}} ${fault}. Set another (openssl rand -hex 16), or unset it and leave the .env line empty to have one generated."
+    if [[ -n "$saved" ]]; then
+      exported="$(setup_token_strip "${SETUP_TOKEN_EXPORTED:-}")"
+      [[ -z "$exported" || "$exported" == "$saved" ]] \
+        || info "An exported PIPESHUB_SETUP_TOKEN is ignored: the one saved in ${ENV_FILE} is kept (edit that line to change it)."
+      return 0
+    fi
+    env_value_storable "$value" || die "PIPESHUB_SETUP_TOKEN: ${ENV_STORABLE_HINT}"
+    persist_env_var PIPESHUB_SETUP_TOKEN "$value"
+    return 0
+  fi
+  [[ -n "$saved" ]] || return 0
+  # Only an instance that answers that it has an organisation is known not to need it.
+  # Read into a variable first: a pipe into `grep -q` can fail under pipefail although the answer matched.
+  answer="$(compose_app_exec curl -sf http://localhost:3000/api/v1/org/exists 2>/dev/null)" || answer=""
+  if [[ "$answer" == *'"exists":true'* ]]; then
+    return 0
+  fi
+  printf "\n  ${BOLD}Setup token${RESET} (asked for when you create the first account)\n"
+  printf "  ${DIM}%s${RESET}\n" "$(printf '─%.0s' {1..53})"
+  printf "  %s\n" "$saved"
+  printf "  ${DIM}Also saved as PIPESHUB_SETUP_TOKEN in %s${RESET}\n" "$ENV_FILE"
+}
+
 # The bundled server's key file, as Compose mounts it: LOCAL_LLM_API_KEY_FILE, read from this directory (the project's)
 # when relative.
 local_llm_key_file() {
@@ -1132,6 +1330,14 @@ ai_mode_uses_bundled_server() {
 # docker-compose.postgres-only.yml removes the sandbox broker (it reads its component document from Redis or etcd): code runs
 # go through the Docker API proxy (SANDBOX_MODE=docker), hardened or not.
 pg_only_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]]; }
+
+# Overrides under which the sandbox broker cannot run: PostgreSQL alone (above), and an external Redis, which the
+# broker's egress proxy has no route to and whose bundled service it starts after. Code then stays on SANDBOX_MODE=docker.
+no_broker_override() { pg_only_override || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.external-redis.yml* ]]; }
+
+# A store on the operator's own server (docker-compose.external-<store>.yml): the bundled one does not run, so none of
+# the installer's maintenance of it, even with its old volume still there.
+external_store_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *"docker-compose.external-$1.yml"* ]]; } # args: store
 
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
 # postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both. The backup
@@ -1363,7 +1569,7 @@ manual_prefetch_command() { # the fetch an operator runs by hand, through the im
 }
 
 prefetch_private_models() {
-  local mode rc=0 new_install=false fetch="cd /app/python && python -m app.ai_mode.prefetch"
+  local mode rc=0 new_install=false checked="" fetch="cd /app/python && python -m app.ai_mode.prefetch"
   [[ "${_ai_mode_env_existed:-true}" != false ]] || new_install=true
   # The service's own entrypoint starts the app whatever the command: the image's runs the command given, after it
   # hands the model volume to the app user and drops to that user.
@@ -1372,10 +1578,18 @@ prefetch_private_models() {
     -e "PIPESHUB_PREFETCH_NEW_INSTALL=${new_install}" pipeshub-ai sh -c)
   mode="$(ai_mode_floor)"
   [[ -n "$mode" && "$mode" != cloud ]] || return 0
-  "${run[@]}" "$fetch --check" >/dev/null 2>&1 || rc=$?
+  # Kept for the failure message: the check also loads Docling's PDF models and names a damaged directory.
+  checked="$("${run[@]}" "$fetch --check" 2>&1 >/dev/null)" || rc=$?
   if [[ "$rc" == 0 ]]; then
     success "AI mode ${mode}: its models are already in the model volume"
     return 0
+  fi
+  # Exit 3: Docling's PDF models are where Docling reads them but do not load, and a fetch cannot change that (the
+  # operator's DOCLING_ARTIFACTS_PATH, or a load that ran out of memory or did not finish): say so now, fetch nothing.
+  if [[ "$rc" == 3 ]]; then
+    [[ -z "$checked" ]] || printf '%s\n' "$checked" >&2
+    die "AI mode ${mode}: Docling's PDF models do not load, and fetching the models would not change that; the stack was not started.
+  Fix what the message above names, then re-run install.sh."
   fi
   if [[ "$rc" != 2 ]]; then
     info "AI mode ${mode}: fetching its models into the model volume (about 3 to 5 GB, once)..."
@@ -1390,6 +1604,7 @@ prefetch_private_models() {
     warn "AI mode ${mode}: the pinned models are in the model volume, but the saved embedding model was not checked: the settings store is not running. If the app then logs ai_mode.model_missing, run the command it names."
     return 0
   fi
+  [[ -z "$checked" ]] || printf '%s\n' "$checked" >&2
   die "Could not fetch the AI mode's models (this needs a route to huggingface.co); the stack was not started.
   Where huggingface.co is reachable, re-run install.sh, or run:
     $(manual_prefetch_command)
@@ -2067,6 +2282,9 @@ STATEFUL_SERVICES=(mongodb redis postgres qdrant neo4j arango etcd)
 
 # Why this install cannot run coding engines, or nothing when it can.
 engines_unsupported_reason() { # args: capabilities harness_switch(true|false) deploy_type sandbox_mode("__unset__" when absent)
+  if no_broker_override; then
+    echo "coding engines need the sandbox broker, which cannot run with an external Redis or on PostgreSQL alone (PIPESHUB_COMPOSE_OVERRIDES)"; return
+  fi
   if ! image_can sandbox-broker "$1" || ! image_can agent-harness "$1"; then
     echo "this app version has no coding engines; upgrade first (./install.sh --upgrade)"; return
   fi
@@ -3570,7 +3788,7 @@ fi
 # Every profile of the Compose files: --stop and --uninstall enable them all, or a service of a profile left out (the
 # bundled model server, the sandbox broker, web search) keeps running and holding its memory, since Compose skips a
 # disabled profile's services in `down` and in orphan removal. installer_test.sh checks it against the files.
-ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai,otel"
+ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,pg-restore-copy,search-searxng,fetch-crawl4ai,local-ai,otel,bundled-mongodb,bundled-neo4j,bundled-qdrant,bundled-redis"
 
 # The one-click upgrade's host helper (scripts/pipeshub-updater.sh): it runs ./install.sh --upgrade when an admin
 # asks from the update notice. Set up after a healthy start; taken away when UPDATE_CHECK or PIPESHUB_UPDATE_HELPER
@@ -3983,10 +4201,11 @@ apply_requested_image_repo() {
   export_requested_image_source
 }
 
-# PIPESHUB_COMPOSE_OVERRIDES given to a run that reuses a .env without it: saved, or the next run without the variable
-# would plan other stores. A value already in .env is left as it is.
+# Files given to a run that reuses .env are saved with the ones it has (merge_compose_overrides), or the next run without
+# the variable would plan other stores, or drop HTTPS.
 apply_requested_overrides() { # args: the value this run was started with
-  [[ -n "$1" && -z "$(env_unquoted PIPESHUB_COMPOSE_OVERRIDES)" ]] || return 0
+  [[ -n "$1" ]] || $REPLACE_OVERRIDES || return 0
+  [[ "$1" != "$(env_unquoted PIPESHUB_COMPOSE_OVERRIDES)" ]] || return 0
   env_line_value PIPESHUB_COMPOSE_OVERRIDES "$1" >/dev/null || exit 1
   _REQUESTED_SOURCE_VARS+=("PIPESHUB_COMPOSE_OVERRIDES=$1")
   export_requested_image_source
@@ -4484,10 +4703,10 @@ if ! ${SKIP_WIZARD:-false}; then
   else
     # Hardened, a fresh install with the harness, or the harness asked for: the broker. Otherwise (an existing .env
     # under the compatibility profile) docker, as the release it comes from ran code.
-    if pg_only_override && [[ "$SANDBOX_MODE" == broker ]]; then SANDBOX_MODE=docker; fi
+    if no_broker_override && [[ "$SANDBOX_MODE" == broker ]]; then SANDBOX_MODE=docker; fi
     case "$SANDBOX_MODE" in
       broker|docker|e2b|local) ;;
-      *) if pg_only_override || ! image_can sandbox-broker "$(app_image_capabilities)"; then SANDBOX_MODE=docker
+      *) if no_broker_override || ! image_can sandbox-broker "$(app_image_capabilities)"; then SANDBOX_MODE=docker
          elif [[ "$PIPESHUB_HARDENED" == true || "$(agent_harness_requested)" == true ]] \
            || [[ "$AGENT_HARNESS_WORKER_ENABLED" == true && "$_env_existed" != true ]]; then SANDBOX_MODE=broker
          else SANDBOX_MODE=docker; fi ;;
@@ -4726,6 +4945,7 @@ if ! ${SKIP_WIZARD:-false}; then
   else
     NEO4J_PASSWORD="$(get_existing_val NEO4J_PASSWORD "$(gen_secret 16)")";  ARANGO_PASSWORD=""
   fi
+  store_user_credentials "$FLAG_STORE_USERS" "$MONGO_PASSWORD"
 
   success "Secrets ready (existing values preserved; new ones generated for any that were missing)."
 
@@ -4851,10 +5071,17 @@ DATA_STORE=${DATA_STORE}
 ARANGO_DB_NAME=es
 ARANGO_USERNAME=root
 ARANGO_PASSWORD=${ARANGO_PASSWORD}
+# The app's own login (no access to _system) and the fencer a move to PostgreSQL uses; arango-users creates both. Empty: the app
+# signs in as root (an install from before them; ./install.sh --upgrade --store-users sets them).
+ARANGO_APP_USERNAME=${ARANGO_APP_USERNAME}
+ARANGO_APP_PASSWORD=${ARANGO_APP_PASSWORD}
+ARANGO_FENCER_PASSWORD=${ARANGO_FENCER_PASSWORD}
 
 # Neo4j (active when DATA_STORE=neo4j)
 NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=${NEO4J_PASSWORD}
+# A login apart from the app's, for a move to PostgreSQL (neo4j-users creates pipeshub_migrator).
+NEO4J_MIGRATOR_PASSWORD=${NEO4J_MIGRATOR_PASSWORD}
 NEO4J_DATABASE=neo4j
 # Neo4j memory. The heap, page cache and transaction memory are derived from NEO4J_MEMORY_LIMIT when
 # Neo4j starts (at least 3977M). Set one of the three below only to pin it; the rest is derived from what
@@ -4905,6 +5132,10 @@ $(optional_env_line PG_SHM "$PG_SHM" "1g")
 # ── MongoDB ──────────────────────────────────────────────────────────────────
 MONGO_USERNAME=${MONGO_USERNAME}
 MONGO_PASSWORD=${MONGO_PASSWORD}
+# The app's own login, readWrite on its database only; mongodb-users creates it. Empty: the app signs in as the administrator
+# above (an install from before it; ./install.sh --upgrade --store-users sets it).
+MONGO_APP_USERNAME=${MONGO_APP_USERNAME}
+MONGO_APP_PASSWORD=${MONGO_APP_PASSWORD}
 # If MongoDB crash-loops with a segfault (exit 139) on a newer host kernel, try
 # the rseq tunable first so the supported MongoDB version can stay pinned.
 $(optional_env_line MONGO_GLIBC_TUNABLES "$MONGO_GLIBC_TUNABLES" "glibc.pthread.rseq=1")
@@ -5057,7 +5288,8 @@ ENVFILE
       ! grep -qE "^${_old_key}=" <<<"$_new_lines" && ! grep -qE "^# ${_old_key}=" "$ENV_FILE" || continue
       # A name this shell already holds (PATH, UID, the installer's own FLAG_* and settings, ...): the summary sources
       # the new .env, so the old value would replace the installer's, or stop it for a readonly name.
-      if declare -p "$_old_key" >/dev/null 2>&1; then
+      # Not the setup token: the saved one wins over an exported one (setup_token), so it is carried whatever the shell holds.
+      if [[ "$_old_key" != PIPESHUB_SETUP_TOKEN ]] && declare -p "$_old_key" >/dev/null 2>&1; then
         warn "${_old_key} was not carried over to the new .env (the installer uses that name itself); copy it from $(basename "$_backup") by hand if you need it."
         continue
       fi
@@ -5104,6 +5336,7 @@ fi
 
 # Keep .env and -p in sync so later --stop / --uninstall only tear down this copy.
 persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
+setup_token ensure
 # A .env written before the metrics login existed (reused, or --upgrade) gets its password once: the exported one, if any, as
 # pg-roles.sh may have created the role with it; else a new one. A value already in .env is kept. Single-quoted, as in the writer
 # above: bash, which reads .env back, expands a leading ~ (an allowed character), and Compose reads quotes as literal.
@@ -5254,19 +5487,39 @@ case "${DATA_STORE:-}" in
     ;;
 esac
 
+# After the DATA_STORE repair above, which picks the graph store whose logins these are.
+if ${SKIP_WIZARD:-false}; then
+  store_user_credentials "$FLAG_STORE_USERS" "$(env_unquoted MONGO_PASSWORD)"
+  _added=""
+  for _k in "${STORE_USER_ENV_KEYS[@]}"; do
+    _saved="$(get_existing_val "$_k" "")"
+    [[ -n "${!_k}" && "$_saved" != "${!_k}" ]] || continue
+    persist_env_var "$_k" "${!_k}"
+    [[ "$_k" != *_PASSWORD || -n "$(_unquote "$_saved")" ]] || _added+=" $_k"   # a saved one put in quotes is not new
+  done
+  # .env keeps the saved form; Compose prefers the exported value to --env-file's, so it gets the one Compose would read from
+  # .env, as sourcing .env gives it: quotes removed, a variable reference expanded unquoted and in double quotes, none in single.
+  for _k in "${STORE_USER_ENV_KEYS[@]}"; do
+    printf -v "$_k" '%s' "$(set -a; . "$ENV_FILE" >/dev/null; printf '%s' "${!_k}")"; export "${_k?}"
+  done
+  [[ -z "$_added" ]] || info "Generated${_added} in ${ENV_FILE}: the stores' own logins are written at this start."
+  [[ -n "$MONGO_APP_PASSWORD" || -n "${MONGO_URI:-}" ]] || \
+    info "The app signs in to its stores as their administrator; ./install.sh --upgrade --store-users gives it logins of its own."
+fi
+
 # Code execution (D1): an .env from before the sandbox broker has no
 # SANDBOX_MODE, which then meant docker with the socket in the app container.
 # The harness switch's default does not move an install: only this run's request does (agent_harness_requested).
 APP_IMAGE_CAPABILITIES="$(app_image_capabilities)"
 _image_runs_broker=false
 image_can sandbox-broker "$APP_IMAGE_CAPABILITIES" && _image_runs_broker=true
-if pg_only_override; then
+if no_broker_override; then
   _image_runs_broker=false
   if [[ "${SANDBOX_MODE-__unset__}" == broker ]]; then SANDBOX_MODE=docker; fi
 fi
 SANDBOX_PLAN="$(sandbox_plan "${DEPLOY_TYPE:-}" "${SANDBOX_MODE-__unset__}" "${PIPESHUB_HARDENED:-false}" \
   "$(agent_harness_requested)" "$_image_runs_broker")"
-if [[ "$_image_runs_broker" != true ]] && ! pg_only_override; then
+if [[ "$_image_runs_broker" != true ]] && ! no_broker_override; then
   case "${SANDBOX_MODE-__unset__}" in
     broker) warn "${APP_IMAGE_REPO}:${IMAGE_TAG:-latest} cannot run the sandbox broker that SANDBOX_MODE=broker names: code execution will not work until the image is upgraded." ;;
     *) [[ "$SANDBOX_PLAN" == docker ]] && info "${APP_IMAGE_REPO}:${IMAGE_TAG:-latest} predates the sandbox broker: code execution stays on SANDBOX_MODE=docker." ;;
@@ -5296,6 +5549,13 @@ case "$SANDBOX_PLAN" in
   docker|migrate) sync_docker_proxy_app_token docker ;;
   broker|disabled) sync_docker_proxy_app_token "${SANDBOX_MODE:-}" ;;
 esac
+
+# No broker, no engines (engines_unsupported_reason): an install moved onto such files stops saying they are on.
+if no_broker_override && engines_on_at_restart; then
+  engines_set_env HARNESS_ENGINE_RUNS false
+  engines_set_env PIPESHUB_ENGINES off
+  warn "Coding engines are off: they need the sandbox broker, which cannot run with these Compose files."
+fi
 
 # --upgrade --disable-engines; --enable-engines writes its keys once the engine images are ready (launch below), and an
 # upgrade without either writes nothing here.
@@ -5774,6 +6034,17 @@ mongo_counts_js() {
 JS
 }
 
+# The app's own MongoDB login once MongoDB gets its root user at launch (ensure_mongo_root_user): store_user_credentials gives
+# MongoDB none without MONGO_PASSWORD, so a --store-users run (or a new volume) that only now has one would leave the app on the
+# administrator's login. A saved login is kept. Saved password first, then name (see STORE_USER_ENV_KEYS). args: asked(true|false)
+give_mongo_app_login() {
+  [[ "$1" == true && -z "${MONGO_APP_PASSWORD:-}" ]] || return 0
+  MONGO_APP_PASSWORD="$(gen_secret 16)"; MONGO_APP_USERNAME="${MONGO_APP_USERNAME:-pipeshub_app}"
+  persist_env_var MONGO_APP_PASSWORD "$MONGO_APP_PASSWORD"; persist_env_var MONGO_APP_USERNAME "$MONGO_APP_USERNAME"
+  export MONGO_APP_PASSWORD MONGO_APP_USERNAME
+  info "Generated MONGO_APP_PASSWORD in ${ENV_FILE}: the app signs in to MongoDB with a login of its own from this start."
+}
+
 # R50OFF-FU-2: an install whose MONGO_PASSWORD was empty has no root user, and MongoDB ran without authentication.
 # The replica-set key turns authentication on, which would lock everyone out, so before anything starts MongoDB with a
 # password this creates the root user on the existing volume (through the probe, which runs without --auth) and writes
@@ -5787,7 +6058,7 @@ ensure_mongo_root_user() {
   [[ -z "${MONGO_URI:-}" ]] || return 0
   if ! volume_exists "$volume"; then
     # The hardened MongoDB refuses an empty password; with warn, or on the compatibility profile, it starts without one.
-    if mongo_auth_enforced "${PIPESHUB_HARDENED:-false}"; then generate_mongo_password; fi
+    if mongo_auth_enforced "${PIPESHUB_HARDENED:-false}"; then generate_mongo_password; give_mongo_app_login true; fi
     return 0
   fi
   user="${MONGO_USERNAME:-admin}"
@@ -5830,6 +6101,7 @@ ensure_mongo_root_user() {
   MONGO_PASSWORD="$password"
   persist_env_var MONGO_PASSWORD "$MONGO_PASSWORD"
   success "Created MongoDB's root user '${user}'; its password is MONGO_PASSWORD in ${ENV_FILE}."
+  give_mongo_app_login "${FLAG_STORE_USERS:-false}"
 }
 
 # Converts this project's standalone MongoDB volume to replica set rs0 in place.
@@ -5839,6 +6111,7 @@ migrate_mongo_to_replset() {
   local volume="${PROJECT_NAME}_mongodb_data" id image probe before after missing
   local backup="" do_backup=true reply
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
+  ! external_store_override mongodb || return 0
   volume_exists "$volume" || return 0
 
   id="$(mongo_container_ids | sed -n 1p)"
@@ -6268,6 +6541,8 @@ upgrade_qdrant_storage_locked() {
   local unproven image_ran marker_read marker_now opened_now
   local before after backup="" reply do_backup=true need free differed="" opened baseline pending="" base_from=""
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
+  # An external Qdrant: Compose still names the image of the service it left out.
+  ! external_store_override qdrant || return 0
   # A project without a Qdrant service (docker-compose.postgres-only.yml) has no storage to upgrade; Compose fails there.
   image="$("${compose_cmd[@]}" config --images qdrant 2>/dev/null | sed -n 1p)" || return 0
   [[ -n "$image" ]] || return 0
@@ -6835,11 +7110,12 @@ offline_bundle_trusted_root() { # args: manifest -> the pinned Sigstore trusted 
 verify_offline_bundle_signature() { # args: manifest trusted_root -> 0 when the release's signature verifies
   local manifest="$1" root="$2" key="${PIPESHUB_IMAGE_PUBKEY:-}"
   local -a args=(verify-blob --bundle "${manifest}.sigstore.json" --new-bundle-format --offline)
+  # Also with a key: without it cosign fetches Sigstore's root, and this host may have no network.
+  [[ -z "$root" ]] || args+=(--trusted-root "$root")
   if [[ -n "$key" ]]; then
     args+=(--key "$key")
   else
-    args+=(--trusted-root "$root" --certificate-identity-regexp "$PIPESHUB_SIGNER_IDENTITY"
-      --certificate-oidc-issuer "$PIPESHUB_SIGNER_ISSUER")
+    args+=(--certificate-identity-regexp "$PIPESHUB_SIGNER_IDENTITY" --certificate-oidc-issuer "$PIPESHUB_SIGNER_ISSUER")
   fi
   cosign "${args[@]}" "$manifest" >/dev/null 2>"${_COSIGN_ERR:-/dev/null}"
 }
@@ -6964,6 +7240,50 @@ record_previous_image() {
     || warn "Could not write ${history}; ./rollback.sh will need the version to go back to (${prev})."
 }
 
+# A service this run's files no longer run keeps the container an earlier run started, ports and all: `up` leaves it.
+# The HTTPS proxy goes when its file does, and the sandbox broker's services when the files rule the broker out. A caddy
+# that docker-compose.https.yml did not create is the operator's own and stays, and so do volumes.
+# With "before-start": only those holding a host port this run publishes, which the start would otherwise fail on, on
+# every run. The rest wait for a start that succeeded, so a failed one does not also take HTTPS away.
+RELEASED_NOTE=""
+remove_withdrawn_containers() { # args: [before-start]
+  local services svc ids wanted="" id
+  local -a withdrawn=(caddy)
+  ! no_broker_override || withdrawn+=(sandbox-broker egress-proxy)
+  services="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config --services 2>/dev/null)" \
+    || return 0
+  [[ -n "$services" ]] || return 0
+  if [[ "${1:-}" == before-start ]]; then
+    wanted="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config 2>/dev/null \
+      | sed -n 's/^ *published: "\{0,1\}\([0-9][0-9]*\)"\{0,1\}$/\1/p')" || return 0
+    [[ -n "$wanted" ]] || return 0
+  fi
+  for svc in "${withdrawn[@]}"; do
+    ! grep -qxF -- "$svc" <<<"$services" || continue
+    ids="$(docker ps -a --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+      --filter "label=com.docker.compose.service=${svc}" \
+      --format '{{.ID}} {{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null)" || ids=""
+    [[ "$svc" != caddy ]] || ids="$(sed -n '/docker-compose\.https\.yml/p' <<<"$ids")"
+    ids="$(cut -d' ' -f1 <<<"$ids")"
+    if [[ -n "$wanted" ]]; then
+      ids="$(for id in $ids; do
+        ! docker port "$id" 2>/dev/null | sed 's/.*://' | grep -xF -f <(printf '%s\n' "$wanted") >/dev/null || echo "$id"
+      done)"
+    fi
+    [[ -n "$ids" ]] || continue
+    if [[ -n "$wanted" ]]; then
+      # --build has not built yet: nothing goes for images that do not exist.
+      ! $_USE_BUILD || docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build \
+        || die "Fix the build error above and re-run install.sh. Nothing was removed."
+      RELEASED_NOTE="The ${svc} container was removed before the start, because it held a port this run publishes: HTTPS is off. To get it back, move APP_PORT off 80 and 443 and add docker-compose.https.yml to PIPESHUB_COMPOSE_OVERRIDES."
+      warn "$RELEASED_NOTE"
+    fi
+    # shellcheck disable=SC2086 # one id per line
+    if docker rm -f $ids >/dev/null 2>&1; then info "Removed the ${svc} container: this run's Compose files do not run it."
+    else warn "Could not remove the ${svc} container, which this run's Compose files do not run; remove it with docker rm -f."; fi
+  done
+}
+
 # PIPESHUB_PG_METRICS=off drops the exporters' profile, but Compose leaves the containers of a profile that is off
 # running: this project's own are removed here.
 remove_metrics_exporters_if_off() {
@@ -6989,6 +7309,12 @@ prepare_mongo_for_launch() {
   snapshot_mongo_restarts
   snapshot_restarts
 }
+
+# A value the files require and .env does not have stops every compose call: said once, with Compose's own message,
+# before a pull or a build fails for it and blames the image.
+if ! docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config -q; then
+  die "Compose cannot read this configuration (its message is above). This run pulled and started nothing; a stack that is already running is left as it is."
+fi
 
 if $_USE_BUILD; then
   $FLAG_UPGRADE && info "Rebuilding image from source for tag: ${IMAGE_TAG:-local}..."
@@ -7017,7 +7343,9 @@ if $_USE_BUILD; then
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
   prefetch_private_models --build
   prepare_local_model_server
+  remove_withdrawn_containers before-start
   if ! compose_up_with_mongo_heal "up --build" --build; then
+    [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
     die "Fix the error above and re-run install.sh."
   fi
 else
@@ -7087,12 +7415,15 @@ else
   prefetch_private_models
   info "Starting containers..."
   prepare_local_model_server
+  remove_withdrawn_containers before-start
   if ! compose_up_with_mongo_heal "up"; then
+    [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
     update_helper --remove-if-off
     die "Fix the error above and re-run install.sh."
   fi
 fi
 remove_metrics_exporters_if_off
+remove_withdrawn_containers
 engines_check_broker_after_launch
 
 if $FLAG_UPGRADE && ! $ENGINES_REQUESTED && ! $FLAG_DISABLE_ENGINES && [[ "$(env_unquoted PIPESHUB_ENGINES)" == on ]]; then
@@ -7407,6 +7738,7 @@ if [[ -n "${FRONTEND_PUBLIC_URL:-}" ]]; then
     printf "  and that your reverse proxy (Nginx, Caddy, Cloudflare) is configured.\n"
   fi
 fi
+setup_token show
 # curl | bash leaves the user's shell wherever they started. Clone users can
 # re-run the repo-root wrapper; standalone users must use this directory.
 resolve_banner_dirs

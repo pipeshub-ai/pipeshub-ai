@@ -1,0 +1,21 @@
+# GENERATED from ../compose.yaml by ../generate.py. Do not edit.
+# No domain on purpose, and this file cannot turn on isolated deployment: see ../dokploy.md.
+[variables]
+secret_key = "${hash:64}"
+pipeshub_setup_token = "${hash:64}"
+mongo_password = "${hash:32}"
+redis_password = "${hash:32}"
+neo4j_password = "${hash:32}"
+qdrant_api_key = "${hash:32}"
+
+[config]
+mounts = []
+domains = []
+
+[config.env]
+SECRET_KEY = "${secret_key}"
+PIPESHUB_SETUP_TOKEN = "${pipeshub_setup_token}"
+MONGO_PASSWORD = "${mongo_password}"
+REDIS_PASSWORD = "${redis_password}"
+NEO4J_PASSWORD = "${neo4j_password}"
+QDRANT_API_KEY = "${qdrant_api_key}"

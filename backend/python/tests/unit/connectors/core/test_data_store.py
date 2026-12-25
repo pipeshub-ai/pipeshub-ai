@@ -207,7 +207,7 @@ class ConcreteTransactionStore(TransactionStore):
         pass
 
     async def delete_edges_by_relationship_types(self, from_id, from_collection, collection, relationship_types, *,
-                                                 raise_on_error=False):
+                                                 raise_on_error=False, keep_address_matched=False):
         return 0
 
     async def delete_parent_child_edge_to_record(self, record_id):
@@ -283,6 +283,12 @@ class ConcreteTransactionStore(TransactionStore):
 
     async def get_records_linking_to_weburls(self, weburls, org_id, connector_names, limit=100, after=None) -> list:
         return []
+
+    async def replace_record_refs(self, org_id, rows, token, now_ms) -> list:
+        return []
+
+    async def attach_link_keys(self, org_id, rows, token, now_ms) -> dict:
+        return {"keys": [], "holders": []}
 
     async def delete_records_and_relations(self, record_key, hard_delete=False):
         pass

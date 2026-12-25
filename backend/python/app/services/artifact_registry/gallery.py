@@ -6,12 +6,14 @@ through ``IGraphDBProvider`` so this module stays store-agnostic.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config.constants.arangodb import CollectionNames, RecordTypes
 from app.core.org_context import org_of
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import (
     ArtifactRecord,
     ArtifactType,
@@ -19,7 +21,11 @@ from app.models.entities import (
     LifecycleStatus,
     deserialize_artifact_versions,
 )
-from app.modules.authz.chat_content_access import ChatContentAccess, get_chat_content_access
+from app.modules.authz.chat_content_access import (
+    ChatContentAccess,
+    get_chat_content_access,
+)
+from app.modules.authz.shared_chat_files import closed_chat_files
 from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor
 from app.services.graph_db.common.record_visibility import is_live_record
@@ -45,6 +51,9 @@ ALLOWED_GALLERY_ARTIFACT_TYPES = frozenset(
     t.value for t in ArtifactType if t is not ArtifactType.TOOL_RESULT
 )
 ALLOWED_GALLERY_OWNERSHIP = frozenset({"all", "mine", "shared"})
+# Files a listing reads from the store at a time, and how many it asks the installed chat access about at once.
+_LIST_BATCH = 500
+_LIST_CONCURRENCY = 8
 
 
 def _enum_value(value: Any) -> str | None:
@@ -161,44 +170,63 @@ class ArtifactGalleryService:
         ownership = query.ownership if query.ownership in ALLOWED_GALLERY_OWNERSHIP else "all"
         page = max(query.page, 1)
         limit = min(max(query.limit, 1), 100)
-        skip = (page - 1) * limit
-        rows, role_counts = await self._graph.list_accessible_artifacts(
-            user_id=user_key,
-            org_id=actor.org_id,
-            skip=skip,
-            limit=limit,
-            search=query.search,
-            artifact_types=artifact_types,
-            conversation_id=query.conversation_id,
-            date_from=query.date_from,
-            date_to=query.date_to,
-            sort_by=sort_by,
-            sort_order=sort_order,
-            ownership=ownership,
-        )
-        mine = int(role_counts.get("mine") or 0)
-        shared = int(role_counts.get("shared") or 0)
-        counts = {"all": mine + shared, "mine": mine, "shared": shared}
-        total = counts[ownership]
-        items: list[ArtifactListItem] = []
-        for row in rows or []:
-            newest = await self._newest_readable(actor, row)
-            if newest is None:
-                continue
-            items.append(self._to_list_item(row, at=newest))
-        total_pages = (total + limit - 1) // limit if limit else 0
+        # A file closed to the reader is in no page and no total: with the name search a total alone would tell of it.
+        # shortcut: every matching file is read for each page; ask the stores for it if one person's files run to many
+        # thousands.
+        opened: dict[str, ArtifactListItem] = {}
+        read = 0
+        while True:
+            rows, _ = await self._graph.list_accessible_artifacts(
+                user_id=user_key,
+                org_id=actor.org_id,
+                skip=read,
+                limit=_LIST_BATCH,
+                search=query.search,
+                artifact_types=artifact_types,
+                conversation_id=query.conversation_id,
+                date_from=query.date_from,
+                date_to=query.date_to,
+                sort_by=sort_by,
+                sort_order=sort_order,
+                ownership="all",
+            )
+            for item in await self._opened(user_key, actor, rows or []):
+                # A file made while the batches are read moves the rest along: one is met twice at most.
+                _ = opened.setdefault(item.artifact_id, item)
+            read += len(rows or [])
+            if len(rows or []) < _LIST_BATCH:
+                break
+        tabs = {
+            "all": list(opened.values()),
+            "mine": [item for item in opened.values() if item.role == "OWNER"],
+            "shared": [item for item in opened.values() if item.role != "OWNER"],
+        }
+        total = len(tabs[ownership])
         return ArtifactListPage(
-            items=items,
+            items=tabs[ownership][(page - 1) * limit : page * limit],
             page=page,
             limit=limit,
             total_count=total,
-            total_pages=total_pages,
-            counts=counts,
+            total_pages=(total + limit - 1) // limit,
+            counts={tab: len(items) for tab, items in tabs.items()},
         )
+
+    async def _opened(self, user_key: str, actor: Actor, rows: list[dict]) -> list[ArtifactListItem]:
+        """Those of `rows` the reader may open a version of, in order, each as of the newest one."""
+        rows = await self._still_open(user_key, actor, rows)
+        gate = asyncio.Semaphore(_LIST_CONCURRENCY)
+
+        async def newest(row: dict) -> int | None:
+            async with gate:
+                return await self._newest_readable(actor, row)
+
+        shown = await asyncio.gather(*(newest(row) for row in rows))
+        return [self._to_list_item(row, at=at) for row, at in zip(rows, shown, strict=True) if at is not None]
 
     async def get(self, actor: Actor, artifact_id: str) -> ArtifactDetail:
         user_key = await self._resolve_user_key(actor)
         row = await self._graph.get_artifact_detail(user_key, actor.org_id, artifact_id)
+        row = next(iter(await self._still_open(user_key, actor, [row] if row else [], opening=True)), None)
         readable: list[int] | None
         if row:
             readable = await self._readable_versions(actor, row)
@@ -221,6 +249,17 @@ class ArtifactGalleryService:
     async def list_versions(self, actor: Actor, artifact_id: str) -> list[ArtifactGalleryVersion]:
         detail = await self.get(actor, artifact_id)
         return detail.versions
+
+    async def _still_open(self, user_key: str, actor: Actor, rows: list[dict], *, opening: bool = False) -> list[dict]:
+        """`rows` without the files of chats the reader can no longer open. A file whose chats could not all be checked
+        is left out of a list, and is an error for the caller `opening` it."""
+        others = [str(row.get("id") or "") for row in rows if (row.get("permission") or {}).get("role") != "OWNER"]
+        if not others or not self._access().graph_grants_chat_content:
+            return rows
+        closed, undecided = await closed_chat_files(self._graph, user_key, actor.org_id, others)
+        if opening and undecided:
+            raise PermissionVerificationUnavailableError()
+        return [row for row in rows if str(row.get("id") or "") not in closed]
 
     def _access(self) -> ChatContentAccess:
         return self._chat_access or get_chat_content_access()

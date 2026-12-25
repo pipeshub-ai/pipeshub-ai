@@ -216,7 +216,7 @@ cp "$WORK/.env" "$WORK/.env.before"
 
 # ── 2. seed data through the API ─────────────────────────────────────────────
 step "2/5  seed data"
-if ! python3 "$SCRIPT_DIR/upgrade_seed.py" seed "$BASE_URL" "$WORK/before.json"; then
+if ! PIPESHUB_SETUP_TOKEN="$(env_file_val PIPESHUB_SETUP_TOKEN || true)" python3 "$SCRIPT_DIR/upgrade_seed.py" seed "$BASE_URL" "$WORK/before.json"; then
   die "seeding failed against ${BASE_URL}"
 fi
 log "seeded: $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("summary","?"))' "$WORK/before.json")"

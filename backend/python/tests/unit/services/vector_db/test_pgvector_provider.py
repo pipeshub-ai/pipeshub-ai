@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -25,7 +26,7 @@ from app.services.vector_db.pgvector.errors import (
 from app.services.vector_db.pgvector.pgvector import UNKNOWN_MODEL, PgVectorService
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
     from contextlib import AbstractContextManager
 
 ORG = "a" * 24
@@ -817,8 +818,9 @@ async def test_validating_a_space_takes_only_the_samples_the_leaf_can_afford(sea
         got["samples"] = samples
         return 0.99
 
-    async def save(db, org, space, mean, samples) -> None:
+    async def save(db, org, space, mean, samples) -> bool:
         got["saved"] = samples
+        return True
 
     async def count(tx, org, coll, space) -> int:
         return 40_000_000
@@ -828,3 +830,301 @@ async def test_validating_a_space_takes_only_the_samples_the_leaf_can_afford(sea
     monkeypatch.setattr(reads, "count", count)
     assert await svc.validate_space("records", ORG) == 0.99
     assert got["samples"] == got["saved"] == validate.samples_for(svc._cfg.search, 40_000_000) == 5      # a big leaf: the least, not the default 50
+
+
+def _read_only() -> Exception:
+    import asyncpg
+    return asyncpg.exceptions.ReadOnlySQLTransactionError("cannot execute INSERT in a read-only transaction")
+
+
+class _ChecksDB:
+    """The database behind a search process, as far as the quantisation check sees it: ``stored`` is the space's row (None: no verdict
+    yet; a row is always due), and the writes whose tags are in ``refused`` raise ``error()`` (default: as on a read-only connection)."""
+
+    cfg = SimpleNamespace(pool_max=10)
+
+    def __init__(self, refused: set[str], *, error=_read_only, stored: float | None = None, claimed: bool = True) -> None:
+        self.refused, self.error, self.writes, self.claimed, self.gate = refused, error, [], claimed, None
+        self.pause: dict[str, tuple[asyncio.Event, asyncio.Event, Exception | None]] = {}   # tag: (entered, release, raise after), once
+        self.stored = None if stored is None else {"recall": stored, "checked_at": None, "next_try_at": None, "attempts": 0,
+                                                   "now": datetime.now(timezone.utc)}
+
+    def tx(self) -> object:
+        db = self
+
+        class Tx:
+            async def fetchrow(self, sql, *args) -> object:
+                if "space_check_load" not in sql:
+                    return await self.write(sql, *args)
+                if db.gate is not None:                                             # a read that is still in flight
+                    await db.gate.wait()
+                return db.stored
+
+            async def write(self, sql, *args) -> object:
+                tag = sql.split("pipeshub:pgvector.", 1)[1].split(" ", 1)[0]
+                db.writes.append(tag)
+                if tag in db.pause:                                                 # a write still in flight
+                    entered, release, error = db.pause.pop(tag)
+                    entered.set()
+                    await release.wait()
+                    if error is not None:
+                        raise error
+                if tag in db.refused:
+                    raise db.error()
+                return datetime.now(timezone.utc) if db.claimed else None           # the claim's time; a save: stored
+
+            execute = fetchval = write
+
+        return Tx()
+
+    def uow(self, **opts) -> object:
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def one() -> AsyncIterator[object]:
+            yield self.tx()
+
+        return one()
+
+    async def run(self, fn, **opts) -> object:
+        async with self.uow(**opts) as tx:
+            return await fn(tx)
+
+
+@pytest.fixture
+def checker(searcher, monkeypatch) -> tuple[PgVectorService, list, object]:
+    import dataclasses
+
+    from app.services.vector_db.pgvector import dense, validate
+    from app.services.vector_db.pgvector.visibility import Scope
+
+    svc, _ = searcher
+    svc._cfg = dataclasses.replace(svc._cfg, search=dataclasses.replace(svc._cfg.search, check_backoff_s=1.0))
+    scans = []
+
+    async def bit_recall(db, t, org, coll, space, dim, metric, *, samples=None, seed=None) -> float:
+        scans.append(space)
+        return 0.5                                                                  # below the floor
+
+    monkeypatch.setattr(validate, "bit_recall", bit_recall)
+    return svc, scans, dense.Query(ORG, 7, 5, 4, "cosine", "[1,0,0,0]", Scope(), 20)
+
+
+def _no_insert() -> Exception:
+    import asyncpg
+    return asyncpg.exceptions.InsufficientPrivilegeError("permission denied for table space_checks")
+
+
+def _writes_refused() -> Exception:
+    from app.core.db import WritesRefused
+    return WritesRefused("this process serves reads only")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", [_read_only, _no_insert, _writes_refused], ids=["read-only", "no-insert", "writes-refused"])
+async def test_a_process_that_cannot_record_the_check_never_scans_and_backs_off_its_write(checker, refusal) -> None:
+    svc, scans, q = checker
+    svc._db = db = _ChecksDB({"space_check_claim", "space_check_save"}, error=refusal)
+    for _ in range(3):                                                              # every verdict_ttl_s of a long-lived process
+        await svc._check_space(q, 5, 1_000)
+    assert scans == [] and len(db.writes) == 1                                      # no exact scan, and one refused write, not one a minute
+    await asyncio.sleep(1.05)                                                       # past check_backoff_s
+    await svc._check_space(q, 5, 1_000)
+    assert scans == [] and len(db.writes) == 2                                      # it tries to record again, and still never scans unrecorded
+
+
+@pytest.mark.asyncio
+async def test_a_claim_that_fails_for_a_passing_reason_does_not_hold_the_next_claim_off(checker) -> None:
+    from app.core.db import DbTimeout
+
+    svc, scans, q = checker
+    svc._db = db = _ChecksDB({"space_check_claim"}, error=lambda: DbTimeout("canceling statement due to statement timeout"))
+    for _ in range(2):
+        await svc._check_space(q, 5, 1_000)
+    assert scans == [] and db.writes == ["space_check_claim"] * 2                   # the next verdict read claims again: only a refusal holds
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_that_cannot_be_saved_is_kept_by_the_process_and_not_checked_again(checker) -> None:
+    svc, scans, q = checker
+    svc._db = _ChecksDB({"space_check_save"}, stored=0.99)                         # a due stored verdict above the floor
+    for _ in range(3):
+        await svc._check_space(q, 5, 1_000)
+    assert scans == [5]                                                             # one check within the back-off, not one per minute
+    assert svc._bq[(ORG, 5)] is False                                               # its own newer verdict (0.5, below the floor) beats the stored 0.99
+
+
+@pytest.mark.asyncio
+async def test_a_check_run_on_demand_replaces_the_verdict_the_process_held(checker, monkeypatch) -> None:
+    from app.services.vector_db.pgvector import reads, validate
+
+    svc, _, q = checker
+    svc._db = _ChecksDB({"space_check_save"}, stored=0.99)
+    await svc._check_space(q, 5, 1_000)                                             # its own 0.5 is held: the save was refused
+    svc._db = _ChecksDB(set(), stored=0.99)
+
+    async def count(tx, org, coll, space) -> int:
+        return 1_000
+
+    monkeypatch.setattr(reads, "count", count)
+    monkeypatch.setattr(validate, "bit_recall", AsyncMock(return_value=0.99))
+    assert await svc.validate_space("records", ORG) == 0.99                         # stored this time
+    await svc._check_space(q, 5, 1_000)
+    assert svc._bq[(ORG, 5)] is True                                                # the stored on-demand verdict serves, not the held 0.5
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_read_that_began_before_a_check_on_demand_does_not_replace_its_verdict(checker, monkeypatch) -> None:
+    from app.services.vector_db.pgvector import reads, validate
+
+    svc, _, q = checker
+    svc._db = db = _ChecksDB({"space_check_save"}, stored=0.99)
+    await svc._check_space(q, 5, 1_000)                                             # holds its own 0.5: the save was refused
+    db.refused, db.gate = set(), asyncio.Event()
+    read = asyncio.create_task(svc._check_space(q, 5, 1_000))                       # a verdict read, waiting on the database
+    await asyncio.sleep(0)
+
+    async def count(tx, org, coll, space) -> int:
+        return 1_000
+
+    monkeypatch.setattr(reads, "count", count)
+    monkeypatch.setattr(validate, "bit_recall", AsyncMock(return_value=0.99))
+    assert await svc.validate_space("records", ORG) == 0.99
+    db.gate.set()
+    await read
+    assert svc._bq[(ORG, 5)] is True                                                # the older read is dropped, not applied over it
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_another_process_stored_after_this_check_began_replaces_the_one_it_holds(checker) -> None:
+    svc, scans, q = checker
+    svc._db = db = _ChecksDB({"space_check_save"}, stored=0.99)
+    await svc._check_space(q, 5, 1_000)                                             # holds its own 0.5: the save was refused
+    assert svc._bq[(ORG, 5)] is False
+    now = datetime.now(timezone.utc)
+    db.stored = {**db.stored, "recall": 0.99, "checked_at": now, "now": now}       # another process then stores a newer 0.99
+    await svc._check_space(q, 5, 1_000)
+    assert svc._bq[(ORG, 5)] is True                                                # the newer stored verdict serves, not the held 0.5
+    assert scans == [5] and db.writes.count("space_check_claim") == 1               # and the hold still keeps this process from claiming
+
+
+@pytest.mark.asyncio
+async def test_a_check_on_demand_whose_save_a_newer_verdict_refused_applies_and_reports_that_verdict(checker, monkeypatch) -> None:
+    from app.services.vector_db.pgvector import reads, validate
+
+    svc, _, _ = checker
+    now = datetime.now(timezone.utc)
+    svc._db = db = _ChecksDB(set(), stored=0.5, claimed=False)                     # the save finds a verdict of a check that began later
+    db.stored = {**db.stored, "checked_at": now, "now": now}
+
+    async def count(tx, org, coll, space) -> int:
+        return 1_000
+
+    monkeypatch.setattr(reads, "count", count)
+    monkeypatch.setattr(validate, "bit_recall", AsyncMock(return_value=0.99))
+    assert await svc.validate_space("records", ORG) == 0.5                          # the stored verdict is what serves, so it is what is reported
+    assert svc._bq[(ORG, 5)] is False
+
+
+@pytest.mark.asyncio
+async def test_a_held_verdict_that_was_never_stored_ends_with_its_hold(checker) -> None:
+    svc, scans, q = checker
+    svc._db = db = _ChecksDB({"space_check_save"})                                 # no stored verdict, and the save is refused
+    await svc._check_space(q, 5, 1_000)
+    assert scans == [5] and svc._bq[(ORG, 5)] is False                              # its own 0.5 serves while held
+    await asyncio.sleep(1.05)                                                       # past check_backoff_s
+    db.claimed = False                                                              # another process holds the check now
+    await svc._check_space(q, 5, 1_000)
+    assert svc._bq.get((ORG, 5), True) is True                                      # nothing stored: the default serves again
+
+
+@pytest.mark.asyncio
+async def test_a_space_served_bounded_by_its_verdict_keeps_reading_the_verdict(searcher, monkeypatch) -> None:
+    from app.services.vector_db.pgvector import dense
+
+    svc, _ = searcher
+    started = []
+    monkeypatch.setattr(org_context, "spawn_detached", lambda coro, name=None: (coro.close(), started.append(name), asyncio.get_running_loop().create_future())[2])
+
+    async def bounded(db, sizer, q, t, *, bq_ok=True) -> tuple[object, object]:
+        assert bq_ok is False
+        return dense.Leg([], SimpleNamespace(tier=dense.Tier.E0X, share_band="all"), "quantization"), SimpleNamespace(leaf_rows=9, n_hat=9)
+
+    monkeypatch.setattr(dense, "search", bounded)
+    svc._bq[(ORG, 5)] = False                                                       # the space failed its check
+    await svc.query_nearest_points("records", [request()])
+    assert started == ["pgvector-bit-recall-check"]                                 # a later verdict (a pass, a recheck) must still reach it
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_read_does_not_undo_a_hold_set_while_it_waited(checker) -> None:
+    svc, scans, q = checker
+    svc._db = db = _ChecksDB({"space_check_save"})                                 # no stored verdict, and the save is refused
+    db.gate = first = asyncio.Event()
+    slow = asyncio.create_task(svc._check_space(q, 5, 1_000))                       # a verdict read that waits on the database ...
+    await asyncio.sleep(0)
+    db.gate = None
+    await svc._check_space(q, 5, 1_000)                                             # ... while a later one checks and holds its own 0.5
+    assert scans == [5] and svc._bq[(ORG, 5)] is False
+    first.set()
+    await slow
+    assert scans == [5] and svc._bq[(ORG, 5)] is False                              # the slow read sees that hold: no second scan, nothing dropped
+
+
+@pytest.mark.asyncio
+async def test_a_scan_that_a_check_on_demand_finished_during_is_dropped(checker, monkeypatch) -> None:
+    from app.services.vector_db.pgvector import reads, validate
+
+    svc, _, q = checker
+    svc._db = db = _ChecksDB(set())
+    release, scanning, calls = asyncio.Event(), asyncio.Event(), []
+
+    async def bit_recall(*args, **kw) -> float:
+        calls.append(1)
+        if len(calls) == 1:                                                         # the background check, still scanning ...
+            scanning.set()
+            await release.wait()
+            return 0.5
+        return 0.99
+
+    async def count(tx, org, coll, space) -> int:
+        return 1_000
+
+    monkeypatch.setattr(validate, "bit_recall", bit_recall)
+    monkeypatch.setattr(reads, "count", count)
+    scan = asyncio.create_task(svc._check_space(q, 5, 1_000))
+    await scanning.wait()
+    assert await svc.validate_space("records", ORG) == 0.99                         # ... while a check on demand stores 0.99
+    release.set()
+    await scan
+    assert svc._bq[(ORG, 5)] is True and db.writes.count("space_check_save") == 1   # the older scan neither applies nor stores its 0.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("tag", "error"), [("space_check_claim", "read-only"), ("space_check_save", None), ("space_check_save", "read-only")],
+                         ids=["claim-refused", "saved", "save-refused"])
+async def test_no_check_applies_what_it_found_over_a_check_on_demand_that_finished_during_its_write(checker, monkeypatch, tag, error) -> None:
+    from app.services.vector_db.pgvector import reads, validate
+
+    svc, _, q = checker
+    svc._db = db = _ChecksDB(set())
+    entered, release = asyncio.Event(), asyncio.Event()
+    db.pause[tag] = (entered, release, _read_only() if error else None)
+    found = iter([0.5, 0.99])                                                       # the background check's, then the on-demand one's
+
+    async def bit_recall(*args, **kw) -> float:
+        return next(found)
+
+    async def count(tx, org, coll, space) -> int:
+        return 1_000
+
+    monkeypatch.setattr(validate, "bit_recall", bit_recall)
+    monkeypatch.setattr(reads, "count", count)
+    background = asyncio.create_task(svc._check_space(q, 5, 1_000))
+    await entered.wait()                                                            # its claim or its save is in flight ...
+    if tag == "space_check_claim":
+        found = iter([0.99])
+    assert await svc.validate_space("records", ORG) == 0.99                         # ... while a check on demand stores 0.99
+    release.set()
+    await background
+    assert svc._bq[(ORG, 5)] is True and (ORG, 5) not in svc._held                 # nothing it found replaces the newer verdict
