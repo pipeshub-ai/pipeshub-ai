@@ -1,10 +1,65 @@
 {
-  "$comment": "Images still referenced by tag only (scripts/supply_chain.py check, rule IMAGE-PIN; SEC-SC-11). C6.44, by category: a build base (FROM) and every image a test, CI or contributor stack runs is pinned as tag@sha256:<index digest>, the tag kept for people and for Dependabot's docker and docker-compose updates, which move the digest; a store in the files install.sh runs (`userRunFiles`) stays at its exact version tag (category user-run-service), because the air-gapped install loads or tags images by name and a digest reference matches only an image pulled from a registry; an image PipesHub builds itself (first-party) stays by tag until the release pipeline signs it and the signed digest is pinned (the owner part of C6.44). A new tag-only reference fails the check; so does an entry that is pinned or gone, a third-party entry of any other category, or a user-run-service entry used outside `userRunFiles`. localDigest is the index digest of the tag on the build host when it was present (docker image inspect), not a pull; regenerate with `python3 scripts/supply_chain.py images`.",
+  "$comment": "Images still referenced by tag only (scripts/supply_chain.py check, rule IMAGE-PIN; SEC-SC-11). C6.44, by category: a build base (FROM) and every image a test, CI or contributor stack runs is pinned as tag@sha256:<index digest>, the tag kept for people and for Dependabot's docker and docker-compose updates, which move the digest; a store in the files install.sh runs (`userRunFiles`) stays at its exact version tag (category user-run-service), because the air-gapped install loads or tags images by name and a digest reference matches only an image pulled from a registry; an image PipesHub builds itself (first-party) stays by tag until the release pipeline signs it and the signed digest is pinned (the owner part of C6.44); a reference a build argument or the environment fills in, with no default (supplied), names no image here: whoever fills it in pins it, and the entry says who. A new tag-only reference fails the check; so does an entry that is pinned or gone, a third-party entry of any other category, or a user-run-service entry used outside `userRunFiles`. localDigest is the index digest of the tag on the build host when it was present (docker image inspect), not a pull; regenerate with `python3 scripts/supply_chain.py images`.",
   "userRunFiles": [
     "deployment/docker-compose/docker-compose.prod-legacy.yml",
     "deployment/docker-compose/docker-compose.yml"
   ],
   "tagOnly": [
+    {
+      "ref": "${BASE}",
+      "category": "supplied",
+      "files": [
+        "deployment/sandbox-images/pipeshub/Dockerfile"
+      ],
+      "localDigest": null,
+      "note": "build.sh beside the Dockerfile passes an engine tools image the host already has, as BASE."
+    },
+    {
+      "ref": "${CODEX_IMAGE}",
+      "category": "supplied",
+      "files": [
+        "deployment/sandbox-images/skill-runtime/Dockerfile"
+      ],
+      "localDigest": null,
+      "note": "The skill-runtime image build passes the Codex engine image from the engine manifest, as CODEX_IMAGE."
+    },
+    {
+      "ref": "${E2E_APP_IMAGE:?}",
+      "category": "supplied",
+      "files": [
+        "deployment/e2e/docker-compose.e2e.yml",
+        "deployment/e2e/docker-compose.fakegit.yml"
+      ],
+      "localDigest": null,
+      "note": "The app image under test, which the e2e lane builds and names in E2E_APP_IMAGE (integration-tests/harness/e2e)."
+    },
+    {
+      "ref": "${E2E_PGBOUNCER_IMAGE:?}",
+      "category": "supplied",
+      "files": [
+        "deployment/e2e/docker-compose.pg.yml"
+      ],
+      "localDigest": null,
+      "note": "deployment/e2e/run.sh builds the PgBouncer image and names it in E2E_PGBOUNCER_IMAGE."
+    },
+    {
+      "ref": "${IMAGE}",
+      "category": "supplied",
+      "files": [
+        "integration-tests/session_revocation/stack/compose.yml"
+      ],
+      "localDigest": null,
+      "note": "The app image under test, which stack/up.sh is given in IMAGE."
+    },
+    {
+      "ref": "${TOOLS_IMAGE}",
+      "category": "supplied",
+      "files": [
+        "deployment/sandbox-images/skill-runtime/Dockerfile"
+      ],
+      "localDigest": null,
+      "note": "The skill-runtime image build passes the OpenCode tools image from the engine manifest, as TOOLS_IMAGE."
+    },
     {
       "ref": "arangodb:3.12.4",
       "category": "user-run-service",
@@ -164,7 +219,7 @@
       "note": "Built and tagged by PipesHub releases or locally; pin the release digest when the release pipeline signs images (SEC-SC-01)."
     },
     {
-      "ref": "pipeshubai/postgres:18-6",
+      "ref": "pipeshubai/postgres:18-9",
       "category": "first-party",
       "files": [
         "deployment/docker-compose/docker-compose.postgres-backup.yml",

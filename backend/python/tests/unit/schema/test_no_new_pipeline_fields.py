@@ -20,7 +20,7 @@ from app.schema.arango.documents import (
 from app.schema.node_schema_registry import NODE_SCHEMA_REGISTRY, adapt_schema
 
 #: sha256 of the canonical JSON of the stage-state schema as the previous release defined it.
-PREVIOUS_STAGE_STATE_SCHEMA_SHA256 = "ff3652f8412920f8df105e4dac9581380e2c7b4de50e1966fda00e5a10d0bcb7"  # + followersDue, followersAfterKey, superseded, pausedOutput, pausedFingerprint
+PREVIOUS_STAGE_STATE_SCHEMA_SHA256 = "7793ca15f896f735478c9d1d2b13b34d7c5cb14ef3b4d56a7a9d1b4677aafe8a"  # + followersDue, followersAfterKey, superseded, pausedOutput, pausedFingerprint, forceId, forceAnswered
 
 STAGE_STATE_PROPERTIES = frozenset({
     "attempt", "blocksDigest", "connectorId", "fingerprint", "finishedAtMs", "force", "hasImages", "hasTables",
@@ -33,6 +33,9 @@ STAGE_STATE_PROPERTIES = frozenset({
     # A paid output a pause could not keep in the pause budget (the KV store was down, so it cannot live there). Optional; a
     # release without them accepts the row (additionalProperties) and ignores them.
     "pausedOutput", "pausedFingerprint",
+    # The forced request of the last claim (the sweep sends its job again from here), and the latest ones a run has answered, so
+    # that a copy left over does not run again. Optional; a release without them accepts the row and ignores them, as above.
+    "forceId", "forceAnswered",
 })
 
 #: The record schema's property names: the previous release's, and the ones this release only accepts.
@@ -49,7 +52,7 @@ RECORD_PROPERTIES = frozenset({
     "isDependentNode", "isDirty", "isInternal", "isLatestVersion", "isPlaceholder", "isShared",
     "isVLMOcrProcessed", "lastEntityExtractionTimestamp", "lastExtractionTimestamp", "lastIndexTimestamp",
     "lastRepublishedAt", "lastSyncTimestamp", "md5Checksum", "mimeType", "orgId", "origin", "parentNodeId",
-    "parseNowAt", "parseNowReason", "parseNowRev", "parseNowStatus", "parsingStatus", "previewRenderable",
+    "parseNowAt", "parseNowReason", "parseNowRev", "parseNowStatus", "parsingStatus", "pendingVersionRunId", "previewRenderable",
     "processingStartedAt", "propsGen", "propsSet", "propsSrc", "propsVer", "purgeAttempts", "purgeLastError",
     "purgeLastFailedAt", "pushOrigin", "queuedAtTimestamp", "rateLimitedSince", "reason", "recordGroupId", "recordName",
     "recordProps", "recordType", "republishCount", "restoredAtTimestamp", "retryNotBefore",
@@ -61,6 +64,11 @@ RECORD_PROPERTIES = frozenset({
     # A duplicate copy that is searchable but still owes its classification and entity mentions: present-or-absent
     # markers with their due times (epoch ms), and the monotonic token that fences the twin's reconcile flag.
     "classifyOwed", "classifyOwedDueAt", "entitiesOwed", "entitiesOwedDueAt", "duplicateReconcileToken", "owedSince",
+    # The source's time for the content version held, the revision it was read for, the marker of a read still owed, and
+    # a knowledge-base date an uploader stated with who stated it. Source facts about the content, not pipeline state.
+    # Accepted only in this release: no connector writes them until a connector reads version times.
+    "sourceVersionTimestamp", "sourceVersionRevisionId", "sourceVersionPendingAt",
+    "statedDocumentTimestamp", "statedDocumentDateBy", "statedDocumentDateVia",
     # Record processing diagnostics: facts about how a record's processing went, not pipeline state. This release
     # only accepts them and writes none; the schema carries them first so a process on the older schema never
     # meets a key it rejects once a later release writes them.
@@ -91,6 +99,12 @@ RECORD_PROPERTIES = frozenset({
     # A source's own fields (custom fields) by attribute catalog key, as JSON text: record content, not pipeline state.
     # This release accepts it and writes none (entities.SOURCE_ATTRIBUTES_WRITE is off); the next one writes it.
     "sourceAttributes",
+    # Claims and their write fence: accepted from this release; written only with attr_rev.ATTR_REV_WRITE and
+    # entities.SOURCE_ATTRIBUTES_WRITE, which are off, so a record still validates against the previous schema.
+    "extractedAttributes", "valuesAsOf", "sourceVersion", "attrRev", "changedAt",
+    # Resolved values Neo4j keeps on the record node: accepted from this release; nothing writes them until the record index
+    # projection does, a later release.
+    "rv_kw", "rv_nk", "rv_nv", "rv_dk", "rv_dv", "rv_unknown", "rv_draft", "rv_extracted", "rv_corrected", "rvFence", "rvHash",
     # A scanned PDF's layered copy for viewing: written only where the OCR text layer runs (the Private AI modes, behind
     # a release switch that is off by default), so with it off a record still validates against the previous schema.
     "ocrLayerDocumentId", "ocrLayerRev",

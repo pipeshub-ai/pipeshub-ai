@@ -3,7 +3,8 @@ name: SDK Tests
 # Tests the TypeScript, Python and Go SDKs against the app built from this commit.
 #   Current run:  SDKs generated from this commit's spec and tests.arazzo.yaml. A failure is BLOCK.
 #   Previous run: the latest GitHub release of each SDK (find_released_sdks.sh) with the tests in
-#                 its tag, only for the languages whose current run passed. A failure is FLAG.
+#                 its tag and the hand-written tests of its release day, only for the languages
+#                 whose current run passed. A failure is FLAG.
 # One job, one app: the three suites run side by side and each test checks only what it created.
 # FLAG does not stop the merge; a person accepts it with a label (sdk-break-approval.yml).
 # integration-tests/sdk_tests/README.md has the rules and the local run steps.
@@ -304,13 +305,29 @@ jobs:
             integration-tests/sdk_tests/run_sdk_tests.sh current "$SDK_WORK_DIR" "$SDK_REPORTS_DIR"
 
       # Read at run time, so a new SDK release is tested from the next run with no file to update.
-      # A failure leaves no release list, the previous run then writes no results, and that is a FLAG.
+      # The only previous-run step with a token: the released SDKs and their tests never get one.
+      # A language it cannot find is left out of the list and reported as not prepared; with none
+      # found there is no list, the previous run then writes no results, and that is a FLAG.
       - name: Find the last released SDKs
         id: releases
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: integration-tests/sdk_tests/find_released_sdks.sh "$SDK_RELEASES"
+
+      # Its own step, with no secret: the release-day tests are fetched and put in place here.
+      # A language whose released SDK cannot be prepared is left out, with the reason in the
+      # reports folder; the others still run.
+      - name: Prepare the last released SDKs
+        id: prepare
+        continue-on-error: true
+        run: |
+          mapfile -t passed < <(python3 integration-tests/sdk_tests/report.py "$SDK_REPORTS_DIR" --current-passed)
+          if [ ${#passed[@]} -eq 0 ]; then
+            echo "No SDK passed the current run; the previous run does not start."
+            exit 0
+          fi
+          integration-tests/sdk_tests/checkout_released_sdks.sh "$SDK_RELEASES" "$SDK_RELEASED_DIR" "${passed[@]}"
 
       - name: 'Previous run: last released SDKs'
         id: previous
@@ -320,13 +337,16 @@ jobs:
           PIPESHUB_TEST_USER_PASSWORD: ${{ secrets.PIPESHUB_TEST_USER_PASSWORD }}
         run: |
           mapfile -t passed < <(python3 integration-tests/sdk_tests/report.py "$SDK_REPORTS_DIR" --current-passed)
-          if [ ${#passed[@]} -eq 0 ]; then
-            echo "No SDK passed the current run; the previous run does not start."
+          ready=()
+          for lang in "${passed[@]}"; do
+            [ ! -d "$SDK_RELEASED_DIR/pipeshub-sdk-$lang" ] || ready+=("$lang")
+          done
+          if [ ${#ready[@]} -eq 0 ]; then
+            echo "No released SDK is ready; the previous run does not start."
             exit 0
           fi
-          integration-tests/sdk_tests/checkout_released_sdks.sh "$SDK_RELEASES" "$SDK_RELEASED_DIR" "${passed[@]}"
           "$SDK_HELPERS_PYTHON" integration-tests/sdk_tests/with_oauth_app.py \
-            integration-tests/sdk_tests/run_sdk_tests.sh previous "$SDK_RELEASED_DIR" "$SDK_REPORTS_DIR" "${passed[@]}"
+            integration-tests/sdk_tests/run_sdk_tests.sh previous "$SDK_RELEASED_DIR" "$SDK_REPORTS_DIR" "${ready[@]}"
 
       - name: Report
         id: report

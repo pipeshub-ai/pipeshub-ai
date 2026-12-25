@@ -1574,7 +1574,7 @@ async def _resolve_oauth_client(
             raise _hand_over_mcp_failure(
                 request, e, status=HttpStatusCode.BAD_GATEWAY.value,
                 detail="Dynamic client registration with the OAuth provider failed. Ask an administrator to configure a static OAuth app instead.",
-                reason="dcr_failed", error_class=cls if cls in _UPSTREAM_CLASSES else "misconfigured",
+                reason="dcr_failed", error_class=cls if cls in _UPSTREAM_CLASSES else "misconfigured", coded=True,
             ) from e
         # One shared registration per instance, not one per owner — every subsequent
         # owner (any user/agent) reuses this same client instead of registering their own.
@@ -1654,7 +1654,10 @@ def _registered_auth_method(record: dict[str, Any]) -> str:
 def _sign_in_address_not_web() -> HTTPException:
     return HTTPException(
         status_code=HttpStatusCode.BAD_GATEWAY.value,
-        detail="The server's sign-in address is not a web address, so it can't be opened.",
+        detail={
+            "reasonCode": "sign_in_address_invalid",
+            "message": "The server's sign-in address is not a web address, so it can't be opened.",
+        },
     )
 
 
@@ -1708,7 +1711,10 @@ async def _build_oauth_authorization_url(
     if discovered and discovered.refuses_s256_pkce and authorization_url == discovered.authorization_endpoint:
         raise HTTPException(
             status_code=HttpStatusCode.BAD_GATEWAY.value,
-            detail="The server's sign-in provider doesn't support PKCE with S256, which PipesHub requires, so it can't be used.",
+            detail={
+                "reasonCode": "pkce_unsupported",
+                "message": "The server's sign-in provider doesn't support PKCE with S256, which PipesHub requires, so it can't be used.",
+            },
         )
     # The secret is intentionally discarded here — see the state_record comment below on why
     # it is re-resolved at callback/exchange time instead of being carried through this flow.
@@ -2094,6 +2100,8 @@ async def handle_oauth_callback(
                 "error": "agent_access_revoked",
                 "errorMessage": "You can no longer edit this agent, so its sign-in wasn't saved.",
             }, e, error_class="forbidden" if e.status_code in (403, 404) else None)
+        # Read before the code is spent: a role that cannot be read then fails the sign-in before the exchange.
+        setter_is_admin = await credential_setter_is_admin(request)
     instance = await _get_org_instance(instance_id, config_service, org_id, initiated_by)
     if not instance:
         return _callback_failure(request, {
@@ -2180,8 +2188,7 @@ async def handle_oauth_callback(
         FINGERPRINT_FIELD: signed_in_for or await mcp_service.current_target_fingerprint(instance, config_service),
     }
     if state_record.get("ownerType") == "agent":
-        # Saved through the agent guard above, admin-only where agent credentials are.
-        record["setByAdmin"] = tool_approvals.agent_credentials_admin_only()
+        record["setByAdmin"] = setter_is_admin
     failure: ConfigStoreUnavailable | None = None
     try:
         saved = await legacy_records(config_service).save("mcp", org_id, instance_id, user_id, record, user_id=user_id)
@@ -2258,7 +2265,7 @@ async def refresh_oauth_token(request: Request, instance_id: str) -> dict[str, A
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value,
             detail="Failed to refresh the OAuth token. Please try again or reconnect this MCP server.",
-            reason=reason.value,
+            reason=reason.value, coded=True,
         ) from e
 
     return {"success": True}
@@ -2709,6 +2716,12 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
 # ============================================================================
 
 
+async def credential_setter_is_admin(request: Request) -> bool:
+    from app.api.routes.toolsets import credential_setter_is_admin as setter_is_admin
+
+    return await setter_is_admin(request, check=_check_user_is_admin)
+
+
 async def _require_mcp_agent_edit_access(agent_key: str, request: Request) -> dict[str, Any]:
     from app.api.routes.toolsets import _require_agent_edit_access
 
@@ -2782,7 +2795,7 @@ async def authenticate_agent_instance(
     record = _build_credential_record(instance, payload, agent_key, org_id)
     record["agentKey"] = agent_key
     record[FINGERPRINT_FIELD] = await mcp_service.current_target_fingerprint(instance, config_service)
-    record["setByAdmin"] = tool_approvals.agent_credentials_admin_only()
+    record["setByAdmin"] = await credential_setter_is_admin(request)
 
     success = await legacy_records(config_service).save(
         "mcp", org_id, instance_id, agent_key, record, user_id=user_context["user_id"]
@@ -2919,7 +2932,8 @@ def _checked_tool_names(tools: dict[str, Any]) -> dict[str, Any]:
 
 
 class ToolRulesBody(BaseModel):
-    tools: dict[str, Literal["allow", "ask", "block"]] = Field(default_factory=dict)
+    # Required: a save replaces every rule, so a body that names none by mistake must not clear them. `{}` does.
+    tools: dict[str, Literal["allow", "ask", "block"]]
 
     _bounded = field_validator("tools")(_checked_tool_names)
 

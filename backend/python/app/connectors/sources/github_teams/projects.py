@@ -27,6 +27,8 @@ from app.ee.permission_sync.github_teams import GitHubTeamsPermissionsMixin
 from app.models.entities import RecordGroup, RecordGroupType
 from app.models.permission import Permission, PermissionType
 from app.sources.external.github.github_async import GhObject
+from app.utils import error_class
+from app.utils.error_class import log_skipped_part
 
 from .constants import HTTP_NOT_FOUND
 from .repo_scope import REPO_MISSING
@@ -89,7 +91,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
                 # A removal that failed must not keep every in-scope repository from syncing.
                 orgs_removable = False
                 self.failures.append(f"removing repositories that left the scope: {e}")
-                self.logger.error("Could not remove repositories that left the scope: %s", e, exc_info=True)
+                log_skipped_part(self.logger, e, "Could not remove repositories that left the scope: %s", e)
         else:
             # Without a complete answer, a missing repository may only be unreachable
             # for now: nothing is removed.
@@ -113,6 +115,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
                 await c.repo_scope.remove_empty_orgs(set())
             return
 
+        c.progress.set_units("repository", 0, len(repos))
         failed_repos: list[str] = []
         for repo in repos:
             c.run_state.raise_if_rejected()
@@ -125,10 +128,10 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
             except Exception as e:
                 failed_repos.append(str(getattr(repo, "full_name", "?")))
                 self.failures.append(f"{getattr(repo, 'full_name', '?')}: {e}")
-                self.logger.error(
-                    "Unhandled error syncing GitHub repo %s (id=%s); continuing: %s",
-                    getattr(repo, "full_name", "?"), getattr(repo, "id", "?"), e, exc_info=True,
+                error_class.log_skipped_failure(
+                    self.logger, "github.repo_failed", e, repo=getattr(repo, "full_name", "?"), repo_id=getattr(repo, "id", "?"),
                 )
+            c.progress.advance_units("repository")
 
         c.run_state.raise_if_rejected()
         if self._unlistable_repos:
@@ -197,9 +200,8 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
                     ok = False
             except Exception as e:
                 ok = False
-                self.logger.error(
-                    "Unhandled error syncing %s for repo %s (id=%s); continuing: %s",
-                    step_name, repo.full_name, repo.id, e, exc_info=True,
+                error_class.log_skipped_failure(
+                    self.logger, "github.repo_step_failed", e, step=step_name, repo=repo.full_name, repo_id=repo.id,
                 )
         return ok
 
@@ -284,7 +286,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
             gone: list[str] = []
             for full_name in repo_in:
                 if "/" not in full_name:
-                    self.logger.error("Skipping malformed repo filter value (expected owner/repo): %s", full_name)
+                    self.logger.warning("Skipping malformed repo filter value (expected owner/repo): %s", full_name)
                     continue
                 owner, name = full_name.split("/", 1)
                 res = await c.runtime.ds_call(c.data_source.get_repo, owner, name)
@@ -297,7 +299,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
                         )
                     else:
                         complete = False
-                        self.logger.error("Repository not found or inaccessible: %s (%s)", full_name, res.error)
+                        self.logger.warning("Repository not found or inaccessible: %s (%s)", full_name, res.error)
                     continue
                 by_id[int(res.data.id)] = res.data
             self._gone_by_name = gone  # reported by sync_all_repos, unless the reconciler hid them
@@ -307,14 +309,14 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
             else:
                 orgs, orgs_ok = await c.users._resolve_target_orgs()
             if not orgs_ok:
-                self.logger.error("GitHub org discovery failed; no repositories to sync this run.")
+                self.logger.warning("GitHub org discovery failed; no repositories to sync this run.")
                 return [], False
             for org in orgs:
                 res = await c.runtime.ds_call(c.data_source.list_org_repos, org)
                 if not res.success:
                     if res.status_code != HTTP_NOT_FOUND:
                         complete = False
-                    self.logger.error("Could not list repos for org %s: %s", org, res.error)
+                    self.logger.warning("Could not list repos for org %s: %s", org, res.error)
                     continue
                 for r in res.data or []:
                     by_id[int(r.id)] = r

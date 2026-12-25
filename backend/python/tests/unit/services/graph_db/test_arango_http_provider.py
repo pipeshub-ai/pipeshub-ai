@@ -320,10 +320,11 @@ class TestTransactionManagement:
         client = connected_provider.http_client
         client.has_collection = AsyncMock(side_effect=lambda name, **_: name != "notYetCreated")
         client.begin_transaction = AsyncMock(return_value="txn-1")
+        connected_provider.__dict__["_deletion_log_ready"] = True
 
         assert await connected_provider.begin_transaction(["records"], ["records", "extraEdge"]) == "txn-1"
 
-        client.begin_transaction.assert_awaited_once_with(["records", "extraEdge"], ["records", "extraEdge"])
+        client.begin_transaction.assert_awaited_once_with(["records", "extraEdge"], ["records", "extraEdge", "deletionLog", "recordValues"])
 
     @pytest.mark.asyncio
     async def test_begin_transaction_declares_exactly_the_given_collections_when_none_are_added(self, connected_provider, monkeypatch) -> None:
@@ -338,6 +339,22 @@ class TestTransactionManagement:
 
         client.begin_transaction.assert_awaited_once_with(["a"], ["b"])
         client.has_collection.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("logged", ["records", "recordGroups", "apps"])
+    async def test_a_transaction_that_writes_a_logged_collection_declares_the_deletion_log(self, connected_provider, monkeypatch, logged) -> None:
+        """A delete in the caller's transaction writes its row there: ArangoDB refuses a write to a collection not declared."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {})
+        client = connected_provider.http_client
+        client.collection_exists = AsyncMock(return_value=True)
+        client.begin_transaction = AsyncMock(return_value="txn-1")
+
+        await connected_provider.begin_transaction([], [logged, "permission"])
+
+        client.begin_transaction.assert_awaited_once_with([], [logged, "permission", "deletionLog", "recordValues"])
+        assert client.ensure_persistent_index.await_count == 2  # the log's index and the record values' index
 
     @pytest.mark.asyncio
     async def test_begin_transaction_forgets_an_added_collection_that_was_dropped_and_begins_again(self, connected_provider, monkeypatch) -> None:
@@ -355,12 +372,13 @@ class TestTransactionManagement:
             return "txn-1"
 
         client.begin_transaction = AsyncMock(side_effect=begin)
+        connected_provider.__dict__["_deletion_log_ready"] = True
         assert await connected_provider.begin_transaction([], ["records"]) == "txn-1"  # seen
         exists["extraEdge"] = False  # dropped
 
         assert await connected_provider.begin_transaction([], ["records"]) == "txn-1"
 
-        assert client.begin_transaction.await_args.args == ([], ["records"])
+        assert client.begin_transaction.await_args.args == ([], ["records", "deletionLog", "recordValues"])
         assert client.begin_transaction.await_count == 3  # the first begin, the failed one, the retry
 
     @pytest.mark.asyncio
@@ -619,6 +637,7 @@ class TestDeleteEdgesBySourceKeys:
         assert removed == 2
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestCreateEdgesIfAbsent:
     """Create-only: an edge that is already there is left as it is."""
 
@@ -2960,6 +2979,7 @@ class TestOrganizationExists:
 
 class TestGetFailedRecordsByOrg:
     pass
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestUpdateEdge:
     @pytest.mark.asyncio
     @pytest.mark.asyncio
@@ -3771,7 +3791,7 @@ class TestBatchUpsertRecordsError:
         record.to_arango_record.return_value = {"id": "r1"}
 
         with patch.object(
-            connected_provider, "batch_upsert_nodes",
+            connected_provider, "_upsert_nodes",
             new_callable=AsyncMock, side_effect=Exception("fail")
         ):
             with pytest.raises(Exception):
@@ -4137,6 +4157,7 @@ class TestGetUserKbPermission:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestRemoveUserAccessToRecord:
     @pytest.mark.asyncio
     async def test_record_not_found(self, connected_provider):
@@ -7746,7 +7767,7 @@ class TestBatchUpsertRecords:
         record.to_arango_record.return_value = {"_key": "rec1"}
 
         with patch.object(
-            connected_provider, "batch_upsert_nodes",
+            connected_provider, "_upsert_nodes",
             new_callable=AsyncMock, side_effect=Exception("db fail")
         ):
             with pytest.raises(Exception, match="db fail"):
@@ -9607,6 +9628,7 @@ class TestGetAppRoleByExternalIdProvider2:
         assert result is None
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestRemoveUserAccessToRecordProvider:
     @pytest.mark.asyncio
     @pytest.mark.asyncio
@@ -10164,6 +10186,7 @@ class TestGetKbPermissions:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestUpdateKbPermission:
     @pytest.mark.asyncio
     @pytest.mark.asyncio
@@ -10196,7 +10219,8 @@ class TestUpdateKbPermission:
         )
         assert result["success"] is True
         query, = connected_provider.http_client.execute_aql.await_args.args[:1]
-        bind = connected_provider.http_client.execute_aql.await_args.kwargs["bind_vars"]
+        call = connected_provider.http_client.execute_aql.await_args
+        bind = call.kwargs.get("bind_vars") or call.args[1]
         assert "requester" not in query and "requester_id" not in bind
 
     @pytest.mark.asyncio
@@ -11989,6 +12013,7 @@ class TestGetKbPermissionsExtended:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestUpdateKbPermissionExtended:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
@@ -19350,7 +19375,7 @@ class TestGetConnectorStatsKB:
         assert "doc.isDeleted != true" in query
         for dropped in ("orgId", "origin"):
             assert dropped not in query
-        assert set(bind_vars) == {"app_handle", "folder_mime_types", "@belongs_to", "@stage_states"}
+        assert set(bind_vars) == {"app_handle", "folder_mime_types", "reasoned_statuses", "@belongs_to", "@stage_states"}
         assert bind_vars["app_handle"] == f"{CollectionNames.APPS.value}/kb1"
         for name in bind_vars:
             assert "@" + name in query
@@ -19366,9 +19391,10 @@ class TestGetConnectorStatsKB:
         query, bind_vars = call_args[0][0], call_args[1]["bind_vars"]
         assert "DOCUMENT(" not in query and "@@stage_states" not in query
         assert "LET entitiesStatus = null" in query
-        assert set(bind_vars) == {"app_handle", "folder_mime_types", "@belongs_to"}
+        assert set(bind_vars) == {"app_handle", "folder_mime_types", "reasoned_statuses", "@belongs_to"}
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestArangoPersonMigrationAndReaper:
     """Arango twins of the Phase 5/6 invariants. Asserted against the same rules as the
     Neo4j side so the two backends cannot drift apart."""

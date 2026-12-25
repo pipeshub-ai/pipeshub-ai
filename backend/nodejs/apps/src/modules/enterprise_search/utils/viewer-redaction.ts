@@ -47,7 +47,11 @@ import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.command';
 import { Logger } from '../../../libs/services/logger.service';
-import { apiStoredRecords } from './internal-record-fields';
+import {
+  apiStoredRecords,
+  ownPageLink,
+  PROVENANCE_FIELDS,
+} from './internal-record-fields';
 import {
   accessCheckBreakers,
   CheckOutcome,
@@ -278,14 +282,7 @@ export interface Readable {
 
 /** What a result's metadata gains when it is read: worked out per viewer, never stored. */
 export type Provenance = Record<string, unknown>;
-/** The metadata keys provenance sets; they are left out of anything stored. */
-export const PROVENANCE_FIELDS = [
-  'sourceCreatedAtTimestamp',
-  'sourceLastModifiedTimestamp',
-  'location',
-  'author',
-  'lastModifiedBy',
-] as const;
+export { PROVENANCE_FIELDS };
 
 /** `meta` without the per-viewer provenance keys, for storing a hit or citation. */
 export const withoutProvenance = <T extends Record<string, unknown>>(
@@ -935,13 +932,24 @@ const withCitationProvenance = <C extends CitationEntry | null>(
     typeof meta.recordId === 'string'
       ? provenance.get(meta.recordId)
       : undefined;
-  if (entry === undefined && !PROVENANCE_FIELDS.some((k) => k in meta))
+  // A stored citation of a source whose link spells folders is answered with the record's own page. A public page
+  // has no record: its recordId is its address, so it keeps the address it was cited with.
+  const link = isPage(meta as CitedMeta) ? null : ownPageLink(meta.recordId, meta.connector);
+  if (
+    entry === undefined &&
+    link === null &&
+    !PROVENANCE_FIELDS.some((k) => k in meta)
+  )
     return c;
   return {
     ...c,
     [key]: {
       ...plainDoc,
-      metadata: { ...withoutProvenance(meta), ...(entry ?? {}) },
+      metadata: {
+        ...withoutProvenance(meta),
+        ...(entry ?? {}),
+        ...(link ?? {}),
+      },
     },
   };
 };
@@ -2192,6 +2200,13 @@ const isBareId = (h: unknown): boolean =>
 const isHit = (h: unknown): boolean => !isBareId(h);
 const hitRecord = (h: unknown): string | undefined =>
   (h as CitedDoc | null)?.metadata?.recordId;
+/** A saved hit, with the record's own page in place of a source link that spells folders. */
+const savedHit = (h: unknown): unknown => {
+  const meta = (h as CitedDoc | null)?.metadata as
+    Record<string, unknown> | undefined;
+  const link = meta && !isPage(meta as CitedMeta) ? ownPageLink(meta.recordId, meta.connector) : null;
+  return link ? { ...(h as object), metadata: { ...meta, ...link } } : h;
+};
 const recordEntries = (s: ViewerSearch): Array<[string, string]> =>
   s.records instanceof Map ? [...s.records] : Object.entries(s.records ?? {});
 
@@ -2247,7 +2262,9 @@ export const redactSearchesFor = async <S extends ViewerSearch>(
         const id = hitRecord(h);
         if (!others && (id === undefined || id === '')) return [h];
         return [
-          readable.ids.has(id ?? '') ? h : { ...(others ? REDACTED : verdict) },
+          readable.ids.has(id ?? '')
+            ? savedHit(h)
+            : { ...(others ? REDACTED : verdict) },
         ];
       }),
       records: apiStoredRecords(

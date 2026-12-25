@@ -10,7 +10,7 @@ import {
   RunWatchdog,
 } from '../../../../src/modules/enterprise_search/utils/turn-stream'
 import { settle } from '../controller/chat-test-harness'
-import { appConfig, delta, finalAnswer, flows, startStream, asOwnerRequest } from '../controller/streaming-flows'
+import { appConfig, delta, finalAnswer, flows, startStream, asOwnerRequest, overFailure } from '../controller/streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -166,7 +166,7 @@ describe('run limits', () => {
 
       it('with a silence limit, ends a run whose AI service fell silent: the browser gets a timeout, what streamed is kept, the AI service is cancelled', async () => {
         withLimits(SILENCE)
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('Three '))
         await settle()
 
@@ -188,7 +188,7 @@ describe('run limits', () => {
 
       it('records an error when a run that timed out had no text', async () => {
         withLimits(SILENCE)
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         asOwnerRequest(() => clock.tick(60_000))
         await settle(20)
 
@@ -219,7 +219,7 @@ describe('run limits', () => {
           parts,
         }))
         withLimits(SILENCE, { answer: { observe: () => undefined, prepare, stored: sinon.stub().resolves(), redactStopped } })
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('Ask secret'))
         await settle()
         asOwnerRequest(() => clock.tick(60_000))
@@ -236,7 +236,7 @@ describe('run limits', () => {
           respondingAgentView: () => Promise.resolve(undefined),
           runLimits,
         })
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('Partly'))
         await settle()
         asOwnerRequest(() => clock.tick(15_000))

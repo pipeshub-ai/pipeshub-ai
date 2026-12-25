@@ -4,7 +4,7 @@ Covers: init, run_sync, _sync_users, _sync_user_groups, _process_group,
 _fetch_group_members, _sync_record_groups, _run_sync_with_yield,
 _run_full_sync, _run_sync_with_history_id, _fetch_history_changes,
 _merge_history_changes, _process_history_changes, _delete_message_and_attachments,
-_find_previous_message_in_thread, _process_users_in_batches, _create_user_gmail_client,
+_process_users_in_batches, _create_user_gmail_client,
 _create_owner_permission, test_connection_and_access, get_signed_url,
 _extract_body_from_payload, stream_record, run_incremental_sync, reindex_records,
 _check_and_fetch_updated_record, _check_and_fetch_updated_mail_record,
@@ -32,6 +32,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from tests.support.log_capture import assert_text_free
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
 
 
 # ---------------------------------------------------------------------------
@@ -190,6 +191,7 @@ def connector():
             scope="personal",
             created_by="test-user-id",
         )
+        stub_source_accounts(conn)
         conn.sync_filters = FilterCollection()
         conn.indexing_filters = FilterCollection()
         conn.admin_client = MagicMock()
@@ -329,51 +331,51 @@ class TestPassDateFilter:
 class TestProcessGmailMessage:
     async def test_process_new_message(self, connector):
         msg = _make_gmail_message()
-        result = await connector._process_gmail_message("user@example.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@example.com", msg, "thread-1")
         assert result is not None
         assert result.is_new is True
         assert result.record.record_type == RecordType.MAIL
 
     async def test_process_message_no_id(self, connector):
         msg = {"payload": {}}
-        result = await connector._process_gmail_message("user@example.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@example.com", msg, "thread-1")
         assert result is None
 
     async def test_process_message_sent_label(self, connector):
         msg = _make_gmail_message(label_ids=["SENT", "INBOX"])
-        result = await connector._process_gmail_message("user@example.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@example.com", msg, "thread-1")
         assert result is not None
         assert "SENT" in result.record.external_record_group_id
 
     async def test_process_message_others_label(self, connector):
         msg = _make_gmail_message(label_ids=["CATEGORY_PROMOTIONS"])
-        result = await connector._process_gmail_message("user@example.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@example.com", msg, "thread-1")
         assert result is not None
         assert "OTHERS" in result.record.external_record_group_id
 
     async def test_sent_message_inherits_instead_of_owner_grant(self, connector):
         msg = _make_gmail_message(from_email="user@example.com")
-        result = await connector._process_gmail_message("user@example.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@example.com", msg, "thread-1")
         assert result is not None
         assert result.new_permissions == []
         assert result.record.inherit_permissions is True
 
     async def test_received_message_inherits_instead_of_read_grant(self, connector):
         msg = _make_gmail_message(from_email="other@example.com")
-        result = await connector._process_gmail_message("user@example.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@example.com", msg, "thread-1")
         assert result.new_permissions == []
         assert result.record.inherit_permissions is True
 
     async def test_process_message_with_invalid_internal_date(self, connector):
         msg = _make_gmail_message(internal_date="invalid")
-        result = await connector._process_gmail_message("user@example.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@example.com", msg, "thread-1")
         assert result is not None
         assert result.record.source_created_at is not None
 
     async def test_process_message_no_internal_date(self, connector):
         msg = _make_gmail_message()
         msg["internalDate"] = None
-        result = await connector._process_gmail_message("user@example.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@example.com", msg, "thread-1")
         assert result is not None
 
     async def test_existing_record_metadata_change(self, connector):
@@ -386,7 +388,7 @@ class TestProcessGmailMessage:
         )
 
         msg = _make_gmail_message(label_ids=["SENT"])
-        result = await connector._process_gmail_message("user@example.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@example.com", msg, "thread-1")
         assert result is not None
         assert result.is_new is False
         assert result.metadata_changed is True
@@ -394,7 +396,7 @@ class TestProcessGmailMessage:
     async def test_process_message_exception(self, connector):
         connector._parse_gmail_headers = MagicMock(side_effect=Exception("boom"))
         msg = _make_gmail_message()
-        result = await connector._process_gmail_message("user@example.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@example.com", msg, "thread-1")
         assert result is None
 
 
@@ -839,43 +841,6 @@ class TestRunSync:
 
 
 # ===========================================================================
-# _run_sync_with_yield
-# ===========================================================================
-
-# ===========================================================================
-# _run_full_sync
-# ===========================================================================
-
-# ===========================================================================
-# _run_sync_with_history_id (incremental)
-# ===========================================================================
-
-
-# ===========================================================================
-# _process_history_changes
-# ===========================================================================
-
-# ===========================================================================
-# _delete_message_and_attachments
-# ===========================================================================
-
-# ===========================================================================
-# _find_previous_message_in_thread
-# ===========================================================================
-
-class TestFindPreviousMessage:
-    async def test_no_previous_single_message(self, connector):
-        mock_gmail = AsyncMock()
-        mock_gmail.users_threads_get = AsyncMock(return_value={
-            "messages": [_make_gmail_message()]
-        })
-        result = await connector._find_previous_message_in_thread(
-            "u@e.com", mock_gmail, "t1", "m1", "1704067200000"
-        )
-        assert result is None
-
-
-# ===========================================================================
 # _process_users_in_batches
 # ===========================================================================
 
@@ -1148,7 +1113,7 @@ class TestUnreadableDriveLink:
     ) -> None:
         self._drive_answering(mock_gc, error=_drive_http_error(status, reason))
         connector._get_existing_record = AsyncMock(return_value=None)
-        with caplog.at_level(logging.INFO):
+        with caplog.at_level(logging.DEBUG):
             result = await connector._process_gmail_attachment(
                 "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
         assert result is None
@@ -1282,6 +1247,22 @@ class TestUnreadableDriveLink:
         with pytest.raises(RecordsIncomplete) as incomplete:
             await connector._records_for_message("user@ex.com", {"id": "msg-1"}, "thread-1")
         assert incomplete.value.records == [(mail, [])]
+
+    async def test_a_failed_account_state_read_makes_the_message_incomplete_not_empty(self, connector: MagicMock) -> None:
+        """An empty build is a message with no records, so the mailbox sync would move past it for good; incomplete,
+        its thread is read again on the next sync."""
+        from app.connectors.sources.google.common.gmail_mailbox_sync import (
+            RecordsIncomplete,
+        )
+
+        connector.source_accounts = MagicMock(ensure_loaded=AsyncMock(side_effect=RuntimeError("store down")))
+        connector._process_gmail_message_generator = MagicMock()
+
+        with pytest.raises(RecordsIncomplete) as incomplete:
+            await connector._records_for_message("user@ex.com", {"id": "msg-1"}, "thread-1")
+
+        assert incomplete.value.records == []
+        connector._process_gmail_message_generator.assert_not_called()
 
     @patch("app.connectors.sources.google.gmail.team.connector.GoogleClient")
     async def test_metadata_read_covers_shared_drives_and_is_retried(self, mock_gc: MagicMock,

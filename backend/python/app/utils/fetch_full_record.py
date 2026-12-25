@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +13,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
 from app.connectors.core.address_policy import connector_public_only
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.read_gate import RecordReadGate
 from app.models.entities import (
@@ -19,6 +21,7 @@ from app.models.entities import (
     Record,
     RecordType,
     TicketRecord,
+    learn_app_types,
     substitute_user_email,
 )
 from app.modules.authz.chat_content_access import is_chat_content
@@ -29,7 +32,10 @@ from app.modules.pipeline.parse_now import (
     max_per_call,
     parse_outcome,
 )
-from app.modules.transformers.blob_storage import BlobStorage
+from app.modules.transformers.blob_storage import (
+    BlobStorage,
+    StorageDocumentNotFoundError,
+)
 from app.services.featureflag.platform_settings import parse_now_wait_seconds
 from app.services.graph_db.common.record_visibility import (
     is_live_record,
@@ -287,6 +293,12 @@ PUBLICATION_ANSWER_ONLY = PublicationAnswerOnly.reason_code
 # Being parsed for this read: it was not ready in time, or this call asked for
 # more records to be parsed than it may.
 PREPARING = "content_being_prepared"
+
+
+def storage_failed(result: dict[str, Any], record_id: str) -> bool:
+    """The store failed reading the record (the reader logged it where it failed): a route answers an error, never
+    "not found" (docs/logging.md, an outage is not an absence)."""
+    return (result.get("unavailable_reasons") or {}).get(record_id) == STORAGE_ERROR
 
 # Seconds between looks at a record being parsed: quick at first, then every 3.
 _POLL_STEPS = (1, 1, 2, 2)
@@ -614,9 +626,11 @@ class _RecordResolver:
             await self._ensure_frontend_url(await self._ensure_blob_store())
         except Exception:
             logger.debug("Could not resolve the frontend URL", exc_info=True)
+        await learn_app_types(self._graph_provider, [graph_record.get("connectorId")])
         try:
             typed = await self._graph_provider.get_record_by_id(record_id)
             if isinstance(typed, Record) and typed.id == record_id:
+                await prepare_shown_fields([typed])
                 return typed.to_llm_context(frontend_url=self._frontend_url)
         except Exception:
             logger.debug("Typed record unavailable for %s", record_id, exc_info=True)
@@ -637,10 +651,18 @@ class _RecordResolver:
         await self._ensure_frontend_url(blob_store)
         # May name a shared map entry in place: the limit is the same all turn.
         await attach_connector_instance_names(self._graph_provider, [graph_record], self._connection_sources)
-        await get_record(
-            vrid, self._map, blob_store, self._org_id, {vrid: graph_record},
-            self._graph_provider, self._frontend_url,
-        )
+        try:
+            await get_record(
+                vrid, self._map, blob_store, self._org_id, {vrid: graph_record},
+                self._graph_provider, self._frontend_url,
+            )
+        except StorageDocumentNotFoundError as exc:
+            # The store answered that the mapped document is gone (after the reader's own relookup): the record has
+            # no stored content, as when none is mapped. An answer, not an outage, so never a storage error.
+            log_failure(logger, "fetch_record.stored_document_missing", exc, level=logging.WARNING,
+                        error_class="not_found", include_error_text=False,
+                        record_id=graph_record.get("_key") or graph_record.get("id"))
+            return None
         record = self._map.get(vrid)
         if record:
             record["virtual_record_id"] = vrid

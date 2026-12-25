@@ -22,7 +22,7 @@ extract_fn() {
   awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g && $0 == "}"{exit}' "$2"
 }
 
-for fn in default_bucket_name resolve_purge_bucket empty_versioned_bucket destroy; do
+for fn in default_bucket_name resolve_purge_bucket empty_versioned_bucket list_destroy_targets destroy; do
   extract_fn "$fn" "$DEPLOY" >"$TMP/${fn}.sh"
   if ! grep -q "^${fn}()" "$TMP/${fn}.sh"; then
     fail "extract ${fn}"
@@ -35,6 +35,8 @@ source "$TMP/default_bucket_name.sh"
 source "$TMP/resolve_purge_bucket.sh"
 # shellcheck disable=SC1091
 source "$TMP/empty_versioned_bucket.sh"
+# shellcheck disable=SC1091
+source "$TMP/list_destroy_targets.sh"
 # shellcheck disable=SC1091
 source "$TMP/destroy.sh"
 
@@ -78,6 +80,8 @@ fi
 
 (
   confirm() { printf 'CONFIRM %s\n' "$1"; exit 42; }
+  # shellcheck disable=SC2034
+  SECRET_NAME=pipeshub-ai-secrets
   BUCKET=""
   # shellcheck disable=SC2034
   PURGE=true
@@ -86,8 +90,8 @@ fi
   destroy
 ) >"$TMP/confirm.out" 2>"$TMP/confirm.err"
 confirm_out="$(cat "$TMP/confirm.out")"
-bucket_line="$(grep -n "s3://${EXPECTED}" "$TMP/confirm.out" | head -1 | cut -d: -f1)"
-confirm_line="$(grep -n '^CONFIRM ' "$TMP/confirm.out" | head -1 | cut -d: -f1)"
+bucket_line="$(grep -n "s3://${EXPECTED}" "$TMP/confirm.out" | sed -n 1p | cut -d: -f1)"
+confirm_line="$(grep -n '^CONFIRM ' "$TMP/confirm.out" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$bucket_line" && -n "$confirm_line" && "$bucket_line" -lt "$confirm_line" ]]; then
   pass "exact bucket name is printed before confirmation"
 else
@@ -108,6 +112,14 @@ destroy_with_stubs() { # node groups the stubbed cluster reports
     confirm() { :; }
     cluster_exists() { return 0; }
     find_hosted_zone() { return 1; }
+    # shellcheck disable=SC2034,SC2329 # read and called by the sourced destroy
+    check_destroy_key() { KEY_STATUS=""; }
+    # shellcheck disable=SC2329 # called by the sourced destroy
+    pin_cluster() { :; }
+    # shellcheck disable=SC2329 # called by the sourced destroy
+    drop_private_kubeconfig() { :; }
+    # shellcheck disable=SC2034
+    SECRET_NAME=pipeshub-ai-secrets
     aws() {
       printf 'aws %s\n' "$*"
       if [[ "$*" == *list-nodegroups* ]]; then printf '%s\n' "$nodegroups"; fi
@@ -263,8 +275,8 @@ else
     printf '         got: %s\n' "$counts"
   fi
 fi
-abort_line="$(grep -n 'abort-multipart-upload' "$AWS_LOG" | head -1 | cut -d: -f1 || true)"
-bucket_line="$(grep -n 'delete-bucket' "$AWS_LOG" | head -1 | cut -d: -f1 || true)"
+abort_line="$(grep -n 'abort-multipart-upload' "$AWS_LOG" | sed -n 1p | cut -d: -f1 || true)"
+bucket_line="$(grep -n 'delete-bucket' "$AWS_LOG" | sed -n 1p | cut -d: -f1 || true)"
 if [[ -n "$abort_line" && -n "$bucket_line" && "$abort_line" -lt "$bucket_line" ]] \
   && grep -q 'partial-object' "$AWS_LOG" && grep -q 'upload-1' "$AWS_LOG"; then
   pass "incomplete multipart upload is aborted before delete-bucket"

@@ -96,8 +96,10 @@ from app.connectors.core.base.data_store.graph_data_store import (
     wait_out_timeout,
     will_retry,
 )
+from app.connectors.core.base.version_time import carry_version_time
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.interfaces.connector.apps import App, AppGroup
+from app.connectors.core.registry.address_families import REGISTRY as ADDRESS_REGISTRY
 from app.connectors.core.sql.graph_links import move_incoming_relations
 from app.connectors.core.sync import record_changes
 from app.connectors.core.sync.full_sync_coverage import (
@@ -115,6 +117,12 @@ from app.connectors.core.sync.run_context import (
     current_run_stats,
     get_run_sync_id,
     held_permission_skips,
+)
+from app.connectors.core.sync.sync_progress import (
+    ChangeKind,
+    SyncPhase,
+    SyncProgress,
+    current_sync_progress,
 )
 from app.connectors.services.reindex_force import (
     user_forced_intent_id,
@@ -205,6 +213,7 @@ from app.services.vector_db.membership import (
     record_group_id_from_edge,
     remaining_record_keys,
 )
+from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -234,6 +243,12 @@ _PENDING_FULL_SYNC_SEEN: contextvars.ContextVar[set[tuple[str, str, str]] | None
 # write that rolled back did not happen, and a retry counts it again from nothing.
 _PENDING_RUN_STATS: contextvars.ContextVar[SyncRunStats | None] = contextvars.ContextVar(
     "pending_run_stats", default=None
+)
+
+# The records the writes inside one _sync_transaction found, for the progress of the sync that wrote them. Counted only
+# once the outermost transaction commits, as the run stats are: a batch that rolled back found nothing anyone can open.
+_PENDING_PROGRESS_NOTES: contextvars.ContextVar[list[tuple[SyncProgress, str, ChangeKind]] | None] = contextvars.ContextVar(
+    "pending_progress_notes", default=None
 )
 
 # The records the writes inside one _sync_transaction created or changed, as (record, outcome), while a record change
@@ -460,6 +475,9 @@ _RECORDS_PER_TRANSACTION = 100
 # A slice runs in a real transaction even where they are off by default (NEO4J_EXPLICIT_TRANSACTIONS=false), so a
 # timeout rolls it back whole and it can be written again; its timeouts are classified with the same mode.
 _SLICE_EXPLICIT = True
+
+# The statuses a connector leaves on a record it has no opinion about.
+_SYNC_DEFAULT_STATUSES = frozenset({ProgressStatus.QUEUED.value, ProgressStatus.NOT_STARTED.value})
 
 
 class _DeleteFailed(Exception):
@@ -787,6 +805,28 @@ def _owned_elsewhere(doc: object, org_id: str | None, connector_id: str | None =
     return bool(connector_id and doc_connector and doc_connector != connector_id)
 
 
+def _note_people_phase() -> None:
+    """Users, groups and roles come first in most syncs; say so until content starts."""
+    progress = current_sync_progress()
+    if progress is not None and progress.phase is SyncPhase.STARTING:
+        progress.enter_phase(SyncPhase.PEOPLE)
+    elif progress is not None:
+        progress.touch()
+
+
+def _counted(removed: list[dict] | None) -> int:
+    """How many of the records a store removed the connector's counts held (``counted_in_stats``, said by the store)."""
+    return sum(1 for r in removed or [] if r.get("counted"))
+
+
+def _note_removed(connector_id: str | None, count: int) -> None:
+    if not connector_id or count <= 0:
+        return
+    progress = current_sync_progress(connector_id)
+    if progress is not None:
+        progress.note_removed(count)
+
+
 # What a save of unchanged content does with each stored indexing status. Every
 # status is in exactly one set (a unit test enforces it), so a new status cannot
 # fall through to "queue it again on every sync" unnoticed.
@@ -892,9 +932,8 @@ def save_would_publish(incoming: Record, stored: StoredRow | None, *, publishes_
         reindex_restored = process._trash_outcome(incoming, existing, publishes_event=publishes_event)
         if reindex_restored is None:
             return False
-    return _status_requests_event(
-        incoming, process._saved_indexing(incoming, existing, reindex_restored=reindex_restored).final_status
-    )
+    saved = process._saved_indexing(incoming, existing, reindex_restored=reindex_restored, publishes_event=publishes_event)
+    return _status_requests_event(incoming, saved.final_status)
 
 
 def _stored_view(row: StoredRow) -> SimpleNamespace:
@@ -1035,7 +1074,7 @@ class DataSourceEntitiesProcessor:
         await accounts.ensure_loaded([email])
         if accounts.admits(email, source_id):
             return True
-        self.logger.info(
+        self.logger.debug(
             "Skipped a grant on connector %s to user %s: its address belonged to another account (re-used, or a "
             "deleted account still listed with it), and the grant does not name the account that holds it now",
             connector_id, user_id,
@@ -1112,6 +1151,8 @@ class DataSourceEntitiesProcessor:
         pending_stats = SyncRunStats()
         nested = _PENDING_RUN_STATS.get() is not None
         stats_token = _PENDING_RUN_STATS.set(pending_stats)
+        pending_notes: list[tuple[SyncProgress, str, ChangeKind]] = []
+        notes_token = _PENDING_PROGRESS_NOTES.set(pending_notes)
         # Nested: collects when the enclosing transaction does. Outermost: when a listener wants the write.
         collects = _PENDING_RECORD_CHANGES.get() is not None if nested else record_changes.collecting()
         changes: list[tuple[Record, RecordOutcome]] | None = [] if collects else None
@@ -1128,9 +1169,16 @@ class DataSourceEntitiesProcessor:
         finally:
             _PENDING_FULL_SYNC_SEEN.reset(token)
             _PENDING_RUN_STATS.reset(stats_token)
+            _PENDING_PROGRESS_NOTES.reset(notes_token)
             if changes_token is not None:
                 _PENDING_RECORD_CHANGES.reset(changes_token)
         _stats_sink().add(pending_stats)
+        enclosing_notes = _PENDING_PROGRESS_NOTES.get()
+        if enclosing_notes is not None:
+            enclosing_notes.extend(pending_notes)
+        else:
+            for progress, record_id, kind in pending_notes:
+                progress.note_record(record_id, kind)
         for connector_id, collection, node_id in pending:
             run = self._full_sync_run(connector_id)
             if run is not None:
@@ -1288,7 +1336,7 @@ class DataSourceEntitiesProcessor:
                         old_path, new_path, len(result["failed"]), result["failed"],
                     )
                 else:
-                    self.logger.info(
+                    self.logger.debug(
                         "Blob tree move succeeded: %s -> %s%s",
                         old_path, new_path,
                         " (collision-safe)" if result.get("collision") else "",
@@ -1417,7 +1465,7 @@ class DataSourceEntitiesProcessor:
             return
         if not actual or actual in (old_path, new_path):
             return
-        self.logger.info(
+        self.logger.debug(
             "Nothing at %s for vrid %s; moving it from where it is stored: %s -> %s",
             old_path, vrid, actual, new_path,
         )
@@ -1920,10 +1968,6 @@ class DataSourceEntitiesProcessor:
             group.id, CollectionNames.RECORD_GROUPS.value,
         )
 
-    # Connectors that keep each pasted address as a LINK record under the record
-    # that pasted it. Their link records are how a record indexed after the
-    # message that linked it finds that message.
-    ADDRESS_LINK_HOLDER_CONNECTORS = [Connectors.SLACK_WORKSPACE.value, Connectors.SLACK.value]
     # Records holding a link to one record, read per page by the backfill.
     LINK_HOLDER_PAGE = 100
     # Whether an org has a connector that keeps link records, read once per this
@@ -1953,26 +1997,17 @@ class DataSourceEntitiesProcessor:
             # apps at all means the read failed (get_org_apps reports a failure as
             # []): read for holders, and ask again next time.
             return True
-        holders = {name.casefold() for name in self.ADDRESS_LINK_HOLDER_CONNECTORS}
+        holders = {name.casefold() for name in ADDRESS_REGISTRY.link_holder_connector_types()}
         keeps = any(
             str((app or {}).get("type") or "").casefold() in holders for app in apps or []
         )
         cache[org_id] = (now, keeps)
         return keeps
 
-    # Connectors whose tickets live at ``<site>/browse/<KEY>``: an issue key found
-    # in text is looked up on their sites.
-    ISSUE_KEY_CONNECTORS = [
-        Connectors.JIRA.value,
-        Connectors.JIRA_PERSONAL.value,
-        Connectors.JIRA_CLOUD_PERSONAL.value,
-        Connectors.JIRA_DATA_CENTER.value,
-        Connectors.JIRA_DATA_CENTER_PERSONAL.value,
-    ]
-    # Sites change only when a Jira connector is added; reading them once per
-    # this many milliseconds per org keeps key lookups to one indexed read. An
-    # org with no Jira site yet is asked again sooner: its first Jira sync may
-    # be running.
+    # Sites change only when a connector of the bare-key family is added;
+    # reading them once per this many milliseconds per org keeps key lookups to
+    # one indexed read. An org with no site yet is asked again sooner: its first
+    # sync of that family may be running.
     ISSUE_SITES_TTL_MS = 10 * 60 * 1000
     NO_ISSUE_SITES_TTL_MS = 60 * 1000
 
@@ -1998,7 +2033,7 @@ class DataSourceEntitiesProcessor:
                 return cached[1]
         # A failed read raises and is not cached: the caller keeps the record's
         # link edges, and the next save asks again.
-        sites = list(await tx_store.get_issue_sites(org_id, self.ISSUE_KEY_CONNECTORS) or [])
+        sites = list(await tx_store.get_issue_sites(org_id, ADDRESS_REGISTRY.bare_key_connector_types()) or [])
         cache[org_id] = (now, sites)
         return sites
 
@@ -2045,15 +2080,14 @@ class DataSourceEntitiesProcessor:
                     targets[mention] = target.candidates
             else:
                 keys[mention] = related.issue_key
-        if keys:
+        bare_key = ADDRESS_REGISTRY.bare_key()
+        if keys and bare_key is not None:
             sites = await self._issue_sites(org_id, tx_store)
             for mention, key in keys.items():
                 if sites:
-                    targets[mention] = tuple(f"{site}/browse/{key}" for site in sites)
+                    targets[mention] = tuple(bare_key.address_at(site, key) for site in sites)
         # A ticket's own site comes first for the keys it names.
-        own_site = None
-        if isinstance(record.weburl, str) and "/browse/" in record.weburl:
-            own_site = record.weburl.rsplit("/browse/", 1)[0]
+        own_site = bare_key.site_of(record.weburl) if bare_key is not None else None
         if not targets:
             return {}
         candidates = list(dict.fromkeys(c for cands in targets.values() for c in cands))
@@ -2080,7 +2114,7 @@ class DataSourceEntitiesProcessor:
                     for candidate in cands
                 ]
                 sites_with_key = [(candidate, rows) for candidate, rows in sites_with_key if rows]
-                own = [rows for candidate, rows in sites_with_key if own_site and candidate.startswith(own_site + "/browse/")]
+                own = [rows for candidate, rows in sites_with_key if own_site and bare_key.is_on_site(candidate, own_site)]
                 chosen = own[0] if own else (sites_with_key[0][1] if len(sites_with_key) == 1 else None)
                 if chosen:
                     target_id = best(chosen)
@@ -2125,7 +2159,7 @@ class DataSourceEntitiesProcessor:
             # A failed read raises and fails the save; the next save reads again.
             holders = await tx_store.get_records_linking_to_weburls(
                 list(addresses), record.org_id or self.org_id,
-                self.ADDRESS_LINK_HOLDER_CONNECTORS, limit=self.LINK_HOLDER_PAGE, after=after,
+                ADDRESS_REGISTRY.link_holder_connector_types(), limit=self.LINK_HOLDER_PAGE, after=after,
             )
             holders = [holder_id for holder_id in holders or [] if holder_id]
             if holders and not checked_target:
@@ -3106,7 +3140,7 @@ class DataSourceEntitiesProcessor:
 
         if edges_to_create:
             await tx_store.batch_create_entity_relations(edges_to_create)
-            self.logger.info(
+            self.logger.debug(
                 f"Created {len(edges_to_create)} entity relation edges for message {message.id}"
             )
 
@@ -3228,7 +3262,10 @@ class DataSourceEntitiesProcessor:
         return cls._reindexes_on_restore(record, existing_record)
 
     @classmethod
-    def _saved_indexing(cls, record: Record, existing_record: Record, *, reindex_restored: bool) -> "SavedIndexing":
+    def _saved_indexing(
+        cls, record: Record, existing_record: Record, *, reindex_restored: bool,
+        publishes_event: bool = True, content_changed: bool = False,
+    ) -> "SavedIndexing":
         """The indexing state a save of *record* over its stored row leaves, from the two rows alone (no write).
 
         ``status`` is what the save stores before a restore's re-queue, ``final_status`` the one it ends with.
@@ -3236,7 +3273,13 @@ class DataSourceEntitiesProcessor:
         keeps = False
         status = record.indexing_status
         if record.origin != OriginTypes.UPLOAD:
-            keeps = cls._keeps_stored_indexing(record, existing_record, reindex_restored=reindex_restored)
+            keeps = cls._keeps_stored_indexing(record, existing_record, reindex_restored=reindex_restored) or (
+                # A write that publishes no event changes no state: a re-queue with no event behind it strands the record.
+                not publishes_event and not content_changed and not reindex_restored
+                and record.indexing_status in _SYNC_DEFAULT_STATUSES
+                and record.external_revision_id == existing_record.external_revision_id
+                and not (existing_record.indexing_status == ProgressStatus.COMPLETED.value and not record.is_placeholder)
+            )
             if keeps:
                 # a stub is never indexed: the AUTO_INDEX_OFF the save gave it wins over a stale stored status
                 status = status if record.is_placeholder else existing_record.indexing_status
@@ -3675,7 +3718,10 @@ class DataSourceEntitiesProcessor:
             raise
 
     @retry_on_deadlock()
-    async def on_updated_record_permissions(self, record: Record, permissions: list[Permission]) -> None:
+    async def on_updated_record_permissions(
+        self, record: Record, permissions: list[Permission], *, read_at_source: bool = True
+    ) -> None:
+        """``read_at_source``: False for an item the sync did not read, so its progress does not say it was found."""
         self.logger.debug(f"Starting permission update for record: {record.record_name} ({record.id})")
         pending_moves: list[PendingMove] = []
 
@@ -3688,9 +3734,8 @@ class DataSourceEntitiesProcessor:
         try:
             async with self._sync_transaction() as tx_store:
                 # Every write below goes to record.id, whoever stored it.
-                if _owned_elsewhere(
-                    await tx_store.get_record_by_key(record.id, raise_on_error=True), self.org_id, record.connector_id
-                ):
+                stored = await tx_store.get_record_by_key(record.id, raise_on_error=True)
+                if _owned_elsewhere(stored, self.org_id, record.connector_id):
                     self.logger.error(
                         "Not updating permissions of %s (%s): it is a record of another connector or org",
                         record.record_name, record.id,
@@ -3703,7 +3748,7 @@ class DataSourceEntitiesProcessor:
                     record_node_id, CollectionNames.BELONGS_TO.value
                 )
                 if not belongs_to_edges:
-                    self.logger.info(
+                    self.logger.debug(
                         "No BELONGS_TO edge for record %s; running _process_record without permissions "
                         "to restore graph edges",
                         record.record_name,
@@ -3840,6 +3885,12 @@ class DataSourceEntitiesProcessor:
                     )
                 self._note_full_sync_seen(record.connector_id, CollectionNames.RECORDS.value, record.id)
                 self._note_full_sync_seen(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
+                # The sync read the item and only its sharing was written: found, and unchanged.
+                if (
+                    read_at_source and isinstance(stored, dict)
+                    and is_live_record(stored) and not stored.get("isPlaceholder")
+                ):
+                    self._note_sync_progress(record, record, restored_from_trash=False, content_changed=False)
                 if record_group:
                     self._note_full_sync_seen(
                         record.connector_id, CollectionNames.RECORD_GROUPS.value, record_group.id
@@ -3914,6 +3965,7 @@ class DataSourceEntitiesProcessor:
         narrowed_connectors: set[str] | None = None,
         permissions_fetched: bool = False,
         replace_permissions: bool = False,
+        content_changed: bool = False,
         title_changes: dict[str, Record] | None = None,
         deindex: DeindexScope | None = None,
     ) -> tuple[Record | None, list[PendingMove]]:
@@ -3924,7 +3976,8 @@ class DataSourceEntitiesProcessor:
         body = functools.partial(
             self._process_record_body, record, permissions, tx_store, moved_virtual_record_ids,
             publishes_event=publishes_event, pre_old_path=pre_old_path, narrowed_connectors=narrowed_connectors,
-            permissions_fetched=permissions_fetched, replace_permissions=replace_permissions, title_changes=title_changes,
+            permissions_fetched=permissions_fetched, replace_permissions=replace_permissions,
+            content_changed=content_changed, title_changes=title_changes,
             deindex=deindex,
         )
         if await self.skips_permission_writes(record.connector_id):
@@ -4060,10 +4113,14 @@ class DataSourceEntitiesProcessor:
         narrowed_connectors: set[str] | None = None,
         permissions_fetched: bool = False,
         replace_permissions: bool = False,
+        content_changed: bool = False,
         title_changes: dict[str, Record] | None = None,
         deindex: DeindexScope | None = None,
     ) -> tuple[Record | None, list[PendingMove]]:
         """Upsert a record and its edges.
+
+        ``content_changed``: the caller says the content changed (a content
+        update), whatever the revision says.
 
         ``deindex``: the records of a sync write that an indexing filter change now leaves out (see
         ``indexing_off_deindex``); such a record is de-indexed instead of keeping its stored outcome.
@@ -4121,7 +4178,7 @@ class DataSourceEntitiesProcessor:
                 )
                 return _not_stored(record, SkipReason.OWNED_ELSEWHERE)
             if same_id is not None and not is_live_record(same_id):
-                self.logger.info(
+                self.logger.debug(
                     "Skipping %s (%s): its id belongs to a record in the trash", record.record_name, record.id
                 )
                 return _not_stored(record, SkipReason.IN_TRASH)
@@ -4150,7 +4207,7 @@ class DataSourceEntitiesProcessor:
             # an item trashed before the trash kept vectors has none.
             reindex_restored = self._trash_outcome(record, existing_record, publishes_event=publishes_event)
             if reindex_restored is None:
-                self.logger.info(
+                self.logger.debug(
                     "Skipping %s (%s): it is in the trash (deleted by %s)",
                     record.record_name,
                     existing_record.id,
@@ -4180,7 +4237,7 @@ class DataSourceEntitiesProcessor:
                 record.md5_hash = None
             restored_from_trash = True
             platform_events.emit("record.restored", source=DeleteSource.CONNECTOR.value, count=1)
-            self.logger.info(
+            self.logger.debug(
                 "Restoring %s (%s) from the trash: the source has it again", record.record_name, existing_record.id
             )
 
@@ -4271,6 +4328,8 @@ class DataSourceEntitiesProcessor:
                     incarnation_id=same_id.get("incarnationId"),
                     is_placeholder=bool(same_id.get("isPlaceholder")),
                 ))
+            # Stored under this id (a rename or move): its pair stays only for the same revision, as for any write.
+            carry_version_time(record, same_id if isinstance(same_id, dict) else None)
             # Not stored under this id either: the ArangoDB store inserts first (one call), and a wrong guess only costs a patch.
             record._known_new = not stored_under_its_id
             await self._handle_new_record(record, tx_store)
@@ -4317,7 +4376,10 @@ class DataSourceEntitiesProcessor:
                 keeps_stored_indexing = False
                 record.indexing_status = self._new_record_status(record.indexing_status)
             else:
-                saved = self._saved_indexing(record, existing_record, reindex_restored=reindex_restored)
+                saved = self._saved_indexing(
+                    record, existing_record, reindex_restored=reindex_restored,
+                    publishes_event=publishes_event, content_changed=content_changed,
+                )
                 keeps_stored_indexing = saved.keeps
                 if keeps_stored_indexing and record.origin != OriginTypes.UPLOAD:
                     # Indexing owns these fields and, with nothing to re-index, may
@@ -4339,6 +4401,8 @@ class DataSourceEntitiesProcessor:
                 record.source_created_at = existing_record.source_created_at
             if record.source_updated_at is None:
                 record.source_updated_at = existing_record.source_updated_at
+            # A version time stays only with the revision it was read for.
+            carry_version_time(record, existing_record)
             # The code edge build re-resolves every file stamped since its last
             # run. A full code sync re-saves every file, so a fresh stamp on
             # unchanged ones turned each resync into a whole-repo build. The
@@ -4471,6 +4535,9 @@ class DataSourceEntitiesProcessor:
             self._note_full_sync_seen(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
         self._note_full_sync_seen(record.connector_id, CollectionNames.RECORDS.value, record.id)
         self._note_full_sync_seen(record.connector_id, CollectionNames.RECORD_GROUPS.value, record_group_id)
+        self._note_sync_progress(
+            record, existing_record, restored_from_trash=restored_from_trash, content_changed=content_changed
+        )
         #Todo: Check if record is updated, permissions are updated or content is updated
         #if existing_record:
 
@@ -4680,7 +4747,7 @@ class DataSourceEntitiesProcessor:
         if deindex is not None and (deindex.events or deindex.would):
             outcome = "deindexed" if deindex.events else "dry_run"
             count = len(deindex.events) or deindex.would
-            self.logger.info("deindex records=%d dry_run=%s", count, outcome == "dry_run")
+            self.logger.debug("deindex records=%d dry_run=%s", count, outcome == "dry_run")
             platform_events.emit("indexing_filter.records.deindexed", outcome=outcome, count=count)
         # Committed: the slice may have rewritten its records' grants, and a saved verdict on them must not wait for
         # the end of the sync to stop being used.
@@ -4836,6 +4903,7 @@ class DataSourceEntitiesProcessor:
                 moved_virtual_record_ids,
                 narrowed_connectors=narrowed_connectors,
                 replace_permissions=replace,
+                content_changed=content_changed,
                 title_changes=title_changes,
             )
 
@@ -4990,6 +5058,42 @@ class DataSourceEntitiesProcessor:
             PurePosixPath(new_record.record_name).suffix.lower()
             != PurePosixPath(old_record.record_name).suffix.lower()
         )
+
+    def _note_sync_progress(
+        self,
+        record: Record,
+        existing_record: Record | None,
+        *,
+        restored_from_trash: bool,
+        content_changed: bool,
+    ) -> None:
+        """Count the record into the running sync of its connector, if one is running here."""
+        progress = current_sync_progress(record.connector_id)
+        if progress is None:
+            return
+        # What the stats leave out, the run counts leave out too: placeholders,
+        # internal records and folders hold nothing anyone searches for.
+        if record.is_placeholder or record.is_internal or getattr(record, "is_file", True) is False:
+            progress.touch()
+            return
+        # A placeholder is a stand-in (a page known only from a link to it): the record that replaces it is new.
+        if existing_record is None or existing_record.is_placeholder or restored_from_trash:
+            kind = ChangeKind.NEW
+        elif (
+            content_changed
+            or record.external_revision_id != existing_record.external_revision_id
+            # Some sources (Google Drive) keep the revision when only the name changes.
+            or record.record_name != existing_record.record_name
+        ):
+            kind = ChangeKind.CHANGED
+        else:
+            kind = ChangeKind.UNCHANGED
+        pending = _PENDING_PROGRESS_NOTES.get()
+        if pending is None:
+            progress.note_record(record.id, kind)
+        else:
+            progress.touch()
+            pending.append((progress, record.id, kind))
 
     def _preserve_indexing_state(self, record: Record, existing_record: Record) -> None:
         """Carry the stored indexing lifecycle onto a metadata-only write.
@@ -5152,7 +5256,7 @@ class DataSourceEntitiesProcessor:
 
                     if old_record is not None and not is_live_record(old_record):
                         # A move of a record in the trash leaves it where it is.
-                        self.logger.info(
+                        self.logger.debug(
                             "Skipping move of %s: record %s is in the trash", old_external_id, old_record.id
                         )
                         continue
@@ -5292,6 +5396,7 @@ class DataSourceEntitiesProcessor:
                         new_record.source_created_at = old_record.source_created_at
                     if new_record.source_updated_at is None:
                         new_record.source_updated_at = old_record.source_updated_at
+                    carry_version_time(new_record, old_record)
 
                     # Same contract as _process_record: connectors that leave version
                     # at 0 (GitLab) inherit / bump on content change; placeholders are
@@ -5409,6 +5514,10 @@ class DataSourceEntitiesProcessor:
                         self._note_full_sync_seen(
                             new_record.connector_id, CollectionNames.RECORD_GROUPS.value, record_group_id
                         )
+                        # A new path or name is a change, whether or not the content moved with it.
+                        self._note_sync_progress(
+                            new_record, old_record, restored_from_trash=False, content_changed=True
+                        )
 
             # Compute and attempt the storage move for every record that was
             # actually moved (not new) BEFORE publishing any Kafka event below
@@ -5488,7 +5597,7 @@ class DataSourceEntitiesProcessor:
 
             reindex_batch = _publishable(records_to_reindex)
             for record in reindex_batch:
-                self.logger.info(
+                self.logger.debug(
                     "Firing updateRecord event for moved record %s (id=%s): content changed",
                     record.record_name,
                     record.id,
@@ -5738,6 +5847,8 @@ class DataSourceEntitiesProcessor:
                     )
                 await self._reparent_orphans(tx_store, orphans)
                 published = await self._publish_with_commit(tx_store, self._delete_messages((result or {}).get("eventData")))
+        if not trashed:
+            _note_removed(existing.get("connectorId"), _counted((result or {}).get("deleted_records")))
         if trashed:
             # Turning the trash off changes new deletes only: what is already
             # there stays for the purge, on its schedule.
@@ -5889,7 +6000,7 @@ class DataSourceEntitiesProcessor:
             if updated is False:
                 raise RuntimeError(f"Could not detach {len(live)} live records from trashed parent {parent_id}")
             await self._reparent_orphans(tx_store, orphans)
-        self.logger.info(
+        self.logger.debug(
             "Detached %d live record(s) from trashed parent %s so it can be purged", len(live), parent_id,
         )
         return len(live), connector_id, doc.get("orgId") or self.org_id
@@ -6132,6 +6243,8 @@ class DataSourceEntitiesProcessor:
             _stats_sink().records[RecordOutcome.FAILED] += len(record_ids)
         else:
             _count_deleted(result)
+            if delete_source == DeleteSource.CONNECTOR:
+                _note_removed(connector_id, _counted((result or {}).get("deleted_records")))
         if (result or {}).get("successfully_deleted"):
             # Before publishing: the transaction has committed, so the records are
             # already gone, and _publish_delete_events can fail. Invalidating
@@ -6265,6 +6378,8 @@ class DataSourceEntitiesProcessor:
         result["deleted_records"] = result.get("soft_deleted_records", [])
         result["softDeleted"] = True
         _count_deleted(result)
+        if DeleteSource(delete_source) == DeleteSource.CONNECTOR:
+            _note_removed(connector_id, _counted(result["deleted_records"]))
         await self._finish_soft_delete(
             connector_id=connector_id,
             org_id=result.get("org_id"),
@@ -6347,7 +6462,7 @@ class DataSourceEntitiesProcessor:
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return []
 
             existing_keys = await self.data_store_provider.get_existing_record_keys(
@@ -6928,6 +7043,9 @@ class DataSourceEntitiesProcessor:
                         )
                         pending_moves.extend((self.org_id, old_prefix, new_prefix, owner) for owner in owners)
 
+            progress = current_sync_progress(getattr(record_groups[0][0], "connector_id", None))
+            if progress is not None:
+                progress.note_containers(rg.external_group_id or rg.id for rg, _ in record_groups)
             await self._access_changed(rewritten)
             await self._flush_pending_blob_moves(pending_moves)
 
@@ -7038,6 +7156,7 @@ class DataSourceEntitiesProcessor:
 
     @retry_on_deadlock()
     async def on_new_app_users(self, users: list[AppUser]) -> None:
+        _note_people_phase()
         try:
             if not users:
                 self.logger.warning("on_new_app_users received an empty list; skipping processing.")
@@ -7078,8 +7197,8 @@ class DataSourceEntitiesProcessor:
             if gone:
                 await self.withdraw_app_user_access(connector_id, gone)
         except Exception as e:
-            self.logger.error(f"Withdrawing accounts connector {connector_id} reported unusable failed; tried again "
-                              f"next sync: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Withdrawing accounts connector {connector_id} reported unusable failed; tried again "
+                              f"next sync: {e}")
 
     @retry_on_deadlock()
     async def withdraw_app_user_access(
@@ -7491,6 +7610,7 @@ class DataSourceEntitiesProcessor:
         the call is retried.
         """
         rewritten: set[str] = set()
+        _note_people_phase()
         try:
             if not user_groups:
                 self.logger.warning("on_new_user_groups received an empty list; skipping processing.")
@@ -7630,6 +7750,7 @@ class DataSourceEntitiesProcessor:
         from users to these roles.
         """
         rewritten: set[str] = set()
+        _note_people_phase()
         try:
             if not roles:
                 self.logger.warning("on_new_app_roles received an empty list; skipping processing.")
@@ -8280,8 +8401,11 @@ class DataSourceEntitiesProcessor:
         external_group_id: str,
         user_email: str,
         permission_type: PermissionType,
-        connector_id: str
+        connector_id: str,
+        source_user_id: str | None = None,
     ) -> bool:
+        """``source_user_id`` is the source account the event names: at a re-used address only the account holding it now
+        is added, never an earlier one."""
         if await self.skips_permission_writes(connector_id):
             return False
         people: list[str] = []
@@ -8289,16 +8413,20 @@ class DataSourceEntitiesProcessor:
             # a webhook event outside any sync: nothing else moves the viewer-scope version for this grant
             async with self._drop_access_after({connector_id}), self._people_changed_after(people), grant_fence().shared(), \
                     self.data_store_provider.transaction() as tx_store:
-                # 1. Look up the user by email
+                # 1. The member: the SourceAccount the event names when the connector keeps its accounts in the graph,
+                # as the bulk write (_write_user_group) does, else the user with this address.
+                account = await self._account_principal(tx_store, connector_id, source_user_id)
                 user = await tx_store.get_user_by_email(user_email, org_id=self.org_id)
-                if not user:
-                    self.logger.warning(
-                        f"Cannot add member to group {external_group_id}: "
-                        f"User with email {user_email} not found in database"
-                    )
-                    return False
-                if not await self._holds_address(connector_id, user_email, None, user.id):
-                    return False
+                if account is None:
+                    if not user:
+                        self.logger.warning(
+                            f"Cannot add member to group {external_group_id}: "
+                            f"User with email {user_email} not found in database"
+                        )
+                        return False
+                    if not await self._holds_address(connector_id, user_email, source_user_id, user.id):
+                        return False
+                from_id, from_collection = account or (user.id, CollectionNames.USERS.value)
 
                 # 2. Look up the user group by external ID
                 user_group = await tx_store.get_user_group_by_external_id(
@@ -8314,8 +8442,8 @@ class DataSourceEntitiesProcessor:
 
                 # 3. Check if permission edge already exists
                 existing_edge = await tx_store.get_edge(
-                    from_id=user.id,
-                    from_collection=CollectionNames.USERS.value,
+                    from_id=from_id,
+                    from_collection=from_collection,
                     to_id=user_group.id,
                     to_collection=CollectionNames.GROUPS.value,
                     collection=CollectionNames.PERMISSION.value
@@ -8328,7 +8456,7 @@ class DataSourceEntitiesProcessor:
                 # A membership is the user's grant on the group, typed USER like the ones
                 # on_new_user_groups writes: access queries follow only USER edges into a group.
                 permission = Permission(
-                    external_id=user.id,
+                    external_id=from_id,
                     email=user_email,
                     type=permission_type,
                     entity_type=EntityType.USER
@@ -8336,8 +8464,8 @@ class DataSourceEntitiesProcessor:
 
                 # 5. Create new permission edge since it doesn't exist
                 permission_edge = permission.to_arango_permission(
-                    from_id=user.id,
-                    from_collection=CollectionNames.USERS.value,
+                    from_id=from_id,
+                    from_collection=from_collection,
                     to_id=user_group.id,
                     to_collection=CollectionNames.GROUPS.value
                 )
@@ -8346,7 +8474,7 @@ class DataSourceEntitiesProcessor:
                     [permission_edge],
                     collection=CollectionNames.PERMISSION.value
                 )
-                if getattr(user, "user_id", None):
+                if user is not None and getattr(user, "user_id", None):
                     people.append(user.user_id)
 
                 self.logger.debug(
@@ -8991,9 +9119,8 @@ class DataSourceEntitiesProcessor:
                     raise RuntimeError(f"record delete failed: {(result or {}).get('reason')}")
 
             if soft_delete and record_ids:
-                self.logger.info(
-                    f"Keeping record group '{record_group.name}' (external_id: {external_group_id}): "
-                    "records in the trash still belong to it"
+                self.logger.debug(
+                    f"Keeping record group (external_id: {external_group_id}): records in the trash still belong to it"
                 )
                 # The mark tells the purge these groups are gone at the source, so each
                 # goes once its last record does. The next upsert clears it.
@@ -9131,7 +9258,7 @@ class DataSourceEntitiesProcessor:
             if any(seen.has(CollectionNames.RECORD_GROUPS.value, g) for g in group_ids) or any(
                 seen.has(CollectionNames.RECORDS.value, r) or r in keep for r in record_ids
             ):
-                self.logger.info("Full sync delete: record group %s kept, part of it was seen", group_id)
+                self.logger.debug("Full sync delete: record group %s kept, part of it was seen", group_id)
                 continue
             if not await self.on_record_group_deleted(external_id, connector_id):
                 return False
@@ -9189,7 +9316,7 @@ class DataSourceEntitiesProcessor:
             )
 
             if edge_deleted:
-                self.logger.info(f"Deleted BELONGS_TO edge from group {group_internal_id} to org {self.org_id}")
+                self.logger.debug(f"Deleted BELONGS_TO edge from group {group_internal_id} to org {self.org_id}")
             else:
                 self.logger.debug(f"No BELONGS_TO edge found from group {group_internal_id} to org")
 
@@ -9324,7 +9451,7 @@ class DataSourceEntitiesProcessor:
 
         if deleted:
             await self._access_changed([connector_id])
-            self.logger.info(f"Deleted permission from record {record_id} for user {user_email}")
+            self.logger.debug(f"Deleted permission from record {record_id} for user {user_email}")
         else:
             self.logger.warning(f"No permission on record {record_id} to delete for user {user_email}")
 

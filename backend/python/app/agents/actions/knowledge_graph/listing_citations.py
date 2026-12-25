@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.models.entities import learn_app_types
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.utils.chat_helpers import (
     CitationRefMapper,
@@ -21,6 +22,7 @@ from app.utils.chat_helpers import (
 )
 from app.utils.citations import LISTED_FACTS_KEY, listing_citation_url
 
+from .ops.results import dedupe_append_tool_records
 from .views import _compact_date
 
 if TYPE_CHECKING:
@@ -62,11 +64,6 @@ def context_facts(context_block: str | None) -> str:
     return " · ".join(line.removeprefix("* ") for line in lines if line.startswith(_FACT_LINE_PREFIXES))
 
 
-def _joined(earlier: str, later: str) -> str:
-    parts = [part for facts in (earlier, later) for part in (facts or "").split(" · ") if part]
-    return " · ".join(dict.fromkeys(parts))
-
-
 async def cite_listed_records(
     state: ChatState,
     graph_provider: Any,  # noqa: ANN401
@@ -80,9 +77,25 @@ async def cite_listed_records(
     open. Returns nothing when the records cannot be loaded; the listing is
     then shown without Citation IDs, as before. Nothing either for a run that
     has no answer to cite into (``LISTING_CITATIONS_OFF_KEY``: an API route).
+
+    A record the turn's own filters leave out (its people or dates, held the way
+    ``fetch_record`` holds them) gets no Citation ID, so an answer never cites
+    what a read of that record would refuse. The listing still shows the row.
+    When the filters cannot be checked, no record is cited.
     """
     if not facts or state.get(LISTING_CITATIONS_OFF_KEY):
         return {}
+    from app.agents.actions.knowledge_graph.ops.scope import ids_by_turn_filters
+
+    try:
+        kept = await ids_by_turn_filters(state, graph_provider, org_id, list(facts))
+    except Exception:
+        logger.warning("Could not check the turn's filters for %d listed records; none cited", len(facts), exc_info=True)
+        return {}
+    if kept is not None:
+        facts = {rid: text for rid, text in facts.items() if rid in kept}
+        if not facts:
+            return {}
     frontend_url = await resolve_frontend_url(state.get("config_service"))
     try:
         docs = await graph_provider.get_records_by_record_ids(list(facts), org_id)
@@ -104,20 +117,13 @@ async def cite_listed_records(
     # A citation quotes the listing's facts about each of these records.
     note_shown(records=list(listed))
     await attach_connector_instance_names(graph_provider, listed.values(), connection_sources_of(state.get("filters")))
+    await learn_app_types(graph_provider, [doc.get("connectorId") for doc in listed.values()])
 
     ref_mapper = state.get("citation_ref_mapper")
     if not isinstance(ref_mapper, CitationRefMapper):
         ref_mapper = state["citation_ref_mapper"] = CitationRefMapper()
-    existing = state.get("tool_records")
-    existing = existing if isinstance(existing, list) else []
     # A record listed again keeps one copy that quotes every listing: its Citation
     # ID is the same, and the answer may cite what either listing said (an amount
     # one matched, the entity another connected it to).
-    for r in existing:
-        rid = r.get("id") if isinstance(r, dict) else None
-        if rid in listed and r.get(LISTED_FACTS_KEY):
-            listed[rid][LISTED_FACTS_KEY] = _joined(r[LISTED_FACTS_KEY], listed[rid][LISTED_FACTS_KEY])
-    state["tool_records"] = [
-        r for r in existing if not (isinstance(r, dict) and LISTED_FACTS_KEY in r and r.get("id") in listed)
-    ] + list(listed.values())
+    state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(listed.values()))
     return {rid: ref_mapper.get_or_create_ref(urls[rid]) for rid in listed}

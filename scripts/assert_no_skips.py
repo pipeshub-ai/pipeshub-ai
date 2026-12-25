@@ -2,7 +2,7 @@
 """Fail when a JUnit/xunit report (pytest --junitxml, mocha --reporter xunit) holds a skipped test that is not allow-listed.
 
 A suite that "passed" with its store down had skipped every store-backed test; the workflows that start the services run this
-after the tests. usage: assert_no_skips.py REPORT.xml [REPORT.xml ...] [--allow SUBSTRING ...] [--min-tests N] [--expect-suite 'TITLE=N' ...]
+after the tests. usage: assert_no_skips.py REPORT.xml [REPORT.xml ...] [--allow SUBSTRING ...] [--allow-xfail SUBSTRING ...] [--min-tests N] [--expect-suite 'TITLE=N' ...]
 [--collected FILE ...]
 
 --expect-suite: exactly N cases whose suite title (the xunit classname) starts with TITLE ran, and none of them failed or errored. A suite that
@@ -25,12 +25,22 @@ from pathlib import Path
 
 
 def skipped(paths: list[str]) -> tuple[int, list[str]]:
+    """(cases, the id of each skipped occurrence)."""
+    total, occurrences = skipped_occurrences(paths)
+    return total, [case for case, _ in occurrences]
+
+
+def skipped_occurrences(paths: list[str]) -> tuple[int, list[tuple[str, bool]]]:
+    """(cases, one (id, xfail) per skipped occurrence). xfail: pytest reported it as an expected failure
+    (``<skipped type="pytest.xfail">``), so it ran and failed as its mark declares, unlike a case skipped because its store
+    was down. Kept per occurrence: two reports can hold the same id, and an xfail in one never excuses a skip in the other."""
     total, skips = 0, []
     for path in paths:
         for case in ET.parse(path).getroot().iter("testcase"):
             total += 1
-            if case.find("skipped") is not None:
-                skips.append(f"{case.get('classname', '')}::{case.get('name', '')}")
+            mark = case.find("skipped")
+            if mark is not None:
+                skips.append((f"{case.get('classname', '')}::{case.get('name', '')}", mark.get("type") == "pytest.xfail"))
     return total, skips
 
 
@@ -108,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("reports", nargs="+")
     ap.add_argument("--allow", action="append", default=[], help="substring of a skipped test id that may be skipped")
+    ap.add_argument("--allow-xfail", action="append", default=[],
+                    help="substring of a test id whose expected failure (xfail) passes; a skip of the same case still fails")
     ap.add_argument("--min-tests", type=int, default=1, help="fail when fewer tests than this ran (an empty run is not a pass)")
     ap.add_argument("--expect-suite", action="append", default=[], metavar="TITLE=N", help="exactly N passing cases in suites titled TITLE...")
     ap.add_argument("--collected", action="append", default=[], metavar="FILE", help="node ids written by --collect: exactly these cases ran")
@@ -131,8 +143,9 @@ def main(argv: list[str] | None = None) -> int:
         suite_failed |= want != ran
     fails = failed(args.reports)
     print("\n".join(fails))
-    total, skips = skipped(args.reports)
-    bad = [s for s in skips if not any(a in s for a in args.allow)]
+    total, skips = skipped_occurrences(args.reports)
+    bad = [s for s, xfail in skips
+           if not (xfail and any(a in s for a in args.allow_xfail)) and not any(a in s for a in args.allow)]
     print(f"{total} tests, {len(skips)} skipped, {len(skips) - len(bad)} allow-listed")
     for s in bad:
         print(f"UNEXPECTED SKIP {s}")

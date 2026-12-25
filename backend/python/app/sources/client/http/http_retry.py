@@ -98,7 +98,8 @@ async def call_with_retry(
                         except Exception:
                             pass
                         
-                        logger.error("%s", error_detail)
+                        # The caller handles the raise and logs it once; this is its detail.
+                        logger.debug("%s", error_detail)
                         
                         if isinstance(result.response, httpx.Response):
                             raise httpx.HTTPStatusError(
@@ -133,6 +134,10 @@ async def call_with_retry(
                     # Cap backoff at 60 seconds
                     backoff = min(backoff, 60.0)
 
+                    # Imported here: the resilience module imports this one.
+                    from app.sources.client.resilience import report_source_throttled
+
+                    report_source_throttled(result.status, backoff)
                     await asyncio.sleep(backoff)
                     continue
 
@@ -183,7 +188,7 @@ async def call_with_retry(
 
     # All attempts exhausted - raise the original exception to preserve type
     if last_exc:
-        logger.error(
+        logger.debug(
             "%sFailed after %s attempts: %s",
             prefix, max_attempts, type(last_exc).__name__,
         )

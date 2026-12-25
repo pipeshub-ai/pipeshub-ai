@@ -84,6 +84,8 @@ interface IMessageMetadata {
   modelVersion?: string;
   aiTransactionId?: string;
   reason?: string;
+  /** A turn of another member copied into a fork: who said it, for the memory parts registry only. */
+  partAuthorId?: string;
 }
 
 // Reference data item for follow-up queries (stores IDs that were in the response)
@@ -121,6 +123,8 @@ export interface IAppliedFilters {
   recordGroups?: IAppliedFilterNode[];
   records?: IAppliedFilterNode[];
   recordsExact?: IAppliedFilterNode[];
+  /** In a project chat, whether its sources were narrowed when the question was asked; absent elsewhere and on older rows. */
+  narrowed?: boolean;
   /** Author clauses as the composer showed them; `labels` are the display names the client chose, for replay chips. */
   people?: { roles: string[]; ids: string[]; labels: string[] }[];
   /** The date bounds the turn ran with ("YYYY-MM-DD" or an ISO 8601 datetime with an offset). */
