@@ -1214,13 +1214,16 @@ async def erase_personal_instances_route(request: Request, body: PersonalInstanc
 
 
 class ProjectAccessLimitRequest(BaseModel):
-    """The most a project gives on its file collection: its people and its teams, each with a role. All required, no org."""
+    """The most a project gives on its file collection: its people and its teams, each with a role. All required, no org.
+
+    ``ownerGone``: the owner can't be given the files now, as they are gone or deactivated, so no other owner is kept for them."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
     collectionId: str = Field(min_length=1, max_length=128)
     users: dict[str, Literal["OWNER", "WRITER", "READER"]]
     teams: dict[str, Literal["WRITER", "READER"]]
+    ownerGone: bool = False
 
     @field_validator("users")
     @classmethod
@@ -1249,8 +1252,10 @@ async def limit_project_access_route(request: Request) -> JSONResponse:
         body = ProjectAccessLimitRequest.model_validate(await read_json_object(request))
     except ValidationError as e:
         raise HTTPException(status_code=400, detail="The body must name the collection, its people with their roles and its teams") from e
+    # An owner who is gone keeps what lower role they hold.
+    users = {u: "WRITER" if body.ownerGone and role == "OWNER" else role for u, role in body.users.items()}
     try:
-        limited = await services["graph_provider"].limit_project_files_access(body.collectionId, org_id, body.users, body.teams)
+        limited = await services["graph_provider"].limit_project_files_access(body.collectionId, org_id, users, body.teams)
     except Exception as e:
         logger.error("project_access.limit_failed orgId=%s errorType=%s", org_id, type(e).__name__)
         raise HTTPException(status_code=503, detail="The access could not be limited yet; try again") from e

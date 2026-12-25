@@ -56,6 +56,11 @@ def test_the_organization_is_the_tokens(call) -> None:
     call.notify.assert_awaited_once_with("kb-1", scope_org="org-1")
 
 
+def test_an_owner_who_is_gone_keeps_a_lower_role_and_no_other_owner_is_kept(call) -> None:
+    assert call({**BODY, "ownerGone": True}).status_code == 200
+    call.graph.assert_awaited_once_with("kb-1", "org-1", {"u-1": "WRITER", "u-2": "READER"}, BODY["teams"])
+
+
 def test_nothing_taken_drops_no_cache(call) -> None:
     call.graph.return_value = {"closed": 0, "lowered": 0, "ownersLeft": 0, "owned": True}
     assert call().status_code == 200
@@ -78,6 +83,8 @@ def test_only_a_service_token_with_the_scope_and_an_organization_may_call_it(cal
 @pytest.mark.parametrize("body", [
     {k: v for k, v in BODY.items() if k != "users"},
     {k: v for k, v in BODY.items() if k != "teams"},
+    {**BODY, "ownerGone": "yes"},
+    {**BODY, "users": {"u-2": "READER"}, "ownerGone": True},
     {k: v for k, v in BODY.items() if k != "collectionId"},
     {**BODY, "users": None},
     {**BODY, "users": {}},

@@ -2110,9 +2110,9 @@ class TestCreateKbPermissions:
         (None, {}, 404),
         ({"isHidden": False}, {}, 403),
         ({"status": "DELETING"}, {}, 409),
-        ({}, None, 400),
-        ({}, {"isActive": False}, 400),
-        ({}, {"isDisabled": True}, 400),
+        ({}, None, 410),
+        ({}, {"isActive": False}, 410),
+        ({}, {"isDisabled": True}, 410),
     ])
     async def test_the_projects_owner_is_given_its_files(self, service, kb: dict | None, owner: dict | None, code: int | None) -> None:
         graph = service.graph_provider

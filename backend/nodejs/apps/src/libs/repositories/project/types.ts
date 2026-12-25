@@ -200,7 +200,8 @@ export interface ProjectRepository {
   /** Stores another mark while the live project still holds `from`; false otherwise. Changes nothing else of the project. */
   moveAccessMark(id: string, from: string | null, to: string): Promise<boolean>;
   /**
-   * Live projects with a collection to check, in id order after `afterId`: those never checked, or those with a mark.
+   * Live projects with a collection to check, in id order after `afterId`: those never checked, or those with a mark, but
+   * for `wait:<time in ms>:…` with a time to come.
    */
   listAccessToCheck(
     orgId: string,

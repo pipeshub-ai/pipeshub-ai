@@ -723,8 +723,14 @@ export class PgProjectRepository implements ProjectRepository, Importable {
       }>(
         `/* pipeshub:content.project_access_to_check */ SELECT id, access_mark FROM content.projects
           WHERE org_id = $1 AND linked_knowledge_base_id IS NOT NULL AND NOT is_deleted AND access_mark IS DISTINCT FROM ''
-            AND (access_mark IS NULL) = $2::boolean AND ($3::text IS NULL OR id > $3::text) ORDER BY id LIMIT $4`,
-        [orgId, neverChecked, afterId ?? null, limit],
+            AND (access_mark IS NULL) = $2::boolean AND (access_mark COLLATE "C" BETWEEN $5 AND 'wait;') IS NOT TRUE AND ($3::text IS NULL OR id > $3::text) ORDER BY id LIMIT $4`,
+        [
+          orgId,
+          neverChecked,
+          afterId ?? null,
+          limit,
+          `wait:${String(Date.now())}`,
+        ],
       );
       return rows.map((r) => ({ projectId: r.id, mark: r.access_mark }));
     });

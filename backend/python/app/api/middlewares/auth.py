@@ -36,7 +36,7 @@ from app.api.middlewares.token_policy import (
     token_scopes,
 )
 from app.config.configuration_service import ConfigurationService
-from app.config.constants.service import config_node_constants
+from app.config.constants.service import TokenScopes, config_node_constants
 from app.config.replace_unreadable import bind_grant as bind_replace_unreadable_grant
 from app.core.db.uow import reserved_lane
 from app.core.org_context import OrgContext, set_request_context
@@ -177,7 +177,9 @@ def extract_bearer_token(authorization_header: Optional[str]) -> str:
     return token
 
 
-def _normalize_knowledge_limit(limit: Mapping[str, Any]) -> dict[str, list[str]]:
+def _normalize_knowledge_limit(limit: object) -> dict[str, list[str]]:
+    """A limit that can't be read names nothing, so it reaches nothing."""
+    limit = limit if isinstance(limit, dict) else {}
     return {
         key: [i for i in limit.get(key) or [] if isinstance(i, str) and i]
         if isinstance(limit.get(key), list) else []
@@ -206,7 +208,7 @@ def _normalize_regular_payload(payload: dict[str, Any], token: str) -> dict[str,
         # counts (organization configuration changes only from an interactive session).
         payload["oauthScopes"] = [s for s in scopes if s not in RETIRED_TOKEN_SCOPES]
         payload["oauthClientId"] = payload.get("client_id")
-        if isinstance(limit, dict):
+        if limit is not None:
             payload[KNOWLEDGE_LIMIT_CLAIM] = _normalize_knowledge_limit(limit)
         kind = oauth_principal_kind(payload)
         if kind == PRINCIPAL_UNKNOWN:
@@ -240,14 +242,21 @@ def _normalize_regular_payload(payload: dict[str, Any], token: str) -> dict[str,
 
 def connection_limit(user: Mapping[str, Any] | None) -> dict[str, list[str]] | None:
     """What the connected app making this request may see, or None when it may
-    see everything its user can (a session, or an app given no limit)."""
+    see everything its user can (a session, or an app given no limit). A project's
+    grant, sent with a service token, carries the limit of the token that asked for it."""
     limit = (user or {}).get(KNOWLEDGE_LIMIT_CLAIM)
-    return limit if isinstance(limit, dict) else None
+    return limit if limit is None or isinstance(limit, dict) else _normalize_knowledge_limit(limit)
 
 
 def _normalize_scoped_payload(payload: dict[str, Any], token: str) -> dict[str, Any]:
+    # A project's grant is sent for a user, whose own token may be limited. The claim says so either way: null for no limit.
+    limit = payload.get(KNOWLEDGE_LIMIT_CLAIM, "missing")
     for claim in _OAUTH_DERIVED_CLAIMS:
         payload.pop(claim, None)
+    if payload.get("userId") and TokenScopes.PROJECT_FILES_GRANT.value in token_scopes(payload) and limit is not None:
+        if not isinstance(limit, dict):
+            raise _invalid_credentials("knowledge_limit_unread")
+        payload[KNOWLEDGE_LIMIT_CLAIM] = _normalize_knowledge_limit(limit)
     payload["user"] = token
     payload["token_type"] = AuthTokenType.SCOPED.value
     payload["principalKind"] = PRINCIPAL_SERVICE

@@ -31,7 +31,10 @@ class Limit(NamedTuple):
 
 
 def limit_grants(held: Sequence[HeldGrant], users: Mapping[str, str], teams: Mapping[str, str]) -> Limit:
-    owned = any(g.collection == CollectionNames.USERS.value and g.role == "OWNER" and users.get(g.holder or "") == "OWNER" for g in held)
+    owned = any(
+        g.collection == CollectionNames.USERS.value and read_role(g.role) == "OWNER" and users.get(g.holder or "") == "OWNER" for g in held)
+    # Without a named owner nobody is waited for.
+    waits = not owned and "OWNER" in users.values()
     gives = {CollectionNames.USERS.value: users, CollectionNames.TEAMS.value: teams}
     out = Limit([], [], 0, owned)
     left = 0
@@ -42,7 +45,7 @@ def limit_grants(held: Sequence[HeldGrant], users: Mapping[str, str], teams: Map
         if allowed is not None and (not role or _RANK.get(role, 9) <= _RANK[allowed]):
             continue
         # A collection keeps an owner until the named one has the grant, but only a user of its organization.
-        if g.role == "OWNER" and not owned and g.collection == CollectionNames.USERS.value and g.holder is not None:
+        if role == "OWNER" and waits and g.collection == CollectionNames.USERS.value and g.holder is not None:
             left += 1
         elif allowed is None or role not in _RANK:      # what a role the model doesn't know gives can't be compared
             out.remove.append(g.ref)

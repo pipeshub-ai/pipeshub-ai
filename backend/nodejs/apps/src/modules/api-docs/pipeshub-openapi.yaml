@@ -95915,6 +95915,10 @@ paths:
                     type: string
                     enum: [WRITER, READER]
                   description: The highest level of each team, by team id; `all_<orgId>` is the whole organization.
+                ownerGone:
+                  type: boolean
+                  default: false
+                  description: The OWNER is gone or deactivated, so no other owner is kept until they have the files.
       responses:
         '200':
           description: |

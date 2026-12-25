@@ -296,6 +296,14 @@ export function describeRemainingContract(
       expect(await projects.accessMark(two)).to.equal('');
       expect(await list(false)).to.deep.equal([[one, '1:a']]);
       expect(await list(true)).to.deep.equal([[three, null]]);
+      // One that waits is listed once its time has come.
+      expect(await projects.moveAccessMark(one, '1:a', `wait:${Date.now() + 60_000}:1:0:`)).to.equal(true);
+      expect(await list(false)).to.deep.equal([]);
+      expect(await list(true)).to.deep.equal([[three, null]]);
+      const over = `wait:${Date.now() - 1}:1:0:`;
+      expect(await projects.moveAccessMark(one, (await projects.accessMark(one))!, over)).to.equal(true);
+      expect(await list(false)).to.deep.equal([[one, over]]);
+      expect(await projects.moveAccessMark(one, over, '1:a')).to.equal(true);
       const together = await Promise.all(['3:x', '3:y'].map((m) => projects.moveAccessMark(one, '1:a', m)));
       expect(together.filter(Boolean), 'one of two at once').to.have.length(1);
 

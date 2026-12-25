@@ -175,6 +175,7 @@ import {
   revokeUserSessions,
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
+import { checkOwnedSoon } from '../../projects/services/project-access-mark';
 import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
 import { withoutHiddenEmail } from '../utils/hide-email';
 import { minuteBucket } from '../../notification/registry/audiences';
@@ -870,6 +871,7 @@ export class UserController {
           new ServiceUnavailableError(USER_REACTIVATE_NOT_FINISHED),
         );
       }
+      await checkOwnedSoon(user.orgId, user._id);
       res.status(200).json({ message: USER_REACTIVATED_MESSAGE });
     } catch (error) {
       next(error);
@@ -3013,8 +3015,9 @@ export class UserController {
     }
     // What the delete handed to the heir comes back; the connectors service does the same for the graph on userAdded.
     for (const removed of deletedUsers) {
-      if (restoredUsers.some((u) => u._id === removed._id))
-        await giveBackProjects(orgId, removed._id, removed.purge);
+      if (!restoredUsers.some((u) => u._id === removed._id)) continue;
+      await giveBackProjects(orgId, removed._id, removed.purge);
+      await checkOwnedSoon(orgId, removed._id);
     }
 
     for (let i = 0; i < existingUsers.length; ++i) {

@@ -50,6 +50,12 @@ def test_a_teams_level_does_not_wait_for_an_owner() -> None:
     assert ([role for _, role in limit.lower], limit.owners_left) == (["READER"], 1)
 
 
+def test_no_owner_is_kept_when_none_is_named() -> None:
+    held = [HeldGrant("a", USERS, "u-1", "WRITER"), HeldGrant("b", USERS, "u-2", "OWNER"), HeldGrant("c", USERS, "u-9", "OWNER")]
+    limit = limit_grants(held, {**GIVES, "u-1": "WRITER"}, {})
+    assert (limit.remove, limit.lower, limit.owners_left, limit.owned) == (["c"], [(held[1], "WRITER")], 0, False)
+
+
 @pytest.mark.parametrize("held", [
     HeldGrant("g", USERS, None, "OWNER"),
     HeldGrant("g", ORGS, "org-1", "OWNER"),

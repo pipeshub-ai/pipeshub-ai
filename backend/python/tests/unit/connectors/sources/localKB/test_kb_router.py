@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from app.api.middlewares.auth import _normalize_scoped_payload
 from app.api.middlewares.token_policy import AuthTokenType
 from app.connectors.sources.localKB.api import kb_router as kb_router_module
 from app.connectors.sources.localKB.api.kb_router import (
@@ -581,6 +582,28 @@ def test_without_a_user_only_the_owner_is_given_access(change, status) -> None:
     assert TestClient(app).post("/api/v1/kb/kb1/permissions", json=body).status_code == status
     assert [c.args for c in kb_svc.give_project_files_to_owner.await_args_list] == ([("kb1", "u1")] if status == 200 else [])
     kb_svc.create_kb_permissions.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("limit", "status"), [
+    ({"apps": ["kb1"], "recordGroups": [], "records": []}, 200), ({"apps": ["kb2"]}, 403), ({"apps": "kb1"}, 403), ({}, 403),
+    (None, 200), ("missing", 401), ("kb1", 401), ([], 401)])
+def test_a_projects_grant_keeps_the_limit_of_the_token_that_asked_for_it(monkeypatch, limit, status) -> None:
+    async def outside(_graph, _user, _org, ids, limited) -> set[str]:
+        return set() if limited is None else set(ids) - set(limited["apps"])
+
+    monkeypatch.setattr("app.api.connection_limit.outside_connection", outside)
+    claims = {"orgId": "org1", "userId": "user1", "scopes": ["project-files:grant"], "knowledgeLimit": limit}
+    if limit == "missing":
+        del claims["knowledgeLimit"]
+    try:
+        user = _normalize_scoped_payload(claims, "token")
+    except HTTPException as e:
+        assert e.status_code == status
+        return
+    app, kb_svc, _k = _make_app(user=user)
+    kb_svc.create_kb_permissions = AsyncMock(return_value=TestProjectScopeOnlyOnProjectKb.OK["create_kb_permissions"])
+    answer = TestClient(app).post("/api/v1/kb/kb1/permissions", json={"userIds": ["u1"], "teamIds": [], "role": "READER", "byProject": True})
+    assert (answer.status_code, kb_svc.create_kb_permissions.await_count) == (status, int(status == 200))
 
 
 def test_a_token_limited_to_other_collections_does_not_read_who_has_access(monkeypatch) -> None:
