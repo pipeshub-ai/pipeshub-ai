@@ -6,8 +6,9 @@
 -- it, the hold folds away and costs no call per row or per statement. An extra migration location may replace the body (same
 -- signature) to hold one org's writes, for example while that org is restored; the README states what a replacement body must keep.
 -- The first arm asks once per statement about the session's bound org (app.org_id): it is true only for a row of that org when the
--- function admits it, which is what the second arm would answer for that row, so a bound session pays one call per statement and
--- every other row still gets the question by its own org.
+-- function admits it, which is what the second arm would answer for that row, so a bound session pays one call per statement while
+-- the function admits its org. While the function refuses it, the second arm asks again for each row of that org the statement visits:
+-- the cost falls only on writes the hold refuses or skips. Every other row gets the question by its own org.
 CREATE FUNCTION kernel.org_write_allowed(p_org text, p_role name) RETURNS boolean
 LANGUAGE sql STABLE AS $$ SELECT true $$;     -- executable by PUBLIC, as every new function is (check 144 requires it)
 
