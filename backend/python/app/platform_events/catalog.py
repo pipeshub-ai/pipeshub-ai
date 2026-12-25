@@ -1023,6 +1023,12 @@ _event(
 )
 
 _event(
+    "permission.serving.switched_on_with_fields",
+    "A process switched the deployment's default to scope-filter serving in the same start that first turned the scope fields on (one upgrade did "
+    "both: a pass may predate writers that track nothing)",
+)
+
+_event(
     "permission.serving.planned",
     "Searches by how the scope filter served them: scopes (stamps decide the current connectors), or the reason the legacy check answered alone (no_user, miss, broad, no_served, timeout, too_large, error)",
     "plan",
