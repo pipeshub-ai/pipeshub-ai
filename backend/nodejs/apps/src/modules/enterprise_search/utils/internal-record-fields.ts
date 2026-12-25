@@ -11,10 +11,6 @@ import { DATE_ONLY_FIELDS, dateOnlyApiName, isoDay } from './date-only-fields';
  * the two lists.
  */
 export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
-  // Link keys: what the record lives at and refers to, and a probe still joining its referrers.
-  'linkKeysDigest',
-  'linkRefsDigest',
-  'linksJoinPending',
   'deferralPending',
   'waitingMarker',
   'strandRepublish',
@@ -82,6 +78,30 @@ export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
   'statedDocumentDateBy',
   // A stored date-only value: answered as its day instead (date-only-fields.ts).
   'statedDocumentTimestamp',
+  // Claim maps hold every field the source sent, some under field grants the reader may lack:
+  // values reach a reader only through the record query planner, per visible key.
+  'sourceAttributes',
+  'extractedAttributes',
+  'valuesAsOf',
+  'sourceVersion',
+  'attrRev',
+  'changedAt',
+  // Resolved values on a Neo4j record node: restricted values, by attribute key.
+  'rv_kw',
+  'rv_nk',
+  'rv_nv',
+  'rv_dk',
+  'rv_dv',
+  'rv_unknown',
+  'rv_draft',
+  'rv_extracted',
+  'rv_corrected',
+  'rvFence',
+  'rvHash',
+  // Link keys: digests of what the record lives at and refers to, and a probe still joining its referrers.
+  'linkKeysDigest',
+  'linkRefsDigest',
+  'linksJoinPending',
 ]);
 
 /** A projected property value on a Neo4j record node (`p_<name>`). */
