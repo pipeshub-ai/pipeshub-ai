@@ -73,6 +73,7 @@ from app.services.vector_db.pgvector.errors import (
 )
 from app.services.vector_db.pgvector.placement import OwnLeafPolicy, PlacementPolicy
 from app.services.vector_db.pgvector.probe import PgCapabilities, evaluate
+from app.services.vector_db.pgvector.record_index import PgRecordIndexWriter
 from app.services.vector_db.pgvector.sampler import Sample, Sampler
 from app.services.vector_db.pgvector.scope import (
     ambient_or_required,
@@ -299,6 +300,13 @@ class PgVectorService(IVectorDBService):
 
         with org_scope(org_id):
             return bool(await db.run(read, custom_plan=True))
+
+    def record_index_writer(self) -> PgRecordIndexWriter | None:
+        # None, as the interface answers for a store without a writer: the caller runs detached, where a raise is lost.
+        if self._db is None:
+            logger.warning("record_index.v2.unsupported", extra={"store": "pgvector", "reason": "not_connected"})
+            return None
+        return PgRecordIndexWriter(self._db)
 
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
         return classify_pg_search_error(error)
