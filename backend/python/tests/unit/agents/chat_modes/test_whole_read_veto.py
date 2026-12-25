@@ -187,6 +187,28 @@ def test_a_quoted_title_keeps_its_priority_over_a_fuller_name() -> None:
     assert _whole_read_decision('Summarize "Q3-2024" board pack', _order("1B9A"), titles) == ("a", "exact_name")
 
 
+@pytest.mark.parametrize(("request_text", "titles"), [
+    # A dropped title the request names by no other word says nothing about whether the asked document is there.
+    ("Summarize the 2024 board pack", {"a": "Board Pack", "b": "Invoice 2023-114"}),
+    ("Summarize the v3 API spec", {"a": "API Spec", "b": "Tooling v2 migration"}),
+])
+def test_an_unrelated_contradicting_title_is_no_evidence_of_absence(request_text: str, titles: dict[str, str]) -> None:
+    assert _whole_read_decision(request_text, _order("9A1B"), titles) == ("a", "named")
+
+
+def test_a_contradicting_share_leader_is_still_not_read() -> None:
+    # No evidence of absence (the board pack shares no word with the request), but it led the share: nothing is read.
+    titles = {"a": "Q3-2023-Board-Pack.pdf", "b": "HR Policy"}
+    assert _whole_read_decision("Summarize the 2024 employee handbook", _order("6A2B"), titles) == (None, "unnamed_split")
+
+
+def test_an_incidental_year_still_vetoes_the_title_it_contradicts() -> None:
+    # Accepted cost, pinned: the year is about the changes, not the pack, but a title of another year is not read.
+    titles = {"a": "Board Pack 2024", "b": "HR Policy"}
+    request_text = "Summarize the board pack and what changed since 2023"
+    assert _whole_read_decision(request_text, _order("6A2B"), titles) == (None, "named_absent")
+
+
 def test_titles_given_exactly_alike_are_judged_as_alike() -> None:
     titles = {"a": "HR Policy", "b": "HR Policy", "c": "Travel Policy"}
     assert _whole_read_decision('Summarize "HR Policy"', _order("6A2B1C"), titles)[1] != "exact_name"
@@ -206,14 +228,28 @@ GRID_TITLES: list[dict[str, str]] = [
     {"a": "Third Quarter Results", "b": "Q3 Results Board Pack"},
     {"a": "Employee Handbook 2024", "b": "Employee Handbook 2023"},
     {"a": "SOC 3 Report", "b": "Board Pack Notes"},
+    # An exact name beside the other documents a request can join it to.
+    _FOUR, {**_FOUR, "c": "HR Policy Manual"},
+    # A title equal to the file-shaped prefix of a fuller name.
+    {"a": "Q3-2024", "b": "Q3-2024 Board Pack"}, {"a": "2024-03-12", "b": "2024-03-12 Standup Notes"},
+    {"a": "v2.1", "b": "v2.1 API Spec"},
+    # A contradicting title the request names by no other word.
+    {"a": "Board Pack", "b": "Invoice 2023-114"}, {"a": "API Spec", "b": "Tooling v2 migration"},
+    {"a": "Board Pack 2024", "b": "HR Policy"},
 ]
 GRID_REQUESTS = [
     FILE, *SPOKEN, "Summarize the board pack", "List every item in the 2023 board pack", "Summarize the v3 API spec",
     "Summarize the API spec", "Summarize the FY27 budget", "Summarize release notes 4.2",
     "Summarize the 2024 employee handbook", "Summarize the SOC 3 report", "Summarize Harbourline",
     'Summarize "HR Policy"', "Compare the v2 and v3 API specs", "Summarize the Q3 results",
+    'Summarize "HR Policy" and the travel policy', 'Summarize "HR Policy Manual" and the Harbourline overview',
+    "Summarize the Q3-2024 board pack", "Summarize the 2024-03-12 standup notes", "Summarize the v2.1 API spec",
+    "Summarize the 2024 board pack", "Summarize the board pack and what changed since 2023",
 ]
-GRID_ORDERS = {2: ["6A2B", "2A6B", "3A3B", "1B9A"], 3: ["5A2B1C", "1C5A2B", "3A3B2C", "2C6A1B"]}
+GRID_ORDERS = {
+    2: ["6A2B", "2A6B", "3A3B", "1B9A"], 3: ["5A2B1C", "1C5A2B", "3A3B2C", "2C6A1B"],
+    4: ["4A2B2C2D", "4A2C1B1D", "1C4A2B2D", "2D2C4A1B"],
+}
 
 
 def _grid() -> list[tuple[str, list[str], dict[str, str]]]:

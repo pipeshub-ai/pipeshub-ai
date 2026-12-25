@@ -1017,24 +1017,27 @@ _VERSION_RE: Final = re.compile(r"\d+(?:\.\d+)+")
 _CODE_RE: Final = regex.compile(r"(\p{L}+)\d+")
 
 
+def _identifier(word: str) -> tuple[str, str] | None:
+    """The class of identifier ``word`` is (a code's class is its series), and its one form; None for any other word."""
+    if _QUARTER_WORD_RE.fullmatch(word):
+        return "quarter", word
+    if _YEAR_RE.fullmatch(word):
+        return "year", word
+    if _VERSION_RE.fullmatch(word):
+        return "version", word
+    if code := _CODE_RE.fullmatch(word):
+        if code.group(1) == "fy" and _YEAR_RE.fullmatch(word[2:]):
+            return "code:fy", "fy" + word[-2:]  # "FY2026" and "FY26" are one fiscal year
+        return "code:" + code.group(1), word
+    return None
+
+
 def _identifiers(text: str) -> dict[str, set[str]]:
-    """The identifiers ``text`` states, by class (a code's class is its series)."""
+    """The identifiers ``text`` states, by class."""
     found: dict[str, set[str]] = {}
-    for raw in _word_list(text):
-        word = raw
-        if _QUARTER_WORD_RE.fullmatch(word):
-            kind = "quarter"
-        elif _YEAR_RE.fullmatch(word):
-            kind = "year"
-        elif _VERSION_RE.fullmatch(word):
-            kind = "version"
-        elif code := _CODE_RE.fullmatch(word):
-            kind = "code:" + code.group(1)
-            if kind == "code:fy" and _YEAR_RE.fullmatch(raw[2:]):
-                word = "fy" + raw[-2:]  # "FY2026" and "FY26" are one fiscal year
-        else:
-            continue
-        found.setdefault(kind, set()).add(word)
+    for word in _word_list(text):
+        if found_id := _identifier(word):
+            found.setdefault(found_id[0], set()).add(found_id[1])
     return found
 
 
@@ -1086,17 +1089,23 @@ def _vetoed_decision(
     """`_ranked_decision` with the titles that contradict an identifier the request states (`_contradicted`) out of
     the naming: a title of another year, quarter, version or code is not the document asked for, and per-word naming
     cannot see that ("Q3-2024-Board-Pack" shares each of its words with a Q3-2023 or a Q4-2024 sibling). None
-    (``named_absent``) when one was dropped and no record left states the identifier it contradicted: the document
-    asked for was not retrieved."""
+    (``named_absent``) when one the request also names by another word was dropped and no record left states the
+    identifier it contradicted: the document asked for was not retrieved."""
     if not records:
         return None, "no_passages"
     titles = dict(titles or {})
     dropped = _contradicted(request, titles)
     if not dropped:
         return _ranked_decision(request, records, titles)
-    asked = _identifiers(request)
+    asked, words = _identifiers(request), _words(request)
     held = [_identifiers(titles.get(r, "")) for r in set(records) - set(dropped)]
-    if any(not any(ids.get(kind, set()) & asked[kind] for ids in held) for kind in set().union(*dropped.values())):
+    # Only a dropped title the request also names by another word ("board pack" in "Q3-2023-Board-Pack") is a sign
+    # that the document asked for is that title's sibling; an unrelated one ("Invoice 2023-114") says nothing.
+    siblings = [
+        kinds for record, kinds in dropped.items()
+        if any(_identifier(w) is None for w in _visible_words(titles[record]) & words)
+    ]
+    if any(not any(ids.get(kind, set()) & asked[kind] for ids in held) for kind in set().union(*siblings)):
         return None, "named_absent"
     # The passages stay as retrieved: a dropped record still leads the ranking and counts in the share, so the veto
     # never makes a weakly named or minor record the clear target; it is only never read itself.
