@@ -184,6 +184,9 @@ export interface TenantIds {
   scheduleId: string;
   memoryId: string;
   agentMemoryId: string;
+  /** The owner's partition of the memory index, and one content in it. */
+  partitionKey: string;
+  contentKey: string;
   publicationId: string;
   unknownRunId: string;
   unknownInteractionId: string;
@@ -336,10 +339,16 @@ export const CROSS_TENANT_ROUTES: Readonly<Record<string, CrossTenantRow>> = {
   // MEM-V2 V1.3: the memory projector's authority; the deployment's worker credential reads any org's parts.
   [`GET ${INTERNAL}/memory-index/orgs`]: { guard: 'deployment' },
   [`GET ${INTERNAL}/memory-index/orgs/:orgId/partitions`]: { guard: 'deployment' },
-  [`POST ${INTERNAL}/memory-index/orgs/:orgId/owners`]: { guard: 'deployment' },
-  [`POST ${INTERNAL}/memory-index/orgs/:orgId/items`]: { guard: 'deployment' },
-  [`GET ${INTERNAL}/memory-index/orgs/:orgId/changes`]: { guard: 'deployment' },
-  [`GET ${INTERNAL}/memory-index/orgs/:orgId/listing`]: { guard: 'deployment' },
+  [`POST ${INTERNAL}/memory-index/orgs/:orgId/owners`]: {
+    guard: 'deployment',
+    body: (target) => ({ partitionKeys: [target.partitionKey] }),
+  },
+  [`POST ${INTERNAL}/memory-index/orgs/:orgId/items`]: {
+    guard: 'deployment',
+    body: (target) => ({ partitionKey: target.partitionKey, itemIds: [target.contentKey] }),
+  },
+  [`GET ${INTERNAL}/memory-index/orgs/:orgId/changes`]: { guard: 'deployment', query: 'partitionKey={partitionKey}&after=0' },
+  [`GET ${INTERNAL}/memory-index/orgs/:orgId/listing`]: { guard: 'deployment', query: 'partitionKey={partitionKey}' },
   // C9.04: the internal-only services' metrics; names no org, and no series it answers carries one (R11-MX-9).
   [`GET ${INTERNAL}/metrics`]: { guard: 'deployment' },
   // ENGINE-SETUP: the operator's engine-readiness CLI; the deployment's worker credential answers about any org.

@@ -51,6 +51,9 @@ import { ACTIVITY_LIVE_CHANNEL, ActivityFrame } from '../../../../src/modules/ag
 import { HarnessAuthority } from '../../../../src/modules/agent-harness/application/harness-authority';
 import { AgentRunDefinition } from '../../../../src/modules/agent-harness/domain/agent-definition';
 import { decideChatModeRollout, HarnessRolloutDecision } from '../../../../src/modules/agent-harness/domain/rollout';
+import { partitionKeyOf } from '../../../../src/modules/agent-harness/domain/memory-parts';
+import type { MemoryPartServices } from '../../../../src/modules/agent-harness/binders/memory-parts';
+import { AGENT_HARNESS_MEMORY_PARTS } from '../../../../src/modules/agent-harness/binders/tokens';
 import { MemoryEntry } from '../../../../src/modules/agent-harness/domain/memory';
 import { MemoryStore } from '../../../../src/modules/agent-harness/ports/memory-store';
 import { HarnessRolloutPolicy } from '../../../../src/modules/agent-harness/ports/harness-rollout';
@@ -77,7 +80,7 @@ import { testKek, testRunKeys } from './data-protection';
 import { Caller, HARNESS_SURFACES, TenantIds } from './cross-tenant-routes';
 import { CONTROL_PLANE_MEMBERSHIP } from '../../../../src/modules/control-plane';
 import { InMemoryMembership } from '../../control-plane/support/in-memory-services';
-import { continueAs } from '../../../helpers/request-org-context';
+import { asRequestUser, continueAs } from '../../../helpers/request-org-context';
 import { bindingProof, ringBindingKey } from '../../../../src/modules/agent-harness/domain/sandbox-binding';
 import { ensureRigSecretKey } from './rig-secret-key';
 import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types';
@@ -275,6 +278,12 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     auditNames: { members: new HarnessMemberProfiles(), chats: new HarnessChatTitles() },
     approvalSettings: { document: approvals },
     memory: { policies: createMemoryPolicyStore(store, platformCipher) },
+    // Its consumer never starts here: the seeding registers each org's parts by the reconciler.
+    memoryParts: {
+      consumer: () => {
+        throw new Error('no part consumer in this rig');
+      },
+    },
     modelAccounts: new ModelAccountVault(kv, platformCipher),
     modelAccess: { models: new InMemoryConfiguredModels() },
     codingEnginePreferences: new MongoCodingEnginePreferences(),
@@ -417,7 +426,7 @@ async function firstMessageId(sessionId: string): Promise<string> {
 /**
  * Seeds one org through the product's routes: an agent run waiting on an
  * approval and an unknown effect, with a finished command; a finished chat
- * run with follow-ups; a webhook schedule; a budget reservation; a GitHub repository on each chat; and (through the memory store,
+ * run with follow-ups; the parts of both chats in the memory index's registry; a webhook schedule; a budget reservation; a GitHub repository on each chat; and (through the memory store,
  * as a worker's proposal lands) a user and an agent memory.
  */
 export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<SeededTenant> {
@@ -598,6 +607,15 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
     bytes: 42,
   });
 
+  // MEM-V2 V1.3: what the memory projector reads, registered from the two chats as the hourly pass registers it.
+  const parts = rig.mountedSurfaces().get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS);
+  const partitionKey = partitionKeyOf(t.owner);
+  const [contentKey] = await asRequestUser({ orgId: t.orgId, userId: t.owner }, async () => {
+    await parts.reconciler.reconcileOrg(t.orgId);
+    return Object.keys((await parts.index.list(t.orgId, partitionKey, null, 500)).versions);
+  });
+  if (contentKey === undefined) throw new Error(`no memory part of ${t.name}'s owner`);
+
   const ids: TenantIds = {
     orgId: t.orgId,
     ownerId: t.owner,
@@ -617,6 +635,8 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
     scheduleId: String(json(schedule).schedule.id),
     memoryId: `mem-user-${tag}-own`,
     agentMemoryId: `mem-agent-${tag}`,
+    partitionKey,
+    contentKey,
     publicationId: `pub-${tag}`,
     unknownRunId: agentRunId,
     unknownInteractionId,
