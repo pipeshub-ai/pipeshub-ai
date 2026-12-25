@@ -44,7 +44,9 @@ from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
     NODE_COLLECTIONS,
 )
-from app.services.graph_db.deletion_log import NEO4J_LABEL as DELETION_LOG_LABEL
+from app.services.graph_db.deletion_log import (
+    DELETION_LOG_NEO4J_LABEL as DELETION_LOG_LABEL,
+)
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j.neo4j_client import TRANSACTION_TIMED_OUT
 from app.services.graph_db.neo4j.neo4j_provider import (

@@ -151,7 +151,7 @@ CLOSED = {
     "unpacking_a_closed_table": 'TABLE = {"a": ("Record", "n.id")}\n\ndef f(kind):\n    label, order = TABLE[kind]\n    return f"MATCH (n:{label}) RETURN n ORDER BY {order}"\n',
     "iterating_a_closed_table": 'TABLE = {"a": ("m", "d")}\n\ndef f():\n    return [f"MATCH (n:{label}) SET n.{field} = 1" for _stage, (label, field) in TABLE.items()]\n',
     "aug_in_a_loop_over_a_closed_set": 'def f():\n    s = ""\n    for label in ("A", "B", "C"):\n        s += ":" + label\n    return f"MATCH (n{s}) RETURN n"\n',
-    "aliased_import_of_a_constant_bound_once": 'from app.services.graph_db.deletion_log import NEO4J_LABEL as _LABEL\n\ndef f():\n    return f"MATCH (n:{_LABEL}) RETURN n"\n',
+    "aliased_import_of_a_constant_bound_once": 'from app.services.graph_db.deletion_log import DELETION_LOG_NEO4J_LABEL as _LABEL\n\ndef f():\n    return f"MATCH (n:{_LABEL}) RETURN n"\n',
     "constant_bound_once": 'LABELS = ("A", "B")\n\ndef f(i):\n    return f"MATCH (n:{LABELS[i]}) RETURN n"\n',
     "list_append_of_closed_text": 'def f(flag):\n    parts = []\n    if flag:\n        parts.append("n.a = 1")\n    parts.append("n.b = 2")\n    return f"MATCH (n) WHERE {\' AND \'.join(parts)} RETURN n"\n',
     "template_var_with_closed_values": 'Q = "MATCH (n:{label}) RETURN n"\n\ndef f():\n    return Q.format(label="Record")\n',

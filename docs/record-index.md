@@ -257,6 +257,17 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   repair only `CATALOG_SETTLE_S` (180 s) later on its own monotonic clock, so a page another replica checked before the
   change has landed or been dropped first. A restart waits again. Putting catalog generations in the fence was
   rejected: every catalog change would rewrite every document of the connector on every store.
+- **A scope that cannot be read stops only what depends on it.** `run_org` reads the org's catalog once per round,
+  each scope once (`load_by_scope`), and hands each connector its view. A connector's own scope, `*` and `@org` must
+  be readable (`CatalogUnreadable` fails that connector's run, so an unreadable `*` or `@org` stops every connector).
+  Another connector's unreadable scope is left out and logged once per run (`record_index.project.scope_unreadable`,
+  WARNING, with the count): a record that moved in from that connector projects without its keys, as keys with no
+  definition, and no coverage of this connector names them. A read the store did not serve, on a scope's
+  attribute keys or its seal, raises the store's error, never `CatalogUnreadable`, and still fails the round: an outage
+  is not an unreadable scope. `CatalogUnreadable` is only content the store served that cannot be trusted (rolled
+  back, a malformed pointer or page, missing pages). When the scope heals nothing is
+  repaired at once: the record's next change or the connector's next pass writes it, as for any other connector's
+  epoch move.
 - **A trimmed log is a gap, not a loss.** The trimmer (`connectors/services/deletion_log_trim.py`) removes rows by age.
   Before its first delete in an org it raises `PROJECTOR_ROOT/<org>/deletionLogTrimmedBefore` by compare-and-set, never
   lower; a horizon it cannot store trims nothing. When the horizon is above the projector's checkpoint and the index
@@ -293,17 +304,20 @@ What happens if a build from the window runs anyway (`app/modules/attributes/cat
   or the seal's token is not the pointer's. The token closes a race the listing alone missed: a sealer that paused
   before its create can put a seal back after a v1-only save deleted the marked one, but only with another token. On
   every read of a sealed scope this costs one directory listing and one uncached read of the seal, beside the pointer
-  read, the same on every store; a seal that cannot be read raises `CatalogUnreadable`, never read as clean. A
+  read, the same on every store; a seal read the store did not serve raises the store's error (never
+  `CatalogUnreadable`, never read as clean), so an outage on the seal fails the read whole. A
   `v1_sealed` that is not a string (`true`, which an earlier build of this change wrote) or a seal with no token reads as
   rolled back, never as a malformed pointer, so the next save heals it. On detection `load_scope` raises
-  `CatalogRolledBack` (a `CatalogUnreadable`), and `describe` answers `LOOKUP_UNAVAILABLE` for the org, never "no such
-  attribute", until that connector's next save. The stale generation is not served: a field the older build's sync
-  narrowed would reopen. `describe` reads through a per-process cache of the org's catalog (`CatalogCache`,
-  `CATALOG_CACHE_SECONDS`, 60 s): a process that loaded the catalog before the v1 write answers from it until the entry
-  expires, as it does after any catalog change, and then answers `LOOKUP_UNAVAILABLE`. That bound holds only for the
-  names-and-types lookup `describe` prints (label, type and key, never values or access); a read that gates values on a
-  definition reads through `load_scope` or `load_scopes`, which check the seal on every call, so it sees a rollback in
-  the same question.
+  `CatalogRolledBack` (a `CatalogUnreadable`) until that connector's next save. The stale generation is not served: a
+  field the older build's sync narrowed would reopen. An unreadable scope stops only what depends on it: `describe`
+  answers from the scopes it could read and adds "Attributes of <source> could not be read" for each unreadable scope
+  among the asker's sources (`*` and `@org` are everyone's), never "no such attribute" for a name it could not look up;
+  the projector rules are under "A scope that cannot be read". `describe` reads through a per-process cache of the
+  org's catalog (`CatalogCache`, `CATALOG_CACHE_SECONDS`, 60 s): a process that loaded the catalog before the v1 write
+  answers from it until the entry expires, as it does after any catalog change, and then names the scope as not read.
+  That bound holds only for the names-and-types lookup `describe` prints (label, type and key, never values or access);
+  a read that gates values on a definition reads through `load_scope` or `load_scopes`, which check the seal on every
+  call, so it sees a rollback in the same question.
 - The next v2 save logs `attribute_catalog.v1_write_after_v2` (WARNING; `target_org_id`, `scope`, `pages`), publishes a
   new generation even when its definitions did not change, sets every key's epoch one above the highest epoch and floor
   of the old generation (documents may carry shapes no generation recorded), deletes only the v1 pages it read before
@@ -317,8 +331,9 @@ What happens if a build from the window runs anyway (`app/modules/attributes/cat
   changed or not, seals it.
 
 Known limits: the seal sees definition writes, not the document writes of an older pod in a mixed fleet; a sealed scope
-whose connector never syncs again stays unavailable until it is synced or removed; a v1-only save of an empty scope that
-lands before the pointer is first marked leaves no page and no trace, so nothing detects it.
+whose connector never syncs again stays unreadable until it is synced or removed; that connector's projection waits with
+it (a `*` or `@org` scope stops every connector's), and every other connector goes on. A v1-only save of an empty scope
+that lands before the pointer is first marked leaves no page and no trace, so nothing detects it.
 
 ## Guarantees and their tests
 
@@ -352,6 +367,7 @@ lands before the pointer is first marked leaves no page and no trace, so nothing
 | The key grammar's golden table | `tests/unit/modules/attributes/test_keys.py` |
 | v2 catalog: whole snapshots, swap races, GC, epochs, v1 fallback, unreadable rows raise | `tests/unit/modules/attributes/test_catalog_store_v2.py` |
 | No save writes a v1 page; a v1-only write after v2 is read as a rollback and healed by the next save, on every KV store | `tests/support/catalog_seal_cases.py`, run by `tests/unit/modules/attributes/test_catalog_v1_seal.py`, `tests/integration/kv/test_catalog_seal_it.py`, `tests/integration/pg_runtime/test_catalog_seal_pg.py` |
+| An unreadable catalog scope stops only what depends on it: the projector fails only the connectors whose own, `*` or `@org` scope it is, a store failure (on attribute keys or the seal) still fails the run, a round reads each scope once, and `describe` names the source it could not read | `test_projector.py`, `test_describe_lookup.py`, `tests/support/catalog_seal_cases.py` (every KV store) |
 | Coverage overlay: marks survive a failed state save and a newer epoch's mark survives an older release | `tests/unit/modules/attributes/test_coverage.py`, `tests/unit/modules/record_index/test_projector.py` |
 | An unclaimed key of a stale chunk reads unknown | `tests/unit/modules/record_index/test_projection.py` |
 | No projector write for an org being erased; the erase waits for the projector to quiesce | `test_projector.py`, `tests/unit/services/principal_lifecycle/test_org_purge.py` |
