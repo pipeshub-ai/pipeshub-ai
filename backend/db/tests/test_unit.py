@@ -1733,3 +1733,19 @@ def test_a_development_downgrade_retries_a_lock_timeout_to_the_deadline(monkeypa
     monkeypatch.setattr(migrate.command, "downgrade", downgrade)
     migrate.run(["downgrade", "kernel_0001"])
     assert calls == ["kernel_0001", "kernel_0001"]
+
+
+def test_the_link_keys_downgrade_drops_every_function_and_index_its_upgrade_adds(monkeypatch):
+    path = Path(__file__).resolve().parents[1] / "versions" / "graph" / "0050_link_keys.py"
+    spec = importlib.util.spec_from_file_location("link_keys_0050", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ran: list[str] = []
+    monkeypatch.setattr(module.op, "execute", ran.append, raising=False)
+
+    module.downgrade()
+
+    for name in module.FUNCTIONS:
+        assert f"DROP FUNCTION IF EXISTS graph.{name}(jsonb, int)" in ran
+    for ix in module.ONLINE_INDEXES:
+        assert f"DROP INDEX IF EXISTS graph.{ix['name']}" in ran

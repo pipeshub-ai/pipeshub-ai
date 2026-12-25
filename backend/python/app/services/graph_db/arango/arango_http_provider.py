@@ -214,6 +214,13 @@ from app.services.graph_db.arango.arango_http_client import (
     ArangoQueryError,
 )
 from app.services.graph_db.arango.explorer import ArangoExplorerMixin
+from app.services.graph_db.arango.link_keys import (
+    LINK_KEY_INDEXES,
+    ArangoLinkKeysMixin,
+    eligibility_moves_aql,
+    link_mark_params,
+    note_marked,
+)
 from app.services.graph_db.arango.permission_scopes import ArangoHierarchyView
 from app.services.graph_db.arango.permission_stamps import ArangoStampGraph
 from app.services.graph_db.arango.record_schema_guard import RecordSchemaGuard
@@ -584,6 +591,8 @@ NODE_COLLECTIONS = [
     (CollectionNames.CODE_FILES.value, code_file_record_schema),
     (CollectionNames.KNOWLEDGE_PUBLICATIONS.value, None),
     (CollectionNames.STAGE_STATES.value, stage_state_schema),
+    (CollectionNames.LINK_KEYS.value, None),
+    (CollectionNames.LINK_STATES.value, None),
 ]
 
 #: Retired collection roles, which read as READER.
@@ -776,6 +785,8 @@ def _sync_point_document_key(sync_point_key: str) -> str:
     return "sp_" + hashlib.sha1(sync_point_key.encode()).hexdigest()
 
 
+# The link collections an eligibility writer moves or removes edges in, with the records it writes.
+_LINK_COLLECTIONS = ("linkRefs", "linkKeys", "linkStates")
 _WRITE_CONFLICT_RE = re.compile(r'"errorNum":\s*1200|\[1200\]')
 _LOCK_TIMEOUT_RE = re.compile(r'"errorNum":\s*18\b|\[18\]')
 _DEADLOCK_RE = re.compile(r'"errorNum":\s*29\b|\[29\]')
@@ -840,6 +851,7 @@ EDGE_COLLECTIONS = [
     (CollectionNames.IS_OF_TYPE.value, is_of_type_schema),
     (CollectionNames.NODE_RELATIONS.value, node_relations_schema),
     (CollectionNames.RECORD_LINKS.value, record_links_schema),
+    (CollectionNames.LINK_REFS.value, None),
     (CollectionNames.ENTITY_RELATIONS.value, entity_relations_schema),
     (CollectionNames.USER_DRIVE_RELATION.value, user_drive_relation_schema),
     (CollectionNames.BELONGS_TO_DEPARTMENT.value, basic_edge_schema),
@@ -1753,7 +1765,7 @@ _KH_MODIFIER_AQL = _KH_PEOPLE_AQL.replace("<facet>", "modifier")
 
 
 
-class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider):
+class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkKeysMixin, IGraphDBProvider):
     """
     ArangoDB implementation using REST API for fully async operations.
 
@@ -2395,6 +2407,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
         for fields in _STAGE_STATE_INDEXES:
             await self.http_client.ensure_persistent_index(CollectionNames.STAGE_STATES.value, list(fields))
+        for collection, fields, sparse in LINK_KEY_INDEXES:
+            await self.http_client.ensure_persistent_index(collection, list(fields), sparse=sparse)
         # The flagged (external-collaborator) app memberships of a holder and of an app: the reaper and a write without a transaction read those.
         for fields in (["_from", "isExternalUser"], ["_to", "isExternalUser"]):
             await self.http_client.ensure_persistent_index(CollectionNames.USER_APP_RELATION.value, fields)
@@ -3083,9 +3097,28 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                                 name="record_values_tombstone_ttl")
         self.__dict__["_record_values_ready"] = True
 
+    async def _ensure_link_collections(self) -> None:
+        """The link collections, created once per process when missing: every transaction that writes records names
+        them, and ArangoDB refuses to begin one that names a missing collection, so a process that reaches a store whose
+        schema step has not run yet would refuse every record write. The schema step adds their indexes."""
+        if self.__dict__.get("_link_collections_ready"):
+            return
+        for name in _LINK_COLLECTIONS:
+            if not await self.http_client.collection_exists(name, raise_on_error=True):
+                await self.http_client.create_collection(name, edge=name == CollectionNames.LINK_REFS.value)
+                # another process may have created it first
+                if not await self.http_client.collection_exists(name, raise_on_error=True):
+                    raise RuntimeError("a link collection could not be created")
+        self.__dict__["_link_collections_ready"] = True
+
     async def _with_added(self, read: list[str], write: list[str]) -> tuple[list[str], list[str]]:
-        """``read`` and ``write`` with the added edge collections that exist (a cleanup in the transaction names them all)."""
+        """``read`` and ``write`` with the added edge collections that exist (a cleanup in the transaction names them all),
+        and the link collections wherever records are written: a soft delete, restore or hard delete of a record moves its
+        key edges in the same transaction."""
         added = await self._existing_added_edge_collections()
+        if CollectionNames.RECORDS.value in write:
+            await self._ensure_link_collections()
+            added = [*added, *_LINK_COLLECTIONS]
         return [*read, *(c for c in added if c not in read)], [*write, *(c for c in added if c not in write)]
 
     async def commit_transaction(self, transaction: str) -> None:
@@ -6650,6 +6683,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,  # a failure always raises here; the flag keeps the shared signature
+        keep_address_matched: bool = False,
     ) -> int:
         """
         Delete edges by relationship types from a node - FULLY ASYNC.
@@ -6677,10 +6711,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FOR edge IN {edges}
                         FILTER edge._from == @from_node
                         FILTER edge.relationshipType IN @relationship_types
+                        FILTER !@keep OR edge.matchedBy == null
                         REMOVE edge IN {edges}
                         RETURN OLD
                     """,
-                    {"from_node": from_node, "relationship_types": relationship_types},
+                    {"from_node": from_node, "relationship_types": relationship_types, "keep": keep_address_matched},
                     txn_id=transaction,
                 )
                 deleted += len(results)
@@ -16164,6 +16199,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             try:
                 if collection in LOGGED_COLLECTIONS:
                     await self._ensure_deletion_log()
+                if collection == CollectionNames.RECORDS.value:
+                    # The records' keys get their token and their link facts go before the records do.
+                    await self._link_hard_delete(batch_keys, transaction)
                 results = await self.http_client.execute_aql(
                     query=query,
                     bind_vars={
@@ -21160,7 +21198,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         follow_types = list(follow)
         txn_id = transaction
         if transaction is None:
-            txn_id = await self.begin_transaction(read=[records, node_relations], write=[records, node_relations])
+            txn_id = await self.begin_transaction(read=[records, node_relations, *_LINK_COLLECTIONS],
+                                                  write=[records, node_relations, *_LINK_COLLECTIONS])
         try:
             inventory = await self.execute_query(
                 f"""
@@ -21247,6 +21286,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     },
                     transaction=txn_id,
                 ) or []
+            # The records' key edges move in the same transaction: a trashed record is no link target.
+            marked_ids = [m["id"] for m in marked]
+            for start in range(0, len(marked_ids), SOFT_DELETE_CHUNK):
+                note_marked(await self.execute_query(
+                    eligibility_moves_aql(f"(FOR i IN @ids RETURN DOCUMENT('{records}', i))", live=False),
+                    bind_vars={"ids": marked_ids[start:start + SOFT_DELETE_CHUNK], **link_mark_params()},
+                    transaction=txn_id,
+                ))
             if scoped:
                 await self._abort_if_records_moved_in(found["root_keys"], found["tree_keys"], follow_types, connector_id)
             if transaction is None:
@@ -21487,12 +21534,32 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     RETURN {{
                         key: row.r._key,
                         patch: MERGE(@cleared, {{ updatedAtTimestamp: @now, firstQueuedAt: (IS_NUMBER(row.fields.restoredAtTimestamp) ? MAX([@now, row.fields.restoredAtTimestamp + 1]) : @now), indexingAttempts: 0 }}, row.fields),
-                        restored: true
+                        restored: true,
+                        target: row.r.isPlaceholder != true AND row.r.recordType != 'LINK'
                     }}
             ) : []
-            FOR change IN APPEND(releases, restoring)
-                UPDATE change.key WITH change.patch IN @@records OPTIONS {{ keepNull: false }}
-                RETURN change.restored ? NEW._key : null
+            LET changed = (
+                FOR change IN APPEND(releases, restoring)
+                    UPDATE change.key WITH change.patch IN @@records OPTIONS {{ keepNull: false }}
+                    RETURN change.restored ? NEW._key : null
+            )
+            // In this statement: a restored record is a link target again, and each key it lives at owes a probe.
+            LET link_moved = UNIQUE(
+                FOR change IN restoring
+                    FILTER change.target
+                    FOR e IN linkRefs
+                        FILTER e._from == CONCAT('records/', change.key) AND e.kind == 'LIVED_AT'
+                        UPDATE e WITH {{ kind: 'LIVES_AT' }} IN linkRefs
+                        RETURN PARSE_IDENTIFIER(e._to).key
+            )
+            LET link_tokened = (
+                FOR k IN link_moved
+                    SORT k
+                    UPDATE {{ _key: k }} WITH {{ token: @link_token, tokenAt: @link_now, cursor: null }} IN linkKeys
+                        OPTIONS {{ keepNull: true }}
+                    RETURN [NEW.orgId, NEW._key]
+            )
+            RETURN {{ ids: changed, linkTokened: link_tokened }}
             """,
             bind_vars={
                 "items": items,
@@ -21506,10 +21573,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "now": get_epoch_timestamp_in_ms(),
                 "@records": CollectionNames.RECORDS.value,
                 "@node_relations": CollectionNames.NODE_RELATIONS.value,
+                **link_mark_params(),
             },
             transaction=transaction,
         ) or []
-        return [key for key in rows if key is not None]
+        out = rows[0] if rows else {}
+        note_marked(out.get("linkTokened"))
+        return [key for key in out.get("ids") or [] if key is not None]
 
     async def _trash_purge_row(
         self, rec: dict, type_doc: dict | None, taxonomy_refs: list[dict[str, str]] | None = None,
@@ -21524,6 +21594,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             await self._ensure_deletion_log()
             write = [*write, DELETION_LOG, attr_rev.RECORD_VALUES]
         try:
+            read, write = await self._with_added(read, write)
             return await self.http_client.begin_transaction(
                 read, write, exclusive=exclusive, lock_timeout_seconds=_PURGE_LOCK_TIMEOUT_SECONDS
             )
@@ -22968,7 +23039,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             for end in ("_from", "_to")
         ]
         record = f"{CollectionNames.RECORDS.value}/{record_id}"
-        for collection in await self._edge_collections_of_graph(GraphNames.KNOWLEDGE_GRAPH.value):
+        # The edge list is read before anything is written: deleting with part of it would leave dangling edges.
+        collections = await self._edge_collections_of_graph(GraphNames.KNOWLEDGE_GRAPH.value)
+        await self._link_hard_delete([record_id], transaction)
+        for collection in collections:
             for query in queries:
                 try:
                     await self.http_client.execute_aql(
