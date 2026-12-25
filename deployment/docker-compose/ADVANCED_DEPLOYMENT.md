@@ -577,12 +577,16 @@ that sandboxes with open egress share), set `SANDBOX_OPEN_EGRESS_SUBNETS`.
 
 An empty `SANDBOX_BROKER_BACKEND` says that this install has no broker;
 `docker-compose.yml` sets the address itself, so set the empty value in an
-override file, as `docker-compose.postgres-only.yml` does. Erasing an
+override file, as `docker-compose.postgres-only.yml` and
+`docker-compose.external-redis.yml` do. Erasing an
 organization or a chat then skips the steps that end its sandboxes and remove
 its sandbox folders. If the install had a broker, remove what is left of it by
 hand: first the containers that still use its data volume
 (`docker ps -a --filter volume=pipeshub_sandbox_data` lists them, stopped ones
-too; remove each with `docker rm -f`), then the volume
+too; remove each with `docker rm -f`), then this install's sandboxes that never
+used it (`docker ps -a --filter label=io.pipeshub.sandbox-broker.role=sandbox
+--filter label=ai.pipeshub.docker-proxy.install=<project>`, where `<project>` is
+your `SANDBOX_INSTALL_ID` or, without one, the Compose project's name), then the volume
 (`docker volume rm pipeshub_sandbox_data`). Use the name you set in
 `SANDBOX_DATA_VOLUME` if you changed it. Installs that share the volume lose
 their sandboxes and folders too.
