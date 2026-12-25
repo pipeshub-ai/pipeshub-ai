@@ -36,12 +36,14 @@ ACCEPTED_SERVICE_SCOPES: Final[frozenset[str]] = frozenset(
         TokenScopes.AGENT_NAMES.value,  # Node usage report and budget notices -> query agent names (WP-51)
         TokenScopes.CAPABILITIES_READ.value,  # Node control plane -> query legacy capability facts (CPD-7)
         TokenScopes.DIRECTORY_READ.value,  # Node control plane -> query team membership (CPD-11)
+        TokenScopes.CITATION_VERIFY.value,  # Node citation checks -> query verifier (MEM-V2-CIT-3b)
         TokenScopes.FETCH_CONFIG.value,  # Node scheduled-jobs backfill -> connectors
         TokenScopes.DOCUMENT_PARSE.value,  # indexing -> parsing
         TokenScopes.DOCUMENT_CLASSIFY.value,  # indexing -> extraction
         TokenScopes.ENTITY_USER_WRITE.value,  # Node verified-email change -> connectors graph
         TokenScopes.PRINCIPAL_ERASE.value,  # Node user and org deletion -> connectors personal instances (C-14)
         TokenScopes.USER_NODE_ENSURE.value,  # query -> connectors: a new caller's graph user
+        TokenScopes.MEMORY_GRAPH.value,  # Node memory reconciliation -> connectors chat-record nodes (memory v2 CHAT-3)
     }
 )
 

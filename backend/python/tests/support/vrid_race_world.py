@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
@@ -111,11 +112,32 @@ class Graph:
         rows = [r for r in rows if r.get(field) in set(values)]
         return [{f: r.get(f) for f in return_fields} for r in rows] if return_fields else rows
 
-    async def update_node(self, key: str, _collection: str, fields: dict[str, Any], *_a: object, **_k: object) -> bool:
-        if key not in self.records:
+    async def update_node(self, key: str, collection: str, fields: dict[str, Any], *_a: object, **_k: object) -> bool:
+        table = self.apps if collection == CollectionNames.APPS.value else self.records
+        if key not in table:
             return False
-        self.records[key].update(fields)
+        table[key].update(fields)
         return True
+
+    # What the scope fence writes on an app document when a record leaves a virtual record others still stand for.
+    async def update_node_fields_if_match(self, key: str, collection: str, updates: dict[str, Any], expected: dict[str, Any],
+                                          *_a: object, **_k: object) -> bool:
+        table = self.apps if collection == CollectionNames.APPS.value else self.records
+        doc = table.get(key)
+        if doc is None or any(doc.get(f) != v for f, v in expected.items()):
+            return False
+        doc.update(updates)
+        return True
+
+    async def increment_node_field(self, key: str, collection: str, field: str, *_a: object, **_k: object) -> int | None:
+        doc = (self.apps if collection == CollectionNames.APPS.value else self.records).get(key)
+        if doc is None:
+            return None
+        doc[field] = int(doc.get(field) or 0) + 1
+        return doc[field]
+
+    async def store_time(self) -> float:
+        return time.time()
 
     async def delete_nodes(self, keys: list[str], collection: str, *_a: object, **_k: object) -> bool:
         if collection == CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value:

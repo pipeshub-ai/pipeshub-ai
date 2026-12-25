@@ -108,16 +108,25 @@ drain_in_background() {
 }
 
 # Records that the release this Qdrant runs (the argument, else ./qdrant --version) finished opening the volume, once
-# Qdrant answers /readyz on this host, and succeeds only then. bash has /dev/tcp (the image has no curl); /readyz needs
-# no API key. The release is this process's own, never the marker's current value: another start may have written the
-# marker since, and its release has not finished anything. With "background" (the chart's readiness probe) a 1.16
-# drain scan runs beside it rather than inline.
+# Qdrant answers /readyz on this host, and succeeds only then. bash has /dev/tcp (the image has no curl) and openssl for
+# a Qdrant serving TLS; /readyz needs no API key. The release is this process's own, never the marker's current value:
+# another start may have written the marker since, and its release has not finished anything. With "background" (the
+# chart's readiness probe) a 1.16 drain scan runs beside it rather than inline.
 record_opened() {
   release="${1:-$(qdrant_release)}"
   is_release "$release" || return 1
-  command -v bash >/dev/null 2>&1 || return 1
-  bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
-    _ "${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep ' 200' >/dev/null || return 1
+  if [ "${QDRANT__SERVICE__ENABLE_TLS:-false}" = true ]; then
+    # The REST port speaks TLS only. The image's openssl asks over loopback, where no certificate name could match;
+    # the clients are the ones that verify the server.
+    command -v openssl >/dev/null 2>&1 || return 1
+    printf 'GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n' \
+      | openssl s_client -quiet -connect "127.0.0.1:${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | sed -n 1p \
+      | grep ' 200' >/dev/null || return 1
+  else
+    command -v bash >/dev/null 2>&1 || return 1
+    bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
+      _ "${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep ' 200' >/dev/null || return 1
+  fi
   # Recovery mode answers /readyz on dummy shards without opening the collections: ready, but not a finished open.
   # The image's entrypoint.sh enters it on its own when QDRANT_ALLOW_RECOVERY_MODE is true and Qdrant is killed while it
   # initialises, setting QDRANT__STORAGE__RECOVERY_MODE for Qdrant alone, so while it is allowed, ready is no proof.

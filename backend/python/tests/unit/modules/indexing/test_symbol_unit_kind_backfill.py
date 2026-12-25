@@ -277,6 +277,23 @@ async def test_a_position_inside_an_org_resumes_after_its_key() -> None:
     assert _vrids_of(call) == ["v2", "v3"]
 
 
+async def test_the_position_and_the_marker_are_rewritten_through_the_real_encrypted_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The position is saved after every page and the marker may be written again: a blind overwrite of a key the store
+    encrypts is refused (``PlainWriteRefused``), so both go through compare-and-set, whatever class the key has."""
+    from app.services.vector_db.symbol_unit_kind import mark_backfilled
+    from tests.unit.config.test_secret_keys import make
+
+    monkeypatch.setattr("app.modules.indexing.symbol_unit_kind_backfill._PAGE", 2)
+    config, _ = make()
+    graph = _graph({"o": [_rec(f"r{i}", f"v{i}") for i in range(5)]})
+
+    assert await _run(graph, _vector_db(), config, ["c"]) == 5            # three pages: the position is written three times
+    assert await config.get_config(POSITION_KEY, use_cache=False) == {"org": "o", "after": "r4", "collections": ["c"], "held": []}
+    await mark_backfilled(config)
+    await mark_backfilled(config)
+    assert await config.get_config(MARKER_KEY, use_cache=False) is True
+
+
 async def test_a_position_that_cannot_be_saved_ends_the_pass_with_an_error() -> None:
     graph = _graph({"o": [_rec("a", "vr-a")]})
     db, (config, _) = _vector_db(), _config()

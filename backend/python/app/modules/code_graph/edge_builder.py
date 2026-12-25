@@ -18,7 +18,7 @@ import uuid
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import CollectionNames, RecordRelations, RecordTypes
+from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.core.org_context import spawn_in_request
 from app.modules.code_graph.build_cost import BuildCosts, prefer_full
 from app.modules.code_graph.family_rules import FamilyRules, rules_for
@@ -361,15 +361,8 @@ async def _scan_repo_files(graph_provider: IGraphDBProvider, org_id: str,
     makes its directory a package, and without it `import requests` matches
     `app/legacy/requests.py` as though `legacy/` were a source root.
     """
-    rows = await graph_provider.get_nodes_by_filters(
-        collection=CollectionNames.RECORDS.value,
-        filters={"orgId": org_id, "recordGroupId": record_group_id,
-                 "recordType": RecordTypes.CODE_FILE.value},
-        return_fields=["_key"],
-        raise_on_error=True,
-    )
     files = _RepoFiles(graph_provider, org_id, store)
-    await files.load(row.get("_key") for row in rows)
+    await files.load(await graph_provider.get_code_file_ids(org_id, record_group_id))
     return files
 
 
@@ -383,7 +376,8 @@ async def _index_blocks(graph_provider: IGraphDBProvider, org_id: str,
     dropped, so the repo's blocks are never held twice (SC-1).
     """
     index = index if index is not None else SymbolIndex()
-    after_key: str | None = None
+    # The start of the keyset, not None: a first page with no cursor is another statement, which Neo4j answered from every symbol of the store.
+    after_key = ""
     filters = {"orgId": org_id, "recordGroupId": record_group_id}
     while True:
         page = await graph_provider.get_documents_paginated(

@@ -163,7 +163,16 @@ from app.utils.libreoffice_convert import (
     LibreOfficeCouldNotReadFileError,
     convert_with_libreoffice,
 )
-from app.utils.llm import get_embedding_model_config, get_llm, get_llm_for_role
+from app.utils.llm import (
+    LLMUnavailableError,
+    ModelNotAllowedError,
+    get_embedding_model_config,
+    get_llm,
+    get_llm_for_role,
+    load_ai_models,
+    require_placement,
+    vision_model_config,
+)
 from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -385,8 +394,39 @@ class Processor:
         await self._pipeline().apply(ctx)
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
 
-    async def process_image(self, record_id, content, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process image content, yielding phase completion events."""
+    async def _any_model_reads_images(self, record_id: str) -> bool:
+        """Whether a configured model can read images, by the rule image descriptions and VLM OCR follow.
+
+        One a placement rule refuses reads none: counted, the image would be indexed with nothing to read it instead
+        of waiting for a model that can.
+        """
+        try:
+            ai_models = await load_ai_models(self.config_service, raise_on_error=True)
+        except Exception as e:
+            raise AISettingsUnavailableError(
+                "Could not read the workspace's AI settings", record_id=record_id,
+            ) from e
+        found = vision_model_config(ai_models)
+        if found is None:
+            return False
+        model_type, config = found
+        try:
+            await require_placement(self.config_service, config.get("provider", ""), config, model_type=model_type)
+        except ModelNotAllowedError as e:
+            log_failure(
+                self.logger, "image.reader_not_allowed", e, level=logging.WARNING, include_error_text=False,
+                record_id=record_id,
+            )
+            return False
+        return True
+
+    async def process_image(self, record_id, content, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, image_type: str | None = None) -> AsyncGenerator[Dict[str, Any], None]:
+        """Process image content, yielding phase completion events.
+
+        *image_type* is the type the dispatch read off the record's extension or mime. It picks the parser before the
+        stored mime does: a source that stored a generic mime (``application/octet-stream``) for a ``.bmp`` reaches
+        here by its extension, and its mime names no parser.
+        """
         try:
             # Initialize image parser
             self.logger.debug("Processing image content")
@@ -399,10 +439,20 @@ class Processor:
             if record is None:
                 raise RecordDeletedError(record_id)
 
-            _ , config = await self._get_llm_for_role(
-                "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
-            is_multimodal_llm = config.get("isMultimodal")
+            try:
+                _, config = await self._get_llm_for_role(
+                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
+            except (IndexingError, LLMUnavailableError):
+                raise  # an outage, no model at all, or a placement refusal keeps its own answer
+            except Exception as e:
+                # An indexing model that cannot be built reads no images; a configured model that does may still.
+                log_failure(
+                    self.logger, "image.indexing_model_unbuilt", e, level=logging.WARNING, include_error_text=False,
+                    record_id=record_id,
+                )
+                config = {}
+            is_multimodal_llm = bool(config.get("isMultimodal")) or await self._any_model_reads_images(record_id)
 
             embedding_config = await get_embedding_model_config(self.config_service)
             is_multimodal_embedding = embedding_config.get("isMultimodal") if embedding_config else False
@@ -441,9 +491,12 @@ class Processor:
                     ) from e
 
             mime_type = record.get("mimeType")
-            if mime_type is None:
-                raise Exception("No mime type present in the record from graph db")
-            extension = get_extension_from_mimetype(mime_type)
+            if image_type in self.parsers:
+                extension = image_type
+            else:
+                if mime_type is None:
+                    raise Exception("No mime type present in the record from graph db")
+                extension = get_extension_from_mimetype(mime_type)
 
             parser = self.parsers.get(extension)
             if not parser:

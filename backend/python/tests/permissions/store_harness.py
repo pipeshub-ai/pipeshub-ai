@@ -19,6 +19,7 @@ from .stamp_world import ORG, WorldGraph
 
 if TYPE_CHECKING:
     from app.services.vector_db.interface.vector_db import IVectorDBService
+    from app.services.vector_db.record_index import RecordIndex
 
     from .model import World
 
@@ -118,3 +119,20 @@ async def read_stamps(vdb: IVectorDBService, loaded: Loaded) -> dict[str, ScopeF
         assert len(seen) == 1, (v, seen)
         out[v] = ScopeFields.from_payload((await vdb.retrieve_points(loaded.collection, pids[:1]))[0].payload)
     return out
+
+
+async def load_index(index: RecordIndex, loaded: Loaded) -> list[str]:
+    """A record index document for every live record of the loaded worlds, with its membership and no stamp yet (what the document writer
+    leaves for a record whose scope part the back-fill has not written). Returns the record ids."""
+    from app.services.vector_db.record_index import RecordIndexDocument
+
+    await index.ensure_collection()
+    docs = []
+    for recs in loaded.records.values():
+        for rid, app in recs.items():
+            node = loaded.graph.stamps.node_map[rid]
+            docs.append(RecordIndexDocument(ORG, rid, 1, app, "TEST", "TICKET", access={
+                "connectorIds": [app], "recordGroupIds": list(node.groups), "rootRecordGroupIds": []}))
+    for i in range(0, len(docs), 200):
+        assert (await index.upsert(docs[i:i + 200], fence=1)).completed
+    return sorted(d.record_id for d in docs)

@@ -28,7 +28,9 @@ from tests.support.app_tree import may_contain_name, sources
 APP = Path(__file__).resolve().parents[3] / "app"
 BASELINE = Path(__file__).with_name("org_context_baseline.json")
 SPAWN = {"create_task", "ensure_future"}
-G_OC1_EXEMPT = {"app/api/middlewares/auth.py", "app/core/envelope.py", "app/core/org_context.py"}
+# The paid-call grant reader turns the signed parse grant into its fields, the endpoint's counterpart of the auth middleware:
+# every later read there is of ``GrantClaims.org_id``, never of the claims.
+G_OC1_EXEMPT = {"app/api/middlewares/auth.py", "app/core/envelope.py", "app/core/org_context.py", "app/services/paid_calls/grant.py"}
 G_OC7_EXEMPT = {"app/core/org_context.py"}
 
 

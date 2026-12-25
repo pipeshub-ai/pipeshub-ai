@@ -346,7 +346,7 @@ class OneDrivePermissionsMixin:
                         record=existing_child_record,
                         permissions=converted_permissions
                     )
-                    self.logger.info(f"Updated permissions for child item {child.id}")
+                    self.logger.debug(f"Updated permissions for child item {child.id}")
 
                 # If this child is also a folder, recurse
                 if child.folder is not None:
@@ -530,7 +530,7 @@ class OneDrivePermissionsMixin:
         Returns:
             The deltaLink string, or None if unable to obtain one.
         """
-        self.logger.info("Obtaining delta link checkpoint before full sync...")
+        self.logger.debug("Obtaining delta link checkpoint before full sync...")
 
         url = "https://graph.microsoft.com/v1.0/groups/delta"
 
@@ -545,7 +545,7 @@ class OneDrivePermissionsMixin:
                 if result.get('next_link'):
                     url = result.get('next_link')
                 elif result.get('delta_link'):
-                    self.logger.info("Delta link obtained successfully")
+                    self.logger.debug("Delta link obtained successfully")
                     return result.get('delta_link')
                 else:
                     self.logger.warning("Delta initialization: no next_link or delta_link received")
@@ -666,19 +666,21 @@ class OneDrivePermissionsMixin:
             url = "https://graph.microsoft.com/v1.0/groups/delta"
 
         self.logger.info("Starting incremental delta sync...")
+        group_changes = 0
 
         while True:
             result = await self.msgraph_client.get_groups_delta_response(url)
             groups = result.get('groups', [])
 
-            self.logger.info(f"Fetched delta page with {len(groups)} group changes")
+            self.logger.debug(f"Fetched delta page with {len(groups)} group changes")
+            group_changes += len(groups)
 
             unapplied: list[str] = []
             failed_deletes: list[str] = []
             for group in groups:
                 # Handle group DELETION
                 if hasattr(group, 'additional_data') and group.additional_data and '@removed' in group.additional_data:
-                    self.logger.info(f"[DELTA] REMOVE Group: {group.id}")
+                    self.logger.debug(f"[DELTA] REMOVE Group: {group.id}")
                     success = await self.handle_delete_group(group.id)
                     if not success:
                         self.logger.error(f"Error handling group delete for {group.id}")
@@ -687,7 +689,7 @@ class OneDrivePermissionsMixin:
                     continue
 
                 # Handle ADD/UPDATE
-                self.logger.info(f"[DELTA] ADD/UPDATE Group: {getattr(group, 'display_name', 'N/A')} ({group.id})")
+                self.logger.debug(f"[DELTA] ADD/UPDATE Group: {getattr(group, 'display_name', 'N/A')} ({group.id})")
                 saved = await self.handle_group_create(group)
                 if saved is False:
                     self.logger.error(f"Error handling group create for {group.id}")
@@ -702,7 +704,7 @@ class OneDrivePermissionsMixin:
                 member_changes = (group.additional_data or {}).get('members@delta', [])
 
                 if member_changes:
-                    self.logger.info(f"    -> [DELTA] Processing {len(member_changes)} member changes for group: {group.id}")
+                    self.logger.debug(f"    -> [DELTA] Processing {len(member_changes)} member changes for group: {group.id}")
 
                 for member_change in member_changes:
                     if not await self._process_member_change(group.id, member_change) and group.id not in unapplied:
@@ -757,7 +759,7 @@ class OneDrivePermissionsMixin:
                     sync_point_key,
                     {"nextLink": None, "deltaLink": result.get('delta_link'), "heldPage": None, "heldPageAttempts": 0}
                 )
-                self.logger.info("Delta sync completed, delta link saved for next run")
+                self.logger.info("Delta sync completed, delta link saved for next run", extra={"group_changes": group_changes})
                 break
             else:
                 self.logger.warning("Received response with neither next_link nor delta_link")
@@ -788,7 +790,7 @@ class OneDrivePermissionsMixin:
             self.logger.error(f"Could not look up member {user_id} to remove from group {group_id}")
             return False
 
-        self.logger.info(f"    -> [DELTA] REMOVING member {user_id} from group {group_id}")
+        self.logger.debug(f"    -> [DELTA] REMOVING member {user_id} from group {group_id}")
         try:
             success = await self.data_entities_processor.on_user_group_member_removed(
                 external_group_id=group_id,
@@ -832,7 +834,7 @@ class OneDrivePermissionsMixin:
         """Read a group's members and save it. Raises GraphReadFailedError if they can't be read."""
         app_users = await self._collect_group_users(group)
         await self.data_entities_processor.on_new_user_groups([(self._to_app_user_group(group), app_users)])
-        self.logger.info(f"Processed group creation/update for: {group.display_name} with {len(app_users)} user members")
+        self.logger.debug(f"Processed group creation/update for: {group.display_name} with {len(app_users)} user members")
 
     async def _get_users_from_nested_group(self, nested_group: object) -> list[AppUser]:
         """
@@ -848,7 +850,7 @@ class OneDrivePermissionsMixin:
             GraphReadFailedError: if the nested group's members can't be read
         """
         nested_group_name = getattr(nested_group, 'display_name', nested_group.id)
-        self.logger.info(f"Processing nested group member: {nested_group_name}")
+        self.logger.debug(f"Processing nested group member: {nested_group_name}")
 
         try:
             nested_members = await self.msgraph_client.get_group_members(nested_group.id, raise_on_error=True)
@@ -905,7 +907,7 @@ class OneDrivePermissionsMixin:
             True if group deletion was successful, False otherwise.
         """
         try:
-            self.logger.info(f"Handling group deletion for: {group_id}")
+            self.logger.debug(f"Handling group deletion for: {group_id}")
 
             # Call the data entities processor to handle the deletion logic
             success = await self.data_entities_processor.on_user_group_deleted(

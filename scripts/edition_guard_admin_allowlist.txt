@@ -48,6 +48,7 @@ page prompts -- upstream workspace page: prompts
 page service-accounts -- upstream workspace page: service accounts
 page services -- upstream workspace page: services health
 page skills/personal -- upstream workspace page: a person's own skills
+page storage -- workspace page: where an admin sets the provider that stores the organisation's files (Local, Amazon S3 or Azure Blob) and sees its non-secret settings
 page teams -- upstream workspace page: teams
 page tenants -- upstream workspace page: tenants
 page tenants/groups -- upstream workspace page: a tenant's groups

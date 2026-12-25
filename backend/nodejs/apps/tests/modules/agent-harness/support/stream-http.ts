@@ -29,6 +29,7 @@ import { InMemoryPayloadStore } from '../../../../src/modules/agent-harness/adap
 import { InMemoryJournalTail } from '../../../../src/modules/agent-harness/adapters/in-memory-journal-tail';
 import { RunStreamService } from '../../../../src/modules/agent-harness/projection/stream-service';
 import { HarnessRun } from '../../../../src/modules/agent-harness/domain/execution';
+import { LiveBus } from '../../../../src/modules/agent-harness/ports/live-bus';
 import { ChatSessionRepository } from '../../../../src/modules/agent-harness/ports/chat-session-repository';
 import { GoldenJournal } from '../../../contracts/support/durable';
 import { testCipher } from './data-protection';
@@ -67,6 +68,8 @@ export interface Served {
   records: InMemoryRecordReadAccess;
   citations: unknown[];
   chat: boolean;
+  /** The live bus the stream reads and the tail its journal's commits signal; absent: neither ever says anything. */
+  live?: { bus: LiveBus; tail: InMemoryJournalTail };
 }
 
 export async function startStreamHttp(
@@ -91,7 +94,7 @@ export async function startStreamHttp(
   const streams = new RunStreamService({
     journal: { readRun: (_o, runId, after, limit) => Promise.resolve(journal.events.filter((e) => e.runId === runId && e.seq > after).slice(0, limit)) },
     journals: new JournalService(new InMemoryPayloadStore(), testCipher()),
-    tail: new InMemoryJournalTail(),
+    tail: served.live?.tail ?? new InMemoryJournalTail(),
     conversations: {
       finishedConversation: () =>
         Promise.resolve({
@@ -101,7 +104,7 @@ export async function startStreamHttp(
     },
     // Every answer readable here: what hides one is stream-service.test's.
     conversationView: (_viewer, conversation) => Promise.resolve(conversation),
-    liveBus: null,
+    liveBus: served.live?.bus ?? null,
     sharedCitations: new SharedCitationService(records),
   });
   const container = new Container();
@@ -134,6 +137,8 @@ export async function startStreamHttp(
       new Promise<void>((resolve) => {
         for (const stub of quiet) stub.restore();
         server.close(() => resolve());
+        // A stream a failed test left open would hold the close.
+        server.closeAllConnections();
       }),
   };
 }

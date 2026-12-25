@@ -133,7 +133,7 @@ export async function census(rig: Rig, needles: readonly Needle[]): Promise<Trac
   ];
 }
 
-export const needlesFor = (s: Seeded): Needle[] => needlesOf([s.sessionId, ...s.runIds], [s.canary]);
+export const needlesFor = (s: Seeded): Needle[] => needlesOf([s.sessionId, ...s.runIds, ...s.citationIds], [s.canary]);
 
 export async function expectErasedByCensus(rig: Rig, s: Seeded): Promise<void> {
   const verdict = judgeCensus(await census(rig, needlesFor(s)));
