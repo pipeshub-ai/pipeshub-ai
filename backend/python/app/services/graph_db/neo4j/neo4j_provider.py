@@ -30937,7 +30937,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             UNWIND $record_ids AS rid
             MATCH (rec:Record {{id: rid}})
             WHERE rec.orgId = $org_id AND coalesce(rec.isDeleted, false) = false
-            RETURN {{{row}, entities: {entities}{parents}}} AS row
+            RETURN {{{row}, entities: {entities}
+                    {parents  # vocabulary: closed (empty, or parent_ids of the constant names 'rec' and 'families': two texts; parent_ids refuses anything but a plain name)
+                    }}} AS row
             """,
             parameters={
                 **entity_params,
