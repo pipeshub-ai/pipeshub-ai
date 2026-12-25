@@ -427,6 +427,10 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/installer_test.sh
 
+      - name: Installer upgrade and day-2 command tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/installer_day2_test.sh
+
       - name: One-click upgrade helper tests
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/updater_test.sh

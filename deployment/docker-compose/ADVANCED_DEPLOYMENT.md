@@ -50,6 +50,11 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 | `--upgrade` | Pull or rebuild images and recreate containers; data is preserved |
 | `--rotate-signing-secrets` | Replace the JWT, scoped JWT and cookie signing secrets. Every session, refresh token, password-reset link, in-flight service token, personal access token and OAuth access token stops working; users create new personal access tokens. Needs an existing `.env`; combine with `--upgrade` to rotate during an image refresh |
 | `--stop` | Stop the running stack; data is preserved |
+| `--status` | Show the version, the containers and the services' health. Exit status 0 healthy, 1 not healthy (or Docker does not answer), 3 not installed here |
+| `--status --json` | The same as one JSON object for scripts: `installed`, `healthy`, `dockerAnswers`, `project`, `directory`, `imageTag`, `filesRelease`, `containers`, `services`. No setting's value is in it |
+| `--logs [SERVICE]` | The last 200 log lines of every service, or of one (for example `pipeshub-ai`) |
+| `--support-bundle` | Write `pipeshub-support-<time>.tar.gz` into the folder you run it from: versions, services, images, container states and restart counts, health, and the names of the settings in `.env`. Only settings that name a choice (such as `DATA_STORE`) show their value; every other one shows as set or empty. Logs and the rendered Compose configuration are left out, since they can hold anything: read logs with `--logs` and attach what you have checked. Nothing is sent anywhere |
+| `--allow-http` | Accept a public URL that is plain `http://` (see [Remote access and HTTPS](#remote-access-and-https)) |
 | `--uninstall` | Stop the stack and remove its data volumes (irreversible). With `--yes` an install on PostgreSQL keeps its database and the volumes that data needs (files, settings, search index), so that `./install.sh` brings it back; an interactive run asks |
 | `--delete-postgres` | With `--uninstall`: remove the PostgreSQL data volume and everything else |
 | `-h` / `--help` | Print the options and the environment overrides |
@@ -71,13 +76,21 @@ curl -fsSL https://get.pipeshub.com/install | bash
 (the root [`install.sh`](../../install.sh) wrapper). No extra hosting is required.
 The wrapper then downloads `docker-compose.yml` and the in-tree installer for the
 latest GitHub **release** (or `PIPESHUB_REF`) into `./pipeshub` and runs the same
-wizard.
+wizard. When the latest release cannot be read (no network, or GitHub's rate limit)
+it stops; it never installs from `main` unless `PIPESHUB_REF=main` says so.
+
+Run again in a folder that already has an install, it runs the files that are there:
+nothing is downloaded or pulled. To upgrade with it:
+
+```bash
+curl -fsSL https://get.pipeshub.com/install | bash -s -- --upgrade --version X.Y.Z
+```
 
 Standalone-only overrides:
 
 | Variable | Values | Default |
 |----------|--------|---------|
-| `PIPESHUB_REF` | branch, tag, or commit SHA to install | latest release, else `main` |
+| `PIPESHUB_REF` | branch, tag, or commit SHA to install | the latest release |
 | `PIPESHUB_DIR` | directory to download deployment files into | `./pipeshub` |
 
 ```bash
@@ -139,6 +152,8 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | `PIPESHUB_PORT` | host port | `3000` (`3200` for a second copy) |
 | `PIPESHUB_PROJECT` | Compose project name | `pipeshub-ai` |
 | `PIPESHUB_PUBLIC_URL` | public HTTPS URL | _(none)_ |
+| `PIPESHUB_ALLOW_HTTP` | `1` accepts a plain `http://` public URL, like `--allow-http` | refused |
+| `PIPESHUB_ALLOW_UNHEALTHY` | `1` ends with exit status 0 when the app did not become healthy | exit status 1 |
 | `PIPESHUB_GVISOR` | `auto` (ask; `--yes` skips) \| `install` (same as `--install-gvisor`) \| `skip` (same as `--skip-gvisor`) | `auto` |
 | `APP_MEMORY_LIMIT` | memory ceiling for the app container | derived from the machine (see below) |
 | `APP_MEMSWAP_LIMIT` | combined memory+swap ceiling | `APP_MEMORY_LIMIT` + 6G |
@@ -197,6 +212,46 @@ PIPESHUB_VERSION=0.7.0 \
 
 ## Upgrading an existing Compose install
 
+Only `--upgrade` or `--version` changes the version. A plain `./install.sh`, after `--stop` or a reboot, starts the
+images the install already runs, even on a rolling tag such as `slim` or `latest`.
+
+In a folder made by the one-line `curl` installer, an upgrade to another release first downloads that release's
+`docker-compose.yml`, installer, helper files and `rollback.sh`, then runs that installer. Either all of them are
+replaced or none, and the ones replaced are kept in `.pipeshub-releases/<release>/`. An upgrade with `--no-pull` or
+`--offline-bundle` downloads nothing: copy the release's files yourself. A clone moves its files with `git`.
+An install made before this behaviour gets it by running the `curl` command once with `--upgrade`.
+
+A run that changes the version pulls the new images first. If one can neither be pulled nor is already on the host, it
+names every missing image and stops with `.env`, the deployment files and the running stack as they were.
+
+The installers record a checksum of each file they download (`.pipeshub-files.cksum`). A later upgrade that finds one
+edited keeps your copy in `.pipeshub-releases/edited-<time>/` and says so. Put lasting changes in an override file
+(`PIPESHUB_COMPOSE_OVERRIDES`) instead.
+
+The installer exits with status 1 when the app did not become healthy. Set `PIPESHUB_ALLOW_UNHEALTHY=1` where a
+script checks health itself.
+
+`.env` is written to a temporary file beside it (mode 600) and renamed over it, so a full disk or a stopped run leaves
+the old file whole; a linked `.env` stays a link. One run at a time changes an install: the installer, `rollback.sh`
+and the one-click helper share `.pipeshub-upgrade.lock`. After a restore that did not finish (`.restore-incomplete`),
+only `--stop` and `--uninstall` change anything until the restore is run again.
+
+The lock is given back when the run ends, and one taken with `sudo` belongs to the owner of the install folder. A lock
+left by a run that was killed is taken over by the next one; if it cannot be, the message names the folder to remove. An
+upgrade or rollback that was cut off (power cut, `kill -9`) is recorded in `.pipeshub-swap`: the next run puts the old
+files back, unless the new version had already started.
+
+`install.sh` never runs `.env` as shell code. Earlier releases did, and the containers got the shell's reading of each
+value; Docker Compose reads some lines differently. A line is taken only when both agree. Otherwise the run stops before
+anything is replaced or started, naming the line and the key: a backslash, a quote or a space in an unquoted value, a
+leading `~`, `$$` or a `$` that is not a reference to a variable set above, Windows line endings. Write the value the
+running containers have in single quotes. Any command that was asked for a version exits non-zero unless that version is
+the one saved.
+
+A run with `sudo` leaves `.env` readable by root only, so later runs of the one-line installer and `rollback.sh` need
+`sudo` too; `--status`, `--logs` and `--support-bundle` never ask for a password. If you edit `IMAGE_TAG` in `.env` to a
+release other than the one running, `./install.sh` stops and names the command (`--upgrade --version X.Y.Z`).
+
 The next `./install.sh` or `./install.sh --upgrade` on a stack that still uses the old pinned names (`container_name: pipeshub-ai`, network `pipeshub-ai_network`) recreates every container. Data volumes are unchanged (they key off the Compose project name).
 
 After that start:
@@ -225,7 +280,7 @@ How it works:
 
 The helper stops, and leaves the upgrade to you, where the installer would otherwise ask before going on: when there is no room to copy the Qdrant storage before a Qdrant upgrade. An install that builds the app from source (`IMAGE_SOURCE=local`) never gets the helper: upgrade it by updating the checkout. Nor does one whose app image does not say which release it is: an image without a version label, started from a rolling tag such as `slim` or `latest` (the 1.3.0 images were published without the label). On Linux, where the helper runs the installer as root, it is not set up while anything in the install folder, or a folder above it, is writable by every user. The image-signature settings `install.sh` ran with when it set the helper up (`PIPESHUB_IMAGE_VERIFY`, `PIPESHUB_IMAGE_VERIFY_NO_TLOG`, `PIPESHUB_IMAGE_PUBKEY`, `PIPESHUB_SIGNER_REPOSITORY`, `PIPESHUB_SIGNER_WORKFLOW`) are kept in `.pipeshub-updater.env`, each until a later run sets it again (set to empty, it goes back to the installer's default), so a one-click upgrade checks signatures as strictly. `./install.sh --uninstall` refuses while a one-click upgrade is running, and no upgrade starts while it runs.
 
-Nothing is rolled back automatically. A release can change stored data when it upgrades, so going back is a decision for a person. If an upgrade fails, the notice says so. Read `.pipeshub-upgrade.log` first: each attempt starts with a line naming the release that was running and the one it was upgrading to, and the lines after it say what went wrong. A failure before the new release started can leave the old one running, with nothing to go back from. Going back changes the code, not the data: if the new release already rewrote stored records, restore a backup instead. In a clone of the repository, `./rollback.sh` goes back to the release the helper recorded in `.pipeshub-image-history`, and checks the older image before it does. An install made with the one-line `curl` installer has no `rollback.sh`; there, run `./install.sh --upgrade --version <the release that was running>` (add `-slim` on a slim install).
+Nothing is rolled back automatically. A release can change stored data when it upgrades, so going back is a decision for a person. If an upgrade fails, the notice says so. Read `.pipeshub-upgrade.log` first: each attempt starts with a line naming the release that was running and the one it was upgrading to, and the lines after it say what went wrong. A failure before the new release started can leave the old one running, with nothing to go back from. Going back changes the code, not the data: if the new release already rewrote stored records, restore a backup instead. `./rollback.sh` goes back to the release the helper recorded in `.pipeshub-image-history`, and checks the older image before it does. In a folder made by the one-line `curl` installer it also puts back the deployment files kept from that release. An older such folder has no `rollback.sh` until it is upgraded with the `curl` command; there, run `./install.sh --upgrade --version <the release that was running>` (add `-slim` on a slim install).
 
 Where it is set up (the installer does this after a healthy start, and prints whether it did):
 
@@ -647,7 +702,8 @@ in front before anyone reaches the app from another machine:
   you on). Then restrict port `${APP_PORT}` to that machine where Docker cannot bypass it: a cloud security group,
   or the `DOCKER-USER` iptables chain. `ufw` rules alone do not apply to published container ports.
 
-`install.sh` warns when the app listens on every interface, and warns again when the public URL is `http://`.
+`install.sh` warns when the app listens on every interface. A new public URL that is `http://` (other than this machine's own)
+is refused unless you pass `--allow-http`; an install that already uses one keeps it, with a warning.
 
 ### HTTPS with the bundled proxy
 

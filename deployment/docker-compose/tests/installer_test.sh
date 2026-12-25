@@ -221,7 +221,7 @@ echo "== Root wrapper: PIPESHUB_REF override wins =="
   if [[ "$log" == *"/v9.9.9/"* ]]; then fail "explicit ref must not fall back to release"; else pass "explicit ref overrides release tag"; fi
 )
 
-check "standalone names rate-limit fallback to main" "$(cat "$ROOT_INSTALLER")" "Falling back to main"
+check "an unreadable release names the rate limit" "$(cat "$ROOT_INSTALLER")" "limit of 60 requests"
 
 echo "== Root wrapper: standalone mode rejects local builds =="
 (
@@ -238,7 +238,7 @@ echo "== Root wrapper: standalone mode rejects local builds =="
   if [[ "$ec" -ne 0 ]]; then pass "standalone local image source exits non-zero"; else fail "standalone local image source exits non-zero"; fi
 )
 
-echo "== Root wrapper: main fallback when no release =="
+echo "== Root wrapper: no release found stops, never main =="
 (
   work="$TMP_ROOT/main"; mkdir -p "$work"
   cp "$ROOT_INSTALLER" "$work/install.sh"
@@ -248,8 +248,10 @@ echo "== Root wrapper: main fallback when no release =="
   export RELEASE_JSON=''   # no release found
   unset PIPESHUB_REF
   export PIPESHUB_DIR="$work/pipeshub"
-  PATH="$bindir:$PATH" bash "$work/install.sh" >/dev/null 2>&1
-  check "falls back to main branch" "$(cat "$CURL_LOG")" "/main/"
+  ec=0; out="$(PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)" || ec=$?
+  [[ "$ec" -ne 0 ]] && pass "no release found: stops" || fail "no release found: stops"
+  check "naming how to choose a version" "$out" "PIPESHUB_REF="
+  [[ "$(cat "$CURL_LOG")" != */main/* ]] && pass "and never downloads main" || fail "and never downloads main"
 )
 
 echo "== In-tree installer: regression guards =="
@@ -717,6 +719,7 @@ eval "$(extract_fn env_assignments "$INNER_INSTALLER")"
 eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
 eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
 eval "$(extract_fn env_copy_left "$INNER_INSTALLER")"
+eval "$(extract_fn write_env_file "$INNER_INSTALLER")"
 eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
 eval "$(extract_fn env_file_set "$INNER_INSTALLER")"
 
@@ -767,87 +770,31 @@ echo "== In-tree installer: persist_env_var replaces in place =="
   check_exact "a quoted value that never closes stops the save" "$rc" "1"
   check "and says why" "$out" "a quoted value that never closes"
   check_exact "and leaves the file as it was" "$(cmp -s "$ENV_FILE" "$ENV_FILE.before" && echo same)" "same"
-  # A save writes in place (same inode) and leaves no copy of .env behind.
-  printf '%s\n' 'SECRET_KEY=s3cr3t' 'COMPOSE_PROFILES=x' >"$ENV_FILE"; chmod 644 "$ENV_FILE"; inode="$(stat -c %i "$ENV_FILE")"
-  persist_env_var COMPOSE_PROFILES y
-  check_exact "a save keeps the file's inode" "$(stat -c %i "$ENV_FILE")" "$inode"
-  check_exact "and leaves no copy beside it" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
-  # A write cut short (a full disk, an interrupt) that is put back: .env is whole again, so no copy is kept, and the
-  # run stops saying so, never with a value.
-  cp -p "$ENV_FILE" "$TMP_ROOT/env_persist_before"
-  out="$(die() { echo "DIE $*"; exit 1; }
-    cat() { if [[ "${1:-}" == "$ENV_FILE.pipeshub-previous" ]]; then command cat "$@"; else printf 'PARTIAL'; return 1; fi; }
-    persist_env_var COMPOSE_PROFILES z)"; rc=$?
+  # A save that is cut short (a full disk, an interrupt) leaves .env whole, and the run stops without printing a value.
+  printf '%s\n' 'SECRET_KEY=s3cr3t' 'COMPOSE_PROFILES=x' >"$ENV_FILE"; chmod 644 "$ENV_FILE"; cp "$ENV_FILE" "$TMP_ROOT/env_persist_before"
+  out="$(die() { echo "DIE $*"; exit 1; }; cat() { printf 'PARTIAL'; return 1; }; persist_env_var COMPOSE_PROFILES z)"; rc=$?
   check_exact "a write cut short stops the save" "$rc" "1"
   check "and says .env was left unchanged" "$out" "${ENV_FILE} was left unchanged"
   check_exact "but no value" "$(grep -c 's3cr3t' <<<"$out")" "0"
-  check_exact "and .env is put back as it was" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_persist_before" && echo same)" "same"
-  check_exact "and no copy is kept" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
-  # The copy cannot be put back either: it is kept, private and whole, and the run stops naming it.
-  out="$(die() { echo "DIE $*"; exit 1; }; cat() { printf 'PARTIAL'; return 1; }; persist_env_var COMPOSE_PROFILES z)"; rc=$?
-  check_exact "a write that cannot be put back stops the save" "$rc" "1"
-  check "and names the copy" "$out" "$ENV_FILE.pipeshub-previous"
-  check_exact "which is whole" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_persist_before" && echo same)" "same"
-  check_exact "and private" "$(stat -c %a "$ENV_FILE.pipeshub-previous" 2>/dev/null)" "600"
-  check_exact "but no value" "$(grep -c 's3cr3t' <<<"$out")" "0"
-  command cp -p "$TMP_ROOT/env_persist_before" "$ENV_FILE"; rm -f "${ENV_FILE:?}.pipeshub-previous"
-  # The copy cannot be made (a full disk): the save stops before .env is touched, and no partial copy is left.
-  out="$(die() { echo "DIE $*"; exit 1; }; cp() { return 1; }; persist_env_var COMPOSE_PROFILES z)"; rc=$?
-  check_exact "a copy that cannot be made stops the save" "$rc" "1"
-  check_exact "before .env is touched" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_persist_before" && echo same)" "same"
-  check_exact "and no copy is left" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
+  check_exact "and .env is as it was" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_persist_before" && echo same)" "same"
+  check_exact "and no partial file is left" "$(ls -A "$TMP_ROOT" | grep -c '^env_persist\.tmp\.')" "0"
 )
 
-echo "== In-tree installer: a save put back after a failed write leaves the engines recovery working =="
+echo "== In-tree installer: a failed save leaves the engines recovery working =="
 (
   for fn in _unquote get_existing_val env_unquoted engines_set_env engines_recover_after_move; do eval "$(extract_fn "$fn" "$INNER_INSTALLER")"; done
   ENV_FILE="$TMP_ROOT/env_recover"; LOG="$TMP_ROOT/recover.log"; : >"$LOG"
   printf '%s\n' 'SANDBOX_MODE=broker' 'HARNESS_ENGINE_RUNS=true' 'PIPESHUB_ENGINES=on' >"$ENV_FILE"
-  # The first write fails and is put back; the run dies and the EXIT trap restarts the app with engines off.
+  # The first write fails; the run dies and the EXIT trap restarts the app with engines off.
   (
     info() { :; }; warn() { :; }; error() { echo "x $*"; }; die() { error "$*"; exit 1; }
     engines_compose() { echo "compose $*" >>"$LOG"; }
-    cat() { if [[ "${1:-}" != "$ENV_FILE.pipeshub-previous" && ! -e "$TMP_ROOT/recover.failed" ]]; then : >"$TMP_ROOT/recover.failed"; printf 'PARTIAL'; return 1; fi; command cat "$@"; }
+    cat() { if [[ ! -e "$TMP_ROOT/recover.failed" ]]; then : >"$TMP_ROOT/recover.failed"; printf 'PARTIAL'; return 1; fi; command cat "$@"; }
     trap engines_recover_after_move EXIT
     persist_env_var SANDBOX_MODE broker
   ) >/dev/null 2>&1
   check "the app is restarted after the failed save" "$(cat "$LOG")" "compose up -d --no-deps pipeshub-ai"
   check_exact "with engines off in .env" "$(grep -E '^(HARNESS_ENGINE_RUNS|PIPESHUB_ENGINES)=' "$ENV_FILE" | tr '\n' ' ')" "HARNESS_ENGINE_RUNS=false PIPESHUB_ENGINES=off "
-  check_exact "and no copy is left" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
-  # The write and its put-back both fail: .env is partial and the copy is the only whole file. The recovery neither
-  # saves (which would copy the partial .env over it) nor restarts the app on the partial .env; it says what to do.
-  printf '%s\n' 'SANDBOX_MODE=broker' 'HARNESS_ENGINE_RUNS=true' 'SECRET_KEY=s3cr3t' >"$ENV_FILE"; chmod 644 "$ENV_FILE"
-  cp "$ENV_FILE" "$TMP_ROOT/env_recover_before"; : >"$LOG"
-  out="$(
-    info() { :; }; warn() { :; }; error() { echo "x $*"; }; die() { error "$*"; exit 1; }
-    engines_compose() { echo "compose $*" >>"$LOG"; }
-    cat() { printf 'PARTIAL'; return 1; }
-    trap engines_recover_after_move EXIT
-    persist_env_var SANDBOX_MODE broker
-  )"; rc=$?
-  check_exact "a put-back that fails ends the run non-zero" "$([[ "$rc" != 0 ]] && echo failed)" "failed"
-  check_exact "the copy keeps the whole .env" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_recover_before" && echo same)" "same"
-  check_exact "and stays private" "$(stat -c %a "$ENV_FILE.pipeshub-previous" 2>/dev/null)" "600"
-  check_exact "the recovery writes nothing to .env" "$(command cat "$ENV_FILE")" "PARTIAL"
-  check_exact "and starts nothing" "$(command cat "$LOG")" ""
-  check "it says to compare the two files" "$out" "Compare the two files"
-  check "and how to go on" "$out" "--disable-engines"
-  check_exact "never with a value" "$(grep -c 's3cr3t' <<<"$out")" "0"
-  # A copy that cannot be made inside the recovery's save must not take the existing copy with it.
-  : >"$LOG"
-  (
-    info() { :; }; warn() { :; }; error() { :; }; die() { exit 1; }
-    engines_compose() { echo "compose $*" >>"$LOG"; }
-    cp() { return 1; }
-    trap engines_recover_after_move EXIT
-    exit 1
-  ) >/dev/null 2>&1
-  check_exact "a failing copy in the recovery keeps the existing copy" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_recover_before" && echo same)" "same"
-  check_exact "and starts nothing" "$(command cat "$LOG")" ""
-  out="$(die() { echo "DIE $*"; exit 1; }; cp() { return 1; }; persist_env_var SANDBOX_MODE broker)"; rc=$?
-  check_exact "a save with a copy present stops" "$rc" "1"
-  check "before touching it, saying what to do" "$out" "Compare the two files"
-  check_exact "and the copy is kept" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_recover_before" && echo same)" "same"
 )
 
 echo "== In-tree installer: a copy left by a save that could not be put back stops the run before .env is read =="
@@ -1155,6 +1102,7 @@ STUB
   mongo_probe_name() { echo probe; }
   start_mongo_probe() { return 1; }
   stop_mongo_probe() { :; }
+  mark_started() { :; }
   acquire_qdrant_lock() { echo lock >>"$log"; exit 1; }
   qdrant_volume_release() { return 1; }
   docker() {
@@ -1229,12 +1177,12 @@ STUB
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n' >"$work/.env"
-  printf '%s\n' 'SEARXNG_SECRET=old' 'CRAWL4AI_API_TOKEN=tok' 'SEARXNG_SECRET=s3cret' 'HAND_SPACED=two words' \
-    'HAND_DOLLAR=se$cret' 'HAND_TICK=se`cret`' 'HAND_LEADING=   padded' 'HAND_EMPTY=' '# HAND_COMMENTED=1' '' \
+  printf '%s\n' 'SEARXNG_SECRET=old' 'CRAWL4AI_API_TOKEN=tok' 'SEARXNG_SECRET=s3cret' "HAND_SPACED='two words'" \
+    "HAND_APOS=\"se'cret\"" "HAND_APOS2=\"cr'et\"" "HAND_LITERAL='pa\$word'" 'HAND_EMPTY=' '# HAND_COMMENTED=1' '' \
     'HAND_EQ=c2VjcmV0==' 'HAND_HASH=pa#ss' 'HAND_DQ="dq words"' 'HAND_TRAILING=val # note' \
     'PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai@sha256:abc' 'ARANGO_MEMORY_LIMIT=4G' \
-    'HAND_BS=C:\cache\' 'HAND_BS2=C:\cache\\' 'HAND_PATH=C:\cache' 'EXTRA_KEY=fromold' \
-    $'HAND_TAB=val\t# note' 'UID=1000' "HAND_ML='first" 'HAND_INSIDE=inside-text' "last'" 'EXPORTED_KEY=fromold' \
+    'HAND_BS2='\''C:\cache\\'\''' "HAND_PATH='C:\cache'" 'EXTRA_KEY=fromold' \
+    'UID=1000' "HAND_ML='first" 'HAND_INSIDE=inside-text' "last'" 'EXPORTED_KEY=fromold' \
     'PATH=/nonexistent' 'FLAG_PRINT_ENV_ONLY=false' 'export HAND_EXPORTED=kept' 'HAND_TOKEN=tok' >>"$work/.env"
   printf "EXTRA_KEY=fromextra\nexport EXPORTED_KEY=fromextra\nEXTRA_ML='first\nHAND_TOKEN=inside-text\nlast'\n" >"$work/extra.env"
   status=0
@@ -1248,22 +1196,17 @@ STUB
   check_exact "a base64 secret, a # inside and a double-quoted value source back as typed" \
     "$(set -e; set -a; . "$work/.env"; printf '%s|%s|%s' "$HAND_EQ" "$HAND_HASH" "$HAND_DQ")" "c2VjcmV0==|pa#ss|dq words"
   check_exact "a value with a trailing comment is left out" "$(grep -c '^HAND_TRAILING=' "$work/.env")" "0"
-  check_exact "leading blanks are trimmed" "$(grep "^HAND_LEADING=" "$work/.env")" "HAND_LEADING=padded"
-  check_exact "a value with \$ or a backtick is left out" "$(grep -cE '^HAND_(DOLLAR|TICK)=' "$work/.env")" "0"
-  check "the warning names the key and the backup" "$out" "HAND_DOLLAR was not carried over"
-  check "the warning names the backup file" "$(grep 'HAND_TICK was not carried over' <<<"$out")" ".env.bak."
-  [[ "$out" != *se\$cret* && "$out" != *'se`cret`'* ]] && pass "the refused values are not printed" || fail "the refused values are not printed"
+  check_exact "a \$ in single quotes is carried as written" "$(grep '^HAND_LITERAL=' "$work/.env")" "HAND_LITERAL='pa\$word'"
+  check_exact "a value that cannot be written back is left out" "$(grep -cE '^HAND_APOS2?=' "$work/.env")" "0"
+  check "the warning names the key and the backup" "$out" "HAND_APOS was not carried over"
+  check "the warning names the backup file" "$(grep 'HAND_APOS2 was not carried over' <<<"$out")" ".env.bak."
+  [[ "$out" != *"se'"* ]] && pass "the refused values are not printed" || fail "the refused values are not printed"
   check_exact "empty values and comments are not carried" "$(grep -cE '^(# )?HAND_(EMPTY|COMMENTED)=' "$work/.env")" "0"
   check_exact "installer-owned keys left out are not resurrected" "$(grep -cE '^(PIPESHUB_APP_PINNED|ARANGO_MEMORY_LIMIT)=' "$work/.env")" "0"
   check_exact "a key from PIPESHUB_ENV_EXTRA wins, once" "$(grep '^EXTRA_KEY=' "$work/.env")" "EXTRA_KEY=fromextra"
-  # Compose reads a ' after an odd run of backslashes as escaped and refuses the whole file: such a value is left out.
-  check_exact "a value with a trailing backslash is left out" "$(grep -c '^HAND_BS=' "$work/.env")" "0"
-  check "and named in the warning" "$out" "HAND_BS was not carried over"
-  [[ "$out" != *'C:\cache\'* ]] && pass "and its value is not printed" || fail "and its value is not printed"
   check_exact "a path with backslashes, or an even run at the end, sources back as typed" \
     "$(set -e; set -a; . "$work/.env"; printf '%s|%s' "$HAND_PATH" "$HAND_BS2")" 'C:\cache|C:\cache\\'
   check_exact "and comes back quoted" "$(grep '^HAND_PATH=' "$work/.env")" "HAND_PATH='C:\\cache'"
-  check_exact "a comment after a tab is left out like one after a space" "$(grep -c '^HAND_TAB=' "$work/.env")" "0"
   check_exact "a variable bash will not let a file set is left out" "$(grep -c '^UID=' "$work/.env")" "0"
   check "and named in the warning" "$out" "UID was not carried over"
   check_exact "a line inside a value that spans lines is not read as a key" "$(grep -cE '^HAND_(INSIDE|ML)=' "$work/.env")" "0"
@@ -1637,7 +1580,7 @@ _read="$(awk '
   { a=""; rest=$0
     if (match($0, /^[[:space:]]*(export |local |readonly )?[A-Z][A-Z0-9_]*=/)) { a=substr($0, RSTART, RLENGTH); sub(/^[[:space:]]*(export |local |readonly )?/, "", a); sub(/=$/, "", a); rest=substr($0, RSTART+RLENGTH) }
     s=rest; while (match(s, /\$\{?[A-Z][A-Z0-9_]*/)) { n=substr(s, RSTART, RLENGTH); gsub(/[${]/, "", n); if (!(n in set)) print n; s=substr(s, RSTART+RLENGTH) }
-    if (a != "") set[a]=1 }' "$INNER_INSTALLER" "$COMPOSE_DIR/scripts/local-ai-model.sh" | grep -vE '^(BASH_[A-Z_]+|EUID|SECONDS|USER|IS_MACOS|IS_WINDOWS|IS_LINUX|IS_WSL|ARCH|IMAGE_SOURCE|SANDBOX_PLAN|SECRET_KEY|SECRET_KEY_PREVIOUS|MONGO_DB_NAME|TOTAL_RAM_MB|PG_[A-Z]+_PASSWORD)$' | sort -u)"
+    if (a != "") set[a]=1 }' "$INNER_INSTALLER" "$COMPOSE_DIR/scripts/local-ai-model.sh" | grep -vE '^(BASH_[A-Z_]+|EUID|SECONDS|USER|SUDO_UID|SUDO_GID|IS_MACOS|IS_WINDOWS|IS_LINUX|IS_WSL|ARCH|IMAGE_SOURCE|SANDBOX_PLAN|SECRET_KEY|SECRET_KEY_PREVIOUS|MONGO_DB_NAME|TOTAL_RAM_MB|PG_[A-Z]+_PASSWORD)$' | sort -u)"
 _kept="$(awk '/^    _keep=""/{g=1} g&&/; do$/{print; exit} g{print}' "$INNER_INSTALLER" | grep -oE '\b[A-Z][A-Z0-9_]*\b' | sort -u)"
 check_exact "the sudo re-exec list covers every setting the installer reads" "$(comm -23 <(printf '%s\n' "$_read") <(printf '%s\n' "$_kept"))" ""
 check "the guard finds settings without the PIPESHUB_ prefix" "$_read" "HEALTH_WAIT_SECS"
@@ -1966,7 +1909,7 @@ check "app image repository defaults to pipeshubai/pipeshub-ai" "$inner" 'DEFAUL
 check "and PIPESHUB_IMAGE replaces the default" "$inner" 'APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"'
 check "compose app image follows PIPESHUB_IMAGE" "$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")" 'image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}'
 check "extra compose files are read from PIPESHUB_COMPOSE_OVERRIDES" "$inner" 'read -r -a _compose_overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"'
-check "image and overrides are saved in .env" "$inner" 'printf '"'"'PIPESHUB_COMPOSE_OVERRIDES=%s\n'"'"' "$PIPESHUB_COMPOSE_OVERRIDES" >> "$ENV_FILE"'
+check "image and overrides are saved in .env" "$inner" 'printf '"'"'PIPESHUB_COMPOSE_OVERRIDES=%s\n'"'"' "$PIPESHUB_COMPOSE_OVERRIDES" >> "$_ENV_STAGE"'
 check "later runs read the saved image" "$inner" 'PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"'
 check "an extra env file may not repeat an installer key" "$inner" 'which the installer already writes'
 if grep -Eq -- 'docker compose .*-f "\$COMPOSE_FILE"|^ *-f "\$COMPOSE_FILE" \\$' "$INNER_INSTALLER"; then
@@ -2157,7 +2100,7 @@ fi
 check "--ca-cert flag is parsed" "$inner" 'CLI_CA_CERTS+=("$2")'
 check "--remove-ca-certs flag is parsed" "$inner" "FLAG_REMOVE_CA_CERTS=true"
 check "CA compose file is included while it exists" "$inner" 'COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")'
-check "bundle is built after the signature check, before the prebuilt start" "$inner" $'echo false)"\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "$_APP_IMAGE"\n  # After the images are verified'
+check "bundle is built after the signature check, before the prebuilt start" "$inner" $'require true >/dev/null || exit 1\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "$_APP_IMAGE"\n  # After the images are verified'
 check "a local build builds the image and the bundle before anything starts" "$inner" $'if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then\n    docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \\\n      || die "Fix the build error above and re-run install.sh."\n    ensure_ca_bundle "$_APP_IMAGE"\n  fi'
 check "--remove-ca-certs drops only the override before the restart" "$inner" $'elif $FLAG_REMOVE_CA_CERTS; then\n  # The running app still has the certificates mounted; they are deleted once\n  # it has been recreated without the override (remove_ca_files).\n  rm -f "$CA_COMPOSE_FILE"\n  success'
 check "the mounted certificates go once the app is back without them" "$inner" $'fi\nif $FLAG_REMOVE_CA_CERTS; then\n  remove_ca_files\nfi\nrecord_qdrant_storage_version\n\n# ==============================================================================\n# 16. HEALTH WAIT'
@@ -3495,6 +3438,8 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
     echo "$2" >>"$OPENED"; qdrant_volume_write "$1" x "$QDRANT_OPENED" "$2"
   }
   stop_qdrant_probe() { echo stop >>"$ORDER"; }
+  mark_started() { :; }
+  release_upgrade_lock() { :; }
   # Counts per opened release: COUNTS_<minor> overrides the default.
   # COUNT_FAILS_<minor>=1: that release's count request fails.
   qdrant_probe_counts() {
@@ -3504,13 +3449,15 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   # run RECORD ENV_VERSION [FINISHED]: the volume's record (empty: none), .env's QDRANT_STORAGE_VERSION, and the
   # release that finished opening it (the record by default; "none": no such record). KEEP_BASELINE keeps the last
   # run's count record, as a rerun finds it.
+  # As the installer's own EXIT trap does: what the walk asks for runs when the shell it ran in ends.
+  walk() { trap 'eval "${_AT_EXIT:-}"' EXIT; upgrade_qdrant_storage; }
   run() { : >"$OPENED"; : >"$ORDER"; : >"$LOCKLOG"; rm -f "$LOCKFILE"; ${KEEP_ENV:-false} || : >"$ENV_FILE"; [[ -n "${2:-}" ]] && echo "QDRANT_STORAGE_VERSION=$2" >"$ENV_FILE"
           [[ -z "${OVERRIDE:-}" ]] || echo "PIPESHUB_QDRANT_STORAGE_VERSION=$OVERRIDE" >>"$ENV_FILE"
           if [[ -n "$1" ]]; then echo "$1" >"$RECORD"; else rm -f "$RECORD"; fi
           local finished="${3-$1}"
           if [[ -n "$finished" && "$finished" != none ]]; then echo "$finished" >"$FINISHED"; else rm -f "$FINISHED"; fi
           ${KEEP_BASELINE:-false} || rm -f "$BASELINE"
-          (upgrade_qdrant_storage) 2>&1; }
+          (walk) 2>&1; }
 
   out="$(run "" "")"
   check_exact "an unrecorded volume walks from 1.15.5 through every minor" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 1.17.1 1.18.3 1.19.2 1.20.2 "
@@ -3661,16 +3608,16 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   out="$(run 1.17.1 "")"
   check_exact "a walk takes the project's upgrade lock and releases it" "$(tr '\n' ' ' <"$LOCKLOG")" "create rm "
   : >"$LOCKLOG"; rm -f "$RECORD" "$FINISHED"; echo 1.17.1 >"$RECORD"; echo 1.17.1 >"$FINISHED"; : >"$ENV_FILE"
-  held="$( (upgrade_qdrant_storage >/dev/null 2>&1; tr '\n' ' ' <"$LOCKLOG") )"
+  held="$( (walk >/dev/null 2>&1; tr '\n' ' ' <"$LOCKLOG") )"
   check_exact "and holds it until the installer exits, after Compose has started Qdrant" "$held" "create "
 
   # Two installers: run A finishes its walk and has not yet started Qdrant (it still holds the lock) when run B starts.
   # B is its own process, as a second install.sh is: it shares the Docker lock, not A's variables.
   : >"$LOCKLOG"; : >"$ORDER"; rm -f "$LOCKFILE" "$READS.B" "$FINISHED"; echo 1.15.5 >"$RECORD"; : >"$ENV_FILE"
   interleaved="$( (
-    upgrade_qdrant_storage >/dev/null 2>&1
+    walk >/dev/null 2>&1
     before="$(wc -l <"$ORDER" | tr -d ' ')"
-    b_out="$( (QDRANT_LOCK_TOKEN=""; RUN_TAG=B; upgrade_qdrant_storage) 2>&1)"
+    b_out="$( (QDRANT_LOCK_TOKEN=""; RUN_TAG=B; walk) 2>&1)"
     printf '%s|%s|%s|%s|%s\n' "$b_out" "$( [[ -e "$READS.B" ]] && wc -l <"$READS.B" | tr -d ' ' || echo 0)" \
       "$(( $(wc -l <"$ORDER" | tr -d ' ') - before ))" "$( [[ -e "$LOCKFILE" ]] && echo held || echo free)" "$(cat "$RECORD")"
   ) )"
@@ -4292,7 +4239,7 @@ EOF
     || fail "the local model's download script is downloaded, executable"
   cmp -s "$dest/scripts/local-ai-model.sh" "$COMPOSE_DIR/scripts/local-ai-model.sh" && pass "it is the release's own script" \
     || fail "it is the release's own script"
-  check "from the same release as the installer" "$(cat "$TMP_ROOT/curl_tree.log")" "/v9.9.9/deployment/docker-compose/scripts/local-ai-model.sh"
+  check "from the same release as the installer" "$(cat "$TMP_ROOT/curl_tree.log")" "/v0.6.0/deployment/docker-compose/scripts/local-ai-model.sh"
   check "the install is held to cpu" "$(cat "$dest/.env")" "PIPESHUB_AI_MODE=cpu"
   # The install itself, past --print-env-only: the downloaded installer runs the downloaded script on the model
   # directory in .env. The model is already there (as on an air-gapped host) and a stand-in sha256sum answers the
@@ -4343,14 +4290,14 @@ EOF
   before="$(live_state)"
   for refusal in TAMPER=pipeshub-updater.sh MISSING=pipeshub-updater.sh MISSING=qdrant-io-uring.json MISSING=install.sh; do
     ec=0; env "$refusal" PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
-      bash "$work/install.sh" --yes --print-env-only </dev/null >/dev/null 2>&1 || ec=$?
+      bash "$work/install.sh" --upgrade --yes --print-env-only </dev/null >/dev/null 2>&1 || ec=$?
     [[ "$ec" -ne 0 ]] && pass "$refusal stops the install" || fail "$refusal stops the install"
     check_exact "$refusal leaves every file of the running install as it was, and nothing beside them" "$(live_state)" "$before"
   done
   # So does a target that no file can replace: Compose creates a missing bind-mount source as a directory.
   rm "$live/neo4j/memory-entrypoint.sh"; mkdir "$live/neo4j/memory-entrypoint.sh"; before="$(live_state)"
   ec=0; out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
-    bash "$work/install.sh" --yes --print-env-only </dev/null 2>&1)" || ec=$?
+    bash "$work/install.sh" --upgrade --yes --print-env-only </dev/null 2>&1)" || ec=$?
   [[ "$ec" -ne 0 ]] && pass "a directory in a file's place stops the install" || fail "a directory in a file's place stops the install"
   check "naming it" "$out" "neo4j/memory-entrypoint.sh is a directory"
   check_exact "with the running install as it was" "$(live_state)" "$before"
