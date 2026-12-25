@@ -69,6 +69,11 @@ import {
   getModelRoles,
   updateModelRoles,
 } from '../controller/cm_controller';
+import { afterSignInCheck } from '../../auth/utils/signInChanges';
+import {
+  assertSignInWithoutMail,
+  whenTurningMailOff,
+} from '../utils/assertSignInWithoutMail';
 import {
   batchAddAIModels,
   discoverAIModels,
@@ -452,10 +457,13 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
-    deleteSmtpConfig(
-      adminStore,
-      appConfig.communicationBackend,
-      appConfig.scopedJwtSecret,
+    afterSignInCheck(
+      assertSignInWithoutMail(serviceStore),
+      deleteSmtpConfig(
+        adminStore,
+        appConfig.communicationBackend,
+        appConfig.scopedJwtSecret,
+      ),
     ),
   );
 
@@ -471,10 +479,13 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(smtpEnabledSchema),
-    setSmtpConfigEnabled(
-      adminStore,
-      appConfig.communicationBackend,
-      appConfig.scopedJwtSecret,
+    afterSignInCheck(
+      whenTurningMailOff(assertSignInWithoutMail(serviceStore)),
+      setSmtpConfigEnabled(
+        adminStore,
+        appConfig.communicationBackend,
+        appConfig.scopedJwtSecret,
+      ),
     ),
   );
 

@@ -6323,7 +6323,8 @@
         "turnedOff": "已关闭邮件",
         "turnedOn": "已开启邮件",
         "deleted": "已删除 SMTP 设置",
-        "actionFailed": "无法更新 SMTP 设置，请重试。"
+        "actionFailed": "无法更新 SMTP 设置，请重试。",
+        "needsOtherSignIn": "请先添加另一种登录方式"
       },
       "fields": {
         "host": "SMTP 主机 *",

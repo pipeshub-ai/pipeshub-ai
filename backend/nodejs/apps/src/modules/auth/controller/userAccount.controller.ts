@@ -120,10 +120,11 @@ import {
   SSO_AUTH_CONFIG_PATH,
 } from '../services/cm.service';
 import { withoutRemovedSignInMethods } from '../utils/removedSignInMethods';
+import { everyStepPassable } from '../utils/signInMethodsThatWork';
 import { getSignInGate } from '../../../libs/edition/sign-in-gate';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getOrgRepository } from '../../../libs/repositories/org';
-import { assertSmtpReady, isSmtpReady } from '../../mail/utils/smtp-configured';
+import { assertSmtpReady } from '../../mail/utils/smtp-configured';
 import { mailConfigInternalUrl } from '../../user_management/constants/constants';
 import {
   EntitiesEventProducer,
@@ -1139,25 +1140,16 @@ export class UserAccountController {
       );
       return (response.data ?? {}) as Record<string, unknown>;
     };
-    const usable: Record<string, () => Promise<boolean>> = {
-      [AuthMethodType.OTP]: async () =>
-        isSmtpReady(await read(mailConfigInternalUrl)),
-      [AuthMethodType.GOOGLE]: async () =>
-        !!(await read(GOOGLE_AUTH_CONFIG_PATH)).clientId,
-      [AuthMethodType.MICROSOFT]: async () =>
-        !!(await read(MICROSOFT_AUTH_CONFIG_PATH)).clientId,
-      [AuthMethodType.SAML_SSO]: async () =>
-        !!(await read(SSO_AUTH_CONFIG_PATH)).entryPoint,
+    const paths = {
+      google: GOOGLE_AUTH_CONFIG_PATH,
+      microsoft: MICROSOFT_AUTH_CONFIG_PATH,
+      samlSso: SSO_AUTH_CONFIG_PATH,
     };
-    for (const { allowedMethods } of steps) {
-      const types = allowedMethods.map((method) => method.type);
-      let passable = types.includes(AuthMethodType.PASSWORD);
-      for (const type of types) {
-        if (passable) break;
-        passable = (await usable[type]?.()) ?? false;
-      }
-      if (!passable) throw new BadRequestError(SIGN_IN_STEP_NOT_USABLE);
-    }
+    const passable = await everyStepPassable(steps, {
+      mail: () => read(mailConfigInternalUrl),
+      provider: (method) => read(paths[method]),
+    });
+    if (!passable) throw new BadRequestError(SIGN_IN_STEP_NOT_USABLE);
   }
 
   async updateAuthMethod(

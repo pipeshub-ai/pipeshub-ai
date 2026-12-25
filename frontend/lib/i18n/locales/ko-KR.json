@@ -6323,7 +6323,8 @@
         "turnedOff": "이메일을 껐습니다",
         "turnedOn": "이메일을 켰습니다",
         "deleted": "SMTP 설정을 삭제했습니다",
-        "actionFailed": "SMTP 설정을 업데이트하지 못했습니다. 다시 시도하세요."
+        "actionFailed": "SMTP 설정을 업데이트하지 못했습니다. 다시 시도하세요.",
+        "needsOtherSignIn": "먼저 다른 로그인 방법을 추가하세요"
       },
       "fields": {
         "host": "SMTP 호스트 *",

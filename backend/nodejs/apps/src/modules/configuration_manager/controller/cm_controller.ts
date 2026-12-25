@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'util';
+import { mailReloadFailed } from '../utils/mailReloadFailed';
 import {
   type StoredConfig,
   NO_CHANGE,
@@ -8,6 +9,7 @@ import {
   replaceConfig,
   updateConfig,
 } from '../../../libs/secrets/updateConfig';
+import { signInChangeStored } from '../../auth/utils/signInChanges';
 import { configCipher } from '../../../libs/secrets/configCipher';
 import { currentReplaceGrant } from '../../../libs/secrets/replaceUnreadable';
 import {
@@ -872,6 +874,8 @@ export const createSmtpConfig =
     }
   };
 
+const MAIL_RELOAD_TIMEOUT_MS = 10_000;
+
 /** The mail service caches SMTP settings at startup; tell it to read them again. */
 const reloadMailSmtpConfig = async (
   user: NonNullable<AuthenticatedUserRequest['user']>,
@@ -885,6 +889,9 @@ const reloadMailSmtpConfig = async (
       Authorization: `Bearer ${await generateFetchConfigAuthToken(user, scopedJwtSecret)}`,
       'Content-Type': 'application/json',
     },
+    timeout: MAIL_RELOAD_TIMEOUT_MS,
+  }).catch((error: unknown) => {
+    throw mailReloadFailed(error);
   });
   if (response.status != 200) {
     throw new BadRequestError('Error setting smtp config');
@@ -973,6 +980,8 @@ export const deleteSmtpConfig =
       // explicit replacement is the recovery.
       await getParsedSmtpConfig(keyValueStoreService);
       await keyValueStoreService.delete(configPaths.smtp);
+      // Stored: a slow reload must not hold up the next sign-in or mail change.
+      signInChangeStored(res);
       try {
         await reloadMailSmtpConfig(
           req.user,
@@ -1027,6 +1036,8 @@ export const setSmtpConfigEnabled =
         configPaths.smtp,
         (current) => ({ ...(current ?? existing), enabled }),
       );
+      // Stored: a slow reload must not hold up the next sign-in or mail change.
+      signInChangeStored(res);
       try {
         await reloadMailSmtpConfig(
           req.user,

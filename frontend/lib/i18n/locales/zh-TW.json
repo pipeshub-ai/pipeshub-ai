@@ -6323,7 +6323,8 @@
         "turnedOff": "已關閉電子郵件",
         "turnedOn": "已開啟電子郵件",
         "deleted": "已刪除 SMTP 設定",
-        "actionFailed": "無法更新 SMTP 設定，請再試一次。"
+        "actionFailed": "無法更新 SMTP 設定，請再試一次。",
+        "needsOtherSignIn": "請先新增另一種登入方式"
       },
       "fields": {
         "host": "SMTP 主機 *",

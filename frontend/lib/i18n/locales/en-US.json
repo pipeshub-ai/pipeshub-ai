@@ -6368,7 +6368,8 @@
         "turnedOff": "Email turned off",
         "turnedOn": "Email turned on",
         "deleted": "SMTP settings deleted",
-        "actionFailed": "Couldn't update the SMTP settings. Try again."
+        "actionFailed": "Couldn't update the SMTP settings. Try again.",
+        "needsOtherSignIn": "Add another way to sign in first"
       },
       "fields": {
         "host": "SMTP host *",

@@ -2,7 +2,14 @@ import { AxiosError, type AxiosResponse } from 'axios';
 import { afterEach, describe, expect, it } from 'vitest';
 import { i18n } from '@/lib/i18n';
 import deDE from '@/lib/i18n/locales/de-DE.json';
-import { ErrorType, fieldErrorsOf, hasFieldErrors, isGoneError, processError } from '../api-error';
+import {
+  ErrorType,
+  fieldErrorsOf,
+  getUserFacingErrorMessage,
+  hasFieldErrors,
+  isGoneError,
+  processError,
+} from '../api-error';
 
 function axiosError(status: number, data: unknown): AxiosError {
   const err = new AxiosError('Request failed');
@@ -212,5 +219,38 @@ describe('the sentence shown when the server sends no words of its own', () => {
   ] as const)("keeps the server's own words, untranslated, for %s", async (_name, status, body, words) => {
     await i18n.changeLanguage('de-DE');
     expect(processError(axiosError(status, body)).message).toBe(words);
+  });
+});
+
+describe('a refusal that would leave no way to sign in', () => {
+  const sentence = (name: string) =>
+    `Mail can't be turned off or deleted: emailed codes are the only way some people can sign in to ${name}.`;
+  const refusal = (status: number, message: string, reasonCode?: string) =>
+    processError(axiosError(status, { error: { code: 'HTTP_BAD_REQUEST', reasonCode, message } }));
+
+  it.each(['Redis Fans', 'MongoDB Users Group', 'Kafka & Co'])(
+    'reaches the reader although it names "%s"',
+    (name) => {
+      const error = refusal(400, sentence(name), 'sign_in_needs_mail');
+      expect(getUserFacingErrorMessage(error, 'fallback')).toBe(sentence(name));
+    },
+  );
+
+  it('passes a 503 saying which settings could not be read, by its reason code', () => {
+    const message = "The Redis Fans settings can't be read: the settings store couldn't be reached. Please try again in a moment.";
+    expect(getUserFacingErrorMessage(refusal(503, message, 'sign_in_check_failed'), 'fallback')).toBe(message);
+    for (const error of [refusal(503, message), refusal(400, message, 'sign_in_check_failed'), refusal(503, sentence('Redis Fans'), 'sign_in_needs_mail')]) {
+      expect(getUserFacingErrorMessage(error, 'fallback')).toBe('fallback');
+    }
+  });
+
+  it('leaves the filter as it is for everything else', () => {
+    for (const error of [
+      refusal(400, sentence('Redis Fans')),
+      refusal(400, sentence('Redis Fans'), 'another_reason'),
+      refusal(500, sentence('Redis Fans'), 'sign_in_needs_mail'),
+    ]) {
+      expect(getUserFacingErrorMessage(error, 'fallback')).toBe('fallback');
+    }
   });
 });

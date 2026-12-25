@@ -587,6 +587,19 @@ function wasCancelled(error: unknown): boolean {
   return name === 'AbortError' || name === 'CanceledError';
 }
 
+/**
+ * Reason codes whose sentence the server writes for the reader, each with the one status it comes on. It can hold names
+ * people chose ("Redis Fans"), which the filter below would take for machinery.
+ */
+const READER_REASON_CODES: ReadonlyMap<string, number> = new Map([
+  ['sign_in_needs_mail', 400],
+  ['sign_in_check_failed', 503],
+]);
+
+function isReaderRefusal(error: unknown): boolean {
+  return isProcessedError(error) && READER_REASON_CODES.get(error.reasonCode ?? '') === error.statusCode;
+}
+
 export function getUserFacingErrorMessage(error: unknown, fallback: string): string {
   // A caught value can be anything, including `{ message: null }`; this is the
   // worst place to throw, so nothing here assumes a string.
@@ -595,6 +608,7 @@ export function getUserFacingErrorMessage(error: unknown, fallback: string): str
   const raw = messageOf(error).trim();
   // The whole text first: masking an id can break the shape that marks it as
   // technical (`{"<id>":"..."}` would read `{:"..."}`).
+  if (isReaderRefusal(error)) return withoutIds(withoutMaskedKeys(raw));
   if (looksTechnical(raw)) return fallback;
   const text = withoutIds(withoutMaskedKeys(raw));
   if (!text || looksTechnical(text) || MASKED_KEY.test(text)) return fallback;

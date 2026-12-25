@@ -5983,7 +5983,8 @@
         "turnedOff": "E-Mail ausgeschaltet",
         "turnedOn": "E-Mail eingeschaltet",
         "deleted": "SMTP-Einstellungen gelöscht",
-        "actionFailed": "Die SMTP-Einstellungen konnten nicht aktualisiert werden. Versuchen Sie es erneut."
+        "actionFailed": "Die SMTP-Einstellungen konnten nicht aktualisiert werden. Versuchen Sie es erneut.",
+        "needsOtherSignIn": "Zuerst eine weitere Anmeldemethode hinzufügen"
       },
       "fields": {
         "host": "SMTP-Host *",

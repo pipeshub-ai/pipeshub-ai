@@ -34,6 +34,7 @@ import { testControlPlane } from '../control-plane/support/in-memory'
 import { InMemoryHeadRevisions } from '../control-plane/support/head-revisions-contract'
 import { computeDiff, diffHash, docDigest } from '../../../src/modules/ai_mode/preview'
 import * as seam from '../../../src/edition'
+import { getOrgAuthConfigRepository } from '../../../src/libs/repositories/org-auth-config'
 
 // Every admin config write is one INFO `config.<section>.update|delete` line on the `audit` logger, with the admin as
 // `actor`, written after the store accepted it. Service-token (`/internal/`) writes, refused writes and failed writes
@@ -337,6 +338,8 @@ describe('Configuration audit events', function () {
       backend.on('GET', '/api/v1/agent/model-usage/mk-1', noAgents)
       backend.on('GET', '/api/v1/agent/web-search-usage/exa', noAgents)
       sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(true)
+      // Deleting or turning off mail reads the sign-in policy first.
+      sinon.stub(getOrgAuthConfigRepository(), 'get').resolves(null)
       sinon.stub(orgUtils, 'findActiveOrgById').resolves({ accountType: 'business' } as never)
       // The mode-card check can read a store that another build's configuration router registered process-wide: an app
       // built by an earlier test file in this worker leaves its stub store there. This router registers none, and its

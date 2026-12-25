@@ -6532,7 +6532,8 @@
         "turnedOff": "E-maily vypnuty",
         "turnedOn": "E-maily zapnuty",
         "deleted": "Nastavení SMTP smazáno",
-        "actionFailed": "Nastavení SMTP se nepodařilo aktualizovat. Zkuste to znovu."
+        "actionFailed": "Nastavení SMTP se nepodařilo aktualizovat. Zkuste to znovu.",
+        "needsOtherSignIn": "Nejprve přidejte jiný způsob přihlášení"
       },
       "fields": {
         "host": "SMTP hostitel *",

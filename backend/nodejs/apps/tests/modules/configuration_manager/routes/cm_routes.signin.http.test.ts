@@ -28,6 +28,7 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { UserActivities } from '../../../../src/modules/auth/schema/userActivities.schema';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
+import { getOrgAuthConfigRepository } from '../../../../src/libs/repositories/org-auth-config';
 import type { Logger } from '../../../../src/libs/services/logger.service';
 
 const JWT_SECRET = 'cm-signin-jwt-secret-0123456789abcdef';
@@ -139,6 +140,8 @@ describe('Sign-in settings routes over HTTP with the real AuthMiddleware', funct
     sinon.stub(OAuthAccessToken, 'updateOne').resolves({} as never);
     sinon.stub(OAuthApp, 'findOne').callsFake((() => chain({ createdBy: ADMIN, tokenIdentityUserId: null })) as never);
     sinon.stub(userAdminService, 'isUserOrgAdmin').callsFake(async (userId: string) => userId === ADMIN);
+    // Deleting or turning off mail reads the sign-in policy first.
+    sinon.stub(getOrgAuthConfigRepository(), 'get').resolves(null);
 
     const logger = { debug: sinon.stub(), info: sinon.stub(), warn: sinon.stub(), error: sinon.stub() } as unknown as Logger;
     const oauth = new OAuthTokenService(logger, { algorithm: 'HS256', secret: JWT_SECRET }, ISSUER);
