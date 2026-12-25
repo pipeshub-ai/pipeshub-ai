@@ -7,7 +7,6 @@ import {
   NewRecordEvent,
   UpdateRecordEvent,
   DeletedRecordEvent,
-  ReindexRecordEvent,
 } from '../../../../src/modules/knowledge_base/services/records_events.service'
 
 describe('record event shapes', () => {

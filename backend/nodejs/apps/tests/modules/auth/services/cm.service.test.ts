@@ -44,12 +44,6 @@ describe('ConfigurationManagerService', () => {
 });
 
 describe('ConfigurationManagerService - additional coverage', () => {
-  let cmService: ConfigurationManagerService
-
-  beforeEach(() => {
-    cmService = new ConfigurationManagerService()
-  })
-
   afterEach(() => {
     sinon.restore()
   })
