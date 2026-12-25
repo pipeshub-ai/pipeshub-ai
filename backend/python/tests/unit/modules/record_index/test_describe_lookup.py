@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.agents.actions.knowledge_graph.ops.record_query import render
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.record_index import lookup
 from app.modules.record_index.catalog import (
     AttributeDefinition,
@@ -16,11 +17,7 @@ from app.modules.record_index.catalog import (
     Visibility,
     definitions_to_rows,
 )
-from app.modules.record_index.stores import (
-    CATALOG_ROOT,
-    ConfigCatalogStore,
-    StoreWriteFailed,
-)
+from app.modules.record_index.stores import CATALOG_ROOT, StoreWriteFailed
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
 from tests.support.config_double import bridge_cas_class
 
@@ -125,7 +122,7 @@ def test_an_unreadable_catalog_says_so_rather_than_answering_none() -> None:
 def test_the_catalog_lists_its_orgs_directory_never_every_key_nor_an_org_whose_id_starts_alike() -> None:
     config = _config()
     config.data[f"{CATALOG_ROOT}/org-2/jira-9/00000"] = definitions_to_rows([_defn("jira-9", "c1", "Story points")])
-    loaded = asyncio.run(ConfigCatalogStore(config).load("org"))  # type: ignore[arg-type]
+    loaded = asyncio.run(GenerationalCatalogStore(config).load("org"))  # type: ignore[arg-type]
     assert sorted({d.connector_id for d in loaded}) == ["hr-1", "jira-1", "jira-2"]
     assert config.full_scans == 0
 
@@ -160,7 +157,7 @@ def test_render_puts_the_lookup_after_the_values() -> None:
 
 def test_a_catalog_write_the_store_did_not_save_raises() -> None:
     with pytest.raises(StoreWriteFailed):
-        asyncio.run(ConfigCatalogStore(_Config(saves=False)).save_scope(  # type: ignore[arg-type]
+        asyncio.run(GenerationalCatalogStore(_Config(saves=False)).save_scope(  # type: ignore[arg-type]
             "org", "jira-1", [_defn("jira-1", "c1", "Story points")]))
 
 

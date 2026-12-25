@@ -258,6 +258,8 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "record_change_index_online": (Rule.WRITE, "reads an index state; reads no record"),
     "get_records_updated_since": (Rule.LIVE, "the projection sweep's change seek: live records of one connector and org"),
     "get_records_needing_projection": (Rule.LIVE, "the projection sweep's walk: live records of one connector and org"),
+    "get_records_changed_since": (Rule.ALL, "the record index's change feed: a record that went to the trash is a change, which the index writes as a not-live tombstone"),
+    "get_connector_record_keys": (Rule.ALL, "the record index's full pass: every record of the connector by key, trashed ones too, so the index can tombstone them"),
     "set_record_properties": (Rule.WRITE, "writes projected values onto a record the caller read live; on a trashed one they are inert"),
     "compare_and_set_record_fields": (Rule.WRITE, "writes only records still on the given contentRev"),
     "stage_states_delete_for_virtual_records": (
@@ -283,6 +285,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "delete_records_recursive": (Rule.WRITE, ""),
     "delete_single_record": (Rule.WRITE, ""),
     "soft_delete_records": (Rule.WRITE, "marks live records only"),
+    "replace_record_refs": (Rule.WRITE, "stores what a saved record refers to; a trashed holder's references stay for its restore"),
     "restore_records": (Rule.WRITE, "all or nothing: only records still in the trash under the batch named"),
     "purge_trashed_records": (Rule.WRITE, "removes only records still in the trash and due, checked in the delete"),
     "record_purge_failure": (Rule.WRITE, "counts only on records still in the trash"),
