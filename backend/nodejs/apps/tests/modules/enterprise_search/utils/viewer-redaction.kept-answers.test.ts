@@ -1,5 +1,10 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
+import {
+  runWithRequestContext,
+  setContextIdentity,
+  setContextKnowledgeLimit,
+} from '../../../../src/libs/context/request-context';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
 import { rowWithoutRecords } from '../../../../src/libs/repositories/conversation/record-redaction';
 import { stripMessageForCopy } from '../../../../src/modules/enterprise_search/utils/fork-conversation';
@@ -136,6 +141,19 @@ describe("the answers an asker's own failed run keeps", () => {
       expect(texts(kept)[0]).to.equal('Carol earns 185k.');
       expect(kept).to.not.have.property('sourcesRead');
       sinon.assert.alwaysCalledWithExactly(readsOfRows, ORG, ['a2']);
+    });
+
+    it('a token limited to some knowledge: an answer the run just gave is judged by it too', async () => {
+      const limited = (known: Readable): Promise<Row> =>
+        runWithRequestContext({ rootId: 'r' }, () => {
+          setContextIdentity({ userId: DANA, orgId: ORG });
+          setContextKnowledgeLimit({ apps: [], recordGroups: [], records: ['r-1'] });
+          return own(bare(), known, { fresh: () => true });
+        });
+      const lost = await limited(settled(['r-1'], ['r-2']));
+      expect(lost.answerHidden).to.deep.equal({ ...ANSWER_LOST });
+      expect(JSON.stringify(lost)).to.not.match(/185k|r-1|r-2/);
+      expect(texts(await limited(settled(['r-1', 'r-2'])))[0]).to.equal('Carol earns 185k.');
     });
 
     it('a failure to answer fails the check', async () => {

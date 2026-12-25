@@ -1258,6 +1258,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const keptAsk = checked
     .filter(
       (m) =>
+        !isOthers(m) &&
         !('sourcesRead' in m) &&
         m._id != null &&
         (m.parts ?? []).some(isKeptAnswer),
@@ -1293,7 +1294,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     };
   };
   const readOf = (m: M): { ids: string[]; unknown: boolean } =>
-    isAnswer(m) && judgedWhole(m) ? readBy(m) : { ids: [], unknown: false };
+    isAnswer(m) && judgedWhole(m)
+      ? readBy(withReads(m))
+      : { ids: [], unknown: false };
   // The asker's own run that ended without citations keeps answers it gave before: they are judged by what the run read.
   // An answer's text a redaction emptied has nothing to judge, and a row judged whole already is.
   const keptReadOf = (m: M): { ids: string[]; unknown: boolean } =>
