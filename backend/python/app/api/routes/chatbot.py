@@ -10,7 +10,6 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
 
-from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -974,7 +973,6 @@ async def _undo_once_settled(
         )
     ],
 )
-@inject
 async def upload_chat_attachments(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2102,7 +2100,6 @@ async def _provenance_within(
 
 
 @router.post("/chat/records/access")
-@inject
 async def check_viewer_record_access(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2193,7 +2190,6 @@ async def check_viewer_record_access(
 
 
 @router.post("/chat/attachments/permissions")
-@inject
 async def grant_attachment_permissions(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2215,7 +2211,6 @@ async def grant_attachment_permissions(
 
 
 @router.delete("/chat/attachments/permissions")
-@inject
 async def revoke_attachment_permissions(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2241,7 +2236,6 @@ async def revoke_attachment_permissions(
 
 
 @router.post("/chat/artifacts/permissions")
-@inject
 async def grant_artifact_permissions(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2287,7 +2281,6 @@ async def grant_artifact_permissions(
 
 
 @router.delete("/chat/artifacts/permissions")
-@inject
 async def revoke_artifact_permissions(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2333,7 +2326,6 @@ class ArtifactEraseRequest(BaseModel):
 
 
 @router.post("/chat/artifacts/erase")
-@inject
 async def erase_artifacts(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2420,7 +2412,6 @@ class ArtifactRedactRequest(BaseModel):
 
 
 @router.post("/chat/artifacts/redact")
-@inject
 async def redact_artifacts(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2457,7 +2448,6 @@ class OrgEraseRequest(BaseModel):
 
 
 @router.post("/chat/org/erase")
-@inject
 async def erase_org(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2511,7 +2501,6 @@ class TraceEraseRequest(BaseModel):
 
 
 @router.post("/chat/traces/erase")
-@inject
 async def erase_traces(
     request: Request,
     claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONVERSATION_ERASE)),
@@ -2546,7 +2535,6 @@ class AttachmentSentRequest(BaseModel):
 
 
 @router.post("/chat/attachments/sent")
-@inject
 async def mark_attachments_sent(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2581,7 +2569,6 @@ class UnsentUploadsRequest(BaseModel):
 
 
 @router.post("/chat/attachments/unsent")
-@inject
 async def list_unsent_attachments(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2626,7 +2613,6 @@ class AttachmentEraseRequest(BaseModel):
 
 
 @router.post("/chat/attachments/erase")
-@inject
 async def erase_attachments(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2695,7 +2681,6 @@ class ArtifactCopyBody(BaseModel):
 
 
 @router.post("/chat/artifacts/copy")
-@inject
 async def copy_artifacts(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2751,7 +2736,6 @@ async def copy_artifacts(
     status_code=204,
     dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT, OAuthScopes.AGENT_EXECUTE))],
 )
-@inject
 async def delete_chat_attachment(
     record_id: str,
     request: Request,
@@ -3201,7 +3185,6 @@ async def measurement_frames_decided(request: Request, query_info: "ChatQuery") 
         Depends(guard_agent_route),
     ],
 )
-@inject
 async def askAI(
     request: Request,
     retrieval_service: RetrievalService = Depends(get_retrieval_service),
@@ -3245,7 +3228,6 @@ async def askAI(
         Depends(guard_agent_route),
     ],
 )
-@inject
 async def askAIStream(
     request: Request,
     retrieval_service: RetrievalService = Depends(get_retrieval_service),

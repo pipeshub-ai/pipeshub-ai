@@ -3014,7 +3014,6 @@ RECORD_FIELDS_ANSWERED_AS_NULL = (
 
 # Node's record update (kb:write) reads the record here first.
 @router.get("/api/v1/records/{record_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ, OAuthScopes.KB_WRITE))])
-@inject
 async def get_record_by_id(
     record_id: str,
     request: Request,
@@ -3082,7 +3081,6 @@ async def get_record_by_id(
     "/api/v1/records/{record_id}/content",
     dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))],
 )
-@inject
 async def get_record_content(
     record_id: str,
     request: Request,
@@ -3533,7 +3531,6 @@ async def knowledge_graph_lookup(
         Depends(keep_path_inside_connection),
     ],
 )
-@inject
 async def delete_record(
     record_id: str,
     request: Request,
@@ -3905,7 +3902,6 @@ async def _refuse_reindex_of_chat_content(
         Depends(keep_path_inside_connection),
     ],
 )
-@inject
 async def reindex_single_record(
     record_id: str,
     request: Request,
@@ -4092,7 +4088,6 @@ async def get_connector_progress_endpoint(
         Depends(keep_path_inside_connection),
     ],
 )
-@inject
 async def reindex_record_group(
     record_group_id: str,
     request: Request,
@@ -4315,7 +4310,6 @@ async def _accept_vector_store_job(
         Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)),
     ],
 )
-@inject
 async def cleanup_vector_store(
     request: Request,
     kafka_service: KafkaService = Depends(get_kafka_service),
@@ -4341,7 +4335,6 @@ async def cleanup_vector_store(
         Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)),
     ],
 )
-@inject
 async def reindex_vector_store(
     request: Request,
     kafka_service: KafkaService = Depends(get_kafka_service),
@@ -4360,7 +4353,6 @@ async def reindex_vector_store(
 
 
 @router.post("/api/v1/connectors/{connector_id}/reindex", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC, OAuthScopes.KB_WRITE)), Depends(require_connector_not_locked)])
-@inject
 async def reindex_connector(
     connector_id: str,
     request: Request,

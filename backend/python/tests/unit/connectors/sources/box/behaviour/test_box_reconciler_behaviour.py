@@ -27,6 +27,7 @@ from box_behaviour_fakes import (
 )
 from box_walk_worlds import add, box_reads, differences, mail, platform_full_sync
 
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.box import connector as box_connector_module
 from app.connectors.sources.box import events as box_events
@@ -1364,7 +1365,8 @@ class TestRemovalsUnderFaults:
         box_api.valid_tokens.clear()
         start = len(box_api.requests)
 
-        await connector.run_sync()
+        with pytest.raises(ReconnectRequiredError):
+            await connector.run_sync()
 
         assert not [r for r in box_api.requests[start:] if r.path.startswith("/2.0/folders/")]   # nothing read or walked
         assert not {"fold-t", "doc"} & db.readable(mail("u-bob"))

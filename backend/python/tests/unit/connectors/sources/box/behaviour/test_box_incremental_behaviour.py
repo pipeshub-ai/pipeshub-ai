@@ -27,9 +27,14 @@ from box_behaviour_fakes import (
     ready_connector,
     token_age,
 )
+from box_walk_worlds import runner_graph
 
+from app.config.constants.arangodb import AppStatus
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
+from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync import sync_dispatcher
 from app.connectors.core.sync.sync_dispatcher import SubmitResult
+from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.box.governor import SERVER_BACKOFF
 from app.services.notification.types import NotificationType
 
@@ -70,6 +75,12 @@ async def synced_connector(api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: F
     connector = await ready_connector(db, checkpoints)
     await connector.run_sync()
     return connector
+
+
+async def run_refused(connector: BoxConnector) -> None:
+    """A run Box refuses the app's sign-in in: it fails, with what the admin has to do."""
+    with pytest.raises(ReconnectRequiredError, match="Box Admin Console"):
+        await connector.run_sync()
 
 
 def pending_marks(checkpoints: FakeCheckpointStore, store: FakeConfigService | None = None) -> list[str]:
@@ -401,7 +412,7 @@ class TestTokenExpiry:
             box_api.fail("POST", "/oauth2/token", 400, times=10)
         before = len(box_api.requests)
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert "file-1" not in db.records
         assert checkpoints.cursor() == cursor
@@ -430,7 +441,7 @@ class TestTokenExpiry:
         box_api.refuse_app_from("GET", f"/2.0/folders/{ROOT_ID}/items", "u-1",
                                 then=(lambda: token_age(monkeypatch, token_minutes * 60)) if token_minutes else None)
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert box_api.refused_at is not None
         assert connector._read_complete is False and checkpoints.cursor() is None
@@ -449,11 +460,48 @@ class TestTokenExpiry:
         connector.notify = AsyncMock()
         box_api.refuse_app_from("GET", "/2.0/events")
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert checkpoints.cursor() == cursor and "file-1" not in db.records
         connector.notify.assert_awaited_once()
         assert len(box_api.requests) - box_api.refused_at <= 3
+
+    @pytest.mark.parametrize("full", [False, True], ids=["incremental", "full"])
+    async def test_a_run_box_refused_the_app_in_is_stored_as_failed(self, box_api, db, checkpoints, full) -> None:
+        """The platform stores a run that returns as succeeded or partial, and starts its count of failed syncs again."""
+        enterprise(box_api, db)
+        connector = await ready_connector(db, checkpoints)
+        if not full:
+            await connector.run_sync()
+        connector.notify = AsyncMock()
+        graph = runner_graph(db)
+        box_api.refuse_app_from("GET", "/2.0/users")
+
+        with pytest.raises(ReconnectRequiredError):
+            await run_sync_task(
+                connector, CONNECTOR_ID, graph, logging.getLogger("test.box.runner"),
+                start_status=(AppStatus.FULL_SYNCING if full else AppStatus.SYNCING).value,
+            )
+
+        ended = [c.args[2] for c in graph.update_node.await_args_list if ConnectorStateKeys.LAST_SYNC_OUTCOME in c.args[2]]
+        assert [e[ConnectorStateKeys.LAST_SYNC_OUTCOME] for e in ended] == ["failed"]
+        assert ended[0][ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW] == 1
+        connector.notify.assert_awaited_once()
+
+    async def test_a_refusal_at_the_last_read_of_a_run_is_told_and_fails_it(self, box_api, db, checkpoints) -> None:
+        """No step after the share history's replay checks for a refusal in an incremental run."""
+        enterprise(box_api, db)
+        connector = await synced_connector(box_api, db, checkpoints)
+        await connector.box_cursor_sync_point.update_sync_point(
+            connector.SHARE_HISTORY_KEY, {"position": "0", "pending": True},
+        )
+        connector.notify = AsyncMock()
+        box_api.fail("GET", "/2.0/events", 401, times=10, query={"stream_type": "admin_logs"})
+
+        await run_refused(connector)
+
+        connector.notify.assert_awaited_once()
+        assert connector.notify.await_args.kwargs["type"] == NotificationType.CONNECTOR_AUTH_ERROR
 
     async def test_a_refused_sign_in_does_not_stop_the_next_run_on_the_same_connector(
         self, box_api, db, checkpoints
@@ -466,7 +514,7 @@ class TestTokenExpiry:
         connector.notify = AsyncMock()
         box_api.refuse_app_from("GET", f"/2.0/folders/{ROOT_ID}/items", BOB)
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert connector.notify.await_count == 1 and checkpoints.cursor() is None
         box_api.refuse_tokens = False
@@ -537,7 +585,7 @@ class TestARefusalStopsEachPass:
         connector.notify = AsyncMock()
         shut_out_from(box_api, monkeypatch, "GET", "/2.0/groups/g-1/memberships")
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert after_the_refusal(box_api) == ["/oauth2/token"]
         connector.notify.assert_awaited_once()
@@ -549,7 +597,7 @@ class TestARefusalStopsEachPass:
         connector.notify = AsyncMock()
         shut_out_from(box_api, monkeypatch, "GET", f"/2.0/folders/{ROOT_ID}", "u-1")
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert after_the_refusal(box_api) == ["/oauth2/token"]
         connector.notify.assert_awaited_once()
@@ -564,7 +612,7 @@ class TestARefusalStopsEachPass:
         connector.notify = AsyncMock()
         shut_out_from(box_api, monkeypatch, "GET", "/2.0/folders/d-1/items", user)
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert after_the_refusal(box_api) == ["/oauth2/token"]
         listed = [r.path for r in box_api.requests if r.path.startswith("/2.0/folders/d-") and r.path.endswith("/items")]
@@ -577,7 +625,7 @@ class TestARefusalStopsEachPass:
         connector.notify = AsyncMock()
         shut_out_from(box_api, monkeypatch, "GET", f"/2.0/folders/{ROOT_ID}/items", "u-1")
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         # The walk reads each user's root first: after the refused one, no other user's is read.
         assert [r.as_user for r in box_api.calls("GET", f"/2.0/folders/{ROOT_ID}/items")] == ["u-0", "u-1"]
@@ -596,7 +644,7 @@ class TestARefusalStopsEachPass:
         # The event path reads no user per event; Box refuses the app at the batch's first item read instead.
         shut_out_from(box_api, monkeypatch, "GET", "/2.0/files/shared-0", ALICE)
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert after_the_refusal(box_api) == ["/oauth2/token"]
         connector.notify.assert_awaited_once()
@@ -621,7 +669,7 @@ class TestARefusalStopsEachPass:
         connector.notify = AsyncMock()
         shut_out_from(box_api, monkeypatch, "GET", "/2.0/files/f-0", ALICE)
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert after_the_refusal(box_api) == ["/oauth2/token"]
         assert "f-old" not in db.records and not any(f"f-{n}" in db.records for n in range(10))
