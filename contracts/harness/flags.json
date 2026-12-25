@@ -1459,7 +1459,7 @@
               "values-aks.yaml": "majority",
               "values-gke.yaml": "majority",
               "values-k3s.yaml": "majority",
-              "values-openshift.yaml": "arbiter"
+              "values-openshift.yaml": "majority"
             }
           }
         },
