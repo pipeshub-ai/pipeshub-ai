@@ -59,8 +59,9 @@ describe("another person's answer whose label names memories", () => {
     add('bot_response', { content: SAID, runId: `run-${String(rows.length)}`, label, sourcesRead: { ...none, callsCounted: true, memories: true }, sourcesGiven: none, ...over });
   };
   const withoutLabel = <R extends Fields>(row: R): R => {
-    const { label: _label, ...rest } = structuredClone(row);
-    return rest as unknown as R;
+    const copy = structuredClone(row);
+    delete copy.label;
+    return copy;
   };
   const read = async (userId: string, page = rows): Promise<Fields[]> =>
     ((await readerView(viewerOf(userId, ORG) as never, { _id: CHAT, orgId: ORG, userId: DANA, sharedWith: [{ userId: CAROL }] } as never, page.map(withoutLabel) as never, { ownerId: DANA })).rows as unknown as Fields[])
