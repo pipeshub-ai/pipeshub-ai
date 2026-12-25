@@ -242,7 +242,6 @@
   ],
   "_kh_v3_child_rule": [
    "_cypher_read_by_app(c)",
-   "deleted(c, state=state)",
    "from_app",
    "hides(p, state=state)",
    "hop",
@@ -303,9 +302,6 @@
    "_cypher_read_by_app(\"kh_n\")",
    "below_declared(\"kh_n\", \"b\")",
    "below_seed(\"kh_n\", \"e\")",
-   "deleted(\"cb\", state=state)",
-   "deleted(\"dg\", state=state)",
-   "deleted(\"kh_n\", state=state)",
    "from_app(\"dg\", \"g\")",
    "from_app(\"kh_n\", \"a\")",
    "hides(\"dg\", state=state)",
@@ -454,7 +450,6 @@
    "condition"
   ],
   "below_declared": [
-   "deleted(v, state=state)",
    "hides(mg, state=state)",
    "mg",
    "v"
@@ -695,11 +690,6 @@
    "_cypher_read_by_app('kh_sn')",
    "by_probe(placeholder_test(\"node\", walked_from_app(\"node\"), listing=True))",
    "child_rule(\"ca\", \"pa\")",
-   "deleted(\"cb\", state=state)",
-   "deleted(\"cl\", state=state)",
-   "deleted(\"dg\", state=state)",
-   "deleted(\"mb\", state=state)",
-   "deleted(\"sd\", state=state)",
    "direct_hop",
    "enrich",
    "filter_clause",
@@ -971,7 +961,6 @@
   ],
   "seed": [
    "below_declared(v, tag)",
-   "deleted(v, state=state)",
    "from_app(v, tag)",
    "self._kh_v3_hidden_above(v, tag + 's')",
    "self._kh_v3_in_hidden_group(v, tag + 'm')",

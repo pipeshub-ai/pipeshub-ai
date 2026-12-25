@@ -63,7 +63,7 @@ describe('MEM-V2 parts registry: one failing conversation on a real Redis broker
 
   it('retries and parks the failing one; the 30 behind it and a later change all register; the consumers keep going', async () => {
     const repo = scoped(new MongoConversationRepository(), new OrgLedger(), CONVERSATION_ORG_ARGS);
-    const registry = createPartRegistry();
+    const registry = createPartRegistry(null);
     const ingestion = new PartIngestion(repo, registry);
     const org = new mongoose.Types.ObjectId().toHexString();
     const user = new mongoose.Types.ObjectId().toHexString();
