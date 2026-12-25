@@ -255,6 +255,20 @@ describe('SetupTokenService', () => {
       expect(() => replica().assertPresetUsable()).to.not.throw();
     });
 
+    for (const [fault, preset] of [
+      ['longer than 256', 'a'.repeat(257)],
+      ['holds a line break', 'preset-token-012\n3456789'],
+      ['holds a line break, tab or other control', 'preset-token-012\t3456789'],
+    ] as const) {
+      it(`cannot be typed when it ${fault}: refused at start-up and at sign-up`, async () => {
+        const service = replica({ PIPESHUB_SETUP_TOKEN: preset });
+
+        expect(() => service.assertPresetUsable()).to.throw(fault);
+        await refusal(service.verify(preset));
+        expect(await kv.getAllKeys()).to.deep.equal([]);
+      });
+    }
+
     it('reads a blank value as unset', async () => {
       await replica({ PIPESHUB_SETUP_TOKEN: '  ' }).announce();
       expect(loggedTokens()).to.have.length(1);

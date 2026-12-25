@@ -237,6 +237,12 @@ function isPromptWrite(req: Request): boolean {
 /** Where a schedule is made; its `input.query` is the prompt each firing's run asks. */
 const SCHEDULES_PATH = '/api/v1/agent-harness/schedules';
 
+/**
+ * Where the first organisation is made. Its `setupToken` is a secret the operator may have chosen: it is only compared,
+ * never stored or shown, so refusing or rewriting `<` in it would only lock that operator out.
+ */
+const ORG_CREATE_PATH = '/api/v1/org';
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Object.prototype.toString.call(value) === '[object Object]';
 }
@@ -280,6 +286,10 @@ function findQuestionField(req: Request): QuestionField | undefined {
   }
   if (req.method !== 'POST') {
     return undefined;
+  }
+
+  if (req.path.replace(/\/$/, '') === ORG_CREATE_PATH) {
+    return { holders: new Map([[body, ['setupToken']]]) };
   }
 
   // The search route MCP's pipeshub_search calls, and the web search box.

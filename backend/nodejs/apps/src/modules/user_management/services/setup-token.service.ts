@@ -19,6 +19,7 @@ import {
 export const SETUP_TOKEN_KEY = '/system/setupTokenSeed';
 export const SETUP_TOKEN_ENV = 'PIPESHUB_SETUP_TOKEN';
 export const MIN_SETUP_TOKEN_LENGTH = 16;
+export const MAX_SETUP_TOKEN_LENGTH = 256;
 
 const HOW_TO_FIND =
   `It is shown at the end of the installer, is the setup-token key of the app's Kubernetes Secret, or is the value of ` +
@@ -26,6 +27,21 @@ const HOW_TO_FIND =
   `(search for "Setup token").`;
 
 type SetupTokenStore = Pick<KeyValueStoreService, 'get' | 'compareAndSet'>;
+
+/** Why a preset token could never be typed into the sign-up form or sent back, if it could not. */
+const presetFault = (preset: string): string | undefined => {
+  if (preset.length < MIN_SETUP_TOKEN_LENGTH) {
+    return `is shorter than ${String(MIN_SETUP_TOKEN_LENGTH)} characters`;
+  }
+  if (preset.length > MAX_SETUP_TOKEN_LENGTH) {
+    return `is longer than ${String(MAX_SETUP_TOKEN_LENGTH)} characters`;
+  }
+  // A one-line field drops line breaks, and the others cannot be typed.
+  if (/\p{Cc}/u.test(preset)) {
+    return 'holds a line break, tab or other control character';
+  }
+  return undefined;
+};
 
 const sha256 = (value: string): Buffer =>
   createHash('sha256').update(value, 'utf8').digest();
@@ -65,10 +81,11 @@ export class SetupTokenService {
   /** Throws when the preset token could never be accepted, so that a new install stops at start-up. */
   assertPresetUsable(): void {
     const preset = this.preset();
-    if (preset !== '' && preset.length < MIN_SETUP_TOKEN_LENGTH) {
+    const fault = preset === '' ? undefined : presetFault(preset);
+    if (fault !== undefined) {
       throw new Error(
-        `${SETUP_TOKEN_ENV} is shorter than ${String(MIN_SETUP_TOKEN_LENGTH)} characters, so no organisation ` +
-          'could be created. Set a longer random value (openssl rand -hex 16), or unset it, and restart.',
+        `${SETUP_TOKEN_ENV} ${fault}, so no organisation could be created. Set a random value ` +
+          '(openssl rand -hex 16), or unset it, and restart.',
       );
     }
   }
@@ -133,7 +150,7 @@ export class SetupTokenService {
   private async expectedHash(): Promise<Buffer | null> {
     const preset = this.preset();
     if (preset !== '') {
-      return preset.length < MIN_SETUP_TOKEN_LENGTH ? null : sha256(preset);
+      return presetFault(preset) === undefined ? sha256(preset) : null;
     }
     const token = await this.generated();
     // Start-up may not have shown this one: its count failed, or an organisation has been made and removed since.

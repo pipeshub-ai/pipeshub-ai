@@ -15,6 +15,7 @@ import { InMemoryKeyValueStore } from '../../../src/libs/keyValueStore/providers
 import { useRateLimitCache } from '../../../src/libs/middlewares/shared-rate-limit-store';
 import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware';
 import { Logger } from '../../../src/libs/services/logger.service';
+import { xssSanitizationMiddleware } from '../../../src/libs/middlewares/xss-sanitization.middleware';
 import { BadRequestError } from '../../../src/libs/errors/http.errors';
 
 const ADMIN = {
@@ -33,6 +34,7 @@ describe('POST /api/v1/org with the setup token', () => {
   let made: number;
   let logged: string[];
   let responses: string[];
+  let env: NodeJS.ProcessEnv;
 
   const token = () => logged.join('\n').match(/\b[0-9a-f]{32}\b/)?.[0] ?? '';
 
@@ -63,6 +65,7 @@ describe('POST /api/v1/org with the setup token', () => {
     made = 0;
     logged = [];
     responses = [];
+    env = { SECRET_KEY: 'http-test-secret-key-0123456789abcdef' };
     setOrgRepository({
       countLive: async () => orgs.length,
       count: async () => made,
@@ -90,7 +93,7 @@ describe('POST /api/v1/org with the setup token', () => {
       },
       { warn: (m: string) => logged.push(m), error: (m: string) => logged.push(m) } as never,
       async () => made,
-      { SECRET_KEY: 'http-test-secret-key-0123456789abcdef' },
+      env,
       (line: string) => void logged.push(line),
     );
     const container = new Container();
@@ -111,7 +114,10 @@ describe('POST /api/v1/org with the setup token', () => {
     await setupTokens.announce();
 
     const app = express();
+    // Parsed and checked as app.ts does it, ahead of every router.
     app.use(express.json());
+    app.use(express.urlencoded({ extended: true }));
+    app.use(xssSanitizationMiddleware);
     app.use('/api/v1/org', createOrgRouter(container));
     app.use(ErrorMiddleware.handleError());
     server = await new Promise<Server>((resolve) => {
@@ -175,6 +181,44 @@ describe('POST /api/v1/org with the setup token', () => {
 
     expect(results.filter((r) => r.status === 200)).to.have.length(1);
     expect(orgs).to.have.length(1);
+  });
+
+  // A token is opaque: whatever start-up accepts must come back through the request checks unchanged.
+  for (const [name, preset] of [
+    ['something shaped like a tag', 'preset-token-0123456789<b>'],
+    ['bare angle brackets', 'preset<token>&0123456789 a<b'],
+    // Not a tag, so not refused: the sanitizer would rewrite it, or cut what follows.
+    ['lone angle brackets', 'preset-token-0123456789 > 0 < 1'],
+    ['script-like text', 'javascript:onclick=0123456789'],
+    ['spaces around and inside it', '  preset token 0123456789  '],
+    ['letters outside ASCII', 'pr\u00e9set-t\u00f6ken-\u5bc6\u94a5-0123456789'],
+  ] as const) {
+    it(`accepts a preset token with ${name}, typed as it was set`, async () => {
+      env.PIPESHUB_SETUP_TOKEN = preset;
+
+      const res = await create({ setupToken: preset });
+
+      expect(res.status, JSON.stringify(res.body)).to.equal(200);
+      expect(orgs).to.have.length(1);
+    });
+  }
+
+  it('still refuses markup in every other field, and in a token field elsewhere', async () => {
+    const markup = 'x<b>y';
+    for (const extra of [
+      { registeredName: markup },
+      { password: `Str0ng-Passw0rd!${markup}` },
+      { permanentAddress: { city: markup } },
+      { permanentAddress: { setupToken: markup } },
+      { setupToken: { value: markup } },
+      { setupToken: [markup] },
+    ]) {
+      const res = await create({ setupToken: token(), ...extra });
+      expect(res.status, JSON.stringify(extra)).to.equal(400);
+    }
+    const elsewhere = await call('POST', '/api/v1/org/logo', { setupToken: markup });
+    expect(elsewhere.status).to.equal(400);
+    expect(orgs).to.have.length(0);
   });
 
   it('rate limits guesses', async () => {
