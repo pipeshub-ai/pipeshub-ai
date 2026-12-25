@@ -185,6 +185,35 @@ class TestSync:
         source.get_bucket_location.assert_not_called()
 
 
+class TestOneBucketThatCannotBeChecked:
+    """R2 takes the shared access test as it is: one chosen bucket whose check raises is warned about, and the others still pass."""
+
+    @pytest.mark.asyncio
+    async def test_a_chosen_bucket_whose_check_raises_does_not_fail_the_connection_test(self, connector, source) -> None:
+        from app.connectors.core.registry.filters import load_connector_filters
+
+        source.add_bucket("flaky")
+        connector.bucket_name = None
+        connector.notify = AsyncMock()
+        connector.config_service.set_selection("buckets", [BUCKET, "flaky"])
+        connector.sync_filters, connector.indexing_filters = await load_connector_filters(
+            connector.config_service, connector.filter_key, connector.connector_id, connector.logger
+        )
+        real = source.list_objects_v2
+
+        async def listing(**kwargs):  # noqa: ANN202
+            if kwargs["Bucket"] == "flaky":
+                raise RuntimeError("an unexpected failure of one bucket's listing")
+            return await real(**kwargs)
+
+        source.list_objects_v2 = listing
+
+        assert await connector.test_connection_and_access() is True
+
+        sent = [c.kwargs for c in connector.notify.await_args_list]
+        assert len(sent) == 1 and "flaky" in sent[0]["message"], sent
+
+
 class TestTokens:
     @pytest.mark.asyncio
     async def test_a_token_that_cannot_list_buckets_is_told_which_token_works(self, connector, source) -> None:

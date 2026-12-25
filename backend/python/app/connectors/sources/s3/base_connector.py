@@ -354,10 +354,16 @@ def _reason(response: object, statuses: dict[int, str] = _STATUS_CODES) -> str:
     return text if text else f"({code})"
 
 
+# The code of an access check that raised unexpectedly (a malformed answer, a bug of ours): not a store's answer, so no store code.
+_CHECK_FAILED = "CheckFailed"
+
+
 def _skip_reason(code: str) -> str:
-    """Why init skips a bucket or folder: refused (only AccessDenied), missing, or not listed for another reason."""
+    """Why init skips a bucket or folder: refused (only AccessDenied), missing, its check failed unexpectedly, or not listed."""
     if code == _ACCESS_DENIED:
         return "access_denied"
+    if code == _CHECK_FAILED:
+        return "check_failed"
     return "not_found" if code in _NOT_FOUND_CODES else "not_listed"
 
 
@@ -365,11 +371,21 @@ class _AccessProblem(str):
     """The words of an access problem, with the store's error code kept apart for logs and notifications."""
 
     code: str = "Error"
+    raised: BaseException | None = None      # the exception a check raised, when the problem is only that
+    codes: tuple[str, ...] = ()              # every code of a problem that joins several, the refusal first
 
-    def __new__(cls, text: str, code: str) -> "_AccessProblem":
+    def __new__(
+        cls, text: str, code: str, raised: BaseException | None = None, codes: tuple[str, ...] = (),
+    ) -> "_AccessProblem":
         problem = super().__new__(cls, text)
         problem.code = code
+        problem.raised = raised
+        problem.codes = codes or (code,)
         return problem
+
+
+# Without a bucket choice the access test probes buckets one after another; this many unexpected raises in a row end it.
+_MAX_RAISED_CHECKS_IN_A_ROW = 3
 
 
 class _BucketGone(Exception):
@@ -1731,7 +1747,7 @@ class S3CompatibleBaseConnector(BaseConnector):
             return True
         log_event(
             self.logger, "connector.connection_test_failed", level=logging.ERROR,
-            connector_id=self.connector_id, error_code=getattr(problem, "code", "Error"),
+            connector_id=self.connector_id, error_code=problem.code,
         )
         await self.notify(
             type=NotificationType.CONNECTOR_AUTH_ERROR,
@@ -1748,7 +1764,22 @@ class S3CompatibleBaseConnector(BaseConnector):
         next to readable ones only warns: this test also runs when the connector is rebuilt,
         and one bucket losing access must not stop the sync of the others. The same holds for
         the folders chosen in a bucket: a policy often grants s3:GetObject per folder.
+
+        The checks that raised unexpectedly and were skipped are logged once, whatever the way out of the test, before the warning that
+        names their bucket. The exception the test raises is the one the connection test logs; every other raised check is logged here.
         """
+        raised: list[tuple[str, BaseException]] = []
+        try:
+            problem = await self._probe_access(raised)
+        except Exception as e:
+            # The exception on its way out is logged once by the connection test; the other checks that raised would be lost.
+            self._log_raised_checks([(b, x) for b, x in raised if x is not e])
+            raise
+        self._log_raised_checks(raised)
+        return problem
+
+    async def _probe_access(self, raised: list[tuple[str, BaseException]]) -> _AccessProblem | None:
+        """``_access_problem`` without the logging of the skipped checks, which are appended to ``raised`` as the checks go."""
         selected = [self.bucket_name] if self.bucket_name else included_names(self.sync_filters, "buckets")
         # Listed as the sync lists: a policy may allow s3:ListBucket only under an s3:prefix condition.
         prefixes = FolderScope.from_filters(self.sync_filters).list_prefixes
@@ -1757,16 +1788,19 @@ class S3CompatibleBaseConnector(BaseConnector):
 
             async def probe(bucket_name: str) -> tuple[_AccessProblem | None, dict[str, str]]:
                 async with semaphore:
-                    return await self._bucket_folders_problem(bucket_name, prefixes)
+                    return await self._bucket_folders_problem(bucket_name, prefixes, raised)
 
             # A key scoped to named buckets may lack s3:ListAllMyBuckets; sync does not need it then.
             results = await asyncio.gather(*(probe(b) for b in selected))
             problems = [problem for problem, _ in results if problem]
             if len(problems) == len(selected):
-                return _AccessProblem(" ".join(problems), getattr(problems[0], "code", "Error"))
+                if all(p.raised is not None for p in problems):
+                    raise problems[0].raised      # every check raised: the connection test reports it, as it always did
+                return _AccessProblem(" ".join(problems), problems[0].code)
+            self._log_raised_checks(raised)
             await self._warn_unreadable(
-                {b: getattr(problem, "code", "Error") for b, (problem, _) in zip(selected, results) if problem},
-                {label: code for _, partial in results for label, code in partial.items()},
+                {b: problem.codes for b, (problem, _) in zip(selected, results) if problem},
+                {label: codes for _, partial in results for label, codes in partial.items()},
             )
             return None
         response = await self._list_all_buckets()
@@ -1777,70 +1811,121 @@ class S3CompatibleBaseConnector(BaseConnector):
             )
             return _AccessProblem(f"Could not list buckets {_reason(response)}.{hint}", _response_code(response))
         problems: dict[str, _AccessProblem] = {}
+        raised_in_a_row = 0
         for bucket in response.data["Buckets"]:
             name = bucket.get("Name")
             if not name or not name_passes_filter(self.sync_filters, "buckets", name):
                 continue
-            problem, partial = await self._bucket_folders_problem(name, prefixes)
+            problem, partial = await self._bucket_folders_problem(name, prefixes, raised)
+            if problem is not None and problem.raised is not None:
+                raised_in_a_row += 1
+                if raised_in_a_row >= _MAX_RAISED_CHECKS_IN_A_ROW:
+                    # Raises that keep coming are not one bucket's trouble: stop, as the check stops at the first readable bucket.
+                    raise problem.raised
+            else:
+                raised_in_a_row = 0
             if problem is None:
                 # Stops at the first readable bucket: probing every bucket of a large account would make each
                 # connection test as slow as a listing of all of them. The sync reports the buckets not probed.
-                await self._warn_unreadable({b: getattr(p, "code", "Error") for b, p in problems.items()}, partial)
+                self._log_raised_checks(raised)
+                await self._warn_unreadable({b: p.codes for b, p in problems.items()}, partial)
                 return None
             problems[name] = problem
         if not problems:
             return None
         first = next(iter(problems.values()))
+        if all(p.raised is not None for p in problems.values()):
+            raise first.raised          # every check raised: the connection test reports it, as it always did
         return _AccessProblem(
             f"{first} None of the {len(problems)} listed bucket(s) could be read.",
-            getattr(first, "code", "Error"),
+            first.code,
         )
 
-    async def _warn_unreadable(self, buckets: dict[str, str], folders: dict[str, str]) -> None:
+    async def _warn_unreadable(self, buckets: dict[str, tuple[str, ...]], folders: dict[str, tuple[str, ...]]) -> None:
         """One warning for the buckets and chosen folders the key cannot read, next to readable ones.
 
-        Both map a name ("bucket" or "bucket/folder/") to the store's error code; no other text is shown.
-        The hint follows the cause: a grant only for AccessDenied, a name check for a missing bucket,
-        and "the next sync retries" for any other code (a throttle, a skewed clock, an expired token).
+        Both map a name ("bucket" or "bucket/folder/") to the store's error codes, one for each way it was skipped; no other text is
+        shown. The hint follows the cause: a grant only for AccessDenied, a name check for a missing bucket, a look at the log for a
+        check that failed unexpectedly, and "the next sync retries" for any other code (a throttle, a skewed clock, an expired token).
         """
         if not buckets and not folders:
             return
         what = "buckets" if buckets else "folders"
         skipped = {**buckets, **folders}
-        for name, code in sorted(skipped.items()):
-            log_event(
-                self.logger, "connector.bucket_skipped", level=logging.WARNING,
-                connector_id=self.connector_id, bucket=name, reason=_skip_reason(code), error_code=code,
-            )
-        reasons = {_skip_reason(c) for c in skipped.values()}
+        for name, codes in sorted(skipped.items()):
+            for code in codes:
+                log_event(
+                    self.logger, "connector.bucket_skipped", level=logging.WARNING,
+                    connector_id=self.connector_id, bucket=name, reason=_skip_reason(code), error_code=code,
+                )
+        reasons = {_skip_reason(c) for codes in skipped.values() for c in codes}
         hints = []
         if "not_found" in reasons:
-            missing = sorted(n for n, c in skipped.items() if c in _NOT_FOUND_CODES)
+            missing = sorted(n for n, codes in skipped.items() if any(c in _NOT_FOUND_CODES for c in codes))
             hints.append(f"Check the name of the missing one(s) ({', '.join(missing)}).")
         if "access_denied" in reasons:
             hints.append(self.access_grant_hint)
         if "not_listed" in reasons:
-            hints.append("The others could not be listed; the next sync tries them again.")
+            unlisted = sorted(n for n, codes in skipped.items() if any(_skip_reason(c) == "not_listed" for c in codes))
+            hints.append(f"{', '.join(unlisted)} could not be listed; the next sync tries again.")
+        if "check_failed" in reasons:
+            failed = sorted(n for n, codes in skipped.items() if _CHECK_FAILED in codes)
+            hints.append(f"The check of {', '.join(failed)} failed unexpectedly (see the connector log); the next sync checks it again.")
+        shown = ", ".join(f"{n} ({', '.join(codes)})" for n, codes in sorted(skipped.items()))
         await self.notify(
             type=NotificationType.CONNECTOR_AUTH_ERROR if reasons & {"access_denied", "not_found"}
             else NotificationType.CONNECTOR_SYNC_ERROR,
             severity=NotificationSeverity.WARNING,
             title=self._notification_title(f"Some {what} cannot be read"),
-            message=f"Skipped, the key cannot read: {', '.join(f'{n} ({c})' for n, c in sorted(skipped.items()))}. "
+            message=f"Skipped, the key cannot read: {shown}. "
             + " ".join(hints),
         )
 
     async def _bucket_folders_problem(
-        self, bucket_name: str, prefixes: list[str]
-    ) -> tuple[_AccessProblem | None, dict[str, str]]:
+        self, bucket_name: str, prefixes: list[str], raised: list[tuple[str, BaseException]],
+    ) -> tuple[_AccessProblem | None, dict[str, tuple[str, ...]]]:
         """Why the key can read none of the chosen folders of the bucket (or None), and the folders it cannot read."""
-        found = {p: await self._bucket_access_problem(bucket_name, p) for p in prefixes}
+        found = {p: await self._checked_access_problem(bucket_name, p, raised) for p in prefixes}
         problems = {p: v for p, v in found.items() if v}
         if len(problems) == len(prefixes):
             # A refusal is named first whatever the folder order, as the sync names it: it is the cause a grant fixes.
-            first = min(problems.values(), key=lambda problem: getattr(problem, "code", "Error") != _ACCESS_DENIED)
-            return _AccessProblem(" ".join(problems.values()), getattr(first, "code", "Error")), {}
-        return None, {f"{bucket_name}/{p}" if p else bucket_name: getattr(v, "code", "Error") for p, v in problems.items()}
+            first = min(problems.values(), key=lambda problem: problem.code != _ACCESS_DENIED)
+            every_raised = all(v.raised is not None for v in problems.values())
+            codes = tuple(dict.fromkeys(
+                code for v in sorted(problems.values(), key=lambda v: v.code != _ACCESS_DENIED) for code in v.codes
+            ))
+            return _AccessProblem(
+                " ".join(problems.values()), first.code,
+                next(iter(problems.values())).raised if every_raised else None, codes,
+            ), {}
+        return None, {f"{bucket_name}/{p}" if p else bucket_name: v.codes for p, v in problems.items()}
+
+    async def _checked_access_problem(
+        self, bucket_name: str, prefix: str, raised: list[tuple[str, BaseException]],
+    ) -> _AccessProblem | None:
+        """``_bucket_access_problem``, with an unexpected raise in one bucket's check taken for that bucket's problem.
+
+        A check that cannot reach the store comes back as a failed response, which the access test already skips as one unreadable
+        bucket. What can still raise is a malformed answer or a bug of ours. That must not fail the whole init when other chosen buckets
+        are readable: the bucket is named in the access test's warning and the others go on. The exception is kept on the problem, so a
+        test in which every check raised still raises it, and is appended to ``raised``, which ``_access_problem`` logs once on the way out."""
+        try:
+            return await self._bucket_access_problem(bucket_name, prefix)
+        except Exception as e:
+            where = f"folder '{prefix}' of bucket '{bucket_name}'" if prefix else f"bucket '{bucket_name}'"
+            raised.append((bucket_name, e))
+            return _AccessProblem(f"Could not check {where} ({type(e).__name__}).", _CHECK_FAILED, e)
+
+    def _log_raised_checks(self, raised: list[tuple[str, BaseException]]) -> None:
+        """One line for each check that raised and was skipped: a bug of ours at ERROR with its frames, as for any part of a sync
+        that fails while the run goes on; any other raise at WARNING. The text of the error is left out."""
+        entries = list(raised)
+        raised.clear()      # logged: the way out of the test does not log it again
+        for bucket_name, exc in entries:
+            log_failure(
+                self.logger, "connector.bucket_access_check_failed", exc, level=skipped_part_level(exc), include_error_text=False,
+                connector_id=self.connector_id, bucket=bucket_name,
+            )
 
     async def _bucket_access_problem(self, bucket_name: str, prefix: str = "") -> _AccessProblem | None:
         """Why the key cannot list or read objects under ``prefix`` in the bucket, or None."""

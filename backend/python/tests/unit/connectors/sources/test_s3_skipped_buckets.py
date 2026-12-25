@@ -439,7 +439,8 @@ class TestRemovalChecks:
         s3_connector.notify = AsyncMock()
         assert await s3_connector.test_connection_and_access() is True
         message = s3_connector.notify.await_args.kwargs["message"]
-        assert "b (AccessDenied)" in message and s3_connector.access_grant_hint in message
+        # The refusal is named first and carries the grant; the folder that failed another way is named beside it.
+        assert "b (AccessDenied, SlowDown)" in message and s3_connector.access_grant_hint in message
 
 
 class TestConnectionAdvice:
