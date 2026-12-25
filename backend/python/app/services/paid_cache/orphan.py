@@ -349,6 +349,14 @@ async def ensure_record_alive(org_id: str, record_id: str, site: str) -> None:
         raise RecordGone(record_id)
 
 
+async def ensure_bound_record_alive(site: str) -> None:
+    """``ensure_record_alive`` for the record of the delivery or parse request bound here, before a paid call that is not
+    told which record it serves (an OCR service sent the record's PDF). Raises ``RecordGone``."""
+    guard = current_guard()
+    if guard is not None:
+        await ensure_record_alive(guard.org_id, guard.record_id, site)
+
+
 def orphan_check_enabled() -> bool:
     """``PAID_ORPHAN_CHECK=0`` is the kill switch; on by default."""
     import os

@@ -22,9 +22,15 @@ from app.config.constants.service import config_node_constants
 from app.exceptions.indexing_exceptions import (
     AISettingsUnavailableError,
     MultimodalModelNotConfiguredError,
+    OcrRefusedError,
 )
+from app.modules.ocr.provider import OcrBackendError, OcrEndpointNotLocalError
 from app.modules.parsers import parse_pool, worker_deaths
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
+from app.modules.parsers.pdf.ocr_resolution import (
+    OcrProviderMisconfiguredError,
+    resolve_configured_ocr,
+)
 from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegion,
     LayoutRegionType,
@@ -94,6 +100,8 @@ def must_propagate(error: Exception) -> bool:
             RequeueWithoutAttempt,
             LLMUnavailableError,
             RecordGone,
+            OcrBackendError,
+            OcrProviderMisconfiguredError,
             PaidCallsLeaves,
             PaidCallOutsideCore,
         ),
@@ -150,7 +158,7 @@ def _with_ocr_text(regions: list[LayoutRegion], text_regions: list[LayoutRegion]
 
 
 async def _vlm_ocr_handler(config: ConfigurationService, logger: logging.Logger) -> OCRHandler | None:
-    """The VLM OCR handler the OCR route would use, or None when no OCR provider or multimodal model is set.
+    """The OCR handler the OCR route would use, or None when no OCR provider or multimodal model is set.
 
     It keeps reading the other pages when the model refuses one (``contain_page_refusals``).
 
@@ -164,12 +172,10 @@ async def _vlm_ocr_handler(config: ConfigurationService, logger: logging.Logger)
         ) from e
     if not isinstance(ai_models, dict):
         return None
-    configured = any(
-        isinstance(c, dict) and c.get("provider") == OCRProvider.VLM_OCR.value for c in ai_models.get("ocr") or []
-    )
-    if not configured:
-        configured = any(is_multimodal_llm(c) for c in ai_models.get("llm") or [])
-    if not configured:
+    resolved = resolve_configured_ocr(logger, ai_models, config, contain_page_refusals=True)
+    if resolved is not None:
+        return resolved.handler
+    if not any(is_multimodal_llm(c) for c in ai_models.get("llm") or []):
         return None
     return OCRHandler(logger, OCRProvider.VLM_OCR.value, config=config, contain_page_refusals=True)
 
@@ -213,6 +219,8 @@ class PageOcrPlan:
         replaced: list[int] = []
         raised: BaseException | None = None
         failure_classes: list[str] = []
+        # Nothing was sent because of the AI mode: no OCR failed, so no failure line.
+        skipped_for_mode = False
         if extracted:
             if self.handler_error is not None:
                 raised = self.handler_error
@@ -222,6 +230,12 @@ class PageOcrPlan:
                     len(extracted),
                 )
                 unread(extracted, "no_model")
+            elif await mode_is_private():
+                # The mode is read again here: it may have changed since the plan was made, and an OCR provider that is a
+                # remote service must not receive the pages of a private org.
+                logger.info("page_ocr.skipped", extra={"reason": "ai_mode", "pages": len(extracted)})
+                unread(extracted, "no_model")
+                skipped_for_mode = True
             else:
                 spooled = isinstance(source, SpoolHandle)
                 size = source.size if isinstance(source, SpoolHandle) else len(source)
@@ -239,9 +253,19 @@ class PageOcrPlan:
                     # A first death of the parse worker keeps the record's one retry, here as at detection.
                     if must_propagate(e) or worker_deaths.is_retrying_death(e):
                         raise
-                    raised = e
+                    if isinstance(e, OcrEndpointNotLocalError):
+                        # The mode turned private after the check above; the provider sent nothing, as that branch.
+                        unread(extracted, "no_model")
+                        skipped_for_mode = True
+                    elif isinstance(e, OcrRefusedError):
+                        # A refusal of the whole batch before anything was sent (more pages than the provider reads):
+                        # the record keeps its reason, as a scan refused whole does. Not retried work, so not in
+                        # ``must_propagate``.
+                        raise
+                    else:
+                        raised = e
                     result = None
-                if raised is None:
+                if raised is None and not skipped_for_mode:
                     result = result or {}
                     failure_classes = [str(c) for c in result.get("failure_classes") or []]
                     for ocr_page in result.get("pages", []):
@@ -270,7 +294,7 @@ class PageOcrPlan:
         for number in causes:
             platform_events.emit("document.page.left_unread", reason=causes[number])
         asked = bool(extracted) and (self.handler is not None or self.handler_error is not None)
-        asked = asked and not isinstance(raised, MultimodalModelNotConfiguredError)
+        asked = asked and not isinstance(raised, MultimodalModelNotConfiguredError) and not skipped_for_mode
         if asked and not (set(replaced) - set(causes)):
             record_id = _record_id()
             if set(extracted) <= set(causes):

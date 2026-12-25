@@ -38,9 +38,11 @@ from app.config.constants.service import TokenScopes
 from app.exceptions.indexing_exceptions import (
     AISettingsUnavailableError,
     MultimodalModelNotConfiguredError,
+    OcrRefusedError,
     PasswordProtectedError,
 )
 from app.exceptions.non_retryable import NonRetryableError
+from app.modules.ocr.provider import OcrBackendError
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.parse_pool import ParseAbandonedError
 from app.modules.parsers.pdf.docling_processor import (
@@ -211,6 +213,7 @@ class _StageDeadlineExceeded(Exception):
 _NOT_A_REJECTION = (
     PasswordProtectedError, MultimodalModelNotConfiguredError, RecordGone, DoclingNotServing, LaneWaitTimeout,
     PodMemoryFull, PodMemoryTooSmall,
+    OcrRefusedError,
 )
 
 
@@ -913,6 +916,40 @@ async def _parse_file(
                     "error": ParseError(
                         ParseErrorCode.PARSE_FAILED, SCANNED_DOCUMENT_NEEDS_OCR, exc.details
                     ).to_dict(),
+                },
+            )
+        except OcrRefusedError as exc:
+            # Refused before anything was sent, for a reason a retry repeats (the org's OCR settings, the scan's size): a
+            # 422, not a 500 the client resends. ``user_reason`` is what the record stores, as it would in process.
+            logger.warning(
+                "Parse refused: record='%s' provider=%s by %s", record_name, provider_enum.value, type(exc).__name__,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                content={
+                    "success": False,
+                    "error": ParseError(
+                        ParseErrorCode.PARSE_FAILED, exc.message, {**exc.details, "user_reason": exc.user_reason}
+                    ).to_dict(),
+                },
+            )
+        except OcrBackendError as exc:
+            # The OCR service (Azure Document Intelligence) could not read the document: not a fault of the parsing
+            # service. A 424 like a model outage: the indexer retries the record, the client neither resends nor charges
+            # its breaker.
+            logger.warning(
+                "Parse deferred: provider=%s, the OCR service could not read (%s)",
+                provider_enum.value, type(exc).__name__,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_424_FAILED_DEPENDENCY,
+                content={
+                    "success": False,
+                    "error": {
+                        "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
+                        "message": "The OCR service could not read the document; retry later",
+                        "details": {"requestId": message_id, "error_type": type(exc).__name__},
+                    },
                 },
             )
         except AISettingsUnavailableError:

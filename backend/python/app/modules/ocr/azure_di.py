@@ -9,8 +9,9 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from app.ai_mode.provider_targets import entry_is_local
 from app.config.constants.ai_models import AzureDocIntelligenceModel
-from app.modules.ocr.provider import OcrBackendError
+from app.modules.ocr.provider import OcrBackendError, OcrEndpointNotLocalError
 from app.modules.ocr.result import (
     OcrIdentity,
     OcrLine,
@@ -19,6 +20,9 @@ from app.modules.ocr.result import (
     OcrWord,
     normalized_box,
 )
+from app.modules.ocr.selection import OCR_MODEL_TYPE
+from app.modules.pipeline.ai_mode import indexing_mode
+from app.services.paid_cache.orphan import ensure_bound_record_alive
 
 
 def _box(polygon: Sequence[Any], width: float, height: float) -> tuple[float, float, float, float]:
@@ -61,6 +65,18 @@ def page_from_analysis(page: Any) -> OcrPage:  # noqa: ANN401 - the SDK's Docume
     return OcrPage(int(page.page_number), tuple(lines))
 
 
+def page_spec(wanted: Sequence[int]) -> str:
+    """The ``pages`` argument for sorted, distinct page numbers: runs of consecutive pages as ranges ("1-500", "1-3,7"), so the
+    request does not grow with the page count."""
+    runs: list[list[int]] = []
+    for n in wanted:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in runs)
+
+
 def _client(endpoint: str, api_key: str) -> Any:  # noqa: ANN401 - the SDK's async DocumentAnalysisClient
     from azure.ai.formrecognizer.aio import DocumentAnalysisClient
     from azure.core.credentials import AzureKeyCredential
@@ -72,6 +88,7 @@ class AzureDocumentIntelligenceProvider:
     MODEL = AzureDocIntelligenceModel.PREBUILT_DOCUMENT.value
 
     def __init__(self, entry: Mapping[str, Any], client_factory: Callable[[str, str], Any] = _client) -> None:
+        self._entry = entry
         configuration = entry.get("configuration") if isinstance(entry.get("configuration"), Mapping) else {}
         self._endpoint = str(configuration.get("endpoint") or "")
         self._api_key = str(configuration.get("apiKey") or "")
@@ -88,14 +105,26 @@ class AzureDocumentIntelligenceProvider:
 
         if not self._endpoint or not self._api_key:
             raise OcrBackendError("The Azure Document Intelligence entry has no endpoint or key")
+        # Both checks sit at the submission, which every route reaches, and outside the try below, so neither stop is
+        # read as an outage and retried.
+        # Billed per page: a record deleted since its parse started is not sent.
+        await ensure_bound_record_alive("ocr")
+        # The mode is read here, not only when the route chose Azure: a workspace may have turned private since, and a
+        # private one sends pages only to a service on its own network. It is the last read before the submission (after
+        # the deletion check, which may wait on a store), so a switch made while that check waited is seen.
+        if (await indexing_mode()).private and not entry_is_local(OCR_MODEL_TYPE, self._entry):
+            raise OcrEndpointNotLocalError()
         wanted = sorted(set(page_numbers))
         client = self._client_factory(self._endpoint, self._api_key)
+
+        async def analyse() -> Any:  # noqa: ANN401 - the SDK's AnalyzeResult
+            poller = await client.begin_analyze_document(self.MODEL, document=pdf, pages=page_spec(wanted))
+            return await poller.result()
+
         try:
             async with client:
-                poller = await client.begin_analyze_document(
-                    self.MODEL, document=pdf, pages=",".join(str(n) for n in wanted)
-                )
-                analysis = await asyncio.wait_for(poller.result(), timeout=timeout_s)
+                # One deadline for the submission and the wait for the result.
+                analysis = await asyncio.wait_for(analyse(), timeout=timeout_s)
         except asyncio.TimeoutError as exc:
             raise OcrBackendError("Azure Document Intelligence did not answer in time") from exc
         except Exception as exc:
