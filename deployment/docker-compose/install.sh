@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Requires: bash 3.2+, Docker Engine with Compose v2.20+
+# Requires: bash 3.2+, Docker Engine with Compose v2.29.1+
 # ==============================================================================
 # PipesHub AI — Interactive Installer  v1.0.0
 # ==============================================================================
@@ -3593,17 +3593,19 @@ port_in_use() {
   return 1
 }
 
-# Return 0 if version $1 is $2 or later. Compared here, since `sort -V -C` is missing on BusyBox and older macOS, where it
-# read as "older". A version that is not made of numbers (a source build) counts as later.
+# semver_gte <version> <minimum>: 0 if version >= minimum, 1 if older, 2 if the version has no leading number. Pure bash, as
+# BusyBox and macOS sort lack -V or -C. A leading v and everything from the first character other than a digit or dot are
+# dropped (2.29.1-desktop.1 is 2.29.1); major, minor and patch compare as numbers, a missing part as 0. The root install.sh
+# has a copy; installer_test.sh checks that both agree.
 semver_gte() {
   local a="${1#v}" b="${2#v}" i x y
-  local -a have want
-  IFS=. read -r -a have <<<"${a%%[-+]*}"
-  IFS=. read -r -a want <<<"${b%%[-+]*}"
+  local -a av bv
+  a="${a%%[!0-9.]*}"; b="${b%%[!0-9.]*}"
+  [[ "$a" == [0-9]* ]] || return 2
+  IFS=. read -r -a av <<<"$a"; IFS=. read -r -a bv <<<"$b"
   for i in 0 1 2; do
-    x="${have[i]:-0}" y="${want[i]:-0}"
-    [[ "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ ]] || return 0
-    if (( 10#$x != 10#$y )); then (( 10#$x > 10#$y )); return; fi
+    x="${av[i]:-0}"; y="${bv[i]:-0}"
+    if ((10#$x != 10#$y)); then ((10#$x > 10#$y)); return; fi
   done
 }
 
@@ -3714,25 +3716,21 @@ if ! docker compose version >/dev/null 2>&1; then
   die "Docker Compose v2 (plugin) is required. Update Docker Desktop or install the plugin: https://docs.docker.com/compose/install/"
 fi
 COMPOSE_VERSION="$(docker compose version --short 2>/dev/null || echo "unknown")"
-success "Docker Compose found: $COMPOSE_VERSION"
+COMPOSE_VERSION="${COMPOSE_VERSION#v}"
+success "Docker Compose found: ${COMPOSE_VERSION:-unknown}"
 
-# Require Compose >= 2.20 for depends_on required:false
-MIN_COMPOSE="2.20.0"
-if [[ "$COMPOSE_VERSION" != "unknown" ]]; then
-  if ! semver_gte "$COMPOSE_VERSION" "$MIN_COMPOSE" 2>/dev/null; then
-    warn "Docker Compose ${COMPOSE_VERSION} < ${MIN_COMPOSE}: depends_on 'required: false' may not work. Please upgrade Docker."
-  fi
-fi
-
-# !override and !reset came with 2.24.4; an older Compose merges what they should replace, and the app port the HTTPS
-# file moves to 127.0.0.1 would stay open without TLS. A version that is not a number (a source build) is not refused.
-_compose_number="${COMPOSE_VERSION#v}"; _compose_number="${_compose_number%%[-+]*}"
-if ! $FLAG_STOP && ! $FLAG_UNINSTALL && [[ "$_compose_number" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-    && ! semver_gte "$_compose_number" 2.24.4; then
-  for _file in "${COMPOSE_FILES[@]}"; do
-    [[ "$_file" == -f ]] || ! grep -qE '^[^#]*!(override|reset)' "$_file" 2>/dev/null \
-      || die "${_file##*/} needs Docker Compose 2.24.4 or later (this is ${COMPOSE_VERSION}). Upgrade Docker Compose and run ./install.sh again."
-  done
+# The oldest Compose that reads every shipped compose file (an older one refuses the interpolated pids limit in
+# docker-compose.yml, so nothing would start). tests/compose_floor_test.sh renders them with exactly this release.
+MIN_COMPOSE="2.29.1"
+_compose_rc=0
+semver_gte "$COMPOSE_VERSION" "$MIN_COMPOSE" || _compose_rc=$?
+if [[ "$_compose_rc" -eq 2 ]]; then
+  warn "Could not read the Docker Compose version (${COMPOSE_VERSION:-none}). ${MIN_COMPOSE} or later is required to read docker-compose.yml."
+elif [[ "$_compose_rc" -ne 0 ]]; then
+  _compose_old="Docker Compose ${COMPOSE_VERSION} cannot read docker-compose.yml: ${MIN_COMPOSE} or later is required. Update Docker Desktop, or upgrade the Compose plugin: https://docs.docker.com/compose/install/linux/"
+  # --stop and --uninstall start nothing, and --uninstall must still take the one-click upgrade helper away before its
+  # Compose teardown (which may then fail on its own). Every other run starts or upgrades the stack.
+  if $FLAG_STOP || $FLAG_UNINSTALL; then warn "$_compose_old"; else die "$_compose_old"; fi
 fi
 
 # compose.yml must be present
@@ -3824,7 +3822,7 @@ fi
 # Every profile of the Compose files: --stop and --uninstall enable them all, or a service of a profile left out (the
 # bundled model server, the sandbox broker, web search) keeps running and holding its memory, since Compose skips a
 # disabled profile's services in `down` and in orphan removal. installer_test.sh checks it against the files.
-ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai,otel,bundled-mongodb,bundled-neo4j,bundled-qdrant,bundled-redis"
+ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,pg-restore-copy,search-searxng,fetch-crawl4ai,local-ai,otel,bundled-mongodb,bundled-neo4j,bundled-qdrant,bundled-redis"
 
 # The one-click upgrade's host helper (scripts/pipeshub-updater.sh): it runs ./install.sh --upgrade when an admin
 # asks from the update notice. Set up after a healthy start; taken away when UPDATE_CHECK or PIPESHUB_UPDATE_HELPER
