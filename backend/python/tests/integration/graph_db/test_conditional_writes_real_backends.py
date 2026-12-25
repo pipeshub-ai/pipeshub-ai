@@ -38,6 +38,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.require_service import missing
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -65,6 +66,9 @@ logger = logging.getLogger("conditional-writes-it")
 async def graph(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[IGraphDBProvider, str]]:
+    variable = "NEO4J_IT_URI" if request.param == "neo4j" else "ARANGO_IT_URL"
+    if not os.environ.get(variable):
+        missing(f"{variable} is not set")  # a skip on a laptop, a failure where CI or REQUIRE_SERVICES is set
     async with contextlib.AsyncExitStack() as cleanup:
         try:
             provider = await (

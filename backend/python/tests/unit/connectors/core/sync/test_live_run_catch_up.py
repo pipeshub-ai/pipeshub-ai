@@ -354,3 +354,52 @@ def test_a_heartbeat_that_lands_between_the_judgement_and_the_fence_is_not_licen
     g = Graph(_row(updatedAtTimestamp=stale), move_on_read={"updatedAtTimestamp": NOW - 1000})
     assert _begin(g) == LIVE_RUN
     assert g.row.get(rc.BOOT_RESUME_TOKEN) is None and g.row["pendingResync"] is True
+
+
+# --- the fence's stale window, at its boundary ---------------------------------------------------------------------------------------
+@pytest.mark.parametrize(("age_ms_from_window", "begun"), [(-1000, False), (0, False), (1000, True)])
+def test_the_fence_judges_a_heartbeat_by_the_whole_stale_window(age_ms_from_window, begun) -> None:
+    """One second inside the window and exactly at it: alive (refused, the catch-up on the row); one second outside: dead (begun)."""
+    g = Graph(_row(updatedAtTimestamp=NOW - sr.stale_sync_after_ms() - age_ms_from_window))
+    assert (_begin(g) is True) is begun
+    assert (g.row.get("pendingResync") is True) is (not begun)
+
+
+# --- phase B's recording of the debt, as connectors_main wires it ----------------------------------------------------------------------
+def _owe_job(rows):
+    """The ``owe_catch_up`` callable ``_resume_connector`` gives the claim, over a graph whose rows are ``rows`` (read in order, the last repeating)."""
+    import app.connectors_main as cm
+
+    reads = list(rows)
+
+    class G(Graph):
+        async def get_document(self, cid=None, collection=None, raise_on_error=False, *, document_key=None):
+            self.row = dict(reads.pop(0) if len(reads) > 1 else reads[0] or {})
+            return None if reads == [None] else dict(self.row)
+
+    g = G({})
+    captured = {}
+
+    class Claim:
+        async def resume_one(self, job):
+            captured["job"] = job
+            return False
+
+    b = SimpleNamespace(org_id="o1", connector_id="c1", connector_name="s3", app={"status": "IDLE"}, config_service=None, graph_provider=g)
+    container = SimpleNamespace(resume_takeover_tasks=set())
+    asyncio.run(cm._resume_connector(container, Claim(), b, OWED_ALWAYS, LOG))
+    return captured["job"].owe_catch_up, g
+
+
+def test_the_recorded_debt_is_refused_when_the_row_is_no_longer_running_and_taken_as_done_when_it_is_gone() -> None:
+    idle = {"id": "c1", "status": "IDLE"}
+    owe, g = _owe_job([idle, idle])
+    assert asyncio.run(owe()) is False and "pendingResync" not in g.row, "the run ended meanwhile: decide again, write nothing"
+    owe, _ = _owe_job([idle, None])
+    assert asyncio.run(owe()) is True, "the connector was deleted: nothing is owed"
+
+
+def test_the_recorded_debt_is_written_on_a_row_that_still_runs() -> None:
+    running = _row(id="c1")
+    owe, g = _owe_job([{"id": "c1", "status": "IDLE"}, running])
+    assert asyncio.run(owe()) is True and g.row.get("pendingResync") is True
