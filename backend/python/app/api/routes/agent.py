@@ -81,6 +81,7 @@ from app.api.middlewares.auth import (
     confirmed_role,
     connection_limit,
     is_request_admin,
+    may_receive_measurement_frames,
     require_scopes,
     require_service_token,
 )
@@ -2545,6 +2546,11 @@ async def get_agent_run_definition(
             is_actions_enabled(config_service), is_mcp_enabled(config_service), _owner_user_id(agent, graph_provider)
         )
         await _enrich_agent_models(agent, config_service, services["logger"])
+        if mcp_enabled and agent.get("mcpServers"):
+            usable = await usable_mcp_servers(
+                agent["mcpServers"], config_service, org_key, user_context["userId"], agent=agent, agent_id=agent_id,
+            )
+            agent = {**agent, "mcpServers": usable}
         definition = build_run_definition(
             agent,
             agent_key=agent_id,
@@ -3172,13 +3178,9 @@ async def get_agent_readiness(request: Request, agent_id: str) -> AgentReadiness
         )
         mcp_servers = (agent.get("mcpServers") or []) if mcp_enabled else []
         if mcp_servers:
-            from app.edition_config import unusable_agent_mcp_server_ids
-
-            # As in the run: a server this person wasn't given is left out, never reported or waited on.
-            unusable_mcp_server_ids = await unusable_agent_mcp_server_ids(
-                mcp_servers, config_service, org_key, user_context["userId"], agent=agent,
+            mcp_servers = await usable_mcp_servers(
+                mcp_servers, config_service, org_key, user_context["userId"], agent=agent, agent_id=agent_id,
             )
-            mcp_servers = [s for s in mcp_servers if s.get("instanceId") not in unusable_mcp_server_ids]
         return await compute_agent_readiness(
             agent,
             user_context,
@@ -3333,6 +3335,25 @@ async def _resolve_toolset_configs(
         missing_toolset_display_names,
         unauthenticated_toolset_display_names,
     )
+
+
+async def usable_mcp_servers(
+    servers: list[dict[str, Any]],
+    config_service: ConfigurationService,
+    org_id: str,
+    user_id: str,
+    *,
+    agent: dict[str, Any],
+    agent_id: str,
+) -> list[dict[str, Any]]:
+    """An agent's attached MCP servers without those the edition says may not be used when ``user_id`` runs it: the
+    agent runs as if they were never attached, so they are never reported or waited on."""
+    from app.edition_config import unusable_agent_mcp_server_ids
+
+    unusable = await unusable_agent_mcp_server_ids(
+        servers, config_service, org_id, user_id, agent={**agent, "_key": agent_id},
+    )
+    return [server for server in servers if server.get("instanceId") not in unusable]
 
 
 async def _resolve_mcp_server_configs(
@@ -3538,11 +3559,14 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             raise HTTPException(
                 status_code=409, detail=f"runId '{chat_query.runId}' is already active",
             )
+        # The run's measurement frames carry per-call cache counts: only an admin or a service account keeps the flag.
+        # Decided here, while a token Node refuses can still be answered 401; the stream below has sent its 200.
+        measurement_frames = bool(chat_query.includeRetrievalContext) and await may_receive_measurement_frames(request)
         if agent_id == UNIVERSAL_AGENT_ID and mode_profile.agent_chat_as_quick:
             # The quick turn skips the reads below, and with them this route's live-person check.
             _require_live_person(await get_user_or_503(graph_provider, user_context["userId"]))
             return assistant_as_quick_search(
-                request, body, resolved, retrieval_service=retrieval_service, graph_provider=graph_provider,
+                request, {**body, "includeRetrievalContext": measurement_frames}, resolved, retrieval_service=retrieval_service, graph_provider=graph_provider,
                 config_service=config_service, cancellation_registry=cancellation_registry,
             )
 
@@ -4125,7 +4149,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "deepResearch": caps.deep_search,
                     "attachments": attachments,
                     "enableRecordIdShortening": chat_query.enableRecordIdShortening,
-                    "includeRetrievalContext": chat_query.includeRetrievalContext,
+                    "includeRetrievalContext": measurement_frames,
                     "keywordSearchBudget": chat_query.keywordSearchBudget,
                     TURN_TIME_RANGE_KEY: request_turn_time_range(chat_query),
                     "codeVectorScope": chat_query.codeVectorScope,

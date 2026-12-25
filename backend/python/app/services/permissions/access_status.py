@@ -13,10 +13,12 @@ from typing import TYPE_CHECKING, Any
 from app.connectors.core.constants import ConnectorStateKeys as K
 from app.services.permissions.currency import (
     RUNNING,
+    SWITCH_AGAIN,
     app_is_current,
     app_is_served,
     chosen_mode,
     effective_mode,
+    switched_in,
 )
 from app.services.permissions.mode import AclFilterMode
 from app.services.permissions.pending import PendingUnreadable, parse
@@ -72,6 +74,8 @@ def filter_state(app: Mapping[str, Any], default: AclFilterMode, *, store_serves
     """The connector's own mode, the one its next search uses (`scopes` only while nothing blocks it and its stamps are served now), and the
     blockers. Read from the same app document the serving plan reads."""
     found = blockers(default, store_serves=store_serves)
+    if chosen_mode(app) == "scopes" and not switched_in(app):
+        found = [*found, SWITCH_AGAIN]      # a plain `scopes`, not one the mode route switched: read legacy until an admin switches it again
     scoped = not found and effective_mode(app, default) is AclFilterMode.SCOPES and app_is_served(app)
     return {"mode": chosen_mode(app), "effective": "scopes" if scoped else "legacy", "blockers": found}
 

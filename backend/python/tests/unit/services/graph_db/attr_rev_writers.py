@@ -11,6 +11,9 @@ as READS: a method added to the interface fails ``test_attr_rev_writer_classific
 - ``NOT_A_NODE_PROPERTY_WRITE``: take a ``collection`` but write no node properties (edges, deletes) or no record or type
   row (sync points, taxonomy, apps).
 - ``NO_RECORD_WRITE``: write no record and no type row.
+- ``DOES_NOT_BUMP``: write a record's resolved values, an output of the record index: they must NOT bump, or the feed hands the
+  record back and the projection loops. Each has a real-store recipe that proves ``attrRev`` and ``changedAt`` unchanged
+  (``tests/integration/graph_db/test_projection_feed_real_backends.py``), and the Neo4j scan allowlists its statement.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ STORE_BUMPED = frozenset("""
     update_queued_duplicates_status upsert_record_under_parent write_attempt_start execute_query
     unlink_nodes_missed_by_full_sync copy_document_relationships page_records_for_vector_membership_backfill
     stage_state_followers_cas
+    attach_link_keys finish_key_probe replace_record_refs
 """.split())
 
 NOT_A_NODE_PROPERTY_WRITE = frozenset("""
@@ -53,6 +57,7 @@ NOT_A_NODE_PROPERTY_WRITE = frozenset("""
 """.split())
 
 NO_RECORD_WRITE = frozenset("""
+    materialise_links set_link_eligibility
     add_named_entity_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids backfill_block_name_folded
     backfill_role_carriers batch_create_entity_relations batch_create_user_app_edges batch_update_team_member_roles
     batch_upsert_app_roles batch_upsert_app_users batch_upsert_node_relations batch_upsert_orgs batch_upsert_people
@@ -82,7 +87,12 @@ NO_RECORD_WRITE = frozenset("""
     upsert_person_by_email upsert_person_by_source_key
 """.split())
 
+DOES_NOT_BUMP = frozenset("""
+    write_resolved_values
+""".split())
+
 BUCKETS = {
     "NODE_WRITERS": NODE_WRITERS, "RECORD_WRITERS": RECORD_WRITERS, "STORE_BUMPED": STORE_BUMPED,
     "NOT_A_NODE_PROPERTY_WRITE": NOT_A_NODE_PROPERTY_WRITE, "NO_RECORD_WRITE": NO_RECORD_WRITE,
+    "DOES_NOT_BUMP": DOES_NOT_BUMP,
 }

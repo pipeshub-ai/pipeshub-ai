@@ -20,11 +20,16 @@ from __future__ import annotations
 
 import json
 import logging
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app.services.graph_db.attr_rev import ATTR_REV, RESOLVED_VALUE_PROPERTIES, STORE_SET_FIELDS
+from app.services.graph_db.attr_rev import (
+    ATTR_REV,
+    RESOLVED_VALUE_PROPERTIES,
+    STORE_SET_FIELDS,
+)
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
@@ -80,11 +85,25 @@ def decode_map(node: Mapping[str, Any], field_name: str) -> dict[str, Any]:
     return value
 
 
+def _nfc(value: Any) -> Any:  # noqa: ANN401
+    if isinstance(value, str):
+        return unicodedata.normalize("NFC", value)
+    if isinstance(value, Mapping):
+        return {_nfc(k): _nfc(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_nfc(v) for v in value]
+    return value
+
+
 def encode_map(value: Mapping[str, Any]) -> str | None:
-    """The stored text of a claim map; ``None`` (the field is removed) when it is empty."""
+    """The stored text of a claim map, its text in NFC; ``None`` (the field is removed) when it is empty.
+
+    Every writer of a claim map uses this one encoding. A store's prune looks for a wanted value in this text, and the
+    reader compares values in NFC (``canonical``): a value written in another form (KELVIN SIGN for "K", or a JSON escape)
+    would hold the value the reader matches while the text the prune reads does not."""
     if not value:
         return None
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return json.dumps(_nfc(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def strip_claims(row: Mapping[str, Any]) -> dict[str, Any]:

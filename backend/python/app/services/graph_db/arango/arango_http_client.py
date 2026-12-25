@@ -41,6 +41,7 @@ from app.services.graph_db.common.utils import (
 from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import query_ended, query_logged
 from app.utils.error_class import error_text as _error_text
+from app.utils.store_deadline import store_timeout
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 # ArangoDB Error Code Constants
@@ -1004,6 +1005,7 @@ class ArangoHTTPClient:
             Exception: Any other failure (connection, error flag in the body).
         """
         url = f"{self.base_url}/_db/{self.database}/_api/cursor"
+        max_runtime = store_timeout(max_runtime)
 
         payload = {
             "query": query,
@@ -1562,6 +1564,16 @@ class ArangoHTTPClient:
         async with session.delete(url) as resp:
             if resp.status not in (HttpStatusCode.OK.value, HttpStatusCode.NOT_FOUND.value):
                 raise Exception(f"Could not drop index {index_id}: {await resp.text()}")
+
+    async def ensure_ttl_index(self, collection_name: str, field: str, expire_after_s: int, *, name: str) -> None:
+        """Create the TTL index on ``field`` (idempotent): the server removes a document once ``field``, a Unix time in seconds,
+        is ``expire_after_s`` old; a document without a number there is never removed. Raises when it cannot be ensured."""
+        url = f"{self.base_url}/_db/{self.database}/_api/index?collection={collection_name}"
+        payload = {"type": "ttl", "fields": [field], "expireAfter": int(expire_after_s), "name": name}
+        session = await self._get_session()
+        async with session.post(url, json=payload) as resp:
+            if resp.status not in (HttpStatusCode.OK.value, HttpStatusCode.CREATED.value):
+                raise Exception(f"Could not ensure the TTL index of {collection_name}: {await resp.text()}")
 
     async def ensure_persistent_index(
         self,

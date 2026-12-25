@@ -29,10 +29,12 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
 from app.agents.actions.knowledge_graph.ops.people import (
+    EMAILS_NOT_SHOWN,
+    NO_EMAIL_TO_GIVE,
     SELF_NAMES,
-    _label,
     _members,
     _people,
+    _person,
 )
 from app.agents.actions.knowledge_graph.ops.scope import search_scope
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
@@ -45,6 +47,7 @@ from app.modules.retrieval.people_filter import (
     readable_people_named,
     resolve_people_refs,
 )
+from app.modules.retrieval.person_identity import Viewer, labels_for
 from app.modules.retrieval.person_roles import PERSON_ROLES, ROLE_NAMES, edge_types_for
 from app.modules.retrieval.turn_filters import token_user_id_of
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
@@ -266,6 +269,7 @@ async def _readable_people(
         return []
     nodes = await readable_people_named(
         graph, org_id=_org_of(state), query=entry.person, edge_types=edge_types_for(entry.roles), accessible=readable,
+        match_email=Viewer.of_install().shows_member_email,
     )
     return _people(nodes)
 
@@ -306,12 +310,17 @@ async def author_ids_for(state: ChatState, people: list[dict] | None, author_rol
 
 
 def _ambiguous_reply(position: int, groups: list[list[dict[str, Any]]]) -> str:
+    viewer = Viewer.of_install()
     lines = [f"Several people match people[{position}].person, so nothing was searched:"]
-    lines.extend(f"- {_label(group)}" for group in groups[:_MAX_AMBIGUOUS_SHOWN])
+    labels = labels_for([_person(group) for group in groups[:_MAX_AMBIGUOUS_SHOWN]], viewer, handles=False)
+    lines.extend(f"- {label}" for label in labels)
     if any(_members(group) for group in groups):
-        lines.append(f"Call again with the email of the person meant in people[{position}].person.")
+        lines.append(
+            f"Call again with the email of the person meant in people[{position}].person."
+            if viewer.shows_member_email else EMAILS_NOT_SHOWN
+        )
     if any(not _members(group) for group in groups):
-        lines.append("People marked (not a member) have no email to give: ask the user for more of the name.")
+        lines.append(NO_EMAIL_TO_GIVE)
     return "\n".join(lines)
 
 

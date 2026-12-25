@@ -165,7 +165,11 @@ import {
   type Reader,
   type ReaderSession,
 } from '../services/conversation/privacy/visibility';
-import { apiRecord, apiStoredRecords } from '../utils/internal-record-fields';
+import {
+  apiRecord,
+  apiStoredRecords,
+  SHOWN_WHEN_READ_FIELDS,
+} from '../utils/internal-record-fields';
 import {
   IUserDirectory,
   MongoUserDirectory,
@@ -5336,7 +5340,13 @@ export const search =
 
       // An agent searching on a user's behalf sends false: its searches are not
       // the user's history, and saving one stores a citation for every hit.
-      if (body.saveHistory === false) {
+      // Not saved by design: an answer with no searchResults that storage left incomplete (records matched by name
+      // only). A saved copy keeps neither the flag nor the name-only matches, so it would read back as a search that
+      // matched nothing, and a faithful copy would be a snapshot of an outage that is stale when read.
+      const storageLeftNothing =
+        (aiResponse.data as AiSearchResponse & { storageIncomplete?: unknown }).storageIncomplete === true &&
+        !aiResponse.data.searchResults?.length;
+      if (body.saveHistory === false || storageLeftNothing) {
         res.status(HTTP_STATUS.OK).json({
           searchResponse: buildSearchResponseForClient(
             aiResponse.data as AiSearchResponse & Record<string, unknown>,
@@ -5376,6 +5386,7 @@ export const search =
             apiRecord({ ...(record as Record<string, unknown>) }),
           );
           delete stored.linkedRecords;
+          for (const field of SHOWN_WHEN_READ_FIELDS) delete stored[field];
           // Convert the record object to a string since your schema expects Map<string, string>
           recordsMap.set(key, JSON.stringify(stored));
         });
