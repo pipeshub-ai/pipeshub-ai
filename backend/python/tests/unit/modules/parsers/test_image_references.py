@@ -480,21 +480,14 @@ def test_any_repeated_marks_are_scanned_in_linear_time() -> None:
         assert work_big <= 6 * work_small, (unit, between, run, end, work_small, work_big)
 
 
-@pytest.mark.parametrize("before", ["", "![" + "<img a='" * 20 + "](u)"], ids=["tags only", "after tags that are given up on"])
-def test_no_more_tags_than_the_limit_are_parsed(before: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.modules.parsers.markdown import image_references as module
+def test_a_tag_that_is_no_image_does_not_count_towards_the_limit() -> None:
+    # ``<img/x>`` without a src is left as it is, so a text may hold any number of them.
+    text = "<img/x> " * 50 + "<img src='a.png'>"
 
-    parsed: list[str] = []
-    monkeypatch.setattr(module, "BeautifulSoup", lambda tag, kind: parsed.append(tag) or BeautifulSoup(tag, kind))
-    # A complete tag without a src is no image, so none of these is counted as one.
-    text = before + "<img/x> " * 50
+    modified, images = extract_and_replace_images(text, max_images=1)
 
-    with pytest.raises(TooManyImages):
-        extract_and_replace_images(text, max_images=5)
-    assert len(parsed) <= 5
-
-    assert len(extract_and_replace_images(text)[1]) == (1 if before else 0)
-    assert len(parsed) >= 50
+    assert [image["url"] for image in images] == ["a.png"]
+    assert modified.count("<img/x>") == 50
 
 
 _HTML_UNITS = ["<img ", "<img a='", "<a b='", "<!--", "<", "<![CDATA[", "<div>"]

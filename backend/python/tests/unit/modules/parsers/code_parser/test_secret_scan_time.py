@@ -11,12 +11,34 @@ from app.modules.parsers.code_parser.secret_scan import redact_secrets
 from tests.support.cpu_budget import thread_cpu
 
 _SIZE = 512 * 1024
-# CPU time, far above what a linear rule needs at this size.
-_LIMIT_SECONDS = 5.0
+# Added to the control, for texts that take next to no time.
+_FLOOR_SECONDS = 0.25
 
 
-def _fill(unit: str, tail: str = "") -> str:
-    return unit * (_SIZE // len(unit)) + tail
+class _Long:
+    """``head``, then ``unit`` over and over, then ``tail``: the same text at any size."""
+
+    def __init__(self, unit: str, tail: str = "", head: str = "") -> None:
+        self.unit, self.tail, self.head = unit, tail, head
+
+    def __radd__(self, head: str) -> _Long:
+        return _Long(self.unit, self.tail, head + self.head)
+
+    def __add__(self, tail: str) -> _Long:
+        return _Long(self.unit, self.tail + tail, self.head)
+
+    def text(self, size: int) -> str:
+        return self.head + self.unit * (size // len(self.unit)) + self.tail
+
+
+def _fill(unit: str, tail: str = "") -> _Long:
+    return _Long(unit, tail)
+
+
+def _seconds(text: str) -> float:
+    with thread_cpu() as cpu:
+        redact_secrets(text)
+    return cpu.seconds
 
 
 # Long texts for each rule, each holding the literal that lets the rule run.
@@ -43,11 +65,11 @@ def test_every_rule_has_a_long_text() -> None:
 
 
 @pytest.mark.parametrize("kind", list(_LONG))
-def test_a_rule_reads_a_long_text_in_time(kind: str) -> None:
-    for text in _LONG[kind]:
-        with thread_cpu() as cpu:
-            redact_secrets(text)
-        assert cpu.seconds < _LIMIT_SECONDS, f"{kind}: {text[:40]!r}"
+def test_a_rule_takes_time_in_line_with_the_text(kind: str) -> None:
+    for long in _LONG[kind]:
+        control, big = _seconds(long.text(_SIZE // 4)), _seconds(long.text(_SIZE))
+        # Four times the text: four times the work, or sixteen times if the rule is quadratic.
+        assert big <= 8 * control + _FLOOR_SECONDS, (kind, long.head + long.unit, control, big)
 
 
 # The rules as plain patterns: what these find must be found.

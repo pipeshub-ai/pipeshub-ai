@@ -362,9 +362,9 @@ def extract_and_replace_images(
     Reference-style images are numbered first, then inline ones, then ``<img>``
     tags. Time is linear in the size of ``md_content`` for any input.
 
-    With ``max_images`` the scan stops at the first image, or complete ``<img>``
-    tag, over the limit and raises ``TooManyImages``, so the list stays small and
-    few tags are parsed however many the text holds.
+    With ``max_images`` the scan stops at the first image over the limit and
+    raises ``TooManyImages``, so the list stays small however many images the
+    text holds.
     """
     images: list[dict[str, str]] = []
     image_counter = 1
@@ -411,10 +411,7 @@ def extract_and_replace_images(
     # a tag, which corrupts code, autolinks and blockquotes.
     def html_spans(source: str) -> Iterator[tuple[int, int, str]]:
         nonlocal image_counter
-        for count, (start, end) in enumerate(_iter_html_img_tags(source), 1):
-            # Counted before it is parsed, whether or not it turns out to be an image.
-            if max_images is not None and count > max_images:
-                raise TooManyImages(max_images)
+        for start, end in _iter_html_img_tags(source):
             tag_text = source[start:end]
             fragment = BeautifulSoup(tag_text, "html.parser")
             tags = fragment.find_all(True)
