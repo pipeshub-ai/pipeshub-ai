@@ -14,6 +14,14 @@ preset: default
 replicaRange:
   min: ""
   max: ""
+# A rollout starts the new app pod first and removes the old one only when the new one is Ready, so it needs room for one more app
+# pod. maxUnavailable is always 0 and maxSurge at least 1 whatever is set here (templates pipeshub-ai.appRollout): a one-pod app
+# that could remove its only Ready pod first is down for about 3 minutes. Except when the app pod mounts a disk of its own (a
+# ReadWriteOnce data volume: persistence on, no ReadWriteMany; or sandbox.dind.storage.existingClaim with the DinD sidecar in the
+# app pod, whatever its access mode; or a persistentVolumeClaim in volumes / extraVolumes): a new pod on another node cannot attach
+# the disk the old pod holds, so these values are used as given, and maxSurge 0 with maxUnavailable 1 releases the disk first (the
+# app is down until the new pod is Ready). The same when at most one app pod keeps a data volume, even ReadWriteMany (local blob
+# storage, which the app allows only while one pod serves). 0, 0.0, -0.0 and 0% are zero.
 rollingUpdate:
   maxSurge: 1
   maxUnavailable: 0
@@ -29,9 +37,9 @@ preStopSleepSeconds: 20
 # store identity, root filesystem or wire protocol, and the services keep their earlier behaviour (the table in
 # docs/agent-harness-v2/guides/HARNESS-OFF.md, "Security profile"). true adopts the hardened set: set it on a new
 # install (--set hardened=true), or on an existing one once you have read what flips. Each item that follows it
-# (networkPolicy.enabled and namespaceDefaultDeny, securityContext.readOnlyRootFilesystem, config.sandboxMode,
-# kafka.auth.enabled, mongodb.builtin.nonRoot, qdrant.podSecurityContext/securityContext) is left empty here; a value
-# you give it wins.
+# (networkPolicy.enabled and namespaceDefaultDeny, securityContext.readOnlyRootFilesystem,
+# storeSecurity.readOnlyRootFilesystem, config.sandboxMode, kafka.auth.enabled, mongodb.builtin.nonRoot,
+# qdrant.podSecurityContext/securityContext) is left empty here; a value you give it wins.
 hardened: false
 
 # Global configuration
@@ -60,7 +68,7 @@ secretManagement:
   externalSecrets:
     enabled: false
     apiVersion: "v1"  # Use "v1" for ESO v0.17+ (recommended), "v1beta1" for older versions
-    targetSecretName: ""  # Defaults to <release>-pipeshub-ai-secrets
+    targetSecretName: ""  # Defaults to <release fullname>-secrets
     secretStoreRef:
       name: ""
       kind: "ClusterSecretStore"  # Or "SecretStore" for namespaced
@@ -119,6 +127,14 @@ image:
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
+# An upgrade that would change the resource name prefix (fullnameOverride, nameOverride) is refused, because the stores'
+# StatefulSets and PVCs would be recreated empty under the new names. Set true for one upgrade to rename on purpose,
+# after the data is migrated or backed up. Helm template and client dry-run renders cannot see the cluster and are not
+# checked (`--dry-run=server` is). The value is stored with the release, so `helm upgrade --reuse-values` keeps it true:
+# set it back with `--set allowRename=false` on the next upgrade, or the guard stays off.
+# Only fullnameOverride and nameOverride are guarded. mongodb.fullnameOverride is not supported: the application addresses
+# MongoDB as <release>-mongodb, so renaming that subchart's resources breaks it (and orphans its data).
+allowRename: false
 
 serviceAccount:
   # Specifies whether a service account should be created
@@ -154,6 +170,19 @@ securityContext:
   capabilities:
     drop:
       - ALL
+
+# The data stores the chart runs itself (Neo4j, Qdrant, ArangoDB, etcd, and the chart-owned MongoDB and Redis of
+# mongodb.builtin / redis.builtin). With a read-only root filesystem, every path a store writes outside its data volume
+# is an emptyDir: Neo4j's conf (seeded from the image on every start), plugins, run and /tmp; Qdrant's snapshots and
+# /tmp (its start marker goes there, unless qdrant.env.QDRANT_INIT_FILE_PATH names a path under /tmp/,
+# /qdrant/storage/ or /qdrant/snapshots/; any other path is refused); ArangoDB's /tmp and Foxx apps; MongoDB's /tmp
+# (its socket) and /data/configdb.
+# Redis and etcd write only to their data volumes. readOnlyRootFilesystem unset (null) follows `hardened`; a store's
+# own securityContext.readOnlyRootFilesystem (neo4j, qdrant, arango, etcd) wins over it. The Bitnami MongoDB and Redis
+# subcharts already run read-only with their own emptyDirs (their containerSecurityContext.readOnlyRootFilesystem,
+# true by default) on either profile; this switch does not reach them.
+storeSecurity:
+  readOnlyRootFilesystem: null
 
 service:
   type: ClusterIP
@@ -239,7 +268,7 @@ kbDirectDownload:
 
 # Express `trust proxy` (TRUST_PROXY): how many proxies in front of the app
 # may set X-Forwarded-For, or a comma-separated list of their CIDRs. Empty
-# means "1" when ingress.enabled, otherwise trust no proxy. Use "2" when an L7
+# means "1" when ingress.enabled, httpRoute.trustProxy when httpRoute.enabled, otherwise trust no proxy. Use "2" when an L7
 # load balancer sits in front of the ingress controller (e.g. GCE, which adds
 # its own X-Forwarded-For entry). Never "true".
 trustProxy: ""
@@ -257,6 +286,10 @@ ingress:
   enabled: false
   className: "" # Fill
   annotations: {} # Fill
+  # true (AWS Load Balancer Controller): add healthcheck-path (the app's readiness path for this image, as the kubelet uses)
+  # and, with target-type ip, healthcheck-port 3001 to the annotations, so every target group, the connector's 8088 too, is
+  # checked against the app's own readiness on the same pod. An annotation set above wins. Empty: the controller's defaults.
+  albHealthCheck: null
   # Each path supports `path`, `pathType`, and optionally `port` (defaults to
   # 3001) and `serviceName` (defaults to the chart's rendered fullname Service).
   hosts: [] # Fill
@@ -341,9 +374,15 @@ tolerations: []
 
 affinity: {}
 
-# Prefer one app replica per node, matching this release's own pods. Ignored
-# when affinity is set.
-spreadAcrossNodes: false
+# Prefer one app replica per node, matching this release's own pods (soft: a
+# pod is never left Pending for it). On by default because an app pod starting
+# beside a serving one can take the node's CPU for about two minutes. Ignored
+# when affinity is set, and when the app pod holds a claim (a ReadWriteOnce data
+# volume, a DinD existingClaim in the app pod, or any persistentVolumeClaim in
+# volumes or extraVolumes, ReadWriteMany included: the chart cannot see that
+# claim's access mode): a replacement steered to another node could wait for a
+# disk only one node can attach.
+spreadAcrossNodes: true
 
 # Pod Disruption Budget for High Availability
 podDisruptionBudget:
@@ -373,7 +412,10 @@ networkPolicy:
   # app's internet rule and the broker's registry rule, for clusters whose pod
   # addresses are not in a private range the rules already except.
   clusterCidrs: []
-  # Where every pod may resolve names (UDP and TCP 53). With NodeLocal DNSCache
+  # The ports of that DNS egress rule, a number or a list. A network policy matches the DNS pod's own port, which is
+  # 5353 on OpenShift.
+  dnsPorts: [53]
+  # Where every pod may resolve names (UDP and TCP, dnsPorts). With NodeLocal DNSCache
   # add its link-local address, e.g. - ipBlock: {cidr: 169.254.20.10/32}.
   dns:
     - namespaceSelector:
@@ -472,8 +514,10 @@ healthCheck:
     path: null
     initialDelaySeconds: 120
     periodSeconds: 15
-    timeoutSeconds: 5
-    failureThreshold: 3
+    # A pod starting next to this one can hold its node's CPU at the limit for up to ~135 s (measured), and a restart
+    # costs the same burst again, so a starved answer must not be a restart: 10 s x 10 failures at 15 s = ~2.5 min.
+    timeoutSeconds: 10
+    failureThreshold: 10
 
 # Also holds the mirrors of pushed local repositories (/data/pipeshub/local-repos).
 # With persistence off they live in the pod's emptyDir and are lost on restart.
@@ -503,6 +547,13 @@ logging:
   nodeFiles:
     enabled: false
     path: /var/log/pipeshub/node
+  # Slow database calls: one db.query.slow log record each (docs/logging.md). Empty leaves each unset, so the code's
+  # default applies. The record names the statement by its template, never a value, unless parameters is true.
+  slowQuery:
+    ms: ""          # DB_SLOW_QUERY_MS (code default 500; 0 turns the records off)
+    level: ""       # DB_SLOW_QUERY_LEVEL: INFO or WARNING (unset: WARNING; the vector store's records INFO)
+    statement: ""   # DB_SLOW_QUERY_STATEMENT: off keeps only the statement's fingerprint
+    parameters: ""  # DB_SLOW_QUERY_PARAMETERS: true adds the bound values (the deployment's data; off by default)
 
 config:
   nodeEnv: "production"
@@ -530,6 +581,29 @@ config:
   # pod; per-process budgets divide by the count (app/utils/worker_scaling.py).
   # Blank by default, matching compose: unset means "let the service decide".
   queryUvicornWorkers: ""
+  # The five settings below are empty by default, which leaves the variable unset and the app's default in force.
+  # An extraEnv entry of the same name wins.
+  # "true" leaves other people's email addresses out of user lists and profiles (HIDE_EMAIL).
+  hideEmail: ""
+  # Data of deleted organizations (JANITOR_ORG_PURGE_DRY_RUN): "false" erases it after the waiting period,
+  # "true" only logs what would be erased. Unset leaves it to the setting stored in the app, which logs only unless
+  # someone changed it: set "true" to be sure that nothing is erased.
+  janitorOrgPurgeDryRun: ""
+  # Chat and agent turns one query worker runs at once (QUERY_MAX_TURNS_PER_WORKER; app default 40, 0 for no limit).
+  queryMaxTurnsPerWorker: ""
+  # "on" lets a search filter by whole connectors and knowledge bases instead of listing every record
+  # (SEARCH_CONTAINER_FILTER). Read the notes in backend/env.template before turning it on.
+  searchContainerFilter: ""
+  # A hosted reranking service for search, unused until an admin turns on "Rerank Search Results" in Labs
+  # (docs/ai-models.md). It receives questions and passages. Both url and model are needed.
+  reranker:
+    url: ""           # RERANKER_URL: the full rerank endpoint; http:// only for a local or private host
+    model: ""         # RERANKER_MODEL
+    wireFormat: ""    # RERANKER_WIRE_FORMAT: cohere (app default) or voyage
+    # RERANKER_API_KEY, read from a Secret you create in the release namespace. Set both or neither.
+    apiKeySecret:
+      name: ""
+      key: ""
   # Seconds a connector may show "syncing" with no progress before the app marks the run failed (and owes a resync). A
   # running sync records progress every minute, so this only catches a sync whose pod died. With more than one app pod,
   # every pod checks every 5 minutes, so the repair lands within 5 minutes after this window; values below 300 count as 300.
@@ -592,6 +666,16 @@ config:
   # "true" through extraEnv. With it on, no one connector type holds more than
   # 4 of the first 10 records of a search API result; the records it pushes
   # down come back after the first page.
+  # SEARCH_CONTAINER_FILTER is not part of this mode: searches take the
+  # record-scoped path unless it is set to "on" through extraEnv. Quote it
+  # (value: "on"): a bare on is a YAML boolean. Read at start-up, so a change
+  # needs the pods restarted. The record-scoped path keeps result ranking
+  # independent of records the user cannot open; the container filter is
+  # faster at very large scale (around 100,000 records a user can open).
+  # With OpenSearch, a record-scoped search whose scope (every record the
+  # user can open, narrowed by any sources or filters it names) lists more
+  # than 200,000 records returns no results with record_scope_too_large:
+  # narrow the search, or set it to "on".
   highAccuracyMode: false
   # Custom (non-catalog) MCP servers with the STDIO transport run the command an
   # org admin enters as a process in this pod, with the app's identity, network
@@ -624,6 +708,10 @@ config:
   # no isolation; single-tenant development clusters only, and refused unless
   # `sandboxAllowLocal` is also true.
   # Either Docker-backed mode needs a daemon or the install is refused.
+  # "off": no code execution. SANDBOX_MODE reaches the app empty, so the code
+  # tools are not offered, and no Docker daemon, docker-proxy or sandbox broker
+  # is rendered, even with sandbox.dind.enabled. For a cluster that should run
+  # no privileged container or cannot pull the sandbox image.
   # Empty follows `hardened`: "broker" when hardened, else "docker", the mode
   # the chart before the sandbox broker defaulted to.
   sandboxMode: ""
@@ -651,6 +739,16 @@ config:
   # gateway and Docker's configured upstreams are already allowed).
   sandboxEgressDnsServers: ""
   sandboxEgressNetwork: "pipeshub_sandbox_egress"
+  # Where allowlisted package installs go in docker and broker modes
+  # (SANDBOX_PIP_INDEX_URL, SANDBOX_NPM_REGISTRY), e.g. a mirror inside the
+  # cluster's network; e2b ignores both. Empty leaves the app's defaults,
+  # https://pypi.org/simple and https://registry.npmjs.org. A URL with a login
+  # in it is a secret: pass it through extraEnvFrom instead. Without a
+  # reachable index, a run that asks for a package not in the sandbox image
+  # fails with an install error and its code does not run; runs that need no
+  # new package still work with what the image already has.
+  sandboxPipIndexUrl: ""
+  sandboxNpmRegistry: ""
   # Writable-layer cap for EACH docker-mode sandbox container (default 10g;
   # 0/off disables), so one run cannot fill the daemon's storage. This is a
   # per-container limit, not an aggregate cap: many containers and image layers
@@ -973,8 +1071,11 @@ sandbox:
   # so many pods on a small daemon together can admit more runs than it fits.
   # Set maxTotal to cap each pod exactly.
   capacity:
-    # Replaces the computed cap per pod (up to 1024). Empty or 0: sized
-    # automatically (and split between pods sharing config.dockerHost).
+    # Replaces the computed cap (up to 1024). Empty or 0: sized automatically
+    # from the daemon that runs the sandboxes. With config.sandboxMode=docker
+    # it is per pod, and an empty one is split between pods sharing
+    # config.dockerHost. With the sandbox broker it is the broker's ceiling on
+    # every sandbox of its daemon, and the app pods split it (ADR-CAP-02).
     maxTotal: ""
     # The most sandboxes one org may hold at once in a pod (empty: no cap).
     maxPerOrg: ""
@@ -983,7 +1084,8 @@ sandbox:
     maxPerRequest: ""
     minTotal: ""
     # Share of the dind sidecar's memory limit sandboxes may claim. Only used
-    # with the dind sidecar, which runs nothing else.
+    # with the dind sidecar (the app pod's, or the sandbox broker's), which
+    # runs nothing else.
     memoryShare: "0.9"
     # Share of the CPUs sandboxes may claim (default 0.75).
     cpuFactor: ""
@@ -1057,6 +1159,18 @@ dockerProxyToken: ""
 secretKeyNext: ""
 secretKeyPrevious: ""
 
+# TLS to the data stores. The CA that signed the stores' server certificates, mounted read-only at
+# /etc/pipeshub/store-tls/ca.crt in every pod that connects to a store (and in the chart's own Redis and
+# MongoDB, which verify each other's replication links with it, and Qdrant, whose peers verify each other with it).
+# Required by mongodb.builtin.tls, redis.builtin.tls, neo4j.tls and qdrant.tls; for an external Redis,
+# redis.clientTls.caPath defaults to this file once it is set.
+# Clients refuse anything below TLS 1.2 and verify the server's certificate and name.
+storeTls:
+  ca:
+    secretName: ""      # a Secret holding the CA certificate (a cert-manager Certificate's Secret works)
+    configMapName: ""   # or a ConfigMap; set one of the two
+    key: ca.crt
+
 mongodb:
   # Bitnami subchart. Existing installs keep this. New AWS installs set it false
   # and use mongodb.builtin instead (official mongo image, chart-owned StatefulSet).
@@ -1076,6 +1190,18 @@ mongodb:
     # `hardened`; off keeps the chart's earlier pods, whose entrypoint starts as
     # root and drops to mongodb itself.
     nonRoot: null
+    # TLS only (requireTLS, TLS 1.2 and later). certSecretName is a kubernetes.io/tls Secret (tls.crt,
+    # tls.key) signed by the storeTls.ca CA, whose certificate names, as DNS SANs:
+    #   <release>-mongodb, <release>-mongodb.<namespace>.svc.cluster.local,
+    #   <release>-mongodb-headless, <release>-mongodb-headless.<namespace>.svc.cluster.local,
+    #   *.<release>-mongodb-headless.<namespace>.svc.cluster.local (each member)
+    # Members also present this certificate to each other as clients, so if it carries an
+    # extendedKeyUsage it must list both serverAuth and clientAuth (no extendedKeyUsage works too).
+    # Rotation: update the Secret, then restart the StatefulSet (mongod reads the file at start).
+    # The app's MONGO_URI then carries tls=true and that CA.
+    tls:
+      enabled: false
+      certSecretName: ""
     resources: {}
     nodeSelector: {}
     tolerations: []
@@ -1150,6 +1276,15 @@ redis:
       pullPolicy: IfNotPresent
     maxmemory: 2gb
     maxmemoryPolicy: noeviction
+    # TLS only on 6379 (no plaintext port; replication over TLS too; TLS 1.2 and 1.3). certSecretName is a
+    # kubernetes.io/tls Secret (tls.crt, tls.key) signed by the storeTls.ca CA, whose certificate names, as DNS SANs:
+    #   <release>-redis-master, <release>-redis-master.<namespace>.svc.cluster.local,
+    #   *.<release>-redis-replicas-headless.<namespace>.svc.cluster.local (each replica)
+    # Rotation: update the Secret, then restart the StatefulSets (redis-server reads the files at start).
+    # Every client then connects with rediss:// and verifies against that CA.
+    tls:
+      enabled: false
+      certSecretName: ""
     resources: {}
     persistence:
       size: 8Gi
@@ -1387,8 +1522,9 @@ vectorDb:
   indexingConcurrency: ""  # VECTOR_INDEXING_CONCURRENCY
   searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY
   slowCallSeconds: ""      # VECTOR_SLOW_CALL_SECONDS
-  slowSearchMs: ""         # VECTOR_SLOW_SEARCH_MS
-  slowWriteMs: ""          # VECTOR_SLOW_WRITE_MS
+  # A call at least this long writes one db.query.slow log record (docs/logging.md); 0 turns it off.
+  slowSearchMs: ""         # VECTOR_SLOW_SEARCH_MS (code default 1000)
+  slowWriteMs: ""          # VECTOR_SLOW_WRITE_MS (code default 2000)
   qdrantOversampling: ""   # QDRANT_OVERSAMPLING
   # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32; entities takes
   # the smaller of this and 8). It replaces qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections;
@@ -1564,8 +1700,13 @@ qdrant:
   # runs the -unprivileged image as uid 1000 (SEC-D-10), non-root from the start,
   # so use it on a new volume; compatibility runs it as root, as the chart's
   # earlier root-running image did, so files that image wrote stay writable.
-  # A non-empty map is yours and is used as given. For io_uring set qdrant.ioUring.localhostProfile
-  # rather than a seccompProfile here: it keeps the settings above.
+  # A non-empty podSecurityContext is yours and is used as given. On hardened, each
+  # key you set in securityContext replaces only that key of the restricted
+  # defaults (no privilege escalation, non-root, all capabilities dropped), so
+  # readOnlyRootFilesystem=false keeps the rest; runAsNonRoot is not added when
+  # this or podSecurityContext sets runAsUser: 0. On compatibility it is used as
+  # given. For io_uring set qdrant.ioUring.localhostProfile rather than a
+  # seccompProfile here: it keeps the settings above.
   podSecurityContext: {}
   securityContext: {}
   nodeSelector: {}
@@ -1578,6 +1719,21 @@ qdrant:
   # Generate once and keep it: openssl rand -hex 32. On upgrade, an empty value
   # reuses the key already stored in this release's Secret.
   apiKey: ""
+  # TLS only on REST (6333) and gRPC (6334), and between peers (6335) when replicaCount > 1; Qdrant accepts TLS 1.2
+  # and 1.3 only. certSecretName is a kubernetes.io/tls Secret (tls.crt, tls.key) signed by the storeTls.ca CA, whose
+  # certificate names, as DNS SANs:
+  #   <fullname>-qdrant, <fullname>-qdrant.<namespace>.svc.cluster.local,
+  #   *.<fullname>-qdrant-headless.<namespace>.svc.cluster.local (each peer)
+  # <fullname> is the chart's fullname: fullnameOverride when set, else <release>-<nameOverride or pipeshub-ai>, or the
+  # release name alone when it already contains that (release ci: ci-pipeshub-ai-qdrant). Truncated to 63 characters.
+  # Peers present the same certificate to each other, so with an extended key usage it needs both server auth and
+  # client auth (a cert-manager Certificate: usages server auth, client auth).
+  # Rotation: update the Secret, then restart the StatefulSet (Qdrant reads the files at start).
+  # With tls on, qdrant.env may not set QDRANT__SERVICE__ENABLE_TLS, QDRANT__TLS__* or QDRANT__CLUSTER__P2P__ENABLE_TLS.
+  # The app then connects over HTTPS and gRPC with TLS (QDRANT_TLS_ENABLED) and verifies against that CA.
+  tls:
+    enabled: false
+    certSecretName: ""
 
 # Neo4j (enabled by default). When enabled, the app uses Neo4j as the graph database (DATA_STORE=neo4j).
 # Override neo4j.auth.password in production (e.g. --set neo4j.auth.password=... or values from secret manager).
@@ -1641,6 +1797,19 @@ neo4j:
     NEO4J_dbms_cypher_min__replan__interval: "30m"
     # Transaction logs are read only to recover after a crash: keep two files, not the default of days of them.
     NEO4J_db_tx__log_rotation_retention__policy: "2 files"
+  # TLS required on Bolt (7687; TLS 1.2 and 1.3), and the plaintext HTTP connector (7474, Neo4j Browser) off: use
+  # cypher-shell or the Browser of your own over Bolt. certSecretName is a kubernetes.io/tls Secret (tls.crt, tls.key)
+  # signed by the storeTls.ca CA, whose certificate names, as DNS SANs:
+  #   <fullname>-neo4j, <fullname>-neo4j.<namespace>.svc.cluster.local,
+  #   *.<fullname>-neo4j-headless.<namespace>.svc.cluster.local (each member)
+  # <fullname> is the chart's fullname, as under qdrant.tls (release ci: ci-pipeshub-ai-neo4j).
+  # Rotation: update the Secret, then restart the StatefulSet (Neo4j reads the files at start).
+  # With tls on, neo4j.env may not set NEO4J_server_bolt_tls__level, NEO4J_dbms_ssl_policy_bolt_* or
+  # NEO4J_server_http_enabled.
+  # The app keeps its bolt:// URI and verifies the certificate and name against that CA (NEO4J_TLS_ENABLED).
+  tls:
+    enabled: false
+    certSecretName: ""
 
 # Parsing in its own pods (off by default; the chart then renders exactly as
 # without this block). When enabled, a Deployment and ClusterIP Service named
@@ -1653,6 +1822,20 @@ parsing:
   enabled: false
   replicas: 1
   port: 8092
+  # Where a record's paid model calls run. remoteLegacy (the default): in the parsing pod, as before. remotePaidCore: in
+  # the application pods' paid-call endpoint (port 8094, reached through the <fullname>-paid-calls Service), under
+  # a plan the application signs into the parse grant; a record the endpoint cannot take (no endpoints, an older
+  # application without the plan, a format that still makes its own calls) runs as before. Upgrade order: roll the
+  # application first (the endpoint and its Service selector ship in it), then set remotePaidCore. Rolling back is
+  # setting remoteLegacy; the cache keys are the same. Nothing else is accepted.
+  podMode: remoteLegacy
+  # The paid-call hop carries the parse grant, the run reference and page images across the pod network. With
+  # paidCalls.tlsSecretName set, the endpoint serves HTTPS and the parsing pods call https://<service> and check its
+  # certificate against the secret's ca.crt. The secret holds tls.crt, tls.key and ca.crt, in the release's namespace; the
+  # certificate must name the <fullname>-paid-calls Service (<name>, <name>.<namespace>.svc). Empty: plain HTTP, which is
+  # for a cluster whose pod network is already encrypted (a service mesh with mTLS, or an encrypting CNI).
+  paidCalls:
+    tlsSecretName: ""
   # Where the parsing pods reach the Node app (storage routes, configuration). Empty = this release's application
   # Service on 3001 (http://<fullname>:3001). Set it only for a Node app outside the release; the chart then adds
   # no egress rule to this release's application pods, so with networkPolicy enabled allow the address yourself in
@@ -1699,6 +1882,10 @@ parsing:
     limits:
       cpu: "4"
       memory: 8Gi
+  # The parsing Deployment's rollingUpdate ({maxSurge, maxUnavailable}). Empty, or a key left out: the top-level rollingUpdate values as given
+  # (the app's surge-first rule, pipeshub-ai.appRollout, is not applied here). A pool sized to its node group's ceiling
+  # cannot place a surge pod, so such a profile rolls parsing in place.
+  rollingUpdate: null
   # A parse in flight when a pod is stopped gets this long to finish.
   terminationGracePeriodSeconds: 120
   # How a pod hands off at shutdown, in this order. The Service keeps routing to a pod for a few seconds after it is told to
@@ -1769,7 +1956,9 @@ parsing:
 postgresExporter:
   enabled: false
   image:
-    repository: quay.io/prometheuscommunity/postgres-exporter
+    # Used when global.imageRegistry is empty.
+    registry: quay.io
+    repository: prometheuscommunity/postgres-exporter
     tag: v0.20.1
     digest: "sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e"
   dataSource: ""
@@ -1788,3 +1977,29 @@ postgresExporter:
       memory: 32Mi
     limits:
       memory: 128Mi
+
+# Gateway API routes to the app's Service, for a cluster that routes with a Gateway instead of an Ingress
+# (values-gke.yaml, values-aks.yaml). The Gateway and the HTTPRoute CRD must already exist; the chart creates neither.
+# The first person to sign up becomes the administrator, so turn it on after you have created your account.
+httpRoute:
+  enabled: false
+  # The Gateway listeners to attach to, e.g. [{name: pipeshub-gateway, sectionName: https}].
+  parentRefs: []
+  # Empty matches every host the listener accepts.
+  hostnames: []
+  # Extra hosts routed to port 8088 (connector OAuth callbacks and webhooks).
+  connectorHostnames: []
+  # Passed to the route rule as is, e.g. {request: 0s} to turn the request timeout off.
+  timeouts: {}
+  # The next two take effect only while the route is enabled, so nothing trusts or admits the Gateway before that.
+  # Used for trustProxy when that is empty: the proxies the Gateway puts in front of the app.
+  trustProxy: ""
+  # NetworkPolicy peers the Gateway's traffic comes from, admitted to the app on 3001 and 8088.
+  proxies: []
+
+# GKE Gateway policies on the app's Service (CRDs that exist only on GKE). Empty renders none.
+gke:
+  # GCPBackendPolicy spec.default, e.g. {timeoutSec: 86400}.
+  backendPolicy: {}
+  # HealthCheckPolicy spec.default. An HTTP check of the app's readiness path on port 3001 is added unless you set config.
+  healthCheckPolicy: {}

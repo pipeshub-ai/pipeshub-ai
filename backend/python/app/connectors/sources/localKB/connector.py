@@ -192,7 +192,7 @@ class KnowledgeBaseConnector(BaseConnector):
                         else:
                             # Local storage: the endpoint serves the file directly
                             # Return None to indicate we need to handle this differently in stream_record
-                            self.logger.info(f"Local storage detected for record {record.id}, will stream with auth")
+                            self.logger.debug(f"Local storage detected for record {record.id}, will stream with auth")
                             return None
                     else:
                         error_text = await response.text()
@@ -370,7 +370,7 @@ class KnowledgeBaseConnector(BaseConnector):
         """Reindex KB records by publishing them to the indexing service."""
         # Exclude folders — they can't be indexed
         file_records = [r for r in record_results if r.mime_type not in FOLDER_MIME_TYPES]
-        self.logger.info(
+        self.logger.debug(
             f"Reindexing {len(file_records)} KB records "
             f"({len(record_results) - len(file_records)} folders excluded)"
         )

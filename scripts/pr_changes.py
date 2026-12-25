@@ -213,6 +213,11 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/image_harness.py",
     f"{PYTHON}/tests/unit/connectors/api/test_router_update_config.py",
     f"{PYTHON}/tests/unit/connectors/sources/test_connector_workflow_integration.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/cases.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/conformance.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/fakes.py",
+    f"{PYTHON}/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py",
+    f"{PYTHON}/tests/unit/services/graph_db/attr_rev_writers.py",
     # The GitLab re-index migration's fakes, shared with its real-store test.
     f"{PYTHON}/tests/unit/migrations/test_gitlab_system_notes_requeue.py",
     f"{PYTHON}/tests/unit/modules/entity_resolution/conftest.py",
@@ -228,6 +233,7 @@ INTEGRATION_HELPERS = (
     # The resource governor fakes the Redis heavy hand-back suite drives (tests/integration/messaging/test_redis_heavy_handback_it.py).
     f"{PYTHON}/tests/unit/services/messaging/governor_test_helpers.py",
     f"{PYTHON}/tests/unit/services/vector_db/test_strategy_contract.py",
+    f"{PYTHON}/tests/unit/modules/record_index/conformance.py",  # the record index writers' shared cases
     f"{PYTHON}/tests/unit/web/qa/lab.py",
     f"{PYTHON}/tests/permissions/graph.py",
     f"{PYTHON}/tests/permissions/model.py",
@@ -378,8 +384,8 @@ CONNECTOR_SHARDS = {
     "connectors-2": (
         "jira", "azure_files", "smb", "outlook", "gmail_workspace", "gmail_individual", "zammad_sim",
     ),
-    "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
-    "connectors-4": ("azure_blob", "rss", "github_teams", "linear", "servicenow_sim", "gitlab_sim"),
+    "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres"),
+    "connectors-4": ("azure_blob", "rss", "github_teams", "linear", "servicenow_sim", "gitlab_sim", "salesforce"),
     "connectors-5": ("google_drive_workspace", "s3", "github_teams_sim"),
     "connectors-6": ("linear_sim", "drupal_wiki_sim", "zoom_sim", "zendesk_sim"),
 }
@@ -587,7 +593,7 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
 CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     "github_teams": ("connectors-1",),
     "gitlab": ("core",),
-    "gmail": ("connectors-3",),
+    "gmail": ("connectors-4",),
     "google_drive_workspace": ("connectors-2", "core"),
     "jira": ("connectors-1", "connectors-4", "core"),
     "minio": ("core",),

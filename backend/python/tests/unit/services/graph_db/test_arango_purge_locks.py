@@ -33,6 +33,7 @@ NOT_A_LOCK = CollectionMissing(
 def _provider(error: Exception) -> ArangoHTTPProvider:
     provider = ArangoHTTPProvider(logging.getLogger("purge-locks-test"), MagicMock())
     provider.http_client = MagicMock()
+    provider.__dict__["_deletion_log_ready"] = True
     provider.http_client.begin_transaction = AsyncMock(side_effect=error)
     provider._get_all_edge_collections = AsyncMock(return_value=["recordRelations", "belongsTo"])
     return provider
@@ -54,3 +55,43 @@ async def test_any_other_failure_is_raised_as_it_is() -> None:
         with pytest.raises(CollectionMissing) as raised:
             await call(_provider(NOT_A_LOCK))
         assert raised.value is NOT_A_LOCK
+
+
+# A record's REMOVE also writes the tombstone of its resolved values, so a concurrent write of those values meets it as a
+# write-write conflict (errorNum 1200), as a restore of the record does.
+REMOVE_CONFLICT = Exception('AQL query failed: {"code":409,"error":true,"errorMessage":"write-write conflict","errorNum":1200}')
+
+
+def _purging(monkeypatch: pytest.MonkeyPatch, removes: list[object]) -> ArangoHTTPProvider:
+    from app.services.graph_db.arango import arango_http_provider as module
+
+    provider = _provider(NOT_A_LOCK)
+    provider.http_client.begin_transaction = AsyncMock(side_effect=["t1", "t2", "t3"])
+    provider.http_client.commit_transaction = AsyncMock()
+    provider.http_client.abort_transaction = AsyncMock()
+    provider.http_client.execute_aql = AsyncMock(side_effect=removes)
+    provider.execute_query = AsyncMock(return_value=[{"record": {"_key": "r1"}, "due": True, "type_target": None}])
+    provider._delete_edges_by_node_ids = AsyncMock(return_value=(0, []))
+    provider._delete_type_docs_matching_record_keys = AsyncMock()
+    provider._trash_purge_row = AsyncMock(side_effect=lambda record, *_: {"id": record["_key"]})
+    monkeypatch.setattr(module, "deleted_record_taxonomy_refs", AsyncMock(return_value={}))
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    return provider
+
+
+async def test_a_purge_in_its_own_transaction_runs_again_after_a_write_conflict_on_the_remove(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = _purging(monkeypatch, [REMOVE_CONFLICT, [1]])
+    result = await provider.purge_trashed_records(["r1"], "org-1", 10)
+    assert result == {"purged": [{"id": "r1"}], "kept": []}
+    assert provider.http_client.begin_transaction.await_count == 2          # a fresh transaction, which reads what is due again
+    provider.http_client.abort_transaction.assert_awaited_once_with("t1")
+    provider.http_client.commit_transaction.assert_awaited_once_with("t2")
+
+
+async def test_a_purge_in_a_callers_transaction_raises_the_write_conflict_as_it_came(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = _purging(monkeypatch, [REMOVE_CONFLICT, [1]])
+    with pytest.raises(Exception) as raised:
+        await provider.purge_trashed_records(["r1"], "org-1", 10, transaction="callers")
+    assert raised.value is REMOVE_CONFLICT and provider.is_write_conflict(raised.value)
+    provider.http_client.begin_transaction.assert_not_awaited()
+    provider.http_client.abort_transaction.assert_not_awaited()             # the caller owns it, and rolls it back

@@ -61,6 +61,7 @@ from app.connectors.core.base.error.stream_errors import (
 )
 from app.connectors.core.base.sync_point.sync_point import SyncDataPointType, SyncPoint
 from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -120,6 +121,7 @@ from app.connectors.sources.atlassian.core.read_outcome import (
     StoredAccessReadError,
     is_inconclusive_status,
 )
+from app.connectors.sources.atlassian.jira.declaration import jira_declaration
 from app.connectors.sources.atlassian.jira.work_fields import (
     WORK_SYSTEM_FIELDS,
     WorkFieldIds,
@@ -1567,7 +1569,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         if deleted_issue_keys is None:
             return None
         if not deleted_issue_keys:
-            self.logger.info("ℹ️ No deleted issues found in DC audit log")
+            self.logger.debug("ℹ️ No deleted issues found in DC audit log")
             return 0
 
         deleted_count = 0
@@ -1691,7 +1693,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
     async def _handle_deleted_issue(self, issue_key: str) -> None:
         """Delete local records for one issue confirmed gone in Jira (flat)."""
         try:
-            self.logger.info(f"🗑️ Handling deletion of issue {issue_key}")
+            self.logger.debug(f"🗑️ Handling deletion of issue {issue_key}")
 
             try:
                 datasource = await self._get_fresh_datasource()
@@ -1719,7 +1721,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 )
                 return
 
-            self.logger.info(
+            self.logger.debug(
                 "✅ Found issue %s internal=%s external=%s",
                 issue_key, issue_record.id, issue_record.external_record_id,
             )
@@ -1735,7 +1737,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 # Raised so the audit checkpoint is kept and the next sync retries it.
                 raise RuntimeError(f"delete failed: {(result or {}).get('reason')}")
 
-            self.logger.info(
+            self.logger.debug(
                 "🗑️ %s issue %s (%s direct attachments and comment records)",
                 "Moved to the trash" if result.get("softDeleted") else "Deleted",
                 issue_key, max(len(result.get("deleted_records") or []) - 1, 0),
@@ -2778,7 +2780,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             record_groups.append((record_group, project_permissions))
 
             if project_permissions:
-                self.logger.info(f"🔐 Project {project_key}: {len(project_permissions)} permission grants from scheme")
+                self.logger.debug(f"🔐 Project {project_key}: {len(project_permissions)} permission grants from scheme")
 
         return record_groups, projects
 
@@ -2812,6 +2814,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._parent_levels = {}
         self._sprints_seen.clear()
 
+        self.progress.set_units("project", 0, len(projects))
         for project, _ in projects:
             try:
                 project_stats = await self._sync_project_issues(
@@ -2830,6 +2833,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 log_skipped_part(self.logger, e, f"❌ Error processing issues for project {project.short_name}: {e}")
                 continue
             finally:
+                self.progress.advance_units("project")
                 self._retry_given_up = False
             await self._sync_project_work_periods(project)
 
@@ -2921,9 +2925,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         project_last_sync_time = project_sync_data.get("last_sync_time") or global_last_sync_time if not is_new_project else None
 
         if is_new_project:
-            self.logger.info(f"🆕 New project detected: {project_key}. Fetching ALL issues (no timestamp filter).")
+            self.logger.debug(f"🆕 New project detected: {project_key}. Fetching ALL issues (no timestamp filter).")
         elif resume_from_timestamp:
-            self.logger.info(f"🔄 Starting sync for project {project_key} from timestamp {resume_from_timestamp}")
+            self.logger.debug(f"🔄 Starting sync for project {project_key} from timestamp {resume_from_timestamp}")
 
         # Per-project sync: reset Epic Link key→id cache
         self._issue_key_to_id_cache.clear()
@@ -3065,7 +3069,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     )
                 continue
 
-            self.logger.info(f"📦 Processing batch {batch_number} for project {project_key}: {batch_size} records")
+            self.logger.debug(f"📦 Processing batch {batch_number} for project {project_key}: {batch_size} records")
 
             # An issue read again may have a new level, which Jira copies onto its sub-tasks without
             # moving their `updated`, and which decides whether its stories stay filed under it. A
@@ -3175,7 +3179,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             await self._keep_stored_records(project_id, self._issues_not_written, close=self._issues_failed_to_build)
 
         if total_issues_processed == 0:
-            self.logger.info(f"ℹ️ No new/updated issues for project {project_key}")
+            self.logger.debug(f"ℹ️ No new/updated issues for project {project_key}")
         else:
             self.logger.info(f"✅ Synced {total_issues_processed} records for project {project_key}")
 
@@ -3319,7 +3323,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     if not isinstance(result, dict) or not result.get("success", False):
                         raise RuntimeError(f"could not delete the comment records of issue {ids[0]}: {result}") from e
                 self._comment_retry.discard(ids[0])
-                self.logger.info("Issue %s is no longer in Jira for this account; its comment records are removed", ids[0])
+                self.logger.debug("Issue %s is no longer in Jira for this account; its comment records are removed", ids[0])
 
         try:
             for start in range(0, len(stored), CHILD_REREAD_CHUNK):
@@ -3433,7 +3437,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         if resume_from_timestamp:
             # Use checkpoint timestamp (works for both resume and incremental sync)
             modified_after = resume_from_timestamp
-            self.logger.info(f"🔄 Starting from timestamp: {resume_from_timestamp}")
+            self.logger.debug(f"🔄 Starting from timestamp: {resume_from_timestamp}")
         elif modified_after:
             if last_sync_time:
                 modified_after = max(modified_after, last_sync_time)
@@ -3487,7 +3491,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # Build final JQL (ORDER BY required for consistent pagination)
         # Add id ASC as secondary sort for stable ordering when timestamps are equal
         jql = " AND ".join(jql_conditions) + " ORDER BY updated ASC, id ASC"
-        self.logger.info("JQL query for %s: %d characters", project_key, len(jql))
+        self.logger.debug("JQL query for %s: %d characters", project_key, len(jql))
 
         page_count = 0
         start_at = 0
@@ -3638,7 +3642,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             # Log batch summary
             issues_count = sum(1 for r, _ in batch if isinstance(r, TicketRecord))
             files_count = sum(1 for r, _ in batch if isinstance(r, FileRecord))
-            self.logger.info(
+            self.logger.debug(
                 f"📦 Batch {i + 1}: {issues_count} issues, "
                 f"{files_count} attachments ({new_in_batch} new, {len(batch) - new_in_batch} updated)"
             )
@@ -3818,17 +3822,28 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 )
                 return
             fields_list = self._safe_json_parse(response, "work field discovery")
-            if isinstance(fields_list, list):
-                self._note_work_field_ids(fields_list)
+            if isinstance(fields_list, list) and self._note_work_field_ids(fields_list):
+                # Sync and reindex both read the ids here, and a reindex can rewrite points from them: the stored
+                # declaration must name the same fields.
+                await self.publish_declaration()
         except Exception as e:
             self.logger.warning("Could not read the Jira field list; sprints and story points use the last ids read: %s", e)
 
-    def _note_work_field_ids(self, fields_list: list[Any]) -> None:
-        self._work_field_ids = work_field_ids(fields_list)
-        self.logger.info(
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return jira_declaration(self._work_field_ids)
+
+    def _note_work_field_ids(self, fields_list: list[Any]) -> bool:
+        """Keep the ids this field list names; False, keeping the last ids read, when it is malformed."""
+        ids = work_field_ids(fields_list)
+        if ids is None:
+            self.logger.warning("Jira field list malformed; sprints and story points use the last ids read")
+            return False
+        self._work_field_ids = ids
+        self.logger.debug(
             "Jira work fields: sprint %s, story points %s",
             list(self._work_field_ids.sprint) or "none", list(self._work_field_ids.story_points) or "none",
         )
+        return True
 
     def _get_issue_search_fields(self) -> list[str]:
         fields = list(ISSUE_SEARCH_FIELDS)
@@ -4038,7 +4053,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._ancestor_read_failed = False
         while frontier:
             depth += 1
-            self.logger.info("Placeholder sweep: backfilling %s ancestor stub(s)", len(frontier))
+            self.logger.debug("Placeholder sweep: backfilling %s ancestor stub(s)", len(frontier))
             issues = await self._fetch_ancestor_level(frontier)
 
             backfills: list[tuple[Record, list[Permission]]] = []
@@ -5190,7 +5205,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     )
                     self._issues_not_written.add(str(issue_id))
 
-            self.logger.info(f"📎 Returning {len(attachment_records)} attachment records for issue {issue_key}")
+            self.logger.debug(f"📎 Returning {len(attachment_records)} attachment records for issue {issue_key}")
             return attachment_records
 
         except Exception as e:
@@ -5363,7 +5378,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         ):
             fallback = self._markdown_from_raw_wiki(fields.get("description"), description_content)
         if fallback is not None:
-            self.logger.info(
+            self.logger.debug(
                 "Jira issue %s: rendered description lost text to an unknown-macro "
                 "placeholder; indexing the raw description instead",
                 resolved_issue_key or issue_id,
@@ -5443,7 +5458,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     if has_unknown_macro_placeholder(comment_html):
                         fallback = self._markdown_from_raw_wiki(comment.get("body"), comment_body)
                         if fallback is not None:
-                            self.logger.info(
+                            self.logger.debug(
                                 "Jira issue %s: rendered comment %s lost text to an unknown-macro "
                                 "placeholder; indexing the raw comment instead",
                                 resolved_issue_key or issue_id, comment_id,
@@ -5614,7 +5629,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # Save any new FileRecords
         if new_file_records:
             await self.data_entities_processor.on_new_records(new_file_records)
-            self.logger.info(f"📎 Created {len(new_file_records)} new FileRecords for attachments added after sync")
+            self.logger.debug(f"📎 Created {len(new_file_records)} new FileRecords for attachments added after sync")
 
         return attachment_children_map
 
@@ -6465,7 +6480,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             if not record_results:
                 return
 
-            self.logger.info(f"Starting reindex for {len(record_results)} Jira records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} Jira records")
             # A sync's sign-in answer does not hold here: the sign-in may have died since.
             self._viewers_sign_in, self._closed_on_kept_sign_in = None, False
 
@@ -6506,7 +6521,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             if updated_records:
                 await self._confirm_sign_in_before_write()
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
@@ -6529,7 +6544,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 if reindexable_records:
                     try:
                         await self.data_entities_processor.reindex_existing_records(reindexable_records)
-                        self.logger.info(f"Published reindex events for {len(reindexable_records)} records")
+                        self.logger.debug(f"Published reindex events for {len(reindexable_records)} records")
                     except NotImplementedError as e:
                         self.logger.warning(
                             f"Cannot reindex records - to_kafka_record not implemented: {e}"
@@ -6611,7 +6626,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Issue {issue_id} has not changed at source")
                 return None
 
-            self.logger.info(f"Issue {issue_id} has changed at source (timestamp: {record.source_updated_at if hasattr(record, 'source_updated_at') else 'N/A'} -> {current_updated_at})")
+            self.logger.debug(f"Issue {issue_id} has changed at source (timestamp: {record.source_updated_at if hasattr(record, 'source_updated_at') else 'N/A'} -> {current_updated_at})")
             # Build user lookup from emailAddress if available (for _extract_issue_data).
             # Legacy DC issues expose only ``key``/``name`` on user references (no
             # ``accountId``); ``_fetch_users`` keys ``source_user_id`` by
@@ -6666,7 +6681,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             if security is not None and security.enforce and security.knowledge == SchemeKnowledge.PRESENT and (
                 await self._null_levels_jira_left_out([issue])
             ):
-                self.logger.info(f"Issue {issue_id}: its security level could not be checked; leaving the stored record")
+                self.logger.debug(f"Issue {issue_id}: its security level could not be checked; leaving the stored record")
                 return None
             if parent_external_id:
                 # The parent's level may have changed since the last sync read it.
@@ -6770,7 +6785,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 # The level could not be read in full (a null level always can), or a holder did not
                 # resolve (application roles are read by the sync): writing would replace the stored
                 # audience with a partial one. The stored record stays as it is for the next sync.
-                self.logger.info(
+                self.logger.debug(
                     f"Issue {issue_id}: its security level cannot be applied outside a sync; "
                     "leaving the stored record for the next sync"
                 )
@@ -6858,7 +6873,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Attachment {attachment_id} has not changed at source")
                 return None
 
-            self.logger.info(f"🔄 Attachment {attachment_id} has changed at source")
+            self.logger.debug(f"🔄 Attachment {attachment_id} has changed at source")
 
             # Get attachment metadata
             filename = attachment_data.get("filename", "unknown")

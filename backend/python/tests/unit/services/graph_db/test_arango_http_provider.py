@@ -320,10 +320,11 @@ class TestTransactionManagement:
         client = connected_provider.http_client
         client.has_collection = AsyncMock(side_effect=lambda name, **_: name != "notYetCreated")
         client.begin_transaction = AsyncMock(return_value="txn-1")
+        connected_provider.__dict__["_deletion_log_ready"] = True
 
         assert await connected_provider.begin_transaction(["records"], ["records", "extraEdge"]) == "txn-1"
 
-        client.begin_transaction.assert_awaited_once_with(["records", "extraEdge"], ["records", "extraEdge"])
+        client.begin_transaction.assert_awaited_once_with(["records", "extraEdge"], ["records", "extraEdge", "deletionLog", "recordValues"])
 
     @pytest.mark.asyncio
     async def test_begin_transaction_declares_exactly_the_given_collections_when_none_are_added(self, connected_provider, monkeypatch) -> None:
@@ -338,6 +339,22 @@ class TestTransactionManagement:
 
         client.begin_transaction.assert_awaited_once_with(["a"], ["b"])
         client.has_collection.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("logged", ["records", "recordGroups", "apps"])
+    async def test_a_transaction_that_writes_a_logged_collection_declares_the_deletion_log(self, connected_provider, monkeypatch, logged) -> None:
+        """A delete in the caller's transaction writes its row there: ArangoDB refuses a write to a collection not declared."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {})
+        client = connected_provider.http_client
+        client.collection_exists = AsyncMock(return_value=True)
+        client.begin_transaction = AsyncMock(return_value="txn-1")
+
+        await connected_provider.begin_transaction([], [logged, "permission"])
+
+        client.begin_transaction.assert_awaited_once_with([], [logged, "permission", "deletionLog", "recordValues"])
+        assert client.ensure_persistent_index.await_count == 2  # the log's index and the record values' index
 
     @pytest.mark.asyncio
     async def test_begin_transaction_forgets_an_added_collection_that_was_dropped_and_begins_again(self, connected_provider, monkeypatch) -> None:
@@ -355,12 +372,13 @@ class TestTransactionManagement:
             return "txn-1"
 
         client.begin_transaction = AsyncMock(side_effect=begin)
+        connected_provider.__dict__["_deletion_log_ready"] = True
         assert await connected_provider.begin_transaction([], ["records"]) == "txn-1"  # seen
         exists["extraEdge"] = False  # dropped
 
         assert await connected_provider.begin_transaction([], ["records"]) == "txn-1"
 
-        assert client.begin_transaction.await_args.args == ([], ["records"])
+        assert client.begin_transaction.await_args.args == ([], ["records", "deletionLog", "recordValues"])
         assert client.begin_transaction.await_count == 3  # the first begin, the failed one, the retry
 
     @pytest.mark.asyncio
@@ -619,6 +637,7 @@ class TestDeleteEdgesBySourceKeys:
         assert removed == 2
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestCreateEdgesIfAbsent:
     """Create-only: an edge that is already there is left as it is."""
 
@@ -2960,6 +2979,7 @@ class TestOrganizationExists:
 
 class TestGetFailedRecordsByOrg:
     pass
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestUpdateEdge:
     @pytest.mark.asyncio
     @pytest.mark.asyncio
@@ -3314,6 +3334,9 @@ class TestReindexRecordGroupRecords:
 
     @pytest.mark.asyncio
     async def test_no_connector_info(self, connected_provider):
+        # A caller who may open it: only they are told its state.
+        connected_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "u1"})
+        connected_provider.check_access = AsyncMock(side_effect=_grant_asked)
         with patch.object(
             connected_provider, "get_document",
             new_callable=AsyncMock,
@@ -3366,7 +3389,7 @@ class TestReindexRecordGroupRecords:
                 "rg1", 1, "u1", "org1"
             )
             assert result["success"] is False
-            assert result["code"] == 403
+            assert result["code"] == 404
 
     @pytest.mark.asyncio
     @pytest.mark.asyncio
@@ -3768,7 +3791,7 @@ class TestBatchUpsertRecordsError:
         record.to_arango_record.return_value = {"id": "r1"}
 
         with patch.object(
-            connected_provider, "batch_upsert_nodes",
+            connected_provider, "_upsert_nodes",
             new_callable=AsyncMock, side_effect=Exception("fail")
         ):
             with pytest.raises(Exception):
@@ -4134,6 +4157,7 @@ class TestGetUserKbPermission:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestRemoveUserAccessToRecord:
     @pytest.mark.asyncio
     async def test_record_not_found(self, connected_provider):
@@ -4906,19 +4930,27 @@ class TestReindexSingleRecord:
 
     @pytest.mark.asyncio
     async def test_deleted_record(self, connected_provider):
+        # A caller who may open it: only they are told its state.
+        connected_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "u1"})
+        connected_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        connected_provider.get_user_kb_permission = AsyncMock(return_value="READER")
         with patch.object(
             connected_provider, "get_document",
             new_callable=AsyncMock,
-            return_value={"id": "r1", "isDeleted": True}
+            return_value={"id": "r1", "origin": "UPLOAD", "isDeleted": True}
         ):
             result = await connected_provider.reindex_single_record("r1", "u1", "org1")
             assert result["success"] is False
             assert result["code"] == 400
+            assert result["reason"] == "Cannot reindex deleted record"
 
     @pytest.mark.asyncio
     async def test_code_repo_record_requires_connector_sync(
         self, connected_provider
     ) -> None:
+        # A caller who may open it: only they are told its state.
+        connected_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "u1"})
+        connected_provider.check_access = AsyncMock(side_effect=_grant_asked)
         with patch.object(
             connected_provider,
             "get_document",
@@ -4955,6 +4987,8 @@ class TestReindexSingleRecord:
 
     @pytest.mark.asyncio
     async def test_unsupported_origin(self, connected_provider):
+        # A caller who may open it: only they are told its state.
+        connected_provider.check_access = AsyncMock(side_effect=_grant_asked)
         with patch.object(
             connected_provider, "get_document",
             new_callable=AsyncMock,
@@ -7733,7 +7767,7 @@ class TestBatchUpsertRecords:
         record.to_arango_record.return_value = {"_key": "rec1"}
 
         with patch.object(
-            connected_provider, "batch_upsert_nodes",
+            connected_provider, "_upsert_nodes",
             new_callable=AsyncMock, side_effect=Exception("db fail")
         ):
             with pytest.raises(Exception, match="db fail"):
@@ -9594,6 +9628,7 @@ class TestGetAppRoleByExternalIdProvider2:
         assert result is None
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestRemoveUserAccessToRecordProvider:
     @pytest.mark.asyncio
     @pytest.mark.asyncio
@@ -10084,18 +10119,17 @@ class TestRemoveKbPermission:
             result = await connected_provider.remove_kb_permission(
                 "kb1", ["u1"], []
             )
-            assert result is False
+            assert result is True  # another request removed it first
 
     @pytest.mark.asyncio
-    async def test_exception_returns_false(self, connected_provider):
+    async def test_exception_raises(self, connected_provider):
         with patch.object(
             connected_provider, "execute_query",
             new_callable=AsyncMock, side_effect=Exception("fail")
         ):
-            result = await connected_provider.remove_kb_permission(
-                "kb1", ["u1"], []
-            )
-            assert result is False
+            # The grant lock's own transaction ends with the error, so a conflict begins again.
+            with pytest.raises(Exception, match="fail"):
+                await connected_provider.remove_kb_permission("kb1", ["u1"], [])
 
 
 # ---------------------------------------------------------------------------
@@ -10151,6 +10185,7 @@ class TestGetKbPermissions:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestUpdateKbPermission:
     @pytest.mark.asyncio
     @pytest.mark.asyncio
@@ -10183,7 +10218,8 @@ class TestUpdateKbPermission:
         )
         assert result["success"] is True
         query, = connected_provider.http_client.execute_aql.await_args.args[:1]
-        bind = connected_provider.http_client.execute_aql.await_args.kwargs["bind_vars"]
+        call = connected_provider.http_client.execute_aql.await_args
+        bind = call.kwargs.get("bind_vars") or call.args[1]
         assert "requester" not in query and "requester_id" not in bind
 
     @pytest.mark.asyncio
@@ -10203,6 +10239,20 @@ class TestUpdateKbPermission:
         )
         assert result["success"] is False
         assert result["code"] == 500
+
+
+async def test_a_role_change_reads_the_collection_in_another_statement_than_its_lock(connected_provider) -> None:
+    """AQL refuses a read of ``apps`` after a write to it in one statement, and the lock writes the collection's document."""
+    aql = connected_provider.http_client.execute_aql
+    aql.side_effect = lambda query, *_a, **_k: (
+        [{"rows": [], "locked": []}] if "REPLACE d WITH" in query else [{"current_permissions": [], "updated_permissions": []}]
+    )
+    result = await connected_provider.update_kb_permission("kb1", "u1", ["u2"], [], "WRITER", transaction="t1")
+    assert result["success"] is True
+    lock, change = (call.args[0] for call in aql.await_args_list)
+    assert "REPLACE d WITH" in lock and "DOCUMENT(CONCAT('apps/', @kb_id))" not in lock
+    assert "DOCUMENT(CONCAT('apps/', @kb_id))" in change and "REPLACE d WITH" not in change
+    assert [call.kwargs["txn_id"] for call in aql.await_args_list] == ["t1", "t1"]
 
 
 # ---------------------------------------------------------------------------
@@ -11932,13 +11982,13 @@ class TestRemoveKbPermissionExtended:
     async def test_no_results(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=[])
         result = await connected_provider.remove_kb_permission("kb1", ["u1"], [])
-        assert result is False
+        assert result is True
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         connected_provider.execute_query = AsyncMock(side_effect=Exception("fail"))
-        result = await connected_provider.remove_kb_permission("kb1", ["u1"], [])
-        assert result is False
+        with pytest.raises(Exception, match="fail"):
+            await connected_provider.remove_kb_permission("kb1", ["u1"], [])
 
 
 # ---------------------------------------------------------------------------
@@ -11976,6 +12026,7 @@ class TestGetKbPermissionsExtended:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestUpdateKbPermissionExtended:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
@@ -16219,6 +16270,9 @@ class TestReindexRecordGroupRecordsFullCoverage:
 
     @pytest.mark.asyncio
     async def test_no_connector_id(self, connected_provider_fullcov):
+        # A caller who may open it: only they are told its state.
+        connected_provider_fullcov.get_user_by_user_id = AsyncMock(return_value={"_key": "u1"})
+        connected_provider_fullcov.check_access = AsyncMock(side_effect=_grant_asked)
         connected_provider_fullcov.get_document = AsyncMock(return_value={"id": "rg1"})
         result = await connected_provider_fullcov.reindex_record_group_records("rg1", 0, "u1", "org1")
         assert result["success"] is False
@@ -16245,7 +16299,7 @@ class TestReindexRecordGroupRecordsFullCoverage:
         connected_provider_fullcov.check_access = AsyncMock(return_value=AccessCheck())
         result = await connected_provider_fullcov.reindex_record_group_records("rg1", 0, "u1", "org1")
         assert result["success"] is False
-        assert result["code"] == 403
+        assert result["code"] == 404
 
     @pytest.mark.asyncio
     async def test_negative_depth(self, connected_provider_fullcov):
@@ -16641,10 +16695,15 @@ class TestReindexSingleRecordFullCoverage:
 
     @pytest.mark.asyncio
     async def test_deleted_record(self, connected_provider_fullcov):
-        connected_provider_fullcov.get_document = AsyncMock(return_value={"isDeleted": True})
+        # A caller who may open it: only they are told its state.
+        connected_provider_fullcov.get_user_by_user_id = AsyncMock(return_value={"_key": "u1"})
+        connected_provider_fullcov._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        connected_provider_fullcov.get_user_kb_permission = AsyncMock(return_value="READER")
+        connected_provider_fullcov.get_document = AsyncMock(return_value={"origin": "UPLOAD", "isDeleted": True})
         result = await connected_provider_fullcov.reindex_single_record("r1", "u1", "org1")
         assert result["success"] is False
         assert result["code"] == 400
+        assert result["reason"] == "Cannot reindex deleted record"
 
     @pytest.mark.asyncio
     async def test_user_not_found(self, connected_provider_fullcov):
@@ -16656,6 +16715,8 @@ class TestReindexSingleRecordFullCoverage:
 
     @pytest.mark.asyncio
     async def test_unsupported_origin(self, connected_provider_fullcov):
+        # A caller who may open it: only they are told its state.
+        connected_provider_fullcov.check_access = AsyncMock(side_effect=_grant_asked)
         connected_provider_fullcov.get_document = AsyncMock(return_value={"origin": "UNKNOWN", "connectorName": "X"})
         connected_provider_fullcov.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1"})
         result = await connected_provider_fullcov.reindex_single_record("r1", "u1", "org1")
@@ -19327,7 +19388,7 @@ class TestGetConnectorStatsKB:
         assert "doc.isDeleted != true" in query
         for dropped in ("orgId", "origin"):
             assert dropped not in query
-        assert set(bind_vars) == {"app_handle", "folder_mime_types", "@belongs_to", "@stage_states"}
+        assert set(bind_vars) == {"app_handle", "folder_mime_types", "reasoned_statuses", "@belongs_to", "@stage_states"}
         assert bind_vars["app_handle"] == f"{CollectionNames.APPS.value}/kb1"
         for name in bind_vars:
             assert "@" + name in query
@@ -19343,9 +19404,10 @@ class TestGetConnectorStatsKB:
         query, bind_vars = call_args[0][0], call_args[1]["bind_vars"]
         assert "DOCUMENT(" not in query and "@@stage_states" not in query
         assert "LET entitiesStatus = null" in query
-        assert set(bind_vars) == {"app_handle", "folder_mime_types", "@belongs_to"}
+        assert set(bind_vars) == {"app_handle", "folder_mime_types", "reasoned_statuses", "@belongs_to"}
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestArangoPersonMigrationAndReaper:
     """Arango twins of the Phase 5/6 invariants. Asserted against the same rules as the
     Neo4j side so the two backends cannot drift apart."""

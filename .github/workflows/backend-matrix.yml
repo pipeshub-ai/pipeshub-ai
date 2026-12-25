@@ -49,6 +49,13 @@ on:
       - 'backend/python/app/services/messaging/**'
       - 'backend/python/app/services/vector_db/**'
       - 'backend/python/app/services/graph_db/**'
+      # The age check of a consumed message (tests/integration/messaging/test_stage_consumer_it.py).
+      - 'backend/python/app/core/envelope.py'
+      # What a code edge build reads of its repository (tests/integration/graph_db/test_repository_reads_real_backends.py).
+      - 'backend/python/app/modules/code_graph/edge_builder.py'
+      - 'backend/python/app/modules/code_graph/edge_build_trigger.py'
+      # Memory's chat nodes in its own graph collection (tests/integration/graph_db/*memory_chat_nodes*).
+      - 'backend/python/app/harness/memory_graph.py'
       # The graph call metrics every graph client reports to (tests/integration/graph_db/test_graph_call_metrics_real_backends.py).
       - 'backend/python/app/utils/graph_call_metrics.py'
       - 'backend/python/app/utils/indexing_timing.py'
@@ -75,6 +82,10 @@ on:
       - 'backend/python/app/config/**'
       - 'backend/python/app/connectors/core/base/data_processor/**'
       - 'backend/python/app/connectors/core/base/data_store/**'
+      # The token refresh switch-off, the scan that finishes it and the toggle route: their twins on each graph store
+      # (tests/integration/graph_db/test_connector_off_twin_real_backends.py).
+      - 'backend/python/app/connectors/core/base/token_service/**'
+      - 'backend/python/app/connectors/api/router.py'
       - 'backend/python/app/modules/transformers/**'
       # Every model call the indexing path makes resolves the AI mode first (test_multimodal_indexing.py runs it).
       - 'backend/python/app/ai_mode/**'
@@ -106,6 +117,8 @@ on:
       # graph_db/test_unindexed_people_real_backends.py: the turn's people gate on records not indexed yet.
       - 'backend/python/app/agents/actions/knowledge_graph/ops/turn_people.py'
       - 'backend/python/app/modules/named_entities/**'
+      # The attribute catalog, claims and values the record index's real-store tests read and write through.
+      - 'backend/python/app/modules/attributes/**'
       # Skills: graph_db/test_skill_create_no_overwrite_* and test_skills_rest_* drive the skill store and its routes.
       - 'backend/python/app/agents/agent_loop/skills/**'
       - 'backend/python/app/agent_loop_lib/modules/providers/skills/**'
@@ -114,6 +127,7 @@ on:
       - 'backend/python/app/connectors/sources/linear/**'
       - 'backend/python/app/sources/client/linear/**'
       - 'backend/python/app/sources/external/linear/**'
+      - 'backend/python/app/connectors/sources/drupal_wiki/**'
       - 'backend/python/app/connectors/sources/atlassian/jira_data_center/connector.py'
       - 'backend/python/app/indexing_main.py'
       # The local repository browse migration graph_db/test_local_repo_browse_real_backends.py runs on each store.
@@ -128,6 +142,13 @@ on:
       - 'backend/python/tests/integration/messaging/**'
       - 'backend/python/tests/integration/paid_results/**'
       - 'backend/python/tests/integration/vector_db/**'
+      # The record index's document v2 writers (the OpenSearch vector leg runs its file) and the cases they share
+      - 'backend/python/tests/integration/record_index/**'
+      - 'backend/python/tests/unit/modules/record_index/conformance.py'
+      # the memory index (MEM-V2 V1.3): its scenarios run on each vector store in tests/integration/vector_db
+      - 'backend/python/app/modules/memory_index/**'
+      - 'backend/python/tests/support/memory_index_contract.py'
+      - 'backend/python/tests/support/memory_authority.py'
       # test_people_lookup_real_backends.py (GET /search/people on Neo4j and ArangoDB)
       - 'backend/python/tests/integration/graph_db/people_lookup_support.py'
       - 'backend/python/tests/integration/graph_db/test_people_lookup_real_backends.py'
@@ -265,6 +286,11 @@ on:
       - 'backend/python/tests/unit/connectors/sources/localKB/push/fake_storage.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/image_harness.py'
       - 'backend/python/tests/unit/connectors/sources/test_connector_workflow_integration.py'
+      - 'backend/python/tests/unit/connectors/attributes/cases.py'
+      - 'backend/python/tests/unit/connectors/attributes/conformance.py'
+      - 'backend/python/tests/unit/connectors/attributes/fakes.py'
+      - 'backend/python/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py'
+      - 'backend/python/tests/unit/services/graph_db/attr_rev_writers.py'
       - 'backend/python/tests/unit/migrations/test_gitlab_system_notes_requeue.py'
       - 'backend/python/tests/unit/modules/entity_resolution/conftest.py'
       - 'backend/python/tests/unit/modules/indexing/test_entity_index_rebuild.py'
@@ -422,7 +448,7 @@ jobs:
             backend: opensearch
             compose: integration/docker-compose.integration.vector-db.yml
             services: opensearch-vector-it
-            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py
+            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py tests/integration/record_index/test_opensearch_record_index_v2.py
             select: opensearch
           - suite: vector
             backend: redis

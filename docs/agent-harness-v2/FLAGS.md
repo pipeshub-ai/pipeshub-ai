@@ -39,15 +39,17 @@ durable engine runs cover coding-agent work.
 "Durable path for the org" means: `REPLICA_SET_AVAILABLE`, `AGENT_HARNESS_RELAY_ENABLED` and
 `AGENT_HARNESS_WORKER_ENABLED` all `true` and a durable journal (a replica set, not standalone or PSA), the
 org's Labs flag `ENABLE_AGENT_HARNESS` ("Agent harness") on, the operator's env kill switch `AGENT_HARNESS_KILL_SWITCH` off, and the
-chat's model family allowed. All of these hold at defaults on Compose, and on Helm with `values-cloud.yaml`,
-`values-eks.yaml` or `values-local.yaml`. They do not hold on Helm's own `values.yaml`: its MongoDB is two data
-members and an arbiter, the journal probe answers `arbiter`, and durable chat stays off there (chat runs on today's
-loop). A request whose chat mode the durable loop does not run (`planExecute`, Universal Agent Mode, project chats)
+chat's model family allowed. The Labs flag is off until an org admin turns it on. All the others hold at defaults on
+Compose, and on Helm with `values-cloud.yaml`,
+`values-eks.yaml`, `values-aks.yaml`, `values-gke.yaml`, `values-k3s.yaml` or `values-local.yaml`. They do not hold on
+Helm's own `values.yaml`, nor with `values-openshift.yaml`, which keeps its MongoDB: two data members and an arbiter,
+so the journal probe answers `arbiter` and durable chat stays off there (chat runs on today's loop). A request whose chat mode the durable loop does not run (`planExecute`, Universal Agent Mode, project chats)
 stays on legacy.
 
 **Where the journal is durable.** What Node's startup probe (`probeJournalDurability`) answers on the MongoDB each
 shipped file deploys; C-16 FM-10 runs the probe on each and fails when this table, `flags.json` or the files differ.
-Anything but `majority` keeps durable chat off, and `GET /api/v1/health` says why in `agentHarness.detail`.
+Anything but `majority` keeps durable chat off, whatever the Labs flag says; "on" in the table means that an org with
+the Labs flag gets it. When the journal keeps it off, `GET /api/v1/health` says why in `agentHarness.detail`.
 
 | Deployment | Journal probe | Durable chat |
 |---|---|---|
@@ -57,6 +59,10 @@ Anything but `majority` keeps durable chat off, and `GET /api/v1/health` says wh
 | Helm, `values-cloud.yaml` | `majority` | on |
 | Helm, `values-eks.yaml` | `majority` | on |
 | Helm, `values-eks.yaml` + `values-eks-single-az.yaml` | `majority` | on |
+| Helm, `values-aks.yaml` | `majority` | on |
+| Helm, `values-gke.yaml` | `majority` | on |
+| Helm, `values-k3s.yaml` | `majority` | on |
+| Helm, `values-openshift.yaml` | `arbiter` | off |
 
 Helm's own `values.yaml` keeps its arbiter for now (STATUS: deferred Helm items); install with one of the other
 presets, or set `mongodb.replicaCount=3` and `mongodb.arbiter.enabled=false`, for durable chat.
@@ -164,7 +170,7 @@ flight ended: with them off, a run still queued is never claimed and fails at it
 | Ask before writes in durable runs | `/services/agentHarness/approvals` = `{"default": {"writes": "ask"}}`, set by the operator in the configuration store |
 | Scheduled and triggered agent runs | Durable chat on for the org, then Labs → "Scheduled and Triggered Agent Runs (Experimental)"; users create schedules with `POST /api/v1/agent-harness/schedules` |
 | Knowledge publications (D21) | Labs → "Knowledge Publications (Experimental)"; an owner of a knowledge base or record group (or an org admin) publishes it with `POST /api/v1/agent-harness/publications` and revokes with `DELETE /api/v1/agent-harness/publications/{publicationId}` |
-| Governed memory (P7.3) | `/services/agentHarness/memory` = `{"orgs": {"<orgId>": {"mode": "user", "review": "auto"}}}`, set by an org admin (`PUT /api/v1/agent-harness/admin/memory-policy`); `agent` also lets agents keep memories, which an admin reviews |
+| Governed memory (P7.3) | nothing: with no policy source bound, every org runs under PERSONAL_MEMORY (user, auto): each person's own memories, a first-party turn's kept at once and anything else waiting on their Memories page, where each person can also turn their own memory off. A policy source an edition binds (`AGENT_HARNESS_MEMORY_SETTINGS`) decides per org instead; `agent` mode and `review: always` exist only through such a binding |
 | STDIO MCP servers in sandboxes (D23) | `MCP_STDIO_RUNNERS=true` on the query service and the worker, with the sandbox broker running (`SANDBOX_MODE=broker`); the runner image (`MCP_RUNNER_IMAGE`, default the sandbox image) must hold each server's program; an instance reaches only the hosts it declares (a catalog entry's, or a custom server's "Hosts it reaches" at setup), through the egress proxy |
 | The MCP hub (P2.8): cached tool lists, pooled sessions, the description scanner's hold on flagged tools, pinned URLs (approved tools only where an edition requires an admin's approval, D-MCP-5) | for harness runs, on wherever the harness is (`MCP_HUB` unset follows `AGENT_HARNESS_WORKER_ENABLED`; D-MCP-1; the classic agent chat, builder and agent save keep x4's behaviour), or for every surface `MCP_HUB=true` on the query service, the worker and the connectors service; instances that predate the default are baselined once (their current tools approved, except those the description scanner flags); where an edition requires it (D-MCP-5; never in OSS), an admin approves each MCP instance's tools (`GET`/`PUT /api/v1/mcp-servers/instances/{instanceId}/manifest`): until then its tools are not registered (`mcp_tool_unapproved`) |
 | HTTPS from MCP runners to their listed hosts (P5.4b) | `docker compose … -f docker-compose.egress-tunnels.yml` (sets `EGRESS_CONNECT_TUNNELS=true` on the egress proxy and the PipesHub service, and gives the proxy a network off the host; it is also the sign-in add-on people's own Claude accounts need); list `host:443` among the hosts the instance declares. The proxy cannot see inside a tunnel: anything sent through a tunnel to an allowed host leaves unread; it checks only the `CONNECT` line, the allowlist and the resolved address |
@@ -219,8 +225,8 @@ startup with an error naming the flag (`InvalidEnvFlag`). C-16 fails on a read t
 | `MCP_ALLOW_CUSTOM_STDIO` | env | deployment | `false` | operator (the query service's, the durable worker's and the connectors service's environment; Compose .env, Helm config.mcpAllowCustomStdio) | custom (non-catalog) STDIO MCP servers (#3887): on, an admin-entered command runs inside the app container with its privileges; off, creating, updating or launching one is refused custom_stdio_disabled; catalog and remote (HTTP) servers are unaffected | Compose: `false`; Helm `config.mcpAllowCustomStdio: false`; env templates: commented out |
 | `PIPESHUB_ENABLE_SKILLS` | env | deployment | `true` | operator (the query service's and the durable worker's environment) | the skills subsystem on both loops (the skill tools, preloading, learning, builtin seeding), under the org's Labs ENABLE_SKILLS; off, no run gets skills whatever the org set | not set anywhere |
 | `PIPESHUB_ENABLE_CODE_EXECUTION` | env | deployment | `true` | operator (the query service's and the durable worker's environment) | the code-execution tools (run_code and the legacy coding and database sandboxes) on both loops; a request's enable_code_execution overrides it; an override that cannot be read turns code execution off (fail closed) | not set anywhere |
-| `PIPESHUB_SKILLS_AUTO_APPROVE` | env | deployment | `false` | operator (the query service's and the durable worker's environment) | learning-loop skill candidates approved without review when PIPESHUB_SKILLS_WRITE_APPROVAL is off; with write approval on (the default) every candidate waits for an org admin | not set anywhere |
-| `PIPESHUB_SKILLS_WRITE_APPROVAL` | env | deployment | `true` | operator (the query service's and the durable worker's environment) | learning-loop skill candidates wait for review (approve or reject: org admins only since CPS); off, PIPESHUB_SKILLS_AUTO_APPROVE decides | not set anywhere |
+| `PIPESHUB_SKILLS_AUTO_APPROVE` | env | deployment | `false` | operator (the query service's and the durable worker's environment) | nothing: ignored, every learning-loop skill candidate waits for review (approve or reject: the person it was learned for or an org admin) whatever its value; set to true it logs skills.auto_approve_ignored once | not set anywhere |
+| `PIPESHUB_SKILLS_WRITE_APPROVAL` | env | deployment | `true` | operator (the query service's and the durable worker's environment) | nothing: ignored, every learning-loop skill candidate waits for review (approve or reject: the person it was learned for or an org admin) whatever its value | not set anywhere |
 | `PIPESHUB_SKILLS_LEARNING_ENABLED` | env | deployment | `false` | operator (the query service's and the durable worker's environment) | the skill-learning loop: after a run, a skill writer proposes candidates from it (both loops); off, no candidate is learned | not set anywhere |
 | `PIPESHUB_AGENT_TRANSPORT` | env | deployment | `langchain` | operator (the query service's and the durable worker's environment; Compose .env, Helm config.agentTransport, install.sh) | the model transport of the agent loop: langchain, or direct (the provider SDK transports; azure_direct is a deprecated alias); store false on the shared Responses transport (A-28) applies under direct | Compose, deployment env template, install.sh: `langchain`; Helm `config.agentTransport: langchain` |
 | `ENABLE_AGENT_HARNESS` | labs | org | `false` | org admin (Labs: POST /api/v1/configurationManager/platform/settings, config:write + admin) | durable runs for the org (HarnessRollout); off by default since BETA (2026-11-20; on by default from DUR3 until then); the effective-flags route reports the rollout decision under this key. The off switch is AGENT_HARNESS_KILL_SWITCH | — |
@@ -237,10 +243,10 @@ startup with an error naming the flag (`InvalidEnvFlag`). C-16 fails on a read t
 | `KNOWLEDGE_GRAPH_RECORD_QUERY` | labs | org | `false` | org admin (Labs) | find_records (exact filters, totals and groups over records) in place of the listing tools, where the graph store serves it; a pin holds it as rollout.KNOWLEDGE_GRAPH_RECORD_QUERY | — |
 | `agentHarness.modelFamilies` | config | org | `unset` | org admin (POST /api/v1/configurationManager/platform/settings) | which models' runs the harness admits (HarnessRollout) | — |
 | `/services/agentHarness/approvals` | config | deployment | `unset` | operator (the configuration store): the deployment-wide default and agents[agentKey] (one agent's rule in every org) | whether a durable run's write and execute tools wait for an approval | — |
-| `/services/agentHarness/memory` | config | org | `unset` | org admin (PUT /api/v1/agent-harness/admin/memory-policy, config:write + admin; P7.3) | governed memory: whether durable runs are given the user's (and, under agent, the agent's) memories and may propose new ones, and whether kept memories wait for review | — |
+| `/services/agentHarness/memory` | config | org | `unset` | a memory policy source an edition binds (AGENT_HARNESS_MEMORY_SETTINGS); unbound, every org runs under PERSONAL_MEMORY (user, auto) and nothing writes the document (P7.3) | governed memory: whether durable runs are given the user's (and, under agent, the agent's) memories and may propose new ones, and whether kept memories wait for review | — |
 | `/services/agentHarness/engineProfiles` | config | org | `unset` | nothing in this build writes it | an org's engine ceiling (allowed engines, limits) where one is set; unset: every released engine with the release's limits | — |
 | `/services/agentHarness/modelAccess` | config | org | `unset` | nothing in this build writes it | an org's narrowing of the signed vendor rules for engine runs' model access (A1) where one is set; unset: every signed vendor row on, consumer plans off | — |
-| `/services/agentHarness/sessionRetention` | config | org | `unset` | org admin (PUT /api/v1/agent-harness/admin/session-retention, config:write + admin) | automatic erasure of conversations idle longer than the period | — |
+| `/services/agentHarness/sessionRetention` | config | org | `unset` | a retention source an edition binds (AGENT_HARNESS_SESSION_RETENTION); unbound, no org sets a period (NO_RETENTION) and nothing writes the document | automatic erasure of conversations idle longer than the period | — |
 | `/services/agentHarness/repositoryCache` | config | deployment | `unset` | the harness worker (app.harness.repositories.CacheStatusPublisher, on change or at most once a minute) | WP-63: the git hosts screen's cache line and its low-disk warning (`context.deployment.cache`); a status, not a setting: the worker's own disk guard refuses new fetches below 10% free | — |
 | `engineProfile` | config | agent | `unset` | agent author (POST /api/v1/agents/create, PUT /api/v1/agents/{agentKey}; parsed and checked under the org ceiling on write, a widening refused ENGINE_PROFILE_WIDENING) | whether an agent's durable runs use an engine | — |
 | `chatMode` | request | request | `auto` | the user, per request | which requests of a durable org run durably; deep runs its sub-agents as durable child runs | — |
@@ -248,8 +254,8 @@ startup with an error naming the flag (`InvalidEnvFlag`). C-16 fails on a read t
 | `PIPESHUB_AGENT_TRANSPORT` | env | deployment | `langchain` | operator (the query service's environment; install.sh and the deployment env template write it) | how the legacy agent loop calls models: langchain (the LangChain chat models) or direct (the SDK transports, chosen per request) | Compose: `langchain`; deployment env.template: `langchain`; install.sh: `langchain`; Helm: `config.agentTransport="langchain"` |
 | `PIPESHUB_ENABLE_SKILLS` | env | deployment | `true` | operator (the query service's environment) | skills on the legacy agent loop, the deployment layer under the Labs flag ENABLE_SKILLS: both must be on | not set anywhere |
 | `PIPESHUB_ENABLE_CODE_EXECUTION` | env | deployment | `true` | operator (the query service's environment); a request may override it | the code execution tool on the legacy agent loop | not set anywhere |
-| `PIPESHUB_SKILLS_AUTO_APPROVE` | env | deployment | `false` | operator (the query service's environment) | skill candidates the agent proposes are published without review (skills manager, legacy agent loop) | not set anywhere |
-| `PIPESHUB_SKILLS_WRITE_APPROVAL` | env | deployment | `true` | operator (the query service's environment) | the agent's skill writes wait for a person's approval (skills manager, legacy agent loop) | not set anywhere |
+| `PIPESHUB_SKILLS_AUTO_APPROVE` | env | deployment | `false` | operator (the query service's environment) | nothing: ignored; skill candidates the agent proposes always wait for review (skills manager, legacy agent loop) | not set anywhere |
+| `PIPESHUB_SKILLS_WRITE_APPROVAL` | env | deployment | `true` | operator (the query service's environment) | nothing: ignored; skill candidates the agent proposes always wait for review (skills manager, legacy agent loop) | not set anywhere |
 | `PIPESHUB_SKILLS_LEARNING_ENABLED` | env | deployment | `false` | operator (the query service's environment) | the agent may propose new skills from what it learned in a conversation (skills manager, legacy agent loop) | not set anywhere |
 
 ## Features and what they need
@@ -300,7 +306,7 @@ Durable runs are given the facts and preferences their actor (or agent) kept, la
 | Needs | On when | Otherwise | Reason |
 |---|---|---|---|
 | feature `durable_chat` | true | absent | the legacy route has no memory |
-| flag `/services/agentHarness/memory` | mode user or agent for the org | absent | absent: off (today's behaviour); malformed: off; unreadable (the store cannot be read): memory is unavailable for the run, never off: the run is pinned `unavailable` and says so, and nothing settles until it can be read |
+| flag `/services/agentHarness/memory` | mode user or agent for the org | absent | unbound: every org runs under PERSONAL_MEMORY (user, auto); a bound source that is absent or malformed for the org: off; unreadable (the store cannot be read): memory is unavailable for the run, never off: the run is pinned `unavailable` and says so, and nothing settles until it can be read |
 | condition `worker_feature_governed_memory` | true | waits | a run whose spec pins memory is routed only to workers advertising governed_memory |
 
 ### `collaborator_turns`
@@ -501,6 +507,25 @@ Conversations deleted **before** the upgrade are not touched until an operator r
 
 ## Release notes
 
+- **Learned skills always wait for review.** `PIPESHUB_SKILLS_AUTO_APPROVE` and `PIPESHUB_SKILLS_WRITE_APPROVAL`
+  now gate nothing: every skill the agent learns from a conversation waits for review, whatever either says. A
+  deployment that set auto-approve to `true` with write approval off used to publish learned skills without review;
+  from this release they wait instead. Remove both flags from your environment. With auto-approve still set to
+  `true`, the query service or durable worker logs `skills.auto_approve_ignored` once per process, the first time it
+  builds a skill manager (a run or a skills page), not at start-up.
+  - **The review queue** is "Pending skill candidates" on Workspace > Skills > Personal
+    (`GET /api/v1/skills/candidates/pending`). The person a skill was learned for decides their own; an org admin
+    sees and decides every one. Until someone approves it, a candidate is used by no run, and learning keeps
+    proposing new ones.
+  - **Skills already published without review stay published.** The upgrade changes none of them. They are the
+    skills with `source=agent_created` and no `approvedBy`. An org admin finds every learned skill with
+    `GET /api/v1/skills/admin/skills?source=agent_created`; that list does not say which were approved, so review
+    all of them and disable or delete any you do not want. Each person sees `approvedBy` on their own, in
+    `GET /api/v1/skills?source=agent_created`.
+  - **Candidates queued before agent harness v2** were stored without their conversation, so deleting that
+    conversation does not erase them. They stay in the review queue (only an org admin sees them, since they name no
+    learner) until someone rejects them, and the organisation's erasure removes them.
+  - The developer CLI's `AGENT_LOOP_SKILLS_AUTO_APPROVE` is now off by default too.
 - **Conversation erasure (E7, E7B).** From this release, deleting a conversation erases it for good: its messages,
   citations, artifacts, workspaces and journal. Conversations that were deleted **before** the upgrade are left
   exactly as they were: upgrading erases nothing of them. To erase them too (they were shown to their users as
@@ -580,7 +605,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `PIPESHUB_PROMPT_CACHE` | env | tuning: main's provider prompt caching (#4038), on unless set to anything but true; changes cost and latency, never what a run may do |
 | `PIPESHUB_LLM_STALL_TIMEOUT_SECONDS` | env | tuning: main's per-phase read, write and pool limit for the OpenAI and Azure transports (#4290), unset or 0 keeps the one request timeout; a stalled stream fails sooner and the SDK retries it |
 | `PIPESHUB_PROMPT_CACHE_TTL` | env | tuning: the Anthropic cache breakpoint lifetime (5m or 1h; anything else is 5m) |
-| `PIPESHUB_PROMPT_CACHE_RETENTION` | env | tuning: the OpenAI prompt-cache retention: `24h` or `in_memory`; `off` or `none` sends none; unset or blank is the build's default (`PROMPT_CACHE_RETENTION_DEFAULT` in `harness_core/edition_constants.py`). Any other value is warned about once when each service that makes model calls starts, and the default is sent in its place |
+| `PIPESHUB_PROMPT_CACHE_RETENTION` | env | tuning: the OpenAI prompt-cache retention: `24h` or `in_memory`; `off` or `none` sends none; unset or blank is the build's default (`PROMPT_CACHE_RETENTION_DEFAULT` in `harness_core/edition_constants.py`: none, so the provider keeps its standard window; `24h` is an opt-in). Any other value is warned about once when each service that makes model calls starts, and the default is sent in its place |
 | `PIPESHUB_PROMPT_CACHE_SHARDS` | env | tuning: how many prompt-cache routing keys a session spreads over (1-1024, default 8) |
 | `MCP_STDIO_ALLOWED_COMMANDS` | env | policy list, not a switch: main's commands a catalog STDIO MCP server may launch (#4003), comma-separated; unset is npx and uvx, a shell is never allowed whatever it lists |
 | `SANDBOX_EGRESS_PROXY_CONTAINER` | env | address: the proxy container the broker attaches sandboxes to |
@@ -651,7 +676,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `HARNESS_WAIT_FOR_PERSON_DAYS` | env | tuning: days a chat run waiting for a person's decision stays answerable (default 7; fractions allowed; the wait does not count against the run's deadline, FIX-P1-F3) |
 | `HARNESS_APPROVAL_WAIT_HOURS` | env | tuning: hours a chat run suspended on an approval waits before the approval expires (default 8, at most HARNESS_WAIT_FOR_PERSON_DAYS; fractions allowed; a value outside (0, 8760] refuses to start). Expired, the run resumes and finishes with what it has: a coding engine's answer stands, a loop reads the call as refused (APPROVAL-DEADLINE) |
 | `SANDBOX_PROVISION_TIMEOUT_S` | env | tuning |
-| `SANDBOX_MAX_TOTAL` | env | tuning: the install's ceiling on live sandboxes (default 50; 0 or less is none). The sandbox broker counts every sandbox of its namespace, whichever broker made it, and a create at the ceiling waits as capacity (C2.19); the legacy per-process governor reads the same value |
+| `SANDBOX_MAX_TOTAL` | env | tuning: the most sandboxes at once on the daemon that runs them (ADR-CAP-02). Empty is sized from that daemon (memory, CPUs, processes), 0 or less is 1024. The sandbox broker counts every sandbox of its namespace, whichever broker made it, and a create at the ceiling waits as capacity (C2.19); the code sandbox governor reads it the same way, and in broker mode takes its share of the broker's |
 | `SANDBOX_SLOT_WAIT_S` | env | tuning: how long a sandbox call waits for a free slot of the per-process governor (main #5245; default 120 s) |
 | `SANDBOX_WITHHOLD_RUNTIMES` | env | operator: runtimes the Docker daemon has that the sandbox broker must not offer (only `runsc`; comma-separated, empty by default, any other name refuses to start). Withholding runsc leaves engines to the gVisor floor: refused on a production install, hardened runc under `PIPESHUB_ENGINES_WITHOUT_GVISOR`; the broker logs `withheld=runsc`. The e2e lane sets it with `E2E_SANDBOX_RUNTIME=runc` (R31-GVISO) |
 | `SANDBOX_RUNSC_RELEASE` | env | operator, written by `install.sh`: the release (`YYYYMMDD.N`) of the `runsc` the Docker daemon runs, which Docker does not report. The sandbox broker reports it in its health (`gvisorRelease`); a gVisor below `minRelease`, inside a `knownBad` range or with this unset does not count as gVisor for coding engines, so a production install refuses engine runs (`gvisor_unavailable`) and the dev/test override runs them on hardened runc. Re-run `./install.sh` after changing `runsc`. Defined in `policy/release.json` `engineIsolation.gvisor` |
@@ -756,6 +781,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `AGENT_HARNESS_INTERNAL_HEADERS_TIMEOUT_MS` | env | tuning (C6.40, SEC-DOS-04): milliseconds a client of Node's internal listener has to send a request head (default 15000) |
 | `AGENT_HARNESS_INTERNAL_REQUEST_TIMEOUT_MS` | env | tuning (C6.40, SEC-DOS-04): milliseconds a client of Node's internal listener has to send a whole request; a response is never timed (default 60000) |
 | `AGENT_HARNESS_INTERNAL_MAX_CONNECTIONS` | env | tuning (C6.40, SEC-DOS-04): connections Node's internal listener holds at once (default 1024) |
+| `MEMORY_PARTS_CONSUMERS` | env | tuning (MEM-V2 V1.1): conversation-change consumers per Node process for the memory parts registry (1-64, default 32) |
 | `/services/agentHarness/roleCredentials/scrape` | config | key material: the scraper's credential (SEC-C-10, ADR-CRED-01) |
 | `/services/agentHarness/roleCredentials/egressProxy` | config | key material: the egress proxy's credential (SEC-C-10, ADR-CRED-01) |
 | `/services/agentHarness/roleCredentials/sandboxBroker` | config | key material: the sandbox broker's credential (SEC-C-10, ADR-CRED-01) |

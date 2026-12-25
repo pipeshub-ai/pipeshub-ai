@@ -215,6 +215,13 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     coverage: { step: 'conversation' },
   },
   { store: 'citations', kind: 'mongo', coverage: { step: 'conversation' } },
+  // A citation's verification (CIT-2): a status, the source's revision token and which checks passed, by citation id.
+  // Deleted with the citation it verifies (`dropVerificationsOf`), so a citation another chat still names keeps its row.
+  {
+    store: 'citationVerifications',
+    kind: 'mongo',
+    coverage: { step: 'conversation' },
+  },
   // Frozen pre-chatSessions copies, migrated under the same _id.
   { store: 'conversations', kind: 'mongo', coverage: { step: 'conversation' } },
   {
@@ -470,6 +477,28 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
   },
   // Every memory derived from the session, whatever its scope (P7.3).
   { store: 'agentMemories', kind: 'mongo', coverage: { step: 'memories' } },
+  // MEM-V2 V1.1: the conversation's holders in the parts registry; a content another conversation still holds stays.
+  {
+    store: 'agentMemoryPartHolders',
+    kind: 'mongo',
+    coverage: { step: 'memories' },
+  },
+  {
+    store: 'agentMemoryParts',
+    kind: 'mongo',
+    coverage: { step: 'memories' },
+    residue:
+      'a content row stays while another conversation (a fork) holds the same words; it has no conversation id',
+  },
+  // MEM-V2 V1.3: the projector's change sequences name contents by hash only; the conversation's erasure marks its
+  // contents, so the projector removes their points.
+  {
+    store: 'agentMemoryIndexFeed',
+    kind: 'mongo',
+    coverage: {
+      kept: 'content hashes and change sequences only, no conversation id and no text',
+    },
+  },
   // ADR-MEM-03 D4: the memories step's eraseSession takes a conversation's tombstones with its memories.
   {
     store: 'agentMemoryTombstones',

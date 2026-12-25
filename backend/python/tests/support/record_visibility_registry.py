@@ -142,6 +142,9 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_records_by_record_type": (Rule.ALL, _SYNC_LOOKUP),
     "get_existing_record_keys": (Rule.ALL, "upsert pre-check by key"),
     "page_records_for_vector_membership_backfill": (Rule.ALL, "backfill walks every stored record"),
+    "page_records_for_version_time": (Rule.ALL, "the version-time marking scan walks every stored record; it skips a trashed one itself"),
+    "get_version_time_pending_page": (Rule.ALL, "the owed records from their index, trashed ones too: the runner removes a trashed record's marker without reading it"),
+    "count_version_time_pending": (Rule.ALL, "counts the same index entries as get_version_time_pending_page"),
     "count_records_by_indexing_status": (
         Rule.ALL, "the gauge counts every record from the status index alone; an isDeleted filter would read every record",
     ),
@@ -220,6 +223,11 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
         Rule.ALL,
         "a storage move takes every stored file under the group, or a restored record would lose its content",
     ),
+    "count_connector_records_by_status": (Rule.LIVE, "progress counts; a trashed record is not waiting to be indexed"),
+    "count_records_indexed_since": (
+        Rule.ALL,
+        "indexing speed for the progress estimate; a record trashed after it was indexed still was",
+    ),
     "has_records_indexed_since": (
         Rule.ALL,
         "asks whether the source served the connector; a record trashed after it was indexed still shows it did",
@@ -250,6 +258,8 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "record_change_index_online": (Rule.WRITE, "reads an index state; reads no record"),
     "get_records_updated_since": (Rule.LIVE, "the projection sweep's change seek: live records of one connector and org"),
     "get_records_needing_projection": (Rule.LIVE, "the projection sweep's walk: live records of one connector and org"),
+    "get_records_changed_since": (Rule.ALL, "the record index's change feed: a record that went to the trash is a change, which the index writes as a not-live tombstone"),
+    "get_connector_record_keys": (Rule.ALL, "the record index's full pass: every record of the connector by key, trashed ones too, so the index can tombstone them"),
     "set_record_properties": (Rule.WRITE, "writes projected values onto a record the caller read live; on a trashed one they are inert"),
     "compare_and_set_record_fields": (Rule.WRITE, "writes only records still on the given contentRev"),
     "stage_states_delete_for_virtual_records": (

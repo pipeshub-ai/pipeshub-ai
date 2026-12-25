@@ -54,6 +54,7 @@ class TelemetryPlugin:
         if enabled:
             ctx.on_app(lambda app: _add_metrics_middleware(app, service_name))
             listeners.subscribe(ctx.on)
+            _bind_prompt_cache_store(ctx)
 
         watchers: list[CollectionSettingWatcher] = []
 
@@ -74,6 +75,32 @@ class TelemetryPlugin:
         # Whatever the collection flag says, as before: the harness's ops metrics follow the backend the flag picks.
         harness_capabilities.provide(ctx)
         _OpsExporterWiring(service_name.removesuffix("_service")).attach(ctx)
+
+
+# The services whose agents make model calls: their senders are matched across workers through the install's Redis.
+_PROMPT_CACHE_STORE_SERVICES = frozenset({"query_service", "agent_harness_worker"})
+
+
+def _bind_prompt_cache_store(ctx: PluginContext) -> None:
+    if ctx.service_name not in _PROMPT_CACHE_STORE_SERVICES:
+        return
+
+    async def bind(runtime: ServiceRuntime) -> None:
+        from app.plugins.telemetry.modules.prompt_cache_metrics import (
+            bind_shared_prefix_store,
+        )
+
+        await bind_shared_prefix_store(runtime.config_service, runtime.logger)
+
+    async def close() -> None:
+        from app.plugins.telemetry.modules.prompt_cache_metrics import (
+            close_shared_prefix_store,
+        )
+
+        await close_shared_prefix_store()
+
+    ctx.on_start(bind)
+    ctx.on_stop(close)
 
 
 def _add_metrics_middleware(app: FastAPI, service_name: str) -> None:

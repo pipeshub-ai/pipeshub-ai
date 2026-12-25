@@ -26,7 +26,7 @@ from app.services.vector_db.models import (
 from harness_core.deadline import bounded_read
 
 if TYPE_CHECKING:
-    from app.services.vector_db.record_index import RecordIndex
+    from app.services.vector_db.record_index import IndexWriterV2, RecordIndex
 
 
 _STRONG_READS: contextvars.ContextVar[bool] = contextvars.ContextVar("pipeshub_vector_strong_reads", default=False)
@@ -158,6 +158,11 @@ class IVectorDBService(ABC):
         need not implement it."""
         return None
 
+    def record_index_writer(self) -> "IndexWriterV2 | None":
+        """The provider's writer of record index documents v2 (``app.services.vector_db.record_index``), or None when it
+        has none; the projector then does not run for it. Concrete so providers without one need not implement it."""
+        return None
+
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
         """Whether ``error``, raised by this provider's client during a search,
         is one a second attempt may get past: a timeout or the store being
@@ -223,9 +228,9 @@ class IVectorDBService(ABC):
         """Return normalised, provider-neutral collection metadata."""
         raise NotImplementedError
 
-    async def org_holds_points(self, except_collection: str | None = None) -> bool:
+    async def org_holds_points(self, except_collection: str | Sequence[str] | None = None) -> bool:
         """For providers with ``spaces_per_org``: whether the calling org holds any point (of any collection but ``except_collection``,
-        deleted-but-kept rows included). A read only; an org that holds none can change its embedding model."""
+        one name or several; deleted-but-kept rows included). A read only; an org that holds none can change its embedding model."""
         raise NotImplementedError
 
     async def org_space_accepts(self, identity: str | None, dimension: int, current_identity: str | None = None) -> bool:
@@ -293,6 +298,7 @@ class IVectorDBService(ABC):
         must_not: Optional[Dict[str, FilterValue]] = None,
         min_should_match: Optional[int] = None,
         max_values: Optional[Dict[str, int]] = None,
+        ranges: Mapping[str, tuple[int | None, int | None]] | None = None,
         **filters: FilterValue,
     ) -> FilterExpression:
         """Build a provider-native filter.

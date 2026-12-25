@@ -95,6 +95,10 @@ class Graph:
         self.calls.append("graph_page")
         return self.pages.pop(0) if self.pages else 0
 
+    async def purge_deletion_log(self, org_id) -> int:
+        self.calls.append("deletion_log_purge")
+        return 0
+
     async def count_org_nodes(self, org_id) -> int:
         return self.nodes_left
 
@@ -319,8 +323,10 @@ async def test_order_graph_last(tmp_path, vectors) -> None:
     result = await purge_org(deps, "o1", dry_run=False)
     assert result["state"] == "done" and result["graphRemoved"] == 8 and result["graph"] == 0
     assert order == ["kb_mark", "kb_delete", "kb_release", "paid", "kv"]
+    # a delete after the graph step must not leave rows of an org nothing lists again
+    assert graph.calls[-1] == "deletion_log_purge" and graph.calls.count("deletion_log_purge") == 1
     assert vectors["deleted"] == 1
-    assert graph.calls[-4:] == ["in_flight", "graph_page", "graph_page", "graph_page"]
+    assert graph.calls[-5:-1] == ["in_flight", "graph_page", "graph_page", "graph_page"]
 
 
 @pytest.mark.asyncio
@@ -598,6 +604,7 @@ _ORG_KEYS_REMOVED_ELSEWHERE = {
     "/services/mcp/user-instances/": "remove_org_kv (MCP lifecycle)",
     "/services/toolset-user-instances/": "remove_org_kv (personal toolsets)",
     "/services/janitor/orgPurge/indexingWait/": "purge_org, once the pass is done",
+    "/services/janitor/orgPurge/projectorQuiesce/": "purge_org, once the pass is done",
     "/services/janitor/orgPurge/results/": "Node's org erase, once the org is erased",
     "/services/janitor/orgPurge/requested/": "Node's org erase, once the org is erased",
     "/services/janitor/userPurge/results/": "Node's user purge, which reads it",
@@ -646,6 +653,14 @@ def test_every_key_written_under_an_org_is_erased_with_it() -> None:
     assert not missed, f"keys named by an org that the org erase leaves: {missed}"
 
 
+
+def test_the_record_index_projectors_state_is_erased_with_the_org() -> None:
+    # Its keys (projector_state.py) are built from a joined path the write scan above does not read, so name them here.
+    from app.modules.record_index.projector_state import PROJECTOR_ROOT
+    from app.services.principal_lifecycle.org_purge import org_keyed_directories
+
+    assert f"{PROJECTOR_ROOT}/" in org_keyed_directories()
+
 class _RecordIndexOnly:
     """A vector store whose only data of the org is in the record index, which the collection registry does not list."""
 
@@ -654,6 +669,9 @@ class _RecordIndexOnly:
 
     def record_index(self) -> _RecordIndexOnly:
         return self
+
+    def record_index_writer(self) -> None:
+        return None
 
     async def collection_exists(self, name: str) -> bool:
         return False
@@ -691,3 +709,106 @@ async def test_an_erase_removes_the_record_index_documents_and_is_done_only_when
         assert (result["state"], result["reason"], result["vector"]) == ("busy", "residual", late)
     else:
         assert result["state"] == "done" and store.docs["o1"] == 0
+
+
+@pytest.mark.asyncio
+async def test_the_orgs_version_time_lanes_go_before_its_connectors(tmp_path, monkeypatch) -> None:
+    """The demand lanes of the org's connectors (ids of records waiting for a version-time read) are dropped first, also
+    for connectors already being deleted and when the graph sweep takes the connectors; never the knowledge bases'."""
+    from app.services.principal_lifecycle import org_purge
+
+    apps = [{"_key": "c1", "type": "Drive"}, {"_key": "c2", "type": "Jira", "status": "DELETING"}, {"_key": "kb", "type": KB}]
+    graph = Graph(org={"_key": "o1", "isActive": False}, apps=apps)
+    deps, order = _deps(graph, tmp_path)
+
+    async def dropped(connector_ids: list[str]) -> bool:
+        order.append(f"lanes:{','.join(connector_ids)}")
+        return True
+
+    monkeypatch.setattr(org_purge, "drop_version_time_demand", dropped)
+    await purge_org(deps, "o1", dry_run=False)
+    assert order[:2] == ["lanes:c1,c2", "connector_delete"]
+    order.clear()
+    await purge_org(deps, "o1", dry_run=False, connectors_in_graph=True)
+    assert order[0] == "lanes:c1,c2"
+
+
+# ---- the record-index projector ---------------------------------------------------------------------------------------
+
+
+class _Writer:
+    def __init__(self, serves_readers: bool) -> None:
+        self.serves_readers = serves_readers
+
+    def capabilities(self) -> Any:  # noqa: ANN401
+        return MagicMock(serves_readers=self.serves_readers)
+
+
+def _projector_on(monkeypatch, deps: OrgPurgeDeps, *, serves_readers: bool) -> None:
+    from app.modules.record_index import projector
+    from app.services.graph_db import attr_rev
+
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+    monkeypatch.setattr(projector, "RECORD_INDEX_V2_WRITE", True)
+    deps.vector_db = MagicMock(record_index_writer=MagicMock(return_value=_Writer(serves_readers)))
+
+
+@pytest.mark.asyncio
+async def test_the_purge_waits_for_the_projector_to_quiesce_before_it_deletes_vectors(tmp_path, vectors, monkeypatch) -> None:
+    now = _clock(monkeypatch, 1_000 * HOUR_MS)
+    graph = Graph(org={"_key": "o1", "isActive": False}, pages=[0])
+    config = Config()
+    deps, _ = _deps(graph, tmp_path, config)
+    _projector_on(monkeypatch, deps, serves_readers=True)
+
+    first = await purge_org(deps, "o1", dry_run=False)
+    assert (first["state"], first["reason"], first["waitingSince"]) == ("busy", "projector", now[0])
+    assert vectors["deleted"] == 0 and "graph_page" not in graph.calls
+    now[0] += org_purge.ORG_PURGE_PROJECTOR_QUIESCE_S * 1000 - 1
+    assert (await purge_org(deps, "o1", dry_run=False))["reason"] == "projector" and vectors["deleted"] == 0
+    now[0] += 1
+    done = await purge_org(deps, "o1", dry_run=False)
+    assert done["state"] == "done" and vectors["deleted"] == 1
+    assert org_purge.projector_quiesce_key("o1") not in config.keys
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switched", [True, False])
+async def test_no_wait_when_no_writer_serves_readers(tmp_path, vectors, monkeypatch, switched: bool) -> None:
+    graph = Graph(org={"_key": "o1", "isActive": False}, pages=[0])
+    deps, _ = _deps(graph, tmp_path)
+    _projector_on(monkeypatch, deps, serves_readers=not switched)
+    if not switched:
+        from app.modules.record_index import projector
+
+        monkeypatch.setattr(projector, "RECORD_INDEX_V2_WRITE", False)
+    assert (await purge_org(deps, "o1", dry_run=False))["state"] == "done" and vectors["deleted"] == 1
+
+
+def test_the_erase_and_the_projector_read_one_predicate() -> None:
+    from app.services.principal_lifecycle.org_state import org_node_erasable
+
+    assert org_node_erasable(None) and org_node_erasable({"isActive": False})
+    assert not org_node_erasable({"isActive": True}) and not org_node_erasable({})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("org", [{"_key": "o1", "isActive": False}, None], ids=["erased", "already_done"])
+async def test_projector_state_a_late_pass_saves_after_the_directory_walk_is_gone_at_done(tmp_path, org) -> None:
+    from app.modules.record_index.projector_state import PROJECTOR_ROOT
+
+    graph = Graph(org=org)
+    config = Config()
+    late = f"{PROJECTOR_ROOT}/o1/deletions/memory"
+    real_page = graph.delete_org_data_page
+
+    async def page_after_a_late_save(org_id, budget) -> int:
+        config.keys[late] = {"since": 5}
+        return await real_page(org_id, budget)
+
+    graph.delete_org_data_page = page_after_a_late_save  # type: ignore[method-assign]
+    if org is None:
+        config.keys[late] = {"since": 5}
+    deps, _ = _deps(graph, tmp_path, config)
+    assert (await purge_org(deps, "o1", dry_run=False))["state"] == "done"
+    assert late not in config.keys

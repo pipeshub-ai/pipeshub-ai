@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { apiClient } from '@/lib/api';
-import { createAGUIEventHandler } from '../agui-event-handler';
+import { createAGUIEventHandler, type AGUIHandlerCheckpoint } from '../agui-event-handler';
 import { ChatApi, type StreamMessageCallbacks } from '../api';
 import { canSteerSlot, steerRunningTask } from '../steering';
 import { useChatStore } from '../store';
@@ -99,6 +99,37 @@ describe('ST-8: the live timeline places the steering message where the saved on
       ['text', true],
       ['user_input', false],
     ]);
+  });
+
+  it.each([false, true])('an answer numbered before the message keeps its numbers and sources (page reloaded in between: %s)', (reload) => {
+    let parts: MessagePart[] = [];
+    const open = (resumeFrom?: AGUIHandlerCheckpoint) =>
+      createAGUIEventHandler({ onParts: (next) => (parts = [...next]) }, undefined, { replaceRestartedMessages: true, resumeFrom });
+    let handle = open();
+    const send = (data: Record<string, unknown>) => handle({ id: 'x', event: String(data.type), data: { runId: 'r', ...data } });
+    const answer = (messageId: string, raw: string, numbered: string, recordId: string) => {
+      send({ type: 'TEXT_MESSAGE_START', messageId });
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId, delta: raw });
+      send({ type: 'TEXT_MESSAGE_END', messageId });
+      send({
+        type: 'STATE_DELTA',
+        delta: [
+          { op: 'replace', path: '/citations', value: [{ content: 'c', chunkIndex: 1, metadata: { recordId } }] },
+          { op: 'replace', path: '/normalizedAnswer', value: numbered },
+          { op: 'replace', path: '/rawLength', value: raw.length },
+        ],
+      });
+    };
+    send({ type: 'RUN_STARTED' });
+    answer('m1', 'A is one [source](ref3).', 'A is one [1](/record/r1/preview#blockIndex=0).', 'r1');
+    if (reload) handle = open(JSON.parse(JSON.stringify(handle.checkpoint())) as AGUIHandlerCheckpoint);
+    send({ type: 'CUSTOM', name: 'user_input', value: { messageSeq: 1, content: 'and B?' } });
+    answer('m2', 'B is two [source](ref4).', 'B is two [1](/record/r2/preview#blockIndex=0).', 'r2');
+    expect(parts[0]).toMatchObject({
+      content: 'A is one [1](/record/r1/preview#blockIndex=0).',
+      citations: [{ chunkIndex: 1, metadata: { recordId: 'r1' } }],
+      settled: true,
+    });
   });
 
   it('C-21b: the message shows the files it carried; malformed entries are dropped', () => {
@@ -275,6 +306,22 @@ describe('C-21b: steerRunningTask carries the files by reference', () => {
       expect.objectContaining({ query: 'See below attached file(s).', attachments: [file] }),
       { suppressErrorToast: true },
     );
+  });
+
+  it('sends of an uploaded file only what the run route takes', async () => {
+    mockedPost.mockResolvedValueOnce({ data: { admission: { queued: { messageSeq: 4 } } } });
+    // As the upload answers it, with a value the server left open.
+    const uploaded = { ...file, parseMode: 'docling', ocrMode: 'docling' };
+    await steerRunningTask(runningSlot(), 'and this', [{ ...uploaded, source: 'upload' }, { ...uploaded, virtualRecordId: null as never }]);
+    const { attachments } = mockedPost.mock.calls[0]![1] as { attachments: Array<Record<string, unknown>> };
+    const { virtualRecordId: _open, ...rest } = file;
+    expect(attachments).toEqual([{ ...file, source: 'upload' }, rest]);
+    expect(Object.keys(attachments[1]!)).not.toContain('virtualRecordId');
+
+    // The route refuses a field its schema doesn't name, so the page and the schema name the same ones.
+    const schemas = readFileSync(join(__dirname, '../../../../../backend/nodejs/apps/src/modules/agent-harness/transport/schemas.ts'), 'utf8');
+    const taken = /const attachment = z\s*\.object\(\{([\s\S]*?)\}\)\s*\.strict\(\)/.exec(schemas)?.[1] ?? '';
+    expect(Object.keys(attachments[0]!).sort()).toEqual([...taken.matchAll(/^\s*(\w+):/gm)].map((field) => field[1]).sort());
   });
 
   it('nothing to send is refused without a request', async () => {
