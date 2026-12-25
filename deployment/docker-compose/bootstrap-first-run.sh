@@ -179,6 +179,22 @@ DEMO_PERSONAS="${PIPESHUB_DEMO_PERSONAS:-0}"
 DEMO_PASSWORD="${PIPESHUB_DEMO_PASSWORD:-}"
 ALLOW_NONLOCAL="${PIPESHUB_ALLOW_NONLOCAL:-0}"
 
+# The app's rules for a token, checked before any request (the installer and the chart apply the same).
+if [[ -n "$SETUP_TOKEN" ]]; then
+  token_fault="$(SETUP_TOKEN="$SETUP_TOKEN" python3 -I - <<'PY'
+import os, unicodedata
+token = os.environ["SETUP_TOKEN"].encode("utf-8", "surrogateescape").decode("utf-8", "replace").strip()
+if token and len(token) < 16:
+    print("is shorter than 16 characters")
+elif len(token) > 256:
+    print("is longer than 256 characters")
+elif any(unicodedata.category(c) == "Cc" for c in token):
+    print("holds a line break, tab or other control character")
+PY
+)"
+  [[ -z "$token_fault" ]] || die "PIPESHUB_SETUP_TOKEN ${token_fault}. Give the token the instance was set up with."
+fi
+
 [[ -n "$ACCOUNT_EMAIL" ]] || die "PIPESHUB_ACCOUNT_EMAIL is required"
 [[ -n "$ACCOUNT_PASSWORD" ]] || die "PIPESHUB_ACCOUNT_PASSWORD is required"
 [[ -n "$ACCOUNT_NAME" ]] || die "PIPESHUB_ACCOUNT_FULL_NAME is required"

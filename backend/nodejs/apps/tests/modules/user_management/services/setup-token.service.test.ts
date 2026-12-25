@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import 'reflect-metadata';
 import crypto from 'node:crypto';
 import { expect } from 'chai';
@@ -255,17 +257,24 @@ describe('SetupTokenService', () => {
       expect(() => replica().assertPresetUsable()).to.not.throw();
     });
 
-    for (const [fault, preset] of [
-      ['longer than 256', 'a'.repeat(257)],
-      ['holds a line break', 'preset-token-012\n3456789'],
-      ['holds a line break, tab or other control', 'preset-token-012\t3456789'],
-    ] as const) {
-      it(`cannot be typed when it ${fault}: refused at start-up and at sign-up`, async () => {
-        const service = replica({ PIPESHUB_SETUP_TOKEN: preset });
+    // The same cases the chart and the install scripts are tested with.
+    const cases = JSON.parse(
+      readFileSync(
+        join(__dirname, '../../../../../../../deployment/tests/setup-token-cases.json'),
+        'utf8',
+      ),
+    ) as Array<{ name: string; value: string; fault: string }>;
+    for (const { name, value, fault } of cases) {
+      it(`${fault ? 'refuses' : 'accepts'} a preset of ${name}`, async () => {
+        const service = replica({ PIPESHUB_SETUP_TOKEN: value });
 
-        expect(() => service.assertPresetUsable()).to.throw(fault);
-        await refusal(service.verify(preset));
-        expect(await kv.getAllKeys()).to.deep.equal([]);
+        if (fault) {
+          expect(() => service.assertPresetUsable()).to.throw(fault);
+          await refusal(service.verify(value));
+        } else {
+          service.assertPresetUsable();
+          await service.verify(value);
+        }
       });
     }
 

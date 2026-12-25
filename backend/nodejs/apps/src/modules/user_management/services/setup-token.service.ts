@@ -30,10 +30,12 @@ type SetupTokenStore = Pick<KeyValueStoreService, 'get' | 'compareAndSet'>;
 
 /** Why a preset token could never be typed into the sign-up form or sent back, if it could not. */
 const presetFault = (preset: string): string | undefined => {
-  if (preset.length < MIN_SETUP_TOKEN_LENGTH) {
+  // Code points, as the chart and the install scripts count.
+  const length = Array.from(preset).length;
+  if (length < MIN_SETUP_TOKEN_LENGTH) {
     return `is shorter than ${String(MIN_SETUP_TOKEN_LENGTH)} characters`;
   }
-  if (preset.length > MAX_SETUP_TOKEN_LENGTH) {
+  if (length > MAX_SETUP_TOKEN_LENGTH) {
     return `is longer than ${String(MAX_SETUP_TOKEN_LENGTH)} characters`;
   }
   // A one-line field drops line breaks, and the others cannot be typed.

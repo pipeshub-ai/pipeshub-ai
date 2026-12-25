@@ -255,6 +255,30 @@ else
   cat "$out"
 fi
 
+echo "== a setup token the app would refuse is refused before any request =="
+bindir="$TMP_ROOT/bin-token-cases"
+CURL_LOG="$TMP_ROOT/token-cases.log"; export CURL_LOG
+make_fake_curl "$bindir"
+envf="$TMP_ROOT/token-cases.env"; make_env "$envf"
+out="$TMP_ROOT/token-cases.out"
+while IFS= read -r -d '' name && IFS= read -r -d '' value && IFS= read -r -d '' fault; do
+  : >"$CURL_LOG"
+  # The instance says it has an organisation, so a token that passes stops the script right after.
+  if FAKE_ORG_EXISTS=true PIPESHUB_SETUP_TOKEN="$value" PATH="$bindir:$PATH" \
+    "$BOOTSTRAP" --env-file "$envf" --token-file "$TMP_ROOT/nope-case" >"$out" 2>&1; then
+    fail "bootstrap: $name"
+  elif [[ -n "$fault" ]] && grep -q "$fault" "$out" && [[ ! -s "$CURL_LOG" ]]; then
+    pass "bootstrap: $name"
+  elif [[ -z "$fault" ]] && grep -q "already has an org" "$out"; then
+    pass "bootstrap: $name"
+  else
+    fail "bootstrap: $name"
+    cat "$out"
+  fi
+done < <(python3 -I -c 'import json,sys
+for c in json.load(open(sys.argv[1], encoding="utf-8")):
+    sys.stdout.buffer.write("".join(c[k] + "\0" for k in ("name", "value", "fault")).encode())' "$(dirname "$BOOTSTRAP")/../tests/setup-token-cases.json")
+
 echo "== happy path writes PAT to a file =="
 bindir="$TMP_ROOT/bin-ok"
 CURL_LOG="$TMP_ROOT/ok.log"; export CURL_LOG

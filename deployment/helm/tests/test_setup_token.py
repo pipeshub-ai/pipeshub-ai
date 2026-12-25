@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import pathlib
 import re
@@ -64,7 +65,19 @@ class SetupTokenTest(unittest.TestCase):
     def test_a_short_token_stops_the_render(self) -> None:
         done = attempt("--set", "setupToken=abc")
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("setupToken must be at least 16 characters", done.stderr)
+        self.assertIn("setupToken is shorter than 16 characters", done.stderr)
+
+    def test_a_token_the_app_would_refuse_stops_the_render_and_every_other_one_is_kept(self) -> None:
+        cases = json.loads((CHART.parents[1] / "tests" / "setup-token-cases.json").read_text(encoding="utf-8"))
+        for case in cases:
+            with self.subTest(case["name"]):
+                done = attempt("--set-json", "setupToken=" + json.dumps(case["value"]))
+                if case["fault"]:
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertIn(case["fault"], done.stderr)
+                else:
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(token(done.stdout), case["value"].strip())
 
     def test_a_token_of_digits_is_taken_as_text_or_refused_clearly(self) -> None:
         self.assertEqual(token(render("--set", "setupToken=1234567890123456")), "1234567890123456")

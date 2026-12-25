@@ -1,0 +1,14 @@
+[
+  {"name": "sixteen characters", "value": "a1a1a1a1a1a1a1a1", "fault": ""},
+  {"name": "256 characters", "value": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "fault": ""},
+  {"name": "spaces around it", "value": "  padded-token-0123456789  ", "fault": ""},
+  {"name": "letters outside ASCII", "value": "pr\u00e9set-t\u00f6ken-0123456789", "fault": ""},
+  {"name": "fifteen characters", "value": "aaaaaaaaaaaaaaa", "fault": "shorter than 16"},
+  {"name": "short once trimmed", "value": "               a", "fault": "shorter than 16"},
+  {"name": "eight characters of two UTF-16 units each", "value": "\ud83d\udd11\ud83d\udd11\ud83d\udd11\ud83d\udd11\ud83d\udd11\ud83d\udd11\ud83d\udd11\ud83d\udd11", "fault": "shorter than 16"},
+  {"name": "257 characters", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fault": "longer than 256"},
+  {"name": "a line break inside", "value": "preset-token-012\n3456789", "fault": "control character"},
+  {"name": "a tab inside", "value": "preset-token-012\t3456789", "fault": "control character"},
+  {"name": "a delete character", "value": "preset-token-012\u007f3456789", "fault": "control character"},
+  {"name": "a C1 control character", "value": "preset-token-012\u00853456789", "fault": "control character"}
+]

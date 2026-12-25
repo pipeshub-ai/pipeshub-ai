@@ -1132,8 +1132,8 @@ sandbox:
 # random (SEC-D-05). Keep it stable: data encrypted under it cannot be read under another.
 # Example: --set secretKey="$(openssl rand -base64 32)"
 secretKey: "" # Fill
-# The one-time token creating the first organisation asks for, so nobody else can claim a new install. 16 or more
-# letters and digits (quoted). Empty, the chart derives one from secretKey; NOTES shows how to read it. With
+# The one-time token creating the first organisation asks for, so nobody else can claim a new install. 16 to 256
+# characters, letters and digits for preference (quoted). Empty, the chart derives one from secretKey; NOTES shows how to read it. With
 # existingSecrets or externalSecrets, put it in the app secret as setup-token, or leave it out and read the one the app
 # logs at every start until the first account exists. Restart the app pods after changing only this. A token set here works again if the organisation is deleted.
 setupToken: ""

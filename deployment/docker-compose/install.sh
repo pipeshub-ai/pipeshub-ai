@@ -1174,16 +1174,31 @@ env_value_storable() { local re='^[][A-Za-z0-9._:/?=%+,@-]*$'; [[ "$1" =~ $re ]]
 # refuse; `show` prints it at the end while there is no organisation yet. The app trims the value, so it is trimmed here.
 # Taken now: sourcing .env later overwrites the exported value with the file's, blank line included.
 SETUP_TOKEN_EXPORTED="${PIPESHUB_SETUP_TOKEN:-}"
+# Why the app would refuse a trimmed token (the chart and bootstrap-first-run.sh apply the same rules); empty if it
+# would not. Bytes are read, so the answer is the same in every locale.
+setup_token_fault() { # args: token
+  local LC_ALL=C length c1=$'\xc2['$'\x80''-'$'\x9f'']'
+  # Characters, not bytes: the bytes that continue a UTF-8 character are left out of the count.
+  length="$(printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c)"
+  if (( length < 16 )); then
+    echo "is shorter than 16 characters"
+  elif (( length > 256 )); then
+    echo "is longer than 256 characters"
+  elif [[ "$1" == *[[:cntrl:]]* || "$1" =~ $c1 ]]; then
+    echo "holds a line break, tab or other control character"
+  fi
+}
 setup_token() { # args: ensure|show
-  local value saved trim answer
+  local value saved trim answer fault
   saved="$(env_unquoted PIPESHUB_SETUP_TOKEN)"
   trim="${saved#"${saved%%[![:space:]]*}"}"; saved="${trim%"${trim##*[![:space:]]}"}"
   if [[ "$1" == ensure ]]; then
     value="${saved:-${SETUP_TOKEN_EXPORTED:-${PIPESHUB_SETUP_TOKEN:-}}}"
     trim="${value#"${value%%[![:space:]]*}"}"; value="${trim%"${trim##*[![:space:]]}"}"
     [[ -n "$value" ]] || value="$(gen_secret 16)"
-    (( ${#value} >= 16 )) \
-      || die "PIPESHUB_SETUP_TOKEN${saved:+ in ${ENV_FILE}} is shorter than 16 characters. Set a longer one (openssl rand -hex 16), or unset it and leave the .env line empty to have one generated."
+    fault="$(setup_token_fault "$value")"
+    [[ -z "$fault" ]] \
+      || die "PIPESHUB_SETUP_TOKEN${saved:+ in ${ENV_FILE}} ${fault}. Set another (openssl rand -hex 16), or unset it and leave the .env line empty to have one generated."
     [[ -z "$saved" ]] || return 0
     env_value_storable "$value" || die "PIPESHUB_SETUP_TOKEN: ${ENV_STORABLE_HINT}"
     persist_env_var PIPESHUB_SETUP_TOKEN "$value"
