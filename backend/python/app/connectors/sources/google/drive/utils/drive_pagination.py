@@ -48,7 +48,7 @@ async def iter_drive_pages(
                     walk.stopped_on_repeat = True
                     walk.incomplete = True
                 if logger is not None:
-                    logger.error(
+                    logger.warning(
                         "Google Drive repeated a page token; stopping so the listing cannot loop"
                     )
                 return
@@ -60,7 +60,7 @@ async def iter_drive_pages(
             if walk is not None:
                 walk.incomplete = True
             if logger is not None:
-                logger.error("Google Drive list response was not an object; stopping pagination")
+                logger.warning("Google Drive list response was not an object; stopping pagination")
             return
         if page.get("incompleteSearch") is True:
             if walk is not None:

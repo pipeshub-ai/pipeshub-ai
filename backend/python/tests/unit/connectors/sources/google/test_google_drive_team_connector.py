@@ -103,6 +103,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
 
 
 # ===========================================================================
@@ -204,6 +205,7 @@ def _make_connector(existing_record=None, user_with_permission=None, user_by_id=
             scope="personal",
             created_by="test-user-id",
         )
+        stub_source_accounts(conn)
         conn.connector_name = Connectors.GOOGLE_DRIVE_WORKSPACE
         conn.sync_filters = FilterCollection()
         conn.indexing_filters = FilterCollection()
@@ -5660,3 +5662,23 @@ class TestReindexExternalMembership:
         await self._reindex_sharing_change(conn, self._grants()[1:])
         conn.data_entities_processor.on_updated_record_permissions.assert_awaited_once()
         conn.data_entities_processor.on_external_app_users.assert_not_awaited()
+
+
+class TestUnlistedNeedsTheWholeDirectory:
+    """An address is taken for an outsider's only after a listing of the whole directory: a delegated admin's listing
+    leaves the users of other organizational units out, so their addresses are not outsiders."""
+
+    @pytest.mark.parametrize("partial", [True, False])
+    def test_a_partial_directory_listing_takes_nobody_for_an_outsider(self, partial: bool) -> None:
+        from app.connectors.core.base.connector.source_user_listing import SourceUserListing
+
+        conn = _make_connector()
+        conn._listed_ids, conn._listed_domains, conn._listing_cut = {"a@x.com": "1"}, {"x.com"}, False
+        conn._user_listing = SourceUserListing(includes_inactive=True)
+        if partial:
+            conn._user_listing.cut("delegated admin sees only its OUs")
+        else:
+            conn._user_listing.finish()
+
+        assert conn._is_unlisted("other.ou@secondary.org") is (not partial)
+

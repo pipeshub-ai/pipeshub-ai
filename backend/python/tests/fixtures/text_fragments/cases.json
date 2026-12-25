@@ -234,6 +234,14 @@
     "expected_url": "https://pages.example.test/international.html#:~:text=Cr%C3%A8me%20br%C3%BBl%C3%A9e%20%C3%A0%20la%20fa%C3%A7on%20de%20Z%C3%BCrich"
   },
   {
+    "id": "invisible-beside-combining-mark",
+    "fixture": "international",
+    "format": "markdown",
+    "snippet": "Cre\u00ad\u0300me bru\u0302le\u200b\u0301e a\u0300 la fac\u0327on de Zu\u2060\u0308rich",
+    "expected_highlight": "Crème brûlée à la façon de Zürich",
+    "expected_url": "https://pages.example.test/international.html#:~:text=Cr%C3%A8me%20br%C3%BBl%C3%A9e%20%C3%A0%20la%20fa%C3%A7on%20de%20Z%C3%BCrich"
+  },
+  {
     "id": "cjk-long-paragraph",
     "fixture": "international",
     "format": "markdown",

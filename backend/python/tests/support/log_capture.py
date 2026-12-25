@@ -130,3 +130,8 @@ def assert_not_logged_mock(logger: Mock, *values: str) -> None:
     assert calls, "the mock logger got no log-level calls"
     # repr leads, for the failure message; the raw strings follow, as repr escapes quotes and backslashes.
     _assert_absent(["\n".join([repr(c), *_strings((c.args, c.kwargs))]) for c in calls], values)
+
+
+def warnings_of(logger: Mock) -> list[object]:
+    """The WARNING calls of a mocked logger, by ``warning(...)`` or ``log(WARNING, ...)``."""
+    return [*logger.warning.call_args_list, *(c for c in logger.log.call_args_list if c.args[0] == logging.WARNING)]

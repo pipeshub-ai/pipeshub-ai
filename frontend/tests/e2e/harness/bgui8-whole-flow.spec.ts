@@ -33,6 +33,7 @@ import {
   DESKTOP,
   expectNoAxeViolations,
   grantTools,
+  inLook,
   installJobProbes,
   jobCard,
   jobPanel,
@@ -258,36 +259,36 @@ test('BGUI-8 whole flow: three jobs handed out, one asks in the floating card, t
   await expect(jobCard(page, last)).toHaveAttribute('data-status', 'working', { timeout: 120_000 });
   await expect.poll(() => model.holding(), { message: 'the held jobs are working', timeout: 120_000 }).toBe(true);
   expect(await saas.effects(), 'nothing is filed while the ticket waits').toEqual([]);
-  for (const look of LOOKS) {
-    await useLook(page, look);
+  for (const look of LOOKS) await inLook(page, look, chat, async (view) => {
+    const float = view.getByTestId('job-ask-float');
     await expect(float).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByTestId('job-ask-headline')).toContainText(jobs.ticket.goal);
-    await expect(page.getByTestId('job-ask-pointer')).toHaveCount(1);
+    await expect(view.getByTestId('job-ask-headline')).toContainText(jobs.ticket.goal);
+    await expect(view.getByTestId('job-ask-pointer')).toHaveCount(1);
     // BGUI-9: the design's compact card: the action in plain words, Allow once against Keep it out, no whole card.
     await expect(float.getByTestId('job-ask-action')).toHaveText(/\?$/);
     await expect(allowOnceButton(float, WRITE_TOOL)).toBeVisible();
     await expect(float.getByRole('button', { name: /^Keep it out: / })).toBeVisible();
     await expect(float.getByTestId('approval-card')).toHaveCount(0);
-    await checkStep(page, look, 'asking', [float]);
-    await expectCompact(page, look, float);
+    await checkStep(view, look, 'asking', [float]);
+    await expectCompact(view, look, float);
     // Details: classic's whole card, in place on a desktop and a bottom sheet on a phone, with what will be sent.
     await float.getByRole('button', { name: 'Details' }).click();
-    const details = page.getByTestId('job-ask-details');
+    const details = view.getByTestId('job-ask-details');
     await expect(details.getByTestId('approval-card')).toBeVisible();
     await expect(details).toContainText('What will be sent');
-    const sheet = page.getByRole('dialog');
-    await checkStep(page, look, 'asking-details', [look.viewport.width <= 428 ? sheet : float]);
+    const sheet = view.getByRole('dialog');
+    await checkStep(view, look, 'asking-details', [look.viewport.width <= 428 ? sheet : float]);
     if (look.viewport.width <= 428) await sheet.getByRole('button', { name: 'Close' }).click();
     else await float.getByRole('button', { name: 'Hide details' }).click();
     await expect(details).toHaveCount(0);
     await expect(float.getByRole('button', { name: 'Details' })).toBeFocused();
-    await page.getByTestId('background-agents-button').click();
-    const list = page.getByTestId('background-agents-panel');
+    await view.getByTestId('background-agents-button').click();
+    const list = view.getByTestId('background-agents-panel');
     await expect(list.getByTestId('background-agents-row')).toHaveCount(3, { timeout: 30_000 });
-    await checkStep(page, look, 'list-running', [list]);
-    await page.keyboard.press('Escape');
+    await checkStep(view, look, 'list-running', [list]);
+    await view.keyboard.press('Escape');
     await expect(list).toHaveCount(0);
-  }
+  });
   await useLook(page, LOOKS[0]!);
 
   const perf: Responsiveness[] = [await responsiveness(page, 'three jobs live, the floating card up')];
@@ -320,7 +321,7 @@ test('BGUI-8 whole flow: three jobs handed out, one asks in the floating card, t
   const grantsRoute = (url: URL) => url.pathname.includes(`/conversations/${conversationId}/grants`);
   const grant = { grantId: `cg_${'c'.repeat(40)}`, toolId: 'web@i/fetch_url', tool: { app: 'web', name: 'fetch_url' }, destination: 'onyx.app', sensitivity: 'public', grantedBy: 'me', grantedAt: new Date().toISOString() };
   let held = [grant];
-  await page.route(grantsRoute, async (route) => {
+  const serveGrants = (view: Page) => view.route(grantsRoute, async (route) => {
     const body = (value: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(value) });
     if (route.request().method() === 'DELETE') {
       held = [];
@@ -328,49 +329,49 @@ test('BGUI-8 whole flow: three jobs handed out, one asks in the floating card, t
     }
     return body({ grants: held });
   });
+  await serveGrants(page);
 
   // Step 2: the stopped two report back in the order they finished (the last handed out first), before the answer;
   // the ticket, done with nothing more to say, has its card only. The list shows the three; a report opens its panel.
-  for (const look of LOOKS) {
-    await page.goto(chat);
-    await useLook(page, look);
-    await expect.poll(() => reportOrder(page), { timeout: 60_000 }).toEqual([last, first]);
-    const reports = page.getByTestId('job-report');
+  for (const look of LOOKS) await inLook(page, look, chat, async (view) => {
+    const list = view.getByTestId('background-agents-panel');
+    await expect.poll(() => reportOrder(view), { timeout: 60_000 }).toEqual([last, first]);
+    const reports = view.getByTestId('job-report');
     await expect(reports.nth(0)).toContainText(jobs.last.goal);
     await expect(reports.nth(1)).toContainText(jobs.first.goal);
-    await expect(page.getByTestId('job-reports')).toBeVisible();
-    await checkStep(page, look, 'reports', [page.getByTestId('job-reports')]);
+    await expect(view.getByTestId('job-reports')).toBeVisible();
+    await checkStep(view, look, 'reports', [view.getByTestId('job-reports')]);
 
-    await page.getByTestId('background-agents-button').click();
+    await view.getByTestId('background-agents-button').click();
     await expect(list.getByTestId('background-agents-row')).toHaveCount(3, { timeout: 30_000 });
     for (const [runId, status] of [[ticket, 'done'], [first, 'stopped'], [last, 'stopped']] as const) {
       await expect(list.locator(`[data-testid="background-agents-row"][data-run-id="${runId}"]`)).toHaveAttribute('data-status', status);
     }
-    await checkStep(page, look, 'list-finished', [list]);
-    await page.keyboard.press('Escape');
+    await checkStep(view, look, 'list-finished', [list]);
+    await view.keyboard.press('Escape');
     await expect(list).toHaveCount(0);
 
     await reports.nth(0).getByTestId('job-report-open').click();
-    await expect(jobPanel(page)).toBeVisible({ timeout: 30_000 });
-    await expect(jobPanel(page).getByTestId('job-panel-title')).toHaveText(jobs.last.goal, { timeout: 30_000 });
-    await checkStep(page, look, 'panel', [jobPanel(page)]);
-    await jumpTo(page, 'Brief').click();
-    await expect(jumpTo(page, 'Brief')).toHaveAttribute('aria-selected', 'true');
+    await expect(jobPanel(view)).toBeVisible({ timeout: 30_000 });
+    await expect(jobPanel(view).getByTestId('job-panel-title')).toHaveText(jobs.last.goal, { timeout: 30_000 });
+    await checkStep(view, look, 'panel', [jobPanel(view)]);
+    await jumpTo(view, 'Brief').click();
+    await expect(jumpTo(view, 'Brief')).toHaveAttribute('aria-selected', 'true');
     // Its own task, never the person's quoted request or the headers the coordinator wrapped it in.
-    await expect(panelBrief(page)).toContainText(jobs.last.goal, { timeout: 30_000 });
-    await expect(panelBrief(page)).not.toContainText('## ');
-    await expect(panelBrief(page)).not.toContainText(jobs.first.goal);
-    await checkStep(page, look, 'brief', [jobPanel(page)]);
-    await page.keyboard.press('Escape');
-    await expect(jobPanel(page)).toHaveCount(0);
+    await expect(panelBrief(view)).toContainText(jobs.last.goal, { timeout: 30_000 });
+    await expect(panelBrief(view)).not.toContainText('## ');
+    await expect(panelBrief(view)).not.toContainText(jobs.first.goal);
+    await checkStep(view, look, 'brief', [jobPanel(view)]);
+    await view.keyboard.press('Escape');
+    await expect(jobPanel(view)).toHaveCount(0);
 
-    await page.getByTestId('chat-grants-button').click();
-    const grants = page.getByTestId('chat-grants-panel');
+    await view.getByTestId('chat-grants-button').click();
+    const grants = view.getByTestId('chat-grants-panel');
     await expect(grants.getByTestId('chat-grant')).toHaveCount(1, { timeout: 30_000 });
-    await checkStep(page, look, 'grants', [grants]);
-    await page.keyboard.press('Escape');
+    await checkStep(view, look, 'grants', [grants]);
+    await view.keyboard.press('Escape');
     await expect(grants).toHaveCount(0);
-  }
+  }, serveGrants);
   await expect(page.getByText(answer, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
   await page.goto(chat);
   await useLook(page, LOOKS[0]!);

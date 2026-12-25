@@ -277,8 +277,8 @@ _LEADING_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?!\d)")
 def agent_today_start(state: Mapping[str, Any], *, now: datetime | None = None) -> datetime:
     """Midnight of the day the agent is told it is, in the user's zone: the
     request's ``current_time`` (a naive value read in its ``timezone``), else
-    this server's clock. UTC when the request has no known zone."""
-    current_time, time_zone = state.get("current_time"), state.get("timezone")
+    the day a durable run was admitted, else this server's clock. UTC when the request has no known zone."""
+    current_time, time_zone = state.get("current_time") or state.get("admitted_on"), state.get("timezone")
     zone = resolve_zone(time_zone.strip() if isinstance(time_zone, str) else None) or timezone.utc
     moment: datetime | None = None
     if isinstance(current_time, str) and current_time.strip():

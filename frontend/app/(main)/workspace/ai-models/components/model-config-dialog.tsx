@@ -1356,7 +1356,7 @@ function ModelConfigFormBody({
   revealed: boolean;
   /** The "runs on this network" declaration, under the connection settings it is about. */
   localitySlot?: React.ReactNode;
-  /** Fields an edition adds to the add form, after the connection settings. */
+  /** Fields an edition adds to the add form, after the model's capabilities (the edition draws its own card). */
   extrasSlot?: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -1521,7 +1521,6 @@ function ModelConfigFormBody({
           {rateLimitSlot}
           {discoverySlot}
           {localitySlot}
-          {extrasSlot}
         </Flex>
       </Box>
 
@@ -1565,6 +1564,8 @@ function ModelConfigFormBody({
           </Flex>
         </Box>
       ) : null}
+
+      {extrasSlot}
 
       <ConfigSaveError error={error} />
     </Flex>

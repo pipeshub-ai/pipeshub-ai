@@ -92,6 +92,25 @@ class TestFetchCallerRole:
         assert result.is_admin is (role == "admin")
         assert str(seen[0].url) == f"{_NODE}{CALLER_ROLE_PATH}"
 
+    @pytest.mark.parametrize(
+        ("body", "kind"),
+        [
+            ({"role": "member", "kind": "service"}, "service"),
+            ({"role": "member", "kind": "person"}, "person"),
+            ({"role": "member"}, "person"),
+            ({"role": "member", "kind": "Service"}, "person"),
+            ({"role": "member", "kind": "admin"}, "person"),
+            ({"role": "member", "kind": None}, "person"),
+            ({"role": "member", "kind": ["service"]}, "person"),
+        ],
+    )
+    async def test_only_an_exact_service_kind_is_a_service_account(self, body: dict[str, object], kind: str) -> None:
+        """An unknown or missing kind is a person: it never widens what the caller may receive."""
+        with _node(lambda _: httpx.Response(200, json=body)):
+            result = await fetch_caller_role(_request(_BEARER), _config_service())
+        assert result.kind == kind
+        assert result.is_service_account is (kind == "service")
+
     async def test_unknown_role_value_is_member(self):
         with _node(lambda _: httpx.Response(200, json={"role": "superadmin"})):
             result = await fetch_caller_role(_request(_BEARER), _config_service())

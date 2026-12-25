@@ -474,35 +474,31 @@ class GitHubTeamsConnector(BaseConnector):
     @reports_failed_sync("GitHub")
     async def run_sync(self) -> None:
         """Run a full GitHub sync (users -> repos -> issues/PRs/code)."""
-        try:
-            # First, with no source call, so a sync that fails early still removes a link
-            # the creator should not hold.
-            await self.drop_authenticator_link_if_listed()
-            # Again here, raising: init only logs a failed withdrawal, so its error stays the one GitHub caused.
-            await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
-            self.record_sync_point.org_id = self.data_entities_processor.org_id
-            await self.repos.timestamps.cancel()
-            await self.runtime.refresh_token_if_needed()
-            self.logger.info("Starting GitHub Teams sync")
-            await self.runtime.log_rate_budget()
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "githubteams", self.connector_id, self.logger
+        # First, with no source call, so a sync that fails early still removes a link
+        # the creator should not hold.
+        await self.drop_authenticator_link_if_listed()
+        # Again here, raising: init only logs a failed withdrawal, so its error stays the one GitHub caused.
+        await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
+        self.record_sync_point.org_id = self.data_entities_processor.org_id
+        await self.repos.timestamps.cancel()
+        await self.runtime.refresh_token_if_needed()
+        self.logger.info("Starting GitHub Teams sync")
+        await self.runtime.log_rate_budget()
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "githubteams", self.connector_id, self.logger
+        )
+        self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each repository runs
+        self._require_scope_filter()
+        self.logger.info("Starting sync of GitHub org members")
+        await self.users.sync_users()
+        await self._register_authenticated_identity()
+        self.logger.info("Starting sync of GitHub repositories")
+        await self.projects.sync_all_repos()
+        self.repos.timestamps.schedule()
+        if self.projects.failures:
+            raise GitHubSyncIncompleteError(
+                "GitHub Teams sync did not complete: " + "; ".join(self.projects.failures[:10])
             )
-            self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each repository runs
-            self._require_scope_filter()
-            self.logger.info("Starting sync of GitHub org members")
-            await self.users.sync_users()
-            await self._register_authenticated_identity()
-            self.logger.info("Starting sync of GitHub repositories")
-            await self.projects.sync_all_repos()
-            self.repos.timestamps.schedule()
-            if self.projects.failures:
-                raise GitHubSyncIncompleteError(
-                    "GitHub Teams sync did not complete: " + "; ".join(self.projects.failures[:10])
-                )
-        except Exception as e:
-            self.logger.error("Error in GitHub Teams sync: %s", e, exc_info=True)
-            raise
 
     full_sync_deletes_unseen = True
 

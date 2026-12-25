@@ -308,7 +308,7 @@ class UsersSync:
                         "collaborator grants.", org,
                     )
                     continue
-                self.logger.error("Failed to list members for org %s: %s", org, res.error)
+                self.logger.warning("Failed to list members for org %s: %s", org, res.error)
                 self._listing.cut(f"the members of {org} could not be listed")
                 # GitHub also answers 403 for a rate limit, which no scope fixes.
                 if getattr(res, "status_code", None) == 403 and getattr(res, "is_rate_limited", False) is not True:
@@ -439,7 +439,7 @@ class UsersSync:
         c = self.c
         res = await c.runtime.ds_call(c.data_source.list_user_orgs)
         if not res.success:
-            self.logger.error("Failed to list GitHub orgs visible to this token: %s", res.error)
+            self.logger.warning("Failed to list GitHub orgs visible to this token: %s", res.error)
             return [], False
         logins = [getattr(o, "login", None) for o in (res.data or [])]
         logins = [login for login in logins if login]

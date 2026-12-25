@@ -67,7 +67,7 @@ const MESSAGE_COPY_OMIT = new Set([
   'sessionId',
   'orgId',
   'seq',
-  'createdAt',
+  // `createdAt` is kept: a copy is the same words said at the same time, so the parts layer gives it the same key.
   'updatedAt',
   'feedback',
   'authorUserId',
@@ -896,8 +896,8 @@ async function forkerMaySee<R extends object>(
         view: withoutOthersSteps(
           {
             ...((judged.cardWithheld === true || answersACard(r)
-              ? withheldCardAnswer(withoutQuote(row))
-              : withoutQuote(row)) as Record<string, unknown>),
+              ? withheldCardAnswer(withoutExcerpts(row))
+              : withoutExcerpts(row)) as Record<string, unknown>),
           },
           r.messageType as string | undefined,
           r,
@@ -906,6 +906,15 @@ async function forkerMaySee<R extends object>(
     ];
   });
 }
+
+/** Another person's row as a copy holds it: their own words alone, with nothing they quoted or replied to. */
+const withoutExcerpts = <R extends object>(row: R): R => {
+  const { replyTo: _reply, ...own } = withoutQuote(row) as Record<
+    string,
+    unknown
+  >;
+  return own as R;
+};
 
 /** A row a fork copies: as stored, and as it goes into the fork. */
 interface ForkRow<R extends object = object> {
@@ -995,7 +1004,7 @@ const copyOf = (row: MessageRow, authorId?: string): NewMessage =>
 /**
  * A row of the caller's chat as its Compare branch copies it. The chat is theirs and shared with nobody now, but
  * others may have written in it while it was: another person's answer to a card goes as they read it, that it was
- * answered, never with what.
+ * answered, never with what. Their question goes without what it quotes or replies to.
  */
 const compareCopyOf =
   (ownerId: string | undefined, userId: string) =>
@@ -1010,7 +1019,9 @@ const compareCopyOf =
           ...row,
           dto: withoutOthersSteps(
             {
-              ...(answersACard(dto) ? withheldCardAnswer(row.dto) : row.dto),
+              ...(answersACard(dto)
+                ? withheldCardAnswer(row.dto)
+                : withoutExcerpts(row.dto)),
             },
             dto.messageType as string | undefined,
             dto,

@@ -1126,3 +1126,22 @@ async def test_the_records_section_names_a_pool_that_has_no_decision_yet(rig_fac
         adaptive.governor._record.tick_failed()  # the fall back to static
     assert {p["reason"] for p in adaptive.governor.stats()["records"]["pools"].values()} == {"static"}
     assert adaptive.governor.stats()["records"]["mode"] == "static"
+
+
+@pytest.mark.asyncio
+async def test_a_memory_cut_stops_at_what_the_memory_holds_and_logs_what_it_was_decided_on(rig_factory, caplog) -> None:
+    """Long records at half the memory: the room is two records short once, and the limit goes down by those two, not to the floor."""
+    rig = rig_factory(limit_gb=14.0, cpus=8.0, build_gb=0.7)
+    await _warm(rig)
+    await rig.backlog(HEAVY)
+    rig.probe._snapshots = [_snap(7.0, 14.0)]
+    rig.clock.now += 15.0
+    await rig.sample()
+    with caplog.at_level(logging.INFO, logger="test.record_wiring"):
+        for _ in range(24):
+            await rig.tick()
+    held = rig.gates[HEAVY].in_use
+    assert held > rig.limit(HEAVY) >= held - 2 > pressure_floor(HEAVY, 64)
+    line = next(m for r in caplog.records if "record limits changed" in (m := r.getMessage()) and "index_heavy=ledger" in m)
+    for figure in ("in_use=", "room=-", "per_record=", "idle=0.70GiB", "used=7.00GiB"):
+        assert figure in line, line

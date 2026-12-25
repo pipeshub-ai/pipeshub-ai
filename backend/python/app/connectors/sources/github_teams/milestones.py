@@ -24,6 +24,7 @@ from app.connectors.core.work_periods import (
     work_period_state_category,
 )
 from app.models.entities import RecordGroupType, RecordType
+from app.utils.error_class import log_skipped_part
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
@@ -127,7 +128,7 @@ class MilestonesSync:
                 [p.external_id for p in periods], connector_id=c.connector_id,
             )
         except Exception as e:
-            self.logger.error("Could not store the milestones of %s: %s",
-                              getattr(repo, "full_name", repo.id), e, exc_info=True)
+            log_skipped_part(self.logger, e, "Could not store the milestones of %s: %s",
+                              getattr(repo, "full_name", repo.id), e)
             return False
         return True

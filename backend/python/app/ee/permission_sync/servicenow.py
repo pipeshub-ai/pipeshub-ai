@@ -435,7 +435,7 @@ class ServiceNowPermissionsMixin:
             ):
                 self._sync_read_incomplete = True  # kept, not seen: a full sync must not unlink it
                 continue
-            self.logger.info(f"Removing {'role' if is_role else 'group'} {group.source_user_group_id}, deleted or inactive in ServiceNow")
+            self.logger.debug(f"Removing {'role' if is_role else 'group'} {group.source_user_group_id}, deleted or inactive in ServiceNow")
             await self.data_entities_processor.on_user_group_deleted(group.source_user_group_id, self.connector_id)
 
     async def _sync_org_memberships(self, org_groups: list[AppUserGroup]) -> None:
@@ -584,10 +584,10 @@ class ServiceNowPermissionsMixin:
         query = None
         if last_sync_time:
             since = self._delta_since(last_sync_time)
-            self.logger.info(f"Delta sync: fetching {entity_type} updated after {since}")
+            self.logger.debug(f"Delta sync: fetching {entity_type} updated after {since}")
             query = f"{ServiceNowFields.SYS_UPDATED_ON}>{since}"
         else:
-            self.logger.info(f"Full sync: fetching all {entity_type}")
+            self.logger.debug(f"Full sync: fetching all {entity_type}")
 
         total_synced = 0
         latest_update_time = None

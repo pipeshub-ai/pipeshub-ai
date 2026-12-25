@@ -960,8 +960,9 @@ class TestRealSizedPassages:
     @pytest.mark.parametrize("words", [70, 180])
     @pytest.mark.parametrize(("query", "order"), [
         ("List all actions in the management action plan and all findings in the internal audit report.", "AABABB"),
-        ("Summarize the management action plan.", "ABAB"),
-        ("Summarize the management action plan.", "AB"),
+        # A split no title word decides: unnamed, half the passages are not one document.
+        ("Summarize the document.", "ABAB"),
+        ("Summarize the document.", "AB"),
         ("Contrast the management action plan with the internal audit report.", "AAAAB"),
         ("Which is better, the management action plan or the internal audit report?", "AAAAB"),
         ("Summarize how the management action plan relates to the internal audit report.", "AAAAB"),
@@ -973,6 +974,17 @@ class TestRealSizedPassages:
         model = _Model()
         await _turn({"query": query, "chatMode": "internal_search"}, model, prefetch=_sized_prefetch(order, words))
         assert WHOLE_READ_NOTE not in _humans(model.calls[0])[-1] and _RecordingGate.asked == []
+
+    @pytest.mark.parametrize("order", ["ABAB", "AB", "ABBBB"])
+    async def test_a_named_document_is_read_whatever_the_split(self, order: str) -> None:
+        # The request names the plan and it is ranked first: it is read, and the audit report keeps its best passage.
+        from app.agents.chat_modes.setup import WHOLE_READ_NOTE
+
+        model = _Model()
+        await _turn({"query": self.SUMMARY, "chatMode": "internal_search"}, model, prefetch=_sized_prefetch(order, 180))
+        human = _humans(model.calls[0])[-1]
+        assert WHOLE_READ_NOTE in human and _RecordingGate.asked == [["rec-plan-0009"]]
+        assert "Finding" in human.split(WHOLE_READ_NOTE)[0], "the audit report's best passage stays beside the read"
 
     async def test_a_clear_single_target_with_large_passages_is_read_beside_a_passage(self) -> None:
         from app.agents.chat_modes.setup import WHOLE_READ_NOTE
@@ -1091,8 +1103,9 @@ class TestServerReadKeepsTheOtherRecords:
         assert "B" not in _shown_records(human) and _RecordingGate.asked == [["rec-plan-0009"]]
 
     async def test_a_whole_document_turn_without_a_read_keeps_the_ordinary_evidence(self) -> None:
-        # 60 % A but B more than half of A: no target. The evidence is what a pinpoint question gets, not shrunk.
-        whole, _ = await self._human(self.SUMMARY, "AABAB", 180)
+        # 60 % A but B more than half of A, and no title named: no target. The evidence is what a pinpoint question
+        # gets, not shrunk.
+        whole, _ = await self._human("Summarize the document.", "AABAB", 180)
         pinpoint, _ = await self._human("Who owns action 3 in the management action plan?", "AABAB", 180)
         assert _RecordingGate.asked == []
         assert _shown_records(whole) == _shown_records(pinpoint) and len(_shown_records(whole)) >= 3
@@ -1100,7 +1113,8 @@ class TestServerReadKeepsTheOtherRecords:
     async def test_the_target_is_judged_on_the_whole_retrieval_not_its_first_passages(self) -> None:
         from app.agents.chat_modes.setup import WHOLE_READ_NOTE
 
-        human, _ = await self._human(self.SUMMARY, "AABBBBBB")
+        # Unnamed: the first passage's record holds two of eight passages, so it is not the target.
+        human, _ = await self._human("Summarize the document.", "AABBBBBB")
         assert WHOLE_READ_NOTE not in human and _RecordingGate.asked == []
 
     @pytest.mark.parametrize("words", [70, 180, 260])
@@ -1166,17 +1180,22 @@ class TestAReadOnlyWhereItFits:
         with patch("app.utils.fetch_full_record.RecordReadGate", _RecordingGate):
             yield
 
-    async def test_passages_that_must_stay_and_do_not_fit_mean_no_read(self) -> None:
+    async def test_passages_that_must_stay_and_do_not_fit_mean_no_read(self, caplog: pytest.LogCaptureFixture) -> None:
         from app.agents.chat_modes.setup import WHOLE_DOCUMENT_HINT
+        from tests.support.log_capture import logged_line
 
         # 470-token passages; A 60 %, the plan's best two lead an ordinary turn; B and C hold 20 % each and must stay
         # beside a read: three passages, more than the ordinary share holds.
         specs = "AAAAAABBCC"
         model = _Model()
-        await _turn({"query": self.SUMMARY, "chatMode": "internal_search"}, model,
-                    prefetch=_sized_prefetch_three(specs, 260))
+        with caplog.at_level(logging.INFO):
+            await _turn({"query": self.SUMMARY, "chatMode": "internal_search"}, model,
+                        prefetch=_sized_prefetch_three(specs, 260))
         human = _humans(model.calls[0])[-1]
         assert _RecordingGate.asked == [] and human.endswith(WHOLE_DOCUMENT_HINT)
+        # The record was chosen, then did not fit: the decision line says nothing was read.
+        line = logged_line(caplog.records, logging.INFO, "private.whole_read_target")
+        assert (line.target_record_id, line.read) == ("rec-plan-0009", False)
 
     async def test_no_room_for_a_useful_read_even_with_the_least_history_means_no_read(self) -> None:
         from app.agents.chat_modes.setup import WHOLE_DOCUMENT_HINT
@@ -1342,9 +1361,23 @@ class TestThePartialAnswerNote:
         last = events["RUN_FINISHED"][0]["result"]["answer"].rstrip().splitlines()[-1]
         assert _RecordingGate.asked == [["rec-plan-0009"]]
         assert re.fullmatch(
-            r"_This answer covers only the parts of the document that were read \(\d+ of 60 sections\)\. "
+            r"_This answer covers only the parts of the document that were read \(\d+ of 60 sections of “Management Action Plan”\)\. "
             r"A full-document answer for a long file needs a GPU AI mode\._", last,
         ), last
+
+    async def test_the_read_decision_is_logged_with_ids_and_counts_only(self, caplog: pytest.LogCaptureFixture) -> None:
+        from tests.support.log_capture import logged_line
+
+        model = _Model()
+        with caplog.at_level(logging.INFO):
+            await _turn({"query": self.SUMMARY, "chatMode": "internal_search"}, model,
+                        prefetch=_sized_prefetch("AAAAAAAB", 70, items=6))
+        line = logged_line(caplog.records, logging.INFO, "private.whole_read_target")
+        assert (line.reason, line.target_record_id, line.read, line.passages, line.records, line.target_passages) == (
+            "named", "rec-plan-0009", True, 8, 2, 7,
+        )
+        rendered = line.getMessage() + " " + " ".join(str(v) for v in vars(line).values())
+        assert "Management Action Plan" not in rendered and self.SUMMARY not in rendered
 
     async def test_an_answer_from_the_whole_record_has_no_note(self) -> None:
         from app.agents.agent_loop.private_turn import PARTIAL_ANSWER_NOTE
@@ -1353,6 +1386,18 @@ class TestThePartialAnswerNote:
         events = await _turn({"query": self.SUMMARY, "chatMode": "internal_search"}, model,
                              prefetch=_sized_prefetch("AAAAAAAA", 70, items=6))
         assert _RecordingGate.asked == [["rec-plan-0009"]], "the whole record was read"
+        assert PARTIAL_ANSWER_NOTE not in events["RUN_FINISHED"][0]["result"]["answer"]
+
+    async def test_a_neighbour_shown_in_part_beside_a_whole_read_adds_no_note(self) -> None:
+        # Live: a short charter read to its end, with other records' best passages beside it, still ended "This
+        # answer covers only the parts of the document that were read". The note is about the document asked about.
+        from app.agents.agent_loop.private_turn import PARTIAL_ANSWER_NOTE
+
+        model = _Model()
+        events = await _turn({"query": self.SUMMARY, "chatMode": "internal_search"}, model,
+                             prefetch=_sized_prefetch("AAAAAAAB", 70, items=6))
+        assert _RecordingGate.asked == [["rec-plan-0009"]], "the whole record was read"
+        assert "Finding" in _humans(model.calls[0])[-1], "the audit report's passage is beside the read, in part"
         assert PARTIAL_ANSWER_NOTE not in events["RUN_FINISHED"][0]["result"]["answer"]
 
 
@@ -1428,4 +1473,4 @@ class TestTheNoteCountsWhatIsShown:
                                  model, prefetch=_sized_prefetch("AAAAAAAA", 70, items=90))
         shown = _shown_records(_humans(model.calls[0])[-1]).count("A")
         last = events["RUN_FINISHED"][0]["result"]["answer"].rstrip().splitlines()[-1]
-        assert f"({shown} of 90 sections)" in last, (shown, last)
+        assert f"({shown} of 90 sections of “Management Action Plan”)" in last, (shown, last)

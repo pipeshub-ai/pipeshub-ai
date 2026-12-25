@@ -320,7 +320,7 @@ async def test_listing_logs_carry_the_status_and_the_vendor_reason(caplog) -> No
 
     await sync_fails(connector.run_sync)
 
-    line = logged_line(caplog.records, logging.ERROR, "connector.bucket_list_failed")
+    line = logged_line(caplog.records, logging.WARNING, "connector.bucket_list_failed")
     assert (line.status, line.error_code) == (503, "SlowDown")
     assert_text_free(caplog.records, "Please reduce your request rate")
 

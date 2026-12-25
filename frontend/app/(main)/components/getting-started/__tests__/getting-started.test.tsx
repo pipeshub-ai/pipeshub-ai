@@ -44,6 +44,7 @@ vi.mock('@/lib/store/feature-flags-store', () => ({
 
 import { GettingStartedCard } from '../getting-started-card';
 import { recordAsk, recordStep, useGettingStartedStore } from '../store';
+import { GUIDES } from '../steps';
 
 const KEY = 'pipeshub:getting-started:u1';
 const saved = () => JSON.parse(localStorage.getItem(KEY) ?? 'null');
@@ -104,6 +105,14 @@ describe('Getting started', () => {
     expect(screen.getByText('gettingStarted.steps.createSchedule.label')).toBeTruthy();
   });
 
+  it('can be hidden before it is finished, and then stays away', async () => {
+    mount();
+    fireEvent.click(await screen.findByText('gettingStarted.title'));
+    fireEvent.click(await screen.findByLabelText('gettingStarted.hide'));
+    await waitFor(() => expect(saved()).toEqual({ on: false, done: [] }));
+    expect(screen.queryByText('gettingStarted.title')).toBeNull();
+  });
+
   it('stays away from someone who already has chats', async () => {
     api.fetchConversations.mockResolvedValue(chats(3));
     mount();
@@ -116,6 +125,13 @@ describe('Getting started', () => {
     mount();
     await waitFor(() => expect(api.fetchConversations).toHaveBeenCalled());
     expect(saved()).toBeNull();
+  });
+
+  it('guides the connector panel after Set up, and a click in the grid does not end the guide', () => {
+    const { targets, end } = GUIDES.connector!;
+    expect(targets[0]).toEqual({ on: '[data-tour="drawer-primary"]', text: 'connectorPanel', click: true });
+    expect(targets[1].on).toBe('[data-tour="connector-grid"] > :first-child');
+    expect(end).toBeUndefined();
   });
 
   it('ticks what a sent question shows, and a connector the server lists', async () => {

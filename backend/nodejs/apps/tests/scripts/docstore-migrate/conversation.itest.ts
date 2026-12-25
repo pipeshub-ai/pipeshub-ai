@@ -31,13 +31,14 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       // the message of no session and the citation without an organisation are not copied, so they are not compared either
       for (const [name, d] of Object.entries(r.diffs)) {
         const stray = d.filter((x) => x.kind === 'missing_in_pg').map((x) => x.id);
-        const expected = name === 'chatSessionMessages' ? 1 : name === 'citations' ? 1 : 0;
+        const expected = name === 'chatSessionMessages' || name === 'citations' || name === 'citationVerifications' ? 1 : 0;
         expect(stray.length, `${name} missing: ${stray.join(',')}`).to.equal(expected);
         expect(d.filter((x) => x.kind !== 'missing_in_pg'), name).to.deep.equal([]);
       }
       expect(await count(stack, 'conversation.chat_messages')).to.equal(6); // the removed row goes as its marker
       expect(await count(stack, 'conversation.chat_session_members')).to.equal(2); // S1: two users (U2 once)
       expect(await count(stack, 'conversation.citations')).to.equal(2);
+      expect(await count(stack, 'conversation.citation_verifications')).to.equal(2);
       expect(await copyAgainInserts(docs, mappings)).to.equal(0);
     });
 

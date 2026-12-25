@@ -37,6 +37,32 @@ describe('Connector routes over HTTP', () => {
     await h.close()
   })
 
+  describe('what an off connector\'s records do: the toggle\'s scope', () => {
+    for (const path of [`/${CONNECTOR_ID}/records-when-off`, `/${CONNECTOR_ID}/toggle`] as const) {
+      it(`refuses a write-only token on ${path} before it reaches the connector service`, async () => {
+        const method = path.endsWith('toggle') ? 'POST' : 'PUT'
+        const body = path.endsWith('toggle') ? { type: 'sync', enabled: false } : { recordsWhenOff: 'keep' }
+
+        const r = await call(h, method, path, oauthToken(h, admin, 'connector:write'), body)
+
+        expect(r.status).to.equal(403)
+        expect(h.backend.calls).to.have.length(0)
+      })
+    }
+
+    it('lets a connector:sync token set it, and sends it on', async () => {
+      h.backend.on('PUT', `/api/v1/connectors/${CONNECTOR_ID}/records-when-off`, {
+        status: 200,
+        body: { success: true, connector: { _key: CONNECTOR_ID, recordsWhenOff: 'keep' } },
+      })
+
+      const r = await call(h, 'PUT', `/${CONNECTOR_ID}/records-when-off`, oauthToken(h, admin, 'connector:sync'), { recordsWhenOff: 'keep' })
+
+      expect(r.status).to.equal(200)
+      expect(single(h.backend.callsTo('PUT', `/api/v1/connectors/${CONNECTOR_ID}/records-when-off`)).body).to.deep.equal({ recordsWhenOff: 'keep' })
+    })
+  })
+
   describe('admin-only vector store jobs', () => {
     for (const operation of ['cleanup', 'reindex'] as const) {
       it(`refuses a member's ${operation} before it reaches the connector service`, async () => {

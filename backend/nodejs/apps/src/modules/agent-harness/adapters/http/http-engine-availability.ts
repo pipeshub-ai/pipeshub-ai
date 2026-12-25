@@ -94,6 +94,10 @@ export class HttpEngineAvailability implements EngineAvailability {
     return (await this.answer()).gvisorSyscallFilter;
   }
 
+  async configured(): Promise<boolean> {
+    return (await this.answer()).configured;
+  }
+
   forget(): void {
     this.cached = null;
     this.asking = null;

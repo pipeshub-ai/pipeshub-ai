@@ -49,7 +49,7 @@ class TestZoomSimLifecycle:
         w.client.delete_connector(connector_id)
         w.created.remove(connector_id)
         await w.graph.assert_all_records_cleaned(connector_id, timeout=300)
-        assert not await w.graph.fetch_records_by_type(connector_id, "")
+        assert not await w.graph.fetch_records_by_type(connector_id, "", include_trashed=True)
         w.connector_id = None
 
     async def test_tc_zmsim_life_003_two_connectors_one_account(self, zoom_world: ZoomWorld) -> None:

@@ -229,6 +229,14 @@ export function McpCredentialsDialog({
                 </Callout.Text>
               </Callout.Root>
             ) : null}
+            {isAgentScoped && !isNoneMode ? (
+              <Callout.Root color="amber" variant="surface" size="1" mb="3">
+                <Callout.Icon>
+                  <MaterialIcon name="warning" size={18} />
+                </Callout.Icon>
+                <Callout.Text size="1">{t('agentBuilder.agentCredentialPersonalSignInWarning')}</Callout.Text>
+              </Callout.Root>
+            ) : null}
 
             {error ? (
               <Callout.Root color="red" variant="surface" size="1" mb="3">

@@ -21,7 +21,7 @@ from app.services.graph_db.common.record_people_summary import (
     check_people_summary_args,
     pick_people_summary,
 )
-from app.services.graph_db.postgres.base import _VALIDATOR, _arango, _doc, _ekey, _j
+from app.services.graph_db.postgres.base import _arango, _doc, _ekey, _j
 from app.services.graph_db.postgres.identity import IdentityMixin, _soft
 
 if TYPE_CHECKING:
@@ -84,7 +84,7 @@ class PeopleMixin(IdentityMixin):
         self._require_org(person.org_id)
         if not person.source_key:
             raise ValueError("a person keyed by source needs a source key")
-        _VALIDATOR.validate_node(CollectionNames.PEOPLE.value, node)
+        self._validator.validate_node(CollectionNames.PEOPLE.value, node)
         async with self._atomic(transaction) as tid:
             await self._id_rows("/* pipeshub:graph.upsert_person_source_lock */ SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [f"person_source:{org}:{person.source_key}"],
                                 tid, write=True)
@@ -229,7 +229,7 @@ class PeopleMixin(IdentityMixin):
     def _entity_relation_rows(self, edges: list[dict]) -> list[dict]:
         """The edges as rows to store, one per pair and ``edgeType`` (the last of a duplicate wins, as SET after MERGE); each is checked against the schema first."""
         for e in edges:
-            _VALIDATOR.validate_edge(_ER, e)
+            self._validator.validate_edge(_ER, e)
         rows: dict[tuple, dict] = {}
         for e in edges:
             ends = _relation_ends(e)

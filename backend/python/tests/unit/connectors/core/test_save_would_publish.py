@@ -75,6 +75,7 @@ def test_it_covers_the_cases_the_status_list_missed() -> None:
         and r[c("revision")] == "same" and r[c("file_type")] == "same" and r[c("incoming_status")] == ProgressStatus.QUEUED.value
         and not r[c("incoming_placeholder")] and r[c("origin")] == "CONNECTOR" and r[c("kind")] == "file"
         and not r[c("stored_placeholder")]
+        and r[c("publishes")]  # a write that publishes no event keeps the stored state
     ]
     restores = [r for r in rows if r[c("trash")] == "CONNECTOR" and r[c("publishes")] and _expected(r)]
     retyped = [

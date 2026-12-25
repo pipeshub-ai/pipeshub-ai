@@ -361,6 +361,47 @@ def test_a_flag_names_the_release_that_breaks(tmp_path: Path):
     assert "- python previous (v1.7.0): test_agents_agent_lifecycle" in summary
 
 
+def test_a_flag_names_the_commit_of_the_release_day_tests(tmp_path: Path):
+    commit = "60889e57ddeda7a5c5071dcbc75dcee6c93720dd"
+    releases_file = tmp_path / "released-sdks.yaml"
+    releases_file.write_text(
+        f"python: v2.0.1\npython-tests: {commit}\n", encoding="utf-8"
+    )
+    write_all_passing(tmp_path, "current")
+    write_all_passing(tmp_path, "previous")
+    write_report(
+        tmp_path, "previous", "python", FAIL.format(name="test_agents_agent_lifecycle")
+    )
+
+    summary = render_summary(read_results(tmp_path), read_releases(releases_file))
+
+    assert "| python | FLAG | 1/1 passed | 0/1 passed (v2.0.1, tests 60889e57dded) |" in summary
+    # An approval covers these tests' failures, not another commit's under the same names.
+    assert summary.splitlines()[1] == (
+        "<!-- sdk-flag-cases: python@60889e57dded/agentsagentlifecycle -->"
+    )
+
+
+def test_a_released_sdk_that_could_not_be_prepared_says_no_test_ran(tmp_path: Path):
+    write_all_passing(tmp_path, "current")
+    write_all_passing(tmp_path, "previous")
+    (tmp_path / "previous-go.xml").unlink()
+    (tmp_path / "previous-go.checkout-error").write_text(
+        "fatal: Remote branch v2.0.1 not found\n", encoding="utf-8"
+    )
+
+    results = {r.language: r for r in read_results(tmp_path)}
+
+    assert results["go"].verdict is Verdict.FLAG
+    [case] = results["go"].previous_failures
+    assert case.name == "previous checkout"
+    assert case.detail == (
+        "the released SDK could not be prepared, so no test ran: "
+        "fatal: Remote branch v2.0.1 not found"
+    )
+    assert results["python"].verdict is Verdict.OK
+
+
 @pytest.mark.parametrize("content", ["", "<testsuites><testsuite>"])
 def test_a_truncated_report_is_block(tmp_path: Path, content: str):
     write_all_passing(tmp_path, "current")

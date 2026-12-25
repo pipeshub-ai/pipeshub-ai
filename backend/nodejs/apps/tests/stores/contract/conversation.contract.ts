@@ -7,12 +7,14 @@
 import { expect } from 'chai';
 import { ConflictError } from '../../../src/libs/repositories/errors';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS, setConversationRepository } from '../../../src/libs/repositories/conversation';
+import { earlierOwnersOf } from '../../../src/libs/repositories/conversation/chat-files';
 import { CURRENT_REDACTION_VERSION } from '../../../src/libs/repositories/conversation/record-redaction';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
 import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/context/orgContext';
 import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configuration_manager/services/migrations/agent_chats_out_of_projects.migration';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
+import { unverified, type CitationVerificationResult, type CitationVerificationWriter } from '../../../src/libs/repositories/citation-verification';
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
 import { failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
@@ -37,6 +39,8 @@ export interface ConversationFixture {
   storeRawRedactionVersion(orgId: string, recordId: string, version: number): Promise<void>;
   /** The chat's rev and the row's change stamp, read outside the repository: a quiet close must move neither. */
   stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number; updatedAt?: number }>;
+  /** The same store's citation verification rows (CIT-3b: they go with their citations). */
+  verifications: CitationVerificationWriter;
 }
 
 const CHAT: SessionScope = { kind: 'chat' };
@@ -114,6 +118,27 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const bareRows = await repo.listMessages(bare._id, { orgId: org });
       const stored = (bareRows[0]!.dto.appliedFilters ?? {}) as Record<string, unknown>;
       expect(stored).to.not.have.property('people');
+    });
+
+    it('appliedFilters keep whether a project chat was narrowed, either way, and say nothing when the question did not', async () => {
+      const org = fx.newId(), user = fx.newId();
+      for (const narrowed of [true, false]) {
+        const s = await open(org, user, {}, { ...userMsg('asked'), appliedFilters: { apps: [], kb: [], narrowed } });
+        const [row] = await repo.listMessages(s._id, { orgId: org });
+        expect(row!.dto.appliedFilters).to.deep.equal({ apps: [], kb: [], narrowed });
+      }
+      const s = await open(org, user, {}, { ...userMsg('asked'), appliedFilters: { apps: [], kb: [] } });
+      const [row] = await repo.listMessages(s._id, { orgId: org });
+      expect(row!.dto.appliedFilters).to.deep.equal({ apps: [], kb: [] });
+    });
+
+    it('appliedFilters keep which sources named with @ were picked for the chat too', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const node = { name: 'Plans', nodeType: 'app', connector: 'KB', mentioned: true };
+      const applied = { apps: [{ id: 'both', ...node, picked: true }, { id: 'named', ...node }], kb: [] };
+      const s = await open(org, user, {}, { ...userMsg('asked'), appliedFilters: applied });
+      const [row] = await repo.listMessages(s._id, { orgId: org });
+      expect(row!.dto.appliedFilters).to.deep.equal(applied);
     });
 
     it('appliedFilters stored before people existed read back with exactly the stored keys', async () => {
@@ -1110,6 +1135,36 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(cited).to.include('rec');
     });
 
+    it('listAttachmentsAndCitedRecords says who each message names', async () => {
+      const org = fx.newId(), user = fx.newId(), other = fx.newId();
+      const s = await open(org, user);
+      await repo.appendMessages(s._id, org, [
+        { ...userMsg('plain'), attachments: [{ recordId: 'r1' }] } as NewMessage,
+        { ...userMsg('sent'), attachments: [{ recordId: 'r2' }], senderId: other } as NewMessage,
+        { ...userMsg('written'), attachments: [{ recordId: 'r3' }], authorUserId: other } as NewMessage,
+        botMsg('asked', { requestedBy: other }),
+      ]);
+      const rows = (await repo.listAttachmentsAndCitedRecords(s._id)).slice(-4);
+      expect(rows.map(({ messageType, senderId, authorUserId, requestedBy }) => ({ messageType, senderId, authorUserId, requestedBy }))).to.deep.equal([
+        { messageType: 'user_query', senderId: undefined, authorUserId: undefined, requestedBy: undefined },
+        { messageType: 'user_query', senderId: other, authorUserId: undefined, requestedBy: undefined },
+        { messageType: 'user_query', senderId: undefined, authorUserId: other, requestedBy: undefined },
+        { messageType: 'bot_response', senderId: undefined, authorUserId: undefined, requestedBy: other },
+      ]);
+    });
+
+    it('listAttachmentsAndCitedRecords says who added a file to a question, where it is noted', async () => {
+      const org = fx.newId(), user = fx.newId(), editor = fx.newId();
+      const s = await open(org, user);
+      const [question] = await repo.appendMessages(s._id, org, [{ ...userMsg('q'), attachments: [{ recordId: 'r1' }] } as NewMessage]);
+      const stored = async () => (await repo.listAttachmentsAndCitedRecords(s._id)).at(-1)!;
+      expect(await stored()).to.not.have.property('filesPutBy');
+      await repo.updateUserQueryContent(question!._id, org, s._id, 'edited', { attachments: ['r1', 'r2'].map((recordId) => ({ recordId, recordName: 'f' })), putBy: editor });
+      // Only the added file is noted: one without a note counts for the question's author.
+      expect((await stored()).filesPutBy!.map(({ recordId, userId }) => ({ recordId, userId }))).to.deep.equal([{ recordId: 'r2', userId: editor }]);
+      expect((await repo.listMessages(s._id, { orgId: org })).pop()!.dto).to.not.have.property('filesPutBy');
+    });
+
     it('replaceMessage keeps id and seq; deleteMessages and appendFeedback', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
@@ -1123,6 +1178,72 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.findMessage(s._id, fx.newId(), a!._id)).to.equal(null);
       expect(await repo.deleteMessages([b!._id], org)).to.equal(1);
       expect(await repo.deleteMessages([], org)).to.equal(0);
+    });
+
+    describe('CIT-3b: a citation erased takes its verification row with it', () => {
+      const verified = (citationId: string): CitationVerificationResult => ({
+        citationId, status: 'verified', verifiedRevision: 'r1', checks: [], policy: { mode: 'on_event', maxAgeMs: null },
+      });
+      const verify = async (org: string, ...ids: string[]) => {
+        for (const id of ids) expect(await fx.verifications.recordVerification(org, verified(id), unverified(id, 'on_event'))).to.equal(true);
+      };
+      const rowsOf = async (org: string, ids: string[]) => [...(await fx.verifications.getVerifications(org, ids)).keys()].sort();
+      const cite = (org: string, n: number) =>
+        repo.createCitations(Array.from({ length: n }, (_, i) => ({
+          content: `c${i}`, chunkIndex: i, citationType: 't', metadata: { orgId: org, mimeType: 'm', recordId: 'r', recordName: 'n', origin: 'o' },
+        })));
+
+      it('deleteMessages and deleteCitations: the rows of erased citations go; one another chat still names, and another org\'s, stay', async () => {
+        const org = fx.newId(), user = fx.newId(), other = fx.newId();
+        const [c1, c2, c3] = (await cite(org, 3)).map((c) => c._id);
+        const s1 = await open(org, user);
+        const s2 = await open(org, user);
+        const [m1] = await repo.appendMessages(s1._id, org, [botMsg('a', { citations: [{ citationId: c1! }, { citationId: c3! }] })]);
+        await repo.appendMessages(s2._id, org, [botMsg('b', { citations: [{ citationId: c3! }] })]);
+        await verify(org, c1!, c2!, c3!);
+        await verify(other, c1!);
+
+        expect(await repo.deleteMessages([m1!._id], org)).to.equal(1);
+        expect(await rowsOf(org, [c1!, c2!, c3!])).to.deep.equal([c2!, c3!].sort());
+        expect(await repo.deleteCitations([c2!], org)).to.equal(1);
+        expect(await rowsOf(org, [c1!, c2!, c3!])).to.deep.equal([c3!]);
+        expect(await rowsOf(other, [c1!])).to.deep.equal([c1!]);
+      });
+
+      it('QA-CIT3b-I1: hardDeleteTemporary deletes no citation of another org, whatever its messages name', async () => {
+        const org = fx.newId(), user = fx.newId(), other = fx.newId();
+        const [theirs] = (await cite(other, 1)).map((c) => c._id);
+        const s = await open(org, user, { isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
+        await repo.appendMessages(s._id, org, [botMsg('a', { citations: [{ citationId: theirs! }] })]);
+        await verify(other, theirs!);
+        expect(await repo.hardDeleteTemporary(s._id, actor(org, user))).to.not.equal(null);
+        expect((await repo.getCitations([theirs!], other)).map((c) => c._id)).to.deep.equal([theirs]);
+        expect(await rowsOf(other, [theirs!])).to.deep.equal([theirs]);
+      });
+
+      it('QA-CIT3b-I1: hardDeleteTemporary keeps a citation another chat still names, and its row', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const [own, shared] = (await cite(org, 2)).map((c) => c._id);
+        const temporary = await open(org, user, { isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
+        await repo.appendMessages(temporary._id, org, [botMsg('a', { citations: [{ citationId: own! }, { citationId: shared! }] })]);
+        const other = await open(org, user);
+        await repo.appendMessages(other._id, org, [botMsg('b', { citations: [{ citationId: shared! }] })]);
+        await verify(org, own!, shared!);
+        expect(await repo.hardDeleteTemporary(temporary._id, actor(org, user))).to.not.equal(null);
+        expect((await repo.getCitations([own!, shared!], org)).map((c) => c._id)).to.deep.equal([shared]);
+        expect(await rowsOf(org, [own!, shared!])).to.deep.equal([shared]);
+      });
+
+      it('hardDeleteTemporary: the rows of the purged chat\'s citations go with it', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const [c1, c2] = (await cite(org, 2)).map((c) => c._id);
+        const s = await open(org, user, { isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
+        await repo.appendMessages(s._id, org, [botMsg('a', { citations: [{ citationId: c1! }] })]);
+        await verify(org, c1!, c2!);
+
+        expect(await repo.hardDeleteTemporary(s._id, actor(org, user))).to.not.equal(null);
+        expect(await rowsOf(org, [c1!, c2!])).to.deep.equal([c2!]);
+      });
     });
 
     it('deleteMessages given a session deletes only that session’s rows', async () => {
@@ -1147,9 +1268,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const text = await repo.updateUserQueryContent(q1!._id, org, s._id, 'new');
       expect(text).to.include({ _id: q1!._id, seq: q1!.seq, content: 'new', messageType: 'user_query' });
       expect(text!.attachments).to.have.length(1);
-      const files = await repo.updateUserQueryContent(q1!._id, org, s._id, 'newer', [{ recordId: 'rec-2', recordName: 'b.pdf' } as never]);
+      const files = await repo.updateUserQueryContent(q1!._id, org, s._id, 'newer', { attachments: [{ recordId: 'rec-2', recordName: 'b.pdf' }], putBy: user });
       expect(files!.attachments!.map((f) => f.recordId)).to.deep.equal(['rec-2']);
-      const cleared = await repo.updateUserQueryContent(q1!._id, org, s._id, 'newer', []);
+      const cleared = await repo.updateUserQueryContent(q1!._id, org, s._id, 'newer', { attachments: [], putBy: user });
       expect(cleared!.attachments).to.have.length(0);
       // Not a question, another session's id, or another org: nothing matches.
       expect(await repo.updateUserQueryContent(answer!._id, org, s._id, 'x')).to.equal(null);
@@ -1250,7 +1371,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const row = (await repo.listMessageLabels(org, [a._id])).get(a._id)!;
       expect(row).to.include({ requestedBy: dana, runId: 'run-1' });
       expect(await shareOf(org, a._id)).to.deep.equal({ by: dana, scope: 'people', people: [bob] });
-      expect((await repo.findMessage(s._id, org, a._id))!.consent, 'the share is on the row as read').to.include({ ver, scope: 'people' });
+      expect(((await repo.findMessage(s._id, org, a._id)) as { consent?: object } | null)!.consent, 'the share is on the row as read').to.include({ ver, scope: 'people' });
       const marks = await repo.listShareMarks(org, [s._id]);
       expect(marks.map((m) => [m._id, m.sessionId, m.labelVer, (m.consent as { ver?: string }).ver])).to.deep.equal([[a._id, s._id, ver, ver]]);
       expect(await repo.listShareMarks(fx.newId(), [s._id]), 'another org').to.deep.equal([]);
@@ -1822,6 +1943,176 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(stored!.metadata).to.include({ sourceKind: 'live', externalRecordId: 'file-1', bounding_box: null });
       expect(stored!.metadata).to.not.have.property('virtualRecordId');
     });
+
+    // CIT-01 (MEM-V2-CIT-1a): the verification fields are kept before any writer sets them, and change nothing else.
+    const VERIFICATION_FIELDS = {
+      sourceKind: 'indexed',
+      externalRevisionId: 'etag-7',
+      blockId: 'blk-1',
+      span: { start: 4, end: 19 },
+      quote: { exact: 'ships in May', prefix: 'The plan ', suffix: '.' },
+      blockHash: 'sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=',
+      quoteHash: 'sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=',
+      recordHash: 'md5-1B2M2Y8AsgTpgAmY7PhCfg==',
+      fetchedAt: '2026-12-15T10:00:00.000Z',
+      indexedAt: '2026-12-14T09:30:00.000Z',
+    };
+
+    it('createCitations keeps every verification field as written, and a citation without them reads as before', async () => {
+      const org = fx.newId(), withFields = fx.newId(), without = fx.newId();
+      const meta = { orgId: org, recordId: 'r1', mimeType: 'text/plain', recordName: 'n', origin: 'chat' };
+      await repo.createCitations([
+        { id: withFields, content: 'c', chunkIndex: 0, citationType: 't', metadata: { ...meta, ...VERIFICATION_FIELDS } },
+        { id: without, content: 'c', chunkIndex: 0, citationType: 't', metadata: meta },
+      ]);
+      const [a, b] = await repo.getCitations([withFields, without], org).then((rows) =>
+        [withFields, without].map((id) => rows.find((r) => r._id === id)!),
+      );
+      for (const [k, v] of Object.entries(VERIFICATION_FIELDS)) expect(a!.metadata[k], k).to.deep.equal(v);
+      // Each row's metadata `_id` is its own; the rest must match.
+      const withoutId = (m: Record<string, unknown>) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== '_id'));
+      const restA = withoutId(a!.metadata), restB = withoutId(b!.metadata);
+      const newKeys = Object.keys(VERIFICATION_FIELDS).filter((k) => k !== 'sourceKind');
+      expect(restB, 'no new key appears on an older citation').to.not.have.any.keys(...newKeys, 'sourceKind');
+      const sameRest = Object.fromEntries(Object.entries(restA).filter(([k]) => !(k in VERIFICATION_FIELDS)));
+      expect(sameRest).to.deep.equal(restB);
+    });
+
+    it('createCitations stores a chat citation with its references and hashes and no text at all (R4-1)', async () => {
+      const org = fx.newId(), chat = fx.newId(), textFree = fx.newId(), record = fx.newId();
+      const meta = { orgId: org, recordId: 'r1', mimeType: 'text/plain', recordName: 'n', origin: 'chat' };
+      const { quote, ...refs } = { ...VERIFICATION_FIELDS, sourceKind: 'chat' };
+      await repo.createCitations([
+        // A writer that sends the chat's text anyway: none of it is kept; ' Chat ' is the chat kind.
+        { id: chat, content: 'SECRET A', chunkIndex: 0, citationType: 't', metadata: { ...meta, ...VERIFICATION_FIELDS, sourceKind: ' Chat ', blockText: 'SECRET A', webUrl: 'https://x.test/c#:~:text=SECRET%20A' } },
+        // What CIT-1b writes: references and hashes, no name and no text.
+        { id: textFree, content: '', chunkIndex: 1, citationType: 't', metadata: { ...meta, recordName: '', sourceKind: 'chat', blockId: 'pv-1', span: { start: 0, end: 7 }, quoteHash: VERIFICATION_FIELDS.quoteHash } },
+        { id: record, content: 'kept', chunkIndex: 2, citationType: 't', metadata: { ...meta, ...VERIFICATION_FIELDS, blockText: 'kept' } },
+      ]);
+      const rows = await repo.getCitations([chat, textFree, record], org);
+      const row = (id: string) => rows.find((r) => r._id === id)!;
+      for (const id of [chat, textFree]) {
+        expect(row(id).content, id).to.equal('');
+        // CIT-08: nor a link whose text fragment spells the words.
+        expect(row(id).metadata).to.not.have.any.keys('quote', 'blockText', 'recordName', 'webUrl');
+        expect(row(id).metadata.sourceKind).to.equal('chat');
+      }
+      for (const [k, v] of Object.entries(refs)) expect(row(chat).metadata[k], k).to.deep.equal(v);
+      expect(row(textFree).metadata).to.include({ blockId: 'pv-1' });
+      expect(row(record).content).to.equal('kept');
+      expect(row(record).metadata).to.deep.include({ quote, blockText: 'kept' });
+    });
+
+    it('createCitations drops a malformed verification field and keeps the citation and the well-formed fields', async () => {
+      const org = fx.newId(), id = fx.newId();
+      const meta = {
+        orgId: org, recordId: 'r1', mimeType: 'm', recordName: 'n', origin: 'o',
+        span: 'x', quote: 'q', blockHash: {}, quoteHash: 'deadbeef', fetchedAt: '15/12/2026', blockId: 'blk-1',
+        indexedAt: VERIFICATION_FIELDS.indexedAt, recordHash: VERIFICATION_FIELDS.recordHash,
+      };
+      await repo.createCitations([{ id, content: 'c', chunkIndex: 0, citationType: 't', metadata: meta }]);
+      const [stored] = await repo.getCitations([id], org);
+      expect(stored!.content).to.equal('c');
+      expect(stored!.metadata).to.not.have.any.keys('span', 'quote', 'blockHash', 'quoteHash', 'fetchedAt');
+      expect(stored!.metadata).to.include({ blockId: 'blk-1', indexedAt: meta.indexedAt, recordHash: meta.recordHash });
+    });
+
+    it('createCitations keeps only the declared fields of a span and a quote', async () => {
+      const org = fx.newId(), id = fx.newId();
+      const meta = {
+        orgId: org, recordId: 'r1', mimeType: 'm', recordName: 'n', origin: 'o',
+        span: { start: 1, end: 2, unit: 'char' }, quote: { exact: 'x', hint: 'y' }, fetchedAt: VERIFICATION_FIELDS.fetchedAt,
+      };
+      await repo.createCitations([{ id, content: 'c', chunkIndex: 0, citationType: 't', metadata: meta }]);
+      const [stored] = await repo.getCitations([id], org);
+      expect(stored!.metadata.span).to.deep.equal({ start: 1, end: 2 });
+      expect(stored!.metadata.quote).to.deep.equal({ exact: 'x' });
+    });
+
+    // CIT-09 (MEM-V2-CIT-5): the backfill of an older answer citation's block references.
+    const legacyMeta = (org: string, over: Record<string, unknown> = {}) => ({
+      orgId: org, recordId: 'r1', mimeType: 'text/plain', recordName: 'n', origin: 'o',
+      blockNum: [3], blockType: 'text', blockText: 'The plan ships in May.', ...over,
+    });
+    const HASH = VERIFICATION_FIELDS.blockHash;
+
+    it('citationsAfter pages one org\'s citations in id order after a cursor', async () => {
+      const org = fx.newId(), other = fx.newId();
+      const ids = [fx.newId(), fx.newId(), fx.newId()].sort();
+      // Written in reverse, so the page's order is its own and not the order the store kept them in.
+      for (const id of [...ids].reverse())
+        await repo.createCitations([{ id, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) }]);
+      await repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(other) }]);
+      const first = await repo.citationsAfter(org, { limit: 2 });
+      expect(first.map((c) => c._id)).to.deep.equal(ids.slice(0, 2));
+      expect(first[0]!.metadata).to.include({ blockText: 'The plan ships in May.', blockType: 'text' });
+      expect(first[0]!.metadata.blockNum).to.deep.equal([3]);
+      expect((await repo.citationsAfter(org, { after: ids[1], limit: 2 })).map((c) => c._id)).to.deep.equal([ids[2]]);
+      expect(await repo.citationsAfter(org, { after: ids[2], limit: 2 })).to.deep.equal([]);
+      expect(await repo.citationsAfter(org, { limit: 0 })).to.deep.equal([]);
+    });
+
+    it('fillCitationBlocks sets the block id and hash of a citation that has none, and nothing else', async () => {
+      const org = fx.newId(), id = fx.newId(), noHash = fx.newId();
+      await repo.createCitations([
+        { id, content: 'chunk text', chunkIndex: 4, citationType: 't', metadata: legacyMeta(org) },
+        { id: noHash, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) },
+      ]);
+      const [before] = await repo.getCitations([id], org);
+      expect(await repo.fillCitationBlocks(org, [{ citationId: id, blockId: 'blk-3', blockHash: HASH }, { citationId: noHash, blockId: 'blk-9' }])).to.equal(2);
+      const rows = await repo.getCitations([id, noHash], org);
+      const after = rows.find((r) => r._id === id)!;
+      expect(after.metadata).to.include({ blockId: 'blk-3', blockHash: HASH });
+      const strip = (m: Record<string, unknown>) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== 'blockId' && k !== 'blockHash'));
+      expect(strip(after.metadata), 'no quote or span invented; the rest as it was').to.deep.equal(strip(before!.metadata));
+      expect(after.metadata).to.not.have.any.keys('quote', 'span', 'quoteHash');
+      expect([after.content, after.chunkIndex]).to.deep.equal(['chunk text', 4]);
+      const bare = rows.find((r) => r._id === noHash)!;
+      expect(bare.metadata.blockId).to.equal('blk-9');
+      expect(bare.metadata).to.not.have.property('blockHash');
+    });
+
+    it('fillCitationBlocks never overwrites a block id, never writes another org\'s or a redacted citation, and a second run writes nothing', async () => {
+      const org = fx.newId(), other = fx.newId();
+      const has = fx.newId(), theirs = fx.newId(), redacted = fx.newId(), fresh = fx.newId();
+      await repo.createCitations([
+        { id: has, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org, { blockId: 'emitted', blockHash: HASH }) },
+        { id: redacted, content: '', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org, { blockText: undefined, recordDeleted: true }) },
+        { id: fresh, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) },
+      ]);
+      await repo.createCitations([{ id: theirs, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(other) }]);
+      const fills = [has, theirs, redacted, fresh].map((citationId) => ({ citationId, blockId: 'filled' }));
+      expect(await repo.fillCitationBlocks(org, fills)).to.equal(1);
+      expect(await repo.fillCitationBlocks(org, fills), 'a second run').to.equal(0);
+      const mine = await repo.getCitations([has, redacted, fresh], org);
+      const by = (id: string) => mine.find((r) => r._id === id)!.metadata;
+      expect(by(has)).to.include({ blockId: 'emitted' });
+      expect(by(redacted)).to.not.have.property('blockId');
+      expect(by(fresh)).to.include({ blockId: 'filled' });
+      expect((await repo.getCitations([theirs], other))[0]!.metadata).to.not.have.property('blockId');
+    });
+
+    it('fillCitationBlocks refuses a malformed block id and drops a malformed hash, and a chat citation is never filled', async () => {
+      const org = fx.newId(), a = fx.newId(), b = fx.newId(), chat = fx.newId();
+      await repo.createCitations([
+        { id: a, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) },
+        { id: b, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) },
+        { id: chat, content: '', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org, { sourceKind: 'chat', blockText: undefined, recordName: '' }) },
+      ]);
+      expect(await repo.fillCitationBlocks(org, [
+        { citationId: a, blockId: '' },
+        { citationId: b, blockId: 'blk-1', blockHash: 'deadbeef' },
+        { citationId: chat, blockId: 'pv-1' },
+        { citationId: 'not-an-id', blockId: 'blk-1' },
+      ])).to.equal(1);
+      const rows = await repo.getCitations([a, b, chat], org);
+      const by = (id: string) => rows.find((r) => r._id === id)!.metadata;
+      expect(by(a)).to.not.have.property('blockId');
+      expect(by(b)).to.include({ blockId: 'blk-1' });
+      expect(by(b)).to.not.have.property('blockHash');
+      expect(by(chat)).to.not.have.property('blockId');
+      expect(await repo.fillCitationBlocks(org, [])).to.equal(0);
+    });
   });
 
   describe('conversation lists and per-conversation reads and writes', () => {
@@ -2118,6 +2409,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(before).to.include({ _id: s._id, title: 'first', failReason: 'x', failedRunBy: user });
       expect(before.conversationErrors!.map((e) => e.message)).to.deep.equal(['e2']);
       expect(before.rev).to.be.a('number');
+      expect(before).to.not.have.property('isTemporary');
+      const temporary = await open(org, user, { isTemporary: true });
+      expect((await repo.findDetail(CHAT, temporary._id, org))!.isTemporary).to.equal(true);
       const updatedAt = (await repo.findById(s._id))!.updatedAt;
       const renamed = await repo.renameSession(CHAT, s._id, org, 'second');
       expect(renamed).to.include({ _id: s._id, title: 'second' });
@@ -2813,6 +3107,286 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findAttachmentCarriers(org, ['up-1'])).has('up-1')).to.equal(true);
     });
 
+    it("finds an owner's live chats that hold a file: attached, cited as a chat file, or the chat it was made in", async () => {
+      const org = fx.newId(), user = fx.newId(), someone = fx.newId();
+      const att = (recordId: string) => ({ ...userMsg('with file'), attachments: [{ recordId, recordName: 'f' }] }) as NewMessage;
+      const cite = async (recordId: string, connector: string, orgId = org) =>
+        (await repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId, recordId, connector, mimeType: 'm', recordName: 'n', origin: 'UPLOAD' } }]))[0]!;
+      const cites = (c: { _id: string }) => botMsg('see', { citations: [{ citationId: c._id }] } as Partial<NewMessage>);
+      const attached = await open(org, user, {}, att('up-1'));
+      const again = await open(org, user, {}, att('up-1'));
+      // A copy of a chat keeps the citation, not the attachment.
+      const copy = await open(org, user);
+      await repo.appendMessages(copy._id, org, [cites(await cite('up-1', 'ATTACHMENTS'))]);
+      // A citation of a knowledge record is not a chat file's.
+      const knowledge = await open(org, user);
+      await repo.appendMessages(knowledge._id, org, [cites(await cite('up-1', 'KB'))]);
+      const made = await open(org, user);
+      const agents = await open(org, user, { sessionType: 'agent', agentKey: 'agent-1' } as Partial<NewSession>, att('up-2'));
+      const deleted = await open(org, user, {}, att('up-1'));
+      await repo.softDelete(deleted._id, actor(org, user));
+      const foreign = await open(org, someone, {}, att('up-1'));
+      const elsewhere = fx.newId();
+      const otherOrg = await open(elsewhere, user, {}, att('up-1'));
+      const ask = async (orgId: string, owner: string, recordIds: string[], sessionIds: string[] = []) =>
+        (await repo.listOwnedChatsHolding(orgId, [
+          ...recordIds.map((recordId) => ({ recordId, ownerId: owner })),
+          ...sessionIds.map((conversationId, i) => ({ recordId: `made-${i}`, ownerId: owner, conversationId })),
+        ]))
+          .map((c) => ({ ...c, recordIds: [...c.recordIds].sort() }))
+          .sort((x, y) => x.sessionId.localeCompare(y.sessionId));
+      const held = (...rows: Array<[{ _id: string }, string[], string?]>) =>
+        rows
+          .map(([s, recordIds, agentKey]) => ({ sessionId: s._id, ...(agentKey && { agentKey }), recordIds }))
+          .sort((x, y) => x.sessionId.localeCompare(y.sessionId));
+
+      expect(await ask(org, user, ['up-1', 'up-2', 'none'], [made._id, deleted._id, foreign._id, otherOrg._id])).to.deep.equal(
+        held([attached, ['up-1']], [again, ['up-1']], [copy, ['up-1']], [made, ['made-0']], [agents, ['up-2'], 'agent-1']),
+      );
+      expect(await ask(org, someone, ['up-1'])).to.deep.equal(held([foreign, ['up-1']]));
+      expect(await ask(elsewhere, user, ['up-1'], [attached._id])).to.deep.equal(held([otherOrg, ['up-1']]));
+      expect(await ask(fx.newId(), user, ['up-1'], [attached._id])).to.deep.equal([]);
+      expect(await ask(org, fx.newId(), ['up-1'], [attached._id])).to.deep.equal([]);
+      expect(await ask(org, user, [], [])).to.deep.equal([]);
+      expect(await ask(org, user, ['none'], ['not-an-id'])).to.deep.equal([]);
+    });
+
+    it('an archive of the owner a chat leaves is the next owner\'s, and one someone else made stays theirs', async () => {
+      const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), eve = fx.newId();
+      const own = await open(org, bob), others = await open(org, bob), live = await open(org, bob);
+      await repo.setArchived(CHAT, own._id, org, { by: bob });
+      await repo.setArchived(CHAT, others._id, org, { by: eve });
+      expect(await repo.transferOwners(org, [own._id, others._id, live._id], bob, ann)).to.have.members([own._id, others._id, live._id]);
+      expect(await repo.findById(own._id)).to.include({ userId: ann, initiator: ann, isArchived: true, archivedBy: ann });
+      expect((await repo.findById(others._id))!.archivedBy).to.equal(eve);
+      expect((await repo.findById(live._id))!.archivedBy ?? null).to.equal(null);
+    });
+
+    it('a chat handed over keeps the files its earlier owners put in it, and opens none it names later', async () => {
+      const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), eve = fx.newId();
+      const att = (recordId: string, over: Record<string, unknown> = {}) =>
+        ({ ...userMsg('with file'), attachments: [{ recordId, recordName: 'f' }], ...over }) as NewMessage;
+      const citing = async (recordId: string) => {
+        const [c] = await repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId: org, recordId, connector: 'ATTACHMENTS', mimeType: 'm', recordName: 'n', origin: 'UPLOAD' } }]);
+        return botMsg('see', { citations: [{ citationId: c!._id }] } as Partial<NewMessage>);
+      };
+      const chat = await open(org, bob, {}, att('bob-1'));
+      await repo.appendMessages(chat._id, org, [await citing('bob-2')]);
+      const holds = async (ownerId: string, recordId: string, conversationId?: string, orgId = org): Promise<boolean> => {
+        const chats = await repo.listOwnedChatsHolding(orgId, [{ recordId, ownerId, ...(conversationId && { conversationId }) }]);
+        return chats.some((c) => c.sessionId === chat._id && c.recordIds.includes(recordId));
+      };
+
+      expect(await repo.transferOwners(org, [chat._id], bob, ann)).to.deep.equal([chat._id]);
+      // Ann's own messages: a file of hers, and ids of Bob's files that were never in the chat.
+      await repo.appendMessages(chat._id, org, [att('ann-1'), att('bob-3'), await citing('bob-4')]);
+      for (const again of [false, true]) {
+        if (again) expect(await repo.transferOwners(org, [chat._id], ann, eve)).to.deep.equal([chat._id]);
+        expect(await holds(bob, 'bob-1'), 'attached').to.equal(true);
+        expect(await holds(bob, 'bob-2'), 'cited').to.equal(true);
+        expect(await holds(bob, 'made', chat._id), 'made in it').to.equal(true);
+        expect(await holds(ann, 'ann-1'), "the next owner's").to.equal(true);
+        expect(await holds(bob, 'bob-3'), 'attached by someone else').to.equal(false);
+        expect(await holds(bob, 'bob-4'), "cited in someone else's chat").to.equal(false);
+        expect(await holds(ann, 'bob-1'), "not the next owner's").to.equal(false);
+        expect(await holds(fx.newId(), 'made', chat._id), 'made by a stranger').to.equal(false);
+        expect(await holds(bob, 'bob-1', undefined, fx.newId()), 'another org').to.equal(false);
+      }
+      // A message that names its sender speaks for them.
+      await repo.appendMessages(chat._id, org, [att('bob-5', { authorUserId: bob }), att('bob-6', { authorUserId: ann })]);
+      expect(await holds(bob, 'bob-5')).to.equal(true);
+      expect(await holds(bob, 'bob-6')).to.equal(false);
+      await repo.softDelete(chat._id, actor(org, eve));
+      expect(await holds(bob, 'bob-1'), 'deleted').to.equal(false);
+    });
+
+    it('a chat taken over says whose it was, beside what is read, and is listed for them while it lives', async () => {
+      const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), eve = fx.newId();
+      const [first, second, own] = [await open(org, bob), await open(org, bob), await open(org, bob)];
+      const detail = async (id: string) => (await repo.findDetail(CHAT, id, org))!;
+      await repo.transferOwners(org, [first._id, second._id], bob, ann);
+      await repo.transferOwners(org, [second._id], ann, eve);
+      expect(earlierOwnersOf(await detail(first._id))).to.deep.equal([bob]);
+      expect(earlierOwnersOf(await detail(second._id))).to.deep.equal([bob, ann]);
+      expect(earlierOwnersOf(await detail(own._id))).to.deep.equal([]);
+      expect(JSON.stringify(await detail(first._id))).to.not.include(bob);
+
+      expect(await repo.listTakenFrom(org, bob, 10)).to.deep.equal([first._id, second._id].sort());
+      expect(await repo.listTakenFrom(org, bob, 1)).to.have.length(1);
+      expect(await repo.listTakenFrom(org, ann, 10)).to.deep.equal([second._id]);
+      expect(await repo.listTakenFrom(org, eve, 10)).to.deep.equal([]);
+      expect(await repo.listTakenFrom(fx.newId(), bob, 10), 'another org').to.deep.equal([]);
+      expect(await repo.listTakenFrom(org, 'not-an-id', 10)).to.deep.equal([]);
+      await repo.softDelete(first._id, actor(org, ann));
+      expect(await repo.listTakenFrom(org, bob, 10), 'deleted').to.deep.equal([second._id]);
+      // Back with the person: it is no one else's.
+      await repo.transferOwners(org, [second._id], eve, bob);
+      expect(await repo.listTakenFrom(org, bob, 10)).to.deep.equal([]);
+    });
+
+    describe('a file on a message counts for whoever put it there', () => {
+      const file = (recordId: string) => ({ recordId, recordName: 'f' });
+      const att = (recordId: string, over: Partial<NewMessage> = {}): NewMessage => ({ ...userMsg('with file'), attachments: [file(recordId)], ...over });
+      const world = async (first?: Partial<NewMessage>) => {
+        const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+        const chat = await open(org, bob, {}, att('bob-1', first));
+        const question = (await repo.listMessages(chat._id, { orgId: org }))[0]!.dto;
+        const holds = async (ownerId: string, recordId: string, sessionId = chat._id, orgId = org): Promise<boolean> =>
+          (await repo.listOwnedChatsHolding(orgId, [{ recordId, ownerId }])).some((c) => c.sessionId === sessionId && c.recordIds.includes(recordId));
+        const citing = async (recordId: string, over: Partial<NewMessage> = {}): Promise<NewMessage> => {
+          const [c] = await repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId: org, recordId, connector: 'ATTACHMENTS', mimeType: 'm', recordName: 'n', origin: 'UPLOAD' } }]);
+          return botMsg('see', { citations: [{ citationId: c!._id }], ...over });
+        };
+        return { org, bob, ann, chat, question, holds, citing };
+      };
+
+      for (const named of [false, true])
+        it(`an edit's new files are the editor's, on a question that ${named ? 'names its writer' : 'names no one'}`, async () => {
+          const writer = fx.newId();
+          const { org, bob: opener, ann, chat, question, holds } = await world(named ? { authorUserId: writer } : {});
+          const bob = named ? writer : opener;
+          await repo.transferOwners(org, [chat._id], opener, ann);
+          const edit = async (ids: string[]) =>
+            (await repo.updateUserQueryContent(question._id, org, chat._id, 'edited', { attachments: ids.map(file), putBy: ann }))!;
+          expect(await edit(['bob-1', 'bob-2', 'ann-1'])).to.not.have.property('filesPutBy');
+          expect(await holds(bob, 'bob-1'), 'was there before').to.equal(true);
+          expect(await holds(bob, 'bob-2'), 'named by the editor').to.equal(false);
+          expect(await holds(ann, 'ann-1'), "the editor's own").to.equal(true);
+          // Again, and after new text alone: still as it was put.
+          await edit(['bob-2', 'bob-1']);
+          await repo.updateUserQueryContent(question._id, org, chat._id, 'text only');
+          expect(await holds(bob, 'bob-1')).to.equal(true);
+          expect(await holds(bob, 'bob-2')).to.equal(false);
+          // Taken out and put in again by the editor: the editor's.
+          await edit([]);
+          await edit(['bob-1']);
+          expect(await holds(bob, 'bob-1')).to.equal(false);
+          expect(await holds(bob, 'bob-1', chat._id, fx.newId()), 'another org').to.equal(false);
+          expect((await repo.listMessages(chat._id, { orgId: org }))[0]!.dto).to.not.have.property('filesPutBy');
+        });
+
+      it('an edit put back leaves every file as it had been put', async () => {
+        const { org, bob, ann, chat, question, holds } = await world();
+        const by = await repo.whoPutQuestionFiles(org, chat._id, question._id);
+        expect(by).to.deep.equal([{ recordId: 'bob-1', userId: bob, assumed: true }]);
+        await repo.updateUserQueryContent(question._id, org, chat._id, 'edited', { attachments: [file('ann-1')], putBy: ann });
+        expect(await repo.whoPutQuestionFiles(org, chat._id, question._id)).to.deep.equal([{ recordId: 'ann-1', userId: ann }]);
+        await repo.updateUserQueryContent(question._id, org, chat._id, 'hi', { attachments: [file('bob-1')], putBy: by });
+        expect(await holds(bob, 'bob-1')).to.equal(true);
+        expect(await holds(ann, 'bob-1')).to.equal(false);
+        const other = await open(org, bob);
+        expect(await repo.whoPutQuestionFiles(org, other._id, question._id), "another chat's question").to.deep.equal([]);
+        expect(await repo.whoPutQuestionFiles(fx.newId(), chat._id, question._id), 'another org').to.deep.equal([]);
+        expect(await repo.whoPutQuestionFiles(org, chat._id, 'not-an-id')).to.deep.equal([]);
+      });
+
+      it('a question asked again by someone else keeps whose files it carries', async () => {
+        const { org, bob, ann, chat, question, holds } = await world({ attachments: [file('bob-1'), file('ann-1')] });
+        await repo.transferOwners(org, [chat._id], bob, ann);
+        const filesPutBy = await repo.whoPutQuestionFiles(org, chat._id, question._id);
+        await repo.deleteMessages([question._id], org, undefined, chat._id);
+        expect(await holds(bob, 'bob-1')).to.equal(false);
+        const [again] = await repo.appendMessages(chat._id, org, [{ ...userMsg('with file'), attachments: question.attachments, filesPutBy }]);
+        expect(again).to.not.have.property('filesPutBy');
+        expect(await holds(bob, 'bob-1'), 'still the one who put it').to.equal(true);
+        expect(await holds(ann, 'ann-1'), 'named by the earlier owner').to.equal(false);
+      });
+
+      it('a name nobody noted stays marked as assumed however often a question is asked again, edited or put back', async () => {
+        const { org, bob, ann, chat, question: first, holds } = await world({ attachments: [file('bob-1')] });
+        await repo.updateUserQueryContent(first._id, org, chat._id, 'edited', { attachments: ['bob-1', 'ann-1'].map(file), putBy: ann });
+        const put = [
+          { recordId: 'bob-1', userId: bob, assumed: true },
+          { recordId: 'ann-1', userId: ann },
+        ];
+        let question = first;
+        const putBy = () => repo.whoPutQuestionFiles(org, chat._id, question._id);
+        for (const when of ['asked again', 'asked again twice']) {
+          const filesPutBy = await putBy();
+          expect(filesPutBy, when).to.deep.equal(put);
+          await repo.deleteMessages([question._id], org, undefined, chat._id);
+          const [again] = await repo.appendMessages(chat._id, org, [att('bob-1', { attachments: ['bob-1', 'ann-1'].map(file), senderId: ann, filesPutBy })]);
+          question = again!;
+          expect(await putBy(), `stored when ${when}`).to.deep.equal(put);
+        }
+        const before = await putBy();
+        await repo.updateUserQueryContent(question._id, org, chat._id, 'edited', { attachments: ['bob-1', 'ann-1', 'ann-2'].map(file), putBy: ann });
+        expect(await putBy(), 'edited').to.deep.equal([...put, { recordId: 'ann-2', userId: ann }]);
+        await repo.updateUserQueryContent(question._id, org, chat._id, 'hi', { attachments: ['bob-1', 'ann-1'].map(file), putBy: before });
+        expect(await putBy(), 'put back').to.deep.equal(put);
+        // Who a file opens for goes by the name alone.
+        expect(await holds(bob, 'bob-1')).to.equal(true);
+        expect(await holds(ann, 'bob-1')).to.equal(false);
+        for (const { dto } of await repo.listMessages(chat._id, { orgId: org })) expect(dto).to.not.have.property('filesPutBy');
+      });
+
+      it('an answer made again after a hand-over cites for whoever asked for it', async () => {
+        const { org, bob, ann, chat, holds, citing } = await world();
+        const [answer] = await repo.appendMessages(chat._id, org, [await citing('bob-2', { requestedBy: bob } as Partial<NewMessage>)]);
+        await repo.transferOwners(org, [chat._id], bob, ann);
+        expect(await holds(bob, 'bob-2')).to.equal(true);
+        await repo.replaceMessage(answer!._id, org, await citing('bob-3', { requestedBy: ann } as Partial<NewMessage>));
+        expect(await holds(bob, 'bob-3')).to.equal(false);
+      });
+
+      it("a member's answer cites for the member, by either of the fields that name them", async () => {
+        const { org, bob, chat, holds, citing } = await world();
+        const member = fx.newId();
+        await repo.appendMessages(chat._id, org, [
+          await citing('bob-2', { requestedBy: member } as Partial<NewMessage>),
+          await citing('bob-3', { senderId: member } as Partial<NewMessage>),
+          await citing('member-1', { requestedBy: member } as Partial<NewMessage>),
+        ]);
+        expect(await holds(bob, 'bob-2')).to.equal(false);
+        expect(await holds(bob, 'bob-3')).to.equal(false);
+        // The member never owned the chat: their own file counts all the same.
+        expect(await holds(member, 'member-1')).to.equal(true);
+      });
+
+      it('a citation counts only where no message of the chat attaches the file', async () => {
+        const { org, bob, chat, holds, citing } = await world();
+        const member = fx.newId();
+        await repo.appendMessages(chat._id, org, [
+          att('bob-2', { senderId: member } as Partial<NewMessage>),
+          await citing('bob-2'),
+          await citing('bob-1', { requestedBy: member } as Partial<NewMessage>),
+        ]);
+        expect(await holds(bob, 'bob-2'), 'attached by the member').to.equal(false);
+        expect(await holds(bob, 'bob-1'), 'attached by its owner').to.equal(true);
+        const copy = await open(org, bob);
+        await repo.appendMessages(copy._id, org, [await citing('bob-2')]);
+        expect(await holds(bob, 'bob-2', copy._id), 'only cited there').to.equal(true);
+        expect(await holds(bob, 'bob-2'), 'another chat changes nothing').to.equal(false);
+      });
+
+      it("an answer copied into someone else's fork cites for the fork's owner", async () => {
+        const { org, bob, ann, holds, citing } = await world();
+        const fork = await open(org, ann);
+        await repo.appendMessages(fork._id, org, [
+          await citing('bob-2', { requestedBy: bob, copied: true } as Partial<NewMessage>),
+          await citing('ann-1', { requestedBy: bob, copied: true } as Partial<NewMessage>),
+        ]);
+        expect(await holds(bob, 'bob-2', fork._id)).to.equal(false);
+        expect(await holds(ann, 'ann-1', fork._id)).to.equal(true);
+      });
+
+      it('a question removed from the chat holds no file', async () => {
+        const { org, bob, chat, question, holds } = await world();
+        expect(await holds(bob, 'bob-1')).to.equal(true);
+        expect(await repo.retireMessages(chat._id, org, [question._id])).to.equal(1);
+        expect(await holds(bob, 'bob-1')).to.equal(false);
+      });
+
+      it('erasing the chat takes with it whose it was and who put its files', async () => {
+        const { org, bob, ann, chat, question, holds } = await world();
+        await repo.transferOwners(org, [chat._id], bob, ann);
+        await repo.discardSession(chat._id, org);
+        expect(await repo.findById(chat._id)).to.equal(null);
+        expect(await holds(bob, 'bob-1')).to.equal(false);
+        expect(await repo.whoPutQuestionFiles(org, chat._id, question._id)).to.deep.equal([]);
+      });
+    });
+
     describe("a deleted record's text leaves the org's conversations", () => {
       const expect_rejects = async (work: () => Promise<unknown>): Promise<void> => {
         let failed = false;
@@ -3321,6 +3895,24 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect((await repo.listCitedRecordIds(org, null, 100)).recordIds).to.deep.equal(['r1', 'r3']);
         expect(await repo.listCitedRecordIds(fx.newId(), null, 100)).to.deep.equal({ recordIds: [], next: null });
       });
+
+      it('a chat citation never ends a page, so a graph citation of the same record id is still listed (MEM-V2-CIT-1a)', async () => {
+        const org = fx.newId();
+        await repo.createCitations([
+          { content: '', chunkIndex: 0, citationType: 'vectordb|document', metadata: meta(org, 'shared-id', { sourceKind: 'chat', recordName: '' }) },
+          { content: 'c', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'shared-id') },
+          { content: 'c', chunkIndex: 2, citationType: 'vectordb|document', metadata: meta(org, 'z-last') },
+        ]);
+        const seen: string[] = [];
+        let after: string | null = null;
+        for (let i = 0; i < 5; i += 1) {
+          const page: { recordIds: string[]; next: string | null } = await repo.listCitedRecordIds(org, after, 1);
+          seen.push(...page.recordIds);
+          if (page.next === null) break;
+          after = page.next;
+        }
+        expect(seen).to.deep.equal(['shared-id', 'z-last']);
+      });
     });
 
     it("a person's deletion: their own sessions with whether they are shared; a shared one moves to an admin, who no longer holds a share", async () => {
@@ -3335,11 +3927,36 @@ export function describeConversationContract(fx: ConversationFixture): void {
         [{ sessionId: own._id, shared: false }, { sessionId: shared._id, shared: true }].sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
       );
       expect(await repo.listOwnedForHandover(fx.newId(), user)).to.deep.equal([]);
-      expect(await repo.transferOwners(org, [shared._id], reader, admin)).to.equal(0);
-      expect(await repo.transferOwners(org, [shared._id, 'bad'], user, admin)).to.equal(1);
+      expect(await repo.transferOwners(org, [shared._id], reader, admin)).to.deep.equal([]);
+      expect(await repo.transferOwners(org, [shared._id, 'bad'], user, admin)).to.deep.equal([shared._id]);
+      // Moved already: a second transfer names none, so its caller retires and journals nothing again.
+      expect(await repo.transferOwners(org, [shared._id], user, admin)).to.deep.equal([]);
       const moved = await repo.findById(shared._id);
       expect(moved).to.include({ userId: admin, initiator: admin });
       expect((moved!.sharedWith ?? []).map((m) => m.userId)).to.deep.equal([reader]);
+      // Whose it was stays in the store (`listOwnedChatsHolding` reads it): no read or list of the chat returns it.
+      expect(moved).to.not.have.property('metadata');
+      const listed = (await repo.listSessions(q(org, admin))).rows;
+      expect(listed).to.have.length(1);
+      const summary = await repo.findVisibleSummary(q(org, admin, { id: shared._id }));
+      // By property: where the row holds a Map, JSON would write it as `{}`.
+      for (const read of [await repo.findLive(CHAT, shared._id, org), await repo.findDetail(CHAT, shared._id, org), (await repo.findHarnessSession(shared._id, org))!.session, summary, ...listed]) {
+        expect(read).to.include({ _id: shared._id });
+        expect(read).to.not.have.property('metadata');
+        expect(JSON.stringify(read)).to.not.include(user);
+      }
+      await repo.setArchived(CHAT, shared._id, org, { by: admin });
+      const archived = (await repo.searchArchived({ orgId: org, userId: admin, escapedSearch: 'chat', contentMatchIds: [], deletedAgentKeys: null, skip: 0, limit: 10 })).rows;
+      expect(archived.map((r) => r._id)).to.deep.equal([shared._id]);
+      expect(archived[0]).to.not.have.property('metadata');
+      const agentKey = `agent-${fx.newId()}`;
+      const agentChat = await open(org, user, { sessionType: 'agent', agentKey });
+      expect(await repo.transferOwners(org, [agentChat._id], user, admin)).to.deep.equal([agentChat._id]);
+      expect(await repo.renameSession(agent(agentKey), agentChat._id, org, 'renamed'), 'renamed').to.include({ title: 'renamed' }).and.not.have.property('metadata');
+      await repo.setArchived(agent(agentKey), agentChat._id, org, { by: admin });
+      const { groups } = await repo.listArchivedAgentGroups({ orgId: org, userId: admin, deletedAgentKeys: null, agentSkip: 0, agentLimit: 10, chatsPerAgent: 3 });
+      expect(groups.flatMap((g) => g.conversations.map((c) => c._id))).to.deep.equal([agentChat._id]);
+      expect(groups[0]!.conversations[0]).to.not.have.property('metadata');
       expect((await repo.listOwnedForHandover(org, user)).map((r) => r.sessionId)).to.deep.equal([own._id]);
     });
 
@@ -3434,6 +4051,42 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listCarriedAttachments(org, ['r1'], s._id)).to.deep.equal([]);
       expect(await repo.listCarriedAttachments(fx.newId(), ['r1'])).to.deep.equal([]);
       expect(await repo.listSessionAttachmentRefs(fx.newId(), s._id)).to.deep.equal([]);
+    });
+
+    it('liveOnly counts an upload as carried only while a chat that carries it is live', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const carrying = () => open(org, user, {}, { ...userMsg('q'), attachments: [{ recordId: 'r1' }] });
+      const ending = await carrying(), deleted = await carrying();
+      await repo.softDelete(deleted._id, actor(org, user));
+      expect(await repo.listCarriedAttachments(org, ['r1'], ending._id)).to.deep.equal(['r1']);
+      expect(await repo.listCarriedAttachments(org, ['r1'], ending._id, { liveOnly: true })).to.deep.equal([]);
+      await carrying();
+      expect(await repo.listCarriedAttachments(org, ['r1'], ending._id, { liveOnly: true })).to.deep.equal(['r1']);
+      expect(await repo.listCarriedAttachments(fx.newId(), ['r1'], ending._id, { liveOnly: true })).to.deep.equal([]);
+    });
+
+    it('pages expired temporary chats by (expiresAt, id); deleted, unexpired and ordinary chats are left out', async () => {
+      const org = fx.newId(), user = fx.newId();
+      // Long past, so chats other tests left behind sort after these.
+      const at = (ms: number) => ({ isTemporary: true, expiresAt: new Date(ms) });
+      const tied = [await open(org, user, at(1_000)), await open(org, user, at(1_000))].map((s) => s._id).sort();
+      const last = await open(org, user, at(2_000));
+      const deleted = await open(org, user, at(1_500));
+      await repo.softDelete(deleted._id, actor(org, user));
+      await open(org, user, at(Date.now() + 60_000));
+      await open(org, user);
+      const now = new Date();
+      const ours = async (after: { expiresAt: number; id: string } | null, limit = 10_000) =>
+        (await repo.listExpiredTemporary(now, after, limit)).filter((r) => r.orgId === org);
+      const all = await ours(null);
+      expect(all).to.deep.equal([
+        { id: tied[0], orgId: org, userId: user, expiresAt: 1_000 },
+        { id: tied[1], orgId: org, userId: user, expiresAt: 1_000 },
+        { id: last._id, orgId: org, userId: user, expiresAt: 2_000 },
+      ]);
+      expect((await ours(all[0]!)).map((r) => r.id)).to.deep.equal([tied[1], last._id]);
+      expect((await ours(all[0]!, 1)).map((r) => r.id)).to.deep.equal([tied[1]]);
+      expect(await ours(all[2]!)).to.deep.equal([]);
     });
   });
 
