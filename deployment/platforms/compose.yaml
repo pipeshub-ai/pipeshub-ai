@@ -115,7 +115,7 @@ services:
     logging: *logging
 
   pipeshub-mongodb:
-    image: mongo:8.0.17@sha256:9814652e33f0cf8b9fddea8b46dfc9d8e19b130dcfdd7b510ca58bb0d40c8b71
+    image: mongo:8.0.40@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c
     restart: always
     command: ["mongod", "--bind_ip_all", "--wiredTigerCacheSizeGB", "1"]
     security_opt:
@@ -201,7 +201,7 @@ services:
     logging: *logging
 
   pipeshub-neo4j:
-    image: neo4j:5.26.0@sha256:5a015e53de1895e7eee1574ae0325cf8c4b89587222778108c594bdd45a474b5
+    image: neo4j:5.26.35@sha256:1d8d184679210c332c1ce719bc6b4d17dbed03ee80c419d0c10296fe6ecf3fd5
     restart: always
     stop_grace_period: 120s
     security_opt:

@@ -1451,7 +1451,7 @@ services:
     security_opt:
       - no-new-privileges:true
       - seccomp=./seccomp/qdrant-io-uring.json
-    image: qdrant/qdrant:v1.20.2
+    image: qdrant/qdrant:v1.20.4
     stop_grace_period: 120s
     # The image's entrypoint.sh, as PID 1, exits as soon as it has passed SIGTERM on, and its exit kills qdrant
     # mid-shutdown (exit 143). Under the init, qdrant finishes its own shutdown and exits 0 (R44-STOP).
@@ -1985,7 +1985,7 @@ services:
     <<: *hardened
     profiles: ["fetch-crawl4ai"]
     # 0.9.4 or later: earlier servers let anyone who can reach them run code or reach internal addresses.
-    image: unclecode/crawl4ai:0.9.4
+    image: unclecode/crawl4ai:0.9.6
     restart: always
     environment:
       - CRAWL4AI_API_TOKEN=${CRAWL4AI_API_TOKEN:-}
@@ -2085,7 +2085,7 @@ services:
   arango:
     <<: *hardened
     profiles: ["graph-arango"]
-    image: arangodb:3.12.4
+    image: arangodb:3.12.15
     ulimits:
       nofile:
         soft: 65536
@@ -2123,7 +2123,7 @@ services:
     # the neo4j user's process; without it neo4j was killed, not shut down.
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
     profiles: ["graph-neo4j"]
-    image: neo4j:5.26.0
+    image: neo4j:5.26.35
     # A clean shutdown checkpoints the store; it took 11 s on an idle database, past Compose's 10 s default.
     stop_grace_period: 120s
     ulimits:
@@ -2175,7 +2175,7 @@ services:
   neo4j-users:
     <<: *hardened
     profiles: ["graph-neo4j"]
-    image: neo4j:5.26.0
+    image: neo4j:5.26.35
     ulimits:
       nofile:
         soft: 40000
@@ -2219,7 +2219,7 @@ services:
   arango-users:
     <<: *hardened
     profiles: ["graph-arango"]
-    image: arangodb:3.12.4
+    image: arangodb:3.12.15
     ulimits:
       nofile:
         soft: 8192
@@ -2308,7 +2308,7 @@ services:
   etcd:
     <<: [*hardened, *read-only-root]
     profiles: ["kv-etcd"]
-    image: quay.io/coreos/etcd:v3.5.17
+    image: quay.io/coreos/etcd:v3.5.37
     ulimits:
       nofile:
         soft: 65536
@@ -2357,7 +2357,7 @@ services:
   zookeeper:
     <<: *hardened
     profiles: ["broker-kafka"]
-    image: confluentinc/cp-zookeeper:7.9.0
+    image: confluentinc/cp-zookeeper:7.9.1
     ulimits:
       nofile:
         soft: 65536
@@ -2388,7 +2388,7 @@ services:
   kafka-init:
     <<: *hardened
     profiles: ["broker-kafka"]
-    image: confluentinc/cp-kafka:7.9.0
+    image: confluentinc/cp-kafka:7.9.11
     ulimits:
       nofile:
         soft: 100000
@@ -2419,7 +2419,7 @@ services:
   kafka-1:
     <<: *hardened
     profiles: ["broker-kafka"]
-    image: confluentinc/cp-kafka:7.9.0
+    image: confluentinc/cp-kafka:7.9.11
     ulimits:
       nofile:
         soft: 100000

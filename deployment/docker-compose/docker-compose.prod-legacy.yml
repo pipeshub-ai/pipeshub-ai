@@ -508,7 +508,7 @@ services:
 
   arango:
     <<: *hardened
-    image: arangodb:3.12.4
+    image: arangodb:3.12.15
     ulimits:
       nofile:
         soft: 65536
@@ -534,7 +534,7 @@ services:
 
   etcd:
     <<: [*hardened, *read-only-root]
-    image: quay.io/coreos/etcd:v3.5.17
+    image: quay.io/coreos/etcd:v3.5.37
     ulimits:
       nofile:
         soft: 65536
@@ -565,7 +565,7 @@ services:
 
   zookeeper:
     <<: *hardened
-    image: confluentinc/cp-zookeeper:7.9.0
+    image: confluentinc/cp-zookeeper:7.9.1
     ulimits:
       nofile:
         soft: 65536
@@ -586,7 +586,7 @@ services:
 
   kafka-1:
     <<: *hardened
-    image: confluentinc/cp-kafka:7.9.0
+    image: confluentinc/cp-kafka:7.9.11
     ulimits:
       nofile:
         soft: 100000
@@ -633,7 +633,7 @@ services:
     security_opt:
       - no-new-privileges:true
       - seccomp=./seccomp/qdrant-io-uring.json
-    image: qdrant/qdrant:v1.20.2
+    image: qdrant/qdrant:v1.20.4
     stop_grace_period: 120s
     container_name: qdrant
     restart: always
