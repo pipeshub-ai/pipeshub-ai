@@ -202,11 +202,35 @@ def test_a_contradicting_share_leader_is_still_not_read() -> None:
     assert _whole_read_decision("Summarize the 2024 employee handbook", _order("6A2B"), titles) == (None, "unnamed_split")
 
 
-def test_an_incidental_year_still_vetoes_the_title_it_contradicts() -> None:
-    # Accepted cost, pinned: the year is about the changes, not the pack, but a title of another year is not read.
-    titles = {"a": "Board Pack 2024", "b": "HR Policy"}
+@pytest.mark.parametrize("request_text", [
+    "Summarize what changed since 2023", "Summarize the changes before 2023", "Summarize the changes after the 2023 audit",
+    "Summarize the plan until 2024", "Summarize the plan till 2024", "Summarize the plan from 2022 to 2024",
+    "Summarize the plan from Q1 until Q3", "Summarize the minutes between 2022 and 2024", "Summarize the risks as of Q3 2023",
+    "Summarize the rules prior to 2023",
+])
+def test_a_year_or_quarter_after_a_time_word_is_a_time_not_a_name(request_text: str) -> None:
+    from app.agents.chat_modes.setup import _identifiers
+
+    assert _identifiers(request_text) == {}
+
+
+@pytest.mark.parametrize(("titles", "order"), [
+    *(({"a": Q4_24, "b": Q3_23, "c": Q3_24}, order) for order in ["5A2B1C", "1C5A2B", "3A3B2C", "2C6A1B"]),
+    *(({"a": Q4_24, "b": Q3_23}, order) for order in ["6A2B", "2A6B", "3A3B"]),
+    ({"a": "Board Pack 2024", "b": "HR Policy"}, "6A2B"),
+])
+def test_an_incidental_year_decides_as_the_rule_without_the_veto(titles: dict[str, str], order: str) -> None:
+    from app.agents.chat_modes.setup import _ranked_decision
+
     request_text = "Summarize the board pack and what changed since 2023"
-    assert _whole_read_decision(request_text, _order("6A2B"), titles) == (None, "named_absent")
+    assert _whole_read_decision(request_text, _order(order), titles) == _ranked_decision(request_text, _order(order), titles)
+
+
+def test_a_year_naming_the_document_still_vetoes_another_year() -> None:
+    from app.agents.chat_modes.setup import _contradicted
+
+    assert _contradicted("List every item in the 2023 board pack", {"a": "Board Pack 2024"}) == {"a": {"year"}}
+    assert _contradicted("List the 2023 board pack items since Q2", {"a": "Board Pack 2024"}) == {"a": {"year"}}
 
 
 @pytest.mark.parametrize(("text", "identifiers"), [
@@ -300,7 +324,7 @@ def changed_decisions() -> list[tuple[str, dict[str, str], str, tuple[str | None
 
 
 def test_the_veto_only_turns_a_contradicted_read_into_none_or_the_record_the_request_states() -> None:
-    from app.agents.chat_modes.setup import _contradicted, _exact_records
+    from app.agents.chat_modes.setup import _contradicted, _exact_records, _identifiers
 
     changes = changed_decisions()
     assert changes, "the grid exercises the veto"
@@ -313,6 +337,8 @@ def test_the_veto_only_turns_a_contradicted_read_into_none_or_the_record_the_req
         assert after[0] not in dropped, "a contradicting title is never read"
         # A read only moves off a record the request contradicts, or onto one where there was none.
         assert after[0] is None or before[0] is None or before[0] in dropped
+        # And onto one only through an identifier the request states as a name, not as a time.
+        assert not (before[0] is None and after[0] is not None) or _identifiers(request)
         assert after[1] in WHOLE_READ_REASONS
 
 
