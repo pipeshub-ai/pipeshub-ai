@@ -1117,7 +1117,7 @@ describe('user and group audit lines (HTTP)', function () {
       process.env.PIPESHUB_DATA_DIR = dir;
       try {
         orgCount = 0;
-        expect((await call('POST', '/api/v1/org', null, { accountType: 'business', registeredName: 'Founder Inc', contactEmail: SIGNUP, adminFullName: 'Sam Signup', password: PASSWORD })).status).to.equal(200);
+        expect((await call('POST', '/api/v1/org', null, { accountType: 'business', registeredName: 'Founder Inc', contactEmail: SIGNUP, adminFullName: 'Sam Signup', password: PASSWORD, setupToken: SETUP_TOKEN })).status).to.equal(200);
         expect(fs.readFileSync(path.join(dir, 'stores.record'), 'utf8')).to.contain('documents=mongo');
       } finally {
         if (saved === undefined) delete process.env.PIPESHUB_DATA_DIR;

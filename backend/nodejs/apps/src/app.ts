@@ -121,7 +121,6 @@ import {
   recordEtcdCopy,
   recordStores,
 } from './libs/config/store-record';
-import { getOrgRepository } from './libs/repositories/org';
 import { installOrgErase } from './modules/user_management/services/org-erase.boot';
 import type { EntitiesEventProducer } from './modules/user_management/services/entity_events.service';
 // Import shared symbols from `./config` rather than `./modules/*` directly.
