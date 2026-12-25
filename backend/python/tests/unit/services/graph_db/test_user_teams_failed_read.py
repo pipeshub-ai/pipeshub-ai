@@ -30,7 +30,7 @@ def _postgres(failure: Exception) -> IdentityMixin:
 
 
 @pytest.mark.parametrize("store", [_neo4j, _arango, _postgres])
-async def test_a_failed_read_is_raised_only_when_asked_for(store) -> None:  # noqa: ANN001
+async def test_a_failed_read_is_raised_only_when_asked_for(store) -> None:
     provider = store(RuntimeError("store unreachable"))
     with for_org("org-1", job="test"):
         assert await provider.get_user_teams("u1") == ([], 0)
