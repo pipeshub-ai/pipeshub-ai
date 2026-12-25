@@ -129,6 +129,10 @@ run shell "installer upgrade and day-2 tests" \
   'exists deployment/docker-compose/tests/installer_day2_test.sh' \
   bash deployment/docker-compose/tests/installer_day2_test.sh
 
+run shell "oldest supported Docker Compose reads the compose files" \
+  'exists deployment/docker-compose/tests/compose_floor_test.sh && COMPOSE_FLOOR_DOWNLOAD=0 bash deployment/docker-compose/tests/compose_floor_test.sh --available' \
+  env COMPOSE_FLOOR_DOWNLOAD=0 bash deployment/docker-compose/tests/compose_floor_test.sh
+
 run shell "fault soak guard tests" \
   'exists deployment/docker-compose/tests/pg_fault_soak_guard_test.sh' \
   bash deployment/docker-compose/tests/pg_fault_soak_guard_test.sh
