@@ -28,7 +28,7 @@ from app.services.permissions.scope_fields import (
     set_resolved_generation,
 )
 from tests.support.embedding_config import another_process, config_service
-from tests.support.log_capture import logged_line
+from tests.support.log_capture import assert_event_absent, logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -170,12 +170,13 @@ async def test_a_warning_from_each_start_that_turned_the_fields_on_with_the_defa
         warned = len(seen)
         b = config_service()
         await init_scope_generation(b, log, ON)
+        caplog.clear()
         await init_scope_generation(another_process(b), log, SERVING)                        # the default switched in a later upgrade
         await init_scope_generation(another_process(b), log, {**SERVING})                    # a later start
         assert len(seen) == warned
+        assert_event_absent(caplog.records, "scope_generation.serving_on_with_fields")
     finally:
         unsubscribe()
-    assert {r.getMessage() for r in caplog.records if r.levelname == "WARNING"} == {"scope_generation.serving_on_with_fields"}
 
 
 async def test_the_start_that_turned_the_fields_on_warns_when_another_process_created_the_serving_record() -> None:
@@ -202,15 +203,18 @@ async def test_the_start_that_turned_the_fields_on_warns_when_another_process_cr
         await asyncio.wait_for(at_gate.wait(), 5)
         await init_scope_generation(b, log, SERVING)
         assert await b.list_keys_in_directory(SERVING_DIR) == [f"{SERVING_DIR}1"]
+        before = len(seen)
         release.set()
         await first
-        assert seen
+        assert len(seen) == before + 1                  # A's own warning, whether or not B warned
     finally:
         release.set()
         unsubscribe()
 
 
-async def test_a_start_that_stops_between_the_serving_record_and_its_warning_leaves_the_warning_to_the_next_start() -> None:
+async def test_a_start_that_stops_between_the_serving_record_and_its_warning_leaves_the_warning_to_the_next_start(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     from app import platform_events
 
     seen: list[str] = []
@@ -227,8 +231,10 @@ async def test_a_start_that_stops_between_the_serving_record_and_its_warning_lea
     try:
         assert await init_scope_generation(a, log, SERVING) == UNAVAILABLE_GENERATION
         assert await another_process(a).list_keys_in_directory(SERVING_DIR) == [f"{SERVING_DIR}1"] and not seen
+        caplog.clear()
         assert await init_scope_generation(another_process(a), log, SERVING) == 2
         assert seen == ["permission.serving.switched_on_with_fields"]
+        logged_line(caplog.records, logging.WARNING, "scope_generation.serving_on_with_fields")
     finally:
         unsubscribe()
 
@@ -296,3 +302,45 @@ async def test_a_legacy_start_between_two_scopes_starts_opens_a_second_cycle_and
     assert logged_line(caplog.records, logging.INFO, "scope_generation.serving_cycle_created", "cycle=1", "generation=2").cycle == 1
     assert logged_line(caplog.records, logging.INFO, "scope_generation.serving_off_recorded", "cycle=1").cycle == 1
     assert logged_line(caplog.records, logging.INFO, "scope_generation.serving_cycle_created", "cycle=2", "generation=3").generation == 3
+
+
+async def test_a_cycle_opened_while_the_previous_cycle_has_not_created_its_generation_yet_gets_a_newer_one() -> None:
+    """A starts cycle 1 (record: generation 2) and stalls before creating generation 2; a legacy start closes cycle 1 and B opens cycle 2.
+    Cycle 2 must not take generation 2 as well, or the off then on between them would move nothing."""
+    a = config_service()
+    assert await init_scope_generation(a, log, ON) == 1
+    slow = another_process(a)
+    at_gate, release = asyncio.Event(), asyncio.Event()
+    real_get = slow.get_config
+
+    async def gated(key: str, *args: object, **kwargs: object) -> object:
+        if key == f"{SERVING_DIR}1" and not release.is_set():
+            at_gate.set()
+            await release.wait()
+        return await real_get(key, *args, **kwargs)  # type: ignore[arg-type]
+
+    slow.get_config = gated  # type: ignore[method-assign]
+    stalled = asyncio.create_task(init_scope_generation(slow, log, SERVING))
+    try:
+        await asyncio.wait_for(at_gate.wait(), 5)
+        assert await current_generation(a) == 1
+        await init_scope_generation(another_process(a), log, ON)                 # cycle 1 off
+        b = await init_scope_generation(another_process(a), log, SERVING)        # cycle 2
+    finally:
+        release.set()
+    await stalled
+    first = (await a.get_config(f"{SERVING_DIR}1", use_cache=False))["generation"]
+    second = (await a.get_config(f"{SERVING_DIR}2", use_cache=False))["generation"]
+    assert second > first and b == second == await current_generation(a)
+
+
+async def test_a_maintenance_command_neither_records_the_default_as_off_nor_opens_a_cycle() -> None:
+    """A run of `scope_projection` or `record_index_backfill` with `ACL_FILTER_MODE` unset, after the services all started with `scopes`."""
+    a = config_service()
+    assert await init_scope_generation(a, log, ON) == 1
+    assert await init_scope_generation(another_process(a), log, SERVING) == 2
+    with patch.object(mode, "SCOPE_FIELDS_ON", True):
+        assert await _init(another_process(a), log, {}, serving_switch=False) == 2
+    assert await a.get_config(SERVING_OFF_AT_KEY, use_cache=False) is None
+    assert await init_scope_generation(another_process(a), log, SERVING) == 2
+    assert await a.list_keys_in_directory(SERVING_DIR) == [f"{SERVING_DIR}1"]

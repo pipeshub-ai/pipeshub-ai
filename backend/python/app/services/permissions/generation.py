@@ -19,8 +19,9 @@ The deployment's default mode is a second switch (`ACL_FILTER_MODE=scopes`: ever
 that tracks no structure (one of the release before the fields were on) can run beside the pass that follows an upgrade, so a pass is trusted
 for the default only from a generation created when serving was switched on:
 
-- `/services/scopeFields/serving/<n>`: one key per off-to-on of serving, holding the generation it created; `create_config_if_absent` picks one
-  value among processes that start together, and each of them creates that generation.
+- `/services/scopeFields/serving/<n>`: one key per off-to-on of serving, holding the generation it created, above both the current one and the
+  one cycle `n-1` holds (a start of that cycle may not have created its generation yet); `create_config_if_absent` picks one value among
+  processes that start together, and each of them creates that generation.
 - `/services/scopeFields/servingOffAt`: the last cycle a process started with the default off saw, so the next switch on is cycle `n+1`. It is
   only ever raised (compare-and-set): a slow start that listed the cycles before a later one was recorded cannot put back an older value.
 
@@ -28,6 +29,7 @@ Each process reads the default from its own environment at start, so the last st
 records `servingOffAt`, and the next start with `scopes` opens a new cycle and moves the generation again. `ACL_FILTER_MODE` must therefore
 change for every Python service in one rollout. A pod that still has the old value and restarts during the rollout costs one more move (every
 connector is passed again), never an error: a move never makes an older stamp trusted, since a stamp is trusted only at the current generation.
+A maintenance command (`scope_projection`, `record_index_backfill`) starts with `serving_switch=False` and changes neither record.
 
 A process whose start turns the fields on with the default `scopes` warns (`permission.serving.switched_on_with_fields`), whichever process
 created the serving key: both changed in one upgrade, the case the generation cannot cover. The remedy is the `ACL_SCOPE_GENERATION` floor once
@@ -104,7 +106,13 @@ async def _serving(config: ConfigurationService, logger: logging.Logger, *, serv
         return False
     cycle = latest if latest > off_at else off_at + 1
     key = f"{SERVING_DIR}{cycle}"
-    created = cycle != latest and await config.create_config_if_absent(key, {"generation": await current_generation(config) + 1})
+    created = False
+    if cycle != latest:
+        # Above the previous cycle's generation too: a start of that cycle may have recorded it and not yet created it, and two cycles
+        # sharing one generation would leave the earlier cycle's passes current in the later one.
+        previous = await config.get_config(f"{SERVING_DIR}{latest}", use_cache=False, raise_on_error=True) if latest else None
+        target = max(await current_generation(config), _recorded_generation(previous)) + 1
+        created = await config.create_config_if_absent(key, {"generation": target})
     held = await config.get_config(key, use_cache=False, raise_on_error=True)
     if not isinstance(held, dict) or not isinstance(held.get("generation"), int):
         raise RuntimeError("the serving record does not read")
@@ -114,8 +122,12 @@ async def _serving(config: ConfigurationService, logger: logging.Logger, *, serv
     return created
 
 
-async def init_scope_generation(config: ConfigurationService, logger: logging.Logger, env: Mapping[str, str] | None = None) -> int | None:
-    """Bring the shared state in line with this process's flag and make the generation current for it. Never raises."""
+async def init_scope_generation(config: ConfigurationService, logger: logging.Logger, env: Mapping[str, str] | None = None, *,
+                                serving_switch: bool = True) -> int | None:
+    """Bring the shared state in line with this process's flag and make the generation current for it. Never raises.
+
+    ``serving_switch=False`` for a maintenance command: its `ACL_FILTER_MODE` is not the deployment's, so it neither records the default as
+    switched off nor opens a serving cycle; it takes the generation the services made."""
     try:
         enabled = scope_fields_enabled()
         was_on = await config.get_config(ENABLED_KEY, use_cache=False, raise_on_error=True) is True
@@ -135,8 +147,9 @@ async def init_scope_generation(config: ConfigurationService, logger: logging.Lo
         if not was_on:
             off_at = await config.get_config(OFF_AT_KEY, use_cache=False, raise_on_error=True)
             await _create(config, _recorded_generation(off_at) + 1)
-        serving = AclFilterMode.from_env(env) is AclFilterMode.SCOPES
-        await _serving(config, logger, serving=serving)
+        serving = serving_switch and AclFilterMode.from_env(env) is AclFilterMode.SCOPES
+        if serving_switch:
+            await _serving(config, logger, serving=serving)
         if serving and not was_on:
             platform_events.emit("permission.serving.switched_on_with_fields")
             logger.warning("scope_generation.serving_on_with_fields")
