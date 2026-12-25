@@ -1565,6 +1565,16 @@ class ArangoHTTPClient:
             if resp.status not in (HttpStatusCode.OK.value, HttpStatusCode.NOT_FOUND.value):
                 raise Exception(f"Could not drop index {index_id}: {await resp.text()}")
 
+    async def ensure_ttl_index(self, collection_name: str, field: str, expire_after_s: int, *, name: str) -> None:
+        """Create the TTL index on ``field`` (idempotent): the server removes a document once ``field``, a Unix time in seconds,
+        is ``expire_after_s`` old; a document without a number there is never removed. Raises when it cannot be ensured."""
+        url = f"{self.base_url}/_db/{self.database}/_api/index?collection={collection_name}"
+        payload = {"type": "ttl", "fields": [field], "expireAfter": int(expire_after_s), "name": name}
+        session = await self._get_session()
+        async with session.post(url, json=payload) as resp:
+            if resp.status not in (HttpStatusCode.OK.value, HttpStatusCode.CREATED.value):
+                raise Exception(f"Could not ensure the TTL index of {collection_name}: {await resp.text()}")
+
     async def ensure_persistent_index(
         self,
         collection_name: str,
