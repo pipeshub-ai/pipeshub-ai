@@ -94,6 +94,8 @@ NODE_PORTS: dict[str, str] = {
     "CodingEnginePreferences": "describeCodingEnginePreferencesContract",
     # MEMSW: the person's switch lives with their engine choice; CP-7 of that contract holds it.
     "PersonalMemoryChoice": "describeCodingEnginePreferencesContract",
+    # A person's yes to an agent keeping memory lives beside that switch; the contract's agent opt-in cases hold it.
+    "PersonalAgentMemoryOptIns": "describeCodingEnginePreferencesContract",
     # The control plane (03-interfaces §2-§5, CP-SKEL): in-memory adapters in test support; the WP named in
     # The same suite runs on each production adapter.
     "ControlPlaneTransaction": "transactionContract",
