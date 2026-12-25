@@ -38,6 +38,13 @@ jobs:
   # changed; a push to main, the schedule and workflow_dispatch analyse every
   # language.
   changes:
+    # Pushes to main take their turn here in the order they were pushed: this job needs no other, so it joins its group
+    # when the push creates the run, one runs at a time, and only the newest waits. The analyses below then join their
+    # groups in that same order. Without this, a push whose `changes` waited longer for a runner could reach the analyze
+    # group after a newer push and replace it, leaving main's newest commit unanalysed.
+    concurrency:
+      group: codeql-changes-${{ github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}
+      cancel-in-progress: false
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:security"]'), github.event.label.name)) ||
@@ -63,6 +70,13 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     needs: changes
+    # Pushes to main: while one analysis of a language runs, GitHub keeps only the newest push waiting and drops the
+    # ones between. main merges faster than an analysis finishes, and each covers the whole tree, so the newest one
+    # reports everything the dropped ones would have. An analysis in progress always finishes. Any other event has a
+    # group of its own.
+    concurrency:
+      group: codeql-analyze-${{ github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}-${{ matrix.language }}
+      cancel-in-progress: false
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:security"]'), github.event.label.name)) ||

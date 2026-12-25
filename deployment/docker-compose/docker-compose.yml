@@ -5,10 +5,19 @@
 # Manual quick-start — env.template ships a working slim stack (Neo4j, Redis
 # Streams, Redis KV). Set the passwords in it, then start:
 #
-#   cp env.template .env && $EDITOR .env      # set SECRET_KEY (openssl rand -base64 32), NEO4J_PASSWORD
-#                                             # and MONGO_PASSWORD; with the sandbox profile, EGRESS_PROXY_COMPONENT_KEY
-#                                             # and SANDBOX_BROKER_COMPONENT_KEY too
+#   cp env.template .env && $EDITOR .env      # set every value listed below
 #   docker compose -p pipeshub-ai up -d
+#
+# env.template is hardened and runs the sandbox broker, so these must not be empty:
+#   SECRET_KEY                      openssl rand -base64 32
+#   NEO4J_PASSWORD, MONGO_PASSWORD, REDIS_PASSWORD
+#                                   openssl rand -hex 24 (one each)
+#   QDRANT_API_KEY                  openssl rand -hex 32
+#   EGRESS_PROXY_COMPONENT_KEY, SANDBOX_BROKER_COMPONENT_KEY
+#                                   openssl rand -base64 32 (one each)
+#   DOCKER_PROXY_BROKER_TOKEN       openssl rand -hex 32: the Docker socket proxy does not start without a credential
+# With SANDBOX_MODE=docker set DOCKER_PROXY_TOKEN (openssl rand -hex 32) as well. On Linux also set DOCKER_GID to
+# the output of: stat -c %g /var/run/docker.sock
 #
 # Do not pass COMPOSE_PROFILES on the command line: it replaces the value in
 # .env rather than adding to it, so a profile set there would be dropped.
@@ -56,7 +65,7 @@
 # each fallback. install.sh writes true on a fresh install, and --upgrade offers
 # to switch. Internal routes refuse public callers on either profile.
 #
-# Requires Docker Compose v2.20+ for `required: false` on depends_on.
+# Requires Docker Compose v2.29.1 or later (install.sh MIN_COMPOSE; tests/compose_floor_test.sh renders every file with it).
 
 # Every service starts from this baseline (ADR-OPS-02, SEC-D-02/SEC-D-10) and adds
 # back only what its image proves it needs, with the reason beside it. Docker's
@@ -73,6 +82,14 @@ x-read-only-root: &read-only-root
   read_only: true
   tmpfs:
     - /tmp:size=64m,mode=1777
+
+# The log limit (LOG_MAX_SIZE, LOG_MAX_FILE) of the services below: Docker's default keeps a container's log without
+# one. LOG_DRIVER is for engines without the `local` driver (Podman: k8s-file).
+x-log-limit: &log-limit
+  driver: ${LOG_DRIVER:-local}
+  options:
+    max-size: "${LOG_MAX_SIZE:-20m}"
+    max-file: "${LOG_MAX_FILE:-15}"
 
 # What the sandbox broker and egress proxy need to read their own credential and
 # /services/endpoints. They face sandbox code, so they hold no SECRET_KEY and no
@@ -208,7 +225,7 @@ services:
         /root/.cache/huggingface/.pipeshub-ownership-v1;
         exec /app/process_monitor.sh; fi
     logging:
-      driver: local
+      driver: ${LOG_DRIVER:-local}
       options:
         max-size: "${LOG_MAX_SIZE:-20m}"
         max-file: "${LOG_MAX_FILE:-15}"
@@ -252,6 +269,8 @@ services:
       # without them. install.sh writes it.
       - PIPESHUB_HARDENED=${PIPESHUB_HARDENED:-false}
       - SUPPORT_EMAIL=${SUPPORT_EMAIL:-}
+      # What creating the first organisation asks for. Blank: the app generates one and logs it once.
+      - PIPESHUB_SETUP_TOKEN=${PIPESHUB_SETUP_TOKEN:-}
       - SECRET_KEY=${SECRET_KEY:-}
       - SECRET_KEY_PREVIOUS=${SECRET_KEY_PREVIOUS:-}
       - SECRET_KEY_NEXT=${SECRET_KEY_NEXT:-}
@@ -288,6 +307,11 @@ services:
       # Graph database selection — set by install.sh
       # DATA_STORE accepted values: "neo4j" (default) | "arangodb" | "postgres" (with docker-compose.postgres-only.yml)
       - DATA_STORE=${DATA_STORE:-neo4j}
+
+      # Every store is named here, so that a new default in the application never moves an existing install to an empty
+      # store. An override file picks another one (docker-compose.postgres-*.yml).
+      - DOC_STORE=mongo
+      - VECTOR_DB_TYPE=qdrant
 
       # ArangoDB (active when DATA_STORE=arangodb)
       - ARANGO_URL=http://arango:8529
@@ -443,6 +467,7 @@ services:
 
       # Security
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
+      # true hides members' emails from other users, in the API (Node) and in agent answers (Python).
       - HIDE_EMAIL=${HIDE_EMAIL:-}
 
       # Data of deleted organizations: "false" erases it after the waiting period, blank only logs it
@@ -973,6 +998,8 @@ services:
         soft: 64000
         hard: 64000
     restart: always
+    stop_grace_period: 60s
+    logging: *log-limit
     # A single-node replica set (rs0) so multi-document transactions work;
     # standalone mongod has none. Other presets extend this service rather
     # than restating it. The internal-auth key is written once to its own
@@ -1119,6 +1146,7 @@ services:
         soft: 64000
         hard: 64000
     restart: "no"
+    logging: *log-limit
     depends_on:
       mongodb:
         condition: service_healthy
@@ -1187,6 +1215,8 @@ services:
         soft: 65536
         hard: 65536
     restart: always
+    stop_grace_period: 60s
+    logging: *log-limit
     # Redis requires its password (SEC-D-06), which install.sh generates. Without one (an .env from before it) it
     # starts open, as it did, and says so in its log (compatibility, ADR-OPS-07). On the hardened profile it exits 1
     # instead (and so does MongoDB without its password), unless STORE_AUTH_CHECK=warn. With no profile chosen, a new
@@ -1254,6 +1284,7 @@ services:
       args:
         PG_MAJOR: ${PG_MAJOR:-18}
     restart: always
+    stop_grace_period: 120s
     shm_size: ${PG_SHM:-1g}   # parallel index builds need more than Docker's 64 MB default
     # The 18 image declares /var/lib/postgresql as a volume: without this it creates an anonymous, unused one on every container.
     tmpfs:
@@ -1321,6 +1352,7 @@ services:
     entrypoint: ["sh", "-c"]
     command: ["until [ -s /pgbouncer-auth/userlist.txt ]; do sleep 1; done; exec pgbouncer /etc/pgbouncer/pgbouncer.ini"]
     restart: always
+    stop_grace_period: 30s
     # Both images declare a data volume (17: .../data, 18: the parent); the pooler stores nothing, so cover both instead of
     # leaving an empty anonymous volume behind on every up.
     tmpfs:
@@ -1447,6 +1479,7 @@ services:
     # mid-shutdown (exit 143). Under the init, qdrant finishes its own shutdown and exits 0 (R44-STOP).
     init: true
     restart: always
+    logging: *log-limit
     # Refuses a Qdrant release this volume cannot be opened with, and records the one that opens it
     # (deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh).
     command:
@@ -1669,6 +1702,7 @@ services:
       context: ../../deployment/sandbox
       dockerfile: Dockerfile
     restart: "no"
+    logging: *log-limit
     command: ["sh", "-c", "echo 'sandbox image ready'"]
     networks:
       - pipeshub
@@ -1736,7 +1770,7 @@ services:
       - sandbox_docker
       - sandbox-control
     logging:
-      driver: local
+      driver: ${LOG_DRIVER:-local}
       options:
         max-size: "${LOG_MAX_SIZE:-20m}"
         max-file: "${LOG_MAX_FILE:-15}"
@@ -1830,7 +1864,7 @@ services:
         condition: service_healthy
         required: false
     logging:
-      driver: local
+      driver: ${LOG_DRIVER:-local}
       options:
         max-size: "${LOG_MAX_SIZE:-20m}"
         max-file: "${LOG_MAX_FILE:-15}"
@@ -1905,7 +1939,7 @@ services:
         condition: service_healthy
         required: false
     logging:
-      driver: local
+      driver: ${LOG_DRIVER:-local}
       options:
         max-size: "${LOG_MAX_SIZE:-20m}"
         max-file: "${LOG_MAX_FILE:-15}"
@@ -1939,6 +1973,7 @@ services:
     profiles: ["search-searxng", "fetch-crawl4ai"]
     image: nginx:1.27.5-alpine
     restart: always
+    logging: *log-limit
     volumes:
       - ./web-readers-gateway/nginx.conf:/etc/nginx/nginx.conf:ro
     networks:
@@ -1956,6 +1991,7 @@ services:
     profiles: ["search-searxng"]
     image: searxng/searxng:2026.9.30-a9d990033
     restart: always
+    logging: *log-limit
     environment:
       # Required: SearXNG refuses to start with its default key. A required-variable check here
       # would fail every stack, since Compose fills in variables before it drops unused profiles.
@@ -1977,6 +2013,7 @@ services:
     # 0.9.4 or later: earlier servers let anyone who can reach them run code or reach internal addresses.
     image: unclecode/crawl4ai:0.9.4
     restart: always
+    logging: *log-limit
     environment:
       - CRAWL4AI_API_TOKEN=${CRAWL4AI_API_TOKEN:-}
     # Refuse to start without a token, so the server never runs open to the other reader.
@@ -2001,7 +2038,11 @@ services:
   # (it would reuse text past the conversation salt), a KV buffer per slot, and no /slots endpoint (it shows prompts).
   # Weights load into anonymous memory (-lm none): with mmap, memory pressure evicted them and stalled answers. It gets
   # no swap either (memswap_limit equals the memory limit): every token reads all the weights, so one swapped page
-  # stalls the answer. This needs no --mlock and no memlock ulimit.
+  # stalls the answer. Under Docker's systemd cgroup driver that limit is written to the cgroup only: systemd's unit
+  # keeps MemorySwapMax=infinity, and a later re-apply of its properties (a daemon-reload, as package upgrades run)
+  # lifts it. So the entrypoint checks every 5 minutes and, once weights are in swap, logs model_server.swapped with
+  # the fix (a restart applies the limit again). It only warns: a slow server still answers, a stopped one does not.
+  # Locking the weights (-lm mlock) is not used: in this image it locks only part of them and only warns on a failure.
   # Never add --slot-save-path, --props, -lv or --swa-full.
   # ---------------------------------------------------------------------------
   local-llm:
@@ -2009,6 +2050,7 @@ services:
     profiles: ["local-ai"]
     image: ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
     restart: always
+    logging: *log-limit
     # Its own user, not a login user's: a user's `pkill llama-server` cannot stop it. install.sh gives the key file
     # to that user (as root, 0600) or makes it readable by LOCAL_LLM_GID, the installer's group (0640).
     user: "10001:${LOCAL_LLM_GID:-10001}"
@@ -2018,7 +2060,7 @@ services:
     # The key is required: without it any container on the network could call the server around the app's checks.
     # llama.cpp takes every line that is not empty and does not start with # as a key, and checks none when it has
     # none, so the file must hold such a line (a file of blank or comment lines would leave the server open).
-    entrypoint: ["/bin/sh", "-c", 'k=; while IFS= read -r l || [ -n "$$l" ]; do case "$$l" in ""|"#"*) ;; *) k=1 ;; esac; done < /run/secrets/local_llm_api_key; [ -n "$$k" ] || { echo "Run install.sh --ai-mode cpu: it writes the key file (LOCAL_LLM_API_KEY_FILE)" >&2; exit 1; }; exec /app/llama-server "$$@"', "llama-server"]
+    entrypoint: ["/bin/sh", "-c", 'k=; while IFS= read -r l || [ -n "$$l" ]; do case "$$l" in ""|"#"*) ;; *) k=1 ;; esac; done < /run/secrets/local_llm_api_key; [ -n "$$k" ] || { echo "Run install.sh --ai-mode cpu: it writes the key file (LOCAL_LLM_API_KEY_FILE)" >&2; exit 1; }; ( while sleep 300; do m=$$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null) && c=$$(cat /sys/fs/cgroup/memory.swap.current 2>/dev/null) && [ "$$m" != 0 ] && [ "$$c" -gt 0 ] 2>/dev/null && echo "model_server.swapped swap_bytes=$$c swap_max=$$m: part of the model is in swap and answers will stall; restart this service to apply its no-swap limit again; if this repeats after a restart, the service runs with no memory limit, so it has no swap limit either" >&2; done ) & exec /app/llama-server "$$@"', "llama-server"]
     command:
       - "-m"
       - "/models/${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
@@ -2081,6 +2123,8 @@ services:
         soft: 65536
         hard: 65536
     restart: always
+    stop_grace_period: 60s
+    logging: *log-limit
     environment:
       - ARANGO_ROOT_PASSWORD=${ARANGO_PASSWORD:-}
       # ArangoDB sizes its caches and reports its memory from the HOST's RAM, whatever the container limit is; the app derives its
@@ -2121,6 +2165,7 @@ services:
         soft: 60000
         hard: 60000
     restart: always
+    logging: *log-limit
     environment:
       - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:-}
       - NEO4J_PLUGINS=["apoc"]
@@ -2171,6 +2216,7 @@ services:
         soft: 40000
         hard: 40000
     restart: "no"
+    logging: *log-limit
     depends_on:
       neo4j:
         condition: service_healthy
@@ -2215,6 +2261,7 @@ services:
         soft: 8192
         hard: 8192
     restart: "no"
+    logging: *log-limit
     depends_on:
       arango:
         condition: service_healthy
@@ -2274,6 +2321,7 @@ services:
     profiles: ["kv-etcd"]
     image: ${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}
     restart: "no"
+    logging: *log-limit
     user: "0:0"
     cap_add: [CHOWN]
     network_mode: none
@@ -2304,6 +2352,8 @@ services:
         soft: 65536
         hard: 65536
     restart: always
+    stop_grace_period: 30s
+    logging: *log-limit
     depends_on:
       etcd-tls:
         condition: service_completed_successfully
@@ -2353,6 +2403,8 @@ services:
         soft: 65536
         hard: 65536
     restart: always
+    stop_grace_period: 30s
+    logging: *log-limit
     environment:
       - ZOOKEEPER_CLIENT_PORT=2181
       - ZOOKEEPER_TICK_TIME=2000
@@ -2384,6 +2436,7 @@ services:
         soft: 100000
         hard: 100000
     restart: "no"
+    logging: *log-limit
     depends_on:
       zookeeper:
         condition: service_healthy
@@ -2415,6 +2468,8 @@ services:
         soft: 100000
         hard: 100000
     restart: always
+    stop_grace_period: 60s
+    logging: *log-limit
     depends_on:
       zookeeper:
         condition: service_healthy
