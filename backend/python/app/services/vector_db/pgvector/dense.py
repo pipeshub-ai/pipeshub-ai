@@ -355,9 +355,12 @@ class Sizer:
                 if leaf is None or count is None:
                     raise
                 platform_events.emit("vector_search.leg.timed_out", leg="sizing", tier="stale")
-        if exact and count[2] and not count[4] and count[1] < exact_count_cap(self._t):
-            # Capped below the exact ceiling (an owned leaf's cap says only "use the index"): counted again, apart and up to
-            # that ceiling, so a filter an exact scan can read is not refused as too many and the index tiers keep their count.
+        ceiling = exact_count_cap(self._t)
+        # Capped below the exact ceiling (an owned leaf's cap says only "use the index"), or not counted at all and the
+        # leaf alone at or past it (the leaf's size bounds the filter's candidates, it does not count them): counted
+        # again, apart and up to that ceiling, so a filter an exact scan can read is not refused as too many and the
+        # index tiers keep their figure.
+        if exact and not count[4] and (count[1] < ceiling if count[2] else count[1] >= ceiling):
             leaf, count = await self._exact_count(q, lkey, (*ckey, "exact"), now, leaf)
         return Sizing(count[1], count[2], leaf[1], leaf[2], count[3], count[4])
 
@@ -383,7 +386,7 @@ class Sizer:
             # leaf_ttl_s = 5 min), so it can be stale by a few minutes of growth. That is safe: it only decides between the exact tier and
             # the index, an org that outgrew the figure is scanned exactly for at most those minutes, the exact tier has its own timeout,
             # and a timeout takes the bounded degraded path. It can never return a wrong row.
-            if leaf and 0 < leaf[1] <= self._t.n_own:
+            if leaf and 0 < leaf[1] <= self._t.n_own and not exact:
                 return leaf, leaf[1], False, await tx.fetchval(_TOMBSTONES, q.org, self._t.tombstone_hash_max + 1)
             cap = exact_count_cap(self._t) if exact else count_cap(self._t, (own, leaf[1]) if leaf else None)
             n = await tx.fetchval(count_sql(q), *q.args(cap))

@@ -345,3 +345,35 @@ async def test_pgvector_counts_an_exact_search_up_to_its_own_ceiling_when_the_in
     assert dense.choose(exact, 50, t, exact=True).tier in (dense.Tier.E0, dense.Tier.E0X)
     assert caps[-1] == dense.exact_count_cap(t)
     assert (await sizer.of(q)).n_hat == index.n_hat
+
+
+async def test_pgvector_counts_an_exact_search_whose_leaf_estimate_alone_is_past_its_ceiling() -> None:
+    """A leaf at most ``n_own`` rows is not counted: its size stands for the filter's candidates. With an exact ceiling
+    below ``n_own`` (both are settings), a 5,000-row leaf refused an exact search whose filter admits 100."""
+    from app.services.vector_db.pgvector import dense
+    from app.services.vector_db.pgvector.tuning import Tuning
+    from app.services.vector_db.pgvector.visibility import Scope
+
+    t = dataclasses.replace(Tuning(), n_e0=1_000, n_own=10_000)
+    counted: list[int] = []
+
+    class Db:
+        async def run(self, fn: Any, **_: Any) -> Any:  # noqa: ANN401
+            class Tx:
+                async def fetchrow(self, *_a: Any) -> Any:  # noqa: ANN401
+                    return {"relname": "points_s_x", "reltuples": 5_000}
+
+                async def fetchval(self, sql: str, *args: Any) -> Any:  # noqa: ANN401
+                    if sql == dense._TOMBSTONES:
+                        return 0
+                    counted.append(args[4 + len(q.scope.args())])
+                    return 100
+
+            return await fn(Tx())
+
+    q = dense.Query("o" * 24, 1, 1, 4, "cosine", "[0,0,0,0]", Scope(must_vrids=["v1", "v2"]), 10)
+    sizer = dense.Sizer(Db(), t)
+    assert (await sizer.of(q)).n_hat == 5_000 and not counted, "the index tiers keep the leaf's figure"
+    exact = await sizer.of(q, exact=True)
+    assert (exact.n_hat, exact.capped, counted) == (100, False, [dense.exact_count_cap(t)])
+    assert dense.choose(exact, 50, t, exact=True).tier is dense.Tier.E0
