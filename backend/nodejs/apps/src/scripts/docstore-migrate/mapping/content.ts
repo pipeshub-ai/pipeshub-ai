@@ -203,6 +203,12 @@ const projects: CollectionMapping = {
     },
   ],
   derived: [],
+  dropped: [
+    {
+      path: 'aclVersion',
+      reason: 'the PostgreSQL store keeps no access versions',
+    },
+  ],
 };
 
 const notifications: CollectionMapping = {
