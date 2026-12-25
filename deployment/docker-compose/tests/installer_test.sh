@@ -3489,8 +3489,8 @@ echo "== The installer says that backups are off, and where to turn them on =="
   BOLD=""; YELLOW=""; RESET=""; COMPOSE_PROFILES=graph-neo4j,sandbox; PIPESHUB_COMPOSE_OVERRIDES=""
   out="$(backup_notice)"
   check "a default install is told" "$out" "Backups are off:"
-  check "and where to read on" "$out" "ADVANCED_DEPLOYMENT.md#backups"
-  check "the section exists" "$(cat "$COMPOSE_DIR/ADVANCED_DEPLOYMENT.md")" $'\n## Backups\n'
+  check "and where to read on" "$out" "/BACKUP.md"
+  check_exact "the guide and the script are there" "$(ls "$COMPOSE_DIR/BACKUP.md" "$COMPOSE_DIR/scripts/pipeshub-backup.sh" 2>/dev/null | wc -l | tr -d ' ')" "2"
   check "PostgreSQL only is sent to its backups" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml backup_notice)" "postgres/README.md"
   check "so is the postgres profile" "$(COMPOSE_PROFILES=graph-neo4j,postgres backup_notice)" "postgres/README.md"
   check_exact "nothing is said once the backup file is in use" \

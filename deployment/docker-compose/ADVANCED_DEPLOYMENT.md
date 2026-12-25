@@ -362,18 +362,16 @@ about the replica-set config and runs without transactions).
 
 Backups are off after an install: nothing copies your data on a schedule, and `install.sh` says so when it ends.
 
-- **PostgreSQL:** add `docker-compose.postgres-backup.yml`, as described in
+- **The whole install:** `scripts/pipeshub-backup.sh create` copies every data volume, `.env`, the secret files and the
+  pgBackRest settings file, and `restore` brings them back. It stops PipesHub while it copies. Run it on your own
+  schedule. See [BACKUP.md](BACKUP.md), also for what it leaves out: your own Compose files, and any store you run on
+  another server (an external MongoDB, Redis, Qdrant or Neo4j). Back those up separately, from the same moment.
+- **PostgreSQL to a point in time, without a stop:** add `docker-compose.postgres-backup.yml`, as described in
   [Backups and point-in-time restore](postgres/README.md#backups-and-point-in-time-restore-docker-composepostgres-backupyml).
-- **MongoDB, Neo4j, ArangoDB, Qdrant, Redis, etcd, Kafka and uploaded files:** there is no built-in backup. Stop PipesHub
-  with `./install.sh --stop`, copy its Docker volumes (`docker volume ls --filter name=<project>_`) and `.env` to another
-  machine, and start it again with `./install.sh --no-pull`. Do this on your own schedule.
+  It covers only what is in PostgreSQL.
 
-Keep `.env` with every copy: it holds the passwords the data needs and the encryption key, unless you moved the key
-into a file outside it (`docker-compose.secret-key-file.yml` says how). Copy these too when you use them:
-
-- that key file: without it, encrypted data in the copy cannot be read;
-- `pgbackrest.env`: the credentials and the passphrase of the PostgreSQL backups;
-- the Compose files you added or changed.
+Keep a copy away from this server. If the encryption key is in a file outside `.env`
+(`docker-compose.secret-key-file.yml` says how), keep that file too: without it, encrypted data cannot be read.
 
 ## Qdrant storage upgrades
 
