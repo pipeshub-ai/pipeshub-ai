@@ -284,7 +284,7 @@ async def test_arango_reads_a_large_connector_in_several_cursor_batches(arango_p
     n = 25
     w = World(principals=(Principal(VIEWER),), gates=(Gate(VIEWER, "A"), Gate(VIEWER, "B")), nodes=(
         A, B, *(Node(f"a{i:02d}", "record", connector="A", belongs=("A",)) for i in range(n)),
-        *(Node(f"b{i:02d}", "record", connector="B", inherits=("B",), belongs=("B",)) for i in range(n))))
+        *(Node(f"b{i:02d}", "record", connector="B", parents=(Parent("B"),), inherits=("B",), belongs=("B",)) for i in range(n))))
     layer = arango_layer(arango_provider, arango_settings)
     client = arango_provider.http_client
     fetches = {"next": 0}
