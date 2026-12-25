@@ -7,7 +7,11 @@ import type {
   StoredCodingEngines,
 } from '../../../../modules/agent-harness/ports/coding-engines';
 import type { SessionRepository } from '../../../../modules/agent-harness/domain/repository';
-import type { PersonalMemoryChoice } from '../../../../modules/agent-harness/ports/memory-store';
+import type {
+  AgentMemoryOptIn,
+  PersonalAgentMemoryOptIns,
+  PersonalMemoryChoice,
+} from '../../../../modules/agent-harness/ports/memory-store';
 
 const stringOrNull = (value: unknown): string | null =>
   typeof value === 'string' && value.length > 0 ? value : null;
@@ -17,8 +21,84 @@ const stringOrNull = (value: unknown): string | null =>
  * the user is always found within its org.
  */
 export class MongoCodingEnginePreferences
-  implements CodingEnginePreferences, PersonalMemoryChoice
+  implements
+    CodingEnginePreferences,
+    PersonalMemoryChoice,
+    PersonalAgentMemoryOptIns
 {
+  async agentMemoryOptIn(
+    orgId: string,
+    userId: string,
+    agentKey: string,
+  ): Promise<AgentMemoryOptIn | null> {
+    const user = await Users.findOne(
+      { _id: userId, orgId, isDeleted: { $ne: true } },
+      { harnessMemoryAgents: 1 },
+    )
+      .lean()
+      .exec();
+    const found = user?.harnessMemoryAgents?.find(
+      (entry) => entry.agentKey === agentKey,
+    );
+    return found === undefined
+      ? null
+      : {
+          definitionVersion: found.definitionVersion,
+          grantedAt: found.grantedAt,
+        };
+  }
+
+  /** One update, so two writes for different agents never lose each other. */
+  async writeAgentMemoryOptIn(
+    orgId: string,
+    userId: string,
+    agentKey: string,
+    optIn: AgentMemoryOptIn | null,
+  ): Promise<void> {
+    const others = {
+      $filter: {
+        input: { $ifNull: ['$harnessMemoryAgents', []] },
+        cond: { $ne: ['$$this.agentKey', { $literal: agentKey }] },
+      },
+    };
+    const next =
+      optIn === null
+        ? others
+        : {
+            $concatArrays: [
+              others,
+              [
+                {
+                  agentKey: { $literal: agentKey },
+                  definitionVersion: { $literal: optIn.definitionVersion },
+                  grantedAt: { $literal: optIn.grantedAt },
+                },
+              ],
+            ],
+          };
+    const result = await Users.updateOne(
+      { _id: userId, orgId, isDeleted: { $ne: true } },
+      [
+        { $set: { harnessMemoryAgents: next } },
+        // An empty list is no field, as a person who never chose has none.
+        {
+          $set: {
+            harnessMemoryAgents: {
+              $cond: [
+                { $eq: [{ $size: '$harnessMemoryAgents' }, 0] },
+                '$$REMOVE',
+                '$harnessMemoryAgents',
+              ],
+            },
+          },
+        },
+      ],
+      { updatePipeline: true },
+    ).exec();
+    if (result.matchedCount === 0)
+      throw new HarnessNotFoundError('User not found');
+  }
+
   async memoryOff(orgId: string, userId: string): Promise<boolean> {
     const user = await Users.findOne(
       { _id: userId, orgId, isDeleted: { $ne: true } },
@@ -218,9 +298,16 @@ export class MongoCodingEnginePreferences
         $or: [
           { codingEngine: { $exists: true } },
           { harnessMemoryOff: { $exists: true } },
+          { harnessMemoryAgents: { $exists: true } },
         ],
       },
-      { $unset: { codingEngine: 1, harnessMemoryOff: 1 } },
+      {
+        $unset: {
+          codingEngine: 1,
+          harnessMemoryOff: 1,
+          harnessMemoryAgents: 1,
+        },
+      },
     ).exec();
     return result.modifiedCount;
   }

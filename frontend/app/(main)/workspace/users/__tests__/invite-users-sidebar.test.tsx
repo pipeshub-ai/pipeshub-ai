@@ -255,6 +255,25 @@ describe('sending invites', () => {
     });
   });
 
+  it('keeps the addresses without a free seat listed, and says so', async () => {
+    usersApi.inviteUsers.mockResolvedValue({
+      queued: false,
+      invited: 1,
+      reinvited: 0,
+      restored: 0,
+      alreadyActive: 0,
+      refused: ['b@x.com', 'c@x.com'],
+    });
+    openPanel(tags(['a@x.com', true], ['B@x.com', true], ['c@x.com', true]));
+
+    fireEvent.click(sendButton());
+
+    await waitFor(() => expect(toasts()).toHaveLength(2));
+    expect(toasts().map((toast) => toast.title).sort()).toEqual(['Invite sent!', 'Not everyone was invited']);
+    expect(screen.getAllByTestId('tag').map((tag) => tag.textContent)).toEqual(['B@x.com', 'c@x.com']);
+    expect(useUsersStore.getState().isInvitePanelOpen).toBe(true);
+  });
+
   it('will not send while an invalid address is listed', () => {
     openPanel(tags(['a@x.com', true], ['"user@example.com")', false]));
 

@@ -364,6 +364,7 @@ const askAccess = async (
     knowledgeLimit?: KnowledgeLimitClaim;
     include?: ['provenance'];
     connectionLimit?: ConnectionLimit;
+    includePlaceholders?: true;
   },
   deadline: number,
 ): Promise<AccessAnswer> => {
@@ -467,6 +468,9 @@ const askAccess = async (
  * the query service answers by the read's deadline less a margin, without
  * provenance if that is all the time allows. A failed or slow pass leaves
  * provenance out. A record settled as unreadable is not asked.
+ *
+ * With `placeholders`, a placeholder folder the viewer may browse counts as readable (what a
+ * source picker offers); `known` must then not be shared with a check made without it.
  */
 export const readableRecordIds = async (
   appConfig: AppConfig,
@@ -476,6 +480,7 @@ export const readableRecordIds = async (
   known: Readable = newReadable(),
   timeoutMs = 15000,
   opts: { provenance?: boolean } = {},
+  placeholders = false,
 ): Promise<Readable> => {
   // Checks of one read run side by side (a page's own and the rows before it): an id one of them is asking already
   // is not asked again; the other waits for its answer, but no longer than its own deadline.
@@ -509,6 +514,7 @@ export const readableRecordIds = async (
     known,
     timeoutMs,
     opts,
+    placeholders,
   );
   for (const k of mine) pending.set(k, asking);
   try {
@@ -554,6 +560,7 @@ const askReadable = async (
   known: Readable,
   timeoutMs: number,
   opts: { provenance?: boolean },
+  placeholders: boolean,
 ): Promise<Readable> => {
   const unsettled = known.unsettled ?? new Set<string>();
   known.unsettled = unsettled;
@@ -622,6 +629,7 @@ const askReadable = async (
       knowledgeLimit?: KnowledgeLimitClaim;
       include?: ['provenance'];
       connectionLimit?: ConnectionLimit;
+      includePlaceholders?: true;
     }> = [];
     const count = Math.max(
       Math.ceil(askIds.length / ACCESS_CHECK_BATCH),
@@ -638,6 +646,7 @@ const askReadable = async (
           (n + 1) * ACCESS_CHECK_URL_BATCH,
         ),
         ...(knowledgeLimit !== undefined && { knowledgeLimit }),
+        ...(placeholders && { includePlaceholders: true }),
         ...(opts.provenance === true && {
           include: ['provenance'] as ['provenance'],
           ...(viewer.connectionLimit && {
@@ -769,6 +778,12 @@ interface RefEntry {
 interface PartEntry {
   type?: string;
   isFinal?: boolean;
+  content?: unknown;
+  /** Which message added to the run this part shows (`IMessagePart.messageSeq`). */
+  messageSeq?: number;
+  /** An answer a failed run gave before a message it then took (`IMessagePart.keptAnswer`). */
+  keptAnswer?: boolean;
+  answerHidden?: HiddenMarker;
   notFound?: unknown;
   runId?: string;
   parentRunId?: string;
@@ -1110,13 +1125,35 @@ const withoutRunIds = (
   return view;
 };
 
+const isKeptAnswer = (part: PartEntry | null): boolean =>
+  part?.type === 'text' &&
+  part.keptAnswer === true &&
+  typeof part.content === 'string' &&
+  part.content !== '';
+
+const hiddenText = (marker: HiddenMarker): string =>
+  marker === ANSWER_LOST ? ANSWER_LOST_TEXT : ANSWER_UNCONFIRMED_TEXT;
+
+/** A kept answer withheld as a hidden answer is; any other part as it is. */
+const withheldPart = (
+  part: PartEntry | null,
+  marker: HiddenMarker,
+): PartEntry | null =>
+  part !== null && isKeptAnswer(part)
+    ? {
+        ...part,
+        content: hiddenText(marker),
+        answerHidden: { ...marker },
+      }
+    : part;
+
 /** What the hidden answer keeps: who, when and which message, never what was said. */
 const hiddenAnswer = (
   m: object,
   marker: typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED,
 ): Record<string, unknown> => ({
   ...m,
-  content: marker === ANSWER_LOST ? ANSWER_LOST_TEXT : ANSWER_UNCONFIRMED_TEXT,
+  content: hiddenText(marker),
   citations: [],
   attachments: [],
   referenceData: [],
@@ -1218,9 +1255,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       : undefined;
   };
 
-  // What another person's run read, cited or not: the answer may state any of it (`SourcesRead`).
-  const readOf = (m: M): { ids: string[]; unknown: boolean } => {
-    if (!isAnswer(m) || !judgedWhole(m)) return { ids: [], unknown: false };
+  // What a row's run read, cited or not: its text may state any of it (`SourcesRead`).
+  const readBy = (m: M): { ids: string[]; unknown: boolean } => {
     const stored = (m as { sourcesRead?: unknown }).sourcesRead;
     if (stored === undefined || stored === null)
       return { ids: [], unknown: false };
@@ -1232,9 +1268,18 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     );
     return {
       ids: read.recordIds.filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX)),
-      unknown: live || !read.complete,
+      // The asker's own live reads are theirs, as their live citations are.
+      unknown: (live && judgedWhole(m)) || !read.complete,
     };
   };
+  const readOf = (m: M): { ids: string[]; unknown: boolean } =>
+    isAnswer(m) && judgedWhole(m) ? readBy(m) : { ids: [], unknown: false };
+  // The asker's own run that ended without citations keeps answers it gave before: they are judged by what the run read.
+  // An answer's text a redaction emptied has nothing to judge, and a row judged whole already is.
+  const keptReadOf = (m: M): { ids: string[]; unknown: boolean } =>
+    !judgedWhole(m) && (m.parts ?? []).some(isKeptAnswer)
+      ? readBy(m)
+      : { ids: [], unknown: false };
 
   // A deleted record whose redaction finished everywhere removed the answer that used it (`sourceRemoved`): that is
   // no access loss, so the answer is judged on its other sources. The row (a deleted citation, or a removed source it
@@ -1273,6 +1318,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     viewer,
     checked.flatMap((m) => [
       ...readOf(m).ids,
+      ...keptReadOf(m).ids,
       ...(decided(m) ? [] : (m.citations ?? []).map(recordIdOf)),
       ...(m.attachments ?? []).map((a) => a?.recordId),
       ...(m.referenceData ?? []).flatMap((e) => {
@@ -1500,6 +1546,16 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     turnVerdict.set(0, ANSWER_UNCONFIRMED);
   if (opts.trailUnknown === true && !turnVerdict.has(turn))
     turnVerdict.set(turn, ANSWER_UNCONFIRMED);
+  const keptVerdict = (m: M): HiddenMarker | null => {
+    const { ids: read, unknown } = keptReadOf(m);
+    const asAgent = readForAsker(m);
+    const ids = read.filter((id) => asAgent?.has(id) !== true);
+    if (ids.some((id) => readable.asked.has(`i:${id}`) && !ok(id)))
+      return ANSWER_LOST;
+    const unverified =
+      unknown || ids.some((id) => !readable.asked.has(`i:${id}`));
+    return unverified && fresh?.(m) !== true ? ANSWER_UNCONFIRMED : null;
+  };
   // Another person's row, hidden or shown, names none of their runs.
   const hiddenFor = (m: M, v: HiddenMarker): M =>
     (isOthers(m) ? withoutRunIds(hiddenAnswer(m, v)) : hiddenAnswer(m, v)) as M;
@@ -1512,6 +1568,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (v !== undefined) return hiddenFor(m, v);
     }
     if (!isOthers(m)) {
+      const kept = keptVerdict(m);
+      if (kept !== null)
+        return {
+          ...m,
+          parts: (m.parts ?? []).map((p) => withheldPart(p, kept)),
+        };
       if (!m.citations) return m;
       return Object.assign({}, m, { citations: addProvenance(m.citations) });
     }

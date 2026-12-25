@@ -39,6 +39,8 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            "docker-compose.docstore-shadow.yml",
            # The graph on PostgreSQL, layered after the document store: install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-graph.yml",
+           # Rootful Podman: layered on an install as docs/deployment/podman.md says.
+           "docker-compose.podman.yml",
            # Main's parsing split (PIPESHUB_ROLE=parsing): an operator layers it on an install, as the indexing docs say.
            "docker-compose.parsing.yml",
            # Main's PostgreSQL-only install (#5769) and its backups (#5837): install.sh runs them from

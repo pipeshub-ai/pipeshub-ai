@@ -10,22 +10,25 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 from app.config.constants.arangodb import Connectors
 
 BACKEND = Path(__file__).resolve().parents[4]
 DATA_PROCESSOR = BACKEND / "app" / "connectors" / "core" / "base" / "data_processor"
-RECORD_LINKS = DATA_PROCESSOR / "record_links.py"
 PROCESSOR = DATA_PROCESSOR / "data_source_entities_processor.py"
 
-# The processor's methods that join records by address or key.
+# The shared modules that store references and link keys and join records by them.
+LINK_MODULES = tuple(DATA_PROCESSOR / f"{name}.py" for name in (
+    "record_links", "record_refs", "link_phase1", "link_phase2", "link_jobs", "link_events",
+))
+
+# The processor's methods that hand records' links to those modules.
 PROCESSOR_LINK_METHODS = frozenset({
-    "_org_keeps_link_records",
-    "_issue_sites",
-    "_mention_key",
-    "_address_link_edge",
-    "_records_at_addresses",
-    "_join_records_linking_here",
-    "_is_address_target",
+    "_run_link_work",
+    "_sync_transaction",
+    "_delete_transaction",
+    "_handle_related_external_records",
 })
 
 # The patterns and lists that lived in shared code before the schemes held them.
@@ -78,7 +81,8 @@ def naming(tree: ast.AST) -> list[str]:
             name = node.name
         elif isinstance(node, ast.alias):
             name = node.asname or node.name
-        if name and (name in MOVED_TO_SCHEMES or any(word.strip("/") in name.casefold() for word in _SITE_WORDS)):
+        # A path shape ("/pages/") is a site's only in a literal: as part of a name ("MAX_PAGES") it is a word.
+        if name and (name in MOVED_TO_SCHEMES or any(word in name.casefold() for word in _SITE_WORDS if "/" not in word)):
             found.append(f"line {getattr(node, 'lineno', '?')}: name {name}")
     return found
 
@@ -100,8 +104,14 @@ def _processor_link_code() -> list[ast.AST]:
     return parts
 
 
-def test_record_links_names_no_connector_or_site() -> None:
-    assert naming(ast.parse(RECORD_LINKS.read_text())) == []
+# The generic family's name and the label of a reference to it, which happen to equal connector values.
+_GENERIC_WORDS = ("literal 'web'", "literal 'unknown'")
+
+
+@pytest.mark.parametrize("module", LINK_MODULES, ids=lambda p: p.stem)
+def test_the_link_modules_name_no_connector_or_site(module: Path) -> None:
+    found = [hit for hit in naming(ast.parse(module.read_text())) if not hit.endswith(_GENERIC_WORDS)]
+    assert found == []
 
 
 def test_the_processors_link_methods_name_no_connector_or_site() -> None:

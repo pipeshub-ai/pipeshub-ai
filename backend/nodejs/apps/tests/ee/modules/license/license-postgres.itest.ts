@@ -196,7 +196,7 @@ describe('the licence on PostgreSQL', () => {
     expect(await defaultStore.read(PERMISSION_SYNC_LICENCE_KEY)).to.deep.equal(
       status.permissionSync,
     );
-    expect(Date.parse(status.permissionSync.until!) - Date.now())
+    expect(Date.parse(status.permissionSync!.until!) - Date.now())
       .to.be.greaterThan((SEAT_WARNING_DAYS - 1) * DAY_MS)
       .and.at.most(SEAT_WARNING_DAYS * DAY_MS);
 

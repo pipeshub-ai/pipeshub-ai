@@ -2545,10 +2545,14 @@ export class UserController {
       }
 
       if (result.mailFailed.length > 0) {
-        throw mailFailureError(
+        const failure = mailFailureError(
           { statusCode: result.mailErrorCode ?? 500, data: undefined },
           'send the invitations',
         );
+        // A count, never the addresses: this message is logged.
+        if (result.refusedReason !== undefined)
+          failure.message += ` Not added for lack of seats: ${String(result.refused.length)}. ${result.refusedReason}`;
+        throw failure;
       }
 
       res.status(200).json({

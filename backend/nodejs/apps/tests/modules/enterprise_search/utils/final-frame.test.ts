@@ -168,7 +168,7 @@ describe('final stream frame', () => {
       })
     }
 
-    it('a regenerate that ends without an answer sends only the failed row in its error frame', async () => {
+    it('a regenerate that ends without an answer sends only the answer it kept in its error frame', async () => {
       const run = await startStream(turnFramed(flow('regenerateAnswers')))
       run.ai.finish()
       await run.res.ended
@@ -178,7 +178,7 @@ describe('final stream frame', () => {
       const conversation = error?.data.conversation as Row
       expect(conversation.frame).to.equal('turn')
       expect(idsOf(conversation.messages as Row[])).to.deep.equal([run.prepared.replacedMessageId])
-      expect((conversation.messages as Row[])[0]?.messageType).to.equal('error')
+      expect((conversation.messages as Row[])[0]?.messageType).to.equal('bot_response')
     })
   })
 

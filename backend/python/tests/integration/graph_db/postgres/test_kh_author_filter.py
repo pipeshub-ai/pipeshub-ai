@@ -65,6 +65,10 @@ async def test_dates_hold_records_not_containers(kit: cases.Kit) -> None:
     await cases.check_dates_hold_records_not_containers(kit)
 
 
+async def test_a_collection_item_is_dated_by_its_own_date_first(kit: cases.Kit) -> None:
+    await cases.check_collection_items_are_dated_by_their_own_date(kit)
+
+
 async def test_a_dated_listing_keeps_one_clock(kit: cases.Kit) -> None:
     """A dated listing of a Collection filters, prints and sorts each row by the same date, under a chat turn's dates and a call's own."""
     await cases.check_dated_listing_keeps_one_clock(kit)

@@ -351,6 +351,22 @@ export function InviteUsersSidebar({
             : sentDescription,
           duration: skippedDescription ? 7000 : result.queued ? 5000 : 3000,
         });
+
+        // The panel stays open listing only those left out, so the admin sees who they are and can send again.
+        const refused = new Set(result.refused);
+        if (refused.size > 0) {
+          addToast({
+            variant: 'warning',
+            title: t('workspace.users.invite.noSeatsTitle'),
+            description: t('workspace.users.invite.noSeatsDescription'),
+            duration: 10000,
+          });
+          setInviteEmails(
+            inviteEmails.filter((tag) => refused.has(tag.value.trim().toLowerCase())),
+          );
+          onInviteSuccess?.();
+          return;
+        }
       }
 
       // Close panel and refresh parent list
@@ -410,6 +426,7 @@ export function InviteUsersSidebar({
     isEditMode,
     editingInviteUser,
     groups,
+    setInviteEmails,
     setIsInviting,
     closeInvitePanel,
     onInviteSuccess,

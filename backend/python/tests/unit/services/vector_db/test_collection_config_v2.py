@@ -247,6 +247,52 @@ class TestQdrantCreate:
         await svc.create_collection("c", config)
         assert not isinstance(svc.client.create_collection.call_args.kwargs.get("quantization_config"), TurboQuantization)
 
+    @pytest.mark.parametrize("env", [
+        {sl.QUANTIZATION_ENV: "turbo", sl.TURBO_BITS_ENV: "2"},
+        {sl.QUANTIZATION_ENV: "turbo"},
+        {sl.QUANTIZATION_ENV: "binary"},
+    ])
+    async def test_a_chosen_quantization_without_tiers_is_pinned_with_the_graph_cached(self, monkeypatch, env) -> None:
+        """A quantization env alone used to leave the copy and the graph cold, so every query read them from disk."""
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        svc = _qdrant("1.20.2")
+        await svc.create_collection("c", sl.new_collection_config(8, enable_sparse=True))
+        kw = svc.client.create_collection.call_args.kwargs
+        inner = next(v for v in vars(kw["quantization_config"]).values() if v is not None)
+        assert inner.memory == Memory.PINNED and inner.always_ram is True
+        assert kw["hnsw_config"].memory == Memory.CACHED
+        # The full vectors stay on disk.
+        assert kw["vectors_config"]["dense"].on_disk is True and kw["vectors_config"]["dense"].memory is None
+
+    async def test_a_chosen_int8_copy_is_cached_not_pinned(self, monkeypatch) -> None:
+        """The layout autotuner never moves an int8 copy, so a pinned one could only grow past the budget."""
+        monkeypatch.setenv(sl.QUANTIZATION_ENV, "scalar")
+        svc = _qdrant("1.20.2")
+        await svc.create_collection("c", sl.new_collection_config(8, enable_sparse=True))
+        kw = svc.client.create_collection.call_args.kwargs
+        assert kw["quantization_config"].scalar.memory == Memory.CACHED
+        assert not kw["quantization_config"].scalar.always_ram
+        assert kw["hnsw_config"].memory == Memory.CACHED
+
+    async def test_an_explicit_cold_tier_still_wins(self, monkeypatch) -> None:
+        monkeypatch.setenv(sl.QUANTIZATION_ENV, "turbo")
+        monkeypatch.setenv(sl.TURBO_BITS_ENV, "2")
+        monkeypatch.setenv(sl.TIER_ENVS["quantized"], "cold")
+        monkeypatch.setenv(sl.TIER_ENVS["hnsw"], "cold")
+        svc = _qdrant("1.20.2")
+        await svc.create_collection("c", sl.new_collection_config(8, enable_sparse=True))
+        kw = svc.client.create_collection.call_args.kwargs
+        assert kw["quantization_config"].turbo.memory == Memory.COLD
+        assert kw["hnsw_config"].memory == Memory.COLD
+
+    async def test_a_chosen_quantization_on_a_server_without_tiers_sends_no_tier(self, monkeypatch) -> None:
+        monkeypatch.setenv(sl.QUANTIZATION_ENV, "binary")
+        svc = _qdrant("1.18.3")
+        await svc.create_collection("c", sl.new_collection_config(8, enable_sparse=True))
+        kw = svc.client.create_collection.call_args.kwargs
+        assert kw["quantization_config"].binary.memory is None and kw["hnsw_config"].memory is None
+
     async def test_low_memory_preset(self, monkeypatch) -> None:
         monkeypatch.setenv(sl.PRESET_ENV, "low_memory")
         svc = _qdrant()
@@ -692,14 +738,16 @@ class TestMemorySizing:
 
     def test_stagings_layout(self) -> None:
         fp = collection_footprint("c", _rest({"binary": {"memory": "pinned", "encoding": "one_bit"}}, hnsw_memory="cached"))
-        assert fp.always_ram and fp.quantized_vectors_bytes == 128_000 and fp.hnsw_bytes == 60_000
+        assert fp.always_ram and fp.quantized_vectors_bytes == 128_000 and fp.hnsw_bytes == 80_000
         assert fp.original_vectors_bytes == 0
 
-    def test_cold_structures_leave_the_hot_set(self) -> None:
+    def test_cold_structures_leave_the_hot_set_but_a_cold_copy_or_graph_is_named(self) -> None:
         fp = collection_footprint(
             "c", _rest({"scalar": {"memory": "cold"}}, hnsw_memory="cold", sparse_memory="cold", index_memory="cold")
         )
-        assert fp.index_bytes == 0
+        # Every query still walks the copy and the graph, from disk: counted, and flagged.
+        assert fp.index_bytes == fp.quantized_vectors_bytes + fp.hnsw_bytes > 0
+        assert fp.cold_hot_path == ("hnsw", "quantized")
 
     def test_cached_originals_join_the_hot_set(self) -> None:
         fp = collection_footprint("c", _rest({"scalar": {}}, dense_extra={"memory": "cached"}))
@@ -708,7 +756,7 @@ class TestMemorySizing:
 
     def test_cold_originals_without_quantization_leave_the_hot_set(self) -> None:
         fp = collection_footprint("c", _rest(None, dense_extra={"memory": "cold"}))
-        assert fp.quantized_vectors_bytes == 0
+        assert fp.quantized_vectors_bytes == 1000 * 1024 * 4 and fp.cold_hot_path == ("quantized",)
 
     @pytest.mark.parametrize("datatype, per_dimension", [
         ("float16", 2), (Datatype.FLOAT16, 2), (None, 4), ("float32", 4), ("turbo8", 4),
