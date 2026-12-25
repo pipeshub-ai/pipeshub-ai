@@ -41,6 +41,7 @@ from app.services.graph_db.common.utils import (
 from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import query_ended, query_logged
 from app.utils.error_class import error_text as _error_text
+from app.utils.store_deadline import store_timeout
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 # ArangoDB Error Code Constants
@@ -1004,6 +1005,7 @@ class ArangoHTTPClient:
             Exception: Any other failure (connection, error flag in the body).
         """
         url = f"{self.base_url}/_db/{self.database}/_api/cursor"
+        max_runtime = store_timeout(max_runtime)
 
         payload = {
             "query": query,

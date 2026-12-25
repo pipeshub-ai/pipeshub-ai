@@ -421,6 +421,15 @@ from app.services.graph_db.neo4j.index_retirement import (
 )
 from app.services.graph_db.neo4j.kh_scope import by_id as _cypher_by_id
 from app.services.graph_db.neo4j.kh_scope import by_ids as _cypher_by_ids
+from app.services.graph_db.neo4j.link_keys import (
+    LINK_KEY_SCHEMA,
+    LINK_STATE_LABEL,
+    Neo4jLinkKeysMixin,
+    eligibility_moves,
+    hard_delete_marks,
+    link_mark_params,
+    note_marked,
+)
 from app.services.graph_db.neo4j.neo4j_client import (
     COMMITS_IN_BATCHES,
     DEFAULT_LIVENESS_CHECK_TIMEOUT,
@@ -1316,6 +1325,22 @@ _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 _RECORD_ID_INDEX = "record_id_unique"
 _RECORD_ID_SEEK_HINT = "USING INDEX SEEK rec:Record(id)"
 # The record-filter copies read: without it the planner seeks by orgId, which in one org is every record, once per vrid.
+# The children ``r`` of ``p`` the walk below a seed (or the App) goes on to: those check_access can also take the hop up from, i.e. with a
+# hierarchy edge beside the inheritance edge, live, and with a rule that lets inheritance through (``_kh_v3_granted_hop`` without its grant,
+# which makes a node a seed of its own). A child the check refuses on every path is neither a result nor walked below. Both edges are needed,
+# so the walk expands from the side with fewer edges (degrees the store keeps): children with only one of the two edges cost nothing, and the
+# walk's cost follows what the user can read.
+_WALK_RULE = "NOT coalesce(r.isDeleted, false) AND coalesce(r.accessRule, 'OPEN') IN ['STRICT', 'OPEN']"
+_WALK_HIERARCHY = "kh_wh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']"
+_CYPHER_WALK_CHILDREN = (
+    "CALL (p) { WITH p, COUNT { (p)<-[:INHERIT_PERMISSIONS]-() } <= COUNT { (p)-[:NODE_RELATION]->() } AS kh_up "
+    "CALL (p, kh_up) { "
+    f"WITH p, kh_up WHERE kh_up MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) WHERE elementId(r) > $after AND {_WALK_RULE}"
+    f" AND EXISTS {{ (p)-[kh_wh:NODE_RELATION]->(r) WHERE {_WALK_HIERARCHY} }} RETURN r "
+    "UNION "
+    f"WITH p, kh_up WHERE NOT kh_up MATCH (p)-[kh_wh:NODE_RELATION]->(r) WHERE elementId(r) > $after AND {_WALK_HIERARCHY} AND {_WALK_RULE}"
+    " AND EXISTS { (r)-[:INHERIT_PERMISSIONS]->(p) } RETURN r } RETURN r } "
+)
 _VRID_COPIES_INDEX = "record_virtual_record_id"
 _VRID_COPIES_HINT = "USING INDEX SEEK r:Record(virtualRecordId)"
 _VRID_COPIES_HINT_WARNING = "The virtual-record copies index %s is not ready; reading the copies without it until it is: %s"
@@ -1774,7 +1799,7 @@ def _existence_constraint_name(label: str, field: str) -> str:
     return f"{label.lower()}_{field}_exists".replace(".", "_")
 
 
-class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider):
+class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixin, IGraphDBProvider):
     """
     Neo4j implementation of IGraphDBProvider.
 
@@ -2773,6 +2798,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
         indexes.extend(named_entity_neo4j_indexes())
         indexes.extend(_STAGE_STATE_INDEXES)
+        indexes.extend(LINK_KEY_SCHEMA)
         # the change feed reads an org's deletion log rows by time
         indexes.append(f"CREATE INDEX deletion_log_at IF NOT EXISTS FOR (n:{_DELETION_LOG_LABEL}) ON (n.orgId, n.deletedAt)")
         indexes.append(_KH_CHILDREN_ORDER_DDL)
@@ -11188,12 +11214,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # One pass over the children, or, for a parent with more than a page of them, a page of them in node id order.
                 if page is None:
                     return await read(
-                        f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) {sorted_out}",
-                        {"ids": list(ids)},
+                        f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid {_CYPHER_WALK_CHILDREN}{sorted_out}",
+                        {"ids": list(ids), "after": ""},
                     )
                 return await read(
-                    "UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) "
-                    "WHERE elementId(r) > $after WITH r ORDER BY elementId(r) LIMIT $page "
+                    f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid {_CYPHER_WALK_CHILDREN}"
+                    "WITH r ORDER BY elementId(r) LIMIT $page "
                     + sorted_out.replace("RETURN ", "RETURN count(r) AS count, max(elementId(r)) AS last, ", 1),
                     {"ids": list(ids), "after": after, "page": page},
                 )
@@ -14364,17 +14390,20 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             query = f"""
             MATCH (r:{record_label} {{id: $record_key}})
-            WITH r, r.connectorId AS connectorId
+            WITH r, r.connectorId AS connectorId, [r] AS link_records
+            {hard_delete_marks("link_records")}
             {_cypher_log_deletion("r")}
             DETACH DELETE r
-            RETURN count(*) AS deleted, collect(DISTINCT connectorId) AS connectorIds
+            RETURN count(*) AS deleted, collect(DISTINCT connectorId) AS connectorIds,
+                   head(collect(linkTokened)) AS linkTokened
             """
 
             rows = await self.client.execute_query(
                 query,
-                parameters={"record_key": record_key},
+                parameters={"record_key": record_key, **link_mark_params()},
                 txn_id=transaction
             )
+            note_marked(rows)
             # Its children are left without a parent: the connector's scopes no longer describe its tree.
             for connector_id in (rows[0].get("connectorIds") or []) if rows else []:
                 try:
@@ -14455,22 +14484,31 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         # off (the default) a caller's transaction cannot roll back separate statements.
         # ``lead`` is a unit subquery the caller needs written in that same statement.
         same_id, candidates = self._cypher_type_nodes_by_id("rid")
-        await self.client.execute_query(
+        rows = await self.client.execute_query(
             f"""{lead}
+            CALL () {{
+                UNWIND $record_ids AS rid
+                MATCH (v:Record {{id: rid}})
+                WITH collect(v) AS link_records
+                {hard_delete_marks("link_records")}
+                RETURN linkTokened
+            }}
             UNWIND $record_ids AS rid
             MATCH (v:Record {{id: rid}})
             OPTIONAL MATCH (v)-[:IS_OF_TYPE]->(t)
-            WITH v, rid, collect(t) AS linked
+            WITH v, rid, linkTokened, collect(t) AS linked
             {same_id}
             UNWIND linked + [{candidates}] AS candidate
-            WITH v, collect(DISTINCT candidate) AS types
+            WITH v, linkTokened, collect(DISTINCT candidate) AS types
             FOREACH (t IN types | DETACH DELETE t)
             {_cypher_log_deletion("v")}
             DETACH DELETE v
+            RETURN DISTINCT linkTokened
             """,
-            parameters={**(parameters or {}), "record_ids": record_ids},
+            parameters={**(parameters or {}), "record_ids": record_ids, **link_mark_params()},
             txn_id=transaction,
         )
+        note_marked(rows)
 
     async def delete_record(
         self,
@@ -15302,7 +15340,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             batch_keys = keys[i:i + batch_size]
             batch_num = (i // batch_size) + 1
 
+            # A record's keys get their token in the statement that removes it.
             query = f"""
+            MATCH (n:{label})
+            WHERE n.id IN $keys
+            WITH collect(n) AS link_records
+            {hard_delete_marks("link_records")}
+            UNWIND link_records AS n
+            {_cypher_log_deletion("n") if log_each else ""}
+            DETACH DELETE n
+            RETURN count(n) AS deleted_count, linkTokened
+            """ if label == collection_to_label(CollectionNames.RECORDS.value) else f"""
             MATCH (n:{label})
             WHERE n.id IN $keys
             {_cypher_log_deletion("n") if log_each else ""}
@@ -15315,9 +15363,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     try:
                         results = await self.client.execute_query(
                             query,
-                            parameters={"keys": batch_keys},
+                            parameters={"keys": batch_keys, **link_mark_params()},
                             txn_id=transaction
                         )
+                        note_marked(results)
                         break
                     except Exception as batch_error:
                         if not (retry_conflicts and attempt + 1 < CASCADE_ATTEMPTS and self.is_write_conflict(batch_error)):
@@ -18691,25 +18740,28 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                               (()-[c:NODE_RELATION WHERE c.relationshipType IN """ + traversal_types + """]->(kh_n) WHERE kh_n.connectorId = $connector_id){0,""" + str(CONTAINMENT_MAX_DEPTH) + """}
                               (v:Record)
                         WITH collect(DISTINCT root.id) AS root_ids, collect(DISTINCT v) AS vertices
+                        """ + hard_delete_marks("vertices") + """
                         UNWIND vertices AS v
                         OPTIONAL MATCH (v)-[:IS_OF_TYPE]->(t)
-                        WITH root_ids, v, properties(v) AS record, collect(t) AS linked,
+                        WITH root_ids, linkTokened, v, properties(v) AS record, collect(t) AS linked,
                              collect(properties(t)) AS type_docs
                         """ + same_id + """
                         UNWIND linked + [""" + candidates + """] AS candidate
-                        WITH root_ids, v, record, type_docs, collect(DISTINCT candidate) AS types
+                        WITH root_ids, linkTokened, v, record, type_docs, collect(DISTINCT candidate) AS types
                         FOREACH (t IN types | DETACH DELETE t)
                         """ + _cypher_log_deletion("v") + """
                         DETACH DELETE v
-                        RETURN root_ids, collect({record: record, type_doc: head(type_docs)}) AS deleted
+                        RETURN root_ids, linkTokened, collect({record: record, type_doc: head(type_docs)}) AS deleted
                         """,
                         parameters={
                             **survivor_parameters,
                             "root_ids": valid_root_keys,
                             "folder_id": within_folder_id,
+                            **link_mark_params(),
                         },
                         txn_id=txn_id,
                     )
+                    note_marked(rows)
                     row = rows[0] if rows else {}
                     kept_roots = [r for r in valid_root_keys if r not in set(row.get("root_ids") or [])]
                     # What the statement deleted, which may differ from the inventory
@@ -18897,10 +18949,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                             r.deleteBatchId = $batch_id,
                             r.deletedByUserId = $user_id
                         {_cypher_kh_node_state("r")})
+                    WITH roots, vertices
+                    {eligibility_moves("vertices", live=False)}
                     RETURN [r IN roots | r.id] AS root_keys,
                            [r IN vertices | {{id: r.id, name: r.recordName, vrid: r.virtualRecordId, orgId: r.orgId,
                                              isInternal: r.isInternal, isPlaceholder: r.isPlaceholder, mimeType: r.mimeType}}]
-                               AS marked
+                               AS marked, linkTokened
                     """,
                     parameters={
                         "root_ids": root_keys,
@@ -18912,9 +18966,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         "source": delete_source,
                         "batch_id": batch_id,
                         "user_id": deleted_by_user_id,
+                        **link_mark_params(),
                     },
                     txn_id=txn_id,
                 )
+                note_marked(rows)
                 found = rows[0] if rows else found
             if transaction is None:
                 await self.commit_transaction(txn_id)
@@ -19086,7 +19142,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             SET r.isDeleted = false, {cleared}, r.updatedAtTimestamp = $now, r.firstQueuedAt = CASE WHEN fields.restoredAtTimestamp >= $now THEN fields.restoredAtTimestamp + 1 ELSE $now END, r.indexingAttempts = 0
             SET r += fields
             {_cypher_kh_node_state("r")}
-            RETURN r.id AS id
+            WITH collect(r) AS restored
+            {eligibility_moves("restored", live=True)}
+            RETURN [r IN restored | r.id] AS ids, linkTokened
             """,
             parameters={
                 "items": items,
@@ -19097,10 +19155,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 "require_live_parent": require_live_parent,
                 "batch_id": batch_id,
                 "now": get_epoch_timestamp_in_ms(),
+                **link_mark_params(),
             },
             txn_id=transaction,
         )
-        return [row["id"] for row in rows or []]
+        note_marked(rows)
+        return [rid for row in rows or [] for rid in row.get("ids") or []]
 
     async def _trash_purge_row(
         self, rec: dict, type_doc: dict | None, taxonomy_refs: list[dict[str, str]] | None = None,
@@ -19307,10 +19367,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             ) AS due
             FOREACH (_ IN CASE WHEN due THEN [] ELSE [1] END | REMOVE r.{_PURGE_LOCK})
             WITH r, due
+            OPTIONAL MATCH (link_st:{LINK_STATE_LABEL} {{id: r.id}})
             OPTIONAL MATCH (r)-[:IS_OF_TYPE]->(t)
-            WITH r, due, properties(r) AS rec, collect(t) AS types, collect(properties(t)) AS type_docs
+            WITH r, due, link_st, properties(r) AS rec, collect(t) AS types, collect(properties(t)) AS type_docs
             FOREACH (_ IN CASE WHEN due THEN [1] ELSE [] END |
                 FOREACH (t IN types | DETACH DELETE t)
+                FOREACH (st IN CASE WHEN link_st IS NULL THEN [] ELSE [link_st] END | DELETE st)
                 {_cypher_log_deletion("r")}
                 DETACH DELETE r)
             RETURN rec.id AS id, due, rec, head(type_docs) AS type_doc
@@ -23181,14 +23243,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        keep_address_matched: bool = False,
     ) -> int:
         """Delete edges by relationship types."""
         try:
             rel_type = self._rel_pattern(collection)
             from_label = collection_to_label(from_collection)
+            keep = "AND rel.matchedBy IS NULL" if keep_address_matched else ""
             query = f"""
             MATCH (r:{from_label} {{id: $from_id}})-[rel:{rel_type}]->(to)
-            WHERE rel.relationshipType IN $relationship_types
+            WHERE rel.relationshipType IN $relationship_types {keep}
             DELETE rel
             {self._kh_after_edge_delete(rel_type, "rel", "r", "to", count_as="deleted_count")}
             """
