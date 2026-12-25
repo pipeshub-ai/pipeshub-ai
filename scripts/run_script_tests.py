@@ -39,6 +39,8 @@ _LIST = (
     "walk(unittest.defaultTestLoader.discover(sys.argv[1], sys.argv[2]))\n"
 )
 _RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
+# A class or module skipped in its set-up runs no test and passes under discover: "Ran 0 tests", then "OK (skipped=1)".
+_ALL_SKIPPED = re.compile(r"^OK \(skipped=\d+\)$", re.MULTILINE)
 
 
 def units(path: Path) -> list[tuple[Path, str | None]]:
@@ -54,7 +56,7 @@ def units(path: Path) -> list[tuple[Path, str | None]]:
 
 
 def run_unit(unit: tuple[Path, str | None]) -> tuple[str, int, int, float, str]:
-    """(name, exit code, tests run, seconds, output) of one file or one test."""
+    """(name, exit code, tests run, seconds, output) of one file, or of the one test or module named beside it."""
     path, test = unit
     what = [test] if test else ["discover", "-s", str(path.parent), "-p", path.name]
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(path.parent), os.environ.get("PYTHONPATH")]))} if test else None
@@ -75,15 +77,22 @@ def main(argv: list[str] | None = None, scripts: Path = SCRIPTS) -> int:
     if not found:
         print(f"no test_*.py in {scripts}", file=sys.stderr)
         return 1
-    # One process per file name: discover, started at scripts/ so that a package's imports resolve, loads the file of
-    # that name wherever it lies.
-    files = sorted({scripts / p.name for p in found})
-    work = [unit for path in files for unit in units(path)]
+    # One process per file: discover, started at scripts/ so that a package's imports resolve, loads the file of that
+    # name wherever it lies. Files that share a name run by module name instead, so each one's tests are counted alone.
+    named: dict[str, list[Path]] = {}
+    for path in found:
+        named.setdefault(path.name, []).append(path)
+    work = []
+    for name, paths in sorted(named.items()):
+        if len(paths) == 1:
+            work += units(scripts / name)
+        else:
+            work += [(scripts / name, ".".join(p.relative_to(scripts).with_suffix("").parts)) for p in sorted(paths)]
     # The slow files' tests first, so the longest of them does not start last.
     work.sort(key=lambda unit: unit[1] is None)
     with ThreadPoolExecutor(jobs) as pool:
         results = list(pool.map(run_unit, work))
-    failed = [r for r in results if r[1] != 0 or r[2] == 0]
+    failed = [r for r in results if r[1] != 0 or (r[2] == 0 and not _ALL_SKIPPED.search(r[4]))]
     for name, _, count, seconds, _ in sorted(results, key=lambda r: -r[3]):
         print(f"{seconds:6.1f}s  {count:4d} tests  {name}")
     for name, code, count, _, output in failed:

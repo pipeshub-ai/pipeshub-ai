@@ -74,6 +74,21 @@ class RunScriptTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("boom", out)
 
+    def test_files_that_share_a_name_are_each_counted_alone(self):
+        package = {"pkg/__init__.py": "", "test_same.py": PASSING}
+        code, out = self.run_files({**package, "pkg/test_same.py": PASSING})
+        self.assertEqual(code, 0, out)
+        self.assertIn("4 tests in 2 files, 0 failed", out)
+        self.assertIn("pkg.test_same", out)
+        code, out = self.run_files({**package, "pkg/test_same.py": "x = 1\n"})
+        self.assertEqual(code, 1, out)
+        self.assertIn("pkg.test_same: ran no test", out)
+
+    def test_a_class_skipped_in_its_set_up_passes(self):
+        skipped = "import unittest\nclass T(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls): raise unittest.SkipTest('no')\n    def test_a(self): pass\n"
+        code, out = self.run_files({"test_one.py": PASSING, "test_skipped.py": skipped})
+        self.assertEqual(code, 0, out)
+
     def test_the_slow_files_exist(self):
         for name in run_script_tests.PER_TEST_FILES:
             self.assertTrue((run_script_tests.SCRIPTS / name).is_file(), name)
