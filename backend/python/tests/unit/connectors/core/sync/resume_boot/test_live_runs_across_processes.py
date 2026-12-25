@@ -134,13 +134,17 @@ def test_a_run_that_dies_after_every_boot_is_repaired_by_the_repair_passes_alone
     assert all(t <= 900.0 + 1800.0 + 600.0 + 60.0 for _, t, _ in o["dead_repairs"]), o["dead_repairs"][:3]
 
 
-# --- a live always-owed run on a pod-clock start still owes its catch-up (inside the envelope) -------------------------------------------
+# --- a live always-owed run on a pod-clock start still owes its catch-up, whatever its age (inside the envelope) ---------------------------
 @pytest.mark.parametrize("liveness", ["oss_local", "leases", "leases_unreadable"])
 @pytest.mark.parametrize("w", [0.0, 299.0, -299.0])
-def test_a_live_webhook_run_started_on_a_pod_clock_is_caught_up_once_after_it(w, liveness) -> None:
-    """The writer's store never opens, so its drain's runs start and beat on its pod clock (1 h runs). Pods boot at 20 s and 1500 s (a boot within 10 minutes of a pod-clock start is covered by it, the stated bound);
-    those starts: each connector is owed one catch-up, recorded on the row of the live run (never a second run beside it) and run after it."""
-    o = cell(skews=[w, 0.0, 0.0], boots=[0.0, 20.0, 1500.0], open_after=[NEVER, 5.0, 5.0], run_seconds=3600.0, kind="webhook", liveness=liveness,
-             limit=12000.0, consumer_pod=lambda cid, publisher: (publisher + 1) % 3)
+@pytest.mark.parametrize("boot", [20.0, 300.0, 590.0, 620.0, 1500.0])
+def test_a_live_webhook_run_started_on_a_pod_clock_is_caught_up_once_after_it(boot, w, liveness) -> None:
+    """The writer's store never opens, so its drain's runs start and beat on its pod clock (40 minute runs). One peer boots ``boot`` seconds
+    after: a pod-clock start says nothing of when, so the live run is never taken for the peer's start; the catch-up is recorded on the
+    run's row and runs once, after it, never beside it."""
+    o = cell(n=8, skews=[w, 0.0], boots=[0.0, boot], open_after=[NEVER, 3.0], stamp_pod=0, run_seconds=2400.0, kind="webhook", liveness=liveness,
+             repair_every=300.0, limit=9000.0, consumer_pod=lambda cid, publisher: 1 if publisher != 1 else 0)
     assert not o["live_licences"] and not o["superseded"] and not o["live_repairs"]
+    overlapping = {c: r for c, r in o["runs"].items() if len(r) > 1 and r[1][0] < r[0][0] + 2400.0 - 1.0}
+    assert not overlapping, f"a second run started before the first ended: {list(overlapping.items())[:2]}"
     assert o["rep"]["webhook_missed"] == 0, f"{o['rep']['webhook_missed']} catch-ups lost"

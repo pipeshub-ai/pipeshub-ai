@@ -9,7 +9,7 @@ What is attacked:
 - every finish path (success, error, user cancel, shutdown cancel, superseded) and whether the flag recorded mid-run is honoured;
 - a debt recorded twice runs once (no loop).
 """
-# ruff: noqa: ANN001, ANN202, ANN204, ANN401
+# ruff: noqa: ANN201, ANN202, ANN204
 from __future__ import annotations
 
 import asyncio

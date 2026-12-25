@@ -1443,8 +1443,10 @@ class ResumeClaim:
         is published. An always-owed connector is not served by a run that began before this boot (a catch-up is owed)."""
         if row.status == _STATUS_QUEUED:
             return True
-        # A start on a pod clock says nothing of when, so for it liveness alone decides (a window never lets a live run be run again).
-        if row.status not in _STATUS_RUNNING or (owed == OWED_ALWAYS and self._started_ms(row) <= self.store.boot_ms):
+        # An always-owed connector's run is its resume's start only when it began since this boot; a start on a pod clock says nothing of when, so it
+        # is never taken for one (the catch-up is recorded on the live run's row: at worst one sequential run after it). For the other connectors a
+        # live run is the start, whatever its stamp.
+        if row.status not in _STATUS_RUNNING or (owed == OWED_ALWAYS and (row.start_unknown or row.last_started_ms <= self.store.boot_ms)):
             return False
         # A run is alive while it holds its sync lease, which a killed pod's lapses (the coordinator's word, as the start-up sweep
         # takes it). Where the coordinator cannot say, while its heartbeat moves. A row left SYNCING by a pod that was killed is not

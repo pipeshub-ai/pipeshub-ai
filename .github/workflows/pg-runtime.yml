@@ -419,6 +419,8 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/scripts
           PG_SHARD_FOLDER_OUT: ${{ runner.temp }}/py-graph.folder
+          # the real consumer test of the resume licence (graph_db/postgres/test_resume_catch_up_consumer.py) keeps its claim store in this job's Redis service
+          REDIS_RUNTIME_TEST_URL: 127.0.0.1:6379
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
