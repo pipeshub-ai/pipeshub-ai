@@ -790,3 +790,25 @@ def test_the_erase_and_the_projector_read_one_predicate() -> None:
 
     assert org_node_erasable(None) and org_node_erasable({"isActive": False})
     assert not org_node_erasable({"isActive": True}) and not org_node_erasable({})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("org", [{"_key": "o1", "isActive": False}, None], ids=["erased", "already_done"])
+async def test_projector_state_a_late_pass_saves_after_the_directory_walk_is_gone_at_done(tmp_path, org) -> None:
+    from app.modules.record_index.projector_state import PROJECTOR_ROOT
+
+    graph = Graph(org=org)
+    config = Config()
+    late = f"{PROJECTOR_ROOT}/o1/deletions/memory"
+    real_page = graph.delete_org_data_page
+
+    async def page_after_a_late_save(org_id, budget) -> int:
+        config.keys[late] = {"since": 5}
+        return await real_page(org_id, budget)
+
+    graph.delete_org_data_page = page_after_a_late_save  # type: ignore[method-assign]
+    if org is None:
+        config.keys[late] = {"since": 5}
+    deps, _ = _deps(graph, tmp_path, config)
+    assert (await purge_org(deps, "o1", dry_run=False))["state"] == "done"
+    assert late not in config.keys

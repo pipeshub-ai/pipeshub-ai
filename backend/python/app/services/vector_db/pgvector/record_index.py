@@ -120,7 +120,10 @@ _VERSIONS = (f"/* pipeshub:record_index_v2.versions */ SELECT record_id, connect
              "WHERE org_id = $1 AND ($2::text IS NULL OR connector_id = $2) AND record_id > $3 ORDER BY record_id LIMIT $4")
 _HOLDS = (f"/* pipeshub:record_index_v2.holds_any */ SELECT EXISTS (SELECT 1 FROM {TABLE} WHERE org_id = $1 "
           "AND ($2::text IS NULL OR connector_id = $2))")
-_PURGE = (f"/* pipeshub:record_index_v2.purge */ DELETE FROM {TABLE} WHERE org_id = $1 AND record_id IN "
+# The connector is checked again on the row deleted: a row another connector took over while this statement waited on
+# its lock still matches the subquery's snapshot, and is that connector's document now.
+_PURGE = (f"/* pipeshub:record_index_v2.purge */ DELETE FROM {TABLE} WHERE org_id = $1 "
+          "AND ($2::text IS NULL OR connector_id = $2) AND record_id IN "
           f"(SELECT record_id FROM {TABLE} WHERE org_id = $1 AND ($2::text IS NULL OR connector_id = $2) LIMIT $3)")
 _COLLECT = (f"/* pipeshub:record_index_v2.collect */ DELETE FROM {TABLE} WHERE org_id = $1 AND record_id IN "
             f"(SELECT record_id FROM {TABLE} WHERE org_id = $1 AND connector_id = $2 AND tombstone AND fence = $3 "

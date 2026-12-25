@@ -305,6 +305,18 @@ async def delete_org_global_keys(config_service: ConfigurationService, org_id: s
             await config_service.delete_config(key)
 
 
+async def _erase_projector_state(config_service: ConfigurationService, org_id: str) -> None:
+    """Again right before ``done``: a projector pass that read the org's state before the erase can save a cursor or a
+    second-pass entry after ``delete_org_global_keys`` walked the directory, and no count would show it."""
+    from app.modules.record_index.projector_state import (
+        PROJECTOR_ROOT,  # deferred, as in org_keyed_directories
+    )
+
+    await delete_config_or_raise(config_service, f"{PROJECTOR_ROOT}/{org_id}")
+    for key in await config_service.list_keys_in_directory(f"{PROJECTOR_ROOT}/{org_id}/"):
+        await delete_config_or_raise(config_service, key)
+
+
 async def _clear_intents(config_service: ConfigurationService, org_id: str) -> int:
     return sum([
         await ConnectorIntentStore(directory, RuntimeError, "intent").clear_for_org(config_service, org_id)
@@ -334,6 +346,7 @@ async def purge_org(
                 counts = await _counts(deps, org_id)
                 if not any(counts.values()):
                     # A redelivered request for an org an earlier pass finished.
+                    await _erase_projector_state(deps.config_service, org_id)
                     return {"state": "done", "at": now, **counts, "kv": 0}
                 log.warning("Org purge refused: org %s has no graph node and Node did not ask for it", org_id)
                 return {"state": "refused", "at": now, "reason": "noOrgNode", **counts}
@@ -400,6 +413,7 @@ async def purge_org(
         # The graph step removed the org's deletion log rows; a delete since (a late write swept by a residual pass) wrote new
         # ones, and once the org is done nothing lists it again for the trim.
         await deps.graph.purge_deletion_log(org_id)
+        await _erase_projector_state(deps.config_service, org_id)
         wait = await deps.config_service.get_config(indexing_wait_key(org_id), use_cache=False)
         result = {"state": "done", "at": now, **counts, "kv": kv_left,
                   "graphRemoved": removed, "intentsCleared": intents}

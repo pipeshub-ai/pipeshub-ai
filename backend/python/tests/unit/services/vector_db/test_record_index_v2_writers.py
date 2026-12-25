@@ -261,6 +261,19 @@ async def test_an_opensearch_write_for_another_connector_sends_its_whole_documen
     assert out.written == {"r1"} and out.inserted == {"r1"}
 
 
+async def test_an_opensearch_no_op_is_superseded_only_when_the_stored_fence_is_at_least_the_write() -> None:
+    """Between the no-op and the read that proves it, another write of the same connector can replace the document with a
+    lower fence (a takeover and its return): ownership alone proves nothing."""
+    org = "a" * 24
+    write = doc(org, "r1", rev=3, kw=["a=1"])
+    fake = _FakeBulk({f"{org}:r1": {"connectorId": "conn-a", "fence": write.fence - 1}}, "noop")
+    writer = os_index.OpenSearchRecordIndexWriter(lambda: fake)
+    out = await writer.upsert_attributes_fenced([write], insert_scope=lambda *a: {})  # type: ignore[arg-type,return-value]
+    assert out.unproven == {"r1"} and not out.superseded
+    fake.stored[f"{org}:r1"] = {"connectorId": "conn-a", "fence": write.fence}
+    assert (await writer.upsert_attributes_fenced([write], insert_scope=lambda *a: {})).superseded == {"r1"}  # type: ignore[arg-type,return-value]
+
+
 async def test_an_opensearch_write_refused_for_a_document_that_moved_away_since_the_read_is_unproven() -> None:
     org = "a" * 24
     write = doc(org, "r1", rev=3, kw=["a=1"])

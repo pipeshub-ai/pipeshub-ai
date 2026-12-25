@@ -8,8 +8,10 @@ backend/db/requirements.txt> pytest tests/integration/record_index/test_pgvector
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import random
+import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -187,6 +189,31 @@ async def test_a_page_whose_rows_are_held_past_the_lock_wait_is_unproven(store: 
     assert out.unproven == {"r1"} and not out.written and not out.superseded
     again = await writer.upsert_attributes_fenced([doc(org, "r1", rev=2, kw=["a=2"])], insert_scope=stale_marker_scope)
     assert again.written == {"r1"}
+
+
+async def test_a_purge_that_waits_on_a_takeover_leaves_the_new_connectors_document(store: PgVectorService) -> None:
+    """Connector A's purge picks r1 by its snapshot while B's takeover of r1 is uncommitted; when the purge gets the row
+    lock, the row is B's, and it stays."""
+    writer = store.record_index_writer()
+    org = uuid.uuid4().hex[:24]
+    await writer.upsert_attributes_fenced([doc(org, "r1", rev=1)], insert_scope=stale_marker_scope)
+    taker, watcher = await store.env.admin(), await store.env.admin()
+    try:
+        async with taker.transaction():
+            await taker.execute("UPDATE retrieval.record_index_v2 SET connector_id = 'conn-b' WHERE org_id = $1 AND record_id = 'r1'", org)
+            purge = asyncio.create_task(writer.purge(org, "conn-a"))
+            deadline = time.monotonic() + 30
+            while not await watcher.fetchval(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%record_index_v2.purge%'"):
+                assert not purge.done(), "the purge did not wait on the takeover"
+                assert time.monotonic() < deadline, "the purge never waited on the takeover"
+                await asyncio.sleep(0.02)
+        assert await purge == 0
+    finally:
+        await taker.close()
+        await watcher.close()
+    rows = await admin_fetch(store, "SELECT connector_id FROM retrieval.record_index_v2 WHERE org_id = $1", org)
+    assert [r["connector_id"] for r in rows] == ["conn-b"]
 
 
 async def test_the_keyset_listing_is_planned_for_its_arguments(store: PgVectorService, monkeypatch) -> None:

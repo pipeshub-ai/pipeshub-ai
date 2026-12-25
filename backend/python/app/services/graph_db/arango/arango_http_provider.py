@@ -16434,13 +16434,30 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                     op="delete_connector_sync_edges", connector_id=connector_id)
             return (0, False)
 
+    async def _projector_scan_hint(self, fields: Sequence[str]) -> str:
+        """The forced hint of a projector scan. Without its index the planner filters and sorts the connector's records
+        before ``LIMIT`` on every page, so the scan waits for the index instead (``GraphIndexNotReady``)."""
+        hint = await self._records_index_hint(list(fields))
+        if not hint:
+            raise GraphIndexNotReady("the index of the projector scan is not there: the scan is skipped for this pass")
+        return hint
+
+    async def _projector_scan(self, fields: Sequence[str], query: str, bind: dict[str, Any]) -> Any:  # noqa: ANN401
+        try:
+            return await self.http_client.execute_aql(query, bind)
+        except Exception as e:
+            if getattr(e, "error_num", None) == self._FORCED_HINT_REFUSED:
+                self._forget_records_index(list(fields))
+                raise GraphIndexNotReady("the index of the projector scan is gone: the scan is skipped for this pass") from e
+            raise
+
     async def get_records_changed_since(self, org_id: str, connector_id: str, *, since_ms: int,
                                         after: tuple[int, str] | None, limit: int) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_records_changed_since`: ranges of the (orgId, connectorId, changedAt, _key) index read in
         its own order. A cursor at or past ``since_ms`` is two ranges, the rest of its own ``changedAt`` past its key and then the
         later times: as one filter with an OR the optimizer reads two ranges and sorts what they return."""
         n = attr_rev.feed_page(limit)
-        hint = await self._records_index_hint(list(_CHANGE_FEED_FIELDS))
+        hint = await self._projector_scan_hint(_CHANGE_FEED_FIELDS)
         page = f"""
                 FOR r IN @@records {hint}
                     FILTER r.orgId == @org_id AND r.connectorId == @connector_id AND RANGE_FILTER
@@ -16457,15 +16474,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             LET later = ({page.replace("RANGE_FILTER", "r.changedAt > @after_at")})
             FOR row IN SLICE(APPEND(run, later), 0, @limit) RETURN row"""
             bind |= {"after_at": int(after[0]), "after_key": str(after[1])}
-        rows = await self.http_client.execute_aql(query, bind)
+        rows = await self._projector_scan(_CHANGE_FEED_FIELDS, query, bind)
         return [dict(r) for r in rows or []]
 
     async def get_connector_record_keys(self, org_id: str, connector_id: str, *, after_key: str | None,
                                         limit: int) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_connector_record_keys`: a range of the (connectorId, _key) index in its own order."""
         n = attr_rev.feed_page(limit)
-        hint = await self._records_index_hint(list(_CONNECTOR_KEY_FIELDS))
-        rows = await self.http_client.execute_aql(
+        hint = await self._projector_scan_hint(_CONNECTOR_KEY_FIELDS)
+        rows = await self._projector_scan(
+            _CONNECTOR_KEY_FIELDS,
             f"""
             FOR r IN @@records {hint}
                 FILTER r.connectorId == @connector_id AND r._key > @after_key AND r.orgId == @org_id

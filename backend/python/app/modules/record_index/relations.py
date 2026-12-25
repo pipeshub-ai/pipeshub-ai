@@ -12,6 +12,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
+from app.utils import error_class
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
@@ -107,7 +108,7 @@ async def resolve_relation(registry: PackRegistry, relation: str, record_ids: Se
             # The view's own read failed (a graph or permission outage): an outage, never an empty answer.
             raise watched.failure from exc
         # A pack is someone else's code: one that raises while answering contributes nothing, as in PackRegistry._each.
-        log_event(logger, "pack_relation.failed", level=logging.ERROR, relation=relation, error_class=type(exc).__name__)
+        error_class.log_failure(logger, "pack_relation.failed", exc, include_error_text=False, relation=relation)
         return set()
     if watched.failure is not None:
         # The resolver caught the view's failure and answered anyway: its answer was built without the records it missed.

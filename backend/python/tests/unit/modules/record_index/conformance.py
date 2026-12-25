@@ -258,6 +258,12 @@ async def a_write_past_its_deadline_is_not_applied_and_answers_unproven(writer: 
     assert writer.capabilities().write_deadline_s == 0.05
 
 
+async def a_repeated_id_in_one_delete_is_written_once(writer: IndexWriterV2, write_scope: WriteScope) -> None:
+    org = _org()
+    out = await writer.delete_fenced(org, CONNECTOR, ["r1", "r1"], deleted_at_ms=5)
+    assert out.written == {"r1"} and not out.superseded and not out.unproven
+
+
 def conformance_cases() -> list[Case]:
     return [
         an_absent_document_is_inserted_with_its_scope_part,
@@ -276,4 +282,5 @@ def conformance_cases() -> list[Case]:
         a_write_for_another_connector_moves_the_document_there,
         two_documents_of_one_record_in_one_call_write_the_higher_fence_once,
         a_write_past_its_deadline_is_not_applied_and_answers_unproven,
+        a_repeated_id_in_one_delete_is_written_once,
     ]

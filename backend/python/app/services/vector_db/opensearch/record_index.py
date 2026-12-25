@@ -277,7 +277,10 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
             now = await self._held([doc_id(d.org_id, d.record_id) for d in noop])
             for d in noop:
                 stored = now.get(doc_id(d.org_id, d.record_id))
-                proven = stored is not None and not takes_over(stored, d)
+                # The fence is part of the proof: between the no-op and this read, another write can have replaced the
+                # document with a lower fence of the same connector, which is no proof this write is superseded.
+                proven = (stored is not None and stored[1] is not None and stored[1] >= d.fence
+                          and not takes_over(stored, d))
                 (outcome.superseded if proven else outcome.unproven).add(d.record_id)
                 counts["superseded" if proven else "unproven"] += 1
         counts["written"] = sum(1 for d in sent if d.record_id in outcome.written)

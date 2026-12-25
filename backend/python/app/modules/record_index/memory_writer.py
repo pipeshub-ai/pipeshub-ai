@@ -94,7 +94,7 @@ class InMemoryIndexWriter(IndexWriterV2):
         out = FencedWriteOutcome()
         part = empty_attribute_part() | {FENCE_FIELD: MAX_FENCE, DOC_HASH_FIELD: "", TOMBSTONE_FIELD: True,
                                          DELETED_AT_FIELD: deleted_at_ms}
-        for rid in record_ids:
+        for rid in dict.fromkeys(record_ids):
             stored = self._docs.get((org_id, rid))
             if stored is not None and stored[FENCE_FIELD] == MAX_FENCE:
                 out.superseded.add(rid)
