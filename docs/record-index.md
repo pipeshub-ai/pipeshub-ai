@@ -79,7 +79,12 @@ The switch to scoped reads is where trust starts:
   switched connector as legacy (fail closed). Nothing but the route writes the switched value: a sweep or a start-up repair would
   run inside the rollout.
 - **The deployment default.** When `ACL_FILTER_MODE=scopes` is first set, and again after each time it was off, the scope
-  generation moves once (`generation._serving`). Each such move re-passes every connector.
+  generation moves once (`generation._serving`). Each such move re-passes every connector. Each process reads the switch from
+  its own environment at start, and the last start decides: a process that starts with the default off records the switch as
+  off, and the next start with `scopes` moves the generation again. So change `ACL_FILTER_MODE` for every Python service in one
+  rollout. A pod that still has the old value and restarts during the rollout costs one more move, and every connector is
+  re-passed again. A move never makes an older stamp trusted: a stamp is trusted only at the current generation. The lines
+  `scope_generation.serving_off_recorded` and `scope_generation.serving_cycle_created` show why the connectors re-passed.
 
 Before you turn on scoped reads:
 

@@ -27,6 +27,7 @@ from app.services.permissions.scope_fields import (
     set_resolved_generation,
 )
 from tests.support.embedding_config import another_process, config_service
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -171,3 +172,24 @@ async def test_one_warning_only_when_the_same_start_turned_the_fields_on_and_cre
     finally:
         unsubscribe()
     assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == ["scope_generation.serving_on_with_fields"]
+
+
+async def test_a_legacy_start_between_two_scopes_starts_opens_a_second_cycle_and_the_first_cycles_stamps_stay_untrusted(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The last start decides: a start with the default off (an old-value pod restarting inside the rollout) records the switch as off, so the
+    next `scopes` start opens a new cycle and moves the generation once more. Accepted: it costs one more pass over every connector, never trust
+    in a stamp of the earlier cycle. The two info lines tell an operator why every connector was passed again."""
+    a = config_service()
+    assert await init_scope_generation(a, log, ON) == 1
+    with caplog.at_level(logging.INFO, logger=log.name):
+        assert await init_scope_generation(another_process(a), log, SERVING) == 2
+        first_cycle = ScopeFields.container().to_payload()
+        assert await init_scope_generation(another_process(a), log, ON) == 2      # the default off: recorded, nothing moved
+        assert await init_scope_generation(another_process(a), log, SERVING) == 3
+    assert sorted(await a.list_keys_in_directory(SERVING_DIR)) == [f"{SERVING_DIR}1", f"{SERVING_DIR}2"]
+    assert current_scope_generation() == 3
+    assert not ScopeFields.from_payload(first_cycle).trusted and ScopeFields.container().trusted
+    assert logged_line(caplog.records, logging.INFO, "scope_generation.serving_cycle_created", "cycle=1", "generation=2").cycle == 1
+    assert logged_line(caplog.records, logging.INFO, "scope_generation.serving_off_recorded", "cycle=1").cycle == 1
+    assert logged_line(caplog.records, logging.INFO, "scope_generation.serving_cycle_created", "cycle=2", "generation=3").generation == 3
