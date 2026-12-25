@@ -26,7 +26,7 @@ from app.services.vector_db.models import (
 from harness_core.deadline import bounded_read
 
 if TYPE_CHECKING:
-    from app.services.vector_db.record_index import RecordIndex
+    from app.services.vector_db.record_index import IndexWriterV2, RecordIndex
 
 
 _STRONG_READS: contextvars.ContextVar[bool] = contextvars.ContextVar("pipeshub_vector_strong_reads", default=False)
@@ -156,6 +156,11 @@ class IVectorDBService(ABC):
         """The provider's record index (``app.services.vector_db.record_index``), or None when it cannot answer
         filters and counts exactly; record queries then keep the graph path. Concrete so providers without one
         need not implement it."""
+        return None
+
+    def record_index_writer(self) -> "IndexWriterV2 | None":
+        """The provider's writer of record index documents v2 (``app.services.vector_db.record_index``), or None when it
+        has none; the projector then does not run for it. Concrete so providers without one need not implement it."""
         return None
 
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
@@ -293,6 +298,7 @@ class IVectorDBService(ABC):
         must_not: Optional[Dict[str, FilterValue]] = None,
         min_should_match: Optional[int] = None,
         max_values: Optional[Dict[str, int]] = None,
+        ranges: Mapping[str, tuple[int | None, int | None]] | None = None,
         **filters: FilterValue,
     ) -> FilterExpression:
         """Build a provider-native filter.

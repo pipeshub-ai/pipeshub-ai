@@ -119,6 +119,22 @@ export const flows: Flow[] = [
   },
 ]
 
+/**
+ * The same flow, its regenerate asked of an earlier failure: the row holds no answer, so a run that fails or is ended
+ * writes over it, as a send writes its own row. (`regenerate-keeps-answer.test.ts` has the regenerate of an answer.)
+ */
+export const overFailure = (flow: Flow): Flow =>
+  flow.regenerate
+    ? {
+        ...flow,
+        prepare: (store) => {
+          const prepared = flow.prepare(store)
+          store.messages.find((m) => String(m._id) === prepared.replacedMessageId)!.set({ messageType: 'error' })
+          return prepared
+        },
+      }
+    : flow
+
 export interface Run {
   store: InMemoryChatStore
   ai: FakeAIBackend

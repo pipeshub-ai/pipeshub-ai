@@ -14,7 +14,7 @@ import {
   trackRun,
 } from '../../../../src/modules/enterprise_search/utils/active-runs'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, settle } from '../controller/chat-test-harness'
-import { appConfig, delta, finalAnswer, flows, requestFor, startStream } from '../controller/streaming-flows'
+import { appConfig, delta, finalAnswer, flows, requestFor, startStream, overFailure } from '../controller/streaming-flows'
 import { turnDeps } from '../helpers/turn-deps'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { getCurrentOrgId, makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
@@ -243,7 +243,7 @@ describe('active runs', () => {
       })
 
       it('a stop ends the stream with the restart frame, keeps what streamed and cancels the AI service', async () => {
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('So far, '))
         await settle()
 

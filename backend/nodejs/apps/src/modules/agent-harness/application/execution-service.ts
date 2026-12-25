@@ -1693,19 +1693,28 @@ export class ExecutionService {
         (await this.hasMemory(run.orgId, events, run.runId)))
         ? { ...own, memories: true as const }
         : own;
-    if (transcript.kind !== 'answer') {
+    const stored = read !== undefined ? { sourcesRead: read } : {};
+    // Not known in full: nobody could be shown the kept answers, and a record's delete would not find them.
+    const storable = (part: Record<string, unknown>): boolean =>
+      read?.complete === true || part['keptAnswer'] !== true;
+    if (transcript.kind !== 'answer')
       return {
         ...transcript,
-        ...(read !== undefined ? { sourcesRead: read } : {}),
+        ...(transcript.parts !== undefined
+          ? { parts: transcript.parts.filter(storable) }
+          : {}),
+        ...stored,
         label,
       };
-    }
+    // A question asked before the run has no parts.
+    const { parts } = transcript.completion;
     return {
       ...transcript,
-      completion:
-        read === undefined
-          ? transcript.completion
-          : { ...transcript.completion, sourcesRead: read },
+      completion: {
+        ...transcript.completion,
+        ...(Array.isArray(parts) ? { parts: parts.filter(storable) } : {}),
+        ...stored,
+      },
       label,
     };
   }

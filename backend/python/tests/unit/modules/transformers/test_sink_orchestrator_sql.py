@@ -211,14 +211,18 @@ class TestSaveReconciliationMetadata:
             new_metadata={"hash_to_block_ids": {"h": ["b"]}, "block_id_to_index": {"b": 0}}
         )
 
-        await orch._save_reconciliation_metadata(ctx)
+        await orch._save_reconciliation_metadata(ctx, 1234)
 
         orch.blob_storage.save_reconciliation_metadata.assert_awaited_once_with(
             "org-rc", "rec-rc", "vr-rc",
-            ctx.reconciliation_context.new_metadata,
+            {
+                **ctx.reconciliation_context.new_metadata,
+                "indexRun": {"virtualRecordId": "vr-rc", "indexedAt": 1234, "storedRun": None},
+            },
             document_path=ctx.settings.get("storage_path"),
             connector_id=record.connector_id,
             record_group_id=record.record_group_id,
+            require_mapping=True,
         )
 
     @pytest.mark.asyncio
@@ -227,7 +231,7 @@ class TestSaveReconciliationMetadata:
         ctx = MagicMock(spec=TransformContext)
         ctx.reconciliation_context = None
 
-        await orch._save_reconciliation_metadata(ctx)
+        await orch._save_reconciliation_metadata(ctx, 1)
 
         orch.blob_storage.save_reconciliation_metadata.assert_not_awaited()
 
@@ -238,7 +242,7 @@ class TestSaveReconciliationMetadata:
         ctx.reconciliation_context = ReconciliationContext(new_metadata={})
         ctx.record = MagicMock()
 
-        await orch._save_reconciliation_metadata(ctx)
+        await orch._save_reconciliation_metadata(ctx, 1)
 
         orch.blob_storage.save_reconciliation_metadata.assert_not_awaited()
 

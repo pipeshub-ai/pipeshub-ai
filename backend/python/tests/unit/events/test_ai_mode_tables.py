@@ -129,8 +129,7 @@ async def test_service_parsers_honour_skip(how: str) -> None:
     turns table summaries off), or a cpu org bound to the request, builds plain rows without a model."""
     use_gate(FakeAiConfig("cpu" if how == "cpu org" else "cloud"))
     config = {"skip_table_enrichment": True} if how == "flag" else {}
-    with patch("app.modules.parsers.excel.excel_parser.get_llm_for_role", side_effect=_no_model), \
-         patch("app.modules.parsers.csv.csv_parser.get_llm_for_role", side_effect=_no_model), \
+    with patch("app.utils.llm.get_llm_for_role", side_effect=_no_model), \
          for_org(ORG, job="test"):
         excel = await ExcelParser(MagicMock(), MagicMock()).parse(_xlsx_bytes(ROWS), "b.xlsx", config)
         csv = await CSVParser(config_service=MagicMock()).parse(CSV_BYTES, "b.csv", config)
@@ -143,7 +142,7 @@ async def test_document_tables_have_no_model_in_cpu() -> None:
     from app.utils.table_enrichment import indexing_llm_or_none
 
     use_gate(FakeAiConfig("cpu"))
-    with patch("app.utils.table_enrichment.get_llm_for_role", side_effect=_no_model), for_org(ORG, job="test"):
+    with patch("app.utils.llm.get_llm_for_role", side_effect=_no_model), for_org(ORG, job="test"):
         assert await indexing_llm_or_none(MagicMock(), MagicMock()) is None
 
 
@@ -154,7 +153,7 @@ async def test_document_tables_build_the_model_in_cloud(mode: str) -> None:
     if mode != "no gate":
         use_gate(FakeAiConfig(mode))
     llm = MagicMock()
-    with patch("app.utils.table_enrichment.get_llm_for_role", AsyncMock(return_value=(llm, {}))), \
+    with patch("app.utils.llm.get_llm_for_role", AsyncMock(return_value=(llm, {}))), \
          patch("app.utils.table_enrichment.remember_cache"), for_org(ORG, job="test"):
         assert await indexing_llm_or_none(MagicMock(), MagicMock()) is llm
 
@@ -173,7 +172,7 @@ async def test_pdfplumber_tables_skip_enrichment_in_cpu() -> None:
         built.append(kwargs["skip_llm_enrichment"])
 
     processor._build_table_group = build  # type: ignore[method-assign]
-    with patch.object(module, "get_llm_for_role", side_effect=_no_model), \
+    with patch("app.utils.llm.get_llm_for_role", side_effect=_no_model), \
          patch.object(module, "body_font_size", return_value=10.0), \
          patch.object(module, "running_noise", return_value=set()), for_org(ORG, job="test"):
         await processor.create_blocks([page])

@@ -1,4 +1,5 @@
 import {
+  MemoryCitation,
   citingLimit,
   CorrectionPrecondition,
   correctionPreconditionOf,
@@ -156,6 +157,32 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
           ],
         );
         return rows.map((row) => entryOf(row.doc));
+      },
+    );
+  }
+
+  citationsByIds(
+    orgId: string,
+    citationIds: readonly string[],
+  ): Promise<MemoryCitation[]> {
+    const wanted = [...new Set(citationIds)];
+    if (wanted.length === 0) return Promise.resolve([]);
+    return orgOrJobsUnit(
+      undefined,
+      orgId,
+      REASON,
+      { write: false },
+      async (k) => {
+        // shortcut: scans the org's cited memories (no index by citation id on PostgreSQL); add one to
+        // harness.memory_cited_records when V1.2 makes memory citations common.
+        const { rows } = await k.query<{ citation: MemoryCitation }>(
+          `/* pipeshub:harness.memory_citations_by_ids */ SELECT DISTINCT ON (c->>'citationId') c AS citation
+          FROM harness.memories m CROSS JOIN LATERAL jsonb_array_elements(m.doc->'citations') c
+          WHERE m.org_id = $1 AND jsonb_typeof(m.doc->'citations') = 'array' AND c->>'citationId' = ANY($2::text[])
+          ORDER BY c->>'citationId', m.memory_id`,
+          [orgId, wanted],
+        );
+        return rows.map((row) => row.citation);
       },
     );
   }
