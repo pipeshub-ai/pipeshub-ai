@@ -1196,7 +1196,7 @@ const isKeptAnswer = (part: PartEntry | null): boolean =>
   part.content !== '';
 
 const hiddenText = (marker: HiddenMarker): string =>
-  marker === ANSWER_LOST ? ANSWER_LOST_TEXT : ANSWER_UNCONFIRMED_TEXT;
+  marker === ANSWER_UNCONFIRMED ? ANSWER_UNCONFIRMED_TEXT : ANSWER_LOST_TEXT;
 
 /** A kept answer withheld as a hidden answer is; any other part as it is. */
 const withheldPart = (
@@ -1659,6 +1659,17 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     (parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.recordIds
       .length ?? 0) === 0 &&
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
+  // A record published to the viewer counts for their own answers alone.
+  const publishedFor = (
+    m: M,
+  ): Record<'isPublished' | 'mayBePublished', (id: string) => boolean> => {
+    const mine = !isOthers(m) && isAskedBy(m, viewer.userId);
+    return {
+      isPublished: (id) => mine && readable.published?.has(id) === true,
+      mayBePublished: (id) =>
+        mine && readable.publishedUnread?.has(id) === true,
+    };
+  };
   const verdictOf = (m: M, t: number): HiddenMarker | null => {
     // A service agent's run searches as the agent, and its users read what it found: the viewer's own answer of one is
     // judged without what its label, or its `sourcesRead`, says the run read as the agent. In an agent's chat
@@ -1687,11 +1698,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const urls = [...own.urls, ...(deps?.urls ?? [])];
     for (const id of unshownOf(m))
       if (!(clearedWhole(m) && gone.has(id))) ids.push(id);
-    const mine = !isOthers(m) && isAskedBy(m, viewer.userId);
-    const isPublished = (id: string): boolean =>
-      mine && readable.published?.has(id) === true;
-    const mayBePublished = (id: string): boolean =>
-      mine && readable.publishedUnread?.has(id) === true;
+    const { isPublished, mayBePublished } = publishedFor(m);
     // A settled denial hides the answer whatever else could not be checked.
     if (
       (beyondLimit(m) && namesNoSource(m) && fresh?.(m) !== true) ||
@@ -1820,10 +1827,20 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const { ids: read, unknown } = keptReadOf(m);
     const asAgent = readForAsker(m);
     const ids = read.filter((id) => asAgent?.has(id) !== true);
-    if (ids.some((id) => readable.asked.has(`i:${id}`) && !ok(id)))
+    const { isPublished, mayBePublished } = publishedFor(m);
+    if (
+      ids.some(
+        (id) =>
+          readable.asked.has(`i:${id}`) &&
+          !ok(id) &&
+          !isPublished(id) &&
+          !mayBePublished(id),
+      )
+    )
       return ANSWER_LOST;
     const unverified =
-      unknown || ids.some((id) => !readable.asked.has(`i:${id}`));
+      unknown ||
+      ids.some((id) => !readable.asked.has(`i:${id}`) || mayBePublished(id));
     return unverified && fresh?.(m) !== true ? ANSWER_UNCONFIRMED : null;
   };
   // Another person's row, hidden or shown, names none of their runs.

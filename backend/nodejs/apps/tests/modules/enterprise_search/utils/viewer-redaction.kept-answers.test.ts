@@ -86,6 +86,12 @@ describe("the answers an asker's own failed run keeps", () => {
     expect(texts(await own(row(), settled(['r-1', 'r-2'])))).to.deep.equal(['Carol earns 185k.', 'And Bob?', FAILED]);
   });
 
+  it('a record published to its asker counts as one they can read', async () => {
+    const known = settled(['r-1'], ['r-2']);
+    known.published = new Set(['r-2']);
+    expect(texts(await own(row(), known))[0]).to.equal('Carol earns 185k.');
+  });
+
   it('access lost to one record the run read: the row is hidden', async () => {
     hidden(await own(row(), settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
   });
