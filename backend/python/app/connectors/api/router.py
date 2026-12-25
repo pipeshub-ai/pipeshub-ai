@@ -8977,7 +8977,9 @@ async def handle_oauth_callback(
             updates=updates,
             user_id=user_id,
             org_id=org_id,
-            is_admin=is_admin
+            is_admin=is_admin,
+            # A notice still owed for the revoked sign-in this replaces would tell its owner it is off after they signed in.
+            unset=(ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT,),
         ):
             raise OAuthStoreUnavailableError("The connector's sign-in could not be recorded")
         await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
@@ -10117,6 +10119,7 @@ async def _build_and_store_connector(
                 org_id=org_id,
                 is_admin=is_admin,
                 raise_on_error=True,
+                unset=(ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT,),  # as the OAuth sign-in: no late notice of the old one
             )
         except Exception:
             with contextlib.suppress(Exception):

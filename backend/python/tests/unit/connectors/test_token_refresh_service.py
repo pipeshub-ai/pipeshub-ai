@@ -107,7 +107,7 @@ class TestRefreshTokenInvalidThreshold:
         assert key == CONNECTOR_ID
         assert collection == "apps"
         assert updates["isAuthenticated"] is False and "isActive" not in updates
-        assert direct[2] == {"isActive": False}
+        assert direct[2]["isActive"] is False and isinstance(direct[2]["switchOffNoticePendingAt"], int)
         assert CONNECTOR_ID not in service._invalid_refresh_failures
 
     @pytest.mark.asyncio
@@ -140,7 +140,8 @@ class TestRefreshTokenInvalidThreshold:
 
         switch_off, turned_off = (call.args[2] for call in mock_graph_provider.update_node_fields_if.await_args_list)
         assert switch_off["isAuthenticated"] is False and "isActive" not in switch_off
-        assert turned_off == {"isActive": False}           # written before the event, which only stops the sync
+        # Written before the event, which only stops the sync, with the marker of the notice still owed.
+        assert set(turned_off) == {"isActive", "switchOffNoticePendingAt"} and turned_off["isActive"] is False
 
     @pytest.mark.asyncio
     async def test_event_send_failure_falls_back_to_direct_disable(
@@ -162,7 +163,7 @@ class TestRefreshTokenInvalidThreshold:
 
         switch_off, direct = (call.args[2] for call in mock_graph_provider.update_node_fields_if.await_args_list)
         assert switch_off["isAuthenticated"] is False
-        assert direct == {"isActive": False}
+        assert direct["isActive"] is False and set(direct) == {"isActive", "switchOffNoticePendingAt"}
 
     @pytest.mark.asyncio
     async def test_scan_skips_explicitly_unauthenticated_connectors(

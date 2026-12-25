@@ -252,10 +252,10 @@ async def test_switched_off_without_a_notice_leaves_the_run_to_tell_the_owner() 
     results = [await service.note_access_token_rejected("c1", "tok", fn.ReconnectRequiredError("401")) for _ in range(3)]
     assert results == [False, False, False]
     # Switched off under the mark first; with the broker down, isActive is then written directly.
-    assert [call.args[2] for call in graph.update_node_fields_if.await_args_list][:2] == [
-        {"isAuthenticated": False, "updatedAtTimestamp": graph.update_node_fields_if.await_args_list[0].args[2]["updatedAtTimestamp"]},
-        {"isActive": False},
-    ]
+    switch_off, turned_off = (call.args[2] for call in graph.update_node_fields_if.await_args_list[:2])
+    assert switch_off == {"isAuthenticated": False, "updatedAtTimestamp": switch_off["updatedAtTimestamp"]}
+    # With the marker of the notice still owed: the broker is down, so the scan sends both later.
+    assert turned_off == {"isActive": False, "switchOffNoticePendingAt": turned_off["switchOffNoticePendingAt"]}
 
 
 async def test_a_run_whose_refresh_token_switched_the_connector_off_sends_no_second_notice(refresher: MagicMock) -> None:
