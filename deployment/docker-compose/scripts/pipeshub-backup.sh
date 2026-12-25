@@ -172,7 +172,7 @@ backups_in() { # [prefix]; complete backups
 }
 
 # ── the Compose project ──────────────────────────────────────────────────────
-tmp=""; project=""; helper=""
+tmp=""; project=""; app=""; helper=""
 # names this host's backups in a folder that several hosts share
 host="$(hostname 2>/dev/null | tr -c 'A-Za-z0-9_.\n-' '-')"; host="${host:-localhost}"
 pgbackrest_file() { # args: env file; where the stack reads pgBackRest's settings from
@@ -218,8 +218,9 @@ read_project() { # fills $tmp/{declared,mounts,secrets,images,disk}; the rendere
   ' "$tmp/config.yml"
   [ -s "$tmp/declared" ] || die "the Compose project declares no volumes; refusing to continue"
   docker volume ls -q >"$tmp/disk" || die "could not list Docker volumes"
-  helper="${PIPESHUB_BACKUP_IMAGE:-$(awk -F'\t' '$1 == "pipeshub-ai" {print $2; exit}' "$tmp/images")}"
-  [ -n "$helper" ] || die "no pipeshub-ai image in the Compose project"
+  app="$(awk -F'\t' '$1 == "pipeshub-ai" {print $2; exit}' "$tmp/images")"
+  [ -n "$app" ] || die "no pipeshub-ai image in the Compose project"
+  helper="${PIPESHUB_BACKUP_IMAGE:-$app}"   # runs the throwaway containers only; a backup records the app's image
 }
 on_disk() { grep -qxF -- "$1" "$tmp/disk"; }
 vol_name() { # args: key
@@ -230,9 +231,9 @@ in_volume() { # args: volume mode command...; a throwaway container with the vol
   local v="$1" mode="$2"; shift 2
   docker run --rm -i --pull never --network none --user 0 -v "$v:/v$mode" --entrypoint "$1" "$helper" "${@:2}" </dev/null
 }
-image_id() { docker image inspect --format '{{.Id}}' "$helper" 2>/dev/null || true; }
+image_id() { docker image inspect --format '{{.Id}}' "$app" 2>/dev/null || true; }
 # the registry digest is the same on Docker's two image stores; the id is not
-image_digests() { docker image inspect --format '{{join .RepoDigests " "}}' "$helper" 2>/dev/null || true; }
+image_digests() { docker image inspect --format '{{join .RepoDigests " "}}' "$app" 2>/dev/null || true; }
 # Which repository PostgreSQL archives to, from a rendered config: Compose has already read env_file and resolved every
 # spelling there. Lines of "service setting value" and "service mount type source"; nothing when nothing archives.
 repo_selection() { # args: rendered config
@@ -416,6 +417,9 @@ take_lock() {
     else
     seen="$(cat "$d/owner" 2>/dev/null || true)"
     pid="$(sed -n 1p <<<"$seen")"; started="$(sed -n 2p <<<"$seen")"
+    # without hard links the file exists before its text does; still empty a minute later, its writer is gone
+    [[ "$pid" =~ ^[0-9]+$ ]] || [ -n "$(find "$d/owner" -mmin +1 2>/dev/null)" ] \
+      || die "another backup or restore is running (if none is, remove $d)"
     if [[ "$pid" =~ ^[0-9]+$ ]] && alive "$pid"; then
       now="$(proc_start "$pid")"
       # a live process whose start time cannot be read or compared counts as the owner
@@ -570,7 +574,7 @@ do_create() {
     echo "project=$project"
     echo "host=$host"
     echo "image_tag=$(env_val IMAGE_TAG)"
-    echo "app_image=$helper"
+    echo "app_image=$app"
     echo "app_image_id=$(image_id)"
     echo "app_image_digests=$(image_digests)"
     echo "encryption=$encrypt"
@@ -672,7 +676,14 @@ do_restore() {
   # anything else would fill one set of volumes and start another, empty one
   local want_project after
   want_project="$(mval project "$src")"
-  render_env "$tmp/env" >"$tmp/after.yml" || die "Compose rejected the backup's .env"
+  # as the stack will be: with the settings file that restore is going to replace holding the backup's copy
+  local settings="${PGBACKREST_ENV_FILE:-}"
+  if [ "$keep_repo" = 0 ] && [ "$overwrite" = 1 ] && [ -f "$pg_saved" ] && may_write settings "$pg_file"; then
+    unseal "$mode" "$pg_saved" >"$tmp/pg.env" || die "cannot read pgbackrest.env from the backup"
+    settings="$tmp/pg.env"
+  fi
+  if [ -n "$settings" ]; then PGBACKREST_ENV_FILE="$settings" render_env "$tmp/env" >"$tmp/after.yml"
+  else render_env "$tmp/env" >"$tmp/after.yml"; fi || die "Compose rejected the backup's .env"
   after="$(sed -n '1s/^name: //p' "$tmp/after.yml")"
   if [ "$project" != "$want_project" ] || [ "$after" != "$want_project" ]; then
     die "project names differ: this install is '$project', the backup is of '$want_project' (its .env gives '$after'). Set COMPOSE_PROJECT_NAME=$want_project for this install"
@@ -681,7 +692,7 @@ do_restore() {
   local have_id want_id have_tag want_tag d same=0 svc ref now_ref differs=""
   have_tag="$(env_val IMAGE_TAG)"; want_tag="$(mval image_tag "$src")"
   have_id="$(image_id)"; want_id="$(mval app_image_id "$src")"
-  [ -n "$have_id" ] || die "the image $helper is not on this host: docker pull it first"
+  [ -n "$have_id" ] || die "the image $app is not on this host: docker pull it first"
   [ -n "$want_id" ] && [ "$have_id" = "$want_id" ] && same=1
   for d in $(image_digests); do
     case " $(mval app_image_digests "$src") " in *" $d "*) same=1 ;; esac
@@ -700,8 +711,8 @@ do_restore() {
 
   # checked before anything stops: what archives after the restore is what was selected
   local repo_key=""
+  repo_selection "$tmp/after.yml" >"$tmp/repo.after" || die "could not read the PostgreSQL repository settings"
   if [ "$keep_repo" = 1 ]; then
-    repo_selection "$tmp/after.yml" >"$tmp/repo.after" || die "could not read the PostgreSQL repository settings"
     cmp -s "$tmp/repo" "$tmp/repo.after" \
       || die "the restored .env and compose files would give another PostgreSQL repository than the one selected here: compare COMPOSE_FILE, COMPOSE_PROFILES and PGBACKREST_ENV_FILE with the backup's .env"
     repo_key="$(repo_volume "$tmp/repo")"
@@ -765,7 +776,9 @@ do_restore() {
   if ! cmp -s .env "$tmp/env" && [ "$overwrite" != 1 ]; then
     die ".env differs from the backup's (passwords in the volumes belong to the backup's). Pass --overwrite to replace it; the old one is kept"
   fi
-  if [ "$force_pg" != 1 ] && { [ "$(mval pg_repo "$src")" = external ] || pg_repo_external; }; then
+  # outside the backup when it was made, now, or once restored
+  cat "$tmp/repo" "$tmp/repo.after" >"$tmp/repos"
+  if [ "$force_pg" != 1 ] && { [ "$(mval pg_repo "$src")" = external ] || repo_external "$tmp/repos"; }; then
     case "$targets" in *" postgres_data:"*)
       die "PostgreSQL archives to a repository outside this backup; restoring an older data volume would conflict with its history. Use --skip-volume postgres_data and scripts/pg-restore.sh, or point pgbackrest.env at an empty repository and pass --force-pg-archive" ;;
     esac
@@ -875,6 +888,7 @@ do_restore() {
         age) how="age -d -i $(printf '%q' "$identity") $(printf '%q' "$src/$f") >" ;;
         *) how="cp $(printf '%q' "$src/$f")" ;;
       esac
+      [ -z "$dest" ] || dest="$(printf '%q' "$dest")"
       left_out="$left_out  $how ${dest:-PATH}"$'\n'
       continue
     fi

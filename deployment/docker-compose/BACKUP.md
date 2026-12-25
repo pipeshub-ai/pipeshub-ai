@@ -116,7 +116,8 @@ age -d -i key.txt -o PATH BACKUP/pgbackrest.env.age
 ## After a power cut or a killed run
 
 Run the same command again. A lock left behind is recognised and taken over (if the power cut hit that very moment, the
-command says so and names the lock directory to remove), and the next run first starts the services
+command says so and names the lock directory to remove; a lock cut short before its owner was written is taken over after
+a minute), and the next run first starts the services
 a killed `create` had stopped, even if it then refuses to go on. A service that no longer exists is skipped with a
 warning. A temporary folder `pipeshub-backup.*` under `TMPDIR` holds secrets; the next run removes it.
 
@@ -142,7 +143,8 @@ Damaged backups are reported and left for you to inspect.
 If the stack uses `docker-compose.postgres-backup.yml`, pgBackRest keeps its own continuous backups; restore to a point
 in time with `scripts/pg-restore.sh` (`postgres/README.md`). When the pgBackRest repository is outside the project (a
 host directory, S3, Azure, GCS or another server), `restore` will not put an older PostgreSQL data volume back under it,
-because the WAL history would conflict. It also refuses when the repository is a volume of the project that would not be
+because the WAL history would conflict. That covers the repository the backup was made with, the one selected now and the
+one the restored `.env` and settings would select. It also refuses when the repository is a volume of the project that would not be
 restored with the data.
 
 - **`--skip-volume postgres_data`** keeps the database, and with it the repository settings of this install: the

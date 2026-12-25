@@ -166,14 +166,15 @@ take_request() {
 clear_inbox() { find "$INBOX" -mindepth 1 -maxdepth 1 ! -name request -exec rm -rf {} + 2>/dev/null || true; }
 
 # 0 while the lock's owner is still running.
+# A lock is stale only when that is known: its process is gone, or started after the lock was written.
 busy() {
-  local pid started now
+  local pid started
   pid="$(sed -n 1p "$LOCK_DIR/owner" 2>/dev/null || true)"
   started="$(sed -n 2p "$LOCK_DIR/owner" 2>/dev/null || true)"
-  [[ "$pid" =~ ^[0-9]+$ && -n "$started" ]] || return 1
-  now="$(proc_start "$pid")"
-  [[ -n "$now" ]] || return 1
-  [[ "$now" == "$started" ]] || older_than_lock "$pid"
+  # no owner to judge: it is being written, unless it has stayed that way for a minute
+  if [[ ! "$pid" =~ ^[0-9]+$ ]]; then [[ -z "$(find "$LOCK_DIR/owner" -mmin +1 2>/dev/null)" ]]; return; fi
+  ps -p "$pid" >/dev/null 2>&1 || kill -0 "$pid" 2>/dev/null || [[ -d "/proc/$pid" ]] || return 1
+  [[ -n "$started" && "$(proc_start "$pid")" == "$started" ]] || older_than_lock "$pid"
 }
 
 # 0 when the process was already running when the lock was written. An earlier copy of this helper wrote the start time
@@ -212,8 +213,7 @@ publish_owner() { # args: owner pid
 }
 
 # 0 when this run holds the lock. The owner is a pid and its start time: after a reboot the pid can belong to
-# another process, which started later, so the lock is taken over. A ps without lstart (busybox) reads every
-# lock as stale; systemd and launchd never start a second run while one is going, so that only loses the guard.
+# another process, which started later, so the lock is taken over.
 # Taking over never removes the directory: two runs can judge the same owner dead, and the slower one must not remove
 # the lock the faster one holds by then. One run at a time (takeover/) replaces the owner, and only the one it judged.
 lock() { # args: [owner pid] (default: this run, and the lock goes when it exits)
@@ -226,7 +226,10 @@ lock() { # args: [owner pid] (default: this run, and the lock goes when it exits
   else
     seen="$(cat "$LOCK_DIR/owner" 2>/dev/null || true)"
     busy && return 1
-    mkdir "$claim" 2>/dev/null || return 1
+    if ! mkdir "$claim" 2>/dev/null; then
+      echo "Could not take over the lock: another run is doing so, or was cut short. If no backup or upgrade is running, remove $LOCK_DIR" >&2
+      return 1
+    fi
     if [[ "$(cat "$LOCK_DIR/owner" 2>/dev/null || true)" != "$seen" ]] \
       || ! owner_lines "$pid" >"$claim/owner" || ! mv -f "$claim/owner" "$LOCK_DIR/owner"; then
       rm -rf "$claim"
