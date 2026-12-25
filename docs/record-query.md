@@ -522,7 +522,43 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   question…", never remembered). The question and all its checks share one
   deadline. With very many hidden holders newer than any readable one the
   check runs to that deadline; listing the asker's readable records first is
-  the planned answer to that.
+  the planned answer to that. The check reads no coverage and no stored
+  catalog (`Catalog.holder_binding`): whether a readable record holds a key
+  is read from its stored claims, which neither changes.
+- **A failed read says so only for a key the asker holds.** When a
+  coverage read or a catalog confirm fails, the holder check runs over
+  every key the question names first; its "no such attribute" or "not
+  found on the records … that were checked" is the answer, and "could not
+  be checked" / "could not be read" is said only once a readable record
+  holds every key. So a key no readable record names answers the same with
+  or without the failure; the failure is logged either way
+  (`record_query.coverage_unreadable`, `record_query.catalog_unconfirmed`).
+  Each of those reads waits at most `COVERAGE_READ_SECONDS` (2 s, one KV
+  document), never the question's whole deadline, so the holder check keeps
+  its time. One case is left: when very many records the asker cannot read
+  name a key and none they can read does, the check can reach the deadline
+  and answer "not found on the records you can open that were checked"
+  where a key that does not exist answers "no such attribute". Answering
+  "does not exist" at the deadline would wrongly deny an asker who holds
+  the key in a large scope, and scanning without a bound is worse; it
+  closes when the holder check is served by a reader that filters by access
+  in the store.
+- **The process cache finds; the store decides.** The catalog each process
+  keeps for `CATALOG_CACHE_SECONDS` (60 s) only finds candidates. Before a
+  definition's label, type or values are used, the question re-reads the
+  current pointer of that key's scope (`GenerationalCatalogStore.load_scopes`
+  on the cache's own store: one uncached KV read per scope, for the scopes
+  of the keys the question binds and of the at most five name hits
+  `describe` is about to show; the generation behind an unchanged pointer
+  is immutable and comes from memory). A field closed or removed since the
+  catalog was cached answers as one that never existed, in the same
+  question, in every process; a scope that differs from the cached copy
+  drops the org's cached catalog. A pointer that cannot be read fails the
+  question as above and never falls back to the cached copy. A question
+  that names no attribute reads nothing, and domain-pack attributes come
+  from the process and need no confirm. What can still be up to 60 s late
+  is finding a field by name or key that was added or opened after the
+  catalog was cached: that is the side that fails closed.
 - **Values are exact.** `in` compares the stored value, trimmed, case
   included; enum labels are read as their option ids. When nothing matched,
   the answer lists the values that exist in the asker's scope.
@@ -532,9 +568,9 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   the connector was read with it. Any other state, no entry and no coverage
   document make the key unknown on every record of that connector, never
   absent and never a value, and the answer says its values are still being
-  read. Coverage is read once per connector of the keys the question binds,
-  holder checks included; a failed read fails the question ("could not be
-  checked - try again"), never read as nothing indexed. The key's values
+  read. Coverage is read once per connector of the keys the question binds;
+  a failed read fails the question ("could not be checked - try again",
+  after the holder check above), never read as nothing indexed. The key's values
   chunk is the one stored on its definition, else chunk 1; the reader never
   works out a chunk from a key's place in a list.
 - **Resolved per row.** A value is known only when the record's values chunk

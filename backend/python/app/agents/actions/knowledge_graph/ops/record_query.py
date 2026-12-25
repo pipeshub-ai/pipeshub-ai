@@ -38,7 +38,9 @@ from app.agents.actions.knowledge_graph.ops.record_attributes import (
     check_visible,
     describe_lines,
     load_catalog,
+    narrowing_of,
     question_deadline,
+    require_held,
     unmatched_value_lines,
 )
 from app.agents.actions.knowledge_graph.ops.scope import search_scope
@@ -358,6 +360,7 @@ async def execute_find_records(
                 attribute_lines = [LOOKUP_UNAVAILABLE]
         if catalog is not None and query.attribute_keys:
             try:
+                await catalog.confirm(query.attribute_keys, deadline=deadline)
                 binding = await bind_held(state, context, catalog, query, apps=apps or None, anchor=anchor,
                                           correlation_id=qid, deadline=deadline)
             except attr.AttributeQueryError as exc:
@@ -392,7 +395,14 @@ async def execute_find_records(
         # Read as "nothing indexed", every key of the connector would answer unknown and a total would look complete.
         log_event(logger, "record_query.coverage_unreadable", level=logging.WARNING, query_id=qid,
                   connector_id=exc.connector_id, error_class=type(exc.__cause__).__name__)
-        return False, COVERAGE_UNREADABLE_MSG
+        return False, await _unread_answer(state, context, catalog, query, COVERAGE_UNREADABLE_MSG, apps=apps or None,
+                                           anchor=anchor, qid=qid, deadline=deadline)
+    except CatalogUnreadable as exc:
+        # A definition the store could not confirm is never served from the process's cached copy.
+        log_event(logger, "record_query.catalog_unconfirmed", level=logging.WARNING, query_id=qid,
+                  error_class=type(exc.__cause__).__name__)
+        return False, await _unread_answer(state, context, catalog, query, CATALOG_UNREADABLE_MSG, apps=apps or None,
+                                           anchor=anchor, qid=qid, deadline=deadline)
     except EntityAccessError:
         logger.warning("find_records failed", exc_info=True)
         return False, LOOKUP_FAILED_MSG
@@ -443,6 +453,25 @@ async def execute_find_records(
                         scope_note=limited_scope_note(context), people=people, recall=recall, possible=possible,
                         judged=judged, caller_note=caller_note, attribute_lines=attribute_lines,
                         attributes=binding, anchor=anchor if attr.relative_bounds(query) else None)
+
+
+async def _unread_answer(
+    state: ChatState, context: EntityAccessContext, catalog: Any, query: RecordQuery, unread: str, *,  # noqa: ANN401
+    apps: list[str] | None, anchor: TimeAnchor, qid: str, deadline: float,
+) -> str:
+    """The answer to a question whose coverage or catalog read failed. "Could not be read" would tell a declared key
+    from one that does not exist, so it is said only once a readable record is shown to hold every key the question
+    names; otherwise the answer is the holder check's, the same with or without the failure. The check reads neither
+    coverage nor the store's catalog (``Catalog.holder_binding``)."""
+    try:
+        await require_held(state, context, catalog, query.attribute_keys, apps=apps, anchor=anchor,
+                           correlation_id=qid, deadline=deadline, narrowing=narrowing_of(query))
+    except (attr.AttributeQueryError, QueryNotRunnable) as exc:
+        return str(exc)
+    except EntityAccessError:
+        logger.warning("find_records failed", exc_info=True)
+        return LOOKUP_FAILED_MSG
+    return unread
 
 
 async def _attribute_lines(

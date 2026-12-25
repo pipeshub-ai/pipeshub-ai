@@ -5,6 +5,7 @@ at most ten values in the asker's scope, the hint when a value matched nothing, 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime as dt
 import json
 import logging
@@ -15,9 +16,17 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.modules.attributes import catalog_store as catalog_store_module
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.claims import encode_map
-from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageUnreadable
+from app.modules.attributes.coverage import (
+    BUILDING,
+    INDEXED,
+    CoverageStore,
+    CoverageUnreadable,
+)
 from app.modules.attributes.definition import AttributeType, Visibility
+from app.modules.record_index import lookup as lookup_module
 from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import attributes as attr
@@ -25,6 +34,7 @@ from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from app.utils.clock import use_clock, use_monotonic
+from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.log_capture import assert_text_free, logged_line
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
 from tests.unit.modules.retrieval.test_record_query_attributes import (
@@ -882,10 +892,8 @@ async def test_an_unreadable_coverage_document_fails_the_question_and_is_not_an_
         assert_text_free(caplog.records, "down", "malformed")
 
 
-@pytest.mark.parametrize("args", [{"where": [{"field": SEVERITY, "in": ["High"]}]}, {"describe": ["severity"]}])
-async def test_a_coverage_read_that_outlives_the_question_deadline_fails_the_question(
-    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, args: dict[str, Any],
-) -> None:
+def _stuck_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A coverage read that never returns, with a question deadline far longer than one read may take."""
     never = asyncio.Event()
 
     async def stuck(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
@@ -896,10 +904,104 @@ async def test_a_coverage_read_that_outlives_the_question_deadline_fails_the_que
         return _catalog(attr.visible(EVERY, context.app_ids), EVERY, load)
 
     monkeypatch.setattr(op, "load_catalog", stuck)
-    monkeypatch.setattr(ra, "DEADLINE_SECONDS", 0.2)
+    monkeypatch.setattr(ra, "DEADLINE_SECONDS", 1.0)
+    monkeypatch.setattr(ra, "COVERAGE_READ_SECONDS", 0.05, raising=False)
+
+
+@pytest.mark.parametrize("args", [{"where": [{"field": SEVERITY, "in": ["High"]}]}, {"describe": ["severity"]}])
+async def test_a_coverage_read_that_outlives_its_limit_fails_the_question(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, args: dict[str, Any],
+) -> None:
+    _stuck_coverage(monkeypatch)
     with caplog.at_level(logging.WARNING):
         assert await asyncio.wait_for(_find(world, **args), 5) == (False, ra.COVERAGE_UNREADABLE_MSG)
     assert logged_line(caplog.records, logging.WARNING, "record_query.coverage_unreadable").error_class == "TimeoutError"
+
+
+# --- a coverage outage never tells a declared key from one that does not exist ------------------------------------
+
+
+def _without(monkeypatch: pytest.MonkeyPatch, missing: Any, coverage: Any) -> None:  # noqa: ANN401
+    """The catalog as if ``missing`` had never been declared, its coverage read by ``coverage``."""
+    every = [d for d in EVERY if d.key != missing.key]
+
+    async def catalog(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
+        return _catalog(attr.visible(every, context.app_ids), every, coverage)
+
+    monkeypatch.setattr(op, "load_catalog", catalog)
+
+
+async def _down(_connector_id: str) -> dict[str, str]:
+    raise ConnectionError("down")
+
+
+#: Every way the outage path is reached for a key: a condition, a group, describe by key and by name.
+OUTAGE_USES: list[dict[str, Any]] = [
+    {"where": [{"field": "<k>", "in": ["Tier 2"]}]},
+    {"group_by": {"field": "<k>"}},
+    {"describe": ["<k>"]},
+    {"where": [{"field": "priority", "in": ["HIGH"]}], "describe": ["<k>"]},
+    {"describe": ["escalation team"]},
+]
+
+
+@pytest.mark.parametrize("use", OUTAGE_USES, ids=lambda u: json.dumps(u)[:60])
+async def test_a_coverage_outage_answers_a_key_no_readable_record_names_as_one_that_does_not_exist(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, use: dict[str, Any],
+) -> None:
+    world["provider"].rows.append(_row(97, {UNHELD.key: "Tier 2"}, due=_day("2026-12-01")))  # not readable
+    world["coverage"]["error"] = ConnectionError("down")
+    with caplog.at_level(logging.WARNING):
+        declared = await _find(world, **_use(use, UNHELD.key))
+    _without(monkeypatch, UNHELD, _down)
+    assert declared == await _find(world, **_use(use, UNHELD.key))
+    assert declared[1] != ra.COVERAGE_UNREADABLE_MSG
+    if "escalation team" not in json.dumps(use):  # a name with no held hit binds no key: no coverage is read
+        line = logged_line(caplog.records, logging.WARNING, "record_query.coverage_unreadable")
+        assert line.connector_id == JIRA and line.error_class == "ConnectionError"
+
+
+@pytest.mark.parametrize("use", [*OUTAGE_USES[:4], {"describe": ["severity"]}], ids=lambda u: json.dumps(u)[:60])
+async def test_a_coverage_outage_still_says_could_not_be_checked_once_a_readable_record_names_the_key(
+    world: dict[str, Any], caplog: pytest.LogCaptureFixture, use: dict[str, Any],
+) -> None:
+    world["coverage"]["error"] = ConnectionError("down")
+    with caplog.at_level(logging.WARNING):
+        assert await _find(world, **_use(use, SEVERITY)) == (False, ra.COVERAGE_UNREADABLE_MSG)
+    line = logged_line(caplog.records, logging.WARNING, "record_query.coverage_unreadable")
+    assert line.connector_id == JIRA and line.error_class == "ConnectionError"
+
+
+async def test_a_coverage_outage_names_the_first_unheld_key_of_the_question(world: dict[str, Any]) -> None:
+    world["coverage"]["error"] = ConnectionError("down")
+    ok, text = await _find(world, where=[{"field": SEVERITY, "in": ["High"]}], describe=[UNHELD.key])
+    assert (ok, text) == (False, str(attr.UnknownAttribute(UNHELD.key)))
+
+
+async def test_a_coverage_read_that_never_returns_leaves_the_holder_check_its_time(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A read that hung to the question's deadline would leave the holder check no time: every declared key would then
+    answer "not found on the records that were checked" where one that does not exist answers "no such attribute"."""
+    _stuck_coverage(monkeypatch)
+    with caplog.at_level(logging.WARNING):
+        answer = await asyncio.wait_for(_find(world, where=[{"field": UNHELD.key, "in": ["Tier 2"]}]), 5)
+    assert answer == (False, str(attr.UnknownAttribute(UNHELD.key)))
+    assert logged_line(caplog.records, logging.WARNING, "record_query.coverage_unreadable").error_class == "TimeoutError"
+
+
+async def test_a_holder_check_reads_no_coverage(world: dict[str, Any]) -> None:
+    loads: list[str] = []
+
+    async def load(connector_id: str) -> dict[str, str]:
+        loads.append(connector_id)
+        raise ConnectionError("down")
+
+    catalog = _catalog(attr.visible(EVERY, CONTEXT.app_ids), EVERY, load)
+    assert (await ra.probe(world["state"], CONTEXT, catalog, SEVERITY, **_probe_args())).held
+    held, finished = await ra.held_keys(world["state"], CONTEXT, catalog, [SEVERITY, UNHELD.key], **_probe_args())
+    assert (held, finished) == ({SEVERITY}, True)
+    assert loads == []
 
 
 async def test_a_connector_with_more_fields_than_one_chunk_reads_no_chunk_from_its_place(
@@ -948,3 +1050,129 @@ async def test_a_key_that_is_not_indexed_pushes_no_prune(world: dict[str, Any]) 
     await _find(world, where=[{"any_of": [{"field": SEVERITY, "in": ["High"]}, {"field": POINTS, "from": 1}]}],
                 limit=0)
     assert "any_attributes" not in provider.pushed[0]
+
+
+# --- the process's cached catalog finds candidates; the store decides ------------------------------------------------
+
+
+class _CountingConfig(InMemoryConfigService):
+    """Counts the catalog's reads; ``pointer_error`` fails every read of a scope's pointer."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.catalog_reads: list[str] = []
+        self.pointer_error: Exception | None = None
+
+    async def get_config(self, key: str, default: Any = None, use_cache: bool = True, **kw: Any) -> Any:  # noqa: ANN401
+        if key.startswith(catalog_store_module.V2_ROOT):
+            self.catalog_reads.append(key)
+            if self.pointer_error is not None and key.endswith("/pointer"):
+                raise self.pointer_error
+        return await super().get_config(key, default, use_cache, **kw)
+
+
+def _pointer(scope: str) -> str:
+    return f"{catalog_store_module.V2_ROOT}/{CONTEXT.org_id}/{scope}/pointer"
+
+
+@pytest.fixture
+async def stored(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """``world`` with its catalog read from a v2 catalog store through the process's cache, as ``load_catalog`` does,
+    and every key of the Jira connector ``indexed``."""
+    config = _CountingConfig()
+    monkeypatch.setattr(lookup_module, "_caches", {})
+    monkeypatch.setattr(op, "load_catalog", ra.load_catalog)
+    store = GenerationalCatalogStore(config)  # type: ignore[arg-type]
+    jira = [d for d in EVERY if d.connector_id == JIRA]
+    await store.save_scope(CONTEXT.org_id, JIRA, jira)
+    await CoverageStore(config).update(  # type: ignore[arg-type]
+        CONTEXT.org_id, JIRA, lambda _: {d.key: INDEXED for d in jira})
+    world["state"]["config_service"] = config
+    world["config"] = config
+    world["store"] = store
+    world["jira"] = jira
+    return world
+
+
+async def _close(stored: dict[str, Any], key: str) -> None:
+    """An admin restricts ``key``: another process saves the scope."""
+    jira = [dataclasses.replace(d, visibility=Visibility.RESTRICTED) if d.key == key else d for d in stored["jira"]]
+    await stored["store"].save_scope(CONTEXT.org_id, JIRA, jira)
+
+
+async def _cold(stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch, **kw: Any) -> tuple[bool, str]:  # noqa: ANN401
+    """The answer of a process that has cached nothing."""
+    monkeypatch.setattr(lookup_module, "_caches", {})
+    return await _find(stored, **kw)
+
+
+#: A filter, a group, describe by key and describe by name.
+CLOSED_USES: list[dict[str, Any]] = [
+    {"where": [{"field": SEVERITY, "in": ["High"]}]},
+    {"group_by": {"field": SEVERITY}},
+    {"describe": [SEVERITY]},
+    {"describe": ["severity"]},
+]
+
+
+@pytest.mark.parametrize("use", CLOSED_USES, ids=lambda u: json.dumps(u)[:60])
+async def test_a_field_closed_after_the_catalog_was_cached_answers_as_one_that_does_not_exist(
+    stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch, use: dict[str, Any],
+) -> None:
+    ok, warm = await _find(stored, **use)
+    assert ok and "Severity" in warm and "High" in warm  # the catalog is cached, the field open
+    await _close(stored, SEVERITY)
+    closed = await _find(stored, **use)  # the same process, well inside the cache's lifetime, no clock moved
+    assert "Severity (" not in closed[1] and "High (" not in closed[1]
+    assert closed == await _cold(stored, monkeypatch, **use)
+
+
+async def test_a_definition_that_differs_from_the_cached_one_drops_the_orgs_cached_catalog(
+    stored: dict[str, Any],
+) -> None:
+    await _find(stored, where=[{"field": SEVERITY, "in": ["High"]}])
+    cache = lookup_module.catalog_cache(stored["config"])
+    assert cache._fresh(CONTEXT.org_id) is not None
+    await _close(stored, SEVERITY)
+    await _find(stored, where=[{"field": POINTS, "from": 1}])  # a key of the same scope
+    assert cache._fresh(CONTEXT.org_id) is None
+
+
+async def test_a_confirm_costs_one_pointer_read_per_bound_scope_and_no_page_read_while_the_generation_stands(
+    stored: dict[str, Any],
+) -> None:
+    await _find(stored, where=[{"field": SEVERITY, "in": ["High"]}])
+    config: _CountingConfig = stored["config"]
+    config.catalog_reads.clear()
+    ok, _ = await _find(stored, where=[{"field": SEVERITY, "in": ["High"]}, {"field": POINTS, "from": 1}],
+                        group_by={"field": TEAMS}, describe=[POINTS, "story points"])
+    assert ok, _
+    assert config.catalog_reads == [_pointer(JIRA)]
+    cache = lookup_module.catalog_cache(config)
+    assert cache._fresh(CONTEXT.org_id) is not None  # an unchanged scope keeps the process's catalog
+
+
+async def test_a_question_that_names_no_attribute_reads_no_pointer(stored: dict[str, Any]) -> None:
+    await _find(stored, where=[{"field": SEVERITY, "in": ["High"]}])
+    config: _CountingConfig = stored["config"]
+    config.catalog_reads.clear()
+    ok, _ = await _find(stored, where=[{"field": "priority", "in": ["HIGH"]}], describe=["no such field anywhere"])
+    assert ok and config.catalog_reads == []
+
+
+async def test_a_pointer_that_cannot_be_read_never_serves_the_cached_definition(
+    stored: dict[str, Any], caplog: pytest.LogCaptureFixture,
+) -> None:
+    await _find(stored, where=[{"field": SEVERITY, "in": ["High"]}])
+    stored["config"].pointer_error = ConnectionError("down")
+    stored["provider"].rows.append(_row(97, {UNHELD.key: "Tier 2"}, due=_day("2026-12-01")))  # not readable
+    unheld = [_use(json.loads(json.dumps(u).replace(SEVERITY, "<k>")), UNHELD.key) for u in CLOSED_USES[:3]]
+    for use, expected in [*((u, ra.CATALOG_UNREADABLE_MSG) for u in CLOSED_USES),
+                          # The holder check first: a key no readable record names answers as one that does not exist.
+                          *((u, str(attr.UnknownAttribute(UNHELD.key))) for u in unheld)]:
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert await _find(stored, **use) == (False, expected), use
+        assert logged_line(caplog.records, logging.WARNING, "record_query.catalog_unconfirmed").error_class == (
+            "ConnectionError")
+        assert_text_free(caplog.records, "down")

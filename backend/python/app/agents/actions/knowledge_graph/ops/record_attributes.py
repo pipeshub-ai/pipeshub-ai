@@ -26,6 +26,7 @@ from app.modules.record_index.catalog import (
 from app.modules.record_index.lookup import (
     LOOKUP_UNAVAILABLE,
     catalog_cache,
+    catalog_store,
     not_declared_line,
 )
 from app.modules.record_index.packs import pack_registry
@@ -64,6 +65,9 @@ HELD_PROBE_BATCH = 100
 HELD_SCAN_CAP = 200
 #: How much a single-key probe's scan cap grows each time every readable record it admitted held no value for the key.
 PROBE_SCAN_GROWTH = 4
+#: Seconds one read of a connector's coverage, or of a catalog scope's pointer, may take (one KV document). Never the
+#: question's whole deadline: what a failed read may answer is decided by a holder check, which needs time left.
+COVERAGE_READ_SECONDS = 2
 CATALOG_UNREADABLE_MSG = "The attribute catalog could not be read - try again. This is not an empty result."
 COVERAGE_UNREADABLE_MSG = ("Whether the attribute's values have been read could not be checked - try again. This is not "
                            "an empty result.")
@@ -102,23 +106,73 @@ class Catalog:
     """The definitions the asker may name, and each connector's coverage, read when a key of it is first bound.
 
     ``load_coverage`` reads one connector's coverage; it is called at most once per connector for the whole question
-    (its holder checks included), and only for a connector whose key the question binds."""
+    (its holder checks included), and only for a connector whose key the question binds.
 
-    definitions: Mapping[str, AttributeDefinition]
+    ``definitions`` starts as the process's cached copy, which only finds candidates: ``confirm`` replaces a scope's
+    definitions with the stored ones before any label, type or value of them is used (``load_scopes`` reads them fresh,
+    once per scope for the whole question). Without ``load_scopes`` the definitions were not cached."""
+
+    definitions: dict[str, AttributeDefinition]
     all_definitions: Sequence[AttributeDefinition]
     load_coverage: Callable[[str], Awaitable[Mapping[str, str]]]
+    load_scopes: Callable[[Sequence[str]], Awaitable[Sequence[AttributeDefinition]]] | None = None
+    #: The connectors the asker reads (``EntityAccessContext.app_ids``): a confirmed definition is shown as ``visible``.
+    readable: frozenset[str] = frozenset()
+    #: Keys served by this process (domain packs, core keys): not in the store, so never confirmed.
+    local: frozenset[str] = frozenset()
+    #: Drops the process's cached catalog of the org, once a confirmed scope differs from it.
+    drop_cached: Callable[[], None] | None = None
     _coverage: dict[str, asyncio.Future[Mapping[str, str]]] = field(default_factory=dict, compare=False, repr=False)
+    _scopes: dict[str, asyncio.Future[Sequence[AttributeDefinition]]] = field(default_factory=dict, compare=False,
+                                                                             repr=False)
+    _confirmed: set[str] = field(default_factory=set, compare=False, repr=False)
 
     async def _coverage_of(self, connector_id: str, deadline: float | None) -> Mapping[str, str]:
         task = self._coverage.get(connector_id)
         if task is None:
             task = self._coverage[connector_id] = asyncio.ensure_future(self.load_coverage(connector_id))
         try:
-            # Shielded: a waiter that times out at its deadline must not cancel the read the others wait on. Bounded by
-            # what is left of the question's deadline, so a slow read fails the question instead of outliving it.
-            return await asyncio.wait_for(asyncio.shield(task), timeout=_left(deadline))
+            # Shielded: a waiter that times out must not cancel the read the others wait on.
+            return await asyncio.wait_for(asyncio.shield(task), timeout=_read_limit(deadline))
         except Exception as exc:
             raise CoverageUnavailable(connector_id) from exc
+
+    async def confirm(self, keys: Iterable[str], *, deadline: float | None = None) -> None:
+        """Replace the definitions of the scopes of ``keys`` with their scope's current stored ones: a key closed or
+        removed since the catalog was cached leaves ``definitions`` and answers as one that never existed.
+
+        Raises:
+            CatalogUnreadable: a scope could not be read; the cached copy is never used in its place.
+        """
+        load = self.load_scopes
+        if load is None:
+            return
+        scopes = sorted({self.definitions[k].connector_id for k in keys
+                         if k in self.definitions and k not in self.local} - self._confirmed)
+        stored = await asyncio.gather(*(self._scope_of(load, s, deadline) for s in scopes))
+        for scope, definitions in zip(scopes, stored, strict=True):
+            if scope not in self._confirmed:
+                self._replace(scope, definitions)
+
+    async def _scope_of(self, load: Callable[[Sequence[str]], Awaitable[Sequence[AttributeDefinition]]], scope: str,
+                        deadline: float | None) -> Sequence[AttributeDefinition]:
+        task = self._scopes.get(scope)
+        if task is None:
+            task = self._scopes[scope] = asyncio.ensure_future(load([scope]))
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), timeout=_read_limit(deadline))
+        except Exception as exc:
+            raise CatalogUnreadable(type(exc).__name__) from exc
+
+    def _replace(self, scope: str, stored: Sequence[AttributeDefinition]) -> None:
+        self._confirmed.add(scope)
+        fresh = {d.key: d for d in stored if d.connector_id == scope and d.key not in self.local}
+        cached = {d.key: d for d in self.all_definitions if d.connector_id == scope and d.key not in self.local}
+        if fresh != cached and self.drop_cached is not None:
+            self.drop_cached()
+        for key in [k for k, d in self.definitions.items() if d.connector_id == scope and k not in self.local]:
+            del self.definitions[key]
+        self.definitions.update(attr.visible(fresh.values(), self.readable))
 
     async def covered(self, binding: attr.AttributeBinding, *, deadline: float | None = None) -> attr.AttributeBinding:
         """``binding`` with its ``indexed`` keys: a connector key answers only while its coverage says ``indexed``.
@@ -135,8 +189,12 @@ class Catalog:
         return dataclasses.replace(binding, indexed=indexed)
 
     async def binding(self, keys: Iterable[str], *, deadline: float | None = None) -> attr.AttributeBinding:
-        keys = [k for k in keys if k in self.definitions]
-        return await self.covered(attr.AttributeBinding({k: self.definitions[k] for k in keys}), deadline=deadline)
+        return await self.covered(self.holder_binding(keys), deadline=deadline)
+
+    def holder_binding(self, keys: Iterable[str]) -> attr.AttributeBinding:
+        """``keys`` bound with no key ``indexed``, for a holder check: whether a readable record holds a key is read from
+        its stored claims (``Holders.held``), which coverage does not change, so the check reads no coverage."""
+        return attr.AttributeBinding({k: self.definitions[k] for k in keys if k in self.definitions})
 
 
 async def load_catalog(state: ChatState, context: EntityAccessContext) -> Catalog:
@@ -152,14 +210,23 @@ async def load_catalog(state: ChatState, context: EntityAccessContext) -> Catalo
         catalog = await catalog_cache(config).catalog(context.org_id)
     except Exception as exc:
         raise CatalogUnreadable(type(exc).__name__) from exc
-    catalog.add(pack_registry().attributes(context.org_id))
+    local = list(pack_registry().attributes(context.org_id))
+    catalog.add(local)
     every = list(catalog.definitions.values())
-    store = CoverageStore(config)
+    coverage = CoverageStore(config)
+    definitions = catalog_store(config)
 
     async def load_coverage(connector_id: str) -> Mapping[str, str]:
-        return await store.load(context.org_id, connector_id)
+        return await coverage.load(context.org_id, connector_id)
 
-    return Catalog(attr.visible(every, context.app_ids), every, load_coverage)
+    async def load_scopes(scopes: Sequence[str]) -> Sequence[AttributeDefinition]:
+        return await definitions.load_scopes(context.org_id, scopes)
+
+    def drop_cached() -> None:
+        catalog_cache(config).invalidate(context.org_id)
+
+    return Catalog(attr.visible(every, context.app_ids), every, load_coverage, load_scopes,
+                   readable=frozenset(context.app_ids), local=frozenset(d.key for d in local), drop_cached=drop_cached)
 
 
 @dataclass
@@ -188,6 +255,10 @@ def _left(deadline: float | None) -> float:
     return DEADLINE_SECONDS if deadline is None else max(0.0, deadline - clock.monotonic())
 
 
+def _read_limit(deadline: float | None) -> float:
+    return min(COVERAGE_READ_SECONDS, _left(deadline))
+
+
 async def holders(
     state: ChatState, context: EntityAccessContext, catalog: Catalog, key: str, *,
     where: Sequence[Condition] = (), apps: Sequence[str] | None = None, anchor: TimeAnchor | None = None,
@@ -199,7 +270,7 @@ async def holders(
     the question's (``question_deadline``); ``until_deadline`` as ``run_record_query``'s. ``turn_window`` holds the count
     to the turn's dates, as the question's own total is; a visibility check passes none, since a key is visible whatever
     the dates. ``holders_only`` (a visibility check) reads only records whose claim text names the key, so the unknown
-    count is then not the scope's."""
+    count is then not the scope's, and reads no coverage (``Catalog.holder_binding``)."""
     present = FieldCondition.model_validate({"field": key, "missing": False})
     query = RecordQuery.model_validate({"where": [*where, present], "describe": [key], "limit": 0})
     query.hold_to_turn_window(turn_window)
@@ -207,7 +278,9 @@ async def holders(
     # key or a person condition evaluated over rows stripped of people matches nothing, and the holders read as none.
     result = await run_record_query(
         state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
-        user_id=knowledge_user_id_of(state), attributes=await catalog.binding(query.attribute_keys, deadline=deadline),
+        user_id=knowledge_user_id_of(state),
+        attributes=(catalog.holder_binding(query.attribute_keys) if holders_only
+                    else await catalog.binding(query.attribute_keys, deadline=deadline)),
         anchor=anchor,
         scan_cap=scan_cap, deadline_seconds=_left(deadline), until_deadline=until_deadline, holders_only=holders_only,
         people_and_companies=knowledge_graph_policy_in(state).people_and_companies,
@@ -379,11 +452,8 @@ async def describe_lines(
     names = query.attribute_lookups
     keys = [n for n in query.describe if n in catalog.definitions]
     lines: list[str] = []
-    found = dict(zip(names, await asyncio.gather(*(
-        held_by_name(state, context, catalog, name, apps=apps, anchor=anchor, correlation_id=correlation_id,
-                     deadline=deadline)
-        for name in names
-    )), strict=True))
+    found = await _confirmed_by_name(state, context, catalog, names, apps=apps, anchor=anchor,
+                                     correlation_id=correlation_id, deadline=deadline)
     wanted = list(dict.fromkeys([*keys, *(k for hits, _ in found.values() for k in hits)]))
     scope = "matches" if query.where else "records you can open"
     held = dict(zip(wanted, await asyncio.gather(*(
@@ -411,6 +481,31 @@ async def describe_lines(
     log_event(logger, "record_query.attributes.describe", level=logging.DEBUG, query_id=correlation_id,
               names=len(names), keys=len(wanted))
     return lines
+
+
+async def _confirmed_by_name(
+    state: ChatState, context: EntityAccessContext, catalog: Catalog, names: Sequence[str], *,
+    apps: Sequence[str] | None, anchor: TimeAnchor | None, correlation_id: str, deadline: float | None,
+) -> dict[str, tuple[list[str], bool]]:
+    """``held_by_name`` of each name, its hits confirmed against their scopes (``Catalog.confirm``). A name whose hit
+    was closed since the catalog was cached is looked up once more without it, so it answers as the name would had
+    that field never existed. Each step runs for every name before the next, so no lookup reads ``definitions`` while
+    a confirm changes them."""
+
+    async def lookup(todo: Sequence[str]) -> dict[str, tuple[list[str], bool]]:
+        found = dict(zip(todo, await asyncio.gather(*(
+            held_by_name(state, context, catalog, name, apps=apps, anchor=anchor, correlation_id=correlation_id,
+                         deadline=deadline)
+            for name in todo
+        )), strict=True))
+        await catalog.confirm([k for hits, _ in found.values() for k in hits], deadline=deadline)
+        return found
+
+    found = await lookup(names)
+    closed = [name for name, (hits, _) in found.items() if any(k not in catalog.definitions for k in hits)]
+    if closed:
+        found |= {name: (hits, complete and found[name][1]) for name, (hits, complete) in (await lookup(closed)).items()}
+    return {name: ([k for k in hits if k in catalog.definitions], complete) for name, (hits, complete) in found.items()}
 
 
 async def held_by_name(
@@ -472,7 +567,7 @@ async def held_keys(
         })
         result = await run_record_query(
             state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
-            user_id=knowledge_user_id_of(state), attributes=await catalog.binding(left, deadline=deadline), anchor=anchor,
+            user_id=knowledge_user_id_of(state), attributes=catalog.holder_binding(left), anchor=anchor,
             scan_cap=cap, deadline_seconds=_left(deadline), until_deadline=True, holders_only=True,
         )
         scans += 1
