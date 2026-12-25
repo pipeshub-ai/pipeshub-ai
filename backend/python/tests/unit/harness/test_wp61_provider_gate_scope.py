@@ -134,6 +134,7 @@ def _entry(**configuration: str) -> dict[str, Any]:
 class _Run:
     org_id = "org-1"
     session_id = "s-1"
+    actor_id = "u-1"
 
     class model:
         provider = "azureOpenAI"

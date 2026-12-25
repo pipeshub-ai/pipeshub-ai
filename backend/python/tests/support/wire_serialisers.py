@@ -128,7 +128,10 @@ def pg_bind_bytes(points: Sequence[VectorPoint], *, statements: int = 1, groups:
     n += arr(b.term_start, lambda e: 4) + arr(b.term_end, lambda e: 4)
     n += arr(b.terms, lambda e: 8) + arr(b.weights, lambda e: 4)
     n += arr(b.payloads, text) + arr(b.contents, text)
+    for col in (b.owner_ids, b.item_ids, b.partition_keys, b.statuses):  # the memory columns (retrieval_0013)
+        n += arr(col, text)
     n += arr(b.point_ids, lambda e: 16)
+    n += arr(b.said_ats, lambda e: 8)  # metadata.saidAt (retrieval_0014), after the ids of the points to write
     group_bytes = 0
     for g in b.groups.values():
         for ids in g.values():

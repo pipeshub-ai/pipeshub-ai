@@ -6,6 +6,8 @@ name: postgres-image
 # point-in-time restore drill of docker-compose.postgres-backup.yml.
 # Everything runs in containers (the bases are Debian bookworm images pinned by digest), so the runner needs only Docker and Compose:
 # ubuntu-latest (26.04) is enough. Unlike docstore-migrate.yml this job installs no MongoDB or PGDG packages from the host.
+# The store-logins job checks, with the same Compose file, that the app signs in to MongoDB, ArangoDB and Neo4j as logins of its own
+# that a move to PostgreSQL can take writes away from (tests/store_users_test.sh).
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
@@ -33,6 +35,8 @@ on:
       - 'deployment/docker-compose/tests/pg_drill_exec_target_test.sh'
       - 'deployment/docker-compose/tests/postgres_*_test.sh'
       - 'deployment/docker-compose/tests/pg_roles_script_test.sh'
+      - 'deployment/docker-compose/tests/store_users_test.sh'
+      - 'deployment/docker-compose/docker-compose.mongo-app-user.yml'
       - 'deployment/docker-compose/docker-compose.monitoring.yml'
       - 'deployment/docker-compose/docker-compose.monitoring-postgres.yml'
       - 'deployment/monitoring/prometheus/**'
@@ -134,3 +138,21 @@ jobs:
 
       - name: Backup and point-in-time restore drill
         run: bash deployment/docker-compose/tests/postgres_backup_restore_test.sh
+
+  store-logins:
+    name: The app's own MongoDB, ArangoDB and Neo4j logins (upgrade, fresh install, write fence)
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Logins of the app's own, kept across restarts and taken back by the fence
+        run: bash deployment/docker-compose/tests/store_users_test.sh

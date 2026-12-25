@@ -1,4 +1,4 @@
-"""Pictures (PNG, JPEG, WebP, multi-page TIFF) read by the org's local OCR provider in a Private AI mode.
+"""Pictures (PNG, JPEG, WebP, GIF, BMP, multi-page TIFF) read by the org's local OCR provider in a Private AI mode.
 
 A picture becomes a PDF of one page per frame, in a parse worker, inside the same ``OCR_MAX_CONCURRENT`` slots as the
 reading and within the OCR jobs' memory budget (``OCR_MEMORY_MB`` of resident growth, checked between frames). The
@@ -18,9 +18,10 @@ import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
-from app.config.file_types import FILE_TYPES, Route, by_mime
+from app.config.file_types import FILE_TYPES, Route
 from app.modules.ocr.pipeline import _document_slot, _in_worker
 from app.modules.ocr.result import MEMORY_LIMIT
+from app.utils.image_utils import eight_bit_on_white
 
 if TYPE_CHECKING:
     import logging
@@ -29,11 +30,11 @@ if TYPE_CHECKING:
     from app.modules.ocr.provider import OcrProvider
 
 # The picture types the local OCR route reads (file-type keys and extensions), from the file-type registry: the
-# raster types the image route takes (SVG is drawn, not scanned), and TIFF, whose frames are pages.
+# raster types the image route takes (SVG is drawn, not scanned). A TIFF's frames are its pages.
 OCR_IMAGE_TYPES: Final = frozenset(
     name
-    for file_type in (*(t for t in FILE_TYPES if t.route is Route.IMAGE and t.key != "svg"), by_mime("image/tiff"))
-    if file_type is not None
+    for file_type in FILE_TYPES
+    if file_type.route is Route.IMAGE and file_type.key != "svg"
     for name in (file_type.key, *file_type.extensions)
 )
 # Frame reasons that come from the caps rather than from reading.
@@ -63,16 +64,9 @@ class ImageText:
 
 def _ocr_ready(picture: Any, max_ocr_mpixels: float) -> Any:  # noqa: ANN401 - PIL images
     """The current frame of ``picture`` as an upright 8-bit RGB image on white, no larger than the OCR raster."""
-    from PIL import Image, ImageOps
+    from PIL import ImageOps
 
-    frame = ImageOps.exif_transpose(picture) or picture.copy()
-    if frame.mode in ("I;16", "I;16L", "I;16B", "I;16N", "I"):
-        # 16-bit grey: scale to 8 bits, so text and background keep their contrast instead of clipping to white.
-        frame = frame.convert("I").point(lambda v: v * (1 / 257)).convert("L")
-    if frame.mode in ("RGBA", "LA", "PA") or (frame.mode == "P" and "transparency" in frame.info):
-        rgba = frame.convert("RGBA")
-        frame = Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba)
-    frame = frame.convert("RGB")
+    frame = eight_bit_on_white(ImageOps.exif_transpose(picture) or picture.copy()).convert("RGB")
     pixels = frame.width * frame.height
     limit = max_ocr_mpixels * 1_000_000
     if pixels > limit:
@@ -104,7 +98,8 @@ def frames_as_pdf(
     over_budget = resident_budget(memory_bytes)
     try:
         with Image.open(io.BytesIO(image)) as picture:
-            count = getattr(picture, "n_frames", 1)
+            # A GIF's frames are an animation, read by its first as the image parser reads it: its text would repeat.
+            count = 1 if picture.format == "GIF" else getattr(picture, "n_frames", 1)
             # The frames of an animated PNG or WebP share one canvas (a TIFF's pages each have their own size), so one
             # frame over a cap means all are; reading on would decode each to composite the next.
             one_canvas = picture.format in ("PNG", "WEBP")

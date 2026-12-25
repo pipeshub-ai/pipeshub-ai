@@ -184,7 +184,7 @@ class StreamingHelper:
             if not c.data_source:
                 raise Exception("DataSource not initialized. Call init() first.")
 
-            self.logger.info("Starting reindex for %s GitLab records", len(records))
+            self.logger.debug("Starting reindex for %s GitLab records", len(records))
 
             from app.models.permission import Permission
 
@@ -204,7 +204,7 @@ class StreamingHelper:
 
             if updated_pairs:
                 await c.data_entities_processor.on_new_records(updated_pairs)
-                self.logger.info("Updated %s GitLab records in DB that changed at source", len(updated_pairs))
+                self.logger.debug("Updated %s GitLab records in DB that changed at source", len(updated_pairs))
 
             if non_updated:
                 reindexable: list[Record] = []
@@ -225,13 +225,13 @@ class StreamingHelper:
                 if reindexable:
                     try:
                         await c.data_entities_processor.reindex_existing_records(reindexable)
-                        self.logger.info("Published reindex events for %s GitLab records", len(reindexable))
+                        self.logger.debug("Published reindex events for %s GitLab records", len(reindexable))
                     except NotImplementedError as e:
                         self.logger.warning("Cannot reindex records — to_kafka_record not implemented: %s", e)
                 if skipped_untyped:
                     self.logger.warning("Skipped reindex for %s records that are not properly typed", skipped_untyped)
                 if skipped_folders:
-                    self.logger.info("Skipped reindex for %s folder records (no streamable content)", skipped_folders)
+                    self.logger.debug("Skipped reindex for %s folder records (no streamable content)", skipped_folders)
 
         except Exception as e:
             self.logger.error("Error during GitLab reindex: %s", e, exc_info=True)

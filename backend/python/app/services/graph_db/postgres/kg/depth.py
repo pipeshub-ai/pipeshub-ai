@@ -20,6 +20,7 @@ their depths the same way.
 from __future__ import annotations
 
 import logging
+import math
 import secrets
 import time
 from typing import TYPE_CHECKING
@@ -248,6 +249,10 @@ class DueState:
     def __init__(self) -> None:
         self.since: dict[tuple[str, str], float] = {}
         self.foreign: dict[tuple[str, str], float] = {}
+
+    def due_in(self, now: float) -> float:
+        """Seconds until the first connector seen not ready here is due for a recompute (negative when one is due already); inf when none waits."""
+        return min((max(t + QUIET_S, self.foreign.get(k, -FOREIGN_RETRY_S) + FOREIGN_RETRY_S) for k, t in self.since.items()), default=math.inf) - now
 
 
 async def run_due(db: KernelDB, org: str, state: DueState, stop: asyncio.Event | None = None) -> int:

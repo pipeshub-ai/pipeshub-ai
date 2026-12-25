@@ -333,23 +333,27 @@ describe('Enterprise Search Utils', () => {
       expect(conversationTitleFromQuery(query)).to.equal('What does this cover?')
     })
 
-    it('falls back to the excerpt when there is no follow-up', () => {
-      const query = 'Quoted excerpt:\n"""\nonly this\n"""\n\n'
-      expect(conversationTitleFromQuery(query)).to.equal('only this')
+    it('leaves a chat untitled when nothing follows the quote', () => {
+      for (const query of [
+        'Quoted excerpt:\n"""\nonly this\n"""\n\n',
+        'Quoted excerpt:\n"""\nonly this\n"""\n\n  \n',
+        `${QUOTED_SELECTION_HEADER}${QUOTED_SELECTION_FOOTER}`,
+        // As stored: trimmed.
+        'Quoted excerpt:\n"""\nonly this\n"""',
+        'Quoted excerpt:\n"""\na\n"""\n\nonly this\n"""',
+      ]) {
+        expect(conversationTitleFromQuery(query), query).to.equal('Untitled')
+      }
     })
 
-    it('falls back to the wrapped raw query when excerpt and follow-up are empty', () => {
-      const query = `${QUOTED_SELECTION_HEADER}${QUOTED_SELECTION_FOOTER}`
-      expect(conversationTitleFromQuery(query)).to.equal(
-        query.replace(/\s+/g, ' ').trim().slice(0, 100),
-      )
+    it('leaves a chat untitled when the quote never closes', () => {
+      expect(conversationTitleFromQuery(`${QUOTED_SELECTION_HEADER}no closing footer`)).to.equal('Untitled')
     })
 
-    it('treats a header without a closing footer as a plain query', () => {
-      const query = `${QUOTED_SELECTION_HEADER}no closing footer`
-      expect(conversationTitleFromQuery(query)).to.equal(
-        query.replace(/\s+/g, ' ').trim().slice(0, 100),
-      )
+    it('titles by what follows the last closing mark when the excerpt holds the mark itself', () => {
+      const excerpt = 'def plan():\n"""\nCANARY\n"""\n\nreturn "CANARY"'
+      expect(conversationTitleFromQuery(`${QUOTED_SELECTION_HEADER}${excerpt}${QUOTED_SELECTION_FOOTER}Is this right?`)).to.equal('Is this right?')
+      expect(conversationTitleFromQuery(`${QUOTED_SELECTION_HEADER}${excerpt}${QUOTED_SELECTION_FOOTER}`)).to.equal('Untitled')
     })
 
     it('returns an empty title when the query is not a string', () => {
@@ -382,6 +386,7 @@ describe('Enterprise Search Utils', () => {
       expect(QUOTED_SELECTION_FOOTER).to.equal('\n"""\n\n')
       expect(frontend).to.include("QUOTED_SELECTION_HEADER = 'Quoted excerpt:\\n\"\"\"\\n'")
       expect(frontend).to.include("QUOTED_SELECTION_FOOTER = '\\n\"\"\"\\n\\n'")
+      expect(frontend).to.include("UNTITLED_CHAT = 'Untitled'")
     })
   })
 
@@ -1427,6 +1432,13 @@ describe('Enterprise Search Utils', () => {
   // buildConversationResponse
   // -----------------------------------------------------------------------
   describe('buildConversationResponse', () => {
+    it('says a chat is temporary, and nothing for any other', () => {
+      const page = { page: 1, limit: 20, skip: 0, totalMessages: 0, hasNextPage: false, hasPrevPage: false }
+      const chat: any = { _id: 'conv-1', userId: VALID_OID, orgId: VALID_OID2, initiator: new mongoose.Types.ObjectId(VALID_OID), sharedWith: [] }
+      expect(buildConversationResponse({ ...chat, isTemporary: true }, VALID_OID, page, []).isTemporary).to.equal(true)
+      expect(buildConversationResponse({ ...chat, isTemporary: false }, VALID_OID, page, []).isTemporary).to.equal(undefined)
+    })
+
     it('should build response from conversation document', () => {
       const initiatorId = new mongoose.Types.ObjectId(VALID_OID)
       const conversation: any = {
@@ -2075,17 +2087,17 @@ describe('Enterprise Search Utils', () => {
       stubSessionWrite()
     })
 
-    it('should replace the message by id with an error, preserving its identity', async () => {
+    it('should replace an earlier failure by id with an error, preserving its identity', async () => {
       const originalId = new mongoose.Types.ObjectId()
       const existingMessage = {
         _id: originalId,
         sessionId: 'conv-1',
         orgId: 'org-1',
         seq: 2,
-        messageType: 'bot_response',
-        content: 'old answer',
+        messageType: 'error',
+        content: 'old failure',
       }
-      const { findByIdStub, findOneAndReplaceStub } = stubUpdateMessageById(existingMessage)
+      const { findOneAndReplaceStub } = stubUpdateMessageById(existingMessage)
 
       // A stored conversation always carries its org; the write runs as it.
       const mockConversation: any = {
@@ -2098,8 +2110,7 @@ describe('Enterprise Search Utils', () => {
 
       await inOrg('org-1', () => replaceMessageWithError(mockConversation, originalId, 'Error in regeneration'))
 
-      expect(findByIdStub.calledOnce).to.be.true
-      expect(findOneAndReplaceStub.calledOnce).to.be.true
+            expect(findOneAndReplaceStub.calledOnce).to.be.true
       const replacement = findOneAndReplaceStub.firstCall.args[1]
       expect(replacement!.messageType).to.equal('error')
       expect(replacement!.content).to.equal('Error in regeneration')
@@ -4100,6 +4111,7 @@ describe('chatSessions helpers', () => {
         viewSources: (rows) => Promise.resolve(rows),
         rowShownTo: () => Promise.resolve(true),
         viewOthersRow: (view) => view,
+        viewWriter: (row) => row,
       },
     })
     try {
@@ -4129,6 +4141,7 @@ describe('chatSessions helpers', () => {
         viewSources: (rows) => Promise.resolve(rows),
         rowShownTo: () => Promise.resolve(true),
         viewOthersRow: (view) => view,
+        viewWriter: (row) => row,
       },
     })
     try {
@@ -4240,11 +4253,15 @@ describe('chatSessions helpers', () => {
     const updateStub = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves({} as any)
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
-    const files = [{ recordId: 'rec-1', recordName: 'a.pdf' }]
-    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, files))
-    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, []))
-    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: files }, $inc: { contentRev: 1 } })
-    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [] }, $inc: { contentRev: 1 } })
+    const stored = { attachments: [{ recordId: 'rec-1' }, { recordId: 'rec-2' }], filesPutBy: [{ recordId: 'rec-2', userId: 'ann' }] }
+    sinon.stub(ChatSessionMessage, 'findOne').returns({ session: () => ({ lean: async () => stored }) } as any)
+    const attachments = [{ recordId: 'rec-1', recordName: 'a.pdf' }, { recordId: 'rec-2' }, { recordId: 'rec-3' }]
+    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, { attachments, putBy: 'eve' }))
+    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, { attachments: [], putBy: 'eve' }))
+    // Files it had stay whose they were; the new one is the editor's.
+    const filesPutBy = [{ recordId: 'rec-2', userId: 'ann' }, { recordId: 'rec-3', userId: 'eve' }]
+    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments, filesPutBy }, $inc: { contentRev: 1 } })
+    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [], filesPutBy: [] }, $inc: { contentRev: 1 } })
   })
 
   it('updateUserQueryContent returns null when the row is not a user_query', async () => {

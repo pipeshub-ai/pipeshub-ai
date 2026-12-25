@@ -158,7 +158,9 @@ def _reset_converter() -> None:
 _get_converter.cache_clear = _reset_converter  # type: ignore[attr-defined]  # the name callers and tests know it by
 
 
-def _build_converter() -> "DocumentConverter":
+def _build_converter(choice: tuple[str | None, str, str | None] | None = None) -> "DocumentConverter":
+    """The shared converter's build. ``choice`` (a ``_baked_choice`` result) replaces the parser's own: the load check
+    (``docling_models.load``) builds one for a given directory."""
     global _converter_choice  # noqa: PLW0603
     from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
     from docling.datamodel.base_models import InputFormat
@@ -174,12 +176,15 @@ def _build_converter() -> "DocumentConverter":
         WordFormatOption,
     )
 
+    from app.modules.parsers.pptx.chart_smartart import pptx_format_option
+
     # Stage batch sizes and queue depth are held far below docling's defaults (4 / 100)
     # to cap how many pages the threaded pipeline keeps in flight, trading throughput
     # for a lower CPU and RAM ceiling on low-resource deployments.
     table_mode = _get_table_mode(TableFormerMode)
-    choice = _baked_choice(table_mode.value)
-    _converter_choice = choice
+    if choice is None:
+        choice = _baked_choice(table_mode.value)
+        _converter_choice = choice
     pipeline_options = ThreadedPdfPipelineOptions(
         do_ocr=False,
         table_structure_options=TableStructureOptions(
@@ -201,6 +206,7 @@ def _build_converter() -> "DocumentConverter":
             InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options, backend=PyPdfiumDocumentBackend),
             InputFormat.DOCX: WordFormatOption(),
             InputFormat.MD: MarkdownFormatOption(),
+            InputFormat.PPTX: pptx_format_option(),
         },
     )
 
@@ -219,9 +225,12 @@ def _table_mode_name() -> str:
     return env_choice("PDF_DOCLING_TABLE_MODE", "accurate", ("accurate", "fast"))
 
 
-def _baked_choice(mode: str) -> tuple[str | None, str, str | None]:
+def _baked_choice(mode: str, *, remember: bool = True) -> tuple[str | None, str, str | None]:
     """``(directory, source, reason)``: where Docling reads its PDF models for table *mode*. ``directory`` is the
-    ``artifacts_path`` to pass (``None`` leaves Docling to the Hub, or to ``DOCLING_ARTIFACTS_PATH``)."""
+    ``artifacts_path`` to pass (``None`` leaves Docling to the Hub, or to ``DOCLING_ARTIFACTS_PATH``).
+
+    ``remember=False`` (a check, not the converter): a directory the operator named is hashed now and the verdict is
+    not kept, so the converter still hashes what it loads, and a directory repaired after a failed check is taken."""
     if docling_models.operator_artifacts_path():
         return None, "operator", None
     if _baked_disabled:
@@ -235,12 +244,15 @@ def _baked_choice(mode: str) -> tuple[str | None, str, str | None]:
     if setting and setting != docling_models.DEFAULT_DIR:
         # A directory the operator named is hashed once per process: a same-size file with other bytes passes the size check.
         with _baked_lock:
-            if directory not in _baked_verified:
+            verified = _baked_verified.get(directory)
+            if verified is None:
                 problems = docling_models.verify(directory)
-                _baked_verified[directory] = not problems
+                verified = not problems
+                if remember:
+                    _baked_verified[directory] = verified
                 if problems:
                     _log.error("docling.models.verify_failed problem_count=%d first=%s", len(problems), problems[0])
-        if not _baked_verified[directory]:
+        if not verified:
             return None, "hub", "verify_failed"
     return directory, "image", None
 

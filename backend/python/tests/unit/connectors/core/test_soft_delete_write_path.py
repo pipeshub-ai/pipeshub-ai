@@ -114,6 +114,9 @@ class _AutoCommitGraph:
     async def batch_update_nodes(self, nodes: list[dict], collection: str, transaction: str | None = None) -> bool:
         return True  # the scope-generation bump of the connector the delete touched
 
+    async def increment_node_field(self, key: str, collection: str, field: str, transaction: str | None = None) -> int:
+        return 1  # the same bump, as the store writes it
+
     def _statement(self) -> None:
         self.writes += 1
         if self.writes > 1:
@@ -483,6 +486,8 @@ class _MoveStore(AsyncMock):
         super().__init__()
         self.docs = {r.id: r for r in records}
         self.get_edges_from_node = AsyncMock(return_value=[])
+        self.replace_record_refs = AsyncMock(return_value=[])
+        self.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
 
     def _get_child_mock(self, **kwargs: object) -> AsyncMock:
         return AsyncMock(**kwargs)

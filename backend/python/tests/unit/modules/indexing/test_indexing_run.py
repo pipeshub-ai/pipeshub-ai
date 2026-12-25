@@ -191,6 +191,9 @@ class TestVectorDeletesAreScopedToTheOrg:
             "orgId": "org-1",
             "virtualRecordId": "vr-1",
         }
+        # index.end is the record's INFO line; this one is per record too.
+        pipeline.logger.debug.assert_called()
+        pipeline.logger.info.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_re_embed_delete_without_an_org_deletes_nothing(self) -> None:

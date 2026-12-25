@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import functools
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timezone
 from enum import Enum
 from inspect import isawaitable, isclass
@@ -35,10 +35,16 @@ from app.containers.connector import ConnectorAppContainer
 from app.core.db.errors import ConnectionLost
 from app.core.org_jobs import for_each_org, of_org
 from app.models.entities import RecordType
+from app.services.graph_db.common.app_visibility import (
+    HIDE_WHEN_OFF,
+    RECORDS_WHEN_OFF,
+    records_when_off,
+)
 from app.services.graph_db.common.utils import (
     ROOT_SCOPED_CONNECTOR_TYPES,
     org_id_from_app_edge,
 )
+from app.services.graph_db.conditions import EQ, Cond
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.lanes.lifecycle import (
     assign_lane_to_new_connector,
@@ -734,6 +740,8 @@ class ConnectorRegistry:
                 'isAgentActive': False,
                 'isConfigured': True,
                 'isAuthenticated': False,
+                # A new connector's records are hidden while an admin has it off (one made before the setting has none: kept).
+                RECORDS_WHEN_OFF: HIDE_WHEN_OFF,
                 'vectorMembershipBackfilled': True,
                 **(
                     {ConnectorStateKeys.ROOT_MEMBERSHIP_REQUESTED: True}
@@ -1196,6 +1204,8 @@ class ConnectorRegistry:
                 'lastSyncOutcome': instance_data.get('lastSyncOutcome'),
                 'lastSyncSummary': _parsed_summary(instance_data.get('lastSyncSummary')),
                 'actionItems': _parsed_action_items(instance_data.get('actionItems')),
+                # A first sync whose content is not all searchable yet; search and chat say so.
+                'awaitingFirstSync': bool(instance_data.get('awaitingFirstSync')),
                 '_key': instance_data.get('_key') or instance_data.get('id'),
                 'name': instance_data.get('name'),
                 'scope': instance_data.get('scope', ConnectorScope.PERSONAL.value),
@@ -1204,6 +1214,7 @@ class ConnectorRegistry:
                 'isLocked': instance_data.get('isLocked', False),
                 # Set: only whom the limit admits may open it (see AccessLimit); an admin's list marks it.
                 'accessLimit': instance_data.get('accessLimit'),
+                RECORDS_WHEN_OFF: records_when_off(instance_data),
                 'ownerDeviceId': instance_data.get('ownerDeviceId'),
                 'ownerDeviceName': instance_data.get('ownerDeviceName'),
             })
@@ -1902,6 +1913,8 @@ class ConnectorRegistry:
         is_admin: bool,
         transaction: str | None = None,
         raise_on_error: bool = False,
+        conditions: Sequence[Cond] = (),
+        unset: Sequence[str] = (),
     ) -> dict[str, Any] | None:
         """
         Update a connector instance in the database with access control.
@@ -1915,6 +1928,9 @@ class ConnectorRegistry:
             transaction: Read and write the instance inside this graph transaction
             raise_on_error: Raise a store failure (the read or the write) unlogged instead of answering
                 None, for a route that answers it. Not found and no access are still None.
+            conditions: Write only while these hold on the stored instance, in the write's own statement
+                (``update_node_fields_if``); None when they no longer hold.
+            unset: Fields the same write removes (never left null).
         Returns:
             Updated connector instance document or None if failed
         Raises:
@@ -1989,18 +2005,21 @@ class ConnectorRegistry:
                 if k not in ('_key', '_id', '_rev', 'id')
             }
 
-            await graph_provider.update_node(
+            if conditions or unset:
+                # A conditional write is the one that can remove a field; with no condition of the caller's, the node itself.
+                if not await graph_provider.update_node_fields_if(
+                    connector_id, CollectionNames.APPS.value, node_updates,
+                    conditions or (Cond("_key", EQ, connector_id),), transaction=transaction, unset=unset,
+                ):
+                    return None
+            elif not await graph_provider.update_node(
                 connector_id,
                 self._collection_name,
                 node_updates,
                 transaction=transaction,
-            )
-
-            result = [updated_document]
-            if not result:
-                self.logger.warning(
-                    f"Failed to update connector instance {connector_id}: not found"
-                )
+            ):
+                # Every store answers False when the node is gone: removed after the read above, so nothing was saved.
+                self.logger.warning("connector.update.not_found connector_id=%s", connector_id)
                 return None
 
             self.logger.debug(f"Updated connector instance {connector_id}")

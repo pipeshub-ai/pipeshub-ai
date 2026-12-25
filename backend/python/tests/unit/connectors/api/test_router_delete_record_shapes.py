@@ -62,6 +62,9 @@ def _bare_provider(delete_result: object = None) -> MagicMock:
     provider.delete_records_and_relations = AsyncMock()
     provider.get_document = AsyncMock(return_value={"id": RECORD_ID, "origin": "UPLOAD", "connectorId": "kb-1"})
     provider.get_uploaded_document_ids = AsyncMock(return_value=[])
+    provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb-1"})
+    provider.get_user_by_user_id = AsyncMock(return_value={"id": "ukey-a"})
+    provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
     return provider
 
 

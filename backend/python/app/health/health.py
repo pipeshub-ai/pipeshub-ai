@@ -4,6 +4,7 @@ import ssl
 from typing import TYPE_CHECKING
 
 import aiohttp  # type: ignore
+from arango.exceptions import ServerVersionError  # type: ignore
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.http_status_code import HttpStatusCode
@@ -30,6 +31,18 @@ def _redis_error() -> type[Exception]:
     except ImportError:
         return type("RedisError", (Exception,), {})
     return RedisError
+
+
+def arango_server_version(client: object, config: dict) -> str:
+    """ArangoDB's version, asked through the app's own database (config ``db``): the app's own login has no access to
+    _system. Before that database exists (root creates it at the first start) the question goes to _system."""
+    name = config.get("db") or "_system"
+    try:
+        return client.db(name, username=config["username"], password=config["password"]).version()
+    except ServerVersionError as e:
+        if e.http_code != HttpStatusCode.NOT_FOUND.value or name == "_system":
+            raise
+        return client.db("_system", username=config["username"], password=config["password"]).version()
 
 
 class Health:
@@ -281,9 +294,6 @@ class Health:
             arangodb_config = await config_service.get_config(
                 config_node_constants.ARANGODB.value
             )
-            username = arangodb_config["username"]
-            password = arangodb_config["password"]
-
             logger.debug("Checking ArangoDB connection using ArangoClient")
 
             # Get the ArangoClient from the container
@@ -291,10 +301,7 @@ class Health:
 
             # python-arango is a synchronous library; offload blocking calls
             # so the event loop stays responsive during startup health checks.
-            sys_db = await asyncio.to_thread(
-                client.db, "_system", username=username, password=password
-            )
-            server_version = await asyncio.to_thread(sys_db.version)
+            server_version = await asyncio.to_thread(arango_server_version, client, arangodb_config)
             logger.info("ArangoDB health check passed")
             logger.debug(f"ArangoDB server version: {server_version}")
 

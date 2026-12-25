@@ -12,6 +12,7 @@ import {
   createAuditChainStore,
   type HarnessAuditChain,
 } from '../../libs/repositories/agent-harness/audit';
+import type { ChatNodes } from './ports/chat-nodes';
 import type { OperatorStops, OrgStopReader } from './ports/operator-stops';
 import { bindOperatorControls } from './binders/operator-controls';
 import { bindRunLists } from './binders/run-lists';
@@ -40,6 +41,7 @@ import { AuditChainStore } from './ports/audit';
 import {
   MemoryEraser,
   MemoryStore,
+  PersonalAgentMemoryOptIns,
   PersonalMemoryChoice,
 } from './ports/memory-store';
 import type { RunFeedbackService } from './application/run-feedback';
@@ -61,6 +63,7 @@ import { InteractionService } from './application/interaction-service';
 import { SessionRunService } from './application/session-run-service';
 import { ActivityPanelSetting } from './ports/activity-panel';
 import { ActivityFrame } from './projection/activity';
+import type { LiveFrameIngest } from './application/live-frame-ingest';
 import { ApproverDirectory } from './ports/approver-directory';
 import { RunWakeup } from './ports/run-wakeup';
 import { noRunReady, RunReadyNotifier } from './ports/run-ready';
@@ -522,6 +525,8 @@ export interface AgentHarnessDependencies {
     setting: ActivityPanelSetting;
     bus: LiveBus<ActivityFrame> | null;
   };
+  /** Fills `liveBus` and `activity.bus` from the workers' posts, on an install without a Redis server. */
+  liveFrames?: LiveFrameIngest | null;
   /** Wakes a worker holding a call for approval (P2.6c); absent: it sees the decision at its next poll. */
   wakeup?: RunWakeup | null;
   /** Tells idle claimers a run became claimable, after its commit (LAT1); absent: they find it at their next poll. */
@@ -685,6 +690,8 @@ export interface AgentHarnessDependencies {
     consumer: (index: number) => IMessageConsumer;
     /** Consumers per process; absent: 32. */
     concurrency?: number;
+    /** Memory's chat nodes in the graph (CHAT-3), kept by the reconciler; absent: none are kept. */
+    chatNodes?: ChatNodes;
   };
   directory?: {
     events: () => IMessageConsumer;
@@ -708,6 +715,8 @@ export interface AgentHarnessDependencies {
     store?: MemoryStore & MemoryEraser;
     /** Each person's own memory switch; absent: nobody can turn their memory off. */
     choices?: PersonalMemoryChoice;
+    /** The agents each person let read their memory; absent: no serve gate is bound. */
+    optIns?: PersonalAgentMemoryOptIns;
   };
   erasure?: {
     /** Also read before every erasure step: a live conversation is never erased (E7B). */
