@@ -642,11 +642,14 @@ class GraphTransactionStore(TransactionStore):
             {"defaultKnowledgeBaseId": expected}, transaction=self.txn,
         )
 
-    async def lock_app_if_unchanged(self, connector_id: str, expected: dict) -> bool:
+    async def lock_app_if_unchanged(self, connector_id: str, expected: dict, *, write_back: bool = False) -> bool:
         """Whether the connector's app document still holds ``expected``. It is write-locked until this transaction ends,
-        so a sync cannot start between this check and the commit."""
+        so a sync cannot start between this check and the commit.
+
+        ``write_back`` writes ``expected`` again. ArangoDB skips an update without attributes, so a transaction that began
+        before another holder of the lock committed takes it all the same and goes on reading what was before."""
         return await self.graph_provider.update_node_fields_if_match(
-            connector_id, CollectionNames.APPS.value, {}, expected, transaction=self.txn,
+            connector_id, CollectionNames.APPS.value, expected if write_back else {}, expected, transaction=self.txn,
         )
 
     async def set_app_access_limit(self, connector_id: str, access_limit: str | None, permission_model: str) -> None:
@@ -1079,11 +1082,12 @@ class GraphTransactionStore(TransactionStore):
         relationship_types: list[str],
         *,
         raise_on_error: bool = False,
+        keep_address_matched: bool = False,
     ) -> int:
         """Delete edges by relationship types from a record."""
         return await self.graph_provider.delete_edges_by_relationship_types(
             from_id, from_collection, collection, relationship_types, transaction=self.txn,
-            raise_on_error=raise_on_error,
+            raise_on_error=raise_on_error, keep_address_matched=keep_address_matched,
         )
 
     async def delete_nodes_and_edges(self, keys: list[str], collection: str) -> None:
@@ -1433,6 +1437,12 @@ class GraphTransactionStore(TransactionStore):
 
     async def get_issue_sites(self, org_id: str, connector_names: list[str]) -> list[str]:
         return await self.graph_provider.get_issue_sites(org_id, connector_names, transaction=self.txn)
+
+    async def replace_record_refs(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> list[str]:
+        return await self.graph_provider.replace_record_refs(org_id, rows, token, now_ms, transaction=self.txn)
+
+    async def attach_link_keys(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> dict[str, list[str]]:
+        return await self.graph_provider.attach_link_keys(org_id, rows, token, now_ms, transaction=self.txn)
 
     async def get_records_linking_to_weburls(
         self,
@@ -2548,13 +2558,15 @@ _HARMLESS_WRITERS = frozenset({
     "replace_record_entity_relations", "replace_records_entity_relations",
     # which knowledge base a user calls their default: a field of the user node, never an edge or an access rule
     "name_default_knowledge_base",
-    # an empty write that only locks the app document
+    # a write that only locks the app document: empty, or of the values it was just compared with
     "lock_app_if_unchanged",
     # writes the app document, and adds its connector to `structural_connectors` itself (it is not a provider method, so
     # `_CONNECTOR_WRITERS` cannot list it)
     "set_app_access_limit",
     # an empty write that only locks a record document
     "lock_record_if_present",
+    # a record's link references and the keys it can be found at: link keys, their edges and the record's digests
+    "replace_record_refs", "attach_link_keys",
 })
 CLASSIFIED_WRITERS = (
     frozenset(_STRUCTURAL_WRITERS) | frozenset(_CONNECTOR_WRITERS) | frozenset(_CONNECTOR_WRITERS_WHEN_REMOVED) | _HARMLESS_WRITERS

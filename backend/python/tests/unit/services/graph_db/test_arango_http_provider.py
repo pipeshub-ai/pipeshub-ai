@@ -324,7 +324,28 @@ class TestTransactionManagement:
 
         assert await connected_provider.begin_transaction(["records"], ["records", "extraEdge"]) == "txn-1"
 
-        client.begin_transaction.assert_awaited_once_with(["records", "extraEdge"], ["records", "extraEdge", "deletionLog", "recordValues"])
+        links = list(module._LINK_COLLECTIONS)
+        client.begin_transaction.assert_awaited_once_with(
+            ["records", "extraEdge", *links], ["records", "extraEdge", "deletionLog", "recordValues", *links],
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_transaction_that_writes_records_declares_the_link_collections(self, connected_provider, monkeypatch) -> None:
+        """A soft delete, restore or hard delete of a record moves its link key edges in the same transaction."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {})
+        client = connected_provider.http_client
+        client.begin_transaction = AsyncMock(return_value="txn-1")
+        connected_provider.__dict__["_deletion_log_ready"] = True
+
+        await connected_provider.begin_transaction(["records"], ["records"])
+        await connected_provider.begin_transaction(["records"], ["users"])
+
+        links = list(module._LINK_COLLECTIONS)
+        assert [c.args for c in client.begin_transaction.await_args_list] == [
+            (["records", *links], ["records", "deletionLog", "recordValues", *links]), (["records"], ["users"]),
+        ]
 
     @pytest.mark.asyncio
     async def test_begin_transaction_declares_exactly_the_given_collections_when_none_are_added(self, connected_provider, monkeypatch) -> None:
@@ -353,7 +374,9 @@ class TestTransactionManagement:
 
         await connected_provider.begin_transaction([], [logged, "permission"])
 
-        client.begin_transaction.assert_awaited_once_with([], [logged, "permission", "deletionLog", "recordValues"])
+        # A records write also moves the records' link facts in the same transaction.
+        links = list(module._LINK_COLLECTIONS) if logged == "records" else []
+        client.begin_transaction.assert_awaited_once_with(links, [logged, "permission", "deletionLog", "recordValues", *links])
         assert client.ensure_persistent_index.await_count == 2  # the log's index and the record values' index
 
     @pytest.mark.asyncio
@@ -378,7 +401,8 @@ class TestTransactionManagement:
 
         assert await connected_provider.begin_transaction([], ["records"]) == "txn-1"
 
-        assert client.begin_transaction.await_args.args == ([], ["records", "deletionLog", "recordValues"])
+        links = list(module._LINK_COLLECTIONS)
+        assert client.begin_transaction.await_args.args == (links, ["records", "deletionLog", "recordValues", *links])
         assert client.begin_transaction.await_count == 3  # the first begin, the failed one, the retry
 
     @pytest.mark.asyncio
@@ -3334,6 +3358,9 @@ class TestReindexRecordGroupRecords:
 
     @pytest.mark.asyncio
     async def test_no_connector_info(self, connected_provider):
+        # A caller who may open it: only they are told its state.
+        connected_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "u1"})
+        connected_provider.check_access = AsyncMock(side_effect=_grant_asked)
         with patch.object(
             connected_provider, "get_document",
             new_callable=AsyncMock,
@@ -3386,7 +3413,7 @@ class TestReindexRecordGroupRecords:
                 "rg1", 1, "u1", "org1"
             )
             assert result["success"] is False
-            assert result["code"] == 403
+            assert result["code"] == 404
 
     @pytest.mark.asyncio
     @pytest.mark.asyncio
@@ -4927,19 +4954,27 @@ class TestReindexSingleRecord:
 
     @pytest.mark.asyncio
     async def test_deleted_record(self, connected_provider):
+        # A caller who may open it: only they are told its state.
+        connected_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "u1"})
+        connected_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        connected_provider.get_user_kb_permission = AsyncMock(return_value="READER")
         with patch.object(
             connected_provider, "get_document",
             new_callable=AsyncMock,
-            return_value={"id": "r1", "isDeleted": True}
+            return_value={"id": "r1", "origin": "UPLOAD", "isDeleted": True}
         ):
             result = await connected_provider.reindex_single_record("r1", "u1", "org1")
             assert result["success"] is False
             assert result["code"] == 400
+            assert result["reason"] == "Cannot reindex deleted record"
 
     @pytest.mark.asyncio
     async def test_code_repo_record_requires_connector_sync(
         self, connected_provider
     ) -> None:
+        # A caller who may open it: only they are told its state.
+        connected_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "u1"})
+        connected_provider.check_access = AsyncMock(side_effect=_grant_asked)
         with patch.object(
             connected_provider,
             "get_document",
@@ -4976,6 +5011,8 @@ class TestReindexSingleRecord:
 
     @pytest.mark.asyncio
     async def test_unsupported_origin(self, connected_provider):
+        # A caller who may open it: only they are told its state.
+        connected_provider.check_access = AsyncMock(side_effect=_grant_asked)
         with patch.object(
             connected_provider, "get_document",
             new_callable=AsyncMock,
@@ -5544,7 +5581,7 @@ class TestDeleteRecordsAndRelationsWithTransaction:
         connected_provider.http_client.get_document.return_value = {"_key": "r1"}
         connected_provider._edge_collections_of_graph = AsyncMock(return_value=["permission"])
         async def execute_aql(query, bind_vars=None, txn_id=None) -> list:
-            if "@isOfType" in query:
+            if "@isOfType" in query or "linkKeys" in query:
                 return []
             raise RuntimeError("edge sweep failed")
 
@@ -5555,7 +5592,7 @@ class TestDeleteRecordsAndRelationsWithTransaction:
             c.kwargs.get("query", c.args[0] if c.args else "")
             for c in connected_provider.http_client.execute_aql.await_args_list
         ]
-        removes = [q for q in queries if "@isOfType" not in q]
+        removes = [q for q in queries if "@isOfType" not in q and "linkKeys" not in q]
         assert removes and all("REMOVE edge" in q for q in removes)
 
 
@@ -10106,18 +10143,17 @@ class TestRemoveKbPermission:
             result = await connected_provider.remove_kb_permission(
                 "kb1", ["u1"], []
             )
-            assert result is False
+            assert result is True  # another request removed it first
 
     @pytest.mark.asyncio
-    async def test_exception_returns_false(self, connected_provider):
+    async def test_exception_raises(self, connected_provider):
         with patch.object(
             connected_provider, "execute_query",
             new_callable=AsyncMock, side_effect=Exception("fail")
         ):
-            result = await connected_provider.remove_kb_permission(
-                "kb1", ["u1"], []
-            )
-            assert result is False
+            # The grant lock's own transaction ends with the error, so a conflict begins again.
+            with pytest.raises(Exception, match="fail"):
+                await connected_provider.remove_kb_permission("kb1", ["u1"], [])
 
 
 # ---------------------------------------------------------------------------
@@ -10227,6 +10263,20 @@ class TestUpdateKbPermission:
         )
         assert result["success"] is False
         assert result["code"] == 500
+
+
+async def test_a_role_change_reads_the_collection_in_another_statement_than_its_lock(connected_provider) -> None:
+    """AQL refuses a read of ``apps`` after a write to it in one statement, and the lock writes the collection's document."""
+    aql = connected_provider.http_client.execute_aql
+    aql.side_effect = lambda query, *_a, **_k: (
+        [{"rows": [], "locked": []}] if "REPLACE d WITH" in query else [{"current_permissions": [], "updated_permissions": []}]
+    )
+    result = await connected_provider.update_kb_permission("kb1", "u1", ["u2"], [], "WRITER", transaction="t1")
+    assert result["success"] is True
+    lock, change = (call.args[0] for call in aql.await_args_list)
+    assert "REPLACE d WITH" in lock and "DOCUMENT(CONCAT('apps/', @kb_id))" not in lock
+    assert "DOCUMENT(CONCAT('apps/', @kb_id))" in change and "REPLACE d WITH" not in change
+    assert [call.kwargs["txn_id"] for call in aql.await_args_list] == ["t1", "t1"]
 
 
 # ---------------------------------------------------------------------------
@@ -11956,13 +12006,13 @@ class TestRemoveKbPermissionExtended:
     async def test_no_results(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=[])
         result = await connected_provider.remove_kb_permission("kb1", ["u1"], [])
-        assert result is False
+        assert result is True
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         connected_provider.execute_query = AsyncMock(side_effect=Exception("fail"))
-        result = await connected_provider.remove_kb_permission("kb1", ["u1"], [])
-        assert result is False
+        with pytest.raises(Exception, match="fail"):
+            await connected_provider.remove_kb_permission("kb1", ["u1"], [])
 
 
 # ---------------------------------------------------------------------------
@@ -16244,6 +16294,9 @@ class TestReindexRecordGroupRecordsFullCoverage:
 
     @pytest.mark.asyncio
     async def test_no_connector_id(self, connected_provider_fullcov):
+        # A caller who may open it: only they are told its state.
+        connected_provider_fullcov.get_user_by_user_id = AsyncMock(return_value={"_key": "u1"})
+        connected_provider_fullcov.check_access = AsyncMock(side_effect=_grant_asked)
         connected_provider_fullcov.get_document = AsyncMock(return_value={"id": "rg1"})
         result = await connected_provider_fullcov.reindex_record_group_records("rg1", 0, "u1", "org1")
         assert result["success"] is False
@@ -16270,7 +16323,7 @@ class TestReindexRecordGroupRecordsFullCoverage:
         connected_provider_fullcov.check_access = AsyncMock(return_value=AccessCheck())
         result = await connected_provider_fullcov.reindex_record_group_records("rg1", 0, "u1", "org1")
         assert result["success"] is False
-        assert result["code"] == 403
+        assert result["code"] == 404
 
     @pytest.mark.asyncio
     async def test_negative_depth(self, connected_provider_fullcov):
@@ -16666,10 +16719,15 @@ class TestReindexSingleRecordFullCoverage:
 
     @pytest.mark.asyncio
     async def test_deleted_record(self, connected_provider_fullcov):
-        connected_provider_fullcov.get_document = AsyncMock(return_value={"isDeleted": True})
+        # A caller who may open it: only they are told its state.
+        connected_provider_fullcov.get_user_by_user_id = AsyncMock(return_value={"_key": "u1"})
+        connected_provider_fullcov._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        connected_provider_fullcov.get_user_kb_permission = AsyncMock(return_value="READER")
+        connected_provider_fullcov.get_document = AsyncMock(return_value={"origin": "UPLOAD", "isDeleted": True})
         result = await connected_provider_fullcov.reindex_single_record("r1", "u1", "org1")
         assert result["success"] is False
         assert result["code"] == 400
+        assert result["reason"] == "Cannot reindex deleted record"
 
     @pytest.mark.asyncio
     async def test_user_not_found(self, connected_provider_fullcov):
@@ -16681,6 +16739,8 @@ class TestReindexSingleRecordFullCoverage:
 
     @pytest.mark.asyncio
     async def test_unsupported_origin(self, connected_provider_fullcov):
+        # A caller who may open it: only they are told its state.
+        connected_provider_fullcov.check_access = AsyncMock(side_effect=_grant_asked)
         connected_provider_fullcov.get_document = AsyncMock(return_value={"origin": "UNKNOWN", "connectorName": "X"})
         connected_provider_fullcov.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1"})
         result = await connected_provider_fullcov.reindex_single_record("r1", "u1", "org1")
@@ -19845,3 +19905,83 @@ class TestDeleteNodeIfMatchCancellation:
         connected_provider.http_client.execute_aql = AsyncMock(return_value=[])  # the owner does not match: nothing removed
         assert await connected_provider.delete_node_if_match("k", "agentSkillCandidates", {"orgId": "o"}) is False
         connected_provider._abort_quietly.assert_awaited_once_with("txn-1")
+
+
+class TestLinkFactsGoOnlyWithTheirRecords:
+    """A record's link state and key edges are removed by the deletes that remove the record, never by one that
+    removes some of its edges and keeps it (a windowed full sync's unlink, a connector's sync-edge wipe)."""
+
+    @pytest.mark.asyncio
+    async def test_a_selective_edge_delete_keeps_the_records_link_facts(self, connected_provider) -> None:
+        connected_provider._link_hard_delete = AsyncMock()
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
+
+        await connected_provider.delete_edges_of_nodes(["records/r1", "records/r2"], [CollectionNames.PERMISSION.value])
+
+        connected_provider._link_hard_delete.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_deleting_records_by_key_removes_their_link_facts_before_the_records(self, connected_provider) -> None:
+        calls: list[str] = []
+        connected_provider.__dict__["_deletion_log_ready"] = True
+        connected_provider._link_hard_delete = AsyncMock(side_effect=lambda ids, txn: calls.append(f"links:{','.join(ids)}:{txn}"))
+        connected_provider.http_client.execute_aql = AsyncMock(
+            side_effect=lambda **kw: calls.append(f"remove:{kw['bind_vars']['@collection']}") or [1, 1])
+
+        await connected_provider._delete_nodes_by_keys("txn-1", ["r1", "r2"], CollectionNames.RECORDS.value)
+
+        assert calls == ["links:r1,r2:txn-1", "remove:records"]
+
+    @pytest.mark.asyncio
+    async def test_deleting_other_nodes_by_key_touches_no_link_facts(self, connected_provider) -> None:
+        connected_provider._link_hard_delete = AsyncMock()
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[1])
+
+        await connected_provider._delete_nodes_by_keys("txn-1", ["u1"], CollectionNames.USERS.value)
+
+        connected_provider._link_hard_delete.assert_not_awaited()
+
+
+class TestMaterialiseBoundsItsTargetLookups:
+    @pytest.mark.asyncio
+    async def test_every_lookup_of_a_keys_targets_is_limited(self, connected_provider) -> None:
+        """A key can have any number of targets: the plan reads the best, the holder's own and two free ones."""
+        queries: list[str] = []
+
+        async def aql(query: str, bind_vars: dict | None = None, txn_id: str | None = None) -> list:
+            queries.append(query)
+            return [{"id": "h1", "token": "t"}] if len(queries) == 1 else []
+
+        connected_provider.http_client.execute_aql = aql
+        connected_provider.begin_transaction = AsyncMock(return_value="txn-1")
+        connected_provider.commit_transaction = AsyncMock()
+
+        await connected_provider.materialise_links("org-1", {"h1": "t"})
+
+        plan = next(q for q in queries if "LET wanted" in q)
+        lookups = plan.split("FOR l IN linkRefs")[1:]
+        assert len(lookups) == 3
+        assert all("LIMIT" in lookup.split("RETURN", 1)[0] for lookup in lookups)
+
+
+class TestRecordTransactionsFindTheLinkCollections:
+    @pytest.mark.asyncio
+    async def test_missing_link_collections_are_created_once_before_a_records_transaction(self, connected_provider, monkeypatch) -> None:
+        """A record transaction names the link collections; ArangoDB refuses to begin one naming a missing collection,
+        so a process that starts before the schema step must create them rather than refuse every record write."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {})
+        connected_provider.__dict__["_deletion_log_ready"] = True
+        client = connected_provider.http_client
+        existing: set[str] = set()
+        client.collection_exists = AsyncMock(side_effect=lambda name, **_: name in existing)
+        client.create_collection = AsyncMock(side_effect=lambda name, edge=False: existing.add(name) or True)
+        client.begin_transaction = AsyncMock(return_value="txn-1")
+
+        await connected_provider.begin_transaction(["records"], ["records"])
+        await connected_provider.begin_transaction(["records"], ["records"])
+
+        assert [(c.args[0], c.kwargs.get("edge")) for c in client.create_collection.await_args_list] == [
+            ("linkRefs", True), ("linkKeys", False), ("linkStates", False),
+        ]

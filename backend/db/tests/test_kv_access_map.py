@@ -109,12 +109,17 @@ READS = {
         "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_HMAC_KEY_PATH"),  # indexing_main.py::_bind_fleet_state, at start
         # the class admission's live numbers: indexing_main.py::lifespan attaches the store (attach_parse_admission_config)
         "/services/indexing/parseAdmission": ("app/modules/parse_engine/admission.py::LiveAdmissionConfig.refresh", "ADMISSION_CONFIG_KEY"),
-        # the record index backfill (app/scripts/record_index_backfill.py, run in indexing's environment): the catalog, and its checkpoints
-        "/services/recordIndex/catalog/*": ("app/modules/record_index/stores.py::ConfigCatalogStore.load", "CATALOG_ROOT"),
+        # the record index backfill (app/scripts/record_index_backfill.py, run in indexing's environment): the catalog, read through
+        # GenerationalCatalogStore (the v1 pages of a scope it has not saved, and the v1 seal it lists), and its checkpoints
+        "/services/recordIndex/catalog/*": ("app/modules/attributes/catalog_store.py::GenerationalCatalogStore._load_v1_scope", "self._v1_dir(org_id, scope)"),
         "/services/recordIndex/backfill/*": ("app/modules/record_index/stores.py::ConfigCheckpointStore.load", "self._key(org_id, connector_id)"),
         # the key fence: compared on every encrypted write (encrypted_store.py); its own lease kept at start (boot_keys.py), an upsert
         "/services/keyFence": ("app/config/key_fence.py::KeyFence.check", "FENCE_KEY"),
         _OWN_LEASE: ("app/config/key_fence.py::write_lease", "lease_key(fp, instance)"),
+        # the record index projector (indexing_main.py runs it): the catalog it projects with, the coverage it marks, its own state (platform_0030)
+        "/services/attributeCatalog/*": ("app/modules/attributes/catalog_store.py::GenerationalCatalogStore._pointer", "self._scope_dir(org_id, scope) + _POINTER"),
+        "/services/attributeCoverage/*": ("app/modules/attributes/coverage.py::CoverageStore.load", "_key(org_id, connector_id)"),
+        "/services/recordIndex/projector/*": ("app/modules/record_index/projector_state.py::ConfigProjectorState._get", "get_config(key"),
         # points repair (indexing_main.py runs it per org): its cursor, read and written (platform_0018), and whether the org's erase was asked for
         "/services/indexing/pointsRepair/*": ("app/modules/indexing/points_repair.py::repair_completed_without_points", "get_config(state_key(org_id)"),
         "/services/janitor/orgPurge/requested/*": ("app/services/principal_lifecycle/purge_results.py::org_purge_requested", "get_config(org_requested_key(org_id)"),
@@ -162,11 +167,6 @@ _COMMON_NOT_READ = {
     "/services/licence/*": "the licence answer for copying permissions (permission_sync_gate.py): read only in the connectors service, by "
                            "the sync processor its factory initializes (connector_factory.py), the connector registry and the licence "
                            "watch (licence_lift.py::watch_licence)",
-    "/services/attributeCatalog/*": "the attribute catalog v2 (attributes/catalog_store.py): written by the connectors service's syncs "
-                                    "and deleted by its org purge (org_purge.py::org_keyed_directories); read only by query's attribute "
-                                    "lookup (record_index/lookup.py) and the connectors service, both deny-list roles",
-    "/services/attributeCoverage/*": "each connector's attribute coverage (attributes/coverage.py): written by the connectors service's "
-                                     "syncs and deleted by its org purge; reachable here through the attribute modules, no reader yet",
     "/services/mongodb": _ADMIN, "/services/smtp": _ADMIN, "/services/slackBot": _ADMIN, "/services/auth/*": _ADMIN, "crawl:*": _ADMIN,
 }
 NOT_READ = {
@@ -178,6 +178,8 @@ NOT_READ = {
                  "/services/recordIndex/catalog": "the root of the catalog's keys: the keys under it are in READS",
                  "/services/recordIndex/backfill": "the root of the backfill checkpoints: the keys under it are in READS"},
     "kv": {**_COMMON_NOT_READ,
+           "/services/attributeCatalog/*": "the attribute catalog v2: written by the connectors service, read by query and indexing",
+           "/services/attributeCoverage/*": "attribute coverage: written by the connectors service's syncs and indexing's projector",
            "state:*": "runtime locks, leases and retry counters: the message consumers (connectors, indexing, query)",
            "/services/recordIndex/*": "the record index's attribute catalog and backfill checkpoints: the connectors service, query and indexing",
            "/services/scopeFields*": "register_scope_generation runs in connectors_main, indexing_main and query_main only",

@@ -107,8 +107,8 @@ const HARNESS_TRACING_FILES = [
 const harnessTracing = (hit: { file: string; text: string }): boolean =>
   HARNESS_TRACING_FILES.some((prefix) => hit.file.startsWith(prefix)) ||
   hit.text.includes('x.pipeshub.telemetry.recorded') ||
-  (['modules/agent-harness/projection/run-projector.ts', 'modules/agent-harness/domain/journal-record-redaction.ts'].includes(hit.file) &&
-    hit.text.includes('TELEMETRY_RECORDED')) ||
+  // The event's constant, wherever the harness reads it.
+  (hit.file.startsWith('modules/agent-harness/') && /\bTELEMETRY_RECORDED\b/.test(hit.text)) ||
   hit.text.includes('harness_core.telemetry');
 
 /** Lines an edition's own code and API reference still need, each with its reason. */

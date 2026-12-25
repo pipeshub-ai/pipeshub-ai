@@ -29,6 +29,8 @@ paths = [
   '''^contracts/secret-key/component-acl\.json$''',
   '''^contracts/secret-key/sandbox-binding\.json$''',
   '''^contracts/secret-key/strength-cases\.json$''',
+  # Random key names generated from fixed seeds by scripts/gen_secret_key_registry.py. A unit test requires the file to equal the generator's output, so nothing can be added to it by hand.
+  '''^backend/config/secret_key_classification_fuzz\.json$''',
 ]
 
 [[rules]]

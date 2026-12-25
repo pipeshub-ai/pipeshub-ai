@@ -126,7 +126,7 @@ spec:
   template:
     metadata:
       {{- $podAnnotations := deepCopy (.Values.parsing.podAnnotations | default dict) }}
-      {{- with include "pipeshub-ai.etcdTls.podAnnotation" . | fromYaml }}
+      {{- with include "pipeshub-ai.etcdTls.podAnnotation" (dict "root" . "client" "pipeshub-ai") | fromYaml }}
       {{- $podAnnotations = merge $podAnnotations . }}
       {{- end }}
       {{- $_ := set $podAnnotations "checksum/store-defaults" (include (print $.Template.BasePath "/store-defaults.yaml") . | sha256sum) }}
@@ -143,9 +143,8 @@ spec:
         {{- end }}
     spec:
       terminationGracePeriodSeconds: {{ .Values.parsing.terminationGracePeriodSeconds }}
-      {{- with .Values.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
+      {{- with include "pipeshub-ai.imagePullSecrets" . }}
+      {{- . | nindent 6 }}
       {{- end }}
       serviceAccountName: {{ include "pipeshub-ai.serviceAccountName" . }}
       securityContext:
