@@ -16,6 +16,7 @@ from app.config.constants.arangodb import HIERARCHY_RELATION_TYPES, CollectionNa
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors
 from app.models.entities import AppMetadata, AppRole, Record
+from app.services.graph_db.common.record_visibility import RecordVisibility, aql_record_visibility
 from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
     NODE_COLLECTIONS,
@@ -30,6 +31,11 @@ def _relation_collection(relation_type: str) -> str:
     if relation_type in HIERARCHY_RELATION_TYPES:
         return CollectionNames.NODE_RELATIONS.value
     return CollectionNames.RECORD_LINKS.value
+
+
+def _listed(var: str, *, include_trashed: bool) -> str:
+    """The AQL condition for the records a helper returns: live ones, or the trash as well when asked."""
+    return aql_record_visibility(var, RecordVisibility.ALL if include_trashed else RecordVisibility.LIVE)
 
 
 def _app_role_from_arango(doc: dict, connector_id: str) -> AppRole:
@@ -81,8 +87,14 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
     # Test Helper Methods - Counts
     # =========================================================================
 
-    async def count_records(self, connector_id: str, *, scoped: bool = False) -> int:
-        """Return the number of Record documents for a connector.
+    async def count_records(
+        self, connector_id: str, *, scoped: bool = False, include_trashed: bool = False,
+    ) -> int:
+        """Return the number of live Record documents for a connector.
+
+        A record a sync removed stays in the graph, marked and hidden, until the trash is purged,
+        so it is not counted here (nor returned by the lookups below) unless ``include_trashed``
+        asks for it, as a check that nothing at all is left must.
 
         With ``scoped=True`` only records with a live ``BELONGS_TO`` → RecordGroup edge are
         counted (not ``IS_OF_TYPE``): a full sync wipes and recreates sync edges but leaves
@@ -90,15 +102,16 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         keep ``IS_OF_TYPE`` yet lose ``BELONGS_TO``. This does *not* exclude placeholder stubs —
         connectors that anchor stubs to a RecordGroup (e.g. Linear) leave them with a live
         ``BELONGS_TO``; use :meth:`get_placeholder_records` to isolate those.
-        Default (``False``) counts every record for the connector — required by suites
+        Default (``False``) counts every live record for the connector — required by suites
         whose records have no RecordGroup (e.g. standalone KB uploads).
         """
         if not self.http_client:
             raise RuntimeError("Provider not connected")
+        listed = _listed("r", include_trashed=include_trashed)
         if scoped:
             query = f"""
                 FOR r IN {CollectionNames.RECORDS.value}
-                    FILTER r.connectorId == @cid
+                    FILTER r.connectorId == @cid AND {listed}
                     FILTER LENGTH(
                         FOR v IN OUTBOUND r {CollectionNames.BELONGS_TO.value}
                             FILTER IS_SAME_COLLECTION('{CollectionNames.RECORD_GROUPS.value}', v)
@@ -108,7 +121,7 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
                     RETURN 1
             """
         else:
-            query = f"FOR r IN {CollectionNames.RECORDS.value} FILTER r.connectorId == @cid RETURN 1"
+            query = f"FOR r IN {CollectionNames.RECORDS.value} FILTER r.connectorId == @cid AND {listed} RETURN 1"
         result = await self.http_client.execute_aql(query, {"cid": connector_id})
         return len(result) if result else 0
 
@@ -441,14 +454,14 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
     # =========================================================================
 
     async def fetch_record_paths(
-        self, connector_id: str, limit: int = 200
+        self, connector_id: str, limit: int = 200, *, include_trashed: bool = False,
     ) -> List[Tuple[Optional[str], Optional[str]]]:
         """Return up to *limit* (path, record_name) tuples."""
         if not self.http_client:
             raise RuntimeError("Provider not connected")
         query = f"""
             FOR r IN {CollectionNames.RECORDS.value}
-                FILTER r.connectorId == @cid
+                FILTER r.connectorId == @cid AND {_listed("r", include_trashed=include_trashed)}
                 LET file_path = (
                     FOR v, e IN OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION('{CollectionNames.FILES.value}', v)
@@ -464,27 +477,27 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         result = await self.http_client.execute_aql(query, {"cid": connector_id, "limit": limit})
         return [(rec.get("path"), rec.get("record_name")) for rec in result] if result else []
 
-    async def fetch_record_names(self, connector_id: str) -> List[str]:
+    async def fetch_record_names(self, connector_id: str, *, include_trashed: bool = False) -> List[str]:
         """Return all record_name values for a connector."""
         if not self.http_client:
             raise RuntimeError("Provider not connected")
         query = f"""
             FOR r IN {CollectionNames.RECORDS.value}
-                FILTER r.connectorId == @cid
+                FILTER r.connectorId == @cid AND {_listed("r", include_trashed=include_trashed)}
                 RETURN NOT_NULL(r.recordName, r.name)
         """
         result = await self.http_client.execute_aql(query, {"cid": connector_id})
         return [name for name in result if name] if result else []
 
     async def get_record_by_name(
-        self, connector_id: str, name: str
+        self, connector_id: str, name: str, *, include_trashed: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Retrieve a single Record by record_name. Returns None if not found."""
         if not self.http_client:
             raise RuntimeError("Provider not connected")
         query = f"""
             FOR r IN {CollectionNames.RECORDS.value}
-                FILTER r.connectorId == @cid
+                FILTER r.connectorId == @cid AND {_listed("r", include_trashed=include_trashed)}
                 FILTER NOT_NULL(r.recordName, r.name) == @name
                 LIMIT 1
                 RETURN r
@@ -511,14 +524,14 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         return result[0] if result else None
 
     async def record_path_or_name_contains(
-        self, connector_id: str, substring: str
+        self, connector_id: str, substring: str, *, include_trashed: bool = False,
     ) -> bool:
         """Return True if at least one Record has path or name containing substring."""
         if not self.http_client:
             raise RuntimeError("Provider not connected")
         query = f"""
             FOR r IN {CollectionNames.RECORDS.value}
-                FILTER r.connectorId == @cid
+                FILTER r.connectorId == @cid AND {_listed("r", include_trashed=include_trashed)}
                 LET name = NOT_NULL(r.recordName, r.name)
                 LET file_path = (
                     FOR v, e IN OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
@@ -534,14 +547,14 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         return len(result) > 0 if result else False
 
     async def record_name_path_contains(
-        self, connector_id: str, record_name: str, path_substring: str
+        self, connector_id: str, record_name: str, path_substring: str, *, include_trashed: bool = False,
     ) -> bool:
         """True if some Record named *record_name* has a File.path containing *path_substring*."""
         if not self.http_client:
             raise RuntimeError("Provider not connected")
         query = f"""
             FOR r IN {CollectionNames.RECORDS.value}
-                FILTER r.connectorId == @cid
+                FILTER r.connectorId == @cid AND {_listed("r", include_trashed=include_trashed)}
                 FILTER NOT_NULL(r.recordName, r.name) == @name
                 FOR v, e IN OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                     FILTER IS_SAME_COLLECTION('{CollectionNames.FILES.value}', v)
@@ -646,9 +659,12 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
     # =========================================================================
 
     async def graph_summary(self, connector_id: str) -> Dict[str, int]:
-        """Return a dict of graph stats for quick debugging."""
+        """Return a dict of graph stats for quick debugging.
+
+        Records in the trash count, as their edges do: a deleted connector must leave neither.
+        """
         return {
-            "records": await self.count_records(connector_id),
+            "records": await self.count_records(connector_id, include_trashed=True),
             "record_groups": await self.count_record_groups(connector_id),
             "user_groups": await self.count_user_groups(connector_id),
             "belongs_to_edges": await self.count_record_group_edges(connector_id),
@@ -707,14 +723,14 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         )
 
     async def get_record_parent_path(
-        self, connector_id: str, record_name: str
+        self, connector_id: str, record_name: str, *, include_trashed: bool = False,
     ) -> Optional[str]:
         """Build folder path via BELONGS_TO traversal."""
         if not self.http_client:
             raise RuntimeError("Provider not connected")
         query = f"""
             FOR r IN {CollectionNames.RECORDS.value}
-                FILTER r.connectorId == @cid
+                FILTER r.connectorId == @cid AND {_listed("r", include_trashed=include_trashed)}
                 FILTER NOT_NULL(r.recordName, r.name) == @name
                 FOR g, e IN OUTBOUND r {CollectionNames.BELONGS_TO.value}
                     FILTER IS_SAME_COLLECTION('{CollectionNames.RECORD_GROUPS.value}', g)
@@ -1079,9 +1095,9 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         return bool(result)
 
     async def fetch_records_by_type(
-        self, connector_id: str, record_type: str, *, scoped: bool = False
+        self, connector_id: str, record_type: str, *, scoped: bool = False, include_trashed: bool = False,
     ) -> List[Dict[str, Any]]:
-        """Fetch records for a connector; ``record_type`` empty string means all types.
+        """Fetch live records for a connector; ``record_type`` empty string means all types.
 
         With ``scoped=True`` applies the same live ``BELONGS_TO`` → RecordGroup guard as
         :meth:`count_records_by_type`, so records the source no longer returns drop out after a
@@ -1099,7 +1115,7 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         """ if scoped else ""
         query = f"""
             FOR r IN {CollectionNames.RECORDS.value}
-                FILTER r.connectorId == @cid
+                FILTER r.connectorId == @cid AND {_listed("r", include_trashed=include_trashed)}
                 FILTER @rtype == '' OR r.recordType == @rtype
                 {scope_filter}
                 LIMIT 10000
@@ -1114,18 +1130,21 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
     # Edge-coverage helpers (Jira test plan)
     # =========================================================================
 
-    async def count_records_by_type(self, connector_id: str, record_type: str, *, scoped: bool = False) -> int:
-        """Count Record documents filtered by recordType.
+    async def count_records_by_type(
+        self, connector_id: str, record_type: str, *, scoped: bool = False, include_trashed: bool = False,
+    ) -> int:
+        """Count live Record documents filtered by recordType.
 
         With ``scoped=True`` applies the same live ``BELONGS_TO`` → RecordGroup guard as
-        :meth:`count_records`. Default counts every record of that type for the connector.
+        :meth:`count_records`. Default counts every live record of that type for the connector.
         """
         if not self.http_client:
             raise RuntimeError("Provider not connected")
+        listed = _listed("r", include_trashed=include_trashed)
         if scoped:
             query = f"""
                 FOR r IN {CollectionNames.RECORDS.value}
-                    FILTER r.connectorId == @cid AND r.recordType == @rtype
+                    FILTER r.connectorId == @cid AND r.recordType == @rtype AND {listed}
                     FILTER LENGTH(
                         FOR v IN OUTBOUND r {CollectionNames.BELONGS_TO.value}
                             FILTER IS_SAME_COLLECTION('{CollectionNames.RECORD_GROUPS.value}', v)
@@ -1137,7 +1156,7 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         else:
             query = f"""
                 FOR r IN {CollectionNames.RECORDS.value}
-                    FILTER r.connectorId == @cid AND r.recordType == @rtype
+                    FILTER r.connectorId == @cid AND r.recordType == @rtype AND {listed}
                     RETURN 1
             """
         result = await self.http_client.execute_aql(
@@ -1349,13 +1368,14 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         ]
 
     async def get_typed_record_by_external_id(
-        self, connector_id: str, external_record_id: str
+        self, connector_id: str, external_record_id: str, *, include_trashed: bool = False,
     ) -> Optional[Record]:
         if not self.http_client:
             raise RuntimeError("Provider not connected")
         query = f"""
             FOR r IN {CollectionNames.RECORDS.value}
                 FILTER r.connectorId == @cid AND r.externalRecordId == @eid
+                FILTER {_listed("r", include_trashed=include_trashed)}
                 LIMIT 1
                 LET typeDoc = FIRST(
                     FOR v IN OUTBOUND r {CollectionNames.IS_OF_TYPE.value}

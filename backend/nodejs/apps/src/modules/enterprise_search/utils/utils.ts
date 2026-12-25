@@ -68,6 +68,7 @@ import {
   type TurnSessionPatch,
   type NewMessage,
   type NewSessionError,
+  type QuestionFiles,
   type SessionActor,
   type SessionScope,
   type RunStateChange,
@@ -92,6 +93,7 @@ import {
   extensionRelays,
   PreviousToolResult,
   viewMessages,
+  viewWriters,
 } from '../services/conversation/conversation-extensions';
 import {
   LeaseHandle,
@@ -153,7 +155,10 @@ import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
-import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
+import {
+  parseSourcesRead,
+  type SourcesRead,
+} from '../../agent-harness/domain/sources-read';
 import { requestKnowledgeLimit } from '../../../libs/context/request-context';
 
 /** A citation as the AI service returns it with an answer. */
@@ -362,6 +367,8 @@ export interface RunFailureFields {
   errorStop?: { scope: string; reason: string };
   /** WP-89: the failure as the typed outcome an answered run carries. */
   runOutcome?: OutcomeView;
+  /** What the run's tools read, when the row keeps answers the run gave before it failed. */
+  sourcesRead?: SourcesRead;
 }
 
 /** What a classic turn's failure adds to its error message: its code, and the label the AI backend sent with it. */
@@ -392,6 +399,7 @@ export const buildAIFailureResponseMessage = (
       : {}),
     ...(run?.errorStop !== undefined ? { errorStop: run.errorStop } : {}),
     ...(run?.runOutcome !== undefined ? { runOutcome: run.runOutcome } : {}),
+    ...(run?.sourcesRead !== undefined ? { sourcesRead: run.sourcesRead } : {}),
     ...(label && { provenance: label }),
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -537,7 +545,7 @@ export const updateMessageById = async (
 
 /**
  * Rewrite a stored `user_query` row, used when the user edits the last question and regenerates its answer. Only
- * `content` changes, and `attachments` when the edit replaced them (omitted keeps the stored files); mentions and seq
+ * `content` changes, and the files when the edit replaced them (omitted keeps the stored ones); mentions and seq
  * stay as they were. Scoped to the conversation, so an id from anywhere else matches nothing. The row gets a fresh
  * change stamp, so a reader that already holds it learns of the edit.
  */
@@ -547,14 +555,14 @@ export const updateUserQueryContent = (
   sessionId: { toString(): string } | string,
   orgId: { toString(): string } | string,
   tx?: Tx | null,
-  attachments?: IChatAttachmentRef[],
+  files?: QuestionFiles,
 ): Promise<MessageDto | null> =>
   getConversationRepository().updateUserQueryContent(
     String(messageId),
     String(orgId),
     String(sessionId),
     content,
-    attachments,
+    files,
     tx ?? undefined,
   );
 
@@ -821,7 +829,10 @@ export const redactRunConversationFor = async (
         userId,
       ),
     }),
-    messages: await withShownProvenance(appConfig, viewer, rows, settled),
+    messages: viewWriters(
+      await withShownProvenance(appConfig, viewer, rows, settled),
+      userId,
+    ),
   };
 };
 
@@ -854,6 +865,27 @@ export const ownerIdOf = (session: unknown): string | undefined => {
  * `viewerId` is who the response goes to: each message passes through the message view extension for that viewer,
  * and the conversation through the conversation view unless `asStored` (a detail or list that shapes it itself).
  */
+/** The author the memory parts registry keeps for a copied turn is the registry's alone: never in a response. */
+const withoutPartAuthor = (
+  message: Record<string, unknown>,
+): Record<string, unknown> => {
+  const metadata = message.metadata;
+  if (
+    typeof metadata !== 'object' ||
+    metadata === null ||
+    !(PART_AUTHOR_FIELD in metadata)
+  )
+    return message;
+  const { [PART_AUTHOR_FIELD]: _author, ...kept } = metadata as Record<
+    string,
+    unknown
+  >;
+  const { metadata: _metadata, ...without } = message;
+  return Object.keys(kept).length > 0
+    ? { ...without, metadata: kept }
+    : without;
+};
+
 export const attachMessages = (
   session: any,
   messages: any[],
@@ -877,8 +909,9 @@ export const attachMessages = (
         orgId,
         seq,
         changeRev: _changeRev,
-        ...rest
+        ...stored
       } = message as Record<string, unknown>;
+      const rest = withoutPartAuthor(stored);
       const shaped =
         rest.parts === undefined
           ? rest
@@ -960,13 +993,19 @@ export const conversationForViewer = async <C extends { messages?: unknown }>(
           ),
         }
       : judged;
-  return withViewerSources(
+  const sourced = await withViewerSources(
     shown,
     viewer,
     Array.isArray(conversation.messages)
       ? (conversation.messages as object[])
       : undefined,
   );
+  return Array.isArray(sourced.messages)
+    ? {
+        ...sourced,
+        messages: viewWriters(sourced.messages as object[], viewer.userId),
+      }
+    : sourced;
 };
 
 /** Who a turn's response frames are for: the run's requester, else the owner of a single-user chat. */
@@ -2647,6 +2686,7 @@ export const buildConversationResponse = (
     projectVisibility: conversation.projectVisibility,
     // Runs on the durable harness (LC2FIX): the chat's commands follow the session, not its latest answer.
     durable: conversation.harnessVersion === 'durable-v1',
+    isTemporary: conversation.isTemporary === true ? true : undefined,
     messages: viewMessages(messages, userId, ownerIdOf(conversation)).map(
       (message) => ({
         ...withoutLabelFields(message),
@@ -3043,6 +3083,7 @@ export const addErrorToConversation = (
 export const RUN_HEARTBEAT_MS = 60 * 1000;
 
 import type { RunReservation } from '../../../libs/repositories/conversation';
+import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
 
 export type { RunReservation };
 
@@ -3399,9 +3440,32 @@ export const savePartialConversation = async (
 };
 
 /**
- * Replace a message (identified by its `_id`) with an error message — used
- * for regeneration. Positional (`messageIndex`) addressing no longer applies
- * once messages live in their own collection.
+ * Whether the row a regeneration writes over is an answer, which only a finished answer (or the user's Stop) may
+ * replace. An earlier failure is not one, nor is a stopped answer with nothing in it, which the chat does not show.
+ */
+export const holdsAnswer = async (
+  conversation: TurnSession,
+  messageId: StoredId,
+  tx?: Tx | null,
+): Promise<boolean> => {
+  const row = await getConversationRepository().findMessage(
+    String(conversation._id),
+    String(conversation.orgId),
+    String(messageId),
+    tx ?? undefined,
+  );
+  if (row?.messageType !== 'bot_response') return false;
+  return (
+    row.status !== 'stopped' ||
+    Boolean(row.content) ||
+    Boolean(row.parts?.length)
+  );
+};
+
+/**
+ * Records that a regeneration failed. The answer it was to replace stays as stored, and the failure is on the
+ * conversation only; a row that holds no answer (`holdsAnswer`) becomes the error message, under its own `_id`.
+ * Resolves to whether the answer stayed.
  */
 export const replaceMessageWithError = async (
   conversation: TurnSession,
@@ -3413,7 +3477,7 @@ export const replaceMessageWithError = async (
   metadata?: Map<string, any>,
   run?: TurnRun,
   provenance?: unknown,
-): Promise<void> => {
+): Promise<boolean> => {
   try {
     const errorsBefore = conversation.conversationErrors?.length ?? 0;
     const onConversation = failsOnConversation(run, conversation);
@@ -3457,18 +3521,22 @@ export const replaceMessageWithError = async (
       }),
       run,
     );
+    let kept = false;
     const saved = await turnWrite(run, session, async (dbSession) => {
-      const updatedMessage = await updateMessageById(
-        messageId,
-        conversation.orgId,
-        failedMessage,
-        dbSession,
-      );
-      if (!updatedMessage) {
-        logger.error(
-          'Failed to replace message with error: message not found',
-          { conversationId: conversation._id, messageId },
+      kept = await holdsAnswer(conversation, messageId, dbSession);
+      if (!kept) {
+        const updatedMessage = await updateMessageById(
+          messageId,
+          conversation.orgId,
+          failedMessage,
+          dbSession,
         );
+        if (!updatedMessage) {
+          logger.error(
+            'Failed to replace message with error: message not found',
+            { conversationId: conversation._id, messageId },
+          );
+        }
       }
       return patchTurnSession(conversation, patch, run, dbSession);
     });
@@ -3480,10 +3548,12 @@ export const replaceMessageWithError = async (
       });
     }
 
-    logger.debug('Message replaced with error', {
+    logger.debug('Failed regeneration recorded', {
       conversationId: conversation._id,
       messageId,
+      answerKept: kept,
     });
+    return kept;
   } catch (error: any) {
     logger.error('Error replacing message with error', {
       conversationId: conversation._id,
@@ -3823,9 +3893,12 @@ export const handleRegenerationStreamData = (
       metadata,
       run,
       provenance,
-    ).catch((error: unknown) => {
-      logger.error('Failed to replace message with error', { error });
-    });
+    ).then(
+      () => undefined,
+      (error: unknown) => {
+        logger.error('Failed to replace message with error', { error });
+      },
+    );
     trackWrite?.(write);
   };
 
@@ -4284,10 +4357,11 @@ export const handleRegenerationError = async (
   };
   let conversationForFrame: unknown;
   let replaced = false;
+  let kept = false;
 
   if (existingConversation && messageId) {
     try {
-      await replaceMessageWithError(
+      kept = await replaceMessageWithError(
         existingConversation,
         messageId,
         errorMessage,
@@ -4321,13 +4395,14 @@ export const handleRegenerationError = async (
         session,
       );
       if (conversationForFrame && reader) {
-        // The error row is this run's own, as an answer frame's new answer is: shown to its asker as written.
+        // The error row is this run's own, as an answer frame's new answer is: shown to its asker as written. An answer
+        // that stayed is an earlier run's, so it is checked like any other row.
         conversationForFrame = await conversationForViewer(
           reader.appConfig,
           viewerOf(reader.userId, reader.orgId),
           conversationForFrame,
           {
-            freshIds: [messageId],
+            ...(!kept && { freshIds: [messageId] }),
             ...(reader.identity !== undefined && {
               identity: reader.identity,
             }),

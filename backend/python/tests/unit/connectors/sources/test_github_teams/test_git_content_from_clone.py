@@ -81,8 +81,13 @@ async def _sync_with_content_fetch_failing(rig: SyncRig, *, stall: bool = False,
 
     repos.git._choose = choose_then_fail  # type: ignore[method-assign]
     rig.rest.side_effect = AssertionError("a REST call: the content was not read from git")
-    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is True
-    assert repos.git.stats.rest == len(files), "precondition: every held blob ended as a REST step"
+    synced = await repos._full_sync(rig.source.repo(), rig.source.head())
+    if stall:
+        # A stall says nothing about any one file: the chunk is left to the next sync, never sent to per-file REST.
+        assert synced is False and repos.git.stats.rest == 0 and repos.git.stats.deferred >= len(files)
+    else:
+        assert synced is True
+        assert repos.git.stats.rest == len(files), "precondition: every held blob ended as a REST step"
     rig.host.faults.clear()  # the host answers again, as GitHub does after a transient failure
     rig.host.delay_s = 0.0
     vars(repos.git).pop("_chunk_limits", None)
@@ -631,12 +636,13 @@ async def test_a_closed_sync_or_a_want_that_is_not_a_sha_starts_no_fetch(rig: Sy
     assert _wants(rig) == before and not repos.git._reading
 
 
-async def test_a_file_whose_fetch_stalled_at_sync_is_read_from_git_at_index_time(rig: SyncRig) -> None:
-    """The linux run's shape: content fetches that stalled (killed at their limits, then their retry too) leave records with
-    no size and no blob; once the host answers in time, index time reads them from git."""
+async def test_a_file_whose_fetch_stalled_at_sync_is_read_from_git_by_the_next_sync(rig: SyncRig) -> None:
+    """The linux run's shape: content fetches that stalled (killed at their limits, then their retry and halves too) are left
+    to the next sync, not sent to per-file REST; once the host answers in time, that sync and index time read them from git."""
     repos = await _sync_with_content_fetch_failing(rig, stall=True)
+    vars(repos.git).pop("_choose", None)  # the host answers again
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is True
     files = blobs_of(rig.proc, 1)
-    assert files["src/b.c"].size_in_bytes is None, "precondition: a stalled chunk records no size"
     for path in ("src/a.c", "src/b.c"):
         assert await repos.fetch_code_file_content(files[path]) == FILES[path]
     assert not rig.rest.await_count
@@ -783,10 +789,10 @@ async def test_only_a_host_failure_backs_reads_off(
     git = rig.repos()[0].git
     key = git.key_of(1)
     git.content.fetch_chunk = AsyncMock(return_value=ChunkResult(0, (), 0, failure))  # type: ignore[method-assign]
-    with caplog.at_level(logging.INFO, logger=git_sync.logger.name):
+    with caplog.at_level(logging.DEBUG, logger=git_sync.logger.name):
         assert await git._read_fetch(key, {"a" * 40: ["src/a.c"]}) is False
     assert (key in git._read_backoff) is backs_off
-    logged_line(caplog.records, logging.INFO, "github.git_sync.read_fetch", shown)
+    logged_line(caplog.records, logging.DEBUG, "github.git_sync.read_fetch", shown)
 
 
 async def test_a_full_sync_that_lists_the_repository_ends_the_back_off(rig: SyncRig) -> None:

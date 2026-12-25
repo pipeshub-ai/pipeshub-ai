@@ -17,6 +17,7 @@ import {
   filterToolsetTools,
   groupConnectorInstances,
   matchesPaletteSearch,
+  PALETTE_GROUP_ROWS,
   prepareDragData,
 } from '../sidebar-utils';
 import type { ToolsetTypeKeyFlowNode } from '../sidebar-toolset-utils';
@@ -201,12 +202,32 @@ export function AgentBuilderSidebar(props: {
   );
   const connectorTypeEntries = Object.entries(groupConnectorInstances(visibleConnectors ?? []));
 
+  const connectorDragData = (inst: Connector): Record<string, string> | null => {
+    const tmpl = nodeTemplates.find((n) => n.type === `app-${(inst.name || '').toLowerCase().replace(/\s+/g, '-')}`);
+    if (!tmpl) return null;
+    return prepareDragData(tmpl, 'connectors', {
+      connectorId: inst._key || '',
+      connectorType: inst.type || '',
+      scope: inst.scope || 'personal',
+    });
+  };
+  /** What adding a knowledge group adds: one card for all of it, or the rows on screen when a search leaves some out. */
+  const groupDrag = (type: string, rows: (Record<string, string> | null)[], showsAll: boolean, locked: boolean) => {
+    if (locked) return {};
+    if (!searching || showsAll) return { dragType: type };
+    const shown = rows.filter((row) => row !== null);
+    return shown.length > 0 ? { dragType: type, dragData: { [PALETTE_GROUP_ROWS]: JSON.stringify(shown) } } : {};
+  };
+
   const kbGroup = nodeTemplates.find((t) => t.type === 'kb-group');
   const appGroup = nodeTemplates.find((t) => t.type === 'app-group');
+  const kbTemplates = nodeTemplates.filter(
+    (t) => t.category === 'knowledge' && t.type.startsWith('kb-') && t.type !== 'kb-group'
+  );
   const kbIndividuals = filterPaletteGroup(
     search,
     [knowledgeTitle, collectionsLabel],
-    nodeTemplates.filter((t) => t.category === 'knowledge' && t.type.startsWith('kb-') && t.type !== 'kb-group'),
+    kbTemplates,
     (tmpl) => [tmpl.label, tmpl.description]
   );
   const skillTemplates = filterPaletteGroup(
@@ -415,7 +436,7 @@ export function AgentBuilderSidebar(props: {
               </Box>
             ) : (
             <Box className="agent-builder-palette-nest">
-              {/* Apps group — drag the whole row to drop all connected apps as one node */}
+              {/* Apps group: the whole row adds all connected apps as one node; during a search, the apps it shows */}
               {appGroup && visibleConnectors !== null ? (
                 <SidebarCategoryRow
                   groupLabel={appsLabel}
@@ -423,7 +444,12 @@ export function AgentBuilderSidebar(props: {
                   itemCount={visibleConnectors.length}
                   isExpanded={isSectionOpen('knowledge-apps')}
                   onToggle={() => toggle('knowledge-apps')}
-                  dragType={paletteStructureLocked ? undefined : 'app-group'}
+                  {...groupDrag(
+                    'app-group',
+                    visibleConnectors.map(connectorDragData),
+                    visibleConnectors.length === configuredConnectors.length && !catalogs?.connectors.hasMore,
+                    paletteStructureLocked
+                  )}
                 >
                   {visibleConnectors.length === 0 ? (
                     <Text size="1" style={{ color: 'var(--olive-11)', padding: '4px 8px' }}>
@@ -436,15 +462,8 @@ export function AgentBuilderSidebar(props: {
                       const groupConnectorType = instances[0]?.type;
 
                       const renderInstance = (inst: typeof instances[0], instIdx: number) => {
-                        const tmpl = nodeTemplates.find(
-                          (n) => n.type === `app-${(inst.name || '').toLowerCase().replace(/\s+/g, '-')}`
-                        );
-                        if (!tmpl) return null;
-                        const dragData = prepareDragData(tmpl, 'connectors', {
-                          connectorId: inst._key || '',
-                          connectorType: inst.type || '',
-                          scope: inst.scope || 'personal',
-                        });
+                        const dragData = connectorDragData(inst);
+                        if (!dragData) return null;
                         return (
                           <DraggableRow
                             key={`${connectorTypeLabel}-${instIdx}-${inst._key ?? inst.name ?? 'connector'}`}
@@ -504,7 +523,7 @@ export function AgentBuilderSidebar(props: {
                 </SidebarCategoryRow>
               ) : null}
 
-              {/* Collections group — drag the whole row to drop all KBs as one node */}
+              {/* Collections group: the whole row adds all collections as one node; during a search, the ones it shows */}
               {kbGroup && kbIndividuals !== null ? (
                 <SidebarCategoryRow
                   groupLabel={collectionsLabel}
@@ -512,7 +531,12 @@ export function AgentBuilderSidebar(props: {
                   itemCount={searching ? kbIndividuals.length : (catalogs?.knowledgeBases.total ?? kbIndividuals.length)}
                   isExpanded={isSectionOpen('knowledge-collections')}
                   onToggle={() => toggle('knowledge-collections')}
-                  dragType={paletteStructureLocked || collectionsNeedBinding ? undefined : 'kb-group'}
+                  {...groupDrag(
+                    'kb-group',
+                    kbIndividuals.map((tmpl) => prepareDragData(tmpl)),
+                    kbIndividuals.length === kbTemplates.length && !catalogs?.knowledgeBases.hasMore,
+                    paletteStructureLocked || collectionsNeedBinding
+                  )}
                 >
                   {kbIndividuals.length === 0 ? (
                     <Text size="1" style={{ color: 'var(--olive-11)', padding: '4px 8px' }}>

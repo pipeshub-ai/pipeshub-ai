@@ -88,11 +88,28 @@ class RecordingGraph:
     ) -> dict[str, Any] | None:
         return dict(self.doc) if key == self.doc["_key"] else None
 
-    async def update_node(self, key: str, _collection: str, updates: dict[str, Any], transaction: object = None) -> None:
+    async def update_node(self, key: str, _collection: str, updates: dict[str, Any], transaction: object = None) -> bool:
         if self.fail_writes:
             raise ConnectionError("graph down")
         self.flags.append(updates["isAuthenticated"])
         self.doc.update(updates)
+        return True  # as every store answers for a node it found
+
+    async def update_node_fields_if(
+        self, key: str, _collection: str, updates: dict[str, Any], conditions: Any, transaction: object = None,  # noqa: ANN401
+        *, unset: Any = (),  # noqa: ANN401
+    ) -> bool:
+        from app.services.graph_db.conditions import holds
+
+        if self.fail_writes:
+            raise ConnectionError("graph down")
+        if not all(holds(c, self.doc) for c in conditions):
+            return False
+        self.flags.append(updates["isAuthenticated"])
+        self.doc.update(updates)
+        for field in unset:
+            self.doc.pop(field, None)
+        return True
 
 
 class _Container:
@@ -327,3 +344,45 @@ async def test_two_callbacks_with_one_code_whose_exchange_is_refused_sign_out_on
     assert [b["success"] for b in bodies] == [False, False]
     assert world.graph.flags == [False]
     assert world.kv.saved()["credentials"] == OLD
+
+
+async def test_a_sign_in_clears_the_revoked_time_and_then_drops_the_connectors_caches(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hide-when-off connector whose credentials were revoked serves again once signed in: the caches keyed on it go,
+    after the cleared revoked time is written, never before (a read between would cache the old answer again)."""
+    _exchange(monkeypatch, _new_token)
+    world.graph.doc["credentialsRevokedAt"] = 5
+    seen: list[dict[str, Any]] = []
+
+    async def notify(connector_id: str, org_id: str | None = None) -> None:
+        seen.append({"args": (connector_id, org_id), "revoked": world.graph.doc.get("credentialsRevokedAt", "absent")})
+
+    monkeypatch.setattr(routes, "notify_connector_permissions_changed", notify)
+
+    assert (await world.callback())["success"] is True
+    assert seen == [{"args": (CONNECTOR_ID, "o1"), "revoked": None}]
+
+
+async def test_a_sign_in_removes_a_switch_off_notice_still_owed_in_the_same_write(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Switched off for the revoked sign-in this replaces, with its notice not yet sent: the owner signs in, so the notice that
+    it is off must never follow. Removed with the revoked time, in the one statement, and not left null."""
+    _exchange(monkeypatch, _new_token)
+    monkeypatch.setattr(routes, "notify_connector_permissions_changed", AsyncMock())
+    world.graph.doc.update({"credentialsRevokedAt": 5, "isAuthenticated": False, "switchOffNoticePendingAt": 6})
+
+    assert (await world.callback())["success"] is True
+    assert "switchOffNoticePendingAt" not in world.graph.doc
+    assert (world.graph.doc["isAuthenticated"], world.graph.doc.get("credentialsRevokedAt")) == (True, None)
+
+
+async def test_a_sign_in_whose_write_fails_drops_no_caches(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    _exchange(monkeypatch, _new_token)
+    world.graph.fail_writes = True
+    notify = AsyncMock()
+    monkeypatch.setattr(routes, "notify_connector_permissions_changed", notify)
+
+    assert (await world.callback())["error"] == "temporarily_unavailable"
+    notify.assert_not_awaited()

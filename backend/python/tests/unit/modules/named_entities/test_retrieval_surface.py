@@ -238,7 +238,7 @@ async def test_find_records_by_value_checks_only_in_scope_hits(tool_env):
     assert ok
     assert _listed(body) == ["r1"]
     assert access.batches[-1] == (["r-denied", "r1"], "u1", "org")
-    graph.get_accessible_virtual_record_ids.assert_not_called()
+    graph.get_accessible_virtual_record_copies.assert_not_called()
     query = graph.get_records_for_named_entities.await_args.args[2]
     assert (query.currency, query.amount_min) == ("USD", 10)
 
@@ -281,7 +281,7 @@ async def test_a_value_too_broad_for_one_page_is_listed_further_and_checked_for_
 
     assert ok and _listed(body) == ["r1"]
     assert graph.get_records_for_named_entities.await_args.kwargs == {"limit": values._SCAN_LIMIT}
-    graph.get_accessible_virtual_record_ids.assert_not_awaited()
+    graph.get_accessible_virtual_record_copies.assert_not_awaited()
 
 
 async def test_a_value_too_broad_to_list_is_counted_over_readable_records(tool_env):
@@ -289,20 +289,20 @@ async def test_a_value_too_broad_to_list_is_counted_over_readable_records(tool_e
     graph.get_records_for_named_entities = AsyncMock(side_effect=[
         _hits(truncated=True), _hits(truncated=True), _hits(("r1", "v1", "app-in-scope")),
     ])
-    graph.get_accessible_virtual_record_ids = AsyncMock(return_value={"v1": "r1", "v2": "r2"})
+    graph.get_accessible_virtual_record_copies = AsyncMock(return_value={"v1": ("r1",), "v2": ("r2",)})
     _access(graph, "r1")
 
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"])
 
     assert ok and _listed(body) == ["r1"]
-    assert graph.get_accessible_virtual_record_ids.await_args.args[2] == {"apps": ["app-in-scope"]}
+    assert graph.get_accessible_virtual_record_copies.await_args.args[2] == {"apps": ["app-in-scope"]}
     assert sorted(graph.get_records_for_named_entities.await_args.kwargs["within"]) == ["r1", "r2"]
 
 
 async def test_a_value_too_broad_among_readable_records_asks_for_a_narrower_filter(tool_env):
     graph = _tool_graph()
     graph.get_records_for_named_entities = AsyncMock(side_effect=[_hits(truncated=True)] * 3)
-    graph.get_accessible_virtual_record_ids = AsyncMock(return_value={"v1": "r1"})
+    graph.get_accessible_virtual_record_copies = AsyncMock(return_value={"v1": ("r1",)})
 
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"])
 
@@ -456,13 +456,13 @@ async def test_inside_a_selection_too_broad_is_counted_over_the_touched_apps_onl
     graph.get_records_for_named_entities = AsyncMock(side_effect=[
         _hits(truncated=True), _hits(truncated=True), _hits(("r1", "v1", "app-in-scope"), ("r2", "v2", "app-in-scope")),
     ])
-    graph.get_accessible_virtual_record_ids = AsyncMock(return_value={"v1": "r1", "v2": "r2"})
+    graph.get_accessible_virtual_record_copies = AsyncMock(return_value={"v1": ("r1",), "v2": ("r2",)})
     _gated(graph, "r1", "r2")
 
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"])
 
     assert ok and _listed(body) == ["r1"]
-    assert graph.get_accessible_virtual_record_ids.await_args.args[2] == {"apps": ["app-in-scope"]}
+    assert graph.get_accessible_virtual_record_copies.await_args.args[2] == {"apps": ["app-in-scope"]}
 
 
 async def test_nothing_inside_a_selection_says_only_the_selection_was_searched(tool_env: AsyncMock) -> None:

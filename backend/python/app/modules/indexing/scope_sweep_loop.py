@@ -1,6 +1,6 @@
 """The scope sweep, run by the indexing service (`app.services.vector_db.scope_sweep`).
 
-Off unless the scope fields are on (`ACL_SCOPE_FIELDS`, or a filter mode other than legacy): with them off nothing is started and nothing is read.
+Runs while the scope fields are on (`scope_fields_enabled`, on in every build): with them off nothing is started and nothing is read.
 This is what recovers a write whose process was killed and finishes the pending roots without an operator.
 
 Safe beside other replicas and other sweeps: a connector's rewrite and back-fill run under its lease (a second one finds it busy and moves on),
@@ -17,8 +17,12 @@ import random
 from typing import TYPE_CHECKING, Any
 
 from app.modules.indexing.vector_membership_backfill import _resolve_indexing_pipeline
-from app.services.permissions.mode import scope_fields_enabled
+from app.services.permissions.mode import (
+    graph_serves_scope_fields,
+    scope_fields_enabled,
+)
 from app.services.vector_db.scope_sweep import ScopeSweep, sweep_forever
+from app.utils.loop_share import LoopShare
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -29,6 +33,7 @@ ENV_SWEEP_INTERVAL = "ACL_SCOPE_SWEEP_INTERVAL_SECONDS"
 DEFAULT_INTERVAL_SECONDS = 300.0
 MIN_INTERVAL_SECONDS = 30.0
 STARTUP_DELAY_SECONDS = 60.0      # the stores and the scope generation are settled before the first round
+MAX_PAUSE_SECONDS = 5.0      # the longest the sweep holds back after one unit of work while records are waiting on the loop
 
 
 def sweep_interval(env: dict[str, str] | None = None) -> float:
@@ -51,6 +56,9 @@ async def run_scope_sweep_loop(
     if not scope_fields_enabled():
         return
     logger = app_container.logger()
+    if not graph_serves_scope_fields(graph_provider):
+        logger.info("scope_sweep.not_started", extra={"reason": "graph_store_has_no_stamp_graph"})
+        return
     interval = sweep_interval()
     await sleep(STARTUP_DELAY_SECONDS * random.random())
 
@@ -64,7 +72,8 @@ async def run_scope_sweep_loop(
                 pipeline = await _resolve_indexing_pipeline(app_container)
                 if pipeline is None:
                     raise RuntimeError("the indexing pipeline is not available yet")
-                self.sweep = ScopeSweep(graph_provider, pipeline.vector_db_service, pipeline.collection_locator, logger=logger)
+                self.sweep = ScopeSweep(graph_provider, pipeline.vector_db_service, pipeline.collection_locator, logger=logger,
+                                        pacer=LoopShare(max_pause_seconds=MAX_PAUSE_SECONDS))
             return await self.sweep.run_once(org, connectors)
 
     async def jittered(seconds: float) -> None:

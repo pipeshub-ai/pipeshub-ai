@@ -13,11 +13,15 @@ from __future__ import annotations
 
 import ast
 import functools
+import inspect
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 USER_ID = "ext-user-1"
 ORG_B = "org-b"
@@ -453,6 +457,7 @@ class _UsersByOrg:
     def __init__(self, *orgs: str) -> None:
         self.orgs = orgs or (ORG_B,)
         self.asked: list[str | None] = []
+        self.transactions: list[str | None] = []
 
     def doc(self, org: str) -> dict:
         return {"_key": f"key-{org}", "userId": USER_ID, "orgId": org, "email": f"{org}@test.com"}
@@ -461,6 +466,7 @@ class _UsersByOrg:
         self, user_id: str = "", *, raise_on_error: bool = False, org_id: str | None = None, transaction: str | None = None
     ) -> dict | None:
         self.asked.append(org_id)
+        self.transactions.append(transaction)
         if user_id != USER_ID:
             return None
         org = self.orgs[0] if org_id is None else org_id
@@ -609,6 +615,40 @@ class TestConnectorsReadTheirCreatorInTheirOwnOrg:
         assert user.get("_key") == key
 
 
+    @pytest.mark.parametrize(("org_id", "key"), [(ORG_B, f"key-{ORG_B}"), (ORG_A, None)])
+    async def test_the_linked_source_account_is_read_through_the_authenticator_in_the_processors_org(self, org_id, key) -> None:
+        from contextlib import asynccontextmanager
+
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+
+        users = _UsersByOrg(ORG_B)
+        tx = MagicMock(
+            get_app_by_id=AsyncMock(return_value=MagicMock(authenticated_by=USER_ID)),
+            get_user_by_user_id=users,
+            get_edges_from_node=AsyncMock(return_value=[{"connectorId": "conn-1", "_to": "users/acct-1"}]),
+            get_edge=AsyncMock(return_value={"sourceUserId": "src-1"}),
+        )
+
+        @asynccontextmanager
+        async def transaction() -> AsyncIterator[MagicMock]:
+            yield tx
+
+        processor = DataSourceEntitiesProcessor.__new__(DataSourceEntitiesProcessor)
+        processor.org_id = org_id
+        processor.data_store_provider = MagicMock(transaction=transaction)
+        linked = await processor.get_linked_source_user_id("conn-1", None)
+        assert users.asked == [org_id]  # never an unscoped read, which could return another org's user
+        if key:
+            assert linked == "src-1"
+            tx.get_edges_from_node.assert_awaited_once()
+            assert tx.get_edges_from_node.await_args.args[0] == f"users/{key}"
+        else:
+            assert linked is None
+            tx.get_edges_from_node.assert_not_awaited()
+
+
 def _provider(store: str) -> object:
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -666,6 +706,20 @@ class TestStoresReadTheUserInTheOrgTheyServe:
             creator = await provider.get_app_creator_user("conn-1")
         assert creator is not None
         assert users.asked == [None]   # the bound org (``_mine``), never the empty one
+
+    async def test_an_apps_creator_is_read_on_the_callers_transaction_on_postgres(self) -> None:
+        provider = _provider("postgres")
+        provider.get_document = AsyncMock(return_value={"_key": "conn-1", "createdBy": USER_ID, "orgId": ORG_B})
+        provider.get_user_by_user_id = users = _UsersByOrg(ORG_B)
+        with _bound(ORG_B):
+            creator = await provider.get_app_creator_user("conn-1", transaction="txn-1")
+        assert creator is not None
+        assert users.transactions == ["txn-1"]
+
+    def test_the_user_store_fake_takes_what_the_real_lookup_takes(self) -> None:
+        # @_soft answers a TypeError from a fake that lags the real signature as "no user", so the tests above would pass or fail on it.
+        real = inspect.signature(_provider("postgres").get_user_by_user_id).parameters
+        assert list(inspect.signature(_UsersByOrg()).parameters) == list(real)
 
     @pytest.mark.parametrize(("bound_org", "unknown_user"), [(ORG_B, False), (ORG_A, True)])
     async def test_a_knowledge_base_writer_is_read_in_the_bound_org(self, bound_org, unknown_user) -> None:

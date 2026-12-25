@@ -32,7 +32,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections import OrderedDict
 from enum import Enum
 from logging import Logger
 from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar
@@ -85,8 +84,10 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
     resource_bytes,
 )
 from app.agents.agent_loop.skills.bundle_source import (
+    CHECKED_BUNDLES,
     SKILL_READER_IDENTITY,
     GraphSkillSource,
+    keep_bundle,
     manifest_digest,
 )
 from app.agents.agent_loop.skills.graph_store import (
@@ -116,7 +117,11 @@ from app.api.middlewares.caller_role import fetch_caller_role
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import OAuthScopes
 from app.core.org_context import bound_org_id, current_org_id, org_of
-from app.harness.supply_chain.skills import SkillTrust, with_imported_source
+from app.harness.supply_chain.skills import (
+    SkillTrust,
+    SkillUntrusted,
+    with_imported_source,
+)
 from app.services.featureflag.platform_settings import is_skills_enabled
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.skills.binary_resources import CheckedFile, check_file, too_large
@@ -137,7 +142,7 @@ from app.utils.error_class import error_text
 from app.utils.user_lookup import get_document_or_503, get_user_or_503, is_live_identity
 from app.utils.user_messages import DATABASE_UNREACHABLE
 from harness_core.logs import HarnessLog
-from harness_core.skills import SkillRef
+from harness_core.skills import SkillBundleUnavailable, SkillRef
 from harness_core.supply_chain.skill_scan import scan_skill
 
 if TYPE_CHECKING:
@@ -969,14 +974,11 @@ async def _review_standings(request: Request, ctx: dict[str, Any], names: list[s
     return out
 
 
-# A digest names exactly the bytes of a bundle, so a cached bundle never goes stale: the review itself is still
-# decided on every listing, only the download is saved.
-_LISTED_BUNDLES: OrderedDict[str, dict[str, bytes]] = OrderedDict()
-_LISTED_BUNDLES_MAX_BYTES = 32 * 1024 * 1024
+_LISTED_BUNDLES = CHECKED_BUNDLES
 _REVIEW_READS = 8
 
 
-async def _listed_bundle(graph: IGraphDBProvider, org_id: str, name: str) -> tuple[str | None, dict[str, bytes]]:
+async def _listed_bundle(graph: IGraphDBProvider, org_id: str, name: str) -> tuple[str | None, Mapping[str, bytes]]:
     """`_current_bundle`, with the files of a digest already read taken from memory: the digest comes from the
     stored metadata, and only bundles whose files were read and hashed to that digest are kept."""
     digest = await GraphSkillSource(graph).content_digest(org_id, SkillRef(name=name, version=None))
@@ -984,11 +986,7 @@ async def _listed_bundle(graph: IGraphDBProvider, org_id: str, name: str) -> tup
         _LISTED_BUNDLES.move_to_end(digest)
         return digest, files
     digest, files = await _current_bundle(graph, org_id, name)
-    size = sum(len(data) for data in files.values())
-    if digest is not None and size <= _LISTED_BUNDLES_MAX_BYTES:
-        _LISTED_BUNDLES[digest] = files
-        while sum(len(d) for f in _LISTED_BUNDLES.values() for d in f.values()) > _LISTED_BUNDLES_MAX_BYTES:
-            _LISTED_BUNDLES.popitem(last=False)
+    keep_bundle(_LISTED_BUNDLES, digest, files)
     return digest, files
 
 
@@ -1066,7 +1064,23 @@ async def expand_command(request: Request, name: str, payload: ExpandRequest) ->
         ) from e
     # The digest a skill pin names (SKP1): the run's command is the content it was admitted with, which
     # `PinnedSkills` resolves from history whatever the command became since (D4).
-    digest = await GraphSkillSource(ctx["graph_provider"]).content_digest(current_org_id(), SkillRef(name, m.version))
+    try:
+        digest = await GraphSkillSource(ctx["graph_provider"]).trusted_digest(
+            current_org_id(), SkillRef(name, m.version), SkillTrust(request.app.container.config_service())
+        )
+    except SkillUntrusted as e:
+        if e.undecided:
+            raise HTTPException(status_code=503, detail="This command can't be checked right now. Try again shortly.") from e
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "command_not_approved",
+                "message": "This command can't be used: the safety check held it back. Its owner can see why on the Skills page.",
+                "names": [],
+            },
+        ) from e
+    except SkillBundleUnavailable:
+        digest = None
     if digest is None:
         raise HTTPException(status_code=503, detail="This command cannot be pinned right now.")
     sharing = await ctx["store"].sharing(name)

@@ -338,6 +338,24 @@ async def test_a_record_filed_under_a_group_its_hierarchy_never_passes_is_not_co
     assert got["ok"].fields.stamp is Stamp.CONTAINER
 
 
+async def test_a_deleted_record_is_skipped_and_a_point_of_deleted_records_only_gets_the_stale_marker() -> None:
+    """The graph reads that feed the projector leave deleted records out; this pins the projector's own refusal, should one reach it."""
+    from .model import Node, Parent, WorldBuilder
+
+    b = WorldBuilder()
+    b.principal("x")
+    b.node(Node("app", "app", app_type="SLACK"))
+    b.node(Node("g", "group", connector="app", rule="OPEN", parents=(Parent("app"),), inherits=("app",), belongs=("app",)))
+    b.node(Node("live", "record", connector="app", rule="OPEN", parents=(Parent("g"),), inherits=("g",), belongs=("g",)))
+    b.node(Node("gone", "record", connector="app", rule="OPEN", parents=(Parent("g"),), inherits=("g",), belongs=("g",), deleted=True))
+    world = b.build()
+    got = await project(world)
+    assert got["gone"].skipped and got["live"].fields.stamp is Stamp.CONTAINER
+    points = await ScopeProjector(stamp_graph(world)).project_virtual_records(ORG, {"only": {"gone": "app"}, "both": {"gone": "app", "live": "app"}})
+    assert points["only"][0] == ScopeFields.stale()
+    assert points["both"][0] == got["live"].fields
+
+
 async def test_a_record_of_an_open_app_is_container_only_with_the_edge_to_the_app() -> None:
     from .model import Node, WorldBuilder
 
@@ -467,7 +485,14 @@ async def test_a_stamp_graph_that_leaves_the_app_out_of_nodes_gets_the_record_re
     async def without_apps(org_id: str, ids: frozenset[str]) -> dict:
         return {i: n for i, n in (await real_nodes(org_id, ids)).items() if n.kind != "app"}
 
+    real_step = graph.closure_step
+
+    async def step_without_apps(org_id: str, ids: frozenset[str]) -> tuple[dict, dict]:
+        found, apps = await real_step(org_id, ids)
+        return {i: n for i, n in found.items() if n.kind != "app"}, apps
+
     graph.nodes = without_apps  # type: ignore[method-assign]
+    graph.closure_step = step_without_apps  # type: ignore[method-assign]
     cut = await ScopeProjector(graph).project(ORG, app, recs)
     refused = {r for r, p in cut.items() if p.refused}
     assert refused and refused == {r for r in recs if r.startswith("reply:")}  # the records that reach the app through a parent

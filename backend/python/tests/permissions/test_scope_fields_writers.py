@@ -11,8 +11,7 @@ from langchain_core.documents import Document
 
 from app.core import org_context as oc
 from app.services.permissions.mode import (
-    ENV_ACL_FILTER_MODE,
-    ENV_SCOPE_FIELDS,
+    SCOPE_FIELDS_ON,
     scope_fields_enabled,
 )
 from app.services.permissions.projector import ScopeProjector
@@ -56,7 +55,7 @@ async def sync_all(loaded, vdb) -> None:
 
 @pytest.fixture
 def flag_on(monkeypatch) -> Iterator[None]:
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     with oc.for_org(ORG, job="scope-fields-test"):
         yield
 
@@ -67,16 +66,14 @@ def in_org() -> Iterator[None]:
         yield
 
 
-def test_scope_fields_are_off_unless_asked_for() -> None:
-    assert not scope_fields_enabled({})
-    assert not scope_fields_enabled({ENV_ACL_FILTER_MODE: "off"})
-    assert scope_fields_enabled({ENV_SCOPE_FIELDS: "1"})
-    assert scope_fields_enabled({ENV_ACL_FILTER_MODE: "shadow"})  # a filter that reads the fields needs them written
-    assert not scope_fields_enabled({ENV_SCOPE_FIELDS: "maybe"})
+def test_scope_fields_are_on_by_default_whatever_the_environment_says(monkeypatch) -> None:
+    for name in ("ACL_SCOPE_FIELDS", "ACL_FILTER_MODE"):
+        monkeypatch.setenv(name, "off")
+    assert SCOPE_FIELDS_ON is True and scope_fields_enabled()
 
 
 async def test_with_the_flag_off_no_scope_key_is_written_and_the_graph_is_not_asked(monkeypatch, in_org) -> None:
-    monkeypatch.delenv(ENV_SCOPE_FIELDS, raising=False)
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     vdb = InMemoryVectorDB()
     loaded = await load(vdb, COLL, {"w": CASES["stamped:SLK-C-01"]})
 
@@ -162,7 +159,7 @@ async def test_one_writer_path_builds_the_fields(flag_on) -> None:
 
 
 async def test_with_no_org_bound_the_sync_fails_closed_but_still_invalidates_the_stamp_and_reads_no_graph(monkeypatch) -> None:
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     vdb = InMemoryVectorDB()
     loaded = await load(vdb, COLL, {"w": CASES["stamped:SLK-C-01"]})
     loaded.graph.stamps.failure = AssertionError("no graph read without an org")
@@ -174,7 +171,7 @@ async def test_with_no_org_bound_the_sync_fails_closed_but_still_invalidates_the
 
 async def test_the_org_less_invalidation_reaches_only_this_records_points_in_each_owning_org(monkeypatch) -> None:
     other_org = "cd" * 12
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     vdb = InMemoryVectorDB()
     loaded = await load(vdb, COLL, {"w": CASES["stamped:SLK-C-01"], "x": CASES["stamped:SLK-C-01"]})
     mine, neighbour = sorted(loaded.records)[:2]
@@ -206,7 +203,7 @@ async def test_the_write_touches_only_the_points_of_the_bound_org(flag_on) -> No
 async def test_with_the_flag_off_a_purge_and_new_points_carry_no_scope_key_and_the_graph_is_not_asked(monkeypatch, in_org) -> None:
     from app.modules.transformers.vectorstore import VectorStore
 
-    monkeypatch.delenv(ENV_SCOPE_FIELDS, raising=False)
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     vdb = InMemoryVectorDB()
     loaded = await load(vdb, COLL, {"w": CASES["stamped:SLK-C-01"]})
     v = next(iter(loaded.records))
@@ -235,20 +232,20 @@ async def test_a_stamp_from_before_the_latest_enable_is_never_trusted(monkeypatc
     vdb = InMemoryVectorDB()
     loaded = await load(vdb, COLL, {"w": CASES["stamped:SLK-C-01"]})
     v = next(iter(loaded.records))
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     monkeypatch.setenv(ENV_SCOPE_GENERATION, "1")
     with oc.for_org(ORG, job="scope-fields-test"):
         await sync_all(loaded, vdb)
     first = await _stamp_state(vdb, loaded, v)
     assert first.trusted and first.generation == 1
-    monkeypatch.delenv(ENV_SCOPE_FIELDS)  # off: a membership write leaves the scope keys alone, however the graph changed
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)  # off: a membership write leaves the scope keys alone, however the graph changed
     for rid in loaded.records[v]:
         n = loaded.graph.stamps.node_map[rid]
         loaded.graph.stamps.node_map = {**loaded.graph.stamps.node_map, rid: replace(n, rule="RESTRICTED", granted=True)}
     with oc.for_org(ORG, job="scope-fields-test"):
         await sync_all(loaded, vdb)
     assert await _stamp_state(vdb, loaded, v) == first
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     monkeypatch.setenv(ENV_SCOPE_GENERATION, "2")  # the operator raises the generation when switching on again
     assert not (await _stamp_state(vdb, loaded, v)).trusted
     with oc.for_org(ORG, job="scope-fields-test"):
@@ -275,7 +272,7 @@ async def test_one_projector_reads_an_apps_facts_once_however_many_points_it_pro
     projector = ScopeProjector(graph)
     for r in recs:
         await projector.project(ORG, app, [r])
-    assert len(recs) > 3 and graph.app_reads == 1
+    assert len(recs) > 3 and graph.app_reads == 0      # the app's facts come with its records' rows, once per projector, never read per record
 
 
 async def test_a_point_whose_records_are_all_skipped_gets_the_stale_marker_not_a_current_legacy_stamp() -> None:
@@ -349,7 +346,7 @@ async def test_the_summary_point_gets_the_same_stamp_as_its_siblings(flag_on) ->
 async def test_the_summary_point_takes_the_org_its_caller_names_when_none_is_bound(monkeypatch) -> None:
     from app.modules.transformers.vectorstore import VectorStore
 
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     vdb = InMemoryVectorDB()
     with oc.for_org(ORG, job="scope-fields-test"):
         loaded = await load(vdb, COLL, {"w": CASES["stamped:SLK-C-01"]})
@@ -372,7 +369,7 @@ async def test_the_stale_marker_is_written_even_when_no_org_is_bound(monkeypatch
     the write would leave an older stamp on points the failed resync could not recompute."""
     from app.services.vector_db.membership import mark_scope_stale
 
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     vdb = InMemoryVectorDB()
     with oc.for_org(ORG, job="scope-fields-test"):
         loaded = await load(vdb, COLL, {"w": CASES["stamped:SLK-C-01"]})
@@ -410,7 +407,7 @@ async def _summary_store(vdb, loaded, on_write) -> object:
 async def test_a_membership_change_while_the_summary_is_embedded_does_not_leave_a_trusted_stale_stamp(monkeypatch) -> None:
     """The interleaving, without a sleep: the stamp is read, the graph changes (in the writer standing in for the embedding), then the
     point lands with the stamp that was read. The summary is resynced after the write, so what it carries is what the graph says now."""
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     vdb = InMemoryVectorDB()
     with oc.for_org(ORG, job="scope-fields-test"):
         loaded = await load(vdb, COLL, {"w": CASES["stamped:SLK-C-01"]})
@@ -438,7 +435,7 @@ async def test_a_membership_change_while_the_summary_is_embedded_does_not_leave_
 
 
 async def test_the_summary_is_stamped_under_enforced_org_context_with_none_bound_by_the_caller(monkeypatch) -> None:
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
     vdb = InMemoryVectorDB()
     with oc.for_org(ORG, job="scope-fields-test"):
@@ -458,7 +455,7 @@ async def test_the_summary_is_stamped_under_enforced_org_context_with_none_bound
 async def test_a_record_that_cannot_be_read_leaves_the_membership_alone_and_the_stamp_untrusted(monkeypatch) -> None:
     """A virtual record shared by two records, one of which the graph does not return: the arrays that would come out are partial, so
     neither they nor a stamp from them are written."""
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     vdb = InMemoryVectorDB()
     with oc.for_org(ORG, job="scope-fields-test"):
         loaded = await load(vdb, COLL, {"w": CASES["stamped:SLK-C-01"]})
@@ -485,7 +482,7 @@ async def test_a_record_that_cannot_be_read_leaves_the_membership_alone_and_the_
 
 
 async def test_a_failed_group_edge_read_raises_and_writes_no_membership(monkeypatch) -> None:
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     vdb = InMemoryVectorDB()
     with oc.for_org(ORG, job="scope-fields-test"):
         loaded = await load(vdb, COLL, {"w": CASES["stamped:SLK-C-01"]})
@@ -503,3 +500,51 @@ async def test_a_failed_group_edge_read_raises_and_writes_no_membership(monkeypa
         with pytest.raises(RuntimeError):
             await sync_vector_membership(vdb, loaded.locator, loaded.graph, v, log)
     assert (await vdb.retrieve_points(COLL, [pid]))[0].payload == before
+
+
+async def test_a_page_projects_only_complete_states_and_stales_the_rest() -> None:
+    """`scope_fields_for_states` itself refuses a state the graph read only in part (a record document missing): its records would project
+    as if the missing one were not there. It stales that point and never asks the graph about it."""
+    from app.services.vector_db.membership import (
+        VirtualRecordState,
+        scope_fields_for_states,
+    )
+
+    from .stamp_world import stamp_graph
+
+    world = CASES["stamped:SLK-C-01"]
+    graph = stamp_graph(world)
+    recs = [{"_key": n.id, "connectorId": n.connector} for n in world.nodes if n.kind == "record" and n.connector]
+    asked: list[frozenset[str]] = []
+    step = graph.closure_step
+
+    async def spy(org_id: str, ids: frozenset[str]):  # noqa: ANN202
+        asked.append(ids)
+        return await step(org_id, ids)
+
+    graph.closure_step = spy      # type: ignore[method-assign]
+
+    class Provider:
+        def permission_stamp_graph(self):  # noqa: ANN202
+            return graph
+
+    whole = VirtualRecordState([recs[0]["connectorId"]], [], recs[:1])
+    part = VirtualRecordState([recs[1]["connectorId"]], [], recs[1:2], complete=False)
+    out = await scope_fields_for_states(Provider(), {"whole": whole, "part": part}, ORG)  # type: ignore[arg-type]
+    assert out["part"] == STALE_SCOPE and out["whole"].trusted
+    assert recs[1]["_key"] not in set().union(*asked)
+
+
+async def test_with_a_scope_org_other_than_the_filter_org_the_stamp_never_rides_the_membership_write(flag_on, monkeypatch) -> None:
+    """The stamp is computed for the org `scope_org_id` names; the membership write filters by `org_for_filter`. When the two differ the stamp
+    goes in its own write under its own org, so the membership write never puts one organisation's stamp on another's points."""
+    from app.services.vector_db import membership
+
+    vdb = InMemoryVectorDB()
+    loaded = await load(vdb, COLL, {"w": CASES["stamped:SLK-C-01"]})
+    await sync_all(loaded, vdb)
+    before = {v: await _stamp_state(vdb, loaded, v) for v in loaded.records}
+    assert all(f is not None and f.trusted for f in before.values())
+    monkeypatch.setattr(membership, "scope_org_id", lambda: "cd" * 12)
+    await sync_all(loaded, vdb)
+    assert {v: await _stamp_state(vdb, loaded, v) for v in loaded.records} == before

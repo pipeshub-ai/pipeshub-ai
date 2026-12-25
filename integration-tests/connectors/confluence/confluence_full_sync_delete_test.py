@@ -1,8 +1,8 @@
 """A full sync deletes the records of content that is gone from the source, instead of only unlinking them.
 
 A page trashed and then purged between two syncs never shows up as a change: Confluence lists neither. The next full
-sync no longer sees it, and with ``dataRetention.fullSyncDelete`` live its record goes from the graph with the rest of
-it, while the pages still at the source stay. Runs against the Confluence simulator, in a space of its own.
+sync no longer sees it, and with ``dataRetention.fullSyncDelete`` live its record goes to the trash, for the purge to
+remove, while the pages still at the source stay. Runs against the Confluence simulator, in a space of its own.
 """
 
 from __future__ import annotations
@@ -12,8 +12,6 @@ import os
 import uuid
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
-from typing import Any
-
 import pytest
 import pytest_asyncio
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
@@ -23,12 +21,11 @@ from connectors.confluence.constants import connector_base_url
 from helper.data_retention import retention_changed
 from helper.graph_provider import GraphProviderProtocol
 from helper.graph_provider_utils import wait_for_sync_completion
+from helper.source_removal import assert_in_trash
 
 logger = logging.getLogger("confluence-full-sync-delete")
 
 pytestmark = [pytest.mark.integration, pytest.mark.confluence, pytest.mark.asyncio(loop_scope="session")]
-
-RECORDS = "records"
 
 
 @dataclass
@@ -99,9 +96,9 @@ async def test_full_sync_deletes_a_page_purged_at_the_source(
         await sim.run_sync(pipeshub_client, graph_provider, space.connector_id, full=True)
 
         async def gone() -> bool:
-            return await graph_provider.get_document(purged_id, RECORDS) is None
+            return await graph_provider.get_record_by_external_id(space.connector_id, page_id) is None
         await sim.poll(gone, f"the record {purged_id} of the purged page to be deleted by the full sync")
+        await assert_in_trash(graph_provider, purged_id, f"the purged page {page_id}")
 
-    kept: Any = await graph_provider.get_document(kept_id, RECORDS)
-    assert kept is not None, f"the full sync deleted {kept_id}, a page still at the source"
-    assert await graph_provider.get_record_by_external_id(space.connector_id, space.pages["kept"]) is not None
+    kept = await graph_provider.get_record_by_external_id(space.connector_id, space.pages["kept"])
+    assert kept is not None and str(kept.id) == kept_id, f"the full sync deleted {kept_id}, a page still at the source"

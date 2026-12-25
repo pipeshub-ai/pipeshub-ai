@@ -227,6 +227,17 @@ def _now_ms() -> int:
     return get_epoch_timestamp_in_ms()
 
 
+def _repairs(gp: MagicMock) -> list:
+    """The fenced writes that repaired (wrote a status), not the stop marker (``SYNC_STOP_REQUESTED_FOR``)."""
+    return [c for c in gp.update_node_fields_if_match.await_args_list if "status" in c.args[2]]
+
+
+def _stop_marks(gp: MagicMock) -> list:
+    from app.connectors.core.sync.sync_runner import SYNC_STOP_REQUESTED_FOR
+
+    return [c for c in gp.update_node_fields_if_match.await_args_list if SYNC_STOP_REQUESTED_FOR in c.args[2]]
+
+
 class TestAnotherAppReplicaMayBeRunningIt:
     """Two pods with one worker each: the sync may be running in the other pod, which this one cannot see or stop."""
 
@@ -249,7 +260,9 @@ class TestAnotherAppReplicaMayBeRunningIt:
         assert "another worker may be running this sync" in body["message"]
         assert "marked failed automatically within 5 minutes after it has shown no progress for 30 minutes" in body["message"]
         dispatcher.request_stop.assert_awaited()  # the stop still went out through the usual path
-        gp.update_node_fields_if_match.assert_not_awaited()
+        assert _repairs(gp) == []
+        [mark] = _stop_marks(gp)   # recorded on that very run, so its later repair leaves it stopped
+        assert mark.args[3] == {ConnectorStateKeys.LAST_SYNC_STARTED_AT: 1000, "status": AppStatus.SYNCING.value}
         assert not [c for c in gp.batch_upsert_nodes.await_args_list if c.args and c.args[0]]
 
     @pytest.mark.asyncio
@@ -282,9 +295,65 @@ class TestAnotherAppReplicaMayBeRunningIt:
         gp = _graph(self._doc(heartbeat_age_ms=31 * 60_000))
         gp.update_node_fields_if_match = AsyncMock(return_value=False)
         body, _, _ = await _call(gp)
-        gp.update_node_fields_if_match.assert_awaited_once()  # the repair was tried, and refused
+        assert len(_repairs(gp)) == 1  # the repair was tried, and refused
         assert body["status"] == AppStatus.SYNCING.value
         assert "another worker may be running this sync" in body["message"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("max_pods", ["", "2"])
+    async def test_a_run_this_pods_previous_process_started_is_marked_failed_at_once(self, max_pods: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        """One worker in this pod, and it is not running the sync: the process that started it in this pod is gone. Also for a
+        one-pod release, which counts a rollout's surge pod."""
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD, this_pod
+
+        monkeypatch.setenv("PIPESHUB_APP_MAX_PODS", max_pods)
+        if max_pods:
+            monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", "1")
+        doc = {**self._doc(heartbeat_age_ms=60_000), SYNC_RUN_POD: this_pod()}
+        gp = _graph(doc)
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
+        body, _, _ = await _call(gp)
+        assert body["status"] == AppStatus.IDLE.value
+        assert "had stopped" in body["message"]
+        assert gp.update_node_fields_if_match.await_args.args[3][ConnectorStateKeys.LAST_SYNC_STARTED_AT] == 1000
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra", [{"status": AppStatus.QUEUED.value}, {"status": AppStatus.IDLE.value, "isLocked": True}])
+    async def test_a_connector_whose_last_run_here_ended_keeps_its_outcome(self, extra: dict) -> None:
+        """The pod of the last run stays on the row after it: a queued or locked connector is not that run left behind."""
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD, this_pod
+
+        gp = _graph({**self._doc(heartbeat_age_ms=60_000), SYNC_RUN_POD: this_pod(), ConnectorStateKeys.LAST_SYNC_OUTCOME: "success", **extra})
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
+        body, _, _ = await _call(gp)
+        gp.update_node_fields_if_match.assert_not_awaited()
+        assert "had stopped" not in body["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_run_another_pod_started_with_a_recent_heartbeat_is_left_running(self) -> None:
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD
+
+        gp = _graph({**self._doc(heartbeat_age_ms=60_000), SYNC_RUN_POD: "app-other-pod"})
+        body, _, _ = await _call(gp)
+        assert body["status"] == AppStatus.SYNCING.value
+        assert _repairs(gp) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("replicas", "repaired"), [("1", True), ("2", False)])
+    async def test_a_replaced_pods_run_on_a_one_pod_release_is_repaired_after_five_minutes(
+        self, replicas: str, repaired: bool, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """One pod (and its surge pod): a run the old pod recorded with no heartbeat for five minutes is that pod's, and it is
+        gone. With several replicas another live pod may be running it, so it waits for the stale window."""
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD
+
+        monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", replicas)
+        monkeypatch.setenv("PIPESHUB_APP_MAX_PODS", "2")
+        gp = _graph({**self._doc(heartbeat_age_ms=6 * 60_000), SYNC_RUN_POD: "app-old-pod"})
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
+        body, _, _ = await _call(gp)
+        assert (body["status"] == AppStatus.IDLE.value) is repaired
+        assert len(_repairs(gp)) == (1 if repaired else 0)
 
     @pytest.mark.asyncio
     async def test_a_stale_full_sync_stopped_owes_a_full_sync_but_asks_for_no_resync(self) -> None:

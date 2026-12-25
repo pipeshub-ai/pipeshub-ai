@@ -67,6 +67,10 @@ class ZoomParticipant(BaseModel):
 
     name: str = ""
     user_email: str = ""
+    # "If the participant joins the meeting by logging into Zoom, this value is the `id` value in the Get a user API
+    # response ... without logging into Zoom, this returns an empty string value."
+    # (https://developers.zoom.us/docs/api/meetings/, GET /report/meetings/{meetingId}/participants)
+    participant_user_id: str = ""
     duration: int = 0
     join_time: str = ""
     leave_time: str = ""
