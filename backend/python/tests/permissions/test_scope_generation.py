@@ -14,6 +14,7 @@ from app.services.permissions import mode
 from app.services.permissions.generation import (
     ENABLED_KEY,
     SERVING_DIR,
+    SERVING_OFF_AT_KEY,
     current_generation,
 )
 from app.services.permissions.generation import (
@@ -153,7 +154,9 @@ async def test_a_crash_between_the_serving_record_and_its_generation_is_finished
     assert await init_scope_generation(another_process(a), log, SERVING) == 2
 
 
-async def test_one_warning_only_when_the_same_start_turned_the_fields_on_and_created_the_serving_record(caplog: pytest.LogCaptureFixture) -> None:
+async def test_a_warning_from_each_start_that_turned_the_fields_on_with_the_default_scopes_and_none_later(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """Image and default changed in one upgrade: the pass after it may predate the rollout's end, which no generation can cover."""
     from app import platform_events
 
@@ -163,15 +166,115 @@ async def test_one_warning_only_when_the_same_start_turned_the_fields_on_and_cre
         a = config_service()
         procs = [a, *(another_process(a) for _ in range(3))]
         await asyncio.gather(*(init_scope_generation(p, log, SERVING) for p in procs))      # one upgrade did both
-        assert seen == ["permission.serving.switched_on_with_fields"]
+        assert seen and set(seen) == {"permission.serving.switched_on_with_fields"}
+        warned = len(seen)
         b = config_service()
         await init_scope_generation(b, log, ON)
         await init_scope_generation(another_process(b), log, SERVING)                        # the default switched in a later upgrade
         await init_scope_generation(another_process(b), log, {**SERVING})                    # a later start
+        assert len(seen) == warned
+    finally:
+        unsubscribe()
+    assert {r.getMessage() for r in caplog.records if r.levelname == "WARNING"} == {"scope_generation.serving_on_with_fields"}
+
+
+async def test_the_start_that_turned_the_fields_on_warns_when_another_process_created_the_serving_record() -> None:
+    """A turns the fields on; B, starting while A is between that and its serving step, creates the serving record. A did both in one start
+    and warns, whoever created the record."""
+    from app import platform_events
+
+    seen: list[str] = []
+    unsubscribe = platform_events.on("permission.serving.switched_on_with_fields", lambda name, payload: seen.append(name))
+    a = config_service()
+    b = another_process(a)
+    at_gate, release = asyncio.Event(), asyncio.Event()
+    real_list = a.list_keys_in_directory
+
+    async def gated(directory: str, *args: object, **kwargs: object) -> object:
+        if directory == SERVING_DIR and not release.is_set():
+            at_gate.set()
+            await release.wait()
+        return await real_list(directory, *args, **kwargs)  # type: ignore[arg-type]
+
+    a.list_keys_in_directory = gated  # type: ignore[method-assign]
+    try:
+        first = asyncio.create_task(init_scope_generation(a, log, SERVING))
+        await asyncio.wait_for(at_gate.wait(), 5)
+        await init_scope_generation(b, log, SERVING)
+        assert await b.list_keys_in_directory(SERVING_DIR) == [f"{SERVING_DIR}1"]
+        release.set()
+        await first
+        assert seen
+    finally:
+        release.set()
+        unsubscribe()
+
+
+async def test_a_start_that_stops_between_the_serving_record_and_its_warning_leaves_the_warning_to_the_next_start() -> None:
+    from app import platform_events
+
+    seen: list[str] = []
+    unsubscribe = platform_events.on("permission.serving.switched_on_with_fields", lambda name, payload: seen.append(name))
+    a = config_service()
+    real_get = a.get_config
+
+    async def stops_after_the_record(key: str, *args: object, **kwargs: object) -> object:
+        if key == f"{SERVING_DIR}1":
+            raise RuntimeError("process stopped")
+        return await real_get(key, *args, **kwargs)  # type: ignore[arg-type]
+
+    a.get_config = stops_after_the_record  # type: ignore[method-assign]
+    try:
+        assert await init_scope_generation(a, log, SERVING) == UNAVAILABLE_GENERATION
+        assert await another_process(a).list_keys_in_directory(SERVING_DIR) == [f"{SERVING_DIR}1"] and not seen
+        assert await init_scope_generation(another_process(a), log, SERVING) == 2
         assert seen == ["permission.serving.switched_on_with_fields"]
     finally:
         unsubscribe()
-    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == ["scope_generation.serving_on_with_fields"]
+
+
+async def test_a_second_switch_off_is_recorded_and_the_start_that_records_it_keeps_a_usable_generation() -> None:
+    """The switch-off record already exists from the first cycle; replacing it must not fail the start (a failed start runs with
+    `UNAVAILABLE_GENERATION`, so none of its stamps is ever trusted)."""
+    a = config_service()
+    assert await init_scope_generation(a, log, ON) == 1
+    assert await init_scope_generation(another_process(a), log, SERVING) == 2
+    assert await init_scope_generation(another_process(a), log, ON) == 2
+    assert await init_scope_generation(another_process(a), log, SERVING) == 3
+    assert await init_scope_generation(another_process(a), log, ON) == 3
+    assert (await a.get_config(SERVING_OFF_AT_KEY, use_cache=False))["cycle"] == 2
+    assert await init_scope_generation(another_process(a), log, SERVING) == 4
+
+
+async def test_a_slow_start_with_the_default_off_cannot_lower_a_newer_switch_off_record() -> None:
+    """A legacy start lists the cycles, then stalls; meanwhile the default goes on and off again and cycle 2's switch-off is recorded. A's write
+    must not put back cycle 1, or the next `scopes` start would reuse cycle 2 instead of opening cycle 3."""
+    a = config_service()
+    assert await init_scope_generation(a, log, ON) == 1
+    assert await init_scope_generation(another_process(a), log, SERVING) == 2       # cycle 1
+    slow = another_process(a)
+    at_gate, release = asyncio.Event(), asyncio.Event()
+    real_get = slow.get_config
+
+    async def gated(key: str, *args: object, **kwargs: object) -> object:
+        value = await real_get(key, *args, **kwargs)  # type: ignore[arg-type]
+        if key == SERVING_OFF_AT_KEY and not release.is_set():
+            at_gate.set()
+            await release.wait()
+        return value
+
+    slow.get_config = gated  # type: ignore[method-assign]
+    stalled = asyncio.create_task(init_scope_generation(slow, log, ON))
+    try:
+        await asyncio.wait_for(at_gate.wait(), 5)
+        assert await init_scope_generation(another_process(a), log, ON) == 2         # cycle 1 off
+        assert await init_scope_generation(another_process(a), log, SERVING) == 3    # cycle 2
+        assert await init_scope_generation(another_process(a), log, ON) == 3         # cycle 2 off
+    finally:
+        release.set()
+    await stalled
+    assert (await a.get_config(SERVING_OFF_AT_KEY, use_cache=False))["cycle"] == 2
+    assert await init_scope_generation(another_process(a), log, SERVING) == 4
 
 
 async def test_a_legacy_start_between_two_scopes_starts_opens_a_second_cycle_and_the_first_cycles_stamps_stay_untrusted(

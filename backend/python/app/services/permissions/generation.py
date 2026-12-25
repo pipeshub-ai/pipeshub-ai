@@ -9,7 +9,7 @@ State, through `ConfigurationService` (never the store directly), one set for th
 At start a service reads the flag (`scope_fields_enabled`):
 
 - **on, and the state says it was not on** (off, or never recorded): try to create the generation after the one recorded at the last
-  switch-off (`/services/scopeFields/offAt`, 0 when never switched off), whoever wins; then record enabled=True. The target does not depend
+  switch-off (`/services/scopeFields/offAt`, 0 when never switched off), whoever wins; then, after the serving step below, record enabled=True. The target does not depend
   on what other processes have already created, so processes that start together bump once even when one finishes before another reads. Processes that start later see enabled=True and bump nothing.
 - **on, already on**: only read the generation.
 - **off**: record enabled=False when it was True; otherwise write nothing, and read nothing else (a deployment that never enabled the
@@ -21,15 +21,18 @@ for the default only from a generation created when serving was switched on:
 
 - `/services/scopeFields/serving/<n>`: one key per off-to-on of serving, holding the generation it created; `create_config_if_absent` picks one
   value among processes that start together, and each of them creates that generation.
-- `/services/scopeFields/servingOffAt`: the last cycle a process started with the default off saw, so the next switch on is cycle `n+1`.
+- `/services/scopeFields/servingOffAt`: the last cycle a process started with the default off saw, so the next switch on is cycle `n+1`. It is
+  only ever raised (compare-and-set): a slow start that listed the cycles before a later one was recorded cannot put back an older value.
 
 Each process reads the default from its own environment at start, so the last start decides: a process that starts with the default off
 records `servingOffAt`, and the next start with `scopes` opens a new cycle and moves the generation again. `ACL_FILTER_MODE` must therefore
 change for every Python service in one rollout. A pod that still has the old value and restarts during the rollout costs one more move (every
 connector is passed again), never an error: a move never makes an older stamp trusted, since a stamp is trusted only at the current generation.
 
-A process that creates the serving key in the same start that first turned the fields on warns (`permission.serving.switched_on_with_fields`):
-both changed in one upgrade, the case the generation cannot cover. The remedy is the `ACL_SCOPE_GENERATION` floor once the rollout is over.
+A process whose start turns the fields on with the default `scopes` warns (`permission.serving.switched_on_with_fields`), whichever process
+created the serving key: both changed in one upgrade, the case the generation cannot cover. The remedy is the `ACL_SCOPE_GENERATION` floor once
+the rollout is over. Such a start records enabled=True only after the warning, so one that stops before it leaves the next start to warn, and
+processes that start together may each warn.
 
 A crash between the two writes leaves enabled=False, so the next start bumps again: an extra bump only makes older stamps stale. If the
 state cannot be read the process uses `UNAVAILABLE_GENERATION`, whose stamps are never trusted. The flag is read at start; a service whose flag
@@ -41,6 +44,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app import platform_events
+from app.config.configuration_service import NO_CHANGE, update_config_changed
 from app.services.permissions.mode import AclFilterMode, scope_fields_enabled
 from app.services.permissions.scope_fields import (
     UNAVAILABLE_GENERATION,
@@ -90,9 +94,13 @@ async def _serving(config: ConfigurationService, logger: logging.Logger, *, serv
     off_at = int((await config.get_config(SERVING_OFF_AT_KEY, use_cache=False, raise_on_error=True) or {}).get("cycle", 0))
     if not serving:
         if latest > off_at:
-            if not await config.set_config(SERVING_OFF_AT_KEY, {"cycle": latest}):
-                raise RuntimeError("the serving switch-off was not recorded")
-            logger.info("scope_generation.serving_off_recorded", extra={"cycle": latest})
+            def record(current: object) -> object:
+                # Never lower than a cycle another process recorded after this one listed the cycles.
+                held = current.get("cycle") if isinstance(current, dict) else None
+                held = held if isinstance(held, int) and not isinstance(held, bool) else 0
+                return {"cycle": latest} if latest > held else NO_CHANGE
+            if await update_config_changed(config, SERVING_OFF_AT_KEY, record):
+                logger.info("scope_generation.serving_off_recorded", extra={"cycle": latest})
         return False
     cycle = latest if latest > off_at else off_at + 1
     key = f"{SERVING_DIR}{cycle}"
@@ -127,11 +135,14 @@ async def init_scope_generation(config: ConfigurationService, logger: logging.Lo
         if not was_on:
             off_at = await config.get_config(OFF_AT_KEY, use_cache=False, raise_on_error=True)
             await _create(config, _recorded_generation(off_at) + 1)
-            if not await config.update_config(ENABLED_KEY, lambda _current: True):
-                raise RuntimeError("enabled=True was not recorded")
-        if await _serving(config, logger, serving=AclFilterMode.from_env(env) is AclFilterMode.SCOPES) and not was_on:
+        serving = AclFilterMode.from_env(env) is AclFilterMode.SCOPES
+        await _serving(config, logger, serving=serving)
+        if serving and not was_on:
             platform_events.emit("permission.serving.switched_on_with_fields")
             logger.warning("scope_generation.serving_on_with_fields")
+        # Recorded after the warning: a start that stops before it leaves enabled=False, so the next start warns again.
+        if not was_on and not await config.update_config(ENABLED_KEY, lambda _current: True):
+            raise RuntimeError("enabled=True was not recorded")
         floor = env_scope_generation(env)  # optional: forces a bump past the recorded generation
         if floor > generation:
             await _create(config, floor)
