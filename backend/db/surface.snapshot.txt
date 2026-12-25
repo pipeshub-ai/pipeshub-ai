@@ -253,6 +253,10 @@ column conversation.semantic_searches.share_link type=text notnull=false identit
 column conversation.semantic_searches.updated_at type=timestamp with time zone notnull=true identity= generated= default=-
 column conversation.semantic_searches.user_id type=conversation.oid24 notnull=true identity= generated= default=-
 column conversation.semantic_searches.version type=integer notnull=true identity= generated= default=0
+column conversation.session_members.access_level type=text notnull=false identity= generated= default=-
+column conversation.session_members.org_id type=text notnull=false identity= generated= default=-
+column conversation.session_members.session_id type=conversation.oid24 notnull=false identity= generated= default=-
+column conversation.session_members.user_id type=conversation.oid24 notnull=false identity= generated= default=-
 column graph.deletion_log.coll type=text notnull=false identity= generated= default=-
 column graph.deletion_log.connector_id type=text notnull=false identity= generated= default=-
 column graph.deletion_log.deleted_at type=bigint notnull=true identity= generated= default=-
@@ -260,10 +264,6 @@ column graph.deletion_log.id type=bigint notnull=true identity=a generated= defa
 column graph.deletion_log.node_id type=text notnull=false identity= generated= default=-
 column graph.deletion_log.org_id type=text notnull=true identity= generated= default=-
 column graph.deletion_log.scope type=text notnull=true identity= generated= default=-
-column conversation.session_members.access_level type=text notnull=false identity= generated= default=-
-column conversation.session_members.org_id type=text notnull=false identity= generated= default=-
-column conversation.session_members.session_id type=conversation.oid24 notnull=false identity= generated= default=-
-column conversation.session_members.user_id type=conversation.oid24 notnull=false identity= generated= default=-
 column graph.edges.coll type=text notnull=true identity= generated= default=-
 column graph.edges.doc type=jsonb notnull=true identity= generated= default='{}'::jsonb
 column graph.edges.ekey type=text notnull=true identity= generated= default=''::text
@@ -2271,8 +2271,8 @@ func graph.records_page_by_connector(text,text,integer) owner=pipeshub_vetted_gr
 func graph.records_page_by_group(text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=3d1bc01bc0d41485dbeb3bbe267a8667 ext=-
 func graph.records_unsupported_page(text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=f68e3b77011ee2fcc824ba844e39a954 ext=-
 func graph.records_updated_since(text,numeric,text,bigint,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=07a195aa756fedd39377c21154596f44 ext=-
-func graph.records_version_time_pending_count(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=ee3bfc707b55a31e9329dcb96098a51e ext=-
 func graph.records_version_time_pending(text,integer,bigint,text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=3188039c98664974ef919d3804e22ec4 ext=-
+func graph.records_version_time_pending_count(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=ee3bfc707b55a31e9329dcb96098a51e ext=-
 func graph.records_waiting_page(text,text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=c8bec27405ee1478ae173e717ca78314 ext=-
 func graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=c7130453d8f5aa6853bf03144c1290f8 ext=-
 func graph.ref_links(text[],text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=e5367feedf20b20cf09a1f9442128831 ext=-
@@ -2533,8 +2533,6 @@ funcacl graph.records_needing_projection(text,text,bigint,text,integer) pipeshub
 funcacl graph.records_needing_projection(text,text,bigint,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.records_owed_due(text,bigint,integer,bigint,text) pipeshub_connectors EXECUTE
 funcacl graph.records_owed_due(text,bigint,integer,bigint,text) pipeshub_indexing EXECUTE
-funcacl graph.records_version_time_pending_count(text) pipeshub_connectors EXECUTE
-funcacl graph.records_version_time_pending(text,integer,bigint,text) pipeshub_connectors EXECUTE
 funcacl graph.records_page_by_connector(text,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_page_by_connector(text,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.records_page_by_connector(text,text,integer) pipeshub_query EXECUTE
@@ -2544,6 +2542,8 @@ funcacl graph.records_page_by_group(text,text,integer) pipeshub_query EXECUTE
 funcacl graph.records_unsupported_page(text,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_updated_since(text,numeric,text,bigint,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_updated_since(text,numeric,text,bigint,text,integer) pipeshub_indexing EXECUTE
+funcacl graph.records_version_time_pending(text,integer,bigint,text) pipeshub_connectors EXECUTE
+funcacl graph.records_version_time_pending_count(text) pipeshub_connectors EXECUTE
 funcacl graph.records_waiting_page(text,text,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_waiting_page(text,text,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) pipeshub_connectors EXECUTE
@@ -2814,7 +2814,6 @@ index graph.nodes_pkey on graph.nodes unique=true exclusion=false valid=true def
 index graph.nodes_record_change on graph.nodes unique=false exclusion=false valid=true def=777fb834c8f1b11be623609f14341d37
 index graph.nodes_record_changed on graph.nodes unique=false exclusion=false valid=true def=6d55e8590fb0e7d877453caf148a4551
 index graph.nodes_record_classify_owed_due on graph.nodes unique=false exclusion=false valid=true def=5dbd1190299a8bc925a4d8d54f69b2f9
-index graph.nodes_record_version_time_pending on graph.nodes unique=false exclusion=false valid=true def=dceefe2022ab8fe25b3620123a767175
 index graph.nodes_record_connector_c on graph.nodes unique=false exclusion=false valid=true def=4563f2292eb5e031c329251800726514
 index graph.nodes_record_connector_id on graph.nodes unique=false exclusion=false valid=true def=e9822c643d639761d85db36c3c97c7b7
 index graph.nodes_record_entities_owed_due on graph.nodes unique=false exclusion=false valid=true def=bb5a7080db3c5e012bf0f55170c17ce5
@@ -2834,6 +2833,7 @@ index graph.nodes_record_ticket_site on graph.nodes unique=false exclusion=false
 index graph.nodes_record_ticket_url on graph.nodes unique=false exclusion=false valid=true def=b7a08a810f598ec981d576195fd467ed
 index graph.nodes_record_trash on graph.nodes unique=false exclusion=false valid=true def=dfea55500a23daf82e044379884face6
 index graph.nodes_record_unsupported on graph.nodes unique=false exclusion=false valid=true def=7eaf118ae019fc9d31cd549544e76e1e
+index graph.nodes_record_version_time_pending on graph.nodes unique=false exclusion=false valid=true def=dceefe2022ab8fe25b3620123a767175
 index graph.nodes_record_virtual_rev on graph.nodes unique=false exclusion=false valid=true def=a10c3897ff0363e31ff8ae7c8069dcea
 index graph.nodes_record_vrid on graph.nodes unique=false exclusion=false valid=true def=c8f1528dde8fa54a9cf01bc2dfd49d53
 index graph.nodes_record_waiting on graph.nodes unique=false exclusion=false valid=true def=51e0db7c92298f8d7e1ba5d4279a180a
@@ -4527,6 +4527,9 @@ policy retrieval.postings vetted_read cmd=r permissive=true roles=pipeshub_vette
 policy retrieval.record_index_v2 backup_read cmd=r permissive=true roles=pipeshub_backup using=kernel.backup_allows(org_id) check=-
 policy retrieval.record_index_v2 jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
 policy retrieval.record_index_v2 org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
+policy retrieval.record_index_v2 org_hold_del cmd=d permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=-
+policy retrieval.record_index_v2 org_hold_ins cmd=a permissive=false roles=PUBLIC using=- check=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER))
+policy retrieval.record_index_v2 org_hold_upd cmd=w permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER))
 policy retrieval.record_index_v2 org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.record_index_v2 restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.space_checks backup_read cmd=r permissive=true roles=pipeshub_backup using=kernel.backup_allows(org_id) check=-
@@ -4551,9 +4554,9 @@ rel conversation.citations kind=r owner=pipeshub_owner rls=true force=true optio
 rel conversation.redacted_records kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel conversation.semantic_search_members kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel conversation.semantic_searches kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
+rel conversation.session_members kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=10582eb612788e5ddc2973d5e8110bd1
 rel graph.deletion_log kind=r owner=pipeshub_owner rls=true force=true options=autovacuum_analyze_scale_factor=0.02,autovacuum_analyze_threshold=200,autovacuum_vacuum_scale_factor=0.05 ext=-
 rel graph.deletion_log_id_seq kind=S owner=pipeshub_owner rls=false force=false options=- ext=-
-rel conversation.session_members kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=10582eb612788e5ddc2973d5e8110bd1
 rel graph.edges kind=p owner=pipeshub_owner rls=true force=true options=- ext=-
 rel graph.nodes kind=p owner=pipeshub_owner rls=true force=true options=- ext=-
 rel graph.stats_apps kind=r owner=pipeshub_owner rls=true force=true options=autovacuum_analyze_scale_factor=0.02,autovacuum_analyze_threshold=200,autovacuum_vacuum_scale_factor=0.05 ext=-
@@ -4911,6 +4914,8 @@ relacl conversation.semantic_searches pipeshub_node INSERT grantable=false
 relacl conversation.semantic_searches pipeshub_node SELECT grantable=false
 relacl conversation.semantic_searches pipeshub_node UPDATE grantable=false
 relacl conversation.semantic_searches pipeshub_restore INSERT grantable=false
+relacl conversation.session_members pipeshub_jobs SELECT grantable=false
+relacl conversation.session_members pipeshub_node SELECT grantable=false
 relacl graph.deletion_log pipeshub_backup SELECT grantable=false
 relacl graph.deletion_log pipeshub_connectors DELETE grantable=false
 relacl graph.deletion_log pipeshub_connectors INSERT grantable=false
@@ -4920,8 +4925,6 @@ relacl graph.deletion_log pipeshub_indexing SELECT grantable=false
 relacl graph.deletion_log pipeshub_query INSERT grantable=false
 relacl graph.deletion_log pipeshub_query SELECT grantable=false
 relacl graph.deletion_log pipeshub_restore INSERT grantable=false
-relacl conversation.session_members pipeshub_jobs SELECT grantable=false
-relacl conversation.session_members pipeshub_node SELECT grantable=false
 relacl graph.edges pipeshub_backup SELECT grantable=false
 relacl graph.edges pipeshub_connectors DELETE grantable=false
 relacl graph.edges pipeshub_connectors INSERT grantable=false
