@@ -20,7 +20,8 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2',
 
 # judge EVENTS MARK SERVICE: the container events from line MARK on ("<time> <service> <action>" each), judged for SERVICE.
 # Prints four words: was SERVICE stopped when the job started, did it neither start nor stop while the job ran (from the job's
-# first start to its last exit), was it started after the job exited, and did it start or stop at all.
+# first start to its last exit), did it start at any time after the job exited (even if it stopped again: the end state is checked
+# apart), and did it start or stop at all.
 judge() {
   python3 - "$@" <<'EOF'
 import sys
@@ -35,8 +36,7 @@ if job_start is not None and job_die is not None and job_die > job_start:
     before = [a for t, a in mine if t < job_start]
     stopped = bool(before) and before[-1] == "die"
     clean = not any(job_start <= t <= job_die for t, _ in mine)
-    after = [a for t, a in mine if t > job_die]
-    started = bool(after) and after[-1] == "start"
+    started = any(a == "start" for t, a in mine if t > job_die)
 print(" ".join("yes" if b else "no" for b in (stopped, clean, started, bool(mine))))
 EOF
 }
@@ -47,13 +47,15 @@ printf '%s\n' "1 app die" "2 job start" "3 job die" "4 app start" \
   "5 app die" "6 job start" "7 app start" "8 app die" "9 job die" "10 app start" \
   "11 app die" "12 app start" "13 job start" "14 job die" "15 app start" \
   "16 job start" "17 job die" \
-  "18 app die" "19 job start" "20 job die" > "$canned"
+  "18 app die" "19 job start" "20 job die" \
+  "21 app die" "22 job start" "23 job die" "24 app start" "25 app die" > "$canned"
 seg() { sed -n "$1,$2p" "$canned" > "$canned.seg"; judge "$canned.seg" 0 app; }
 check "judge: stopped before, idle during, started after" "$(seg 1 4)" "yes yes yes yes"
 check "judge: a start and a stop while the job runs" "$(seg 5 10)" "yes no yes yes"
 check "judge: started again before the job starts" "$(seg 11 15)" "no yes yes yes"
 check "judge: never stopped" "$(seg 16 17)" "no yes no no"
 check "judge: not started after the job" "$(seg 18 20)" "yes yes no yes"
+check "judge: started after the job, then stopped again" "$(seg 21 25)" "yes yes yes yes"
 rm -f "$canned" "$canned.seg"
 
 if ! $DOCKER info >/dev/null 2>&1 || ! $DOCKER compose version >/dev/null 2>&1; then
