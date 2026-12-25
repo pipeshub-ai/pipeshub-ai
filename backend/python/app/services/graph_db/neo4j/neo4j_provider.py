@@ -1346,6 +1346,12 @@ _CYPHER_WALK_CHILDREN = (
     f"WITH p, kh_up WHERE NOT kh_up MATCH (p)-[kh_wh:NODE_RELATION]->(r) WHERE elementId(r) > $after AND {_WALK_HIERARCHY} AND {_WALK_RULE}"
     " AND EXISTS { (r)-[:INHERIT_PERMISSIONS]->(p) } RETURN r } RETURN r } "
 )
+# One such hop read from the child up, for a read pinned to given records: it must keep exactly the records the walk down reaches, so a
+# child the walk does not go on to (no hierarchy edge beside the inheritance edge, deleted, or a rule that stops inheritance) ends the climb.
+_CYPHER_WALK_UP_HOP = (
+    "((kh_wc)-[:INHERIT_PERMISSIONS]->(kh_wp) "
+    f"WHERE {_WALK_RULE.replace('r.', 'kh_wc.')} AND EXISTS {{ (kh_wp)-[kh_wh:NODE_RELATION]->(kh_wc) WHERE {_WALK_HIERARCHY} }})"
+)
 _VRID_COPIES_INDEX = "record_virtual_record_id"
 _VRID_COPIES_HINT = "USING INDEX SEEK r:Record(virtualRecordId)"
 _VRID_COPIES_HINT_WARNING = "The virtual-record copies index %s is not ready; reading the copies without it until it is: %s"
@@ -11272,7 +11278,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 # Of an app-level app, as in the whole read: a member is kept as read, and only the others are asked of check_access.
                 member = f", {_CYPHER_APP_MEMBER} AS member" if decide else ""
                 pinned = {**parameters, "vrids": virtual_record_ids, "seeds": seeds, "declaredScope": declared_scope}
-                arms = ["AND r.orgId = $orgId" if app_wide else f"""MATCH (r)-[:INHERIT_PERMISSIONS*0..{hops}]->(a)
+                arms = ["AND r.orgId = $orgId" if app_wide else f"""MATCH (r) {_CYPHER_WALK_UP_HOP}{{0,{hops}}} (a)
                     WHERE elementId(a) IN $seeds"""] if seeds else []
                 if declared_scope:
                     arms.append("AND EXISTS { (r)-[:BELONGS_TO]->(kh_dg:RecordGroup) WHERE kh_dg.id IN $declaredScope }")
