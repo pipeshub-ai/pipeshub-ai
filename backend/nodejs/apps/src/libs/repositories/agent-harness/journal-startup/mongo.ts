@@ -153,7 +153,9 @@ export async function migrateHarnessStore(
  * Whether journal commits can be majority-acknowledged here. A standalone
  * server has no majority; a set with an arbiter (PSA) acknowledges w:1 by
  * default and blocks majority writes when its secondary is down, so both
- * report `durable: false` and the harness stays off [R-4, R-7].
+ * report `durable: false` and the harness stays off [R-4, R-7]. So does a set
+ * with a priority-0 data member (`hello.passives`): `hello` cannot show votes,
+ * and a member without a vote leaves the same single point of failure.
  */
 export async function probeJournalDurability(
   db: Db = database(),
@@ -166,6 +168,12 @@ export async function probeJournalDurability(
   const arbiters = hello['arbiters'] as unknown;
   if (Array.isArray(arbiters) && arbiters.length > 0) {
     return { durable: false, reason: 'arbiter' };
+  }
+  // A data member with priority 0, such as one added with votes 0 whose vote was never granted: the
+  // set may have no spare vote, so one member down would stall majority writes as with an arbiter.
+  const passives = hello['passives'] as unknown;
+  if (Array.isArray(passives) && passives.length > 0) {
+    return { durable: false, reason: 'passive_member' };
   }
   try {
     await db

@@ -16,6 +16,8 @@ export interface JournalCapability {
     | 'majority'
     | 'standalone'
     | 'arbiter'
+    /** A data member with priority 0 (`hello.passives`), usually one without a vote. */
+    | 'passive_member'
     | 'majority_unavailable'
     | 'probe_failed'
     | 'preparation_failed'
@@ -303,6 +305,8 @@ export const JOURNAL_DETAIL: Readonly<
     'MongoDB runs as a single server, not a replica set, so durable agent runs cannot be stored safely. Chat uses the standard path. Run MongoDB as a replica set to turn them on.',
   arbiter:
     'MongoDB has an arbiter, so a write can be confirmed by one data member alone and lost on failover. Durable agent runs stay off and chat uses the standard path. Use three data-bearing members and no arbiter (on Helm: values-cloud.yaml or values-eks.yaml).',
+  passive_member:
+    'MongoDB has a data member that can never become primary (priority 0), usually because it has no vote, so the set may not survive losing one more member. Durable agent runs stay off and chat uses the standard path. Give every data member a vote and priority 1 (rs.reconfig), or remove the member.',
   majority_unavailable:
     'MongoDB did not confirm a test write on a majority of its members. Durable agent runs stay off until it does: check that most replica-set members are up.',
   probe_failed:

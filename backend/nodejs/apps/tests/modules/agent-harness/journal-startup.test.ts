@@ -57,7 +57,7 @@ describe('agent harness store preparation', () => {
 
   const migrated = { droppedIndexes: [], createdIndexes: [], orphanedDispatchRows: 0 } as never;
   /** A capability service whose journal probe answers `reasons` in turn, then durable. */
-  const probing = (...reasons: Array<'probe_failed' | 'majority_unavailable' | 'standalone' | 'arbiter'>) => {
+  const probing = (...reasons: Array<'probe_failed' | 'majority_unavailable' | 'standalone' | 'arbiter' | 'passive_member'>) => {
     let refreshes = 0;
     return {
       refreshes: () => refreshes,
@@ -169,7 +169,7 @@ describe('agent harness store preparation', () => {
     expect(log.warn.callCount, 'one warning for the outage, not one per try').to.equal(1);
   });
 
-  for (const reason of ['standalone', 'arbiter', 'majority_unavailable', 'probe_failed'] as const) {
+  for (const reason of ['standalone', 'arbiter', 'passive_member', 'majority_unavailable', 'probe_failed'] as const) {
     it(`OPS1-2-3: a journal that answers ${reason} leaves Node serving with the harness unavailable for that reason`, async () => {
       sinon.stub(journalStartup, 'migrateHarnessStore').resolves(migrated);
       sinon.stub(journalStartup, 'writablePrimary').resolves(true);
@@ -183,7 +183,7 @@ describe('agent harness store preparation', () => {
   }
 
   it('OP-11: every reason the harness is off for says why in plain words, never the code', () => {
-    const reasons = ['standalone', 'arbiter', 'majority_unavailable', 'probe_failed', 'preparation_failed'] as const;
+    const reasons = ['standalone', 'arbiter', 'passive_member', 'majority_unavailable', 'probe_failed', 'preparation_failed'] as const;
     for (const reason of reasons) {
       const health = agentHarnessHealth(ready, { durable: false, reason });
       if (health.status !== 'unavailable') throw new Error(reason);
@@ -287,6 +287,22 @@ describe('agent harness store preparation', () => {
         durable: false,
         reason: 'arbiter',
       });
+    });
+
+    it('reports a set with a priority-0 data member as not durable, before any write', async () => {
+      // A member added with votes 0 (it can only have priority 0) is in `passives`: the set has no spare vote.
+      const updateOne = sinon.stub().resolves({ acknowledged: true });
+      const db = fakeDb({ setName: 'rs0', hosts: ['m0:27017', 'm1:27017'], passives: ['m2:27017'] }, updateOne);
+      expect(await probeJournalDurability(db as never)).to.deep.equal({
+        durable: false,
+        reason: 'passive_member',
+      });
+      expect(updateOne.called).to.equal(false);
+    });
+
+    it('reports a set whose data members can all be elected as durable', async () => {
+      const db = fakeDb({ setName: 'rs0', hosts: ['m0:27017', 'm1:27017', 'm2:27017'], passives: [] });
+      expect(await probeJournalDurability(db as never)).to.deep.equal({ durable: true, reason: 'majority' });
     });
 
     it('requires a majority-acknowledged probe write', async () => {
