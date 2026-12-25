@@ -3749,7 +3749,7 @@ describe('Knowledge base page — an edition\'s extra listing parameters', () =>
     expect(urlNow()).toContain(`groupIds=${ID}`);
   });
 
-  it('holds the listing while it is unknown whether they are in use, and keeps the link intact (R2-6)', async () => {
+  it('holds the listing while it is unknown whether they are in use, and keeps the link intact', async () => {
     extraEdition.set({ keys: ['groupIds', 'groupMode'], known: false });
     withCollections();
     api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));

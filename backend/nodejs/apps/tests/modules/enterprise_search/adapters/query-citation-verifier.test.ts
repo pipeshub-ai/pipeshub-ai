@@ -47,7 +47,7 @@ describe('MEM-V2-CIT-3b QueryCitationVerifier', () => {
     expect(claims).to.not.have.property('userId');
   });
 
-  it('QA-CIT3b3-4: the caller\'s signal reaches the request in flight, and an aborted caller sends nothing more', async () => {
+  it('the caller\'s signal reaches the request in flight, and an aborted caller sends nothing more', async () => {
     const calls = capture((body) => ({ statusCode: 200, data: { results: body.citations.map((c) => result(c.citationId)) } }));
     const abort = new AbortController();
     await new QueryCitationVerifier(() => config).verify('org-1', [{ citationId: 'c1' }], abort.signal);

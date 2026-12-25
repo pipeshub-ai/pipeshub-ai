@@ -195,7 +195,7 @@ async def test_the_excel_summary_is_paid_once_per_record(store: MemoryResultStor
 
 @pytest.mark.parametrize("truncation", [{"finish_reason": "length"}, {"stop_reason": "max_tokens"}])
 async def test_a_truncated_excel_summary_is_not_stored(store: MemoryResultStore, truncation: dict[str, str]) -> None:
-    """The Excel parser has its own truncation check (QA-S7a-7); a cut summary is paid again, never served."""
+    """The Excel parser has its own truncation check; a cut summary is paid again, never served."""
     table = {"headers": ["name", "qty"], "data": [[{"header": "name", "value": "bolt"}, {"header": "qty", "value": 10}]]}
     parser = _excel(CountingModel("indexing", reply="Cut o", metadata=truncation))
     with record_in_flight(ORG, REC):
@@ -207,7 +207,7 @@ async def test_a_truncated_excel_summary_is_not_stored(store: MemoryResultStore,
 async def test_a_stored_value_that_no_longer_decodes_is_a_miss_that_is_replaced(
     store: MemoryResultStore, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """QA-S7a-3 (probe q6): a schema change without a kind-version bump must not raise at the call site."""
+    """A schema change without a kind-version bump must not raise at the call site."""
     import json
 
     from app.services.paid_cache.keys import KIND_TABLE_ROWS

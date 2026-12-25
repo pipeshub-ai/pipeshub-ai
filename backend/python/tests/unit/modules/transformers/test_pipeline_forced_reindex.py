@@ -1,4 +1,4 @@
-"""D-180: a user's Force reindex re-embeds every block; a plain reindex reconciles by diff and re-keys."""
+"""A user's Force reindex re-embeds every block; a plain reindex reconciles by diff and re-keys."""
 from __future__ import annotations
 
 import hashlib

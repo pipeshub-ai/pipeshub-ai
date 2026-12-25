@@ -37,7 +37,7 @@ export class RedisService implements ICacheService {
         tls: this.config.tls,
       }),
     );
-    // REDIS_KEY_NAMESPACE (R9) is applied here, not as an ioredis
+    // REDIS_KEY_NAMESPACE is applied here, not as an ioredis
     // `keyPrefix`, so it also covers `SCAN`/pattern-based lookups.
     this.keyPrefix = provider.keyNamespace
       ? `${provider.keyNamespace}:${config.keyPrefix ?? 'app:'}`

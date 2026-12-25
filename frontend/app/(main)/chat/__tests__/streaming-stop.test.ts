@@ -1063,7 +1063,7 @@ describe('Stop keeps the streamed partial answer when the server saved it empty'
     regenSpy.mockRestore();
     fetchSpy.mockRestore();
   });
-  it('R1b: a turn that ends without the saved conversation marks its reloaded question as sent here', async () => {
+  it('a turn that ends without the saved conversation marks its reloaded question as sent here', async () => {
     const { useComposerFiltersStore } = await import('../stores/composer-filters-store');
     useComposerFiltersStore.getState().reset();
     type Cb = { onComplete?: (d: unknown) => void };

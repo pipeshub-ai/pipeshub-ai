@@ -1,4 +1,4 @@
-"""QA-S7e-28: ``pointedBlocks`` records what the writers wrote, never what the store lists.
+"""``pointedBlocks`` records what the writers wrote, never what the store lists.
 
 The set saved with a record is (the previous set for the blocks this run left alone) plus (the blocks this run wrote a point for).
 A listing of the store is used only to find a recorded block whose point is gone, which is written again and stays recorded.
@@ -195,7 +195,7 @@ async def test_a_change_to_a_text_model_drops_the_images_and_stops_embedding_the
 
 
 async def test_a_legacy_record_changed_in_part_records_the_points_it_moved(db) -> None:
-    """QA-S7e-33 (Z5): the unchanged blocks of a record from before content ids are moved, not embedded. The writer's output includes
+    """The unchanged blocks of a record from before content ids are moved, not embedded. The writer's output includes
     the moved points: left out, they would be absent from the recorded set, and their later loss would never be healed."""
     from tests.support.index_world import legacy_record, run
 

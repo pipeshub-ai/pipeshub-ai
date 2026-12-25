@@ -68,7 +68,7 @@ def _world_run(rows_patch: dict, *, boot_delay: float = 0.0, webhook: set | None
     return run_virtual(go)
 
 
-# --- QA-G24-64: a row left SYNCING by a killed pod is resumed as soon as no run holds its lease ----------------------------------
+# --- a row left SYNCING by a killed pod is resumed as soon as no run holds its lease ----------------------------------
 
 
 @pytest.mark.parametrize("dead_for_s", [60, 600, 1700])
@@ -144,7 +144,7 @@ def test_a_connector_that_ran_to_the_end_inside_the_window_is_not_run_again() ->
     assert not runs["c000"], (runs, pub)
 
 
-# --- QA-G24-65: the covered-row marker --------------------------------------------------------------------------------------------
+# --- the covered-row marker --------------------------------------------------------------------------------------------
 
 
 def test_a_row_served_long_before_the_first_pods_phase_b_reaches_it_is_not_run_again_by_a_pod_booting_after_the_window() -> None:
@@ -156,7 +156,7 @@ def test_a_row_served_long_before_the_first_pods_phase_b_reaches_it_is_not_run_a
     assert len(runs["c039"]) == 1, runs["c039"]
 
 
-# --- QA-G24-66: rows an earlier run of this very process served -------------------------------------------------------------------
+# --- rows an earlier run of this very process served -------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("skew", [0.0, -300.0, 300.0])

@@ -147,7 +147,7 @@ class World:
 
     def item(self, partition: PartitionKey, n: int, version: str = "v1", **kw: object) -> MemoryItem:
         line = str(kw.pop("canonical_line", f"line {n} {version}"))
-        # Two points per item by default (OW-17: a part plus its spans), so every scenario runs with several points per part.
+        # Two points per item by default (a part plus its spans), so every scenario runs with several points per part.
         defaults = {"kind": "part", "scope": "personal", "status": "active", "record_id": f"chat-{n % 2}", "block_id": f"b{n}",
                     "said_at_ms": SAID_AT_MS + n, "spans": ((0, 4), (5, len(line)))}
         defaults.update(kw)
@@ -332,7 +332,7 @@ class MemoryIndexContract:
         await world.run(world.projector(_NoVerify).catch_up(world.org, OTHER))
         assert await world.held(OTHER) != {}
 
-    # -- QA round 1 (QA-V13-1..7): races, empty partitions, isolation, monotonic watermarks ----------------------------
+    # -- races, empty partitions, isolation, monotonic watermarks ----------------------------
 
     async def test_q1_a_reconcile_racing_a_catch_up_never_deletes_a_newer_item_or_reports_a_false_complete(self, world: World) -> None:
         """The reconcile lists the partition before item-2 exists and reads the index after a catch-up wrote item-2."""
@@ -930,7 +930,7 @@ class MemoryIndexContract:
         with for_org(world.org, job="test"):
             assert await world.watermarks.get(world.index.collection, world.org, PERSON) == before
 
-    # -- OW-17: several points per part, each with the time the part was said -------------------------------
+    # -- several points per part, each with the time the part was said -------------------------------
 
     async def test_ow17_a_part_has_one_point_per_span_and_reads_back_as_one_item(self, world: World) -> None:
         line = "alpha beta gamma"

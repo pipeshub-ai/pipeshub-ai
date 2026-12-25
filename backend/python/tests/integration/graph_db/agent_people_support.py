@@ -258,7 +258,7 @@ def bounded_world(unreadable: int = 12, namesakes: int = 5) -> World:
 
 
 async def check_no_bound_decides_who_is_shown(store: Store) -> None:
-    """R1-1: with the scan cap at 3, the probe deadline at 0 and a round budget of 1, the one person Mei can read is
+    """With the scan cap at 3, the probe deadline at 0 and a round budget of 1, the one person Mei can read is
     still found and searched; the answer equals the one with every unreadable record and orphan person deleted."""
     world = bounded_world()
     lean = without_unreadable(world, ORG_A, MEI)
@@ -276,7 +276,7 @@ async def check_no_bound_decides_who_is_shown(store: Store) -> None:
 
 
 async def check_no_bound_decides_who_is_shown_on_behalf(store: Store) -> None:
-    """R2-1 and R1-6: the agent reads as Mei and Arjun (the token user) chats with it. Quinn has more records than the
+    """The agent reads as Mei and Arjun (the token user) chats with it. Quinn has more records than the
     scan cap, and BR, his one readable record, is readable only by Mei. With publications on or off the people search
     is bounded by Arjun too (his own check on every copy and every hit), who reads none of Quinn's records. Each
     answer equals the one for the world with every record outside that bound, and every orphan person, deleted: the
@@ -307,7 +307,7 @@ def _authored_only_unreadable(records: int) -> World:
 
 
 async def check_missing_token_user_never_depends_on_the_count(store: Store) -> None:
-    """R2-1: a search reads as Mei for a token user with no graph user in the org, filtered to Quinn Big as author.
+    """A search reads as Mei for a token user with no graph user in the org, filtered to Quinn Big as author.
     Whether Quinn has 0 records or more than the scan cap, none readable, the answer is the same: the recount at the
     cap walks as the reader, so "unavailable" never tells that a person has at least the cap of records."""
     ghost = "token-of-no-graph-user"
@@ -352,7 +352,7 @@ def crowded_world(namesakes: int = MANY_NAMESAKES) -> World:
 
 
 async def check_more_hidden_namesakes_than_any_ceiling(store: Store) -> None:
-    """R1-5: 3300 people named "Quinn A...", and one named exactly "Quinn", linked only to QX, which no one reads, do
+    """3300 people named "Quinn A...", and one named exactly "Quinn", linked only to QX, which no one reads, do
     not push out, outnumber or out-match Quinn Big (BR, readable by Mei): "Quinn" is Quinn Big, as in the world with
     QX and the orphans deleted."""
     world = crowded_world()
@@ -467,7 +467,7 @@ def tool_world() -> World:
 async def check_tool_answer_ignores_records_the_reader_cannot_read(
     store: Store, home: str, monkeypatch: Any,  # noqa: ANN401
 ) -> None:
-    """R1-6: the whole ``knowledgegraph__search`` answer (the reply, or the records, notes and counts) for Mei is the
+    """The whole ``knowledgegraph__search`` answer (the reply, or the records, notes and counts) for Mei is the
     same text for the world and for the world with every record she cannot read, and every orphan person, deleted."""
     import os
 
@@ -542,7 +542,7 @@ async def _other_tool_answer(h: Any, tool: str, people: list[dict], *, caller: s
 async def check_other_tools_ignore_records_the_reader_cannot_read(
     store: Store, home: str, monkeypatch: Any, tool: str,  # noqa: ANN401
 ) -> None:
-    """R1-6: ``search_timeline``, ``summarize`` (with what its summarizer reads) and ``navigate`` answer Mei, and the
+    """``search_timeline``, ``summarize`` (with what its summarizer reads) and ``navigate`` answer Mei, and the
     agent reading as Mei for Arjun, the same text for the world and for the world with every record outside the bound,
     and every orphan person, deleted. Publications are off in this harness, so the on-behalf bound is Mei's."""
     import os

@@ -3337,7 +3337,7 @@ describe('CTL-7: the "New agent harness" switch in the + menu', () => {
 
 // A new agent chat's first turn runs on the harness when the switch is on (the client sends no `harness` field and
 // the server routes it there) or when the agent needs it. The gate rows follow that, before the first message.
-describe('GATE-1: the harness gate rows in a new agent chat', () => {
+describe('the harness gate rows in a new agent chat', () => {
   const ON = { useHarness: true, harnessMajor: 2, reason: 'enabled', resumeInFlightRuns: true, harnessOn: true };
   // The file's own opener: the + menu opens the same way it does everywhere else here.
   const openMenu = openPlusMenu;

@@ -660,7 +660,7 @@ PAST_COUNT_SCAN = 510      # more unreadable matches than any count or first sca
 
 
 async def check_unreadable_matches_past_every_cap(kit: Kit) -> None:
-    """Review R1-1: Mei authored PAST_COUNT_SCAN records Arjun cannot read, sorting before the three he can. Every page, total,
+    """Mei authored PAST_COUNT_SCAN records Arjun cannot read, sorting before the three he can. Every page, total,
     ``totalCapped``, ``hasNext`` and count is that of the same world with those records deleted, under the store's own bounds
     and with each of them set low, from the root and from the app (asked to browse: an Author filter searches)."""
     unread = [Rec(f"A{n:04d}", [("AUTHORED_BY", "mei")], ("mei",)) for n in range(PAST_COUNT_SCAN)]
@@ -685,7 +685,7 @@ async def check_unreadable_matches_past_every_cap(kit: Kit) -> None:
 
 
 async def check_options_keep_to_whole_apps_of_a_limit(kit: Kit) -> None:
-    """Review R1-2: Zed's only record is B1 in a second app Arjun can read. A connected app limited to the Drive, listing the
+    """Zed's only record is B1 in a second app Arjun can read. A connected app limited to the Drive, listing the
     Drive, is offered the people of the world without the second app; Zed is offered without the limit, and inside the
     second app, but not inside the Drive (the options keep to the open app)."""
     async def extra(k: Kit, without: frozenset[str]) -> None:
@@ -714,7 +714,7 @@ async def check_options_keep_to_whole_apps_of_a_limit(kit: Kit) -> None:
 
 
 async def check_hidden_and_internal_records_alike(kit: Kit) -> None:
-    """Review R1-3: a record under a group hiding its children (H1, Hana's) and an internal record (I1, Ivy's), both readable,
+    """A record under a group hiding its children (H1, Hana's) and an internal record (I1, Ivy's), both readable,
     are not listed under their author. The options come from ``GET /search/people`` (every record the caller can read,
     as the composer's filter), so they may offer Hana and Ivy; either way they equal the world's without H1 and I1 or
     with them, never a person the caller cannot read."""
@@ -763,7 +763,7 @@ def fresh_seed() -> int:
 
 
 async def check_generated_world(kit: Kit, seed: int) -> None:
-    """Review R1-4, the unreadable-records property on a generated world: for every author id (org A people, a removed member, org B's
+    """The unreadable-records property on a generated world: for every author id (org A people, a removed member, org B's
     people, a made-up id), one at a time and in sets, the whole answer (pages, totals, counts, echo) and the options equal those
     of the same world with every record Arjun cannot read deleted (org B's records included); the rows are the oracle's."""
     people, recs, listed = _generated(seed)
@@ -799,7 +799,7 @@ HIDDEN_UNREAD = 6       # more than a patched hidden-row bound; a Slack workspac
 
 
 async def check_options_ignore_hidden_unreadable_rows(kit: Kit) -> None:
-    """Review R2-1: a second app's group hides its children, and holds HIDDEN_UNREAD records only Mei can read (private channel
+    """A second app's group hides its children, and holds HIDDEN_UNREAD records only Mei can read (private channel
     messages). Arjun's root listing with the Author options, under the store's hidden-row bound set below them, answers as the
     world with those records deleted: the same rows, totals and options, and no error."""
     secret = [Rec(f"S{n}", [("AUTHORED_BY", "mei")], ("mei",), group="hj") for n in range(HIDDEN_UNREAD)]

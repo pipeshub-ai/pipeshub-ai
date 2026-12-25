@@ -499,7 +499,7 @@ async def test_an_org_hop_never_counts_as_an_invalid_id_fallback(world: Any, clo
 async def test_a_burst_of_failing_first_hops_logs_one_warning_and_counts_every_fallback(
     clock: list[float], caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """QA-G32a-5: during a Redis outage a 100k delete would otherwise log 100k lines."""
+    """During a Redis outage a 100k delete would otherwise log 100k lines."""
     counted: list[str] = []
     monkeypatch.setattr(paid_cache_metrics.REPURGE_FALLBACK, "inc", SimpleNamespace(inc=lambda *labels, **_k: counted.append(labels[0])).inc)
     monkeypatch.setattr(repurge_window, "_last_warned", {})

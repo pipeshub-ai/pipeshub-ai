@@ -122,7 +122,7 @@ class RedisConnectionConfig:
     The factory rejects ``db != 0`` when the selected mode is not
     ``standalone`` so an upgrade never silently falls back to an empty
     database. New deployments should isolate tenants via ``key_namespace``
-    instead, which is applied inside explicit key builders (R9) -- never as
+    instead, which is applied inside explicit key builders -- never as
     a client-level prefix.
     """
 

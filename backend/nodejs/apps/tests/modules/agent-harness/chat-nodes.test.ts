@@ -111,7 +111,7 @@ describe('memory chat nodes (CHAT-3, CHAT-4)', () => {
     expect(await reconciler(broken).tick()).to.deep.include({ sessions: 1, skipped: 0 });
   });
 
-  it('QA-C34-4: every page of sessions and of nodes is read, and no call carries more than 500 nodes', async () => {
+  it('every page of sessions and of nodes is read, and no call carries more than 500 nodes', async () => {
     const chats: Record<string, FakeChat> = {};
     for (let i = 0; i < 1250; i += 1) chats[`s${String(i).padStart(5, '0')}`] = { owner: 'u1' };
     const { store } = world(chats);
@@ -128,7 +128,7 @@ describe('memory chat nodes (CHAT-3, CHAT-4)', () => {
     expect(calls.map((c) => (c.remove > 0 ? 'r' : 'p')).join('')).to.equal('rrrrrppp');
   });
 
-  it('QA-C34-3: a write the graph refuses never holds a removal, and each call stands alone; the pass still fails', async () => {
+  it('a write the graph refuses never holds a removal, and each call stands alone; the pass still fails', async () => {
     const { store } = world({ a: { owner: 'u1' } });
     const nodes = new InMemoryChatNodes();
     await nodes.sync(ORG, [{ recordId: 'chat:gone', createdAt: null, lastActivityAt: null }], []);
@@ -148,7 +148,7 @@ describe('memory chat nodes (CHAT-3, CHAT-4)', () => {
     expect(other.nodes.get(ORG)!.has('chat:a')).to.equal(true);
   });
 
-  it('QA-C34-5: the tombstone removes a deleted or memory-off chat\'s node at once, and keeps a live one', async () => {
+  it('the tombstone removes a deleted or memory-off chat\'s node at once, and keeps a live one', async () => {
     const chats: Record<string, FakeChat> = { a: { owner: 'u1' }, b: { owner: 'u1' } };
     const { store } = world(chats);
     const nodes = new InMemoryChatNodes();
@@ -160,7 +160,7 @@ describe('memory chat nodes (CHAT-3, CHAT-4)', () => {
     expect([...nodes.nodes.get(ORG)!.keys()]).to.deep.equal(['chat:b']);
   });
 
-  it('QA-C34-5: the change consumer runs the tombstone on a delete, memory or owner change only, and never fails the change on it', async () => {
+  it('the change consumer runs the tombstone on a delete, memory or owner change only, and never fails the change on it', async () => {
     const asked: string[] = [];
     const ingestion = { syncMany: async () => [] } as unknown as PartIngestion;
     const logger = { ...silentHarnessLogger, warn: (event: string) => { asked.push(event); } };
@@ -174,7 +174,7 @@ describe('memory chat nodes (CHAT-3, CHAT-4)', () => {
     expect(asked).to.deep.equal(['d', 'm', 'o', 'boom', 'memory_chat_nodes.tombstone_failed']);
   });
 
-  it('QA-C34-11/12: a parts failure does not skip the chat nodes, and a chat-node failure logs its status code', async () => {
+  it('a parts failure does not skip the chat nodes, and a chat-node failure logs its status code', async () => {
     const { store } = world({ a: { owner: 'u1' } });
     const nodes = new InMemoryChatNodes();
     await nodes.sync(ORG, [{ recordId: 'chat:deleted', createdAt: null, lastActivityAt: null }], []);

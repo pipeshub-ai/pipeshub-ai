@@ -166,7 +166,7 @@ class DistributedConcurrencyManager(IDistributedLeaseManager):
         # resharding mid-flight) is handled explicitly below instead.
         self._acquire_sha: str | None = None
         self._renew_sha: str | None = None
-        # REDIS_KEY_NAMESPACE (R9): resolved once the provider is known, in
+        # REDIS_KEY_NAMESPACE: resolved once the provider is known, in
         # `initialize()`.
         self._key_namespace = ""
 

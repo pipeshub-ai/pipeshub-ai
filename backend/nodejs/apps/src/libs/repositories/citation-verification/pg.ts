@@ -52,7 +52,7 @@ const verificationOf = (r: StoredRow): CitationVerification => ({
 
 /**
  * Deletes the verification rows of citations being erased, in the caller's unit: the same transaction as the citations'
- * own delete, so a row never outlives its citation (QA-CIT2-7). Not a verifier write: a row with no citation is read by
+ * own delete, so a row never outlives its citation. Not a verifier write: a row with no citation is read by
  * no one.
  */
 export async function dropVerificationsOf(

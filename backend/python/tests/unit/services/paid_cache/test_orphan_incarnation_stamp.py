@@ -1,7 +1,7 @@
-"""The run-start stamp (``createdAtTimestamp``) is compared only for uploaded KB records (D-186).
+"""The run-start stamp (``createdAtTimestamp``) is compared only for uploaded KB records.
 
 A connector that builds ``created_at`` from the clock rewrites it on every re-sync of a live record, so comparing it there
-would stop live runs (QA-G32B-1). For an uploaded record the stamp is written once and kept by every update path, so a
+would stop live runs. For an uploaded record the stamp is written once and kept by every update path, so a
 different stamp is a delete plus a re-upload. Each case drives the real ``DataSourceEntitiesProcessor`` and the real
 handler guard; the graph answers with the document the processor wrote.
 """
@@ -138,7 +138,7 @@ async def test_an_uploaded_record_deleted_and_pushed_again_is_a_newer_incarnatio
 
 
 async def test_a_connector_record_deleted_and_created_again_is_not_told_apart_by_the_stamp(monkeypatch: pytest.MonkeyPatch) -> None:
-    """D-186, the accepted residual: for a connector record the stamp is not compared, so an old run survives a delete plus
+    """The accepted residual: for a connector record the stamp is not compared, so an old run survives a delete plus
     a quick re-create and pays up to its existing budget (today's cost). The graph read and the newer-delete marker decide."""
     guard = await _guard(monkeypatch, OriginTypes.CONNECTOR.value, {"_key": REC, "createdAtTimestamp": STORED_CREATED + 5000, "isDeleted": False})
     assert guard.created is None

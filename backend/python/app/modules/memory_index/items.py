@@ -1,7 +1,7 @@
 """What the memory index holds: the points of each memory item, keyed by its partition (MEM-V2 V1.3, design 3.4 and 3.9).
 
 The authority (memory's own rows, in Node's stores) decides what exists; a point is a projection of one span of one item
-at one version, written under one epoch of the collection. An item has one or more spans (OW-17: a part and passages of
+at one version, written under one epoch of the collection. An item has one or more spans (a part and passages of
 it), so readers group points by ``partId``. Nothing here decides who may read an item: the serve gate does.
 """
 

@@ -729,7 +729,7 @@ def test_a_chart_past_the_row_cap_keeps_the_first_rows_and_says_so_without_its_t
 
 
 async def test_with_table_enrichment_on_the_parsing_service_path_sends_no_chart_or_diagram_to_a_model() -> None:
-    """R1-9: the parsing service's Docling JSON, built into blocks by its client with enrichment on. The model sees
+    """The parsing service's Docling JSON, built into blocks by its client with enrichment on. The model sees
     the deck's one real table (a positive control) and nothing of its charts or diagrams."""
     from unittest.mock import AsyncMock, patch
 

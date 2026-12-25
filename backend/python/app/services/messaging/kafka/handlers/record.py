@@ -2677,7 +2677,7 @@ class RecordEventHandler(BaseEventService):
             org_id=org_id, record_id=record_id,
             wm_record=markers[0] if markers else None, wm_org=markers[1] if markers else None,
             # The stamp tells a delete plus a re-upload apart for an uploaded record only: a connector that sets
-            # ``created_at`` to now rewrites it on every re-sync of a live record (D-186).
+            # ``created_at`` to now rewrites it on every re-sync of a live record.
             created=record.get("createdAtTimestamp") if record.get("origin") == OriginTypes.UPLOAD.value else None,
             # the record's own incarnation id, for every origin (read from the graph, never from an event payload).
             incarnation=record.get("incarnationId") if record_incarnation_write() else None,

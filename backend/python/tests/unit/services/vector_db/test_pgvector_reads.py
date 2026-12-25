@@ -279,7 +279,7 @@ async def test_the_existence_statement_pins_org_collection_space_and_tombstones_
 
 
 def test_a_memory_search_filter_is_admitted_by_the_search_path() -> None:
-    """partitionKey and status are columns; scope and itemKind are probed: none of them is refused in a vector search (QA-V13-6)."""
+    """partitionKey and status are columns; scope and itemKind are probed: none of them is refused in a vector search."""
     expr = FilterExpression(must=[cond("metadata.orgId", A), cond("metadata.partitionKey", "person:u1"), cond("metadata.status", "active"),
                                   cond("metadata.scope", "project:p1"), cond("metadata.itemKind", values=["claim", "kept"])],
                             must_not=[cond("metadata.itemKind", "part")])

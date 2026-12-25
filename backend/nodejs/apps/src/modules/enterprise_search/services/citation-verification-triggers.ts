@@ -121,7 +121,7 @@ const defaults = (): CitationTriggerDeps => ({
 
 /**
  * The trigger service: its dependencies and its own view checks in flight. Each configuration is a new service, so no
- * process, and no test, inherits another's slots (QA-CIT3b2-1).
+ * process, and no test, inherits another's slots.
  */
 export class CitationTriggerService {
   viewsInFlight = 0;
@@ -270,7 +270,7 @@ export function verifierChecks(citation: VerifierCitation): boolean {
  * On view (design 3.14: "answer citations are verified on view"). Asynchronous: the caller does not await it and the
  * page never waits; the check runs after, bounded by `VIEW_BUDGET` citations (of the kinds the verifier answers),
  * `VIEW_CONCURRENCY` checks per process and the verifier client's timeout. Citations checked within `VIEW_MAX_AGE_MS`
- * are skipped. The gate is read before a slot is taken, so an org that gets no checks never holds one (QA-CIT3b2-9).
+ * are skipped. The gate is read before a slot is taken, so an org that gets no checks never holds one.
  * Returns the background work for a test to await.
  */
 export async function checkOnView(
@@ -370,7 +370,7 @@ const sweepDefaults: CitationSweepOptions = {
 /**
  * The budgeted sweep, as a leased janitor task (the janitor holds the lease, saves the cursor after each batch, so a
  * pass resumes where it stopped, and passes `ctx.now`). Org by org, row by row in citation-id order:
- * - a row whose citation neither memory nor the conversation store holds is deleted (QA-CIT2-7's orphans; for memory
+ * - a row whose citation neither memory nor the conversation store holds is deleted (an orphan; for memory
  *   citations the only path, since the memory module does not write conversation tables);
  * - a memory citation's row older than its policy's `maxAgeMs` (else `SWEEP_MAX_AGE_MS`) is checked again, at most
  *   `SWEEP_CHECKS_PER_ORG` per org per pass: past it the pass goes on to the next org.
@@ -549,7 +549,7 @@ export function recordIndexedOf(
 /**
  * The handler's time budget, park included, inside the consumer's 120 s liveness (`CITATION_VERIFY_LIVENESS_MS`: the
  * Kafka session and the Redis claim idle): 3 attempts of at most 25 s, each aborted at its deadline and given 2 s to
- * stop, 5 s of backoff, and a park of at most 10 s, 96 s in all (QA-CIT3b3-4/5).
+ * stop, 5 s of backoff, and a park of at most 10 s, 96 s in all.
  */
 export const EVENT_RETRY_DELAYS_MS = [1_000, 4_000];
 export const EVENT_ATTEMPT_DEADLINE_MS = 25_000;
@@ -598,9 +598,9 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T> {
  * Follows `recordIndexed` on `entity-events` in a work-queue group of its own (one Node process handles each event).
  * A failed check is tried again with backoff, each attempt within a deadline; still failing, the record is parked for
  * the sweep, and only then is the message acknowledged. A park that fails (the store is out) throws, so the broker
- * delivers the message again: an outage never acknowledges it as done (QA-CIT3b2-4).
+ * delivers the message again: an outage never acknowledges it as done.
  *
- * What a key-value outage that outlasts the retries costs differs by broker (QA-CIT3b3-1/7), and is accepted:
+ * What a key-value outage that outlasts the retries costs differs by broker, and is accepted:
  * - Kafka retries for as long as the outage lasts, and nothing is lost; but the consumer holds there, so every org's
  *   events behind it wait until the store answers again.
  * - Redis Streams and PostgreSQL redeliver a bounded number of times (3 deliveries: about 6 and 5 minutes of outage),
@@ -691,7 +691,7 @@ export class RecordIndexedSubscriber {
   }
 }
 
-/** Parked records older than this are dropped: the sweep's own max age re-checks their rows by then (QA-CIT3b3-6). */
+/** Parked records older than this are dropped: the sweep's own max age re-checks their rows by then. */
 export const PARKED_TTL_MS = SWEEP_MAX_AGE_MS;
 const PARK_NAME = /^(\d+)\.(\d+)\.[0-9a-f]{8,32}$/;
 
@@ -699,7 +699,7 @@ const PARK_NAME = /^(\d+)\.(\d+)\.[0-9a-f]{8,32}$/;
  * The parked records in the key-value store. Each park is a key of its own, never rewritten: its name carries when it
  * was last attempted and when it was parked. So a record is moved to the back of the queue by writing a new key and
  * deleting the one read, and an unpark deletes exactly the keys it read: a park written meanwhile is a key nobody read,
- * and stays (QA-CIT3b3-3). No compare-and-set is needed for that, so it holds on etcd too.
+ * and stays. No compare-and-set is needed for that, so it holds on etcd too.
  */
 export class KeyValueParkedRecords implements ParkedRecords {
   constructor(
@@ -784,7 +784,7 @@ export class KeyValueParkedRecords implements ParkedRecords {
 /**
  * With the harness switched off nothing reads the `citation-verify` group. On PostgreSQL a durable group keeps a delivery
  * row for every event on its topic, so it is dropped once no consumer of it has been seen for the queue's idle window: a
- * process still reading it (a rolling switch change) keeps it (QA-CIT3b3-10). Kafka and Redis keep only an offset or a
+ * process still reading it (a rolling switch change) keeps it. Kafka and Redis keep only an offset or a
  * pending list for a group. Answers whether the group went.
  */
 export async function dropCitationVerifyGroup(

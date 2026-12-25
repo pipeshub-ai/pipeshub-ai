@@ -74,7 +74,7 @@ class TestMergeIntoWinner:
     async def test_a_node_with_twenty_aliases_still_records_a_new_one(
         self, make_resolver, seeded_store, metadata_factory, ctx_factory
     ) -> None:
-        """D-20: at the old cap of 20 a merged spelling was never stored, so
+        """At the old cap of 20 a merged spelling was never stored, so
         every later record re-asked the model about it."""
         await seeded_store(_topic("k-bug", "Bug bash testing", aliases=[f"alias {i}" for i in range(20)]))
         p1, p2 = _patched(_answer(MergeDecision(i=0, same=True, target="k-bug")))

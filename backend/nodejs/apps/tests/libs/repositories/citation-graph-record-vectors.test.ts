@@ -1,4 +1,4 @@
-/** QA-CIT3-1: which citations name a graph record, from the vectors the Python verifier reads too. */
+/** which citations name a graph record, from the vectors the Python verifier reads too. */
 import { expect } from 'chai';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

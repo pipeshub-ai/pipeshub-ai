@@ -1170,7 +1170,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await rowsOf(other, [c1!])).to.deep.equal([c1!]);
       });
 
-      it('QA-CIT3b-I1: hardDeleteTemporary deletes no citation of another org, whatever its messages name', async () => {
+      it('hardDeleteTemporary deletes no citation of another org, whatever its messages name', async () => {
         const org = fx.newId(), user = fx.newId(), other = fx.newId();
         const [theirs] = (await cite(other, 1)).map((c) => c._id);
         const s = await open(org, user, { isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
@@ -1181,7 +1181,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await rowsOf(other, [theirs!])).to.deep.equal([theirs]);
       });
 
-      it('QA-CIT3b-I1: hardDeleteTemporary keeps a citation another chat still names, and its row', async () => {
+      it('hardDeleteTemporary keeps a citation another chat still names, and its row', async () => {
         const org = fx.newId(), user = fx.newId();
         const [own, shared] = (await cite(org, 2)).map((c) => c._id);
         const temporary = await open(org, user, { isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });

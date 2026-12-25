@@ -560,7 +560,7 @@ class TestIssuePaging:
         c.issue_reconciler.reconcile.assert_not_awaited()
 
     async def test_an_issue_made_in_the_checkpoint_second_is_counted_by_number(self) -> None:
-        """Was missed by the creation-time rule (QA-S2-2): a deletion beside it hid itself."""
+        """Was missed by the creation-time rule: a deletion beside it hid itself."""
         c, _ = await self._incremental(
             [_gh_issue(6, 1000), _gh_issue(5, 1000)], since=1000, stored_total=5, source_total=5, stored_top=5)
         c.issue_reconciler.reconcile.assert_awaited_once()

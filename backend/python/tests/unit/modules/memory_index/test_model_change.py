@@ -1,4 +1,4 @@
-"""A model change rebuilds the memory projection even when memory is the only managed collection (QA-V13-5)."""
+"""A model change rebuilds the memory projection even when memory is the only managed collection."""
 from __future__ import annotations
 
 import logging

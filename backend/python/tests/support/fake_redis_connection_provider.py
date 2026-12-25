@@ -1,4 +1,4 @@
-"""Test-only `IRedisConnectionProvider` (R18).
+"""Test-only `IRedisConnectionProvider`.
 
 Lets a test patch `get_redis_provider` (from
 `app.services.redis.connection_provider_factory`) to return a fully

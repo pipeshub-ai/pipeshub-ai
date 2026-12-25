@@ -774,7 +774,7 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect((await registry.holdersOfSession(ORG, 'b')).length).to.equal(2);
     });
 
-    it('QA-P3-5: removes the registry rows of an org that no longer exists (erased by a node without the registry)', async () => {
+    it('removes the registry rows of an org that no longer exists (erased by a node without the registry)', async () => {
       store.sessions.set('a', { messages: turn('a', 1000) });
       await ingestion.syncSession(ORG, 'a');
       const GONE = '0000000000000000000000ff';
@@ -792,7 +792,7 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect((await reconciler([ORG], ALWAYS, deleted).tick([ORG]))?.erasedOrgs).to.equal(0);
     });
 
-    it('QA-P3-10: an org missing from the active list is erased only when its own record says it is deleted; a failed lookup erases nothing', async () => {
+    it('an org missing from the active list is erased only when its own record says it is deleted; a failed lookup erases nothing', async () => {
       const ORG2 = '0000000000000000000000a2';
       const part = (org: string) =>
         registrationOf(`s-${org}`, OWNER, { messageId: `m-${org}`, messageType: 'user_query', content: org, createdAt: 1 }, {

@@ -216,7 +216,7 @@ for (const bin of pgBins()) {
         });
       });
 
-      describe("CIT-2: memory's reverse index of cited records (QA-CIT2-1, QA-CIT2-6)", () => {
+      describe("CIT-2: memory's reverse index of cited records", () => {
         beforeEach(() => resetHarnessPg(stack));
         const cited = (orgId: string, memoryId: string, ...records: string[]) =>
           memoryFixture({ orgId, memoryId, citations: records.map((recordId, i) => ({ citationId: `${memoryId}-${i}`, recordId })) });

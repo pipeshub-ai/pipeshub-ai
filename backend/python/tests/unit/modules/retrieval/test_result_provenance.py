@@ -181,7 +181,7 @@ async def test_chat_trail_respects_the_connected_app_limit() -> None:
 
 
 async def test_a_record_outside_the_limit_gets_no_provenance() -> None:
-    """R1-4: provenance never crosses the connected app's limit, even for a record the caller passed as readable."""
+    """Provenance never crosses the connected app's limit, even for a record the caller passed as readable."""
     from unittest.mock import patch
     graph = _provenance_graph()
     resolve = AsyncMock(side_effect=_trails)
@@ -234,7 +234,7 @@ async def test_unresolved_limit_gives_no_provenance() -> None:
                                  logger=logging.getLogger("t"), connection_limit={"apps": ["app-whole"]}) == {}
 
 
-# ---- a trail that could not be read is not shown at all, never a shorter one (R1-3)
+# ---- a trail that could not be read is not shown at all, never a shorter one
 
 def _trail_graph(**overrides: object) -> AsyncMock:
     graph = _graph({})
@@ -292,7 +292,7 @@ async def test_no_user_key_shows_no_location() -> None:
     assert response["searchResults"][0]["metadata"]["location"] is None
 
 
-# ---- names or None (R1-5) and the document library's root folder (TS-PRV-09)
+# ---- names or None and the document library's root folder (TS-PRV-09)
 
 def test_a_nameless_trail_is_none_not_empty() -> None:
     from app.agents.actions.knowledge_graph.location import shown_location
@@ -318,7 +318,7 @@ def test_drive_root_segment_dropped() -> None:
 
 
 async def test_root_hidden_when_a_limit_starts_the_trail_at_it() -> None:
-    """R2-2: a connected app limited to the document library's top folder starts the trail at that folder; its
+    """A connected app limited to the document library's top folder starts the trail at that folder; its
     ``root`` name is still not shown, though the group it sits under is cut away."""
     from types import SimpleNamespace
 

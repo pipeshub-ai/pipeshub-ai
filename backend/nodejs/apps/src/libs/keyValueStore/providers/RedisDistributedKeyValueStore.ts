@@ -81,7 +81,7 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
   private serializer: (value: T) => Buffer;
   private deserializer: (buffer: Buffer) => T;
   private keyPrefix: string;
-  /** REDIS_KEY_NAMESPACE (R9), resolved once from the provider. */
+  /** REDIS_KEY_NAMESPACE, resolved once from the provider. */
   private readonly namespacedPrefix: string;
   private watchers: Map<string, Array<(value: T | null) => void>> = new Map();
 
@@ -359,7 +359,7 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
   }
 
   private invalidationChannel(): string {
-    // Namespaced (R9): two deployments sharing one Redis/MemoryDB endpoint
+    // Namespaced: two deployments sharing one Redis/MemoryDB endpoint
     // must not invalidate each other's caches.
     return this.provider.keyNamespace
       ? `${this.provider.keyNamespace}:${CACHE_INVALIDATION_CHANNEL}`

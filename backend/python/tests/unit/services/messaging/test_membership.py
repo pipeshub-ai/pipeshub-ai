@@ -101,7 +101,7 @@ class TestChecks:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("version", [0, 1, 2, 3])
     async def test_kafka_lists_live_members_without_the_tag(self, version: int) -> None:
-        """QA-05cb-1. The input is aiokafka's own response type, not an object with ``members``."""
+        """The input is aiokafka's own response type, not an object with ``members``."""
         admin = self._admin([
             self._described(version, (0, "g1", ["indexing/sp4-backlog", "indexing", "indexing/sp4"])),
             self._described(version, (0, "g2", ["older-pod-1"])),
@@ -219,7 +219,7 @@ class TestPublisher:
 
     @pytest.mark.asyncio
     async def test_a_process_with_no_registered_group_publishes_nothing_rather_than_all_clear(self) -> None:
-        """QA-05cb-7."""
+        """With no group registered, the process publishes nothing, never an all-clear."""
         puts: list = []
         check = AsyncMock(return_value=CLEAN)
         publisher = m.MembershipPublisher(

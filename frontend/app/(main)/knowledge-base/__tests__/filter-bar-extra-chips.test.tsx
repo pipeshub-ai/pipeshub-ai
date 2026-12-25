@@ -60,7 +60,7 @@ describe('the filter bar\'s extra chips slot', () => {
     expect(useKnowledgeBaseStore.getState().allRecordsFilter.extra).toEqual({ groupIds: 't1' });
     expect(screen.queryByRole('button', { name: 'Apply filters' })).toBeNull();
 
-    // R2-2: Clear filters clears the bag.
+    // Clear filters clears the bag.
     fireEvent.click(screen.getByText('Clear filter'));
     expect(useKnowledgeBaseStore.getState().allRecordsFilter).toEqual({});
     expect(screen.getByTestId('extra-chip').textContent).toBe('Extra none');

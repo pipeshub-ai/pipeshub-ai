@@ -274,7 +274,7 @@ async def test_the_measured_path_takes_no_lock_and_does_no_io_per_call(monkeypat
 
 
 @pytest.mark.parametrize("value", ["inf", "-5", "nan", "abc", "1e400", "0"])
-async def test_odd_sink_sizes_fall_back_and_never_drop_samples(tmp_path, monkeypatch, value: str) -> None:  # QA-N0a-2
+async def test_odd_sink_sizes_fall_back_and_never_drop_samples(tmp_path, monkeypatch, value: str) -> None:
     _sink_file(tmp_path, monkeypatch)
     monkeypatch.setenv("GRAPH_CALL_METRICS_SINK_MAX_MB", value)
     seen: list[gcm.GraphCallSample] = []
@@ -286,7 +286,7 @@ async def test_odd_sink_sizes_fall_back_and_never_drop_samples(tmp_path, monkeyp
     assert len(seen) == 1
 
 
-def test_processes_sharing_a_sink_setting_write_files_of_their_own(tmp_path) -> None:  # QA-N0a-3
+def test_processes_sharing_a_sink_setting_write_files_of_their_own(tmp_path) -> None:
     script = textwrap.dedent(
         """
         import asyncio, sys
@@ -313,7 +313,7 @@ def test_processes_sharing_a_sink_setting_write_files_of_their_own(tmp_path) -> 
     assert not (tmp_path / "shared.jsonl").exists()
 
 
-async def test_a_call_made_through_the_loop_bridge_is_named_after_its_caller() -> None:  # QA-N0a-5
+async def test_a_call_made_through_the_loop_bridge_is_named_after_its_caller() -> None:
     from app.utils.loop_bridge import run_on_loop
 
     owner = asyncio.new_event_loop()
@@ -332,7 +332,7 @@ async def test_a_call_made_through_the_loop_bridge_is_named_after_its_caller() -
     assert row["statement"] != "run" and "test_graph_call_metrics" in row["statement"], row["statement"]
 
 
-async def test_a_client_coroutine_run_as_its_own_task_is_marked_unattributed() -> None:  # QA-N0a-7
+async def test_a_client_coroutine_run_as_its_own_task_is_marked_unattributed() -> None:
     """No caller frame survives ``gather(client.run(...))``: the bucket says so, instead of passing for a statement."""
     client = FakeGraphClient(_ok)
     await asyncio.gather(client.run("RETURN 1", {}), client.run("RETURN 2", {}))

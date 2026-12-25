@@ -967,7 +967,7 @@ jobs:
     # A real 3-master Redis Cluster (grokzen/redis-cluster) is the only way to
     # exercise CROSSSLOT/MOVED/failover behaviour for real -- the FakeClusterRedis
     # contract suites in tests/unit/services/redis/ only approximate it. This job
-    # proves the MemoryDB-readiness refactor (R1/R17) against a live cluster on
+    # proves the MemoryDB-readiness refactor against a live cluster on
     # every PR that touches Redis code, not just nightly/manual integration runs.
     needs: changes
     if: needs.changes.outputs.redis_cluster == 'true'

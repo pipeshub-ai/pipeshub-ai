@@ -147,7 +147,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         self._provider: "IRedisConnectionProvider" = get_redis_provider(
             RedisConnectionConfig.from_host_port(host=host, port=port, password=password, db=db)
         )
-        # REDIS_KEY_NAMESPACE (R9): applied inside this explicit key builder,
+        # REDIS_KEY_NAMESPACE: applied inside this explicit key builder,
         # never as a client-level prefix -- that would silently miss `SCAN`
         # patterns and the pub/sub channel name below.
         namespace = self._provider.key_namespace
@@ -211,7 +211,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         return self._get_client()
 
     def _build_key(self, key: str) -> str:
-        """Build the full Redis key: namespace (R9) + configured prefix + key."""
+        """Build the full Redis key: namespace + configured prefix + key."""
         return f"{self._key_namespace_prefix}{self.key_prefix}{key}"
 
     def _strip_prefix(self, key: str) -> str:
@@ -615,7 +615,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
     CACHE_INVALIDATION_CHANNEL = "pipeshub:cache:invalidate"
 
     def _invalidation_channel(self) -> str:
-        """Namespaced channel name (R9): two deployments sharing one Redis
+        """Namespaced channel name: two deployments sharing one Redis
         (or MemoryDB) endpoint must not invalidate each other's caches."""
         return f"{self._key_namespace_prefix}{self.CACHE_INVALIDATION_CHANNEL}"
 

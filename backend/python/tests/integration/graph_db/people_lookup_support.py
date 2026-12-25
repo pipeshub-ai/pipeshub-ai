@@ -328,9 +328,9 @@ def _with_many_unreadable(world: World, count: int) -> World:
 
 
 async def check_no_match_unreadable_and_other_org_alike(store: Store, rounds: int = 15) -> dict[str, float]:
-    """TS-ISO-02 / TS-ISO-04 / R1-1: no match, a random name, a person with only unreadable records (30, and 1,000)
+    """TS-ISO-02 / TS-ISO-04: no match, a random name, a person with only unreadable records (30, and 1,000)
     and another org's person all answer the same (empty). The time may differ: the lookup probes the named people's
-    records under one deadline, and a deadline counts as timing (scale review R1-10). Returns the
+    records under one deadline, and a deadline counts as timing. Returns the
     medians, for the report."""
     world = _with_many_unreadable(lookup_world(), 1000)
     await _load(store, world)
@@ -407,7 +407,7 @@ async def check_connector_ids_narrow(store: Store) -> None:
 
 
 async def check_matching_parity(store: Store) -> None:
-    """R1-10 on a real store: the bounded lookup answers as the lookup it replaces
+    """On a real store, the bounded lookup answers as the lookup it replaces
     (``people_filter.readable_people_named`` over the reader-checked map), for exact and prefix names, emails, the
     caller and namesakes known only through unreadable records."""
     from app.core.org_context import OrgContext, bind
@@ -457,7 +457,7 @@ def crowded_world() -> World:
 
 
 async def check_no_cap_exact_hit_or_namesake_decides(store: Store) -> None:
-    """R1-2/R1-3/R1-4 by name: 220 unreadable namesakes, an unreadable exact "Priya" and an unreadable node of
+    """By name: 220 unreadable namesakes, an unreadable exact "Priya" and an unreadable node of
     Priya's email under another name change nothing. Every answer equals the one with unreadable records (and the nodes
     they leave linked to nothing) deleted, and Priya is listed under her own name."""
     world = crowded_world()
@@ -489,7 +489,7 @@ def two_app_world() -> World:
 
 
 async def check_agent_scope(store: Store) -> None:
-    """TS-PPL-03 / R1-5: with an agent whose knowledge is the first connector, Xavier (readable only through X2, in the
+    """TS-PPL-03: with an agent whose knowledge is the first connector, Xavier (readable only through X2, in the
     second) is not listed and Priya (P1, first connector) is; without the agent both are. An agent with no source lists
     no one. The agent's filters come from the real ``_resolve_turn_filters``, read as the caller."""
     world = two_app_world()

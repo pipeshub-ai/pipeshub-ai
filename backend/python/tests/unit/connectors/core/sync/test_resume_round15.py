@@ -1,9 +1,10 @@
 """Round 15: a pod-clock start mark only says "about then" (it expires, and the correction is retried), and the start-up sweep skips
 exactly the runs that are alive in this process.
 
-QA-79: a row left ``syncStartClock=pod`` (the correction missed) covered its connector on every later boot, for good.
-QA-80: the sweep's "started here" skip was a loose mark: a user-link pass set it, a licensed start did not.
-QA-81: an older pod's run start left the previous run's corrected store time on the row, and readers took it for the new run's."""
+What went wrong before:
+- a row left ``syncStartClock=pod`` (the correction missed) covered its connector on every later boot, for good;
+- the sweep's "started here" skip was a loose mark: a user-link pass set it, a licensed start did not;
+- an older pod's run start left the previous run's corrected store time on the row, and readers took it for the new run's."""
 # ruff: noqa: ANN202
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ def _clean():
     rc.set_active_store(None)
 
 
-# --- QA-79: the unknown start is bounded, liveness is the lease or the heartbeat ---------------------------------------------------------
+# --- the unknown start is bounded, liveness is the lease or the heartbeat ---------------------------------------------------------
 def _decide(owed: int, started_rel_boot_s: float, *, unknown: bool = True, status: str = "IDLE", leased: bool | None = None,
             wait_s: float = 300.0, heartbeat_age_s: float = 10.0, heartbeat_pod: bool = False, hb_seen_age_s: float | None = None) -> list:
     """What a pod that booted ``wait_s`` ago does with a row whose start (pod clock when ``unknown``) was ``started_rel_boot_s`` after its boot."""
@@ -118,7 +119,7 @@ def test_a_running_row_behind_a_pod_clock_stamp_with_no_lease_reading_follows_th
     assert _decide(OWED_ALWAYS, -300, status="SYNCING", leased=None, heartbeat_age_s=10) == []  # moving: alive
 
 
-# --- QA-79: the correction is retried ---------------------------------------------------------------------------------------------------
+# --- the correction is retried ---------------------------------------------------------------------------------------------------
 class _Rows:
     """A graph whose row shows a run's start only after ``lands_after`` reads (its start write is in flight), and can fail first."""
 
@@ -217,7 +218,7 @@ async def test_a_correction_gives_up_when_the_row_shows_a_later_start_or_is_gone
     assert stamp2
 
 
-# --- QA-81: a stale store time from an earlier run is not read for a later start ----------------------------------------------------------
+# --- a stale store time from an earlier run is not read for a later start ----------------------------------------------------------
 @pytest.mark.parametrize("owed", [0, OWED_ALWAYS])
 def test_an_older_pods_run_start_is_not_read_as_the_previous_runs_store_time(owed) -> None:
     """A pod of this version corrected a pod-clock start two hours ago. A pod of the previous version then ran the connector for a
@@ -268,7 +269,7 @@ def test_a_store_time_counts_for_the_start_it_was_made_for() -> None:
     assert _row_view({**row, "syncStartedAtStoreFor": None}).last_started_ms == 1000, "an older pod wrote the row"
 
 
-# --- QA-80: the sweep skips exactly the runs alive in this process ------------------------------------------------------------------------
+# --- the sweep skips exactly the runs alive in this process ------------------------------------------------------------------------
 class _Graph:
     def __init__(self, rows: dict[str, dict]) -> None:
         self.rows = rows

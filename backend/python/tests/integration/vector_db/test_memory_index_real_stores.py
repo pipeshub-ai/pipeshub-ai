@@ -111,7 +111,7 @@ class TestPgVector(MemoryIndexContract, MemorySearchContract):
             await svc.disconnect()
 
     async def test_r2_a_model_change_in_the_admins_org_resets_only_that_orgs_memory(self, world: World) -> None:
-        """QA-V13-10: on pgvector the model-change route runs inside the admin's org (its guard needs one), where a collection
+        """On pgvector the model-change route runs inside the admin's org (its guard needs one), where a collection
         drop (a jobs path) cannot run. The org's own memory is reset by filter; another org's stays."""
         import logging
         from types import SimpleNamespace

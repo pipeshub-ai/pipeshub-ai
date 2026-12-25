@@ -121,7 +121,7 @@ describe('P7.3 memory routes', () => {
     expect(await store.get('org-1', mine.memoryId)).to.equal(null);
   });
 
-  it('D-57: edit and review of a held correction carry the version its card named, and a stale one is 409', async () => {
+  it('edit and review of a held correction carry the version its card named, and a stale one is 409', async () => {
     const head = memoryFixture({ orgId: 'org-1', ownerId: 'alice' });
     const held = memoryFixture({
       orgId: 'org-1',

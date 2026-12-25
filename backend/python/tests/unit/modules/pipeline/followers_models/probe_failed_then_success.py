@@ -1,6 +1,6 @@
 # ruff: noqa: ANN201, ANN202, C408, E701, E702
 # The model checker is written as compact transitions and closures; style rules for ordinary code do not apply.
-"""OQ-3 probe: classify ends FAILED, later a re-run of the same (vrid, rev) ends COMPLETED
+"""Probe: classify ends FAILED, later a re-run of the same (vrid, rev) ends COMPLETED
 (redrive_unchanged claims FAILED, ingress.py:65-86 + coordinator _UNFINISHED). Does each copy end
 with the revision's final classification? Variants: r1 (FAILED clears the marker) vs KEEP (FAILED is
 written but the marker stays; the later hook settles). Exhaustive over interleavings of attach A

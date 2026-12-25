@@ -218,7 +218,7 @@ class TestInPlace:
 
     @pytest.mark.asyncio
     async def test_an_unservable_stored_run_is_not_invalidated_again(self) -> None:
-        """R8-4: one compare-and-set in the steady state, the same graph write as before."""
+        """One compare-and-set in the steady state, the same graph write as before."""
         bs = _storage(_node(storedRun="none:old", storedMeta=None))
         bs.update_record_buffer = AsyncMock(return_value=("d1", 77))  # type: ignore[method-assign]
         bs._get_current_document_path = AsyncMock(return_value=None)  # type: ignore[method-assign]

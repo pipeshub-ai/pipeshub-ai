@@ -1,4 +1,4 @@
-"""Review probes for the ``people`` argument in on-behalf runs, kept as regression tests (R1-2, R1-4).
+"""Review probes for the ``people`` argument in on-behalf runs, kept as regression tests.
 
 A service-account agent reads knowledge as its own identity ("creator-id"); the person chatting is bob, the token user
 and the caller. The search bounds what it returns by bob too, so the people lookup must: a person known only through a
@@ -81,7 +81,7 @@ def _seams(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_probe_people_lookup_is_bounded_by_the_caller() -> None:
-    """R1-2: the agent identity can read a record of each Priya, bob only Priya Raman's. The answer names no one and
+    """The agent identity can read a record of each Priya, bob only Priya Raman's. The answer names no one and
     searches for Priya Raman, as in the same world with every record bob's bounded search cannot read deleted."""
     state = _state([PRIYA, SECRET], {"r-a", "r-b"})
     out = await resolve_people_args(state, [{"person": "Priya", "roles": ["author"]}])
@@ -94,7 +94,7 @@ async def test_probe_people_lookup_is_bounded_by_the_caller() -> None:
 
 
 async def test_probe_navigate_me_is_the_token_user() -> None:
-    """R1-4: navigate's "me" is bob's graph node, as the search's ``self`` is the token user."""
+    """Navigate's "me" is bob's graph node, as the search's ``self`` is the token user."""
     state = _state([], set())
     graph = state["graph_provider"]
     graph.get_user_by_user_id = AsyncMock(

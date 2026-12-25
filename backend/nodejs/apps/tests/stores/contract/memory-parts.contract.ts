@@ -1,6 +1,6 @@
 /**
  * MEM-V2 V1.1 PR 3: the parts registry fed from a real ConversationRepository, on every store (T-13f, T-3, T-3b's
- * reconciliation case, T-24's registration half, QA-P2-6's revision reuse).
+ * reconciliation case, T-24's registration half, and a revision reused at the same number).
  *
  * The change consumer is driven by hand: `sync` is what it runs for one change row, and leaving it out is "the consumer
  * is stopped". The registry never holds scope: a move, a link or an unlink re-keys nothing, a fork of the same words adds
@@ -28,7 +28,7 @@ export interface MemoryPartsFixture {
   newId(): string;
   /**
    * Rewrites a message's text past the repository, as code rolled back to before content revisions did on MongoDB:
-   * no revision bump and no change row (QA-P2-6), so (id, revision) names two texts.
+   * no revision bump and no change row, so (id, revision) names two texts.
    */
   rewriteLikeOldCode(orgId: string, messageId: string, text: string): Promise<void>;
   /** The same for a message's `parts` alone: its text and so its content key stay, its content hash changes. */
@@ -139,7 +139,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
             expect(await registry.counts(w.org), what).to.deep.equal({ parts: 4, holders: 4 });
           }
 
-          // A fork through the real route (QA-P3-2), then moved into another project: the same words, said at the same
+          // A fork through the real route, then moved into another project: the same words, said at the same
           // time, by the same person.
           const source = (await repo.findHarnessSession(s, w.org))!.session;
           const last = (await messagesOf(w, s)).at(-1)!;
@@ -249,7 +249,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
         });
       });
 
-      it('QA-P3-3: conversations applied in one batch, the same words in two of them included, register as when applied alone', async () => {
+      it('conversations applied in one batch, the same words in two of them included, register as when applied alone', async () => {
         const w = world();
         await w.as(async () => {
           const s = await open(w, {}, [['where do I live?', 'In Pune.']]);
@@ -320,7 +320,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
       await registry.ping();
     });
 
-    describe('QA-P3-6 (m14): erasure of the registry rows', () => {
+    describe('erasure of the registry rows', () => {
       it("a person's erasure takes their words with every holder of them; the org's takes the rest; another org keeps its own", async () => {
         const w = world();
         const v = world();
@@ -388,7 +388,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
     });
 
     describe('the part reconciler compares content hashes, never (id, revision)', () => {
-      it('QA-P2-6: text rewritten by rolled-back code at the same revision, with no change row, is repaired by one pass', async () => {
+      it('text rewritten by rolled-back code at the same revision, with no change row, is repaired by one pass', async () => {
         const w = world();
         await w.as(async () => {
           const s = await open(w);
@@ -406,7 +406,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
         });
       });
 
-      it('QA-P3-6 (m02): parts rewritten alone by rolled-back code keep the key and are repaired by their content hash', async () => {
+      it('parts rewritten alone by rolled-back code keep the key and are repaired by their content hash', async () => {
         const w = world();
         await w.as(async () => {
           const s = await open(w);

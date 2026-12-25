@@ -320,7 +320,7 @@ class TestRetryManagerInitializeCleanup:
     async def test_initialize_picks_up_redis_key_namespace(
         self, mock_logger, mock_redis_config, monkeypatch
     ):
-        """REDIS_KEY_NAMESPACE (R9) is read from the provider once
+        """REDIS_KEY_NAMESPACE is read from the provider once
         initialized and applied by `_build_key` -- never as a client-level
         prefix."""
         monkeypatch.setenv("REDIS_KEY_NAMESPACE", "tenant-a")

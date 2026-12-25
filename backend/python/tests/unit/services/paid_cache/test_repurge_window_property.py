@@ -62,7 +62,7 @@ async def test_dropped_stale_seals_are_repaired_by_the_orgs_next_window_after_a_
     """The reviewer's bursty parameters (one delete per 30 min, 5 % of seals dropped as stale). The round-2 lookback of four
     windows left 579 ids with no covering message; the per-org unsealed set leaves none on the reviewer's seeds, and on a
     fresh set (QA, seeds 8801-8840) 6, all in a window followed by no delete (the end of the run) or whose repaired seal was
-    dropped again. Each of those keeps its durable first hop (D-182). The bounds sit just above what the real code shows."""
+    dropped again. Each of those keeps its durable first hop. The bounds sit just above what the real code shows."""
     reviewer = await _total(monkeypatch, range(9601, 9641), rate=1 / 1800, horizon=720_000, p_stale=0.05)
     assert reviewer["acked"] > 15_000 and reviewer["lost"] == 0, reviewer
     fresh = await _total(monkeypatch, range(8801, 8841), rate=1 / 1800, horizon=720_000, p_stale=0.05)

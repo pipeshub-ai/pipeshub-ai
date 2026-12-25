@@ -1,4 +1,4 @@
-"""The options-matrix runner's tests must not leave its ``scripts.py`` where ``scripts.<name>`` imports find it (R59-3).
+"""The options-matrix runner's tests must not leave its ``scripts.py`` where ``scripts.<name>`` imports find it.
 
 ``integration-tests/harness/e2e/scripts.py`` is a module; ``backend/python/scripts`` is a namespace package. Whichever loaded first
 used to win ``sys.modules["scripts"]``, so a test importing ``scripts.<name>`` failed in any run that also collected the runner's tests

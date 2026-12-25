@@ -1,10 +1,10 @@
-/** QA-CIT2-2: a `citing` page answers none below 1 and at most MAX_CITING_MEMORIES, on every store. */
+/** a `citing` page answers none below 1 and at most MAX_CITING_MEMORIES, on every store. */
 import { expect } from 'chai';
 import { MAX_CITING_MEMORIES, citingLimit } from '../../../src/modules/agent-harness/domain/memory';
 import { InMemoryMemoryStore } from '../../../src/modules/agent-harness/adapters/in-memory-memory-store';
 import { MEMORY_ORG, memoryFixture } from './support/memory-store-contract';
 
-describe('citingLimit (QA-CIT2-2)', () => {
+describe('citingLimit', () => {
   it('clamps a page to [0, MAX_CITING_MEMORIES]', () => {
     expect(citingLimit(0)).to.equal(0);
     expect(citingLimit(-3)).to.equal(0);

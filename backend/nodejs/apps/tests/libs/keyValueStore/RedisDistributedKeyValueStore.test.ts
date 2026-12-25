@@ -85,7 +85,7 @@ describe('RedisDistributedKeyValueStore', () => {
     });
   });
 
-  // ---- REDIS_KEY_NAMESPACE (R9) ----------------------------------
+  // ---- REDIS_KEY_NAMESPACE ----------------------------------
   describe('REDIS_KEY_NAMESPACE', () => {
     afterEach(() => {
       delete process.env.REDIS_KEY_NAMESPACE;

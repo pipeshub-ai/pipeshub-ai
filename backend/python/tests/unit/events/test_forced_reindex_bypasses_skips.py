@@ -1,4 +1,4 @@
-"""D-180: a forced reindex takes no same-bytes skip and no embed-resume checkpoint."""
+"""A forced reindex takes no same-bytes skip and no embed-resume checkpoint."""
 from __future__ import annotations
 
 from app.config.constants.arangodb import EventTypes, ProgressStatus

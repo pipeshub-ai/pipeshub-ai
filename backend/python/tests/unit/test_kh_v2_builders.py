@@ -728,7 +728,7 @@ def test_builders_emit_modifier_condition_beside_author(neo4j: Neo4jProvider, ar
 
 
 def test_one_rule_for_internal_and_placeholder_records_in_every_author_read() -> None:
-    """Review R1-3: the listing condition and the options' links leave out the same records on every store: no placeholder,
+    """The listing condition and the options' links leave out the same records on every store: no placeholder,
     no internal record (PostgreSQL also no folder, and only rows no group hiding its children hides)."""
     from app.services.graph_db.arango.arango_http_provider import _KH_AUTHOR_AQL
     from app.services.graph_db.neo4j.neo4j_provider import _KH_AUTHOR_CYPHER

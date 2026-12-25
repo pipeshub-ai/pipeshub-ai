@@ -145,7 +145,7 @@ async def test_connector_ids_narrow(store: Store) -> None:
 
 
 async def test_matching_parity_with_the_lookup_it_replaces(store: Store) -> None:
-    """R1-10: exact before prefix, word and email-prefix matching, email widening and caller-first order unchanged."""
+    """Exact before prefix, word and email-prefix matching, email widening and caller-first order unchanged."""
     await cases.check_matching_parity(store)
 
 

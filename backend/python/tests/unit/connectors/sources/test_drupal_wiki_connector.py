@@ -2798,7 +2798,7 @@ class TestTreeFailuresThatMayPass:
 
 
 class TestTheConnectionTestProbeIsBounded:
-    """QA-P1-2: the GraphQL check only adds a warning, so a wiki that hangs on it must not
+    """The GraphQL check only adds a warning, so a wiki that hangs on it must not
     hold the connection test for the sync's retries and timeouts."""
 
     @pytest.mark.asyncio

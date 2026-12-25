@@ -328,7 +328,7 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       expect(await viewed([{ citationId: 'after', recordId: 'r' }])).to.equal(1); // the slots are free again
     });
 
-    it('QA-CIT3b2-3: only the kinds the verifier answers count against the budget; web, live, chat and generated are never sent', async () => {
+    it('only the kinds the verifier answers count against the budget; web, live, chat and generated are never sent', async () => {
       const web = Array.from({ length: VIEW_BUDGET }, (_, i) => ({ citationId: `w${i}`, recordId: `https://x/${i}`, citationType: 'web|search', origin: 'WEB_SEARCH' }));
       const others = [
         { citationId: 'live', recordId: 'live:drive:1' },
@@ -341,7 +341,7 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       expect(verifier.asked).to.have.length(1); // a page of nothing checkable costs no verifier call
     });
 
-    it('QA-CIT3b2-9: the gate is read before a slot is taken, so views of orgs without checks never hold one', async () => {
+    it('the gate is read before a slot is taken, so views of orgs without checks never hold one', async () => {
       configureCitationTriggers({ harnessOn: (org) => (org === 'slow-org' ? new Promise(() => undefined) : Promise.resolve(true)) });
       for (let i = 0; i < VIEW_CONCURRENCY + 2; i += 1)
         void runWithOrgContext(makeOrgContext({ orgId: 'slow-org', userId: 'u', kind: 'user', source: 'jwt' }), () =>
@@ -349,7 +349,7 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       expect(await viewed([{ citationId: 'mine', recordId: 'r' }])).to.equal(1);
     });
 
-    it('QA-CIT3b2-1: each configuration is a new service: view checks left pending by an earlier one hold none of its slots', async () => {
+    it('each configuration is a new service: view checks left pending by an earlier one hold none of its slots', async () => {
       verifier.hold = new Promise(() => undefined);
       for (let i = 0; i < VIEW_CONCURRENCY; i += 1) void viewed([{ citationId: `old${i}`, recordId: 'r' }]);
       expect(await viewed([{ citationId: 'blocked', recordId: 'r' }])).to.equal(0); // the old service's slots are all taken
@@ -442,7 +442,7 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       expect(await parkedIds()).to.deep.equal(['rec-1']);
     });
 
-    it('QA-CIT3b3-4: an attempt past its deadline is aborted before the next starts: a slow verifier has at most one check in flight', async () => {
+    it('an attempt past its deadline is aborted before the next starts: a slow verifier has at most one check in flight', async () => {
       memories.memories = [memory('m1', [cite('c1')])];
       verifier.hold = new Promise(() => undefined);
       sinon.stub(Logger.prototype, 'warn');
@@ -452,7 +452,7 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       expect(await parkedIds()).to.deep.equal(['rec-1']);
     });
 
-    it('QA-CIT3b3-5: a park that hangs is bounded like an attempt: the handler throws, so the broker delivers again', async () => {
+    it('a park that hangs is bounded like an attempt: the handler throws, so the broker delivers again', async () => {
       memories.memories = [memory('m1', [cite('c1')])];
       verifier.failing = true;
       kv.hang = true;
@@ -560,7 +560,7 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       expect(done.cursor).to.deep.equal({});
     });
 
-    it('QA-CIT3b2-7: the per-org budget is carried across pages: a second page checks only what the first left', async () => {
+    it('the per-org budget is carried across pages: a second page checks only what the first left', async () => {
       const ids = Array.from({ length: 260 }, (_, i) => `m${String(i).padStart(4, '0')}`);
       memories.memories = [memory('m', ids.map((id) => cite(id)))];
       // 60 stale rows on each of the two pages, the rest fresh.
@@ -574,7 +574,7 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       expect(second.cursor).to.deep.equal({ orgIds: [ORG], orgIndex: 1 });
     });
 
-    it('QA-CIT3b2-4: an org\'s pass first checks its parked records again; a check that passes unparks, one that fails stays', async () => {
+    it('an org\'s pass first checks its parked records again; a check that passes unparks, one that fails stays', async () => {
       memories.memories = [memory('m1', [cite('c1', 'rec-ok'), cite('c2', 'rec-bad')])];
       await parking.park(ORG, 'rec-ok');
       await parking.park(ORG, 'rec-bad');
@@ -620,7 +620,7 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       }
     });
 
-    it('QA-CIT3b3-2: parked records rotate: records that keep failing go to the back, and the others are reached', async () => {
+    it('parked records rotate: records that keep failing go to the back, and the others are reached', async () => {
       let now = 1_000;
       parking = new KeyValueParkedRecords(kv as never, () => now);
       configureCitationTriggers({ parking });
@@ -642,7 +642,7 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       expect(await parkedIds()).to.have.length(PARKED_PER_PASS);
     });
 
-    it('QA-CIT3b3-11: an org\'s parked records are retried once a pass, on its first page only', async () => {
+    it('an org\'s parked records are retried once a pass, on its first page only', async () => {
       const ids = Array.from({ length: 205 }, (_, i) => `o${String(i).padStart(4, '0')}`);
       for (const id of ids) writer.seed(ORG, id, NOW);
       memories.memories = [memory('p', [cite('c-parked', 'rec-parked')])];
@@ -722,7 +722,7 @@ describe('MEM-V2-CIT-3b parked records and the switched-off group', () => {
     expect((await lot.parked('o2', 10)).map((r) => r.recordId)).to.deep.equal(['r9']);
   });
 
-  it('QA-CIT3b3-3: an unpark never removes a park written after the read', async () => {
+  it('an unpark never removes a park written after the read', async () => {
     const kv = new MemKv();
     let now = 1;
     const lot = new KeyValueParkedRecords(kv as never, () => now);
@@ -734,7 +734,7 @@ describe('MEM-V2-CIT-3b parked records and the switched-off group', () => {
     expect((await lot.parked('o1', 10)).map((r) => [r.recordId, r.parkedAt])).to.deep.equal([['r1', 2]]);
   });
 
-  it(`QA-CIT3b3-6: a park older than ${PARKED_TTL_MS / 86_400_000} days is dropped, and keys of other shapes are never read as records`, async () => {
+  it(`a park older than ${PARKED_TTL_MS / 86_400_000} days is dropped, and keys of other shapes are never read as records`, async () => {
     const kv = new MemKv();
     let now = 1_000;
     const lot = new KeyValueParkedRecords(kv as never, () => now);

@@ -156,7 +156,7 @@ async def test_the_platforms_entity_consumer_acknowledges_it_without_work() -> N
 
 @pytest.mark.parametrize("failure", ["raises", "hangs"])
 async def test_a_producer_whose_start_fails_or_hangs_is_closed_and_not_kept(failure: str) -> None:
-    """QA-CIT3b3-8: no half-started producer per publish window."""
+    """No half-started producer per publish window."""
     made: list[MagicMock] = []
 
     def create_producer(**_: object) -> MagicMock:

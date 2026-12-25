@@ -91,7 +91,7 @@ async def test_limit_capped_after_the_access_check() -> None:
 
 
 async def test_names_known_only_through_unreadable_records_never_push_a_readable_one_out() -> None:
-    """R1-4 (probe R-3a): 250 non-members named "Priya A###", each linked only to an unreadable mail, sort before the
+    """250 non-members named "Priya A###", each linked only to an unreadable mail, sort before the
     readable "Priya Zed". Every name match is read before the check, so she is listed."""
     senders = [node(f"p-a{i:03d}", f"Priya A{i:03d}") for i in range(250)]
     zed = node("p-zed", "Priya Zed")
@@ -102,7 +102,7 @@ async def test_names_known_only_through_unreadable_records_never_push_a_readable
 
 
 async def test_an_exact_hit_known_only_through_unreadable_records_never_hides_a_prefix_hit() -> None:
-    """R1-4 (probe R-3b): a non-member named exactly "Priya", linked only to an unreadable mail, must not hide the
+    """A non-member named exactly "Priya", linked only to an unreadable mail, must not hide the
     readable "Priya Zed"."""
     world = World(people=[node("p-priya-x", "Priya"), node("p-zed", "Priya Zed")],
                   links={"p-priya-x": authored("m0"), "p-zed": authored("z0")}, readable={"z0"})
@@ -111,7 +111,7 @@ async def test_an_exact_hit_known_only_through_unreadable_records_never_hides_a_
 
 
 async def test_unreadable_namesakes_never_hide_a_readable_person() -> None:
-    """R1-2 (probe R-1c): 120 members named "Priya A###" with 100 unreadable records each, and "Priya Zed" whose one
+    """120 members named "Priya A###" with 100 unreadable records each, and "Priya Zed" whose one
     readable record sits behind 25 unreadable ones. No round cap or count decides: she is listed, as in the deleted
     world."""
     namesakes = [node(f"u-a{i:03d}", f"Priya A{i:03d}", f"pa{i}@acme.test") for i in range(120)]
@@ -124,7 +124,7 @@ async def test_unreadable_namesakes_never_hide_a_readable_person() -> None:
 
 
 async def test_name_and_id_come_only_from_nodes_linked_to_a_readable_record() -> None:
-    """R1-3 (probe R-2): two non-member nodes share an email; "Alex Codename" is linked only to an unreadable record.
+    """Two non-member nodes share an email; "Alex Codename" is linked only to an unreadable record.
     The listed name and id are those of "Alex Smith", whose record is readable."""
     world = World(people=[node("p-a", "Alex Codename", "alex@outside.test"), node("p-b", "Alex Smith", "alex@outside.test")],
                   links={"p-a": authored("r2"), "p-b": authored("r1")}, readable={"r1"})
@@ -202,7 +202,7 @@ async def test_the_read_is_bounded_by_the_name_never_the_readable_set() -> None:
 async def test_a_name_that_matches_many_nodes_is_read_in_full_and_cut_after_the_access_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """R1-10: no count is taken before the access check. 2,500 "Sam" members, only the last 30 readable, the directory
+    """No count is taken before the access check. 2,500 "Sam" members, only the last 30 readable, the directory
     read in pages of 100: the 20 listed are the first readable ones by name, as in the deleted world."""
     monkeypatch.setattr(people_lookup, "DIRECTORY_PAGE", 100)
     # This case is about counts, not time: the fake store is slow on 2,500 refs under a loaded worker.
@@ -377,7 +377,7 @@ async def test_generated_worlds_answer_as_with_unreadable_records_deleted(seed: 
 
 
 async def _main_lookup(world: World, q: str, roles: tuple[str, ...], limit: int = 20) -> list[dict]:
-    """The matching before this change (R1-10 reference): ``people_filter.readable_people_named`` over the reader-checked
+    """The matching before this change (the reference): ``people_filter.readable_people_named`` over the reader-checked
     map of readable records, then the same grouping, caller-first name order and cut."""
     from app.modules.retrieval.people_filter import readable_people_named
     from app.modules.retrieval.person_roles import edge_types_for
@@ -436,7 +436,7 @@ _PARITY_QUERIES = ("pr", "pri", "priya", "PRIYA", "priya shah", "priya  shah", "
 
 
 async def test_email_widening_keeps_a_user_the_name_rules_do_not_name() -> None:
-    """R1-10, email widening: "Ana" is named; "Banana Split" shares her email and holds the fragment only mid-word, and
+    """Email widening: "Ana" is named; "Banana Split" shares her email and holds the fragment only mid-word, and
     "Zed Other" shares it with no fragment at all. Each joins her group when readable, as before; an unreadable sharer
     never does, and the email reads come after the access check (none for a name nobody readable holds)."""
     ana, banana, zed = node("u-ana", "Ana", "m1@acme.test"), node("u-banana", "Banana Split", "m1@acme.test"), node("u-zed", "Zed Other", "M1@acme.test ")
@@ -451,7 +451,7 @@ async def test_email_widening_keeps_a_user_the_name_rules_do_not_name() -> None:
 
 @pytest.mark.parametrize("seed", range(40))
 async def test_matching_and_order_equal_the_lookup_before_this_change(seed: int) -> None:
-    """R1-10: the bounded lookup keeps the matching of the lookup it replaces: exact before prefix over readable nodes
+    """The bounded lookup keeps the matching of the lookup it replaces: exact before prefix over readable nodes
     only, a prefix of any word of the name or of the email's local part from 3 characters, every user of a matched
     email, the caller first, then by display name, then id; and the cut after the access check."""
     world = _parity_world(seed)
@@ -684,7 +684,7 @@ async def test_route_keeps_to_connector_ids_and_bounds_them() -> None:
 
 def test_route_matches_the_published_spec() -> None:
     """The Python route takes exactly the parameters, bounds and response fields the OpenAPI spec publishes, and the
-    spec names every 4xx the route gives (R1-7)."""
+    spec names every 4xx the route gives."""
     from pathlib import Path
 
     import yaml

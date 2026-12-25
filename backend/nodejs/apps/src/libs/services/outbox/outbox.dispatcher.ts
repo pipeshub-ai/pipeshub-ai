@@ -548,7 +548,7 @@ export function kickOutbox(): void {
   }
 }
 
-/** Change rows one claim of their lane takes: at 100 conversation writes a second, one claim per row fell behind (QA-P2-5). */
+/** Change rows one claim of their lane takes: at 100 conversation writes a second, one claim per row fell behind. */
 const CHANGE_LANE_BATCH = 100;
 
 /** The conversation change lane's parallel passes from its setting: 4 when unset or not a number, held to 1..16. */

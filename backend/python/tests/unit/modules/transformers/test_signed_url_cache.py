@@ -6,7 +6,7 @@ are signed for 3600s, so caching them well inside that window removes almost all
 of those hops. These pin the behaviour that makes it safe: off by default, keyed
 per org, and never fatal when Redis or a stale URL misbehaves.
 
-The cache is exercised at the `IRedisConnectionProvider` seam (R18): tests stub
+The cache is exercised at the `IRedisConnectionProvider` seam: tests stub
 `get_redis_provider`, never `redis.asyncio.Redis` directly, since `blob_storage`
 builds its client through the connection provider (R12) rather than
 constructing one itself.
@@ -229,7 +229,7 @@ class TestClientIsSharedNotPerInstance:
 
 
 class TestSignedUrlKeyNamespacing:
-    """`REDIS_KEY_NAMESPACE` has to reach these keys too (R9).
+    """`REDIS_KEY_NAMESPACE` has to reach these keys too.
 
     Every signed-URL key is `sigurl:<org>:<doc>`, and org ids do not differ
     between a staging and a production copy of the same tenant -- so two

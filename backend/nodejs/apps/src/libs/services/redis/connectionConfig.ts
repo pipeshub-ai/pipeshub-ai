@@ -36,7 +36,7 @@ export const DEFAULT_CLIENT_OPTIONS: Required<ClientOptions> = {
  * factory rejects `db !== 0` when the selected mode is not `standalone` so
  * an upgrade never silently falls back to an empty database. New
  * deployments should isolate tenants via `keyNamespace` instead, applied
- * inside explicit key builders (R9) -- never as an ioredis `keyPrefix`.
+ * inside explicit key builders -- never as an ioredis `keyPrefix`.
  */
 export interface RedisConnectionConfig {
   host: string;

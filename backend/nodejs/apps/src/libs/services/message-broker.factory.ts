@@ -368,7 +368,7 @@ export function createCitationVerifyMessageConsumer(
 }
 
 /**
- * Refuse `REDIS_KEY_NAMESPACE` + `MESSAGE_BROKER=redis` (R9).
+ * Refuse `REDIS_KEY_NAMESPACE` + `MESSAGE_BROKER=redis`.
  *
  * The namespace isolates KV keys, the cache-invalidation channel, and the
  * BullMQ queue prefix -- but NOT Redis Streams. Stream names round-trip
