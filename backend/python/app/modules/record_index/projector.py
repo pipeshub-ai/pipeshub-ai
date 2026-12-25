@@ -608,7 +608,8 @@ class RecordIndexProjector:
             return 0
         seen = self._applied.setdefault(org_id, {})
         applied = 0
-        since, after = int(held["since"]), None
+        start = int(held["since"])
+        since, after = start, None
         while True:
             rows = await self._graph.read_deletion_log(org_id, since_ms=since, limit=self._page_size, after_row=after)
             if not rows:
@@ -624,7 +625,15 @@ class RecordIndexProjector:
             await self._state.save_deletions(org_id, self._store, held)
             if len(rows) < self._page_size:
                 break
-        self._move_deletion_checkpoint(org_id, held, settled)
+        # The trimmer stores its horizon before it deletes a row, so a row trimmed while this run read the log shows as
+        # a horizon above where the read began. The rows below it were not all read: that is a gap, not progress.
+        horizon = await self._state.trim_horizon(org_id)
+        if horizon > start and await self._writer.holds_any(org_id, None):
+            log_event(logger, "record_index.project.deletion_gap", level=logging.WARNING, store=self._store,
+                      checkpoint=start, trimmed_before=horizon)
+            held["gap"] = {"after": None, "horizon": horizon, "tombstoned": 0}
+        else:
+            self._move_deletion_checkpoint(org_id, held, settled)
         await self._state.save_deletions(org_id, self._store, held)
         now = self._clock_ms()
         due = [p for p in held.get("second", []) if int(p["due_ms"]) <= now]
@@ -682,7 +691,11 @@ class RecordIndexProjector:
             if len(rows) < self._page_size:
                 log_event(logger, "record_index.project.deletion_gap_swept", store=self._store,
                           tombstoned=int(gap.get("tombstoned", 0)))
-                self._move_deletion_checkpoint(org_id, held, int(gap["horizon"]))
+                # Up to the horizon as it is now, not as it was when the gap was found: a row the trimmer removed while
+                # the sweep ran is a week old, so its record was gone before the sweep began and the sweep tombstoned it.
+                # Stopping at the older horizon would find the newer one above the checkpoint and sweep for ever.
+                self._move_deletion_checkpoint(org_id, held, max(int(gap["horizon"]),
+                                                                 await self._state.trim_horizon(org_id)))
                 held["gap"] = None
                 await self._state.save_deletions(org_id, self._store, held)
                 return True
@@ -712,9 +725,9 @@ class RecordIndexProjector:
         await self._flush_deletes(org_id, by_connector, deleted_at)
 
     async def _flush_deletes(self, org_id: str, by_connector: dict[str, list[str]], deleted_at: dict[str, int]) -> None:
-        if by_connector:
-            await self._org_writable(org_id)
         for connector, ids in by_connector.items():
+            # Before each call: one that stalls can outlast the erase's wait, and the next must not land after it.
+            await self._org_writable(org_id)
             outcome = await self._writer.delete_fenced(org_id, connector, ids, deleted_at_ms=deleted_at[connector])
             if outcome.unproven:
                 raise PageNotFinished("the index did not prove every delete of the page")

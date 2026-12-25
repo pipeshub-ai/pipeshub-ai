@@ -28,11 +28,13 @@ from app.modules.attributes.claims import (
     encode_map,
     write_claims,
 )
+from app.modules.attributes.definition import ClaimMethod
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
+    from app.modules.attributes.definition import AttributeDefinition
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
@@ -92,11 +94,17 @@ def chunk_token(chunk: int) -> str:
     return f"#c{chunk}"
 
 
-def key_is_unknown(unknown: Iterable[str], key: str, chunk: int) -> bool:
-    """The one test of "unknown" for a reader of a record's unknown list: the key is listed, or the chunk it is assigned
-    to is listed as stale. A reader that checks only for the key reads an unclaimed key of a stale chunk as absent."""
+def key_is_unknown(unknown: Iterable[str], definition: AttributeDefinition, *, present: Iterable[str] = ()) -> bool:
+    """The one test of "unknown" for a reader of a record's lists (``attr_unknown``/``rv_unknown`` and ``attr_present``):
+    the key is listed as unknown, or the record holds no value for it and the chunk it is read in is listed as stale.
+    A reader that checks only for the key reads an unclaimed key of a stale chunk as absent. A chunk token speaks only for
+    a key the source claims: one whose value comes only from extraction or a verdict was resolved on its own."""
     held = unknown if isinstance(unknown, (set, frozenset)) else set(unknown)
-    return key in held or (1 <= chunk <= MAX_VALUE_PASSES and chunk_token(chunk) in held)
+    if definition.key in held:
+        return True
+    chunk = definition.values_chunk
+    return (ClaimMethod.CONNECTOR in definition.claim_methods and 1 <= chunk <= MAX_VALUE_PASSES
+            and chunk_token(chunk) in held and definition.key not in set(present))
 
 
 def merge_chunk(

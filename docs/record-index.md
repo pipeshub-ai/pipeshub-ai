@@ -204,11 +204,13 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
 - **A stale chunk is one token.** A key the source left empty has no claim, so it is not in the record's keys. When its
   values chunk is older than the record, that absence says nothing; the projection adds one token per such chunk
   (`values_pass.chunk_token`, `#c<n>`, at most `MAX_VALUE_PASSES`) to `attr_unknown` and `rv_unknown`, for chunks
-  holding a filterable key of the connector. `values_pass.key_is_unknown` is the only test of "unknown" a reader uses.
+  holding a filterable key of the connector that the source claims. `values_pass.key_is_unknown` is the only test of
+  "unknown" a reader uses: a token speaks only for a source-claimed key the record holds no value for.
 - **An org being erased gets no write.** `principal_lifecycle/org_state.org_erasable` (node gone, or `isActive` false) is
   the one predicate. The projector skips such an org and reads it again right before every index, tombstone and `rv`
-  write; erasable or unreadable ends the page unfinished. While a projector serves readers, the org erase answers
-  `busy`/`projector` for `ORG_PURGE_PROJECTOR_QUIESCE_S` before it deletes vectors, so a write already sent lands first.
+  write (each connector's tombstones too); erasable or unreadable ends the page unfinished. While a projector serves
+  readers, the org erase answers `busy`/`projector` for `ORG_PURGE_PROJECTOR_QUIESCE_S` before it deletes vectors, so a
+  write already sent lands first, and it removes the projector's state again right before it answers `done`.
 - **The deletion checkpoint settles.** A log row's time is taken in the deleting statement and the row shows at commit,
   so a row stamped earlier can appear after a later one was read. `run_deletions` reads the store's clock
   (`store_time()`) first and never moves the checkpoint past it less `DELETION_SETTLE_MS` (the feed's overlap). Rows
@@ -229,7 +231,10 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   lower; a horizon it cannot store trims nothing. When the horizon is above the projector's checkpoint and the index
   holds documents of the org, the projector logs `record_index.project.deletion_gap` and sweeps the org's documents
   (`writer.versions(org, None)`, resumable by cursor), tombstoning each whose record the graph no longer has; the
-  checkpoint moves to the horizon only when the sweep ends. A reader must not treat an org with a `gap` as exact.
+  checkpoint moves to the horizon only when the sweep ends (the horizon as it is then: a row trimmed during the sweep
+  is a week old, so its record was gone before the sweep began). The horizon is read again after the log: a rise above
+  where the read began means rows were trimmed under the reader, which is a gap too. A reader must not treat an org
+  with a `gap` as exact.
 
 ## Guarantees and their tests
 

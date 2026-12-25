@@ -164,14 +164,14 @@ def test_an_unclaimed_key_of_a_stale_chunk_is_unknown() -> None:
     # The source left the field empty when chunk 1 was read at version 90 (so no claim), and the record has changed since.
     p = _project(_node(sourceAttributes={}, valuesAsOf={"1": 90, "2": 100}))
     assert TEAM.key not in p.document.attributes["attr_present"]
-    assert key_is_unknown(_unknown(p), TEAM.key, TEAM.values_chunk)
-    assert not key_is_unknown(_unknown(p), DUE.key, DUE.values_chunk)
+    assert key_is_unknown(_unknown(p), TEAM, present=p.document.attributes["attr_present"])
+    assert not key_is_unknown(_unknown(p), DUE, present=p.document.attributes["attr_present"])
 
 
 def test_a_current_chunk_keeps_absence() -> None:
     p = _project(_node(sourceAttributes={}))
     assert _unknown(p) == []
-    assert not key_is_unknown(_unknown(p), TEAM.key, TEAM.values_chunk)
+    assert not key_is_unknown(_unknown(p), TEAM)
 
 
 def test_a_chunk_with_only_row_only_or_text_keys_adds_no_token() -> None:
@@ -202,4 +202,20 @@ def test_another_connectors_chunk_adds_no_token() -> None:
 
 def test_a_chunk_token_is_not_a_key() -> None:
     assert not any(is_well_formed(chunk_token(c)) for c in range(1, MAX_VALUE_PASSES + 1))
-    assert not key_is_unknown([chunk_token(1)], TEAM.key, 0), "a key with no chunk is never unknown by a token"
+    assert not key_is_unknown([chunk_token(1)], replace(TEAM, values_chunk=0)), "a key with no chunk is never unknown by a token"
+
+
+def test_a_chunk_token_speaks_only_for_a_source_claimed_key_with_no_value() -> None:
+    extracted_only = _def("summary_tag", values_chunk=1, claim_methods=(ClaimMethod.EXTRACTED,))
+    stale = [chunk_token(1)]
+    assert key_is_unknown(stale, TEAM)
+    assert not key_is_unknown(stale, extracted_only), "an extraction-only key is resolved on its own"
+    assert not key_is_unknown(stale, POINTS, present=[POINTS.key]), "a key the record holds a value for is not unknown"
+    assert key_is_unknown([POINTS.key], POINTS, present=[POINTS.key]), "a key listed as unknown is unknown"
+
+
+def test_a_chunk_with_no_source_claimed_key_adds_no_token() -> None:
+    extracted_only = _def("summary_tag", values_chunk=3, claim_methods=(ClaimMethod.EXTRACTED,))
+    p = _project(_node(sourceAttributes={}, valuesAsOf={"1": 100, "2": 100, "3": 50}),
+                 definitions=DEFS | {extracted_only.key: extracted_only})
+    assert _unknown(p) == []

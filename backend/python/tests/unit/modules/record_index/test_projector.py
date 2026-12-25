@@ -1346,3 +1346,76 @@ async def test_an_rv_write_past_its_deadline_leaves_the_page_unfinished() -> Non
     graph.put("r1", CONN, **_claims("a"))
     report = await projector.run_connector(ORG, CONN)
     assert report.unfinished_pages == 1 and not report.finished
+
+
+async def test_a_row_trimmed_while_the_log_is_read_is_a_gap(caplog: pytest.LogCaptureFixture) -> None:
+    """The trimmer raises its horizon and removes a row after this run checked the horizon and before it read the row:
+    the run must not move its checkpoint past rows it never read."""
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    graph.put("r2", CONN, **_claims("b"))
+    await projector.run_connector(ORG, CONN)
+    await projector.run_deletions(ORG)
+    graph.delete("r1")
+    stamped = graph.log[-1]["deletedAt"]
+    graph.now_ms += 10 * projector_module.DELETION_SETTLE_MS
+    real = graph.read_deletion_log
+
+    async def trimmed_first(org_id: str, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        if not state.trimmed_before.get(ORG):
+            state.trimmed_before[ORG] = stamped + 1
+            graph.log.clear()
+        return await real(org_id, **kw)
+
+    graph.read_deletion_log = trimmed_first  # type: ignore[method-assign]
+    with caplog.at_level(logging.WARNING):
+        await projector.run_deletions(ORG)
+    assert (await state.load_deletions(ORG, STORE))["gap"] is not None
+    await projector.run_deletions(ORG)
+    docs = await _docs(writer, "r1", "r2")
+    assert docs["r1"]["tombstone"] is True and docs["r2"]["tombstone"] is False
+    assert (await state.load_deletions(ORG, STORE))["gap"] is None
+
+
+async def test_a_sweep_that_outlasts_a_trim_ends(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setattr(projector_module, "MAX_GAP_SWEEP_PAGES_PER_RUN", 1)
+    graph, writer, state, _, projector = _rig()
+    for i in range(7):
+        graph.put(f"r{i}", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    await projector.run_connector(ORG, CONN)
+    graph.delete("r1")
+    _trim(graph, state)
+    graph.now_ms += 10 * projector_module.DELETION_SETTLE_MS
+    for _ in range(3):
+        await projector.run_deletions(ORG)
+        # The trimmer ticks on while the sweep runs: its horizon passes where the sweep began.
+        state.trimmed_before[ORG] += 1_000
+    assert (await state.load_deletions(ORG, STORE))["gap"] is None
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        await projector.run_deletions(ORG)
+    assert not [r for r in caplog.records if r.getMessage() == "record_index.project.deletion_gap"]
+    assert (await state.load_deletions(ORG, STORE))["gap"] is None
+
+
+async def test_each_connectors_tombstones_check_the_org_first() -> None:
+    graph, writer, state, _, projector = _rig(TEAM, replace(TEAM, key="conn-b/team", connector_id="conn-b"))
+    graph.put("a1", CONN, **_claims("a"))
+    graph.put("b1", "conn-b")
+    await projector.run_connector(ORG, CONN)
+    await projector.run_connector(ORG, "conn-b")
+    graph.delete("a1", "b1")
+    real = writer.delete_fenced
+
+    async def erased_after_the_first(org_id: str, connector_id: str, record_ids: Sequence[str], *,
+                                     deleted_at_ms: int) -> Any:  # noqa: ANN401
+        out = await real(org_id, connector_id, record_ids, deleted_at_ms=deleted_at_ms)
+        graph.org_active = False
+        return out
+
+    writer.delete_fenced = erased_after_the_first  # type: ignore[method-assign]
+    with pytest.raises(PageNotFinished):
+        await projector.run_deletions(ORG)
+    docs = await _docs(writer, "a1", "b1")
+    assert [docs[k]["tombstone"] for k in ("a1", "b1")].count(True) == 1
