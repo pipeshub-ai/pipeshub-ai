@@ -127,7 +127,8 @@ marks the pointer `v1_sealed` with the token it read (see [Rollback](#rollback))
 that a `collect` fence beat is tried again on the fenced pointer while the generation is still current. A save that
 cannot mark raises `CatalogWriteConflict`, and so does one whose generation a later save replaced and has not marked
 yet (the later writer may have died; this save's snapshots do not cover its generation). When the pointer it finds is
-already marked, by this generation's other sealer or by a later save that marked its own generation, the save returns
+already marked, by this generation's other sealer, by a later save that marked its own generation, or by a later save
+that published over the sealed scope with the mark a heal kept, the save returns
 without marking: a replacement is reported as a conflict only while it is unmarked, so a caller cannot use the
 exception to learn of every replacement. Either way a save that returned left its scope sealed, so registration that
 succeeded is evidence the scope is sealed. A pointer

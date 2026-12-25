@@ -480,6 +480,9 @@ class GenerationalCatalogStore:
                 # that mark is seen.
                 return
             if current["gen"] != published["gen"]:
+                if _V1_SEALED in current and not await self._rolled_back(org_id, scope, current):
+                    # A later save published with the mark this save kept, over a seal that carries it: it is sealed.
+                    return
                 # A later save published and has not marked yet, and may never (it can die first). This save's
                 # snapshots do not cover that generation, so it is not marked from here: the save reports a conflict.
                 break

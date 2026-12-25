@@ -374,6 +374,38 @@ async def a_save_whose_successor_is_already_marked_returns(config: Any, org: str
     assert {d.key for d in await GenerationalCatalogStore(config).load(org)} == {f"{SCOPE}/{f}" for f in "abc"}
 
 
+async def a_heal_whose_successor_carries_the_same_mark_returns(config: Any, org: str) -> None:  # noqa: ANN401
+    """A heal keeps the pointer's mark, deletes a v1 page left beside the seal and adopts that seal. Before its mark, a
+    save that found the scope clean publishes another generation with the same mark. That successor is sealed: the heal
+    returns rather than reporting a conflict, and leaves the successor's pointer as it is."""
+    await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b"))
+    token = await assert_sealed(config, org)
+    # A v1 save that wrote its page and died before deleting the seal.
+    assert await config.create_config_if_absent(v1_dir(org) + "00000", frozen.definitions_to_rows(frozen_defs("a")))
+    hooked = Hooked(config)
+    read: list[str] = []
+    successor: list[dict[str, Any]] = []
+
+    async def note_the_seal_read(key: str) -> None:
+        if key == seal_key(org):
+            read.append(key)
+
+    async def a_clean_save_publishes_first(key: str) -> None:
+        if key != pointer_key(org) or not read:
+            return
+        hooked.before.pop("compare_and_set_config")
+        await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b", "c"))
+        successor.append(await config.get_config(pointer_key(org), use_cache=False))
+
+    hooked.before["read_config_for_update"] = note_the_seal_read
+    hooked.before["compare_and_set_config"] = a_clean_save_publishes_first
+    await GenerationalCatalogStore(hooked).save_scope(org, SCOPE, defs("a", "b"))
+    assert successor and successor[0]["v1_sealed"] == token, "the clean save did not publish over the healed scope"
+    assert await config.get_config(pointer_key(org), use_cache=False) == successor[0]
+    assert await assert_sealed(config, org) == token
+    assert {d.key for d in await GenerationalCatalogStore(config).load(org)} == {f"{SCOPE}/{f}" for f in "abc"}
+
+
 async def a_heal_that_stops_before_its_seal_keeps_the_scope_refused(config: Any, org: str) -> None:  # noqa: ANN401
     """A save healing a rolled-back scope publishes, then dies before its seal is marked. The scope stays refused (the
     pointer keeps the mark the v1 write broke) rather than reading as a scope never sealed, so a v1 write in that gap
@@ -626,6 +658,7 @@ CASES: dict[str, Callable[..., Awaitable[None]]] = {
     "a_save_whose_successor_is_still_unsealed_raises_never_returns":
         a_save_whose_successor_is_still_unsealed_raises_never_returns,
     "a_save_whose_successor_is_already_marked_returns": a_save_whose_successor_is_already_marked_returns,
+    "a_heal_whose_successor_carries_the_same_mark_returns": a_heal_whose_successor_carries_the_same_mark_returns,
     "a_heal_that_stops_before_its_seal_keeps_the_scope_refused": a_heal_that_stops_before_its_seal_keeps_the_scope_refused,
     "a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable":
         a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable,
