@@ -51,7 +51,6 @@ def _store(holder: str | None) -> _FakeStore:
 
 
 def _container_path(service: mod.RetrievalService, graph: AsyncMock) -> None:
-    service._container_filter_enabled = AsyncMock(return_value=True)
     graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(app_ids=frozenset({"app-1"})))
 
 
@@ -60,7 +59,10 @@ async def _search(holder: str | None, query: str, *, container: bool = False, us
     service = _service(_store(holder), graph)
     if container:
         _container_path(service, graph)
-    return await service.search_with_filters([query], user, ORG_1, limit=20)
+    with patch.object(mod, "SEARCH_CONTAINER_FILTER", container):
+        response = await service.search_with_filters([query], user, ORG_1, limit=20)
+    assert bool(graph.get_accessible_containers.await_count) is container  # the arm takes the route it names
+    return response
 
 
 def _ranked(response: dict) -> list[tuple[str, float]]:

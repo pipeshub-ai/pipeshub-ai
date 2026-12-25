@@ -35,16 +35,16 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from typing import TYPE_CHECKING, Any
 
+from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.models.blocks import BlockType, ImageMetadata
 from app.utils.env_utils import env_int
 from app.utils.image_utils import is_decorative_image, read_image_dimensions
 from app.utils.llm import LLMUnavailableError
 
 if TYPE_CHECKING:
-    import logging
-
     from langchain_core.language_models.chat_models import BaseChatModel
 
     from app.config.configuration_service import ConfigurationService
@@ -140,26 +140,25 @@ class ImageDescriber:
     ) -> int:
         """Describe the image blocks that need it. Returns how many were written.
 
-        Raises the provider's ``LLMUnavailableError`` when it cannot serve now (see
-        ``_provider_cannot_serve_now``), so the record waits for it. Any other failure is
-        logged and the record is indexed with whatever text it has. With *budget_s*,
-        descriptions not finished that many seconds after the first vision call starts are skipped.
+        A record that cannot be described is still a record worth indexing, and
+        the query side degrades to whatever text it does have. Two outages are raised so the
+        record waits instead of being stored as complete without its image text: an
+        ``AISettingsUnavailableError`` (the AI settings could not be read), and an
+        ``LLMUnavailableError`` met while resolving the model that reads images or when the
+        provider cannot serve now (see ``_provider_cannot_serve_now``). A model a placement
+        rule refuses reads no images; the record is indexed without their descriptions.
+        With *budget_s*, descriptions not finished that many seconds after the
+        first vision call starts are skipped.
         """
+        from app.utils.error_class import log_failure
+
         try:
             return await self._annotate(block_containers, inherited or {}, budget_s)
-        except LLMUnavailableError as exc:
-            if _provider_cannot_serve_now(exc):
-                raise
-            self.logger.warning(
-                "Image description failed for this record; indexing continues without it",
-                exc_info=True,
-            )
-            return 0
-        except Exception:
-            self.logger.warning(
-                "Image description failed for this record; indexing continues without it",
-                exc_info=True,
-            )
+        except (AISettingsUnavailableError, LLMUnavailableError):
+            # A sent call that failed is skipped per image inside ``_annotate``; what reaches here is an outage.
+            raise
+        except Exception as exc:
+            log_failure(self.logger, "image_describer.record_failed", exc, level=logging.WARNING, include_error_text=False)
             return 0
 
     async def _annotate(
@@ -195,16 +194,16 @@ class ImageDescriber:
                 self.logger.debug("Reused %d image description(s) from the previous version", reused)
             return reused
 
+        # Descriptions turned off: no model is resolved, so an unreadable AI settings store does not fail the record.
+        cap = self.max_images_per_record
+        if cap <= 0:
+            return reused
         vlm = await self._vision_model()
         if vlm is None:
             self.logger.debug(
-                "No multimodal indexing model configured; %d image(s) keep whatever "
+                "No configured model reads images; %d image(s) keep whatever "
                 "captions the parser found", len(pending),
             )
-            return reused
-
-        cap = self.max_images_per_record
-        if cap <= 0:
             return reused
         if len(pending) > cap:
             self.logger.info(
@@ -214,7 +213,7 @@ class ImageDescriber:
             pending = pending[:cap]
 
         written = await self._describe_all(pending, vlm, budget_s)
-        self.logger.info(
+        self.logger.debug(
             "Described %d image(s), reused %d from the previous version", written, reused,
         )
         return written + reused
@@ -339,23 +338,31 @@ class ImageDescriber:
         block.image_metadata.description = description
 
     async def _vision_model(self) -> "BaseChatModel | None":
-        """The indexing-role model, or None when it cannot see images.
+        """The model that reads images, or None when no configured model can.
 
-        Same role and resolution the rest of the indexing pipeline uses
-        (`document_extraction.py`, `vectorstore.py`), so a deployment
-        configures one model for indexing and everything follows it.
+        The rule scanned pages follow too (`get_vision_llm`): the indexing role's model when
+        it reads images, else the default or first model that does. A deployment whose
+        indexing model is text-only still gets its pictures read by its vision model.
         """
         from app.utils.aimodels import INDEXING_SDK_RETRIES
-        from app.utils.llm import get_llm_for_role
+        from app.utils.error_class import log_failure
+        from app.utils.llm import get_vision_llm
 
         try:
-            llm, config = await get_llm_for_role(
-                self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+            found = await get_vision_llm(
+                self.config_service, reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
             )
-        except Exception:
-            self.logger.warning("Could not resolve the indexing model", exc_info=True)
+        except (AISettingsUnavailableError, LLMUnavailableError):
+            raise  # an outage: the record is retried, never stored without its image text
+        except Exception as exc:
+            # A placement refusal (``ModelNotAllowedError``) is an IndexingError too, but it refuses only this optional
+            # reader: the record's text is still indexed. The error's text can carry a model's configuration.
+            log_failure(
+                self.logger, "image_describer.vision_model_unresolved", exc, level=logging.WARNING,
+                include_error_text=False,
+            )
             return None
-        return llm if config.get("isMultimodal") else None
+        return found[0] if found else None
 
 
 __all__ = [

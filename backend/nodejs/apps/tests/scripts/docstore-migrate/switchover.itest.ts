@@ -4,12 +4,15 @@
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
+import { PassThrough } from 'node:stream';
 import { MongoClient, ObjectId } from 'mongodb';
 import { PG_BINS, haveStack } from '../../stores/pg-store-harness';
 import { readMongoFence } from '../../../src/scripts/docstore-migrate/fence';
 import { migrateOffline } from '../../../src/scripts/docstore-migrate/offline';
 import { CutoverOptions, cutover, onlineStart, onlineVerify, precheck, verifyConverge } from '../../../src/scripts/docstore-migrate/online';
 import { JobState } from '../../../src/scripts/docstore-migrate/state';
+import { Client } from 'pg';
+import { K_DOCS_HOLD, RUN_KIND, takeDocsHold, unlessHeld } from '../../../src/scripts/docstore-migrate/hold';
 import { contentDocs } from './fixtures/content';
 import { conversationDocs } from './fixtures/conversation';
 import { ADMIN_A, ORG_A, identityDocs } from './fixtures/identity';
@@ -368,6 +371,188 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(r).to.include({ ok: false, stage: 'error', aborted: true });
         expect(r.message).to.contain('injected failure at F7');
         expect(r.message).to.contain('MongoDB is the store and writable again');
+        expect(await mode()).to.equal('active');
+        expect(await store()).to.include({ backend: 'mongo', readonly: true });
+      });
+    });
+
+    describe('online, held before the flip', () => {
+      /** The caller's run row at generation `gen`, and a cut that holds after F7 and runs `when` once it is held. */
+      const runRow = async (gen = 2): Promise<string> =>
+        String((await sql("INSERT INTO platform.jobs (kind, status, progress) VALUES ($1, 'running', jsonb_build_object('gen', $2::int)) RETURNING id", [RUN_KIND, gen]))[0].id);
+      const heldCut = async (runJob: string, when: (input: PassThrough) => Promise<void>, atHeld?: (o: CutoverOptions) => void) => {
+        const started = await onlineStart(w.rt, { dryRun: false, log });
+        expect(started, JSON.stringify(started.verify)).to.include({ ok: true, stage: 'online_ready' });
+        const input = new PassThrough();
+        let acted: Promise<void> | undefined;
+        const o: CutoverOptions = {
+          log: (event) => {
+            if (event !== 'held') return;
+            atHeld?.(o);
+            // after the wait has started, so that its signal handlers are in place
+            acted = new Promise<void>((r) => setImmediate(r)).then(() => when(input));
+          },
+          dryRun: false, drainWaitMs: 5000, force: false, maxFreezeMs: 120_000, graceMs: 300, lagMaxMs: 60_000, fenceArmed: true, shadowClean: true,
+          hold: { runJob, input },
+        };
+        const r = await cutover(w.rt, o);
+        await acted;
+        return { r, acted: acted !== undefined };
+      };
+      const lockFree = async (): Promise<boolean> => !(await unlessHeld(w.rt, async () => undefined)).held;
+
+      it('a flip that names the run job at its generation flips, as an unheld cut does', async () => {
+        const id = await runRow(2);
+        const epoch = (await store()).epoch;
+        const { r, acted } = await heldCut(id, async (input) => {
+          expect(await mode(), 'frozen while held').to.equal('readonly');
+          input.write(`flip ${id} 2\n`);
+        });
+        expect(acted, 'the cut was held').to.equal(true);
+        expect(r, r.message).to.include({ ok: true, stage: 'done' });
+        expect(await mode()).to.equal('retired');
+        expect(await store()).to.include({ backend: 'postgres', readonly: false, epoch: epoch + 1 });
+        expect(await lockFree()).to.equal(true);
+      });
+
+      const stops: Array<[string, (input: PassThrough, id: string) => Promise<void>, boolean, RegExp]> = [
+        ['an abort line', async (i) => void i.write('abort\n'), false, /the caller asked to abort/],
+        ['a line that is not a flip', async (i) => void i.write('go\n'), false, /not `flip <run job> <generation>`/],
+        ['a flip of another run job', async (i, id) => void i.write(`flip ${String(Number(id) + 1)} 2\n`), false, /names run job/],
+        ['the end of the input', async (i) => void i.end(), true, /the input ended/],
+        ['SIGTERM', async () => void process.emit('SIGTERM', 'SIGTERM'), true, /got SIGTERM/],
+      ];
+      for (const [name, act, resumable, why] of stops)
+        it(`${name} gives MongoDB back and lets go of the hold${resumable ? '; the cut can be started again' : ''}`, async () => {
+          const id = await runRow();
+          const { r, acted } = await heldCut(id, (input) => act(input, id));
+          expect(acted, 'the cut was held').to.equal(true);
+          expect(r, r.message).to.include({ ok: false, stage: 'hold', aborted: true });
+          expect(r.message).to.match(why).and.to.contain('MongoDB is the store and writable again');
+          expect(Boolean(r.resumable)).to.equal(resumable);
+          expect(await mode()).to.equal('active');
+          expect(await store()).to.include({ backend: 'mongo', readonly: true });
+          expect(await lockFree()).to.equal(true);
+        });
+
+      it('the freeze budget running out while held aborts and gives MongoDB back, and a flip after it is ignored', async () => {
+        const id = await runRow();
+        // the budget is used up as the cut is held: the wait gets what is left of it, nothing
+        const { r } = await heldCut(id, async (input) => void input.write(`flip ${id} 2\n`), (o) => {
+          o.maxFreezeMs = 0;
+        });
+        expect(r, r.message).to.include({ ok: false, stage: 'hold', aborted: true });
+        expect(r.message).to.match(/budget was used up/).and.to.contain('MongoDB is the store and writable again');
+        expect(r.resumable).to.equal(undefined);
+        expect(await mode()).to.equal('active');
+        expect(await store()).to.include({ backend: 'mongo', readonly: true });
+      });
+
+      it('a flip from a caller whose run moved to the next generation is refused in the flip transaction: nothing flips and MongoDB is given back', async () => {
+        const id = await runRow(2);
+        const epoch = (await store()).epoch;
+        const { r } = await heldCut(id, async (input) => {
+          // a new leader attached: its generation bump is an update of the same row
+          await sql("UPDATE platform.jobs SET progress = jsonb_set(progress, '{gen}', '3') WHERE id = $1", [id]);
+          input.write(`flip ${id} 2\n`);
+        });
+        expect(r, r.message).to.include({ ok: false, aborted: true });
+        expect(r.message).to.contain(`run job ${id} is not running at generation 2: the flip was refused`).and.to.contain('MongoDB is the store and writable again');
+        expect(await mode()).to.equal('active');
+        expect(await store()).to.include({ backend: 'mongo', readonly: true, epoch });
+      });
+
+      it('a run that is no longer running cannot flip either', async () => {
+        const id = await runRow(2);
+        const { r } = await heldCut(id, async (input) => {
+          await sql("UPDATE platform.jobs SET status = 'failed' WHERE id = $1", [id]);
+          input.write(`flip ${id} 2\n`);
+        });
+        expect(r.message).to.contain('the flip was refused');
+        expect(await mode()).to.equal('active');
+        expect(await store()).to.include({ backend: 'mongo', readonly: true });
+      });
+
+      it('while a cut is held, unfreeze refuses and MongoDB stays frozen', async () => {
+        const id = await runRow();
+        const { r } = await heldCut(id, async (input) => {
+          let ran = false;
+          expect(await unlessHeld(w.rt, async () => (ran = true))).to.deep.equal({ held: true });
+          expect(ran).to.equal(false);
+          const second = await cut({ hold: { runJob: id, input: new PassThrough() } });
+          expect(second, 'a second held cut-over').to.include({ ok: false, stage: 'fence' });
+          expect(await mode()).to.equal('readonly');
+          input.write('abort\n');
+        });
+        expect(r).to.include({ aborted: true });
+        expect(await mode()).to.equal('active');
+      });
+
+      it('a held cut refuses before the freeze while another process holds the store, and changes nothing', async () => {
+        const id = await runRow();
+        const other = await takeDocsHold(w.rt);
+        expect(other, 'the test holds the store').to.not.equal(null);
+        try {
+          const { r, acted } = await heldCut(id, async () => undefined);
+          expect(acted, 'never held').to.equal(false);
+          expect(r, r.message).to.include({ ok: false, stage: 'hold' });
+          expect(r.message).to.match(/another cut-over is held on this store; nothing was changed/);
+          expect(r.aborted, 'refused, not aborted: an abort would unfreeze under the other cut').to.equal(undefined);
+          expect(r.steps.map((s) => s.step), 'it neither drained nor froze').to.deep.equal(['F0 precheck']);
+          expect(await mode()).to.equal('active');
+        } finally {
+          await other?.end();
+        }
+      });
+
+      it('losing the hold connection while held gives MongoDB back, reports, and can be started again', async () => {
+        const id = await runRow();
+        const epoch = (await store()).epoch;
+        const { r, acted } = await heldCut(id, async () => {
+          const killed = await sql("SELECT pg_terminate_backend(pid) AS t FROM pg_stat_activity WHERE application_name = 'docstore-migrate hold'");
+          expect(killed, 'one hold session').to.deep.equal([{ t: true }]);
+        });
+        expect(acted, 'the cut was held').to.equal(true);
+        expect(r, r.message).to.include({ ok: false, stage: 'hold', aborted: true, resumable: true });
+        expect(r.message).to.match(/the hold lock was lost/).and.to.contain('MongoDB is the store and writable again');
+        expect(await mode()).to.equal('active');
+        expect(await store()).to.include({ backend: 'mongo', readonly: true, epoch });
+        expect(await lockFree()).to.equal(true);
+      });
+
+      it('the hold is let go only after MongoDB is unfrozen: a process waiting for it never finds MongoDB frozen', async () => {
+        const id = await runRow();
+        const admin = w.mongo.client.db('admin');
+        let seen: string | undefined;
+        try {
+          const { r } = await heldCut(id, async (input) => {
+            // the abort's unfreeze (the cut's next update) answers only after 1.5 s: a hold let go before it is seen in that time
+            await admin.command({ configureFailPoint: 'failCommand', mode: { times: 1 }, data: { failCommands: ['update'], blockConnection: true, blockTimeMS: 1500, appName: 'docstore-migrate' } });
+            const waiter = new Client({ connectionString: w.rt.cfg.pgMigrateUrl, options: '-c statement_timeout=60000' });
+            await waiter.connect();
+            try {
+              const got = waiter.query('SELECT pg_advisory_lock($1)', [K_DOCS_HOLD]).then(async () => void (seen = await mode()));
+              input.write('abort\n');
+              await got;
+            } finally {
+              await waiter.end();
+            }
+          });
+          expect(r, r.message).to.include({ ok: false, stage: 'hold', aborted: true });
+        } finally {
+          await admin.command({ configureFailPoint: 'failCommand', mode: 'off' });
+        }
+        expect(seen, 'the fence when the hold became free').to.equal('active');
+      });
+
+      it('a write that reaches MongoDB while the cut is held fails the freeze check of the flip (regression guard)', async () => {
+        const id = await runRow(2);
+        const { r } = await heldCut(id, async (input) => {
+          await w.rt.db().collection('users').updateOne({}, { $set: { fullName: 'written while held' } });
+          input.write(`flip ${id} 2\n`);
+        });
+        expect(r, r.message).to.include({ ok: false, stage: 'F8', aborted: true });
+        expect(r.message).to.contain('the fence leaked');
         expect(await mode()).to.equal('active');
         expect(await store()).to.include({ backend: 'mongo', readonly: true });
       });

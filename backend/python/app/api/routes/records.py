@@ -23,6 +23,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
 from app.core.org_context import current_org_id
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.modules.authz.chat_content_access import can_read_record, is_chat_content
 from app.modules.demo_data.access import refuse_hidden_demo_record
 from app.modules.pipeline.parse_now import ParseNow, optional_redis
 from app.modules.retrieval.selection_scope import within_connection
@@ -31,7 +32,7 @@ from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.utils.chat_helpers import accessible_node_ids, get_enhanced_metadata
 from app.utils.error_class import error_text, log_failure
-from app.utils.fetch_full_record import _fetch_multiple_records_impl, storage_failed
+from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.fetch_slack_thread import (
     _fetch_thread_records_impl,
     _resolve_slack_channel_record,
@@ -46,7 +47,11 @@ from app.utils.record_reader import (
     read_record,
     read_thread,
 )
-from app.utils.user_lookup import get_document_or_503
+from app.utils.user_lookup import (
+    get_document_or_503,
+    read_or_503,
+    refuse_failed_record_read,
+)
 from app.utils.user_messages import DATABASE_UNREACHABLE
 
 if TYPE_CHECKING:
@@ -67,10 +72,15 @@ async def _check_access(request: Request, graph_provider: Any, record_id: str) -
     user_id = request.state.user.get("userId")
     org_id = request.state.user.get("orgId")
     try:
-        accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id)
+        doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
+        if is_chat_content(doc):
+            # The installed chat access may open a file the graph alone does not, as on the content route.
+            granted = await read_or_503(can_read_record(graph_provider, user_id=user_id, org_id=org_id, record=doc))
+            accessible = {record_id} if granted else set[str]()
+        else:
+            accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id, opening=True)
         if record_id not in accessible:
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
-        doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
         await refuse_hidden_demo_record(
             graph_provider, container.config_service(), org_id, user_id, (doc or {}).get("connectorId"),
         )
@@ -256,16 +266,12 @@ async def read_record_content(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail="Failed to fetch record content",
         ) from exc
+    refuse_failed_record_read(result, record_id)
 
     if not result.get("ok") or not result.get("records"):
         # Past the access check, so a record without indexed content is
         # described rather than reported as missing.
         unindexed = (result.get("not_indexed_records") or {}).get(record_id)
-        if not unindexed and storage_failed(result, record_id):
-            raise HTTPException(
-                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                detail="Failed to fetch record content",
-            )
         content = (
             f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=unindexed.get('preparing'), waited=unindexed.get('waited'))}"
             if unindexed else "No record found"
@@ -372,10 +378,10 @@ async def get_block_position(
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to read the block",
         ) from exc
-    if meta is None and storage_failed(result, record_id):
-        raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to read the block")
     if meta is None:
-        # The refusal's own answer: an out-of-range link and a record the caller can't open look alike.
+        # A store failure is the retryable 503 (the reader logged it where it failed). Otherwise the refusal's own
+        # answer: an out-of-range link and a record the caller can't open look alike.
+        refuse_failed_record_read(result, record_id)
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
     position = {out: meta[key] for key, out in _POSITION_FIELDS.items() if meta.get(key) not in (None, "", [None])}
     return {"recordId": record_id, "blockIndex": block_index, **position}

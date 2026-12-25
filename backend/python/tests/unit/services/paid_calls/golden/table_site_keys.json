@@ -1,0 +1,195 @@
+[
+ {
+  "case": "csv_header_detection",
+  "keys": [
+   {
+    "input_digest": "605d3975fd5dfa4223e45c5d15825ad0fe82e02c6fd882c5faf8e418e737e91b",
+    "kind": "excel_headers",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "82e353d36e8212f1d09d83bba37a1e2cc936f189c7e1eaf77eea1490afa8749a",
+    "prompt_digest": "6f6cc721a6da0b1d308e4047f3643f965f3a8cabb90ae5652fa45810a13e0d9f"
+   }
+  ]
+ },
+ {
+  "case": "csv_header_generation",
+  "keys": [
+   {
+    "input_digest": "ee4f12ac4c79498aaacdf7bc7e579a468e3254440551e402f45a353389a9043e",
+    "kind": "excel_headers",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "d29145f31eae8957eb2912fa76f6b1f61b10dee43dcc64e6b584d0d9ed1618c5",
+    "prompt_digest": "0ec23f5784a61924d2cba48b026dd5e48eff175417083f349792b38fd55d7ddb"
+   }
+  ]
+ },
+ {
+  "case": "csv_summary",
+  "keys": [
+   {
+    "input_digest": "3c9bdc93ebaceaf75db70f449e45c103ad1484cfb472b91bd9c8e4a9ed0736b1",
+    "kind": "table_summary",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "prompt_digest": "8c9d74a54c8fd04ea18629f325449cdca506b97192b94b7a4e44df493011c4da"
+   }
+  ]
+ },
+ {
+  "case": "excel_header_detection",
+  "keys": [
+   {
+    "input_digest": "016e53e3a82950f646d118416c1bd9f3c7456f9ad464d617b372a94a27a808e8",
+    "kind": "excel_headers",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "84448470e696e3c0580081338691209126c25c2de08dea0f2c11dd7a47a9ab5e",
+    "prompt_digest": "6f6cc721a6da0b1d308e4047f3643f965f3a8cabb90ae5652fa45810a13e0d9f"
+   }
+  ]
+ },
+ {
+  "case": "excel_header_generation_0",
+  "keys": [
+   {
+    "input_digest": "bb684ecaec54bbd97945d87c1ba22dc2c0559ce3329cd47de465807362a53026",
+    "kind": "excel_headers",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "3dad4df606769877ac9759bd762dcff5786d1beb4f8f9507d7bbbedc446ce6a5",
+    "prompt_digest": "7bd6a451651d5a7260c594a325d8abb1596adde9f792402960853fca9260d5e1"
+   }
+  ]
+ },
+ {
+  "case": "excel_header_generation_1",
+  "keys": [
+   {
+    "input_digest": "bb684ecaec54bbd97945d87c1ba22dc2c0559ce3329cd47de465807362a53026",
+    "kind": "excel_headers",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "3dad4df606769877ac9759bd762dcff5786d1beb4f8f9507d7bbbedc446ce6a5",
+    "prompt_digest": "7bd6a451651d5a7260c594a325d8abb1596adde9f792402960853fca9260d5e1"
+   },
+   {
+    "input_digest": "8bed8154d02ac51699e340e45ca731cfa51cc0f31b2d561db3063f87d73dbb65",
+    "kind": "excel_headers",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "3dad4df606769877ac9759bd762dcff5786d1beb4f8f9507d7bbbedc446ce6a5",
+    "prompt_digest": "7bd6a451651d5a7260c594a325d8abb1596adde9f792402960853fca9260d5e1"
+   }
+  ]
+ },
+ {
+  "case": "excel_header_generation_2",
+  "keys": [
+   {
+    "input_digest": "bb684ecaec54bbd97945d87c1ba22dc2c0559ce3329cd47de465807362a53026",
+    "kind": "excel_headers",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "3dad4df606769877ac9759bd762dcff5786d1beb4f8f9507d7bbbedc446ce6a5",
+    "prompt_digest": "7bd6a451651d5a7260c594a325d8abb1596adde9f792402960853fca9260d5e1"
+   },
+   {
+    "input_digest": "8bed8154d02ac51699e340e45ca731cfa51cc0f31b2d561db3063f87d73dbb65",
+    "kind": "excel_headers",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "3dad4df606769877ac9759bd762dcff5786d1beb4f8f9507d7bbbedc446ce6a5",
+    "prompt_digest": "7bd6a451651d5a7260c594a325d8abb1596adde9f792402960853fca9260d5e1"
+   },
+   {
+    "input_digest": "8bc97fdd8abc5a87edc0cf01fbc1ff4c78de8a4f34ce0be461ea31e072d648e1",
+    "kind": "excel_headers",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "3dad4df606769877ac9759bd762dcff5786d1beb4f8f9507d7bbbedc446ce6a5",
+    "prompt_digest": "7bd6a451651d5a7260c594a325d8abb1596adde9f792402960853fca9260d5e1"
+   }
+  ]
+ },
+ {
+  "case": "excel_summary",
+  "keys": [
+   {
+    "input_digest": "dd6c503e4a0ac1f055ae3343c41f3801fc5cc640adac58ca39f4eb1f01a63de0",
+    "kind": "table_summary",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "prompt_digest": "8c9d74a54c8fd04ea18629f325449cdca506b97192b94b7a4e44df493011c4da"
+   }
+  ]
+ },
+ {
+  "case": "table_first",
+  "keys": [
+   {
+    "input_digest": "e4b80c3cb4d26f4ede9a1a403b4d18e672627f175abbbe168f6841bb35ca4499",
+    "kind": "table_summary",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "f3e616f8cb24d1ea86fbf99973a44459644926eed9fb6f354d49c3b5a3120800",
+    "prompt_digest": "2b8d3a06ad84d88a676063a0b0848540197a23cfa97b2693a2ec0db1430acfb3"
+   }
+  ]
+ },
+ {
+  "case": "table_first_known_headers",
+  "keys": [
+   {
+    "input_digest": "823257c35fd227ccbf74e43f2f18d2d40b76a117806343d66dfc9eb5be358b45",
+    "kind": "table_summary",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "f3e616f8cb24d1ea86fbf99973a44459644926eed9fb6f354d49c3b5a3120800",
+    "prompt_digest": "2b8d3a06ad84d88a676063a0b0848540197a23cfa97b2693a2ec0db1430acfb3"
+   }
+  ]
+ },
+ {
+  "case": "table_summary_headers",
+  "keys": [
+   {
+    "input_digest": "7ecd3028ae528b18f337cbce5e22a2241ed0bbbe9b0576d887957706a94ab682",
+    "kind": "table_summary",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "6dd321b2673278212315103cf30d8f8f4311137250eec4d7225d56d6424c1efd",
+    "prompt_digest": "3034b1253b05448dcdf311fbf396a516e32d134779ed079b18f528c6ee928336"
+   }
+  ]
+ },
+ {
+  "case": "table_summary_headers_known",
+  "keys": [
+   {
+    "input_digest": "44db1b5984963117e9d5bad4c21f1157074b6ec53b92ef8f2319b42d25aab040",
+    "kind": "table_summary",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "6dd321b2673278212315103cf30d8f8f4311137250eec4d7225d56d6424c1efd",
+    "prompt_digest": "3034b1253b05448dcdf311fbf396a516e32d134779ed079b18f528c6ee928336"
+   }
+  ]
+ },
+ {
+  "case": "table_rows",
+  "keys": [
+   {
+    "input_digest": "a8bb6ea447899901768e0ed50bd06c4ea04cb7214b8ac0226b45c3cfb86fd390",
+    "kind": "table_rows",
+    "kind_version": 1,
+    "model_identity": "Llm:golden-model",
+    "params_digest": "89f790110cda51180d4ff16b5dd8752cc830fa0a450c3785254807478d105f57",
+    "prompt_digest": "8ad3af5790f8f1eb929365eaf98b940b02ffc25a43a6fdbc229414535a82ac56"
+   }
+  ]
+ }
+]

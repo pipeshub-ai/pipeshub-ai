@@ -19,7 +19,7 @@ def test_the_interval_is_the_default_unless_it_is_a_number_of_at_least_the_minim
 
 
 async def test_with_the_scope_fields_off_the_loop_returns_at_once_and_touches_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ACL_SCOPE_FIELDS", raising=False)
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     monkeypatch.delenv("ACL_FILTER_MODE", raising=False)
     container, sleeps = MagicMock(), AsyncMock()
     await loop.run_scope_sweep_loop(container, MagicMock(), AsyncMock(), sleep=sleeps)
@@ -28,7 +28,7 @@ async def test_with_the_scope_fields_off_the_loop_returns_at_once_and_touches_no
 
 
 async def test_with_them_on_it_sweeps_every_organisation_each_round_with_a_jittered_wait(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     monkeypatch.setenv(loop.ENV_SWEEP_INTERVAL, "60")
     seen: dict = {}
 

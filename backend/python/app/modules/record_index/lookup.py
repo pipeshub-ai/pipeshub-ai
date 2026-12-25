@@ -13,6 +13,7 @@ import logging
 from difflib import get_close_matches
 from typing import TYPE_CHECKING
 
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.record_index.catalog import (
     MAX_MATCHES,
     AttributeMatch,
@@ -20,7 +21,6 @@ from app.modules.record_index.catalog import (
     closest_by_spelling,
 )
 from app.modules.record_index.packs import pack_registry
-from app.modules.record_index.stores import ConfigCatalogStore
 from app.modules.retrieval.record_fields import FIELDS
 
 if TYPE_CHECKING:
@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 LOOKUP_UNAVAILABLE = "Attribute lookup did not run (the attribute catalog could not be read); this is not an empty result."
 NOT_FILTERABLE_YET = "These attributes are listed for reference: find_records cannot filter or group on them yet."
 
-_caches: dict[int, CatalogCache] = {}
+_caches: dict[int, tuple[CatalogCache, GenerationalCatalogStore]] = {}
 
 
 def not_declared_line(name: str) -> str:
@@ -49,11 +49,23 @@ def _match_line(m: AttributeMatch, app_names: Mapping[str, str]) -> str:
     return f"- {d.label} ({d.type.value}, from {source}; key {d.key})"
 
 
-def _cache(config: ConfigurationService) -> CatalogCache:
-    cache = _caches.get(id(config))
-    if cache is None:
-        cache = _caches[id(config)] = CatalogCache(ConfigCatalogStore(config))
-    return cache
+def catalog_cache(config: ConfigurationService) -> CatalogCache:
+    """The process's cache of org catalogs read through ``config``."""
+    return _cache_and_store(config)[0]
+
+
+def catalog_store(config: ConfigurationService) -> GenerationalCatalogStore:
+    """The store ``catalog_cache(config)`` reads through. A scope read from it again shares the generations the cache's
+    load already parsed, so confirming an unchanged scope costs its pointer read alone."""
+    return _cache_and_store(config)[1]
+
+
+def _cache_and_store(config: ConfigurationService) -> tuple[CatalogCache, GenerationalCatalogStore]:
+    pair = _caches.get(id(config))
+    if pair is None:
+        store = GenerationalCatalogStore(config)
+        pair = _caches[id(config)] = (CatalogCache(store), store)
+    return pair
 
 
 async def describe_attributes(
@@ -66,7 +78,7 @@ async def describe_attributes(
     if config is None:
         return [LOOKUP_UNAVAILABLE]
     try:
-        catalog = await _cache(config).catalog(org_id)
+        catalog = await catalog_cache(config).catalog(org_id)
     except Exception as exc:
         logger.warning("record query %s: attribute catalog not read (%s)", correlation_id, type(exc).__name__)
         return [LOOKUP_UNAVAILABLE]

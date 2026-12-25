@@ -142,7 +142,9 @@ class TestConfluenceStreamingHtml:
         assert bytes_to_data_uri(b"<svg/>", "image/svg+xml").startswith("data:image/svg+xml;base64,")
         assert bytes_to_data_uri(b"x", "image/jpeg").startswith("data:image/jpeg;base64,")
         assert bytes_to_data_uri(b"x", "image/gif", "https://h/download/attachments/1/anim.GIF?v=2").startswith("data:image/gif;base64,")
-        assert bytes_to_data_uri(b"x", "image/gif", "https://h/download/attachments/1/anim").startswith("data:image/png;base64,")
+        # The content type alone names the format now, so a GIF with no extension in its URL keeps image/gif.
+        assert bytes_to_data_uri(b"x", "image/gif", "https://h/download/attachments/1/anim").startswith("data:image/gif;base64,")
+        assert bytes_to_data_uri(b"x", "image/x-unknown", "https://h/download/attachments/1/anim").startswith("data:image/png;base64,")
 
     def test_title_goes_inside_the_body_of_a_full_document(self) -> None:
         out = prepend_title_to_html("<html><body><p>Hi</p></body></html>", "  Roadmap & goals ")

@@ -5,8 +5,8 @@ the deck asks for, and the service's event loop must keep turning for everyone e
 lxml, Pillow) happen inside :func:`presentation_to_blocks`, so unpickling the function in a worker costs little.
 
 This is python-pptx, not Docling. Docling's PowerPoint backend is a python-pptx walk too, but importing it loads torch
-(10 to 20 s on a cold worker, about 1 GB resident), and on the same deck it drops chart data and SmartArt text that
-this reader keeps. The drift test (``test_chat_presentation_fidelity.py``) pins that this reader keeps every piece of
+(10 to 20 s on a cold worker, about 1 GB resident). Indexing adds chart data and SmartArt text to Docling's reading
+with ``chart_smartart``, which loads Docling too; this reader keeps its own. The drift test (``test_chat_presentation_fidelity.py``) pins that this reader keeps every piece of
 text the indexing path keeps.
 
 Every refusal is a :class:`PresentationRefused` with a reason the route turns into a message. Nothing here names the
@@ -37,6 +37,8 @@ _XML_CHUNK_BYTES = 64 * 1024
 # zipfile parses the whole central directory before anything can be counted (as in ``ooxml_repair``).
 _MAX_DIRECTORY_BYTES = 4 * 1024 * 1024
 _DIAGRAM_URI = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+# What tells a slide's notes from its own text; indexing writes the same words (``docling_doc_to_blocks``).
+SPEAKER_NOTES_PREFIX = "Speaker notes: "
 _DRAWING_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 # What the read imports; ``_read`` loads them before it sets the memory limit.
@@ -603,7 +605,7 @@ def _slide(builder: _Builder, slide: Any, number: int) -> None:  # noqa: ANN401
         notes = slide.notes_slide.notes_text_frame
         text = notes.text.strip() if notes is not None else ""
         if text:
-            builder.text(number, f"Speaker notes: {text}")
+            builder.text(number, f"{SPEAKER_NOTES_PREFIX}{text}")
 
 
 def presentation_to_blocks(content: bytes, caps: PresentationCaps) -> BlocksContainer:

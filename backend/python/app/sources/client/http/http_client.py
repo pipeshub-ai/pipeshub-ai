@@ -9,7 +9,11 @@ from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.http.send_ambiguity import note_httpx_failure, note_status
 from app.sources.client.iclient import IClient
-from app.sources.client.resilience import ResiliencePolicy, parse_retry_after
+from app.sources.client.resilience import (
+    ResiliencePolicy,
+    parse_retry_after,
+    report_source_answered,
+)
 from app.utils import http_client_events
 
 
@@ -126,6 +130,7 @@ class HTTPClient(IClient):
             raise
         http_client_events.completed(http_client_events.upstream_of(self), request.method, started, response.status_code)
         note_status(request.method, response.status_code)
+        report_source_answered(response.status_code)
         retry_after = parse_retry_after(response.headers)
         if is_throttle(response.status_code, retry_after):
             # The account this call spends, a sync's or an agent tool call's, backs off as a whole (G-31).

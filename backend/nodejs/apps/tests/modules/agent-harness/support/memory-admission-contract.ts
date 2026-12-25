@@ -26,7 +26,11 @@ import {
   MemoryEntry,
   MemoryPolicy,
 } from '../../../../src/modules/agent-harness/domain/memory';
-import { MemoryCheckUnavailableError } from '../../../../src/modules/agent-harness/domain/errors';
+import {
+  HarnessMemoryRefusedError,
+  MemoryCheckUnavailableError,
+} from '../../../../src/modules/agent-harness/domain/errors';
+import { relevanceScores } from '../../../../src/modules/agent-harness/domain/memory-ranking';
 import { ErasureJob } from '../../../../src/modules/agent-harness/domain/session-erasure';
 import { TurnLabel } from '../../../../src/modules/agent-harness/domain/turn-labels';
 import { ExecutionStore } from '../../../../src/modules/agent-harness/ports/execution-store';
@@ -117,6 +121,8 @@ export function describeMemoryAdmissionContract(
     let orgId: string;
     let alice: string;
     let bob: string;
+    /** People who turned their own memory off (the Memories page switch). */
+    let memoryOff: Set<string>;
 
     const setPolicy = async (policy: MemoryPolicy): Promise<MemoryPolicy> => {
       current = policy;
@@ -234,6 +240,7 @@ export function describeMemoryAdmissionContract(
       current = MEMORY_OFF;
       unreadable = false;
       records = new InMemoryRecordReadAccess();
+      memoryOff = new Set();
       memories = new MemoryService({
         store,
         settings: {
@@ -244,6 +251,15 @@ export function describeMemoryAdmissionContract(
         },
         access: new SharedCitationService(records),
         runs: backend.executionStore,
+        choices: {
+          memoryOff: async (_org, userId) => memoryOff.has(userId),
+          writeMemoryOff: async (_org, userId, off) => {
+            if (off) memoryOff.add(userId);
+            else memoryOff.delete(userId);
+          },
+        },
+        // As deployed: the worker's fetch re-checks with a short-lived credential of the run's person.
+        actors: { authorize: async (_org, actorId) => ({ authorization: `Bearer ${actorId}` }) },
       });
       settling = [];
       labelled = [];
@@ -319,6 +335,11 @@ export function describeMemoryAdmissionContract(
       expect(served.map((m) => [m.memoryId, m.content, m.label])).to.deep.equal([
         [newer.memoryId, newer.content, newer.label],
         [older.memoryId, older.content, older.label],
+      ]);
+      // Access lost after admission is honoured at the worker's fetch, not only at the next turn.
+      records.revoke(`Bearer ${alice}`, 'r1');
+      expect((await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId)).to.deep.equal([
+        newer.memoryId,
       ]);
     });
 
@@ -783,6 +804,146 @@ export function describeMemoryAdmissionContract(
       expect(await backend.executionStore.readEnding(newId(), run.runId)).to.equal(null);
     });
 
+    /**
+     * The product-path recall suite, v0 (scripted, every pull request; MongoDB and PostgreSQL through the store itests): a
+     * one-off fact the person says in conversation A is what conversation B's run is given. The scripted part is
+     * the model: the fact is proposed exactly as the after-turn pass does when its model extracts it (ADR-MEM-02),
+     * then the run's real ending settles it and B's real admission and the worker's fetch serve it. Each case names
+     * how it is served today and asserts it: `matched` shares a word with the request (BM25 ranks it), `padding`
+     * shares none and is served only because the pin is filled up to 20 with the newest (the tokeniser makes one
+     * token of an unspaced Chinese or Japanese run, and a paraphrase shares no word). Hindi is `matched`: the
+     * tokeniser breaks Devanagari at every vowel sign and the fragments overlap. A later change to matching or
+     * padding must keep every case served. With two memories in the store each case pins "an unmatched memory is
+     * still served in a small store", not ranking under competition. Where v0 stops: the proposal is made by the
+     * test as the after-turn pass would make it (the Python pass does not run), and the check ends at the worker's
+     * fetch (`recallForRun`), not at the rendered slot the model reads.
+     */
+    describe('product path v0: a fact said in one conversation is given to the next', () => {
+      const CASES: Array<{ name: string; fact: string; ask: string; served: 'matched' | 'padding' }> = [
+        {
+          name: 'English',
+          fact: 'My passport expires on 14 March 2027.',
+          ask: 'When does my passport expire?',
+          served: 'matched',
+        },
+        {
+          name: 'English paraphrase, no word shared',
+          fact: 'My passport expires on 14 March 2027.',
+          ask: 'Until which date can I still travel abroad with my current travel papers?',
+          served: 'padding',
+        },
+        {
+          name: 'Chinese (no word spacing)',
+          fact: '我的护照在2027年3月14日到期。',
+          ask: '我的护照什么时候到期？',
+          served: 'padding',
+        },
+        {
+          name: 'Japanese (no word spacing)',
+          fact: '私のパスポートは2027年3月14日に期限が切れます。',
+          ask: 'パスポートの期限はいつですか？',
+          served: 'padding',
+        },
+        {
+          name: 'Hindi (Devanagari, vowel signs): matched by word fragments',
+          fact: 'मेरा पासपोर्ट 14 मार्च 2027 को समाप्त होता है।',
+          ask: 'मेरा पासपोर्ट कब समाप्त होगा?',
+          served: 'matched',
+        },
+      ];
+      const matches = (fact: string, ask: string): boolean =>
+        relevanceScores([memoryFixture({ content: fact })], ask).size > 0;
+
+      /** Conversation A: the person says it, the scripted pass proposes it (or not), the run ends. */
+      const sayInA = async (fact: string, propose = true) => {
+        const a = await send(alice, { input: { query: fact, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } } });
+        const claimed = await h.claim(a.run, 'worker-a');
+        if (propose) await memories.propose(orgId, a.run.runId, { content: fact, kind: 'fact', scope: 'user' });
+        await finish(claimed, cleanOf());
+        return a;
+      };
+      /** Conversation B: a new chat asks; what the worker is given for its first model call. */
+      const askInB = async (ask: string): Promise<string[]> => {
+        const b = await send(alice, { input: { query: ask, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } } });
+        await h.claim(b.run, 'worker-a');
+        return (await memories.recallForRun(orgId, b.run.runId)).map((m) => m.content);
+      };
+
+      beforeEach(async () => {
+        await setPolicy({ mode: 'user', review: 'auto' });
+      });
+
+      for (const { name, fact, ask, served } of CASES) {
+        it(`${name}: conversation B is given what was said in conversation A (${served})`, async () => {
+          expect(matches(fact, ask), 'how the case is served today').to.equal(served === 'matched');
+          await sayInA(fact);
+          // A second memory, so the fact is one of several the pin holds; the store is too small for ranking to cut.
+          await seed({ ownerId: alice, content: 'Prefers short answers.', kind: 'preference' });
+          expect(await askInB(ask)).to.include(fact);
+        });
+      }
+
+      it('today, an unrelated Hindi question matches the fact on shared fragments (the mark-aware tokeniser flips this)', () => {
+        expect(matches(CASES.find((c) => c.name.startsWith('Hindi'))!.fact, 'आज मौसम कैसा रहेगा?')).to.equal(true);
+      });
+
+      it('control, writer off: with the person\'s memory off in A, the proposal is refused and B is given nothing', async () => {
+        const a = await send(alice);
+        const claimed = await h.claim(a.run, 'worker-a');
+        memoryOff.add(alice);
+        const refused = await memories
+          .propose(orgId, a.run.runId, { content: CASES[0]!.fact, kind: 'fact', scope: 'user' })
+          .then(
+            () => 'kept',
+            (error: unknown) => (error instanceof HarnessMemoryRefusedError ? error.code : String(error)),
+          );
+        expect(refused).to.equal('MEMORY_WRITE_NOT_GRANTED');
+        memoryOff.delete(alice);
+        // A ends with memory on again, so a pending row the refusal left behind would be settled and served.
+        await finish(claimed, cleanOf());
+        expect(await store.list(orgId, { runId: a.run.runId, limit: 10 }), 'no row in any status').to.deep.equal([]);
+        expect(await askInB(CASES[0]!.ask)).to.deep.equal([]);
+      });
+
+      it('control, nothing proposed: nothing proposed in A, nothing given in B (admission never keeps the request)', async () => {
+        await sayInA(CASES[0]!.fact, false);
+        expect(await askInB(CASES[0]!.ask)).to.deep.equal([]);
+      });
+
+      it('control, A erased: once conversation A is deleted, B is given nothing it said', async () => {
+        const a = await sayInA(CASES[0]!.fact);
+        const kept = await store.list(orgId, { runId: a.run.runId, limit: 10 });
+        expect(kept.map((m) => m.status), 'the fact was kept before the erase').to.deep.equal(['accepted']);
+        const steps = createErasureSteps({
+          runs: { runsOf: async () => [] },
+          executions: {} as never,
+          workspaceKeys: {} as never,
+          liveBus: null,
+          memories: store,
+          artifacts: {} as never,
+          stores: {} as never,
+          conversations: {} as never,
+          journal: {} as never,
+        });
+        const erased = await steps
+          .find((s) => s.step === 'memories')!
+          .erase({ orgId, sessionId: a.sessionId } as ErasureJob, {} as never);
+        expect(erased, 'the fact was kept before the erase').to.deep.equal({ kind: 'done', counts: { memories: 1 } });
+        expect(await askInB(CASES[0]!.ask)).to.deep.equal([]);
+      });
+
+      it('control, memory off in A: the person switched it off before A ended, so nothing is kept', async () => {
+        const a = await send(alice);
+        const claimed = await h.claim(a.run, 'worker-a');
+        await memories.propose(orgId, a.run.runId, { content: CASES[0]!.fact, kind: 'fact', scope: 'user' });
+        memoryOff.add(alice);
+        await finish(claimed, cleanOf());
+        memoryOff.delete(alice);
+        expect(await store.list(orgId, { runId: a.run.runId, limit: 10 }), 'the proposal is discarded').to.deep.equal([]);
+        expect(await askInB(CASES[0]!.ask)).to.deep.equal([]);
+      });
+    });
+
     it('ER-1, ER-3: the session\'s erasure step removes its memories; later runs recall none of them', async () => {
       await setPolicy({ mode: 'user', review: 'auto' });
       const first = await send(alice);
@@ -940,23 +1101,27 @@ export function describeMemoryAdmissionContract(
         expect(got.searched).to.deep.equal([readable.memoryId]);
       });
 
-      it('A1-10 KNOWN-NO-SERVE-RECHECK-revoked-mid-run: access revoked after admission is still served by the worker fetch today (MEM-05j must flip this)', async () => {
+      it('A1-10 LEAK-revoked-mid-run: access revoked after admission is neither searched nor fetched for the run', async () => {
         memories = serviceOver(store);
         await setPolicy({ mode: 'user', review: 'auto' });
         records.grant(`Bearer ${alice}`, 'r1');
         const entry = await seed({ ownerId: alice, label: labelOf('r1'), content: `${TOKEN} from a source.` });
         const admitted = await send(alice, asked(TOKEN));
         await h.claim(admitted.run);
+        expect(
+          (await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId),
+          'fetched while readable',
+        ).to.deep.equal([entry.memoryId]);
         records.revoke(`Bearer ${alice}`, 'r1');
-        // The search re-checks the label as the person; the worker's fetch of the pin does not.
+        // Both re-check the label as the person when they serve it, not only at admission.
         expect(
           (await memories.searchForRun(orgId, admitted.run.runId, TOKEN)).map((m) => m.memoryId),
           'search re-checks access',
         ).to.deep.equal([]);
         expect(
           (await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId),
-          'KNOWN-NO-SERVE-RECHECK fixed: recallForRun now re-checks access; delete this declaration and assert []',
-        ).to.deep.equal([entry.memoryId]);
+          'the worker fetch re-checks access',
+        ).to.deep.equal([]);
       });
 
       /** Proposes `rows` with the given createdAt, a batch at a time (the real stores are slow one by one). */
@@ -966,7 +1131,7 @@ export function describeMemoryAdmissionContract(
         }
       };
 
-      it('A1-11 KNOWN-LIST-CEILING-ceiling: the 201st memory, and a memory behind 200 superseded rows, are unreachable today (MEM-05b must flip this)', async () => {
+      it('A1-11 KNOWN-LIST-CEILING-ceiling: the 201st memory is unreachable today (MEM-05b must flip this), and 200 superseded rows no longer hide a current one', async () => {
         memories = serviceOver(store);
         await setPolicy({ mode: 'user', review: 'auto' });
         const row = (over: Partial<MemoryEntry>): MemoryEntry => memoryFixture({ orgId, ownerId: alice, kind: 'fact', ...over });
@@ -997,8 +1162,7 @@ export function describeMemoryAdmissionContract(
           'the store no longer lists newest first: a regression, not a fix of the listing ceiling',
         ).to.equal(2_199);
         const second = await surfaces(memories, await send(alice, asked('axolotl')), 'axolotl');
-        expect(second.searched, 'KNOWN-LIST-CEILING fixed: superseded rows no longer crowd out a current memory').to.deep.equal([]);
-        expect(second.pinned).to.not.include(behind.memoryId);
+        expect(second.searched, 'a current memory behind 200 superseded rows is found').to.deep.equal([behind.memoryId]);
       });
 
       it('A1-12 negative control, pooled store: rows of every person presented as the asker\'s leak on admission, search and fetch', async () => {

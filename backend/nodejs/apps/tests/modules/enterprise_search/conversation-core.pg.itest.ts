@@ -39,6 +39,7 @@ import {
   handleRegenerationSuccess,
   patchTurnSession,
   releaseRun,
+  replaceMessageWithError,
   reserveRun,
   retireMessagesById,
   updateMessageById,
@@ -158,6 +159,24 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         const row = (await repo.findById(String(conversation._id)))!;
         expect(row).to.include({ status: CONVERSATION_STATUS.FAILED, failReason: 'broke' });
         expect(row.conversationErrors!.map((e) => e.message)).to.deep.equal(['broke']);
+      });
+    });
+
+    it('a failed regeneration keeps its answer as stored, and writes its error only over an earlier failure', async () => {
+      const org = newId(), user = newId();
+      await inOrg(org, async () => {
+        const { conversation } = await firstTurn(org, user);
+        const [a] = await appendMessages(conversation._id, org, [answer('v1')]);
+        const rows = () => getMessages(conversation._id, { orgId: org });
+        const before = await rows();
+        expect(await replaceMessageWithError(conversation, a!._id, 'broke', null, 'x', undefined, undefined, { requestedBy: user })).to.equal(true);
+        expect(await rows()).to.deep.equal(before);
+        const stored = await new PgConversationRepository().findById(String(conversation._id));
+        expect(stored).to.include({ status: CONVERSATION_STATUS.FAILED, failReason: 'broke' });
+
+        await updateMessageById(a!._id, org, { ...answer('failed'), messageType: 'error' } as IMessage);
+        expect(await replaceMessageWithError(conversation, a!._id, 'again', null, 'x', undefined, undefined, { requestedBy: user })).to.equal(false);
+        expect((await rows()).at(-1)).to.include({ messageType: 'error', content: 'again' });
       });
     });
 

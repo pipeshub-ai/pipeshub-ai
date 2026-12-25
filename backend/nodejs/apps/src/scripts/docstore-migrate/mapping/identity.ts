@@ -154,6 +154,11 @@ export const users: CollectionMapping = {
       reason:
         "a person's own memory switch lives in their harness.personal_choices row on PostgreSQL",
     },
+    {
+      path: 'harnessMemoryAgents',
+      reason:
+        'the agents a person let read their memory live in their harness.personal_choices row on PostgreSQL',
+    },
   ],
   transforms: [
     {

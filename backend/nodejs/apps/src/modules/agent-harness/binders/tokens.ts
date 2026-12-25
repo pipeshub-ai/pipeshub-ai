@@ -140,6 +140,8 @@ export const AGENT_HARNESS_PUBLICATIONS = 'AgentHarnessPublications';
 /** P7.3: governed memory (the service and the store it keeps memories in). */
 export const AGENT_HARNESS_MEMORIES = 'AgentHarnessMemories';
 export const AGENT_HARNESS_MEMORY_STORE = 'AgentHarnessMemoryStore';
+/** Memory v2: the one gate every memory serve passes (`MemoryServeGate`); unbound without the person's choices. */
+export const AGENT_HARNESS_MEMORY_SERVE_GATE = 'AgentHarnessMemoryServeGate';
 /** CPD-1: the control-plane write transaction every audited config write goes through. */
 export const CONTROL_PLANE_TRANSACTION = 'ControlPlaneTransaction';
 /** The deployment revision an AI-model save moves (the head model pins are cached under); unbound: the store's. */
@@ -174,6 +176,8 @@ export const CONTROL_PLANE_POLICY_EDITION_DIMENSIONS =
 export const CONTROL_PLANE_DIRECTORY_EVENTS = 'ControlPlaneDirectoryEvents';
 /** The features an edition's bound services let this Node name to workers (`ClaimFeatureSource`); unbound: none. */
 export const AGENT_HARNESS_CLAIM_FEATURES = 'AgentHarnessClaimFeatures';
+/** Where workers post live frames on an install without a Redis server (`LiveFrameIngest`); unbound: they publish to Redis. */
+export const AGENT_HARNESS_LIVE_FRAMES = 'AgentHarnessLiveFrames';
 /** C9.04: where the control-plane metrics route scrapes (`MetricsTargets`); unbound, the deployment's environment. */
 export const AGENT_HARNESS_METRICS_TARGETS = 'AgentHarnessMetricsTargets';
 /** C9.04: Node's own part of that route (`LocalMetrics`: its harness families, the run store's state); unbound, none. */
@@ -201,3 +205,6 @@ export const ORG_QUERY_SERVICE_ERASER = 'OrgQueryServiceEraser';
 /** The conversation module's check of a newly admitted run's history against record deletes (`AdmittedHistoryCheck`). */
 export const AGENT_HARNESS_ADMITTED_HISTORY_CHECK =
   'AgentHarnessAdmittedHistoryCheck';
+
+/** The parts layer's change consumer and reconciler (MEM-V2 V1.1). */
+export const AGENT_HARNESS_MEMORY_PARTS = 'AgentHarnessMemoryParts';

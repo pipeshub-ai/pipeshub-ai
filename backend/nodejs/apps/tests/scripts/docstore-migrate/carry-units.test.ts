@@ -184,7 +184,7 @@ describe('docstore-migrate carriers without a database (R45-CARRY)', () => {
     it('carries exactly the fields the mappings hold, read with only those fields and the organisation', () => {
       expect(c.fields).to.deep.equal({
         org: ['defaultCodingEngine', 'codingEngineAutoRoute'],
-        users: ['codingEngine', 'harnessMemoryOff'],
+        users: ['codingEngine', 'harnessMemoryOff', 'harnessMemoryAgents'],
         chatSessions: ['codingEngine', 'codingEnginePin', 'repository'],
       });
       expect(read('users', { ...fx.users()[0]!, secret: new ObjectId() }).refused).to.equal(undefined);

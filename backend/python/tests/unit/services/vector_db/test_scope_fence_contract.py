@@ -28,6 +28,8 @@ def test_only_the_stores_and_the_field_list_name_the_fence() -> None:
         "services/permissions/scope_fields.py", "services/vector_db/filters.py", "services/vector_db/qdrant/qdrant.py",
         "services/vector_db/opensearch/opensearch.py", "services/vector_db/redis/redis_vector.py", "services/vector_db/redis/utils.py",
         "services/vector_db/scope_rewrite.py",      # reads a stored fence to tell a right point that still has to take its writer's fence
+        "services/vector_db/opensearch/record_index.py",  # maps the field in the record index's document v2, which carries the scope part
+        "services/vector_db/qdrant/record_index.py",      # the record index store: its inserts and scope writes are fenced
     }
 
 

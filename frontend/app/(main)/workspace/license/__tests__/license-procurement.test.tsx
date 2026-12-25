@@ -74,6 +74,7 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   hadDevelopmentKey: false,
   hadPurchasedKey: false,
   upgradeGrace: null,
+  seatLimit: null,
   ...over,
 });
 
@@ -625,6 +626,7 @@ describe('License page: the subscription', () => {
     seats: 25,
     currentPeriodEnd: '2027-11-28T10:00:00.000Z',
     cancelAtPeriodEnd: false,
+    renewalSeats: null,
     licenseExpiresAt: iso(30),
     ...over,
   });
@@ -651,7 +653,68 @@ describe('License page: the subscription', () => {
     type('Number of users', '30');
     click('Change seats');
     await waitFor(() => expect(api.changeSeats).toHaveBeenCalledWith(30));
-    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Seats changed. The new key is installed.' }));
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Seats changed.' }));
+  });
+
+  it('says when fewer seats start, and lets the admin take the decrease back', async () => {
+    api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
+    api.changeSeats.mockResolvedValue({ subscription: sub({ renewalSeats: 10 }), ...installed('pro') });
+    renderPage();
+    await screen.findByText(/Renews on/);
+    expect(screen.getByText(/Fewer users: starts at the next renewal, with no credit/)).toBeTruthy();
+    type('Number of users', '10');
+    click('Change seats');
+    const goesDown = 'The number of users goes down to 10 on November 28, 2027. Until then you keep the seats you paid for.';
+    expect(await screen.findByText(goesDown)).toBeTruthy();
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: goesDown }));
+    expect(screen.getByText('25 users, billed Yearly')).toBeTruthy();
+
+    api.changeSeats.mockResolvedValue({ subscription: sub(), ...installed('pro') });
+    type('Number of users', '25');
+    click('Change seats');
+    await waitFor(() => expect(api.changeSeats).toHaveBeenLastCalledWith(25));
+    await waitFor(() => expect(screen.queryByText(goesDown)).toBeNull());
+  });
+
+  it('shows the seats in use, and warns when the count waiting for renewal is too low for them', async () => {
+    api.getStatus.mockResolvedValue(
+      view({ status: 'active', license: license({ type: 'pro', seats: 25 }), seatLimit: { used: 12 } }),
+    );
+    const warning = /12 people hold a seat now, but only 10 are covered from November 28, 2027/;
+    api.subscription.mockResolvedValue({ subscription: sub({ renewalSeats: 10 }), revoked: false, keyUpdated: false });
+    renderPage();
+    expect(await screen.findByText('12 of 25 in use')).toBeTruthy();
+    expect(await screen.findByText(warning)).toBeTruthy();
+    cleanup();
+    api.subscription.mockResolvedValue({ subscription: sub({ renewalSeats: 12 }), revoked: false, keyUpdated: false });
+    renderPage();
+    await screen.findByText(/goes down to 12/);
+    expect(screen.queryByText(/people hold a seat now/)).toBeNull();
+  });
+
+  it('takes no lower count on a cancelled subscription, and says why', async () => {
+    api.subscription.mockResolvedValue({
+      subscription: sub({ cancelAtPeriodEnd: true, renewalSeats: 10 }),
+      revoked: false,
+      keyUpdated: false,
+    });
+    renderPage();
+    expect(await screen.findByText(/there is no renewal for a lower number to start at/)).toBeTruthy();
+    const field = screen.getByLabelText('Number of users') as HTMLInputElement;
+    const button = () => screen.getByRole('button', { name: 'Change seats' }) as HTMLButtonElement;
+    expect(field.value).toBe('25');
+    type('Number of users', '20');
+    expect(button().disabled).toBe(true);
+    type('Number of users', '30');
+    expect(button().disabled).toBe(false);
+  });
+
+  it('points to sales above the seats sold here', async () => {
+    api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
+    renderPage();
+    await screen.findByText(/Renews on/);
+    type('Number of users', '1001');
+    expect(screen.getByText('For more than 1,000 users, email sales@pipeshub.com.')).toBeTruthy();
   });
 
   it('words a seat count below the people holding seats', async () => {

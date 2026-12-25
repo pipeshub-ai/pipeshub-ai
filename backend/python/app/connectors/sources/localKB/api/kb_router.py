@@ -20,6 +20,7 @@ from app.api.connection_limit import (
     refuse_outside_connection,
 )
 from app.api.middlewares.auth import connection_limit, require_scopes
+from app.api.record_parents import hide_record_parents_from_reader
 from app.api.request_body import CLIENT_LEFT, read_json_object
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames, Connectors
 from app.config.constants.service import OAuthScopes
@@ -69,7 +70,7 @@ from app.connectors.sources.localKB.upload_grant import (
 from app.containers.connector import ConnectorAppContainer
 from app.core import org_context
 from app.modules.record_metadata.schemas import MetadataSchemaRegistry
-from app.services.graph_db.common.utils import api_record
+from app.services.graph_db.common.utils import shown_api_record
 from app.services.storage_documents import StorageDocuments
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import get_document_or_503
@@ -1373,7 +1374,7 @@ async def update_record(
 
         # The stored document, as the record endpoint returns it.
         if isinstance(result.get("updatedRecord"), dict):
-            result = {**result, "updatedRecord": api_record(result["updatedRecord"], keep=UPDATE_RESPONSE_DOCUMENTED_FIELDS)}
+            result = {**result, "updatedRecord": await shown_api_record(result["updatedRecord"], keep=UPDATE_RESPONSE_DOCUMENTED_FIELDS)}
 
         # Enrich response with required fields for UpdateRecordResponse
         graph_provider = request.app.state.graph_provider
@@ -1393,6 +1394,7 @@ async def update_record(
                     "kb": {},
                     "userPermission": None,  # unknown, not "NONE": that would read as a revoked permission
                 }
+                await hide_record_parents_from_reader(graph_provider, _bound_org_id(), user_id, fallback)
                 hide_record_parents_unchecked(request, fallback)
                 return fallback
 
@@ -1445,6 +1447,8 @@ async def update_record(
                 "kb": kb_info,
                 "userPermission": user_permission,
             }
+            # The reader's own answer first: the limit then narrows it, and never sees a parent it did not judge.
+            await hide_record_parents_from_reader(graph_provider, _bound_org_id(), user_id, enriched_result)
             await _keep_update_inside_connection(request, enriched_result, kb_id)
 
             return enriched_result
@@ -1466,6 +1470,7 @@ async def update_record(
                 "kb": {},
                 "userPermission": None,  # unknown, not "NONE": that would read as a revoked permission,
             }
+            await hide_record_parents_from_reader(graph_provider, _bound_org_id(), user_id, fallback)
             hide_record_parents_unchecked(request, fallback)
             return fallback
 
