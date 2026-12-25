@@ -217,7 +217,10 @@ export async function plainFollowUpContext(
               ...(isAgents && { agentKey }),
               ...(agentChat && { agentChat }),
             }),
-            { agentChat, sent: searchedScopeOf(req?.body) },
+            {
+              agentChat,
+              sent: searchedScopeOf(req?.body as Record<string, unknown>),
+            },
           ),
         };
       }),
