@@ -209,7 +209,7 @@ describe("another person's answer whose label names memories", () => {
       });
 
     it("an ordinary chat's answer, which names a run too and was given no memory, stays open to the others", async () => {
-      const runs = Object.assign(Object.create(ExecutionService.prototype) as ExecutionService, { store: { get: async () => null }, runEvents: async () => [] });
+      const runs = Object.assign(Object.create(ExecutionService.prototype), { store: { get: async () => null }, runEvents: async () => [] }) as ExecutionService;
       configureHeldSources(undefined, (orgId, runId) => runs.memoryReached(orgId, runId));
       turn(undefined, { sourcesRead: undefined, sourcesGiven: undefined });
       expect(await last()).to.equal('open');
