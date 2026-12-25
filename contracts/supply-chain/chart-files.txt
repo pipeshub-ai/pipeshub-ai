@@ -15,6 +15,7 @@ templates/_edition.tpl
 templates/_etcd_tls.tpl
 templates/_helpers.tpl
 templates/_networkpolicy.tpl
+templates/_outbound.tpl
 templates/_rename.tpl
 templates/arango-deployment.yaml
 templates/deployment.yaml
