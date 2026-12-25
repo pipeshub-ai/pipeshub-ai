@@ -5,6 +5,7 @@
     python -m db.released_heads --check-release # exit 1 when they are not the heads of the release the file names and of the newest release tag,
                                                 # or ``edited`` is not the revisions changed since the named release
     python -m db.released_heads --newest-tag    # the newest release tag of the names on stdin
+    python -m db.released_heads --from-tag v1.3.1  # on main after a release cut elsewhere (a hotfix): record that tag's heads
 """
 import ast
 import json
@@ -29,6 +30,13 @@ def tree_epochs() -> dict[str, int]:
 def write(release: str, path: Path = FILE) -> None:
     """``edited`` is empty: the release ships the revisions as they are."""
     path.write_text(json.dumps({"release": release, "epochs": tree_epochs(), "edited": []}, indent=2) + "\n")
+
+
+def write_from_tag(tag: str, db_dir: Path = locations.DB_DIR) -> None:
+    """Record a release tagged on another branch (a hotfix) in this checkout's file, from the tag's own tree: its heads, and as
+    ``edited`` the revisions it shipped that this checkout has changed. ``write`` would record this tree's heads instead."""
+    heads, edited = tag_release(tag, db_dir)
+    (db_dir / FILE.name).write_text(json.dumps({"release": tag, "epochs": heads, "edited": sorted(edited)}, indent=2) + "\n")
 
 
 def check(path: Path = FILE) -> str:
@@ -117,7 +125,8 @@ def check_release(db_dir: Path = locations.DB_DIR) -> str:
     for tag in dict.fromkeys((named, newest)):
         heads, edited = tag_release(tag, db_dir)
         if heads != data["epochs"]:
-            return f"{FILE.name} records {data['epochs']}, release {tag} ships {heads}"
+            return (f"{FILE.name} records {data['epochs']}, release {tag} ships {heads}"
+                    + (f" (a release cut on another branch: python -m db.released_heads --from-tag {tag})" if tag != named else ""))
         if tag == named and sorted(edited) != sorted(data["edited"]):
             return (f"{FILE.name} lists {sorted(data['edited'])} as edited since {named}; the revisions {named} shipped that differ from its "
                     f"copy are {sorted(edited)}")
@@ -132,6 +141,9 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--newest-tag"]:
         sys.stdout.write((newest_tag(sys.stdin.read().split()) or "") + "\n")
         sys.exit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--from-tag" and _TAG.fullmatch(sys.argv[2]):
+        write_from_tag(sys.argv[2])
+        sys.exit(0)
     if len(sys.argv) != 2 or not sys.argv[1].startswith("v"):
-        sys.exit("usage: python -m db.released_heads <tag, e.g. v1.2.0> | --check | --check-release | --newest-tag")
+        sys.exit("usage: python -m db.released_heads <tag, e.g. v1.2.0> | --from-tag <tag> | --check | --check-release | --newest-tag")
     write(sys.argv[1])

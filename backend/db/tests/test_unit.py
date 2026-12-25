@@ -179,6 +179,30 @@ def test_check_release_compares_the_file_with_the_tags_it_names_and_the_newest(t
     assert _recorded(db, "v1.2.0-rc.1", {"a": 3}) == ""
 
 
+def test_a_release_cut_on_another_branch_is_recorded_from_its_tag(tmp_path):
+    """A hotfix tagged on a release branch becomes the newest release: main's file, still naming the release main cut, fails the check
+    and says how to record the hotfix, and ``--from-tag`` writes the tag's own heads and the revisions main changed since."""
+    git, db = _repo(tmp_path)
+    a = db / "versions" / "a"
+    _write_rev(a, "a", 1)
+    git("add", ".")
+    git("commit", "-qm", "a_0001")
+    git("tag", "v1.0.0")
+    git("checkout", "-qb", "release/1.0")
+    _write_rev(a, "a", 2)
+    git("add", ".")
+    git("commit", "-qm", "hotfix")
+    git("tag", "v1.0.1")
+    git("checkout", "-q", "-")
+    git("checkout", "-q", "v1.0.1", "--", ".")           # main takes the hotfix revision, then edits a shipped one and adds its own
+    (one := a / "0001_x.py").write_text(one.read_text() + "ONLINE_INDEXES = []\n")
+    _write_rev(a, "a", 3)
+    assert "--from-tag v1.0.1" in _recorded(db, "v1.0.0", {"a": 1}, edited=["a_0001"])
+    released_heads.write_from_tag("v1.0.1", db)
+    assert json.loads((db / "released_heads.json").read_text()) == {"release": "v1.0.1", "epochs": {"a": 2}, "edited": ["a_0001"]}
+    assert released_heads.check_release(db) == ""
+
+
 def test_check_release_reads_the_branches_from_the_tags_own_tree(tmp_path):
     """The branches a tag ships are its own: its versions/ directories and the extra locations its edition.py lists, even when
     the checkout lists them no more."""
