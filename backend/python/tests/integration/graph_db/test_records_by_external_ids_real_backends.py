@@ -84,3 +84,18 @@ async def test_one_read_answers_what_the_single_reads_answer(graph: Any) -> None
         assert await graph.get_records_by_connector_external_ids(connector, []) == {}
     finally:
         await graph.delete_nodes_and_edges([d["id"] for d in docs], CollectionNames.RECORDS.value)
+
+
+async def test_two_ids_that_differ_only_in_unicode_form_are_two_records(graph: Any) -> None:  # noqa: ANN401
+    """A repository can hold both ``caf\u00e9.py`` and ``cafe\u0301.py``. ArangoDB sorts the two as equal, and an ``IN`` list keeps one of
+    equal values, so the other was answered as not stored and written a second time."""
+    run = uuid.uuid4().hex[:8]
+    connector, composed, decomposed = f"gitlab-{run}", "/p/caf\u00e9.py", "/p/cafe\u0301.py"
+    docs = [_record(f"c-{run}", composed, connector), _record(f"d-{run}", decomposed, connector)]
+    await graph.batch_upsert_nodes(docs, collection=CollectionNames.RECORDS.value)
+    try:
+        for asked in ([composed, decomposed], [decomposed, composed]):
+            found = await graph.get_records_by_connector_external_ids(connector, asked)
+            assert {k: v.id for k, v in found.items()} == {composed: f"c-{run}", decomposed: f"d-{run}"}
+    finally:
+        await graph.delete_nodes_and_edges([d["id"] for d in docs], CollectionNames.RECORDS.value)
