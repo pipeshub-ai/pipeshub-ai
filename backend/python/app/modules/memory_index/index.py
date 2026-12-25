@@ -23,18 +23,21 @@ from app.modules.memory_index.items import (
     base_point_id,
     payload_of,
 )
+from app.modules.retrieval import degraded_notice
 from app.services.vector_db.collections import CollectionType
 from app.services.vector_db.const.const import EMBED_EPOCH_FIELD, ORG_ID_FIELD
 from app.services.vector_db.memory_fields import (
     MEMORY_ITEM_ID_FIELD,
+    MEMORY_ITEM_KIND_FIELD,
     MEMORY_ITEM_LAYOUT_FIELD,
     MEMORY_ITEM_VERSION_FIELD,
     MEMORY_OWNER_ID_FIELD,
     MEMORY_PARTITION_KEY_FIELD,
     MEMORY_RECORD_ID_FIELD,
+    MEMORY_SAID_AT_FIELD,
     MEMORY_SCOPE_FIELD,
 )
-from app.services.vector_db.models import VectorPoint
+from app.services.vector_db.models import HybridSearchRequest, SparseVector, VectorPoint
 from app.services.vector_db.strategy import RecordContext
 
 if TYPE_CHECKING:
@@ -48,6 +51,10 @@ if TYPE_CHECKING:
 _SCROLL_PAGE = 512
 # Ids per delete request: a filter's IN-list stays well under every store's limit.
 _DELETE_BATCH = 256
+# A search first reads this many span hits per part asked for, and widens while spans of the same parts crowd out the rest,
+# up to ``_MAX_SPAN_HITS``.
+_SPANS_PER_PART = 4
+_MAX_SPAN_HITS = 400
 
 
 class Outcome(str, Enum):
@@ -61,6 +68,52 @@ class Coverage:
 
     outcome: Outcome
     reason: str | None = None
+    # The index a complete answer vouches for (epoch token, org generation): a search reads coverage before and after its
+    # reads, and a reset or rebuild between them changes it even when both reads say complete.
+    state: tuple[str, int] | None = None
+
+
+@dataclass(frozen=True)
+class SaidRange:
+    """When a part was said, as a closed-open range of epoch milliseconds UTC; ``None`` leaves that end open."""
+
+    start_ms: int | None = None
+    end_ms: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.start_ms is None and self.end_ms is None:
+            raise ValueError("a said-time range names a start, an end or both")
+        if any(v is not None and (type(v) is not int or v < 0) for v in (self.start_ms, self.end_ms)):
+            raise ValueError("a said-time range is in epoch milliseconds")
+        if self.start_ms is not None and self.end_ms is not None and self.start_ms >= self.end_ms:
+            raise ValueError("a said-time range is not empty")
+
+    def holds(self, said_at_ms: int) -> bool:
+        return (self.start_ms is None or said_at_ms >= self.start_ms) and (self.end_ms is None or said_at_ms < self.end_ms)
+
+
+@dataclass(frozen=True)
+class MemoryHit:
+    """A part found by a search: its best-ranked span (the span's text and ``[start, end)`` in the part's canonical line).
+    A candidate only: the serve gate decides whether anyone may read it."""
+
+    part_id: str
+    item_kind: str
+    said_at_ms: int
+    span: tuple[int, int]
+    text: str
+    scope: str
+    status: str
+    record_id: str | None = None
+    block_id: str | None = None
+
+
+@dataclass(frozen=True)
+class Nearest:
+    """``nearest``'s answer: the hits, and why the store answered from less than its full search (empty when it did not)."""
+
+    hits: list[MemoryHit]
+    partial: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -97,6 +150,8 @@ class MemoryIndex:
         # A store with one embedding space per org (pgvector) ties the model to each org's space and refuses a write of another;
         # the shared collection's manifest then names no model, so one org's model change never relabels every org's memory.
         self._model_per_org = getattr(vector_db.get_capabilities(), "spaces_per_org", False) is True
+        # Qdrant and pgvector keep a BM25 sparse vector per point for the lexical leg; the others search the text itself.
+        self.keeps_sparse = getattr(vector_db.get_capabilities(), "supports_sparse_vectors", False) is True
 
     # -- generation ------------------------------------------------------------------------------------------
 
@@ -146,29 +201,31 @@ class MemoryIndex:
             return Coverage(Outcome.INCOMPLETE, "index_rebuilding")
         if mark.seq < authority_seq:
             return Coverage(Outcome.INCOMPLETE, "index_lagging")
-        return Coverage(Outcome.COMPLETE)
+        return Coverage(Outcome.COMPLETE, state=(mark.epoch, generation))
 
     # -- writes ----------------------------------------------------------------------------------------------
 
     async def upsert(
         self, org_id: str, items: Sequence[MemoryItem], vectors: Sequence[Sequence[float]], fence: Fence, model: str,
-        generation: int = 0,
+        generation: int = 0, sparse: Sequence[SparseVector] | None = None,
     ) -> None:
-        """Write every span of the items: ``vectors`` holds one per span, in ``item.point_spans()`` order item by item."""
+        """Write every span of the items: ``vectors`` (and ``sparse``, the lexical leg's BM25 vectors on a store that keeps
+        them) hold one per span, in ``item.point_spans()`` order item by item."""
         if not items:
             return
         # Read fresh right before the write: the collection may have been relabelled for another model since it was ensured.
         await self._registry.check_writer_model(self.collection, self._fenced_model(model), fence)
         spans = [(item, span) for item in items for span in item.point_spans()]
-        if len(spans) != len(vectors):
+        if len(spans) != len(vectors) or (sparse is not None and len(sparse) != len(vectors)):
             raise ValueError("one vector per span")
         points = [
             VectorPoint(
                 id=fence.point_id(base_point_id(org_id, item.partition, item.item_id, span)),
                 dense_vector=list(vector),
+                sparse_vector=sparse[n] if sparse is not None else None,
                 payload=payload_of(org_id, item, span, fence, model, self._exact, generation),
             )
-            for (item, span), vector in zip(spans, vectors, strict=True)
+            for n, ((item, span), vector) in enumerate(zip(spans, vectors, strict=True))
         ]
         await self._db.upsert_points(self.collection, points)
         # The items' points of another layout under this epoch (a span a new version or split dropped) go; other epochs are
@@ -198,8 +255,10 @@ class MemoryIndex:
     async def delete_partition(self, org_id: str, partition: PartitionKey) -> None:
         # The watermark first: one left over a partition whose points are gone would vouch for them; a failed delete raises
         # before any point goes, so a retry still finds the partition.
+        await self._watermarks.deleting(self.collection, org_id, partition)  # keeps the org found by later rounds until the points are gone
         await self._watermarks.forget(self.collection, org_id, partition)
         await self._delete(_pin(org_id, partition))
+        await self._watermarks.deleted(self.collection, org_id, partition)
 
     async def set_scope(self, org_id: str, partition: PartitionKey, record_id: str, scope: str) -> None:
         """A conversation moved: every point of its chat record takes the new scope, by filter (no key changes)."""
@@ -256,6 +315,41 @@ class MemoryIndex:
         missing = {item_id for p, item_id in by_point.items() if p not in there}
         return {i.item_id for i in items} - missing
 
+    async def nearest(
+        self, org_id: str, partition: PartitionKey, vector: Sequence[float], *, limit: int,
+        said: SaidRange | None = None, kinds: Sequence[str] = (),
+    ) -> Nearest:
+        """The partition's parts nearest ``vector`` under the current epoch, best first, one hit per part (its best span).
+        ``said`` keeps the parts said inside the range, ``kinds`` the item kinds named. One single-leg request: memory fuses its
+        own legs (``MemorySearch``), so no store's server-side fusion or score scale decides an order. ``partial`` carries the
+        store's reasons when it answered from less than its full search (a failed shard, a cut leg), with hits or without."""
+        if limit <= 0:
+            raise ValueError("a search asks for at least one part")
+        if not await self._db.collection_exists(self.collection):
+            return Nearest([])
+        fence = await self.fence()
+        narrow = {MEMORY_ITEM_KIND_FIELD: sorted(set(kinds))} if kinds else {}
+        ranges = {MEMORY_SAID_AT_FIELD: (said.start_ms, said.end_ms)} if said else None
+        flt = await self._db.filter_collection(must=_pin(org_id, partition, **{EMBED_EPOCH_FIELD: fence.token}, **narrow), ranges=ranges)
+        # Spans of one part compete for places, and a part may have any number of them: the request widens until ``limit``
+        # distinct parts are found, the store has no more spans to give, or the span cap is reached.
+        asked = min(limit * _SPANS_PER_PART, _MAX_SPAN_HITS)
+        while True:
+            with degraded_notice.collect() as noted:
+                [results] = await self._db.query_nearest_points(
+                    self.collection, [HybridSearchRequest(dense_query=list(vector), filter=flt, limit=asked)])
+            hits: dict[str, MemoryHit] = {}
+            for result in results:
+                hit = _hit((result.payload or {}), said)
+                if hit is not None and hit.part_id not in hits:
+                    hits[hit.part_id] = hit
+                    if len(hits) == limit:
+                        break
+            if len(hits) >= limit or len(results) < asked or asked >= _MAX_SPAN_HITS:
+                partial = [*noted, *(r.degraded for r in results if r.degraded)]
+                return Nearest(list(hits.values()), tuple(dict.fromkeys(partial)))
+            asked = min(asked * 2, _MAX_SPAN_HITS)
+
     async def partitions_held(self, org_id: str) -> set[PartitionKey]:
         """Every partition the org has points in (the owner sweep's listing: the only call without a partition)."""
         if not org_id:
@@ -277,3 +371,31 @@ class MemoryIndex:
             offset = page.next_offset
             if not offset or not page.points:
                 return held
+
+
+def _hit(payload: dict, said: SaidRange | None) -> MemoryHit | None:
+    """A span point's payload as a hit; ``None`` for a point that does not say which part it is or when it was said, or (a store
+    that filtered loosely) one outside the range asked."""
+    meta = payload.get("metadata") or {}
+    part_id = meta.get("partId") or meta.get("itemId")
+    said_at, start, end = (_whole(meta.get(k)) for k in ("saidAt", "spanStart", "spanEnd"))
+    if not isinstance(part_id, str) or not part_id or said_at is None or start is None or end is None:
+        return None
+    if said is not None and not said.holds(said_at):
+        return None
+    return MemoryHit(
+        part_id=part_id, item_kind=str(meta.get("itemKind") or ""), said_at_ms=said_at, span=(start, end),
+        text=str(payload.get("page_content") or ""), scope=str(meta.get("scope") or ""), status=str(meta.get("status") or ""),
+        record_id=meta.get("recordId") or None, block_id=meta.get("blockId") or None,
+    )
+
+
+def _whole(value: object) -> int | None:
+    """An integer payload value as the stores return it (an int, a whole float, or digits where a store keeps text)."""
+    if type(value) is int:
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None

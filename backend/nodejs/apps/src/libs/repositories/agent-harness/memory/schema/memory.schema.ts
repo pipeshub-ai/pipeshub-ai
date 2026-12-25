@@ -19,6 +19,7 @@ export const MEMORIES_BY_RUN_INDEX = 'org_run';
 export const PENDING_MEMORIES_INDEX = 'pending_created';
 export const SUPERSEDED_MEMORIES_INDEX = 'org_superseded_by';
 export const MEMORIES_BY_CITED_RECORD_INDEX = 'org_cited_record';
+export const MEMORIES_BY_CITATION_INDEX = 'org_cited_citation';
 
 const memorySchema = new Schema<MemoryDocument>(
   {
@@ -91,6 +92,15 @@ memorySchema.index(
   { orgId: 1, 'citations.recordId': 1, memoryId: 1 },
   {
     name: MEMORIES_BY_CITED_RECORD_INDEX,
+    partialFilterExpression: { citations: { $exists: true } },
+  },
+);
+
+// The citation sweep's read by citation id (MEM-V2-CIT-3b).
+memorySchema.index(
+  { orgId: 1, 'citations.citationId': 1 },
+  {
+    name: MEMORIES_BY_CITATION_INDEX,
     partialFilterExpression: { citations: { $exists: true } },
   },
 );

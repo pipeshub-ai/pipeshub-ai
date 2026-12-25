@@ -70,6 +70,9 @@ export const runFailureFields = (
     : {}),
   ...(transcript.stop !== undefined ? { errorStop: transcript.stop } : {}),
   runOutcome: failedOutcome(transcript),
+  ...(transcript.sourcesRead !== undefined
+    ? { sourcesRead: transcript.sourcesRead }
+    : {}),
 });
 
 /** What a failed run read and was given, as its answer would have kept them: a later turn may still be told of it. */

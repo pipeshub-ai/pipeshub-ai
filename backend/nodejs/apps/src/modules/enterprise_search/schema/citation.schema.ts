@@ -308,6 +308,8 @@ citationSchema.index({ 'metadata.recordName': 1 });
 citationSchema.index({ 'metadata.orgId': 1 });
 // The deleted-record sweep walks an organisation's cited records in order.
 citationSchema.index({ 'metadata.orgId': 1, 'metadata.recordId': 1 });
+// The citation backfill (MEM-V2-CIT-5) pages an organisation's citations in id order.
+citationSchema.index({ 'metadata.orgId': 1, _id: 1 });
 
 citationSchema.statics.createFromAIResponse = async function (
   aiCitation,

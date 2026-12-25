@@ -49,6 +49,7 @@ from app.modules.attributes.claims import ClaimWriteOutcome
 from app.modules.attributes.values_pass import ChunkRead, write_chunk
 from app.services.graph_db import edge_effects
 from app.services.graph_db.common.app_visibility import is_app_deleting
+from app.services.graph_db.common.grant_locks import retried_work
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.transaction_timeout import transaction_timeout_limit
 from app.services.graph_db.errors import UniqueConstraintViolation, error_text_matches
@@ -278,6 +279,17 @@ def _retry_reports_conflict(exception: Exception) -> bool:
     return not _ON_LAST_ATTEMPT.get() and _is_deadlock_error(exception)
 
 
+def _one_work(fn: Callable[..., Awaitable[_T]]) -> Callable[..., Awaitable[_T]]:
+    """Runs ``fn`` (a retrying runner) as one unit of work (``grant_locks.retried_work``): a grant lock an attempt lost is taken first by
+    the next attempt only."""
+    @functools.wraps(fn)
+    async def run(*args: Any, **kwargs: Any) -> _T:  # noqa: ANN401
+        with retried_work():
+            return await fn(*args, **kwargs)
+    run.__wrapped__ = getattr(fn, "__wrapped__", fn)  # type: ignore[attr-defined]      # the undecorated function, as before
+    return run
+
+
 def retry_on_deadlock(max_retries: int = _RETRY_ATTEMPTS, *, timeout_attempts: int = _TIMEOUT_ATTEMPTS):
     """
     Decorator that retries an async function on deadlocks and write conflicts,
@@ -365,7 +377,7 @@ def retry_on_deadlock(max_retries: int = _RETRY_ATTEMPTS, *, timeout_attempts: i
             finally:
                 if own_budget is not None:
                     reset_timeout_budget(own_budget)
-        return wrapper
+        return _one_work(wrapper)
     return decorator
 
 read_collections = [
@@ -630,11 +642,14 @@ class GraphTransactionStore(TransactionStore):
             {"defaultKnowledgeBaseId": expected}, transaction=self.txn,
         )
 
-    async def lock_app_if_unchanged(self, connector_id: str, expected: dict) -> bool:
+    async def lock_app_if_unchanged(self, connector_id: str, expected: dict, *, write_back: bool = False) -> bool:
         """Whether the connector's app document still holds ``expected``. It is write-locked until this transaction ends,
-        so a sync cannot start between this check and the commit."""
+        so a sync cannot start between this check and the commit.
+
+        ``write_back`` writes ``expected`` again. ArangoDB skips an update without attributes, so a transaction that began
+        before another holder of the lock committed takes it all the same and goes on reading what was before."""
         return await self.graph_provider.update_node_fields_if_match(
-            connector_id, CollectionNames.APPS.value, {}, expected, transaction=self.txn,
+            connector_id, CollectionNames.APPS.value, expected if write_back else {}, expected, transaction=self.txn,
         )
 
     async def set_app_access_limit(self, connector_id: str, access_limit: str | None, permission_model: str) -> None:
@@ -2128,6 +2143,7 @@ class GraphDataStore(DataStoreProvider):
                         self.logger.error("could not mark connector %s scope-unsafe", connector_id)
             raise
 
+    @_one_work
     async def execute_in_transaction(self, func, *args, explicit: bool | None = None, **kwargs) -> None:
         """Execute function within graph database transaction.
 
@@ -2157,6 +2173,7 @@ class GraphDataStore(DataStoreProvider):
                 )
                 await asyncio.sleep(delay)
 
+    @_one_work
     async def execute_idempotent_in_transaction(
         self,
         func: Callable[..., Awaitable[_T]],
@@ -2534,7 +2551,7 @@ _HARMLESS_WRITERS = frozenset({
     "replace_record_entity_relations", "replace_records_entity_relations",
     # which knowledge base a user calls their default: a field of the user node, never an edge or an access rule
     "name_default_knowledge_base",
-    # an empty write that only locks the app document
+    # a write that only locks the app document: empty, or of the values it was just compared with
     "lock_app_if_unchanged",
     # writes the app document, and adds its connector to `structural_connectors` itself (it is not a provider method, so
     # `_CONNECTOR_WRITERS` cannot list it)

@@ -35,8 +35,8 @@ from tests.integration.graph_db.test_deletion_log_real_backends import (
     _coll,
     _connector,
     _in_transaction,
+    _on_every_store,
     _records,
-    _skip_unrouted,
 )
 
 if TYPE_CHECKING:
@@ -91,7 +91,9 @@ async def _read_values(provider: Any, org: str, key: str) -> dict[str, Any] | No
     if store == "arango":
         await provider._ensure_deletion_log()
         rows = await provider.http_client.execute_aql(
-            f"FOR v IN {attr_rev.RECORD_VALUES} FILTER v._key == @key RETURN UNSET(v, '_key', '_id', '_rev', 'orgId', 'connectorId')",
+            # a delete leaves a tombstone, which holds none of the values (the TTL index removes it)
+            f"FOR v IN {attr_rev.RECORD_VALUES} FILTER v._key == @key AND v.goneAt == null "
+            "RETURN UNSET(v, '_key', '_id', '_rev', 'orgId', 'connectorId')",
             {"key": key})
         return rows[0] if rows else None
     raw = await provider._q(lambda tx: tx.fetchval(
@@ -180,15 +182,13 @@ async def test_a_record_read_and_written_back_is_accepted(graph, writer: str) ->
     assert await _read_values(provider, org, key) == VALUES
 
 
-def _record_primitives() -> list[str]:
-    return sorted(p for p in PRIMITIVES if _coll(p) == RECORDS)
+RECORD_DELETES = _on_every_store({name: how for name, how in PRIMITIVES.items() if _coll(name) == RECORDS})
 
 
 @pytest.mark.parametrize("caller_txn", [False, True], ids=["own", "caller"])
-@pytest.mark.parametrize("primitive", _record_primitives())
+@pytest.mark.parametrize(("graph", "primitive"), RECORD_DELETES, indirect=["graph"])
 async def test_every_delete_of_a_record_removes_them(graph, primitive: str, caller_txn: bool) -> None:
     provider, org = graph
-    _skip_unrouted(provider, primitive)
     setup, delete = PRIMITIVES[primitive]
     keys = await setup(provider, org)
     for key in keys:
@@ -201,10 +201,9 @@ async def test_every_delete_of_a_record_removes_them(graph, primitive: str, call
     assert [await _read_values(provider, org, k) for k in keys] == [None] * len(keys)
 
 
-@pytest.mark.parametrize("primitive", _record_primitives())
+@pytest.mark.parametrize(("graph", "primitive"), RECORD_DELETES, indirect=["graph"])
 async def test_a_rolled_back_delete_keeps_them(graph, primitive: str) -> None:
     provider, org = graph
-    _skip_unrouted(provider, primitive)
     setup, delete = PRIMITIVES[primitive]
     keys = await setup(provider, org)
     for key in keys:

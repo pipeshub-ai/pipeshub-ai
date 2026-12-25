@@ -45,7 +45,9 @@ export type RunTranscript = (
       stop?: { scope: string; reason: string };
       /** `out_of_memory`: the sandbox's memory limit in MB, which the web app names (R31GVISO-FU-3). */
       memoryLimitMb?: number;
-      /** The run's steering messages, kept with the failure (C-21); absent: none. */
+      /**
+       * The run's steering messages, kept with the failure (C-21), and the answers it gave before them; absent: none.
+       */
       parts?: Array<Record<string, unknown>>;
       /** What the run's tools read before it failed; absent: not known. */
       sourcesRead?: SourcesRead;
