@@ -247,7 +247,7 @@ describe("another person's answer whose label names memories", () => {
         turn({ complete: false, sources: [] }, failed);
         expect(await seenBy(CAROL)).to.equal('open');
         given.add(String(rows.at(-1)?.runId));
-        expect(await seenBy(CAROL)).to.equal('no_access');
+        expect(await seenBy(CAROL)).to.equal('no_longer_accessible');
         expect(await seenBy(DANA), 'its asker').to.equal('open');
         isDown = true;
         expect(await seenBy(CAROL)).to.equal('access_check_unavailable');
@@ -255,7 +255,7 @@ describe("another person's answer whose label names memories", () => {
 
       it('a copy of its failure, which names no run to ask, is hidden from others; a bare error is not', async () => {
         turn(undefined, { ...failed, runId: undefined, copied: true });
-        expect(await seenBy(CAROL)).to.equal('no_access');
+        expect(await seenBy(CAROL)).to.equal('no_longer_accessible');
         expect(await seenBy(DANA), 'its owner').to.equal('open');
         turn(undefined, { ...failed, runId: undefined, copied: true, content: 'Something went wrong.', parts: [] });
         expect(await seenBy(CAROL)).to.equal('open');
