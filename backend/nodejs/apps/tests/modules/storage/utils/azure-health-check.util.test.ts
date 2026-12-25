@@ -61,6 +61,15 @@ describe('checkAzureBlobAccess', () => {
     expect(await checkAzureBlobAccess(PARAMS)).to.equal('unavailable')
   })
 
+  for (const status of [408, 429, 500, 503]) {
+    it(`says unavailable, not refused, when Azure answers ${status}`, async () => {
+      sinon.stub(Logger.prototype, 'warn')
+      sinon.stub(ContainerClient.prototype, 'getProperties').rejects(vendorError('try later', status, 'ServerBusy'))
+
+      expect(await checkAzureBlobAccess(PARAMS)).to.equal('unavailable')
+    })
+  }
+
   it('refuses a connection string that does not parse', async () => {
     sinon.stub(Logger.prototype, 'warn')
 

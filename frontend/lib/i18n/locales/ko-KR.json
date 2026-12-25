@@ -383,7 +383,8 @@
       "gcsUseIdentity": "이 서버의 애플리케이션 기본 사용자 인증 정보 사용(키 없음)",
       "gcsIdentityHint": "PipesHub는 실행 중인 서버의 서비스 계정으로 로그인합니다. 버킷에 Storage Object Admin 역할을 부여하고, 다운로드 링크에 서명할 수 있도록 자기 자신에 대한 Service Account Token Creator 역할을 부여하세요. 저장하면 이전에 저장한 키가 삭제됩니다.",
       "gcsKeyLabel": "서비스 계정 키 파일(JSON)*",
-      "gcsKeyStored": "저장된 키가 있습니다. 교체할 때만 파일을 선택하세요."
+      "gcsKeyStored": "저장된 키가 있습니다. 교체할 때만 파일을 선택하세요.",
+      "gcsKeyUnreadable": "파일을 읽을 수 없습니다. 다시 선택하세요."
     },
     "stepSmtp": {
       "stepName": "SMTP",

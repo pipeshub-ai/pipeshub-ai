@@ -5,9 +5,8 @@ import {
   BlobServiceClient,
   ContainerClient,
   type RequestPolicy,
-  type WebResourceLike,
 } from '@azure/storage-blob'
-import { toHttpHeadersLike } from '@azure/core-http-compat'
+import { toHttpHeadersLike, type WebResourceLike } from '@azure/core-http-compat'
 import { createHttpHeaders } from '@azure/core-rest-pipeline'
 import type { TokenCredential } from '@azure/core-auth'
 import AzureBlobStorageAdapter, {

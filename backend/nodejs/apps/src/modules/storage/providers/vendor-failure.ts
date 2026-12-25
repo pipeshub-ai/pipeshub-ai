@@ -25,6 +25,10 @@ const statusAndCode = (error: unknown): VendorStatus => {
   };
 };
 
+/** A status that says nothing about the request: the vendor timed out, throttled it or failed. */
+export const isTemporaryStatus = (status: number): boolean =>
+  status === 408 || status === 429 || status >= 500;
+
 /**
  * What a provider wrap keeps about a vendor failure: the text for the admin's S3 settings check
  * (`originalError`, which `StorageError` moves to `vendorText`, out of the metadata, so it is never

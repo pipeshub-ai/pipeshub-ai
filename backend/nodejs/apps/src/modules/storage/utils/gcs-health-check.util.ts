@@ -1,9 +1,10 @@
 import { randomUUID } from 'crypto';
 import type { Storage } from '@google-cloud/storage';
 import { Logger } from '../../../libs/services/logger.service';
-import { storageCause } from '../providers/vendor-failure';
+import { isTemporaryStatus, storageCause } from '../providers/vendor-failure';
 import {
   gcsClient,
+  gcsFailure,
   GCS_APPLICATION_DEFAULT,
   writeGcsObject,
 } from './gcs-client.util';
@@ -57,6 +58,7 @@ const outcomeOf = (error: unknown, authMethod: string): GcsCheckOutcome => {
   ) {
     return 'noIdentity';
   }
+  if (typeof code === 'number' && isTemporaryStatus(code)) return 'unavailable';
   // An HTTP status, or a refused token request: Google answered and said no.
   if (typeof code === 'number' || /invalid_grant/i.test(message ?? '')) {
     return 'refused';
@@ -111,7 +113,7 @@ export async function checkGcsAccess(
     const outcome = outcomeOf(error, settings.authMethod);
     logger.warn('Google Cloud Storage settings check failed', {
       outcome,
-      ...storageCause(error),
+      ...storageCause(gcsFailure(error)),
     });
     return outcome;
   } finally {

@@ -117,7 +117,8 @@ describe('GoogleCloudStorageAdapter', () => {
     const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient({ getMetadata }).client)
 
     expect(await adapter.objectExistsAtPath('k')).to.equal(false)
-    await adapter.objectExistsAtPath('k').then(() => expect.fail(), (error: Error) => expect(error.message).to.include('bucket'))
+    const error = (await rejection(adapter.objectExistsAtPath('k'))) as StorageDownloadError
+    expect(error.metadata).to.include({ statusCode: 404 })
   })
 
   it('keeps the vendor text out of its errors', async () => {
@@ -228,6 +229,23 @@ describe('GoogleCloudStorageAdapter', () => {
     expect(gcsClient(SETTINGS)).to.equal(client)
   })
 
+  for (const [name, call, method] of [
+    ['reading what is there', 'statObject', 'getMetadata'],
+    ['checking that it is there', 'objectExists', 'getMetadata'],
+    ['deleting it', 'deleteObject', 'delete'],
+  ] as const) {
+    it(`keeps Google's text out of the error when ${name} fails`, async () => {
+      const file = { [method]: sinon.stub().rejects(vendorError('denied for secret-bucket/path', 403)) }
+      const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient(file).client)
+
+      const error = (await rejection(adapter[call](documentAt(STORED)))) as StorageDownloadError
+
+      expect(error.message).to.not.include('secret-bucket')
+      expect(JSON.stringify(error.metadata)).to.not.include('secret-bucket')
+      expect(error.metadata).to.include({ statusCode: 403 })
+    })
+  }
+
   it('signs a URL with the uploaded key, without asking Google', async () => {
     const [url] = await gcsClient(SETTINGS)
       .bucket('bucket')
@@ -296,6 +314,8 @@ describe('GoogleCloudStorageAdapter', () => {
       ['refused', 'createWriteStream', vendorError('denied', 403)],
       ['cannotSign', 'getSignedUrl', Object.assign(new Error('signBlob denied'), { name: 'SigningError' })],
       ['unavailable', 'createWriteStream', vendorError('getaddrinfo ENOTFOUND')],
+      ['unavailable', 'createWriteStream', vendorError('backend error', 503)],
+      ['unavailable', 'getMetadata', vendorError('rate limited', 429)],
     ] as const) {
       it(`reports ${outcome}`, async () => {
         const file = working()
@@ -316,12 +336,15 @@ describe('writeGcsObject retries', () => {
   let uploads: string[]
   let answers: number[]
   let stored: { generation: string; md5Hash: string } | undefined
+  // What another writer has put there by the time an upload of ours arrives.
+  let winner: typeof stored
 
   beforeEach(async () => {
     sinon.stub(gcsUploadRetry, 'baseDelayMs').value(0)
     uploads = []
     answers = []
     stored = undefined
+    winner = undefined
     server = createServer((request, response) => {
       const url = new URL(request.url ?? '/', 'http://local')
       const reply = (status: number, body: object) => {
@@ -333,6 +356,7 @@ describe('writeGcsObject retries', () => {
         if (request.method === 'POST') {
           uploads.push(url.searchParams.get('ifGenerationMatch') ?? 'none')
           const status = answers.shift() ?? 200
+          stored = winner ?? stored
           if (status === 200) reply(200, { name: 'k', bucket: 'bucket', generation: '9', md5Hash: md5 })
           else reply(status, { error: { code: status, message: `answer ${status}` } })
         } else if (stored) reply(200, stored)
@@ -391,6 +415,20 @@ describe('writeGcsObject retries', () => {
     server.once('request', () => { setImmediate(() => { stored = { generation: '9', md5Hash: md5 } }) })
     await pending
     expect(uploads).to.have.length(2)
+  })
+
+  it("is done when another writer's copy of the same bytes got there first", async () => {
+    answers = [412, 412, 412, 412]
+    winner = { generation: '8', md5Hash: md5 }
+    await write()
+    expect(uploads).to.have.length(1)
+  })
+
+  it("writes over another writer's different bytes when no attempt of its own could have landed", async () => {
+    answers = [412]
+    winner = { generation: '8', md5Hash: 'b3RoZXI=' }
+    await write()
+    expect(uploads).to.deep.equal(['0', '8'])
   })
 
   it('never writes over what another writer put there between attempts', async () => {

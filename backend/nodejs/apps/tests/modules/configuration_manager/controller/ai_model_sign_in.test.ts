@@ -12,7 +12,10 @@ import {
   addAIModelProvider,
   updateAIModelProvider,
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
-import { batchAddAIModels } from '../../../../src/modules/configuration_manager/controller/ai_models_batch.controller'
+import {
+  batchAddAIModels,
+  rotateConnectionCredentials,
+} from '../../../../src/modules/configuration_manager/controller/ai_models_batch.controller'
 import {
   addProviderRequestSchema,
   updateProviderRequestSchema,
@@ -199,6 +202,7 @@ describe('AI models: signing in with the server\'s identity', () => {
     res.on = res.write = res.end = res.flushHeaders = () => res
     const shared = withoutSignIn(AZURE.configuration)
 
+    const next = sinon.stub()
     await batchAddAIModels(store as any, events, appConfig)(
       request({
         modelType: 'llm',
@@ -207,7 +211,7 @@ describe('AI models: signing in with the server\'s identity', () => {
         models: [{ model: 'gpt-4o', isMultimodal: false, isReasoning: false, configuration: { authMethod: 'entraId' } }],
       }),
       res,
-      sinon.stub(),
+      next,
     )
 
     expect(sentBodies()[0]?.configuration).not.to.have.property('authMethod')
@@ -232,5 +236,102 @@ describe('AI models: signing in with the server\'s identity', () => {
 
     expect(res.statusCode).to.equal(400)
     expect(execute.called).to.equal(false)
+  })
+
+  // Two models of one connection, sharing its key.
+  const connection = (second: Record<string, unknown> = {}): AIModelsConfig => {
+    const first = { ...keyedAzure().llm![0]!, connectionId: 'c1' }
+    return {
+      llm: [first, { ...first, modelKey: 'llm-2', isDefault: false, ...second } as any],
+      modelRoles: {},
+    }
+  }
+
+  const saveMeanwhile = (store: ReturnType<typeof memoryStore>, configuration: AIModelsConfig) =>
+    execute.callsFake(async () => {
+      await store.compareAndSet('aiModels', await store.get(), `encrypted:${JSON.stringify(configuration)}`)
+      return { statusCode: 200, data: { status: 'healthy' } }
+    })
+
+  const rotate = async (store: ReturnType<typeof memoryStore>) => {
+    const res = jsonResponse()
+    const next = sinon.stub()
+    await rotateConnectionCredentials(store as any, appConfig)(
+      request({ configuration: { apiKey: 'k-rotated' } }, { connectionId: 'c1' }),
+      res,
+      next,
+    )
+    expect(next.called, String(next.firstCall?.args[0])).to.equal(false)
+    return res
+  }
+
+  for (const [how, before, meanwhile] of [
+    ['to the identity', keyedAzure(), keyed('azureOpenAI', { ...AZURE.configuration })],
+    ['to a key', keyed('azureOpenAI', { ...AZURE.configuration }), keyedAzure()],
+  ] as const) {
+    it(`does not save over a model that was switched ${how} while it was being checked`, async () => {
+      const store = memoryStore(before)
+      saveMeanwhile(store, meanwhile)
+
+      const res = await update(store, 'azureOpenAI', { model: AZURE.configuration.model })
+
+      expect(res.statusCode, JSON.stringify(res.body)).to.equal(409)
+      expect(store.snapshot()).to.deep.equal(meanwhile)
+    })
+  }
+
+  it('gives a model that changes its sign-in a connection of its own, so the others can still rotate', async () => {
+    const store = memoryStore(connection())
+
+    await update(store, 'azureOpenAI', { authMethod: 'entraId' })
+
+    const [switched, other] = store.snapshot().llm
+    expect(switched.connectionId).to.be.a('string').and.not.equal('c1')
+    expect(other.connectionId).to.equal('c1')
+    expect((await rotate(store)).statusCode).to.equal(200)
+    expect(store.snapshot().llm[1].configuration.apiKey).to.equal('k-rotated')
+    expect(store.snapshot().llm[0].configuration).not.to.have.property('apiKey')
+  })
+
+  it('keeps the connection of a model whose sign-in does not change', async () => {
+    const store = memoryStore(connection())
+
+    await update(store, 'azureOpenAI', { model: AZURE.configuration.model })
+
+    expect(store.snapshot().llm[0].connectionId).to.equal('c1')
+  })
+
+  it('refuses to add keyless models to a connection that has a key', async () => {
+    const store = memoryStore(connection())
+    const res: any = jsonResponse()
+    res.on = res.write = res.end = res.flushHeaders = () => res
+
+    const next = sinon.stub()
+    await batchAddAIModels(store as any, events, appConfig)(
+      request({
+        modelType: 'llm',
+        provider: 'azureOpenAI',
+        connectionId: 'c1',
+        configuration: AZURE.configuration,
+        models: [{ model: 'gpt-4o', isMultimodal: false, isReasoning: false }],
+      }),
+      res,
+      next,
+    )
+
+    expect(res.statusCode).to.equal(400)
+    expect(execute.called).to.equal(false)
+    expect(store.snapshot().llm).to.have.length(2)
+  })
+
+  it('writes no rotated key when a member was switched to the identity during the check', async () => {
+    const store = memoryStore(connection())
+    const meanwhile = connection({ configuration: { ...AZURE.configuration } })
+    saveMeanwhile(store, meanwhile)
+
+    const res = await rotate(store)
+
+    expect(res.statusCode, JSON.stringify(res.body)).to.equal(400)
+    expect(store.snapshot()).to.deep.equal(meanwhile)
   })
 })

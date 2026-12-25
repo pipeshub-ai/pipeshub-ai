@@ -37,13 +37,13 @@ import { MAX_SIGNED_URL_TTL_SECONDS } from '../constants/constants';
 import {
   gcsClient,
   GCS_APPLICATION_DEFAULT,
+  gcsFailure,
   gcsStatusOf,
   isNoSuchObject,
   writeGcsObject,
 } from '../utils/gcs-client.util';
 import { normalizeEtag, type ObjectStat } from '../utils/storage-fingerprint';
 import { encodeRFC5987 } from '../utils/utils';
-import { vendorFailure } from './vendor-failure';
 
 export const GCS_HOST = 'storage.googleapis.com';
 
@@ -111,7 +111,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
     } catch (error) {
       throw new StorageConfigurationError(
         'Failed to initialize Google Cloud Storage adapter',
-        { ...vendorFailure(error) },
+        { ...gcsFailure(error) },
       );
     }
   }
@@ -125,7 +125,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
       return await work();
     } catch (error) {
       if (error instanceof StorageError) throw error;
-      throw new failure(message, { ...vendorFailure(error) });
+      throw new failure(message, { ...gcsFailure(error) });
     }
   }
 
@@ -225,19 +225,30 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
   }
 
   private async metadataOf(key: string): Promise<FileMetadata | null> {
-    try {
-      const [metadata] = await this.bucket.file(key).getMetadata();
-      return metadata;
-    } catch (error) {
-      if (isNoSuchObject(error)) return null;
-      throw error;
-    }
+    return this.run(
+      StorageDownloadError,
+      'Failed to read an object in Google Cloud Storage',
+      async () => {
+        try {
+          const [metadata] = await this.bucket.file(key).getMetadata();
+          return metadata;
+        } catch (error) {
+          if (isNoSuchObject(error)) return null;
+          throw error;
+        }
+      },
+    );
   }
 
   async deleteObject(document: Document): Promise<void> {
-    await this.bucket
-      .file(this.keyFromUrl(this.urlOf(document)))
-      .delete({ ignoreNotFound: true });
+    await this.run(
+      StorageUploadError,
+      'Failed to delete object from Google Cloud Storage',
+      () =>
+        this.bucket
+          .file(this.keyFromUrl(this.urlOf(document)))
+          .delete({ ignoreNotFound: true }),
+    );
   }
 
   async objectExists(document: Document): Promise<boolean> {
@@ -249,7 +260,12 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
     const key = this.keyFromUrl(document.gcs.url);
     const metadata = await this.metadataOf(key);
     if (!metadata) return null;
-    const etag = await this.etagOf(key, metadata);
+    // A signed read can be what it takes: its failure is wrapped like any other.
+    const etag = await this.run(
+      StorageDownloadError,
+      'Failed to read an object in Google Cloud Storage',
+      () => this.etagOf(key, metadata),
+    );
     const size = Number(metadata.size);
     if (etag === '' || !Number.isFinite(size)) {
       throw new StorageDownloadError(
@@ -468,7 +484,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
       }
       throw new StorageDownloadError(
         'Failed to list objects in Google Cloud Storage',
-        { ...vendorFailure(error) },
+        { ...gcsFailure(error) },
       );
     }
   }
@@ -660,7 +676,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
     } catch (error) {
       throw new StorageUrlParseError(
         'Invalid Google Cloud Storage URL format',
-        { ...vendorFailure(error) },
+        { ...gcsFailure(error) },
       );
     }
   }

@@ -235,6 +235,7 @@ import { correctedEndpoint } from '../utils/ai-model-health';
 import {
   KEYLESS_TAKES_NO_KEY,
   sendsUnusedSecret,
+  signsInWithServerIdentity,
   withoutUnusedSecret,
 } from '../utils/model-sign-in';
 import { isRateLimitOnlyUpdate } from '../utils/ai-model-rate-limit';
@@ -4722,6 +4723,7 @@ export const updateAIModelProvider =
       let movedDuringCheck = false as boolean;
       let activeChangedDuringSave = false as boolean;
       let localityRemoved = false as boolean;
+      let signInChangedDuringCheck = false as boolean;
       const changed = await watchSetting(
         keyValueStoreService,
         configPaths.aiModels,
@@ -4732,6 +4734,7 @@ export const updateAIModelProvider =
         ]).mutate((latest) => {
           movedDuringCheck = false;
           activeChangedDuringSave = false;
+          signInChangedDuringCheck = false;
           const current = findModelEntry(latest, modelKey);
           if (!current || current.modelType !== targetModelType) {
             throw new AiModelsWriteAborted();
@@ -4747,6 +4750,17 @@ export const updateAIModelProvider =
               current.model.isDefault !== targetModel.isDefault)
           ) {
             activeChangedDuringSave = true;
+            throw new AiModelsWriteAborted();
+          }
+          // The check, and the secret dropped below, follow the sign-in read before it: after a switch in
+          // between, this save could drop a newer key, or leave a model on the server's identity unchecked.
+          if (
+            signsInWithServerIdentity(
+              current.model.configuration as
+                Record<string, unknown> | undefined,
+            ) !== signsInWithServerIdentity(stored)
+          ) {
+            signInChangedDuringCheck = true;
             throw new AiModelsWriteAborted();
           }
           // A credential rotation can land during the health check; keep its keys.
@@ -4784,24 +4798,34 @@ export const updateAIModelProvider =
               moved ? withoutForwardingCredentials(latestSaved) : latestSaved,
             ) as Record<string, unknown>,
           );
-          // A connection sends one key to one endpoint: a member saved with /v1 alone would make the next
-          // rotation refuse the whole connection, so that member takes a connection of its own instead.
-          if (correctedTo && current.model.connectionId) {
+          // A connection shares one key and one endpoint. A member saved with /v1 alone, or that now signs in
+          // differently from another, would make the next rotation refuse them all, so it takes its own.
+          if (current.model.connectionId) {
             const connectionId: unknown = current.model.connectionId;
-            const correctedConfiguration = current.model.configuration;
-            const siblingElsewhere = AI_MODEL_TYPES.some((type) =>
-              (latest[type] ?? []).some(
-                (entry) =>
-                  entry.connectionId === connectionId &&
-                  entry.modelKey !== modelKey &&
-                  aiModelDestinationsDiffer(
-                    correctedConfiguration,
-                    (entry.configuration as
-                      Record<string, unknown> | undefined) ?? {},
-                  ),
-              ),
+            const saved = current.model.configuration as Record<
+              string,
+              unknown
+            >;
+            const apart = AI_MODEL_TYPES.some((type) =>
+              (latest[type] ?? []).some((entry) => {
+                if (
+                  entry.connectionId !== connectionId ||
+                  entry.modelKey === modelKey
+                ) {
+                  return false;
+                }
+                const other =
+                  (entry.configuration as
+                    Record<string, unknown> | undefined) ?? {};
+                return (
+                  signsInWithServerIdentity(saved) !==
+                    signsInWithServerIdentity(other) ||
+                  (Boolean(correctedTo) &&
+                    aiModelDestinationsDiffer(saved, other))
+                );
+              }),
             );
-            if (siblingElsewhere) {
+            if (apart) {
               current.model.connectionId = randomUUID();
             }
           }
@@ -4844,6 +4868,19 @@ export const updateAIModelProvider =
             status: 'error',
             message:
               'This model was moved to another endpoint while it was being checked. Reload it and enter the credentials again.',
+          });
+          return;
+        }
+        if (error instanceof AiModelsWriteAborted && signInChangedDuringCheck) {
+          markRequestError(res, 'conflict');
+          logger.warn('ai_model.sign_in_changed.conflict', {
+            model_type: targetModelType,
+            provider: targetModel.provider,
+          });
+          res.status(409).json({
+            status: 'error',
+            message:
+              "This model's authentication method was changed while it was being checked. Reload it and try again.",
           });
           return;
         }

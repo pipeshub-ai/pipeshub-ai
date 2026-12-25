@@ -383,7 +383,8 @@
       "gcsUseIdentity": "使用此伺服器的應用程式預設憑證（不需金鑰）",
       "gcsIdentityHint": "PipesHub 會以其所在伺服器的服務帳戶登入。請在值區上授予 Storage Object Admin 角色，並在該服務帳戶本身授予 Service Account Token Creator 角色，以便簽署下載連結。儲存後將刪除先前儲存的金鑰。",
       "gcsKeyLabel": "服務帳戶金鑰檔案（JSON）*",
-      "gcsKeyStored": "已儲存金鑰。僅在需要取代時選擇檔案。"
+      "gcsKeyStored": "已儲存金鑰。僅在需要取代時選擇檔案。",
+      "gcsKeyUnreadable": "無法讀取該檔案。請重新選擇。"
     },
     "stepSmtp": {
       "stepName": "SMTP",

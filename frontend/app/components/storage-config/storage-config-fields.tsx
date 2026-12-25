@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useId, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
@@ -105,6 +105,23 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
   const id = useId();
   const [showSecret, setShowSecret] = useState(false);
   const [showAccountKey, setShowAccountKey] = useState(false);
+  // Which chosen key file is the latest: a read of an earlier one is dropped.
+  const keyFileTurn = useRef(0);
+  const readGcsKey = (file: File | undefined) => {
+    const turn = ++keyFileTurn.current;
+    onChange('gcsServiceAccountKey', '');
+    onChange('gcsKeyFile', file ? 'reading' : undefined);
+    file?.text().then(
+      (text) => {
+        if (turn !== keyFileTurn.current) return;
+        onChange('gcsServiceAccountKey', text);
+        onChange('gcsKeyFile', undefined);
+      },
+      () => {
+        if (turn === keyFileTurn.current) onChange('gcsKeyFile', 'unreadable');
+      },
+    );
+  };
 
   const offered = saved && !providers.includes(saved.providerType) ? [...providers, saved.providerType] : providers;
   const providerLabel: Record<Exclude<StorageProviderType, ''>, string> = {
@@ -393,16 +410,14 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
                 accept=".json,application/json"
                 disabled={disabled}
                 style={{ minHeight: 44 }}
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) {
-                    onChange('gcsServiceAccountKey', '');
-                    return;
-                  }
-                  void file.text().then((text) => onChange('gcsServiceAccountKey', text));
-                }}
+                onChange={(e) => readGcsKey(e.target.files?.[0])}
               />
-              {gcsKeyKept && !form.gcsServiceAccountKey && (
+              {form.gcsKeyFile === 'unreadable' && (
+                <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
+                  {t('onboarding.stepStorage.gcsKeyUnreadable')}
+                </Text>
+              )}
+              {gcsKeyKept && !form.gcsServiceAccountKey && !form.gcsKeyFile && (
                 <Text size="1" style={{ color: 'var(--gray-11)' }}>
                   {t('onboarding.stepStorage.gcsKeyStored')}
                 </Text>

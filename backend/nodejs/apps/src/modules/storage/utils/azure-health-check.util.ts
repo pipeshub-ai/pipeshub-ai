@@ -4,7 +4,7 @@ import {
   StorageSharedKeyCredential,
 } from '@azure/storage-blob';
 import { Logger } from '../../../libs/services/logger.service';
-import { storageCause } from '../providers/vendor-failure';
+import { isTemporaryStatus, storageCause } from '../providers/vendor-failure';
 import {
   createIdentityBlobServiceClient,
   isAzureCredentialUnavailable,
@@ -53,6 +53,10 @@ const vendorStatus = (error: unknown): number | undefined => {
   const status = (error as { statusCode?: unknown } | null)?.statusCode;
   return typeof status === 'number' ? status : undefined;
 };
+
+/** No answer at all, or one that only says to try again. */
+const isUnanswered = (status: number | undefined): boolean =>
+  status === undefined || isTemporaryStatus(status);
 
 const isContainerNotFound = (error: unknown): boolean =>
   vendorStatus(error) === 404 &&
@@ -153,7 +157,7 @@ export async function checkAzureBlobAccess(
     const outcome: AzureBlobCheckOutcome =
       usesIdentity && isAzureCredentialUnavailable(error)
         ? 'noIdentity'
-        : vendorStatus(error) === undefined
+        : isUnanswered(vendorStatus(error))
           ? 'unavailable'
           : 'refused';
     logger.warn('Azure Blob Storage settings check failed', {

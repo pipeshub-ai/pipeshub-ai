@@ -401,7 +401,8 @@
       "gcsUseIdentity": "Použít výchozí přihlašovací údaje aplikace na tomto serveru (bez klíče)",
       "gcsIdentityHint": "PipesHub se přihlašuje jako servisní účet serveru, na kterém běží. Přidělte mu u bucketu roli Storage Object Admin a u něj samotného roli Service Account Token Creator, aby mohl podepisovat odkazy ke stažení. Uložením se odstraní dříve uložený klíč.",
       "gcsKeyLabel": "Soubor s klíčem servisního účtu (JSON)*",
-      "gcsKeyStored": "Klíč je uložen. Soubor vyberte jen v případě, že ho chcete nahradit."
+      "gcsKeyStored": "Klíč je uložen. Soubor vyberte jen v případě, že ho chcete nahradit.",
+      "gcsKeyUnreadable": "Tento soubor se nepodařilo přečíst. Vyberte ho znovu."
     },
     "stepSmtp": {
       "stepName": "SMTP",

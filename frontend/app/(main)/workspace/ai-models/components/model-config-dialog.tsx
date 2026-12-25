@@ -1069,6 +1069,11 @@ export function ModelConfigDialog({
         ? sanitizeAzureOpenAiCommaFreeValue(val)
         : val;
     }
+    // A key typed before the sign-in was changed would be refused beside one that takes none.
+    const inUse = fieldsInUse(fields, values);
+    for (const field of fields) {
+      if (field.isSecret && !inUse.includes(field)) delete configuration[field.name];
+    }
     return { ...configuration, ...rateLimitConfiguration() };
   };
 

@@ -238,6 +238,14 @@ export function batchAddAIModels(
             provider,
           ),
         );
+      // Nor with models that sign in the other way: a rotation refuses a connection that holds both.
+      const joinsOtherSignIn = (members: AIModelConfiguration[]): boolean =>
+        members.some(
+          (entry) =>
+            signsInWithServerIdentity(
+              entry.configuration as Record<string, unknown>,
+            ) !== signsInWithServerIdentity(configuration),
+        );
       if (requestedConnectionId) {
         const members = connectionMembers(await repo.read());
         if (!members.some((entry) => entry.provider === provider)) {
@@ -262,6 +270,14 @@ export function batchAddAIModels(
             error_code: CREDENTIAL_REENTRY_REQUIRED.error_code,
             message:
               "This connection uses a different endpoint. Use the connection's endpoint, or add these models as a new connection.",
+          });
+          return;
+        }
+        if (joinsOtherSignIn(members)) {
+          res.status(400).json({
+            status: 'error',
+            message:
+              'This connection uses a different authentication method. Add these models as a new connection.',
           });
           return;
         }
@@ -352,7 +368,11 @@ export function batchAddAIModels(
             // Another save can move or delete the connection during the check.
             if (requestedConnectionId) {
               const members = connectionMembers(aiModels);
-              if (members.length === 0 || joinsOtherEndpoint(members)) {
+              if (
+                members.length === 0 ||
+                joinsOtherEndpoint(members) ||
+                joinsOtherSignIn(members)
+              ) {
                 throw new AiModelsWriteAborted();
               }
             } else {
@@ -571,8 +591,14 @@ export function rotateConnectionCredentials(
                 current.push({ modelType, entry });
             }
           }
-          // A member moved between the read and this write.
-          refusal = connectionEndpointsDifferBody(current);
+          // A member moved, or switched to the server's identity, between the read and this write.
+          refusal = current.some(({ entry }) =>
+            signsInWithServerIdentity(
+              entry.configuration as Record<string, unknown>,
+            ),
+          )
+            ? { status: 'error', message: KEYLESS_ROTATION_REFUSED }
+            : connectionEndpointsDifferBody(current);
           if (refusal) throw new AiModelsWriteAborted();
           for (const { entry } of current.slice(1)) {
             entry.configuration = mergeAiModelCredentials(incoming, entry.configuration);

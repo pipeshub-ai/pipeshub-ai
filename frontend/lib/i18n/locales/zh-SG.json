@@ -383,7 +383,8 @@
       "gcsUseIdentity": "使用此服务器的应用默认凭据（无需密钥）",
       "gcsIdentityHint": "PipesHub 使用其所在服务器的服务账号登录。请在存储桶上为其授予 Storage Object Admin 角色，并在该服务账号自身上授予 Service Account Token Creator 角色，以便签名下载链接。保存后将删除之前保存的密钥。",
       "gcsKeyLabel": "服务账号密钥文件（JSON）*",
-      "gcsKeyStored": "已保存密钥。仅在需要替换时选择文件。"
+      "gcsKeyStored": "已保存密钥。仅在需要替换时选择文件。",
+      "gcsKeyUnreadable": "无法读取该文件。请重新选择。"
     },
     "stepSmtp": {
       "stepName": "SMTP",

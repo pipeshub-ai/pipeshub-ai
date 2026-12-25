@@ -90391,7 +90391,7 @@ paths:
       tags:
         - AI Models Providers
       summary: Add several models from one connection
-      description: Server-sent events. Each healthy model is saved on its own compare-and-set write. Failed models are reported and not saved.
+      description: Server-sent events. Each healthy model is saved on its own compare-and-set write. Failed models are reported and not saved. A `connectionId` whose models sign in the other way (with the server''s identity, or with a key) is refused with 400.
       operationId: batchAddAIModels
       security:
         - bearerAuth: []
@@ -90536,7 +90536,8 @@ paths:
         (a model was moved to another endpoint), the request is refused with 400
         `credential_reentry_required` before any health check, and nothing is stored.
         A connection whose models sign in with the server's identity (`authMethod` `entraId` or
-        `applicationDefault`) takes no key: the request is refused with 400 and nothing is stored.
+        `applicationDefault`) takes no key: the request is refused with 400 and nothing is stored,
+        also when a model was switched to it while the key was being checked.
       operationId: rotateConnectionCredentials
       security:
         - bearerAuth: []
@@ -91006,6 +91007,10 @@ paths:
         health check runs against the merged configuration. Send an empty string
         to clear a credential. `isMultimodal`, `isReasoning`, `isDefault` and
         `contextLength` left out keep their stored value; `contextLength` `null` clears it.
+
+        A model whose `authMethod` changes to or from the server's identity leaves its connection when
+        another model in it signs in the other way. If another save changes that while this one is being
+        checked, the request is refused with 409 and nothing is stored.
       operationId: updateAIModelProvider
       security:
         - bearerAuth: []
@@ -91091,6 +91096,7 @@ paths:
             enter the credentials again.
             It is also the answer when a save that changes only the embedding model's rate limit finds that another
             save changed which embedding model is active, or this model's default mark, since the model was read.
+            Also when another save switched the model to or from the server's identity while it was checked.
             Nothing is stored; reload the model and try again.
           content:
             application/json:

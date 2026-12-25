@@ -366,7 +366,8 @@
       "gcsUseIdentity": "Standardanmeldedaten dieses Servers verwenden (ohne Schlüssel)",
       "gcsIdentityHint": "PipesHub meldet sich mit dem Dienstkonto des Servers an, auf dem es läuft. Weisen Sie ihm die Rolle Storage Object Admin für den Bucket und die Rolle Service Account Token Creator für sich selbst zu, damit es Download-Links signieren kann. Beim Speichern wird ein zuvor gespeicherter Schlüssel entfernt.",
       "gcsKeyLabel": "Schlüsseldatei des Dienstkontos (JSON)*",
-      "gcsKeyStored": "Ein Schlüssel ist gespeichert. Wählen Sie nur dann eine Datei, wenn Sie ihn ersetzen möchten."
+      "gcsKeyStored": "Ein Schlüssel ist gespeichert. Wählen Sie nur dann eine Datei, wenn Sie ihn ersetzen möchten.",
+      "gcsKeyUnreadable": "Diese Datei konnte nicht gelesen werden. Wählen Sie sie erneut aus."
     },
     "stepSmtp": {
       "stepName": "SMTP",

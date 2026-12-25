@@ -137,8 +137,9 @@ export function isStorageFormValid(form: StorageFormData, saved: SavedStorage | 
       return (
         trimmed(form.gcsBucketName) !== '' &&
         (gcsAuthChoice(form) === 'applicationDefault' ||
-          trimmed(form.gcsServiceAccountKey) !== '' ||
-          canKeepStoredGcsKey(form, saved))
+          // While a chosen file is unread, a blank key would keep the stored one instead of it.
+          (!form.gcsKeyFile &&
+            (trimmed(form.gcsServiceAccountKey) !== '' || canKeepStoredGcsKey(form, saved))))
       );
     default:
       return false;

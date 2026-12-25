@@ -3,6 +3,7 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { CreateWriteStreamOptions, File, Storage } from '@google-cloud/storage';
 import { GoogleAuth, JWT } from 'google-auth-library';
+import { isTemporaryStatus, vendorFailure } from '../providers/vendor-failure';
 
 /** Sign in with this server's own Google identity (application default credentials). No key is stored. */
 export const GCS_APPLICATION_DEFAULT = 'applicationDefault';
@@ -60,6 +61,17 @@ export const gcsStatusOf = (error: unknown): number | undefined => {
   return typeof code === 'number' ? code : undefined;
 };
 
+/** `vendorFailure`, with the HTTP status Google's client puts in `code`, as a number. */
+export const gcsFailure = (
+  error: unknown,
+): ReturnType<typeof vendorFailure> => {
+  const status = gcsStatusOf(error);
+  return {
+    ...vendorFailure(error),
+    ...(status !== undefined && { statusCode: status }),
+  };
+};
+
 /** A missing object, told apart from a missing bucket (also a 404), which is a configuration fault. */
 export const isNoSuchObject = (error: unknown): boolean =>
   gcsStatusOf(error) === 404 &&
@@ -69,7 +81,7 @@ export const isNoSuchObject = (error: unknown): boolean =>
 const isTransient = (error: unknown): boolean => {
   const status = gcsStatusOf(error);
   if (status !== undefined) {
-    return status === 408 || status === 429 || status >= 500;
+    return isTemporaryStatus(status);
   }
   const { code, message } = (error ?? {}) as {
     code?: string;
@@ -94,8 +106,13 @@ const generationOf = async (file: File): Promise<string | number> => {
 };
 
 const holds = async (file: File, data: Buffer): Promise<boolean> => {
-  const [metadata] = await file.getMetadata();
-  return metadata.md5Hash === createHash('md5').update(data).digest('base64');
+  try {
+    const [metadata] = await file.getMetadata();
+    return metadata.md5Hash === createHash('md5').update(data).digest('base64');
+  } catch (error) {
+    if (isNoSuchObject(error)) return false;
+    throw error;
+  }
 };
 
 /**
@@ -122,12 +139,9 @@ export async function writeGcsObject(
     } catch (error) {
       const lastAttempt = attempt >= gcsUploadRetry.attempts;
       if (gcsStatusOf(error) === 412) {
-        // After a lost answer the object may be ours already.
-        if (mayHaveLanded) {
-          if (await holds(file, data)) return;
-          throw error;
-        }
-        if (lastAttempt) throw error;
+        // These bytes may be there already: our own, after a lost answer, or another writer's copy of them.
+        if (await holds(file, data)) return;
+        if (mayHaveLanded || lastAttempt) throw error;
         // Another writer got in before any attempt of ours could have: write over it, as an unconditional write does.
         generation = await generationOf(file);
         continue;
