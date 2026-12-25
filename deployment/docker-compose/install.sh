@@ -526,7 +526,7 @@ fi
 
 if $REPLACE_OVERRIDES; then
   if $FLAG_STOP || $FLAG_UNINSTALL || $FLAG_DOCTOR || $FLAG_ADD_CLAUDE_CODE \
-      || { { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } && ! $FLAG_UPGRADE && ! $FLAG_RECONFIGURE; }; then
+      || { { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } && [[ -f "$ENV_FILE" ]] && ! $FLAG_UPGRADE && ! $FLAG_RECONFIGURE; }; then
     die "--replace-overrides saves a new list of files, so it goes with a run that starts the stack (install, --upgrade or --reconfigure)."
   fi
 fi
@@ -5490,7 +5490,7 @@ case "$SANDBOX_PLAN" in
 esac
 
 # No broker, no engines (engines_unsupported_reason): an install moved onto such files stops saying they are on.
-if no_broker_override && engines_previously_on; then
+if no_broker_override && engines_on_at_restart; then
   engines_set_env HARNESS_ENGINE_RUNS false
   engines_set_env PIPESHUB_ENGINES off
   warn "Coding engines are off: they need the sandbox broker, which cannot run with these Compose files."

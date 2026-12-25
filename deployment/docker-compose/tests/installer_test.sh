@@ -1009,6 +1009,10 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   check "the override alone brings both profiles" ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)," ",postgres,postgres-migrate,"
 )
 
+# A Docker that passes the installer's prerequisite checks: the print-only runs below need no Docker on this machine.
+PREREQ_BIN="$TMP_ROOT/prereq-docker"; mkdir -p "$PREREQ_BIN"
+printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$PREREQ_BIN/docker"; chmod +x "$PREREQ_BIN/docker"
+
 # With an external Redis the sandbox broker cannot run (docker-compose.external-redis.yml removes the service it starts
 # after), so a hardened install must stay on SANDBOX_MODE=docker and the project must still render.
 (
@@ -1021,7 +1025,7 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
       printf "$base"'COMPOSE_PROFILES=graph-neo4j,sandbox\n%s\n' "${case#*:}" >"$work/.env"
       name="external Redis, ${case%%:*} ${mode:-reuse}"
       status=0
-      (cd "$work" && PIPESHUB_IMAGE_CAPABILITIES=sandbox-broker,agent-harness bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1) || status=$?
+      (cd "$work" && PATH="$PREREQ_BIN:$PATH" PIPESHUB_IMAGE_CAPABILITIES=sandbox-broker,agent-harness bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1) || status=$?
       check_exact "$name exits 0" "$status" "0"
       check_exact "$name runs code on docker" "$(grep '^SANDBOX_MODE=' "$work/.env")" "SANDBOX_MODE=docker"
       check_exact "$name starts no broker" "$(grep '^COMPOSE_PROFILES=' "$work/.env" | grep -c sandbox-broker)" "0"
@@ -1046,6 +1050,7 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
 # external Redis must not bring the bundled stores back, and the next plain run must still have both.
 (
   work="$TMP_ROOT/add-override"; mkdir -p "$work"
+  PATH="$PREREQ_BIN:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.external-redis.yml" \
     "$COMPOSE_DIR/docker-compose.https.yml" "$COMPOSE_DIR/env.template" "$work/"
@@ -1072,6 +1077,7 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
 # missing one neither hides where it is listed nor keeps the stack from stopping.
 (
   work="$TMP_ROOT/replace-override"; mkdir -p "$work"
+  PATH="$PREREQ_BIN:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.external-redis.yml" \
     "$COMPOSE_DIR/docker-compose.https.yml" "$COMPOSE_DIR/docker-compose.parsing.yml" "$COMPOSE_DIR/env.template" "$work/"
@@ -1104,6 +1110,15 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
     check "--replace-overrides with $flag is refused" "$status:$out" "1:"
     check "and says why ($flag)" "$out" "--replace-overrides saves a new list"
   done
+
+  # On a fresh install the engine flags start the stack too; the two together stop the run just after that check.
+  rm -f "$work/.env"
+  out="$(run '' --yes --replace-overrides --enable-engines --disable-engines)"
+  check "--replace-overrides goes with a fresh install that asks for engines" "$out" "cannot be combined"
+  check_exact "and is not refused" "$(printf '%s' "$out" | grep -c 'saves a new list')" "0"
+  saved_env docker-compose.external-redis.yml
+  out="$(run docker-compose.https.yml --yes --replace-overrides --enable-engines)" || true
+  check "but not with the engine steps alone" "$out" "--replace-overrides saves a new list"
 
   saved_env docker-compose.https.yml
   out="$(run "$work/docker-compose.https.yml" --yes --print-env-only)"
@@ -1212,6 +1227,7 @@ STUB
 # Coding engines run only in the broker's sandboxes: an install moved to files without it stops saying they are on.
 (
   work="$TMP_ROOT/engines-external-redis"; mkdir -p "$work"
+  PATH="$PREREQ_BIN:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.external-redis.yml" "$COMPOSE_DIR/env.template" "$work/"
   for mode in "" --upgrade; do
@@ -1220,6 +1236,10 @@ STUB
     check "external Redis ${mode:-on reuse} says engines are off" "$out" "Coding engines are off: they need the sandbox broker"
     check_exact "and ${mode:-reuse} saves it" "$(grep -E '^(HARNESS_ENGINE_RUNS|PIPESHUB_ENGINES)=' "$work/.env" | sort | tr '\n' ' ')" "HARNESS_ENGINE_RUNS=false PIPESHUB_ENGINES=off "
   done
+  sed -e '/^HARNESS_ENGINE_RUNS=/d' -e '/^PIPESHUB_ENGINES=/d' "$work/.env" >"$work/.env.new" && mv "$work/.env.new" "$work/.env"
+  out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES HARNESS_ENGINE_RUNS=true PIPESHUB_IMAGE_CAPABILITIES=sandbox-broker,agent-harness bash ./install.sh --upgrade --yes --print-env-only 2>&1)"
+  check "external Redis turns off a switch that is only exported" "$out" "Coding engines are off: they need the sandbox broker"
+  check_exact "and .env says so, which Compose reads once the export is gone" "$(grep '^HARNESS_ENGINE_RUNS=' "$work/.env")" "HARNESS_ENGINE_RUNS=false"
 )
 
 # --reconfigure rewrites .env in full; keys the operator added by hand (SEARXNG_SECRET, CRAWL4AI_API_TOKEN, ...) must
