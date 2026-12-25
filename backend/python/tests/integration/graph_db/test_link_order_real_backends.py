@@ -37,7 +37,16 @@ def _neo4j_hooks(graph: object) -> tuple:
             "MATCH (k:LinkKey) WHERE k.orgId = $org DETACH DELETE k", parameters={"org": org_id},
         )
 
-    return edges, purge
+    async def key_edges(_org_id: str, rid: str) -> list:
+        # A relationship deleted and created again gets a new element id; one only matched again keeps its own.
+        rows = await graph.client.execute_query(
+            "MATCH (:Record {id: $id})-[e:LIVES_AT|LIVED_AT|REFERS_TO]->(k:LinkKey) "
+            "RETURN [type(e), k.id, elementId(e)] AS e ORDER BY type(e), k.id",
+            parameters={"id": rid},
+        )
+        return [tuple(r["e"]) for r in rows]
+
+    return edges, purge, key_edges
 
 
 def _arango_hooks(graph: object) -> tuple:
@@ -174,6 +183,67 @@ async def test_a_holder_trashed_with_its_link_children_keeps_both_links_after_re
 
 async def test_a_trashed_holder_gets_no_reference_from_a_child_trashed_in_another_batch(make_store) -> None:
     await cases.case_a_trashed_holder_gets_no_reference_from_a_child_trashed_in_another_batch(await make_store())
+
+
+async def test_a_record_an_older_build_moved_is_keyed_at_its_new_address(make_store) -> None:
+    await cases.case_a_record_an_older_build_moved_is_keyed_at_its_new_address(await make_store())
+
+
+async def test_a_run_start_after_an_older_builds_run_walks_from_the_last_stamped_start(make_store) -> None:
+    await cases.case_a_run_start_after_an_older_builds_run_walks_from_the_last_stamped_start(await make_store())
+
+
+def _operators(plan: dict) -> list[tuple[str, str]]:
+    return [(str(plan["operatorType"]).split("@")[0], str(plan.get("args", {}).get("Details", ""))),
+            *[o for child in plan.get("children", []) for o in _operators(child)]]
+
+
+@pytest.mark.neo4j_only
+async def test_the_catch_up_page_seeks_the_record_change_index(make_store) -> None:
+    """The catch-up page names no index hint, so the planner picks: it must seek the range index on
+    ``(connectorId, updatedAtTimestamp)``, never scan the label or seek the org, whose records span every connector."""
+    store = await make_store()
+    graph, connector = store.graph, store.connector_id
+    prefix = f"lcp-{store.run}-"
+    await graph.client.execute_query(
+        "UNWIND range(1, $n) AS i CALL (i) { CREATE (:Record {id: $prefix + toString(i), orgId: $org, recordType: 'TICKET', "
+        "connectorId: CASE WHEN i % 8 = 0 THEN $connector ELSE $connector + '-' + toString(i % 8) END, "
+        "updatedAtTimestamp: i, webUrl: 'https://example.com/' + toString(i)}) } IN TRANSACTIONS OF 2000 ROWS",
+        parameters={"n": 16_000, "prefix": prefix, "org": store.org_id, "connector": connector}, plain=True,
+    )
+    try:
+        await graph.ensure_record_change_index()
+        await graph.client.execute_query("CALL db.awaitIndexes(600)", parameters={}, plain=True)
+        assert await graph.record_change_index_online()
+
+        sent: list[tuple[str, dict]] = []
+        real = graph.client.execute_query
+
+        async def spy(query: str, parameters: dict | None = None, *a: object, **kw: object) -> object:
+            sent.append((query, dict(parameters or {})))
+            return await real(query, parameters, *a, **kw)
+
+        graph.client.execute_query = spy
+        try:
+            rows = await graph.link_catchup_page(store.org_id, connector, 12_000, "", 500)
+        finally:
+            graph.client.execute_query = real
+        assert rows and all(r["updatedAtTimestamp"] >= 12_000 for r in rows)
+
+        query, params = sent[-1]
+        async with graph.client.driver.session(database=graph.client.database) as session:
+            result = await session.run("PROFILE " + query, params)
+            [r async for r in result]
+            plan = (await result.consume()).profile
+        operators = _operators(plan)
+        assert not {"NodeByLabelScan", "AllNodesScan"} & {o for o, _ in operators}, operators
+        assert any(o.startswith("NodeIndexSeek") and ":Record(connectorId, updatedAtTimestamp)" in d
+                   for o, d in operators), operators
+    finally:
+        await graph.client.execute_query(
+            "MATCH (r:Record) WHERE r.id STARTS WITH $prefix CALL (r) { DETACH DELETE r } IN TRANSACTIONS OF 2000 ROWS",
+            parameters={"prefix": prefix}, plain=True,
+        )
 
 
 async def test_two_hundred_overlapping_worlds_all_join(make_store) -> None:

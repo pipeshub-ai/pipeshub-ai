@@ -62,10 +62,7 @@ async def _main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     from app.containers.indexing import IndexingAppContainer
     from app.core.org_context import for_org
-    from app.modules.attributes.catalog_store import (
-        CatalogUnreadable,
-        GenerationalCatalogStore,
-    )
+    from app.modules.attributes.catalog_store import GenerationalCatalogStore
     from app.modules.indexing.vector_membership_backfill import (
         _resolve_indexing_pipeline,
     )
@@ -92,10 +89,9 @@ async def _main(argv: list[str]) -> int:
         await register_scope_generation(config, logger, serving_switch=False)
         # The org this run acts for: the graph runs every statement under one org (PostgreSQL refuses an unbound one).
         with for_org(args.org, job="record_index_backfill"):
-            try:
-                catalog = await CatalogCache(GenerationalCatalogStore(config)).catalog(args.org)
-            except CatalogUnreadable:
-                # Built without its attributes, every document would read as having none of them.
+            catalog = await CatalogCache(GenerationalCatalogStore(config)).catalog(args.org)
+            if catalog.unreadable:
+                # Built without a scope's attributes, every document would read as having none of them.
                 return _refuse("the attribute catalog of the org cannot be read; sync its connectors and run again")
             job = RecordIndexBackfill(graph_provider, index, ConfigCheckpointStore(config), catalog=catalog,
                                       max_pages=args.max_pages)
