@@ -4,7 +4,7 @@
 --   settled by connectors: its chatCancelledUploads janitor task erases what an unfinished upload left (it writes every janitor key)
 -- Without this grant, in enforce, every chat attachment was refused. Query already reads the prefix, which the upsert needs too, and
 -- writes no other janitor key: the task states, the other tasks' intents and this task's own state stay the connectors service's.
--- This replaces platform.kv_may with platform_0029's definition plus query's writes to that prefix; nothing else changes.
+-- This replaces platform.kv_may with platform_0030's definition plus query's writes to that prefix; nothing else changes.
 
 CREATE OR REPLACE FUNCTION platform.kv_may(p_key text, p_write boolean) RETURNS boolean
 LANGUAGE sql STABLE PARALLEL SAFE AS $$
@@ -33,6 +33,7 @@ SELECT CASE current_user
       OR p_key = '/services/keyFence' OR p_key OPERATOR(pg_catalog.~) '^/services/keyFence/live/[^/]+/connectors-'
       OR p_key = '/services/metricsCollection'
       OR pg_catalog.starts_with(p_key, '/services/attributeCatalog/') OR pg_catalog.starts_with(p_key, '/services/attributeCoverage/')
+      OR pg_catalog.starts_with(p_key, '/services/recordIndex/projector/')
     ELSE NOT (p_key IN ('/services/smtp', '/services/slackBot') OR pg_catalog.starts_with(p_key, '/services/auth/')
               OR pg_catalog.starts_with(p_key, '/services/mcp/accessPolicy/') OR pg_catalog.starts_with(p_key, 'crawl:')) END
   WHEN 'pipeshub_query' THEN CASE WHEN p_write THEN
@@ -61,7 +62,8 @@ SELECT CASE current_user
       OR pg_catalog.starts_with(p_key, '/services/janitor/conversationRecordRedaction/pending/')
       OR pg_catalog.starts_with(p_key, '/services/memory_index/watermark/')
       OR p_key OPERATOR(pg_catalog.~) '^/services/keyFence/live/[^/]+/indexing-'
-      OR (NOT p_write AND (pg_catalog.starts_with(p_key, '/services/recordIndex/catalog/') OR
+      OR pg_catalog.starts_with(p_key, '/services/attributeCoverage/') OR pg_catalog.starts_with(p_key, '/services/recordIndex/projector/')
+      OR (NOT p_write AND (pg_catalog.starts_with(p_key, '/services/recordIndex/catalog/') OR pg_catalog.starts_with(p_key, '/services/attributeCatalog/') OR
         p_key IN ('/services/secretKeys', '/services/endpoints', '/services/storage', '/services/arangodb', '/services/kafka', '/services/redis',
                   '/services/qdrant', '/services/pgvector', '/services/opensearch', '/services/redis-vector', '/services/aiModels',
                   '/services/aiGateway/identityPolicy', '/services/namedEntities', '/services/metricsCollection', '/services/platform/settings',
@@ -73,4 +75,3 @@ SELECT CASE current_user
       '/services/aiModels', '/services/secretKeys', '/services/aiGateway/identityPolicy', '/services/metricsCollection', '/migrations/etcd_to_redis',
       '/services/redis', '/services/aiEndpointCaps', '/services/keyFence')))
   ELSE false END $$;
-

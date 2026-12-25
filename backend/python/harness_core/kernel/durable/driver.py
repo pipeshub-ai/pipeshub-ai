@@ -26,7 +26,9 @@ Commit rules as implemented:
 * Steering (D19): input the user queued is consumed at the boundary before the
   next model call, in its own commit, so the transcript shows it before the
   turn that reads it. A turn that would end the run with input queued becomes
-  a follow-up turn instead; Node refuses a completion while input is queued
+  a follow-up turn instead, one message at a time, so each gets an answer of
+  its own; the others wait for theirs, past the steps of that answer too,
+  unless a limit is near. Node refuses a completion while input is queued
   (``InputPending``), which closes the race with a message queued mid-commit.
 
 Within a batch, reads run concurrently and effects run one at a time in
@@ -245,6 +247,7 @@ from harness_core.kernel.durable.director import (
     SYNTHETIC_PROVIDER,
     SYNTHETIC_TRANSPORT,
     is_synthetic,
+    model_turn_index,
     synthetic_turns,
 )
 from harness_core.kernel.durable.effects import UNKNOWN_TOOL, ToolEffect
@@ -1395,12 +1398,8 @@ class _ClaimedRun:
                 # Before the working phase spends: its calls then stop short of the reserve.
                 _ = await self.k.wrap_up.hold()
             await self._user_compact(self.k.context or self.k.compactor)
-        # No turn is left to take queued input after the budget: the answer-only turn answers what was asked.
-        if self.run.queued_inputs and self.run.input_recorded and self._final_turn != turn:
-            previous = self.run.response_for(turn - 1)
-            boundary = "tool_results" if previous and previous.tool_calls else "turn_end"
+        if await self._take_input(turn):
             # Back to the loop: cancel and drain are checked before the model sees it.
-            await self._consume(turn - 1, boundary)
             return
         events: list[NewEvent] = []
         if not self.run.input_recorded:
@@ -1430,6 +1429,8 @@ class _ClaimedRun:
                 # The strategy ends the run on this turn, flagged (ENGBUDGET: an engine hand-off that stopped early).
                 self.log.warning("run.cut_short", reason=plan.cut_short, turn=turn, by="director")
                 self._final_turn, self._cut_short = turn, plan.cut_short
+                if await self._take_input(turn):
+                    return
         changed = {
             key: value
             for key, value in updates.items()
@@ -3305,6 +3306,47 @@ class _ClaimedRun:
         await self._after_committed(landed=True)
         return True
 
+    async def _take_input(self, turn: int) -> bool:
+        """Takes the queued input ``turn``'s request is to show; ``False``: none. Between two steps that is what
+        arrived during the work; a message that already waited, or that finds an answer unfinished (just asked for,
+        or sent back for more work), waits for its own turn, unless a limit would end the run before it."""
+        queued = self.run.queued_inputs
+        if not queued or not self.run.input_recorded:
+            return False
+        previous = self.run.response_for(turn - 1)
+        stepped = bool(previous and previous.tool_calls)
+        waiting = await self._waiting_inputs() if stepped else list(queued)
+        final = self._final_turn == turn
+        if waiting and (final or self._limit_near(turn, len(waiting))):
+            take = list(queued)
+        elif final:
+            # What arrived during the last step is left: the answer-only turn answers what was asked.
+            return False
+        else:
+            take = [seq for seq in queued if seq not in waiting]
+        if not take:
+            return False
+        await self._consume(turn - 1, "tool_results" if stepped else "turn_end", take=take)
+        return True
+
+    async def _waiting_inputs(self) -> list[int]:
+        """The queued messages the run left waiting when it last took one: queued before that in the journal, so
+        every attempt finds the same ones."""
+        if not self.run.queued_inputs or not self.run.consumed_inputs:
+            return []
+        events = await self._this_run_events()
+        taken = max((e.seq for e in events if e.type == "input.consumed"), default=0)
+        before = {e.data["messageSeq"] for e in events if e.type == "input.queued" and e.seq < taken}
+        return [seq for seq in self.run.queued_inputs if seq in before]
+
+    def _limit_near(self, turn: int, waiting: int) -> bool:
+        """Whether the run may end before ``turn`` and then one turn for each of ``waiting`` messages: too few turns
+        are left, too little time, or no spend is held back for an answer-only turn to read them."""
+        turns_left = self.claim.spec.budgets.max_turns - model_turn_index(self.run, turn)
+        if turns_left <= waiting or self._out_of_time():
+            return True
+        return self.k.wrap_up is not None and not self.k.wrap_up.held
+
     async def _consume(
         self,
         turn: int,
@@ -3312,10 +3354,13 @@ class _ClaimedRun:
         keep: Sequence[NewEvent | CommitUnit] = (),
         *,
         end_turn: bool = False,
+        take: Sequence[int] | None = None,
     ) -> None:
-        """Takes every queued input into the transcript (REPORT 6.2.2, D19);
+        """Takes queued input into the transcript (REPORT 6.2.2, D19): ``take``, or where the run would have ended the
+        first message only, for a model given several at once answers the last one (``_take_input`` adds the rest near a
+        limit).
         ``keep``: the outcomes the turn settled, committed with it."""
-        pending = list(self.run.queued_inputs)
+        pending = list(self.run.queued_inputs[:1] if take is None else take)
         events: list[NewEvent | CommitUnit] = list(_closed(keep, self.k.max_commit_events, self.k.max_commit_bytes))
         if end_turn and self.run.turn_completed < turn:
             events.append(NewEvent("turn.completed", {"turn": turn}))

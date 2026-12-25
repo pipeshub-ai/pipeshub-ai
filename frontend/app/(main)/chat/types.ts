@@ -13,6 +13,7 @@ import type {
   NotApprovableReason,
   RuleLayer,
 } from '@/lib/contracts/harness/generated/core/enums';
+import type { ChatStreamErrorInfo } from './stream-error';
 import type { TurnGatesRequest } from './run-gates';
 import type { ResolvedRunConfig } from '@/lib/contracts/control-plane/generated/resolved-run-config';
 import type { RepoActivity } from './repository-steps';
@@ -420,6 +421,8 @@ export interface AppliedFilters {
   recordGroups?: AppliedFilterNode[];
   records?: AppliedFilterNode[];
   recordsExact?: AppliedFilterNode[];
+  /** In a project chat, whether its sources were narrowed when the question was asked. Absent on older messages. */
+  narrowed?: boolean;
   /**
    * The people clauses with the names the asker saw, for replay. The server leaves this out for
    * anyone but the message's sender.
@@ -1636,6 +1639,8 @@ export type ToolCallPartStatus = 'running' | 'completed' | 'failed' | 'blocked' 
 export type ApprovalStubStatus = 'approved' | 'not_run' | 'denied' | 'expired';
 
 export interface MessagePart {
+  /** `text`: an answer a failed run gave earlier, withheld from its asker as a whole answer is (`answerHidden`). */
+  answerHidden?: ConversationMessage['answerHidden'];
   /** `user_input`: a message the user sent while the run worked, where the run took it. */
   /**
    * `engine_task`: a durable engine run's progress lines (`frames`), the card a
@@ -1684,6 +1689,8 @@ export interface MessagePart {
   writeBy?: string;
   finishBy?: string;
   content?: string;
+  /** Set by this client on an answer the run gave before it took a message: the sources its numbers name, live. */
+  citations?: SSEChunkCitation[];
   /** `user_input`: the message's number in its run. */
   messageSeq?: number;
   /** `user_input`: `false` when the run ended without taking it. */
@@ -2277,6 +2284,8 @@ export interface ChatSlot {
   hasLoaded: boolean;
   /** Set while loading its history fails; a load that succeeds clears it. */
   failedLoad?: FailedLoad | null;
+  /** The server refused its history (gone, or not this person's), so it is not tried again. */
+  loadRefused?: boolean;
   /**
    * The loaded conversation was still `Inprogress` on the server — a run that kept going after this
    * tab's connection dropped (refresh, closed tab). Drives `startRemoteRunPoll`.
@@ -2329,6 +2338,8 @@ export interface ChatSlot {
    */
   activeExpandedMessageId: string | null;
   regenerateMessageId: string | null;
+  /** The last regenerate failed and the old answer is back: said under that answer, until the next run or another chat. */
+  regenerateFailure?: { messageId: string; text: string; streamError?: ChatStreamErrorInfo; retry: () => void } | null;
   /** Assistant row this run is writing into. A resume can be an older card. */
   streamingAssistantId: string | null;
   pendingCollections: ChatCollectionAttachment[];

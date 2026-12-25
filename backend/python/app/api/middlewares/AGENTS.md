@@ -24,7 +24,7 @@ flowchart LR
 | --- | --- |
 | `request_log.py` | `install_request_logging`, `RequestLogMiddleware`, `mark_request_failure`, `bind_request_log_fields`, `add_request_log_fields`, `path_log_fields` |
 | `request_context.py` | `RequestContextMiddleware`: sanitises `X-Request-ID` and binds it for the request |
-| `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES`; `confirmed_role`: wrap `fetch_caller_role` with it in any role check made after sign-in, so no answer from Node is the sign-in 503, never "not an administrator" |
+| `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES`; `confirmed_role`: wrap `fetch_caller_role` with it in any role check made after sign-in, so no answer from Node is the sign-in 503, never "not an administrator". The one exception is `may_receive_measurement_frames`: it gates optional fields of an answer, not the answer, so no answer from Node within `MEASUREMENT_ROLE_TIMEOUT_S` drops the fields and the turn goes on (a refused token is still 401) |
 | `token_policy.py` | Regular vs service tokens, `ACCEPTED_SERVICE_SCOPES` |
 | `caller_role.py` | `fetch_caller_role`: asks Node whether a token is still live and what role the caller has; `CallerRoleCache` |
 | `admin_gate.py` | `require_admin_caller`: a dependency that lets only org admins through; no answer from Node is the sign-in 503, as at sign-in |
@@ -76,6 +76,7 @@ flowchart LR
 ### Adding a router or route
 
 - [ ] Its auth dependency is `require_scopes(...)`, `require_service_token(...)` or `deny_service_tokens`; a new router is added to `_ROUTERS` in `test_route_auth_policy.py`, and a route that admits a service token to `_SERVICE_TOKEN_ROUTES`.
+- [ ] A route that admits **only** a service token (Node or another PipesHub service calls it, no person does) is internal and stays out of `pipeshub-openapi.yaml`, which describes the public API; every other route keeps the spec in sync (root AGENTS.md). Precedent: `POST /api/v1/agent/internal/names`, `GET /api/v1/agent/{agent_id}/internal/deletion`, `POST /api/v1/citations/internal/verify`, `/internal/user-node` (`app/api/routes/entity.py`) and the connectors' artifact copy route (`docs/fork-chat.md`). Name it `internal` in its path.
 - [ ] Path params that are ids are bound with `dependencies=[Depends(path_log_fields(param="field_id"))]`, under a name in `LOG_FIELD_NAMES`.
 - [ ] A failure it answers itself is marked with `mark_request_failure`.
 
