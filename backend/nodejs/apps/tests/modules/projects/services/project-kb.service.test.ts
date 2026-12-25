@@ -956,6 +956,13 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(exec.called).to.equal(false);
     });
 
+    it('sends no grant when a token may not read who has access, as one limited to other collections', async () => {
+      stored = project({ visibility: 'org', members: [userMember('viewer').member] });
+      exec.withArgs(permissionsUrl(KB), HttpMethod.GET, HEADERS).resolves(respond(403, { detail: 'outside the connection' }));
+      await expectRejection(sync(), ForbiddenError);
+      expect(writes()).to.deep.equal([]);
+    });
+
     it('says that the project is saved when a token may not change the access, and a repeat finishes it', async () => {
       teams.add(ALL);
       const refuse = exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE);
