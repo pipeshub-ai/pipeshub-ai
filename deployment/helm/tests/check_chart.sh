@@ -70,8 +70,8 @@ VARIANTS=(
   "local-postgres-exporter|${LOCAL[*]} --set postgresExporter.enabled=true --set postgresExporter.dataSource=pg.example:5432/pipeshub?sslmode=require --set postgresExporter.passwordSecret.name=pg-monitor"
   "local-metrics-bind|${LOCAL[*]} --set metrics.bind=0.0.0.0"
   "local-extras|${LOCAL[*]} --set networkPolicy.enabled=true ${INGRESS[*]}"
-  "local-external-secrets|${LOCAL[*]} --set secretManagement.externalSecrets.enabled=true --set secretManagement.externalSecrets.secretStoreRef.name=vault --set secretManagement.externalSecrets.remoteRefs.secretKey=pipeshub/secret-key --set secretManagement.externalSecrets.remoteRefs.mongodbPassword=pipeshub/mongo --set secretManagement.externalSecrets.remoteRefs.redisPassword=pipeshub/redis --set secretManagement.externalSecrets.remoteRefs.neo4jPassword=pipeshub/neo4j"
-  "local-existing-secrets|${LOCAL[*]} --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-app"
+  "local-external-secrets|${LOCAL[*]} --set secretManagement.externalSecrets.enabled=true --set secretManagement.externalSecrets.secretStoreRef.name=vault --set secretManagement.externalSecrets.remoteRefs.secretKey=pipeshub/secret-key --set secretManagement.externalSecrets.remoteRefs.mongodbPassword=pipeshub/mongo --set secretManagement.externalSecrets.remoteRefs.redisPassword=pipeshub/redis --set secretManagement.externalSecrets.remoteRefs.neo4jPassword=pipeshub/neo4j --set secretManagement.externalSecrets.remoteRefs.mongodbReplicaSetKey=pipeshub/mongo-rs-key --set mongodb.auth.existingSecret=ci-pipeshub-ai-secrets --set redis.auth.existingSecret=ci-pipeshub-ai-secrets"
+  "local-existing-secrets|${LOCAL[*]} --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-app --set mongodb.auth.existingSecret=pipeshub-app --set redis.auth.existingSecret=pipeshub-app"
   "defaults-dind|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
   "hardened-dind|--set hardened=true --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set messageBroker.type=kafka --set mongodb.enabled=false --set mongodb.builtin.enabled=true"
   "compat-kafka-builtin-mongo|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set messageBroker.type=kafka --set mongodb.enabled=false --set mongodb.builtin.enabled=true"
@@ -202,8 +202,9 @@ if [[ -f "$OUT/old-image-local.yaml" ]]; then
   expect old-image-hardened-dind 'value: "docker"' present 'name: SANDBOX_MODE'
   expect old-image-hardened-dind 'name: ci-pipeshub-ai-sandbox-broker' absent
   expect old-image-hardened-dind 'name: SECRET_KEY_FILE' absent
-  # This release's image (the default): the file form, the broker when hardened, the harness on.
-  expect local-neo4j 'name: SECRET_KEY_FILE' present
+  # image.capabilities=auto: the broker when hardened, the harness on. values-local.yaml runs a moving tag, which says
+  # nothing about the image, so SECRET_KEY is a variable (test_secret_safety.py covers the file form).
+  expect local-neo4j 'name: SECRET_KEY_FILE' absent
   expect local-neo4j 'value: "true"' present 'name: AGENT_HARNESS_WORKER_ENABLED'
   expect hardened-dind 'name: ci-pipeshub-ai-sandbox-broker' present
 fi
@@ -786,8 +787,8 @@ fi
 
 # Secrets sourced outside the chart must not need qdrant.apiKey in values.
 for entry in \
-  "existing secrets without qdrant.apiKey|${LOCAL[*]} --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-app" \
-  "external secrets without qdrant.apiKey|${LOCAL[*]} --set secretManagement.externalSecrets.enabled=true --set secretManagement.externalSecrets.secretStoreRef.name=vault --set secretManagement.externalSecrets.remoteRefs.secretKey=pipeshub/secret-key"; do
+  "existing secrets without qdrant.apiKey|${LOCAL[*]} --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-app --set mongodb.auth.existingSecret=pipeshub-app --set redis.auth.existingSecret=pipeshub-app" \
+  "external secrets without qdrant.apiKey|${LOCAL[*]} --set secretManagement.externalSecrets.enabled=true --set secretManagement.externalSecrets.secretStoreRef.name=vault --set secretManagement.externalSecrets.remoteRefs.secretKey=pipeshub/secret-key --set secretManagement.externalSecrets.remoteRefs.mongodbPassword=pipeshub/mongo --set secretManagement.externalSecrets.remoteRefs.mongodbReplicaSetKey=pipeshub/mongo-rs-key --set mongodb.auth.existingSecret=ci-pipeshub-ai-secrets --set redis.auth.existingSecret=ci-pipeshub-ai-secrets"; do
   name="${entry%%|*}"
   read -r -a args <<<"${entry#*|}"
   if helm template ci . "${args[@]}" >/dev/null 2>"$OUT/accepted.err"; then
