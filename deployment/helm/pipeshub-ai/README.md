@@ -634,6 +634,11 @@ ConfigMap, which the pods read before `extraEnvFrom`: an `extraEnv` or `extraEnv
 The crawl scheduler is not named: unless you set `CRAWL_SCHEDULER`, it follows `redis.mode`.
 Do not change which store a running release uses without moving its data first.
 
+The app also records the stores it runs on in `stores.record` on its data volume, once an organisation exists, and
+refuses to start on others, printing a code. After moving the data, set `PIPESHUB_STORES_CHANGE` to that code through
+`extraEnv`. This does not notice a move to another, empty server of the same kind, and with
+`persistence.enabled: false` the record does not survive the pod. Only the app pod checks it.
+
 ## Upgrading Qdrant
 
 The chart runs Qdrant `v1.20.2-unprivileged`. Qdrant converts its storage one minor release at a time and has no

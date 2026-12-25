@@ -58,6 +58,7 @@
      "PIPESHUB_HARDENED": "true",
      "PIPESHUB_SETUP_TOKEN": "s3nt-PIPESHUB_SETUP_TOKEN",
      "PIPESHUB_SKIP_SLACKBOT": "true",
+     "PIPESHUB_STORES_CHANGE": "",
      "QDRANT_API_KEY": "s3nt-QDRANT_API_KEY",
      "QDRANT_GRPC_PORT": "6334",
      "QDRANT_HOST": "pipeshub-qdrant",

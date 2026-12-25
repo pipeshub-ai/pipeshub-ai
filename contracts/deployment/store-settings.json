@@ -125,6 +125,7 @@
   "notStated": {
     "CRAWL_SCHEDULER": "Follows REDIS_MODE, which is stated (see 'follows'). Stating it would overrule an install whose REDIS_MODE comes from .env or a values file.",
     "VECTOR_COLLECTION_STRATEGY": "The first start saves it in the configuration store, and that saved value wins over any default; stating another one stops the start.",
+    "PIPESHUB_STORES_CHANGE": "Accepts one change of stores from the store record; it picks none.",
     "PIPESHUB_STORE": "A switch that fills in unset settings; it has no default store of its own.",
     "VECTOR_REDIS_MODE": "Follows REDIS_MODE, and is read only with VECTOR_DB_TYPE=redis.",
     "CONTROL_PLANE_POLICY_STORE": "Where admin policy documents are written during their move; 'dual' writes both places.",

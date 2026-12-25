@@ -326,6 +326,8 @@ services:
 
       # Key-value store: "redis" (default, no extra container) | "etcd"
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}
+      # Accepts one change of stores: the code the refused start prints (empty: none)
+      - PIPESHUB_STORES_CHANGE=${PIPESHUB_STORES_CHANGE:-}
 
       # Org binding of every request, message and job: empty or "enforce" refuses work with no org or another org's;
       # "shadow" only logs and counts it (an escape hatch, warned at start; docs/org-context.md)
