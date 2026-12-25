@@ -1246,6 +1246,8 @@
     "temporaryChatTooltip": "Start a temporary chat. It isn't saved to your history or search.",
     "temporaryChatClose": "Close temporary chat",
     "temporaryChatDeleted": "Temporary chat deleted",
+    "temporaryChatDeleteFailed": "Couldn't delete the temporary chat",
+    "temporaryChatDeleteFailedDescription": "We'll try again the next time you open the app, and after 24 hours.",
     "temporaryChatNoticeSaved": "It won't appear in your chat history or search, and it can't be shared, pinned or forked.",
     "temporaryChatNoticeDeleted": "It's deleted when you close it, and in any case after 24 hours. A refresh keeps it.",
     "temporaryChatPlaceholder": "Ask anything. This chat won't be saved",
@@ -8236,6 +8238,9 @@
     "signUp": {
       "title": "Get started",
       "subtitle": "Welcome to Pipeshub -- let's get started!",
+      "setupTokenLabel": "Setup token*",
+      "setupTokenPlaceholder": "Paste the setup token",
+      "setupTokenHint": "Proves you run this server. The installer shows it when it finishes, and on Kubernetes it is the setup-token key of the app's Secret. If you set PIPESHUB_SETUP_TOKEN, it is that value; otherwise the app writes it to its log at every start until the first account exists (search for \"Setup token\").",
       "firstNameLabel": "First name*",
       "lastNameLabel": "Last name*",
       "orgNameLabel": "Workspace name*",
@@ -8269,6 +8274,8 @@
       "emailFailedToast": "Organisation created",
       "emailFailedDescription": "We couldn't send the verification email. Please contact support.",
       "errors": {
+        "setupTokenRequired": "Setup token is required.",
+        "setupTokenInvalid": "This setup token is not correct.",
         "firstNameRequired": "First name is required.",
         "lastNameRequired": "Last name is required.",
         "orgNameRequired": "Workspace name is required.",

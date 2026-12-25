@@ -128,17 +128,17 @@ status and a catalog-assigned `key_epoch`. Restricted and row-only definitions f
 until their grant source exists. Keys follow `app/modules/attributes/keys.py` (unfrozen); the registry's `*/` keys are in
 `app/modules/attributes/core_keys.py`.
 
-**v1 store** (`record_index/stores.py`): the fallback and rollback copy. Connector syncs save through the v2 store and
-describe reads through it (`record_index/lookup.py`); v1 is read only for a scope with no v2 pointer, and kept written
-for a release that reads v1 alone. Pages of 500 definitions under `/services/recordIndex/catalog/<org>/<scope>/`,
-rewritten in place, so a reader between two page writes can miss a definition.
+**v1 layout** (`/services/recordIndex/catalog/<org>/<scope>/`, pages of 500 definitions rewritten in place, so a reader
+between two page writes could miss one): read only, for a scope with no v2 pointer, and never written. A v2 save deletes
+the v1 pages it read and seals the directory (see [Rollback](#rollback)).
 
 **v2 store** (`app/modules/attributes/catalog_store.py`, `GenerationalCatalogStore`, the store of record: a connector's
 attribute kit saves through it and `describe` reads it through `record_index/lookup.py`'s cache): each save is a new generation of
 immutable pages under `/services/attributeCatalog/v2/<org>/<scope>/g/<generation>/`, at most 500 definitions and
 `CATALOG_PAGE_MAX_STORED_BYTES` as stored (the store's ASCII `json.dumps`, so non-ASCII text counts as its escapes,
 then hex ciphertext; etcd refuses a request past 1.5 MiB), then one
-`compare_and_set_config` swaps the scope's `pointer`, so a reader sees one whole save. An unchanged save writes nothing. A
+`compare_and_set_config` swaps the scope's `pointer`, so a reader sees one whole save. An unchanged save on a sealed scope
+writes nothing but `collect`'s deletes of generations past their grace: a settled scope's syncs are what collect it. A
 generation the pointer left, or one never pointed at, is deleted `CATALOG_GC_GRACE_S` after it stopped being current or was
 created. Pages are created, never overwritten (`create_config_if_absent`). Delete safety comes from the pointer's
 compare-and-set, not from clocks: before its first delete `collect` swaps the pointer it read to the same pointer with
@@ -146,20 +146,21 @@ compare-and-set, not from clocks: before its first delete `collect` swaps the po
 a save that published first makes the fence lose and nothing is deleted. The grace only spares a reader still on a
 generation the pointer left. A save that changes a projection-shaping field bumps that key's epoch in the generation the swap publishes: each
 row carries its epoch, and the pointer holds only a scope-wide `epoch_floor` (the highest epoch of any removed key), so
-it stays a few kilobytes whatever the key count or churn; while a save that closes keys is in flight it also holds their
-`closing` list, at most `CATALOG_CLOSING_MAX_STORED_BYTES` (64 KB) as stored. A key new to the scope starts above the floor, so one that
-comes back is always bumped; the first v2 save compares with the v1 pages. A key over `MAX_KEY_CHARS` is left out of
+it stays a few kilobytes whatever the key count or churn. A key new to the scope starts above the floor, so one that
+comes back is always bumped. A key over `MAX_KEY_CHARS` is left out of
 the save and counted (`attribute_catalog.keys_refused`); the rest of the scope is saved. A scope with no v2 pointer is
-read from v1, and a v2 save also rewrites the v1 pages while a v1-only release may be rolled back to, leaving out every
-restricted or row-only definition: a v1 reader cannot honour either. v1 moves in the safe direction first: before the
-swap it is narrowed to definitions plain in both the old and the new generation, and it gains the ones a save made plain
-only after the swap, so a crash or failed write never leaves v1 more open than v2. The narrow checks that the pointer has
-not moved before and after its write; when another save moved it, that save's closed fields may be missing from the write,
-so v1 is rewritten from the newest generation and the save starts over. A save that closes a key the current generation
-has plain first lists it in the pointer's `closing`; every v1 write leaves those keys out until a swap publishes a
-generation (and drops the list), so another save writing v1 from the older generation cannot reopen a key after the
-narrowing. A list past its 64 KB budget is written as `["*"]`, and every v1 write then leaves out every key until the
-swap. v1 pages are bounded by stored bytes as well as rows. Parsed generations
+read from v1, and its first save compares epochs with the v1 pages. After its swap a save deletes the v1 pages it read
+(each only if unchanged since, `delete_config_if_unchanged`), writes the seal with a token of its own, reads it back and
+marks the pointer `v1_sealed` with the token it read (see [Rollback](#rollback)). A mark
+that a `collect` fence beat is tried again on the fenced pointer while the generation is still current. A save that
+cannot mark raises `CatalogWriteConflict`, and so does one whose generation a later save replaced and has not marked
+yet (the later writer may have died; this save's snapshots do not cover its generation). When the pointer it finds is
+already marked, by this generation's other sealer, by a later save that marked its own generation, or by a later save
+that published over the sealed scope with the mark a heal kept, the save returns
+without marking: a replacement is reported as a conflict only while it is unmarked, so a caller cannot use the
+exception to learn of every replacement. Either way a save that returned left its scope sealed, so registration that
+succeeded is evidence the scope is sealed. A pointer
+an older build left with a `closing` list is still read, and the next swap drops it. Parsed generations
 are cached by id up to `CATALOG_CACHE_BYTES`. Readers and writers move to it together, with the claim writers.
 
 Values are compared in one form on every path: `app/modules/attributes/canonical.py` (NFC, trimmed, case by field kind),
@@ -182,8 +183,10 @@ Pages a connector's records by key; per page reads record documents, record quer
 deletes those of deleted records. The checkpoint (`/services/recordIndex/backfill/<org>/<connector>`) moves only after the
 index reports both writes `completed`. A checkpoint that cannot be read stops the run instead of starting it over. Run it in
 the indexing service's environment: with key-value access enforced (`PG_KV_ACCESS`, the default) the indexing role reads
-the catalog and reads and writes the checkpoints, and the connectors role writes the catalog (`platform_0019`,
-`backend/db/README.md`).
+the catalog (both layouts, through `GenerationalCatalogStore`, `platform_0030`) and reads and writes the checkpoints, and the
+connectors role writes the catalog (`platform_0019`, `platform_0027`, `backend/db/README.md`). It refuses, with exit code 1,
+when the org's catalog cannot be read, a rolled-back scope included: built without its attributes, every document would
+read as having none.
 
 It runs only when an operator runs it, on purpose: nothing reads the index yet, so a background build would take CPU,
 store and graph time from a first sync and its basic indexing and give a user nothing for it. The change that first reads
@@ -200,7 +203,7 @@ from this release, and records are written with it from the next (`entities.SOUR
 expand-then-contract, so a process of the previous release never meets a record field it would refuse. A connector that adds an adapter for its
 custom fields does three things:
 
-1. registers each field in the catalog (`ConfigCatalogStore.save_scope`) under its own connector id;
+1. registers each field in the catalog (`AttributeKit.register`, which saves through `GenerationalCatalogStore.save_scope`) under its own connector id;
 2. sets `source_attributes` on the records it writes, keyed by those catalog keys;
 3. registers a field `Visibility.RESTRICTED` when the source shows or hides it per user (Salesforce field-level security,
    for example). A restricted attribute is never written to the index and never shown by a lookup until field grants are
@@ -264,6 +267,59 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   where the read began means rows were trimmed under the reader, which is a gap too. A reader must not treat an org
   with a `gap` as exact.
 
+## Rollback
+
+The catalog's v1 layout was written only by untagged main builds: from `c2c731c50c` (#6912, `V1_FIRST_COMMIT`), which
+no release tag holds (v1.3.0 and older run no catalog code), to the merge commit of #8881, which sealed it (the first commit
+whose `catalog_store.py` defines `V1_SEAL`: `git log -S V1_SEAL -- backend/python/app/modules/attributes/catalog_store.py`).
+`V1_LAST_WRITER` (`812fa1e006`) is the last commit that changed how those builds write v1 pages. A build in that window
+is not a rollback target. The rollback floor is the first release tag that holds the seal; the v1 read, the seal,
+`v1_sealed`, the frozen v1 fixture and the two constants go in the next release tag that holds the catalog. The release
+owner names both tags when they are cut, this section and their changelogs are updated with them, and the removal is
+opened only after the floor tag is published. An install that ran a build from the window, test and staging installs
+included, runs a build with the seal and syncs every connector that registers attributes before it takes the removal tag.
+
+What happens if a build from the window runs anyway (`app/modules/attributes/catalog_store.py`):
+
+- Each v2 save leaves one key in the scope's v1 directory, the seal `<scope>/v2` = `{"v": 2, "seal": "<token>"}`
+  (`V1_SEAL`, `V1_SEAL_VERSION`), with a random token (`secrets.token_hex(8)`) made for each create call and never reused.
+  The sealer then reads the seal back and marks the pointer's `v1_sealed` with the token it read, never one it did not
+  read: its create is a no-op when another sealer's seal is already there, and that seal is adopted. A save that
+  publishes over a sealed scope it found clean carries the pointer's token. A v1-only build reads the seal as no
+  definitions (it is a mapping, not a list of rows), so it sees an empty scope until its own sync rewrites v1: closed,
+  never stale.
+- Its own save of the scope deletes the seal (it deletes every key that is not one of its pages, even when nothing
+  changed). A scope is read as rolled back when its pointer is sealed and either the directory is not exactly the seal
+  or the seal's token is not the pointer's. The token closes a race the listing alone missed: a sealer that paused
+  before its create can put a seal back after a v1-only save deleted the marked one, but only with another token. On
+  every read of a sealed scope this costs one directory listing and one uncached read of the seal, beside the pointer
+  read, the same on every store; a seal that cannot be read raises `CatalogUnreadable`, never read as clean. A
+  `v1_sealed` that is not a string (`true`, which an earlier build of this change wrote) or a seal with no token reads as
+  rolled back, never as a malformed pointer, so the next save heals it. On detection `load_scope` raises
+  `CatalogRolledBack` (a `CatalogUnreadable`), and `describe` answers `LOOKUP_UNAVAILABLE` for the org, never "no such
+  attribute", until that connector's next save. The stale generation is not served: a field the older build's sync
+  narrowed would reopen. `describe` reads through a per-process cache of the org's catalog (`CatalogCache`,
+  `CATALOG_CACHE_SECONDS`, 60 s): a process that loaded the catalog before the v1 write answers from it until the entry
+  expires, as it does after any catalog change, and then answers `LOOKUP_UNAVAILABLE`. That bound holds only for the
+  names-and-types lookup `describe` prints (label, type and key, never values or access); a read that gates values on a
+  definition reads through `load_scope` or `load_scopes`, which check the seal on every call, so it sees a rollback in
+  the same question.
+- The next v2 save logs `attribute_catalog.v1_write_after_v2` (WARNING; `target_org_id`, `scope`, `pages`), publishes a
+  new generation even when its definitions did not change, sets every key's epoch one above the highest epoch and floor
+  of the old generation (documents may carry shapes no generation recorded), deletes only the v1 pages it read before
+  its swap, each only if unchanged, and puts the seal back: a seal still there is adopted and its token marked, one with
+  no token is replaced. A page written after it read the directory stays, and the read or save after it finds it.
+- A crash between the swap and the seal leaves the pointer unsealed and the scope readable; the next save seals it. A
+  healing save instead publishes its pointer with the mark the v1 write broke and replaces it only once its seal is in,
+  so one that dies before then leaves the scope refused, not readable as a scope never sealed: a v1 write in that gap
+  is still detected, and the next save heals it with another epoch raise. A
+  pointer with v1 pages and no seal (what a build from `V1_LAST_WRITER` on leaves) is not a rollback: the next save,
+  changed or not, seals it.
+
+Known limits: the seal sees definition writes, not the document writes of an older pod in a mixed fleet; a sealed scope
+whose connector never syncs again stays unavailable until it is synced or removed; a v1-only save of an empty scope that
+lands before the pointer is first marked leaves no page and no trace, so nothing detects it.
+
 ## Guarantees and their tests
 
 - **A field among thousands.** Catalog search ranks an exact label first, then label words, then field id, aliases and
@@ -295,6 +351,7 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
 | Index and graph evaluator decide every membership pair alike | `tests/unit/modules/attributes/test_canonical_parity.py` |
 | The key grammar's golden table | `tests/unit/modules/attributes/test_keys.py` |
 | v2 catalog: whole snapshots, swap races, GC, epochs, v1 fallback, unreadable rows raise | `tests/unit/modules/attributes/test_catalog_store_v2.py` |
+| No save writes a v1 page; a v1-only write after v2 is read as a rollback and healed by the next save, on every KV store | `tests/support/catalog_seal_cases.py`, run by `tests/unit/modules/attributes/test_catalog_v1_seal.py`, `tests/integration/kv/test_catalog_seal_it.py`, `tests/integration/pg_runtime/test_catalog_seal_pg.py` |
 | Coverage overlay: marks survive a failed state save and a newer epoch's mark survives an older release | `tests/unit/modules/attributes/test_coverage.py`, `tests/unit/modules/record_index/test_projector.py` |
 | An unclaimed key of a stale chunk reads unknown | `tests/unit/modules/record_index/test_projection.py` |
 | No projector write for an org being erased; the erase waits for the projector to quiesce | `test_projector.py`, `tests/unit/services/principal_lifecycle/test_org_purge.py` |

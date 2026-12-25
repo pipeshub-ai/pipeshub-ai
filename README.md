@@ -223,7 +223,7 @@ curl -fsSL https://get.pipeshub.com/install | bash
 
 This downloads the deployment files for the latest release into `./pipeshub` and
 launches the interactive installer. Open **http://localhost:3000** once it
-finishes.
+finishes, and create the first account with the setup token it printed.
 
 > **Prefer to read before running?** Download and inspect the script first:
 >
@@ -388,7 +388,7 @@ PDF (including scans), Microsoft Office (Word, Excel, PowerPoint), Google Docs/S
 curl -fsSL https://get.pipeshub.com/install | bash
 ```
 
-This writes Compose files into `./pipeshub` and starts the interactive installer. Open **http://localhost:3000** when it finishes. Use HTTPS for cloud deployments — HTTP may cause frontend security blocks.
+This writes Compose files into `./pipeshub` and starts the interactive installer. Open **http://localhost:3000** when it finishes and enter the setup token it printed. Use HTTPS for cloud deployments — HTTP may cause frontend security blocks.
 
 Developers building from source should clone the repository and run `./install.sh` (or `./install.sh --build`) from the repo root. See the [Deployment Guide](#-deployment-guide).
 

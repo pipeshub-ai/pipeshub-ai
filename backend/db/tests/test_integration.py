@@ -1877,6 +1877,12 @@ KV_MATRIX = [
     ("query", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", True, False),
     ("kv", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", False, False),
     ("indexing", "/services/janitor/conversationRecordRedaction/state", False, False),
+    # a chat upload's marker (platform_0031): query writes it, connectors' janitor settles it; query writes no other janitor key
+    *[(r, "/services/janitor/chatCancelledUploads/uploads/o1/m1", True, True) for r in ("query", "connectors")],
+    *[(r, "/services/janitor/chatCancelledUploads/uploads/o1/m1", False, False) for r in ("indexing", "kv")],
+    *[("query", k, True, False) for k in ("/services/janitor/chatCancelledUploads/state", "/services/janitor/chatCancelledUploads/uploads",
+                                          "/services/janitor/chatCancelledUploads/uploadsx/o1/m1",
+                                          "/services/janitor/orgPurge/requested/o1", "/services/janitor/orgPurge/results/o1")],
     # the memory index's projection watermarks (platform_0024): the projector (hosted by indexing) reads and writes them, the org purge
     # (connectors) deletes an erased org's; query may read them as it reads every non-admin key; kv never; only that directory
     *[(r, "/services/memory_index/watermark/o1/memory/person/u1", True, True) for r in ("indexing", "connectors")],
@@ -1894,6 +1900,11 @@ KV_MATRIX = [
     # the record index projector in indexing (platform_0030): it reads the catalog, reads and writes the coverage and its own state; connectors'
     # org purge deletes that state; kv touches none of it
     ("indexing", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, False), ("indexing", "/services/attributeCoverage/v1/o1/c1", True, True),
+    # the record index backfill loads the catalog as indexing through GenerationalCatalogStore: the v2 pages, the v1 pages of a
+    # scope not yet saved and the v1 seal it lists; connectors deletes the v1 pages and writes the seal; neither name's near miss
+    ("indexing", "/services/attributeCatalog/v2/o1/jira-1/g/1798159484999-30fb0c01/00000", True, False),
+    ("indexing", "/services/recordIndex/catalog/o1/jira-1/v2", True, False), ("connectors", "/services/recordIndex/catalog/o1/jira-1/v2", True, True),
+    ("indexing", "/services/attributeCatalogx", False, False),
     *[(r, "/services/recordIndex/projector/o1/projEpoch", True, True) for r in ("indexing", "connectors")],
     ("query", "/services/recordIndex/projector/o1/projEpoch", True, False), ("kv", "/services/recordIndex/projector/o1/projEpoch", False, False),
     ("indexing", "/services/recordIndex/projectorx", False, False),
@@ -2409,6 +2420,38 @@ def test_platform_0030_downgrades_to_the_matrix_of_platform_0029_and_upgrades_ag
     _set_mode(cluster, name, True)
     with _as(cluster, name, "indexing") as c:
         c.execute(UPSERT, (state,))
+        c.rollback()
+
+
+def test_platform_0031_downgrades_to_the_matrix_of_platform_0030_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    marker = "/services/janitor/chatCancelledUploads/uploads/o1/m2"                # not seeded: the upload creates it
+    kept = {"query": "/services/keyFence/live/5f5342e2/query-h-1",                  # platform_0024's leases
+            "indexing": "/services/recordIndex/projector/o1/projEpoch2",             # platform_0030's projector state
+            "connectors": "/services/attributeCoverage/v1/o1/c3"}                 # and platform_0029's coverage
+
+    def keeps_the_earlier_grants():
+        for role, key in kept.items():
+            with _as(cluster, name, role) as c:
+                c.execute(UPSERT, (key,))
+                c.rollback()
+
+    assert run_migrate(url, "downgrade", "platform_0030", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "query") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (marker,))
+    keeps_the_earlier_grants()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    keeps_the_earlier_grants()
+    with _as(cluster, name, "query") as c:                                      # an upload's own steps: create, compare-and-set, delete
+        assert c.execute(UPSERT, (marker,)).fetchone() is not None
+        assert c.execute("UPDATE platform.kv_entries SET value = 'w2' WHERE key = %s AND value = 'w' RETURNING true",
+                         (marker,)).fetchone() is not None
+        assert c.execute("DELETE FROM platform.kv_entries WHERE key = %s RETURNING true", (marker,)).fetchone() is not None
         c.rollback()
 
 

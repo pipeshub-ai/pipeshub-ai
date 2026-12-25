@@ -72,7 +72,8 @@ reaches the cap, so no older lines are kept. Set `LOG_DRIVER=journald` to keep h
 
 ## First sign-in
 
-**The first person who signs up becomes the administrator.** The overlay publishes the app on `127.0.0.1` only, unless
+**The first person who signs up becomes the administrator.** Releases after 1.3.0 also ask that person for a one-time
+setup token: `PIPESHUB_SETUP_TOKEN` from `.env`, or, when that is empty, the one in the app's log (search for `Setup token`). The overlay publishes the app on `127.0.0.1` only, unless
 `APP_BIND_ADDRESS` in `.env` names another address. Open `http://localhost:3000` on the host, or through an SSH tunnel, and create the admin account
 before you change the bind address or put a proxy in front.
 
