@@ -22,6 +22,7 @@ import { LimitedSourcesNote } from '@/app/components/license-notices/limited-sou
 import { AnswerContent } from './answer-content';
 import { QuoteSelectionLayer } from './quote-selection-toolbar';
 import { StatusMessageComponent } from './status-message';
+import { SlowAnswerNote } from './slow-answer-note';
 import { MessageActions } from './message-actions';
 import { SourcesTab } from './response-tabs/citations/sources-tab';
 import { CitationsTab } from './response-tabs/citations/citations-tab';
@@ -92,7 +93,7 @@ import { cannotRun, toolsBlockedDetails, type ChatStreamErrorInfo } from '../../
 import type { UnavailableTool } from '../../unavailable-tools';
 import { TurnJobs } from './job-card/turn-jobs';
 import { useIsJobPart } from './job-card/job-parts';
-import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
+import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, citedEarlierReplies, earlierReplies, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
 import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
 import { answerQuestionCard } from '../../question-answer';
@@ -317,6 +318,8 @@ export interface ChatResponseProps {
   layout?: ChatResponseLayout;
 }
 
+const notARetry = (step: ReturnType<typeof oneClickStep>): boolean => step === 'new_conversation' || step === 'reload';
+
 type HiddenReason = NonNullable<ChatResponseProps['answerHidden']>['reason'];
 
 /** The hidden-answer notice for its reason: what hid it, and what the reader can do; "ask again" only beside the button. */
@@ -335,6 +338,39 @@ function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string 
       return 'chat.answerHidden.lostReader';
   }
 }
+
+/** An answer the run gave before its last one, its chips scoped to it: the last answer holds the same numbers. */
+const EarlierAnswer = React.memo(function EarlierAnswer({
+  cited,
+  hidden,
+  citationCallbacks,
+  rowKey,
+}: {
+  cited: CitedAnswer | undefined;
+  /** Why the answer is hidden from its asker, when it is. */
+  hidden?: HiddenReason;
+  citationCallbacks?: CitationCallbacks;
+  rowKey: string | null;
+}) {
+  const { t } = useTranslation();
+  const callbacks = useMemo<CitationCallbacks | undefined>(() => {
+    const onPreview = citationCallbacks?.onPreview;
+    return onPreview ? { ...citationCallbacks, onPreview: (citation) => onPreview(citation, cited?.citationMaps) } : citationCallbacks;
+  }, [citationCallbacks, cited?.citationMaps]);
+  if (hidden) {
+    return (
+      <Text size="2" color="gray" data-testid="earlier-answer-hidden">
+        {t(hiddenNoticeKey(hidden, false))}
+      </Text>
+    );
+  }
+  if (!cited) return null;
+  return (
+    <CitationMessageRowKeyContext.Provider value={rowKey}>
+      <AnswerContent content={cited.text} citationMaps={cited.citationMaps} citationCallbacks={callbacks} />
+    </CitationMessageRowKeyContext.Provider>
+  );
+});
 
 export const ChatResponse = React.memo(function ChatResponse({
   question,
@@ -398,7 +434,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   // A failed answer whose typed step is New chat or Reload (the conversation is gone, the page is out of date): sending the same turn again
   // (Regenerate, Edit) would be refused again, so those actions are not offered, and the card's retry gives way to that step.
   const failedStep = answerFailed && streamError?.source ? oneClickStep(streamError.source, streamError.code) : null;
-  const stepIsNotARetry = failedStep === 'new_conversation' || failedStep === 'reload';
+  const stepIsNotARetry = notARetry(failedStep);
   const isMobile = useIsMobile();
   const ext = chatSlots.useResponseExtension({ pair, layout, question, isStreaming, isLastMessage, unanswered });
   // From 1024px a chat's own list has the column beside it, which takes the answer's tabs whether it is open or shut.
@@ -450,6 +486,10 @@ export const ChatResponse = React.memo(function ChatResponse({
 
   const scopedSlotId = useScopedSlotId();
   const answerSlotId = useAnswerSlotId();
+  const regenFailure = useChatStore((s) => {
+    const failure = answerSlotId && !isStreaming ? s.slots[answerSlotId]?.regenerateFailure : null;
+    return failure && (failure.messageId === messageId || failure.messageId === rowId) ? failure : null;
+  });
   // The slot this row renders in (an answer's scope, else the render slot, else the active slot): its approvals,
   // run and card state. Without a provider that is the active slot, as on the chat page.
   const rowSlotId = answerSlotId;
@@ -586,6 +626,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     rowSlotId ? s.slots[rowSlotId]?.interactionWaiting ?? null : null
   );
   const paused = isStreaming && interactionWaiting?.paused === true;
+  const stopping = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.stopping === true : false));
   const queuedSteers = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.queuedSteers : undefined));
   const isOwner = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.isOwner : undefined));
   // Its run acts for whoever asked its question: they connect what it needs (the server lets nobody else).
@@ -843,6 +884,17 @@ export const ChatResponse = React.memo(function ChatResponse({
     [effectiveParts, isStreaming],
   );
   const hasVisibleActivity = visibleActivityParts.length > 0;
+  // Kept while its parts are the same ones: the parts change with every flush of the answer being written.
+  const earlierRef = useRef<MessagePart[]>([]);
+  const earlier = useMemo(() => {
+    const next = earlierReplies(effectiveParts ?? []);
+    const last = earlierRef.current;
+    if (next.length !== last.length || next.some((part, index) => part !== last[index])) earlierRef.current = next;
+    return earlierRef.current;
+  }, [effectiveParts]);
+  // While the next answer streams, the streamed citations are that answer's: the row's own are the saved ones.
+  const earlierMaps = isStreaming ? citationMaps : effectiveCitationMaps;
+  const earlierCited = useMemo(() => citedEarlierReplies(earlier, earlierMaps), [earlier, earlierMaps]);
   // BGUI-2: the turn's jobs are drawn once, after its steps (`TurnJobs`); the steps leave them out.
   const isJob = useIsJobPart();
   const jobParts = useMemo(() => visibleActivityParts.filter(isJob), [visibleActivityParts, isJob]);
@@ -1092,6 +1144,11 @@ export const ChatResponse = React.memo(function ChatResponse({
 
   // Sending again cannot lift a refusal only an admin can: the card's text says who to ask.
   const canRetry = isLastMessage && onRetry !== undefined && ext.allowRegenerate && !ranApprovedCall && !cannotRun(streamError);
+  // A failed regenerate's own New chat or Reload takes the place of its Try again, as for a failed answer.
+  const regenError = regenFailure?.streamError;
+  const regenStep = regenError?.source ? notARetry(oneClickStep(regenError.source, regenError.code)) : false;
+  const regenRetry =
+    isLastMessage && !columnMode && ext.allowRegenerate && !regenStep && !cannotRun(regenError) ? regenFailure?.retry : undefined;
   // While its question card is open again, Submit is what sends the answer: no Try again beside it.
   const questionWaits =
     questionPending && !(pendingAskUserQuestion && isAskUserQuestionExpired(pendingAskUserQuestion.payload));
@@ -1261,6 +1318,24 @@ export const ChatResponse = React.memo(function ChatResponse({
         isStreaming={isStreaming}
       />
     );
+    // Above the last answer, or above the notice that it failed: these are finished.
+    const earlierAnswers = earlier.length > 0 && (
+      <Flex direction="column" gap="3" mb="4" data-testid="earlier-replies">
+        {earlier.map((part, index) =>
+          part.type === 'user_input' ? (
+            <SteeringMessage key={`input-${part.messageSeq ?? index}`} part={part} />
+          ) : (
+            <EarlierAnswer
+              key={`reply-${index}`}
+              cited={earlierCited.get(index)}
+              hidden={part.answerHidden?.reason}
+              citationCallbacks={citationCallbacks}
+              rowKey={citationMessageRowKey ? `${citationMessageRowKey}::reply-${index}` : null}
+            />
+          ),
+        )}
+      </Flex>
+    );
     switch (activeTab) {
       case 'answer':
         if (answerFailed) {
@@ -1270,13 +1345,16 @@ export const ChatResponse = React.memo(function ChatResponse({
           const cutOffNotice = isCutOffAnswer(streamError?.code) && answer.trim() ? answerErrorText(streamError?.code) : null;
           return (
             <Box style={spacing}>
+              {earlierAnswers}
               {cutOffNotice !== null && <Box mb="3" data-testid="answer-cut-off">{answerContent}</Box>}
               <AnswerFailed
-                message={cutOffNotice ?? answer}
-                onRetry={stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
+                message={regenFailure?.text ?? cutOffNotice ?? answer}
+                onRetry={regenFailure ? regenRetry : stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
                 askAgain={!stepIsNotARetry && !canRetry && canAskAgain}
               />
-              {stepIsNotARetry && isLastMessage && !blockedTools && <ErrorNextStep error={streamError} question={question} />}
+              {(regenFailure ? regenStep : stepIsNotARetry) && isLastMessage && !blockedTools && (
+                <ErrorNextStep error={regenFailure ? regenError : streamError} question={question} />
+              )}
             </Box>
           );
         }
@@ -1357,7 +1435,7 @@ export const ChatResponse = React.memo(function ChatResponse({
                 visible above (not just a lone isFinal part that the
                 timeline itself filtered out) and content to show below
                 (answer text or the ask_user_question card). */}
-            {hasVisibleActivity && (answerShown || toolApproval || approvalReceipts.length > 0) && (
+            {hasVisibleActivity && (answerShown || earlier.length > 0 || toolApproval || approvalReceipts.length > 0) && (
               <Box
                 className="agent-activity-enter"
                 style={{
@@ -1375,6 +1453,8 @@ export const ChatResponse = React.memo(function ChatResponse({
                 {[...anchoredInteractions.entries()].flatMap(([anchor, nodes]) => (jobAnchors.has(anchor) ? [] : nodes)).concat(looseInteractions)}
               </Box>
             ) : null}
+
+            {earlierAnswers}
 
             {ext.answerExtras}
 
@@ -1537,8 +1617,15 @@ export const ChatResponse = React.memo(function ChatResponse({
                         : undefined
                   }
                   retryLabel={t('chat.answerFailedRetry')}
-                  onRetry={canRetry && !questionWaits ? retry : undefined}
+                  onRetry={canRetry && !questionWaits && !regenFailure ? retry : undefined}
                 />
+              </Box>
+            )}
+
+            {regenFailure && (
+              <Box mt="3">
+                <AnswerFailed message={regenFailure.text} onRetry={regenRetry} />
+                {regenStep && <ErrorNextStep error={regenError} question={question} />}
               </Box>
             )}
 
@@ -1549,6 +1636,10 @@ export const ChatResponse = React.memo(function ChatResponse({
                 message" reason this one is placed last here. */}
             {isStreaming && streamingStatusToShow && !multiStep && (
               <StatusMessageComponent status={streamingStatusToShow} />
+            )}
+            {/* Only for who can stop it, and not while the run waits on a person. */}
+            {isStreaming && streamingStatusToShow && !paused && !stopping && waitingCount === 0 && runIsViewers && (
+              <SlowAnswerNote content={streamingContent} parts={streamingParts} status={streamingStatusToShow} />
             )}
 
             {/* Legacy download buttons */}

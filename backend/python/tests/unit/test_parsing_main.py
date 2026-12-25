@@ -58,7 +58,7 @@ class TestHealthCheck:
             "resource_governor": {"error": "unavailable"},
         }
         assert set(body) == {
-            "status", "service", "formats", "resource_governor", "llm_gateway", "llm_wire_hooks", "cpu", "lanes", "admission", "load",
+            "status", "service", "formats", "resource_governor", "llm_gateway", "llm_wire_hooks", "cpu", "lanes", "admission", "load", "paid_calls",
         }
         assert "SENTINEL" not in result.body.decode()
         failure_line(

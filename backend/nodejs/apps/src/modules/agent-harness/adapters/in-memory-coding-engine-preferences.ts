@@ -3,11 +3,18 @@ import type {
   StoredCodingEngines,
 } from '../ports/coding-engines';
 import type { SessionRepository } from '../domain/repository';
-import type { PersonalMemoryChoice } from '../ports/memory-store';
+import type {
+  AgentMemoryOptIn,
+  PersonalAgentMemoryOptIns,
+  PersonalMemoryChoice,
+} from '../ports/memory-store';
 
 /** The coding-engine choices in memory (tests and the in-memory composition). */
 export class InMemoryCodingEnginePreferences
-  implements CodingEnginePreferences, PersonalMemoryChoice
+  implements
+    CodingEnginePreferences,
+    PersonalMemoryChoice,
+    PersonalAgentMemoryOptIns
 {
   private readonly users = new Map<string, string>();
   private readonly orgs = new Map<string, string>();
@@ -17,6 +24,31 @@ export class InMemoryCodingEnginePreferences
 
   private readonly routingOff = new Set<string>();
   private readonly memoryOffUsers = new Set<string>();
+  private readonly optIns = new Map<string, Map<string, AgentMemoryOptIn>>();
+
+  agentMemoryOptIn(
+    orgId: string,
+    userId: string,
+    agentKey: string,
+  ): Promise<AgentMemoryOptIn | null> {
+    const found = this.optIns.get(`${orgId}/${userId}`)?.get(agentKey);
+    return Promise.resolve(found === undefined ? null : { ...found });
+  }
+
+  writeAgentMemoryOptIn(
+    orgId: string,
+    userId: string,
+    agentKey: string,
+    optIn: AgentMemoryOptIn | null,
+  ): Promise<void> {
+    const key = `${orgId}/${userId}`;
+    const mine = this.optIns.get(key) ?? new Map<string, AgentMemoryOptIn>();
+    if (optIn === null) mine.delete(agentKey);
+    else mine.set(agentKey, { ...optIn });
+    if (mine.size === 0) this.optIns.delete(key);
+    else this.optIns.set(key, mine);
+    return Promise.resolve();
+  }
 
   memoryOff(orgId: string, userId: string): Promise<boolean> {
     return Promise.resolve(this.memoryOffUsers.has(`${orgId}/${userId}`));
@@ -106,7 +138,11 @@ export class InMemoryCodingEnginePreferences
 
   eraseUser(orgId: string, userId: string): Promise<number> {
     const key = `${orgId}/${userId}`;
-    const removed = [this.users.delete(key), this.memoryOffUsers.delete(key)];
+    const removed = [
+      this.users.delete(key),
+      this.memoryOffUsers.delete(key),
+      this.optIns.delete(key),
+    ];
     return Promise.resolve(removed.some(Boolean) ? 1 : 0);
   }
 

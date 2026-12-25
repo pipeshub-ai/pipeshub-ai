@@ -11,6 +11,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, RecordRelations
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.connectors.sources.localKB.api.knowledge_hub_models import OriginType
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     MAX_PAGE_WALK,
@@ -270,6 +271,7 @@ class GraphNavigator:
             return None
         if record is None:
             return None
+        await prepare_shown_fields([record])
         try:
             block = record.to_llm_context(frontend_url=self._frontend_url)
         except Exception as e:
@@ -516,6 +518,7 @@ class GraphNavigator:
 
         # Enrich rows with typed record context
         if response.typed_records:
+            await prepare_shown_fields(response.typed_records.values())
             self._enrich_rows_from_typed_records(rows, response.typed_records)
 
         # ── Linked records (page 1, record/folder nodes only) ──────────
