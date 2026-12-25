@@ -36,10 +36,12 @@ AUTHOR_PRIYA = [{"roles": ["author"], "ids": [PRIYA]}]
 FILTERS: dict[str, dict[str, Any]] = {"people": {"people": AUTHOR_PRIYA}}
 
 
-# PIN. Whether the store's enumeration of a member's records admits the RESTRICTED page of their space. Neo4j and ArangoDB
-# enumerate by container and leave the page's own rule to the access check; PostgreSQL applies the rule in the
-# enumeration. Pinned both ways: on a store that admits it, these cases are the ones that can fail.
-ENUMERATION_ADMITS_RESTRICTED = {"neo4j": True, "arango": True, "postgres": False}
+# PIN. Whether the store's enumeration of a member's records admits the RESTRICTED page of their space. Every store applies
+# the page's own rule in the enumeration, so a member without a grant on the page is not listed it. The search cases below
+# therefore no longer show that the access check refuses it too: ``check_delegated_checked_is_the_intersection`` hands the
+# page to the check by its id and shows that. A grant on the page itself still lists it
+# (``check_granted_restricted_page_is_listed``).
+ENUMERATION_ADMITS_RESTRICTED = {"neo4j": False, "arango": False, "postgres": False}
 
 
 def vrid(record_id: str) -> str:
@@ -292,6 +294,19 @@ async def check_delegated_checked_is_the_intersection(store: Store, which: str) 
     assert vrid(RESTRICTED) in agent and vrid(RESTRICTED) not in caller
     assert set(scope.checked or {}) == set(agent) & set(caller) & enumerated == {vrid(READABLE)}
     assert got == await _answers_without(store, flt, reader=ARJUN, caller=MEI)
+
+
+async def check_granted_restricted_page_is_listed(store: Store, which: str) -> None:
+    """A RESTRICTED page stops what its space passes on, not its own grants: Arjun, granted it directly, and Priya, through
+    a group and outside the space, are both listed it and find it."""
+    w = world()
+    w.grants += [{"kind": "member", "user": PRIYA, "group": "g-rp-legal"}, {"kind": "group", "group": "g-rp-legal", "record": RESTRICTED}]
+    await store.load(w)
+    for reader in (ARJUN, PRIYA):
+        assert vrid(RESTRICTED) in await _enumerated(store, reader), reader
+        got, _ = await search(store, w, FILTERS[which], reader=reader)
+        assert got["hits"] == [vrid(RESTRICTED)], (reader, got)
+    await store.clear(w)
 
 
 _MAX_ELSEWHERE = 3
@@ -863,6 +878,7 @@ CASES = (
     "restricted_page_never_crowds_out_readable_hits",
     "restricted_pages_here_and_in_another_org_change_nothing",
     "delegated_checked_is_the_intersection",
+    "granted_restricted_page_is_listed",
     "entity_match_on_an_unreadable_page_changes_nothing",
     "only_unreadable_records_answer_as_none",
 )
