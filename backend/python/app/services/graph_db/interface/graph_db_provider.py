@@ -495,8 +495,8 @@ def gate_opens_every_record(gated_apps: "Iterable[Mapping[str, Any]]", connector
                             exclude_app_ids: "Iterable[str]" = ()) -> list[str]:
     """Of the apps a user passes the gate of (``get_gated_apps``' docs), the ones among ``connector_ids`` that open
     every record of theirs to whoever passes it: a Collection, an app-level connector, or one whose ``accessLimit`` is
-    set (written app-level). ``check_access`` admits any record of those, whichever grant passed the gate, so
-    ``record_filter_readable`` reads them whole."""
+    set (written app-level). ``check_access`` may admit any record of those, whichever grant passed the gate, so
+    ``record_filter_readable`` reads them whole unless its enumeration's connector read listed them whole (``listed_whole``)."""
     wanted = {str(c) for c in connector_ids if c} - {str(a) for a in exclude_app_ids}
     out: set[str] = set()
     for app in gated_apps or ():
@@ -4435,6 +4435,16 @@ class IGraphDBProvider(ABC):
         holder is trashed and the child carries the holder's ``deleteBatchId`` (restoring that batch brings both back):
         a child trashed on its own is a link someone removed. A trashed holder is still answered, since a soft delete
         keeps a record's references and a restore after the backfill would otherwise leave it with none."""
+
+    @abstractmethod
+    async def link_catchup_page(self, org_id: str, connector_id: str, since: int | float, after_id: str,
+                                limit: int) -> list[dict]:
+        """One page of the connector's records written at or after ``since``, for the link catch-up: the rows of
+        ``link_backfill_page`` plus ``updatedAtTimestamp``, ordered by ``(updatedAtTimestamp, id)`` from the cursor
+        ``(since, after_id)`` (a record sorts after it when its time is later, or equal and its id is greater; ``""``
+        takes every id at ``since``). Every record, keyed or not and live or trashed; a record with no numeric
+        ``updatedAtTimestamp`` is not on the record change index and is not answered. Read through that index, never a
+        scan of the org. Raises when the read fails."""
 
     @abstractmethod
     async def get_records_by_parent(
