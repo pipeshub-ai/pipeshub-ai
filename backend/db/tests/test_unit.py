@@ -1046,6 +1046,16 @@ def test_a_lost_deadlock_rolls_the_attempt_back_and_is_retried_like_a_lock_timeo
     assert len(calls) == 1 and "deadlock, retrying (1;" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("error", [_sql_deadlock, lambda: psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")],
+                         ids=["deadlock", "lock timeout"])
+def test_the_lock_time_harness_counts_the_runners_own_retry_line(monkeypatch, capsys, error):
+    """tests/upgrade_locks.py gates on these lines: a change to their wording must not turn the rule into a silent pass."""
+    from db.tests.upgrade_locks import retry_lines
+    cfg = _fake_clock_run(monkeypatch, [_raises(error), lambda c: None], wait_s=30.0)
+    migrate._upgrade_with_retries(cfg, "heads")
+    assert len(retry_lines(capsys.readouterr().out)) == 1
+
+
 def test_a_deadlock_lost_until_the_deadline_ends_the_run_with_the_lock_exit_code(monkeypatch):
     """Every attempt lost a deadlock: the run stops at PG_MIGRATE_DDL_WAIT_S like a lock that stayed held, and the commit check has no
     session to wait for (the last attempt rolled back)."""

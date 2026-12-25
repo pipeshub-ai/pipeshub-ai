@@ -1,8 +1,9 @@
 name: db-upgrade-lock-time
 
-# How long the upgrade from the previous release holds the tables readers and writers use, on PostgreSQL 17 and 18
+# How long the upgrade from the previous release takes and holds the tables readers and writers use, on PostgreSQL 17 and 18
 # (backend/db/tests/upgrade_locks.py). The previous release is built with its own code from its tag, then upgraded by this
-# build's db.migrate under no load, a held row lock and a 10k-row batch writer, with probes on graph, identity and kg tables.
+# build's db.migrate with the app stopped (no session), and beside probes on graph, identity and kg tables under no load, a held
+# row lock and a 10k-row batch writer. The harness exits 1 on its upgrade rules only; the holds and stalls are online readiness.
 # Report only for now: the job's failure does not fail the run, and it is not a required check. Drop continue-on-error to make
 # it block.
 on:

@@ -1,31 +1,37 @@
 """Lock time of the upgrade from the previous release: how long `db.migrate` holds each table that existed before it in a mode
 that blocks writers (SHARE and above), and how long application sessions wait meanwhile.
 
-    cd backend && python -m db.tests.upgrade_locks --pg 127.0.0.1:5432 [--from v1.3.0] [--runs 10] [--json out.jsonl] [--report out.md]
+    cd backend && python -m db.tests.upgrade_locks --pg 127.0.0.1:5432 [--from v1.3.0] [--runs 10] [--online] [--json out.jsonl] [--report out.md]
 
 Point it at a throwaway server (superuser ``postgres``, trust authentication): it creates the ``pipeshub_*`` roles and the
 databases ``lock_base_<shape>`` and ``lock_run``. The previous release (default: the ``release`` of db/released_heads.json) is built
 with its own code from ``git archive <tag> backend/db``, once per shape:
 
 - ``realistic``: as that release's own code builds it, with its own month leaves;
-- ``leaves64``: plus month leaves on ``platform.notifications`` and ``platform.mail_log``, 64 in all (an upper bound for now).
+- ``leaves64``: plus month leaves on ``platform.notifications`` and ``platform.mail_log``, 64 in all (an upper bound for now);
+- ``rows1m``: plus 1,000,000 rows each in ``graph.nodes`` and ``kg.records``.
 
 One org is seeded. Each run copies a base and upgrades the copy with this checkout's ``db.migrate`` under one load:
 
+- ``stopped``: no application session, as every shipped upgrade path runs it (the app is stopped first);
 - ``none``: the probes only;
 - ``rowlock``: a session holds ``FOR UPDATE`` on the org's ``retrieval.org_spaces`` row for 3 s, again and again, 0.2 s apart;
 - ``batch10k``: a session inserts and deletes 10,000 ``content.documents`` rows per transaction, in a loop.
 
-The probes run in every run: a graph.edges writer, point reads of graph.nodes, identity.users and kg.records, and one
+The probes run in every run but ``stopped``: a graph.edges writer, point reads of graph.nodes, identity.users and kg.records, and one
 transaction that updates identity.users and then identity.orgs. A sampler reads pg_locks every few ms for the upgrade's sessions.
 
-The gate, per shape: the migrate exits 0 in 10 of 10 runs of every load, no probe op takes over 3 s, no application session gets
-an error (a lost deadlock, 40P01, included), and no table that existed before is held in a writer-blocking mode for over 3 s
-without a break. ``realistic`` blocks (exit 1 on a FAIL); ``leaves64`` is reported only. ``--report-only`` makes every rule a report.
+The gate, per shape. Upgrade rules: the migrate exits 0 in 10 of 10 runs of every load; with the app stopped, the runner logs no
+lock-timeout or deadlock retry and the migrate takes at most 60 s. Online readiness rules, for a path that would upgrade beside
+serving processes: no retry beside application sessions, no probe op over 3 s, no application session error (a lost deadlock, 40P01,
+included), and no table that existed before held in a writer-blocking mode for over 3 s without a break.
+``realistic``'s upgrade rules block (exit 1 on a FAIL); the rest is reported. ``--online`` makes every rule of ``realistic`` and
+``leaves64`` block; ``rows1m`` is always reported only. ``--report-only`` makes every rule a report.
 """
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -40,10 +46,14 @@ BACKEND = Path(__file__).resolve().parents[2]
 MODES = ("Share", "ShareRowExclusive", "Exclusive", "AccessExclusive")        # the modes that block writers, weakest first
 SHARE, AE = 1, 4                                                               # a sampled lock is oid * 10 + its 1-based index here
 LIMIT_S = 3.0
+WALL_LIMIT_S = 60.0                # a ceiling against an accidental table rewrite or lock-wait loop, not a downtime budget
 REQUIRED_RUNS = 10
-LOADS = ("none", "rowlock", "batch10k")
-SHAPES = ("realistic", "leaves64")
-BLOCKING = frozenset({"realistic"})
+LOADS = ("stopped", "none", "rowlock", "batch10k")
+SHAPES = ("realistic", "leaves64", "rows1m")
+BLOCKING = frozenset({"realistic"})                     # shapes whose upgrade rules block
+ONLINE_BLOCKING = frozenset({"realistic", "leaves64"})  # with --online, shapes whose every rule blocks
+UPGRADE, ONLINE = "upgrade", "online readiness"
+RETRY = re.compile(r"\b(lock timeout|deadlock), retrying \(")     # db.migrate's _until_deadline, one line per retried attempt
 ORG, USER = "a" * 24, "b" * 24
 RUN_DB = "lock_run"
 LEAD_S = 0.5                       # probe ops started this long before the migrate count: they can be the first to queue
@@ -117,19 +127,38 @@ def worst_stall(lat: Iterable, t0: float, t1: float) -> float:
     return round(max((s for start, s in lat if t0 - LEAD_S <= start <= t1), default=0.0), 3)
 
 
-def gate(results: list[dict], limit: float = LIMIT_S, need: int = REQUIRED_RUNS, blocking: frozenset = BLOCKING) -> list[dict]:
+def retry_lines(out: str) -> list[str]:
+    return [x for x in out.splitlines() if RETRY.search(x)]
+
+
+def _retries(rs: list[dict]) -> tuple[bool, str]:
+    n = sum(len(r["retry_lines"]) for r in rs)
+    first = next((f"{r['load']} run {r['run']}: {r['retry_lines'][0]}" for r in rs if r["retry_lines"]), "")
+    return not n, f"{n} retry lines" + (f"; first {first}" if first else "")
+
+
+def gate(results: list[dict], limit: float = LIMIT_S, need: int = REQUIRED_RUNS, online: bool = False) -> list[dict]:
     rules = []
+    blocking = ONLINE_BLOCKING if online else BLOCKING
     for shape in sorted({r["shape"] for r in results}, key=lambda s: (SHAPES.index(s) if s in SHAPES else len(SHAPES), s)):
         rs = [r for r in results if r["shape"] == shape]
+        stopped = [r for r in rs if r["load"] == "stopped"]
 
-        def rule(name: str, ok: bool, detail: str, shape: str = shape) -> None:
-            rules.append({"shape": shape, "rule": name, "ok": ok, "detail": detail, "blocking": shape in blocking})
+        def rule(name: str, ok: bool, detail: str, group: str = ONLINE, shape: str = shape) -> None:
+            rules.append({"shape": shape, "rule": name, "group": group, "ok": ok, "detail": detail,
+                          "blocking": shape in blocking and (online or group == UPGRADE)})
 
         per_load = Counter(r["load"] for r in rs)
         fewest = min(per_load.get(load, 0) for load in LOADS)
         zero = sum(r["rc"] == 0 for r in rs)
         rule(f"migrate exits 0 in {need} of {need} runs of every load", zero == len(rs) and fewest >= need,
-             f"exit 0 in {zero}/{len(rs)}; runs per load {dict(per_load)}; exit codes {sorted(Counter(r['rc'] for r in rs).items())}")
+             f"exit 0 in {zero}/{len(rs)}; runs per load {dict(per_load)}; exit codes {sorted(Counter(r['rc'] for r in rs).items())}", UPGRADE)
+        ok, detail = _retries(stopped)
+        rule("no lock-timeout or deadlock retry with the app stopped", ok and bool(stopped), detail if stopped else "no app-stopped run", UPGRADE)
+        walls = [r["wall_s"] for r in stopped]
+        rule(f"migrate wall time at most {WALL_LIMIT_S:g} s with the app stopped", bool(walls) and max(walls) <= WALL_LIMIT_S,
+             f"longest {max(walls):.2f} s; per run {walls}" if walls else "no app-stopped run", UPGRADE)
+        rule("no lock-timeout or deadlock retry beside application sessions", *_retries([r for r in rs if r["load"] != "stopped"]))
         stall, where = max(((p["max_s"], f"{r['load']} run {r['run']} {name}") for r in rs for name, p in r["probes"].items()),
                            default=(0.0, "-"))
         rule(f"no probe stall over {limit} s", stall <= limit, f"worst {stall:.2f} s ({where})")
@@ -193,6 +222,10 @@ INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT %(org)s, 'records', 'r' |
 INSERT INTO kg.records (org_id, sk, coll, id, kind) SELECT %(org)s, i, 1, 'r' || i, 1 FROM generate_series(1, 2000) i;
 INSERT INTO retrieval.org_spaces (org_id, space_id, dim, role) VALUES (%(org)s, 1, 8, 'active');
 """
+ROWS1M = """
+INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT %(org)s, 'records', 'r' || i, '{}' FROM generate_series(2001, 1000000) i;
+INSERT INTO kg.records (org_id, sk, coll, id, kind) SELECT %(org)s, i, 1, 'r' || i, 1 FROM generate_series(2001, 1000000) i;
+"""
 MONTHLY = ("platform.notifications", "platform.mail_log")
 
 
@@ -210,7 +243,7 @@ def build_base(shape: str, old: Path, pg: tuple[str, int], timeout: int) -> dict
         if shape == "leaves64":
             add_month_leaves(a)
         with a.transaction():
-            for stmt in filter(str.strip, SEED.split(";")):
+            for stmt in filter(str.strip, (SEED + (ROWS1M if shape == "rows1m" else "")).split(";")):
                 a.execute(stmt, {"org": ORG, "user": USER})
         leaves = a.execute("SELECT count(*) FROM pg_inherits WHERE inhparent = ANY(%s::regclass[])", (list(MONTHLY),)).fetchone()[0]
         epochs = dict(a.execute("SELECT branch, epoch FROM kernel.schema_epoch ORDER BY branch").fetchall())
@@ -366,7 +399,7 @@ def measure(pg: tuple[str, int], old: Path, new: Path, shape: str, load: str, n:
         dboid = k.execute("SELECT oid::int8 FROM pg_database WHERE datname = current_database()").fetchone()[0]
         maxoid = k.execute("SELECT max(oid)::int8 FROM pg_class").fetchone()[0]       # relations made by the upgrade come after it
         tables = dict(k.execute(TABLES).fetchall())
-    probes = [Loop(name, pg, role, op) for name, (role, op) in PROBES.items()]
+    probes = [Loop(name, pg, role, op) for name, (role, op) in PROBES.items() if load != "stopped"]
     loads = [Loop(load, pg, *LOAD_LOOPS[load])] if load in LOAD_LOOPS else []
     sampler = Sampler(pg, dboid, maxoid)
     for th in [sampler, *probes, *loads]:
@@ -387,7 +420,7 @@ def measure(pg: tuple[str, int], old: Path, new: Path, shape: str, load: str, n:
            "samples": sampler.count, "max_sample_gap_s": round(sampler.max_gap, 3),
            "holds": table_holds(sampler.locks.done(), tables),
            "probes": {p.name: p.summary(t0, t1) for p in probes}, "loads": {lp.name: lp.summary(t0, t1) for lp in loads},
-           "migrate_lines": [x for x in out.splitlines() if any(w in x.lower() for w in ("retry", "deadlock", "lock", "fail", "error"))][:10]}
+           "retry_lines": retry_lines(out), "migrate_lines": [x for x in out.splitlines() if any(w in x.lower() for w in ("retry", "deadlock", "lock", "fail", "error"))][:10]}
     if r.returncode:
         res["tail"] = out[-2000:]
     return res
@@ -403,7 +436,8 @@ def report(header: list[str], results: list[dict], rules: list[dict], top: int =
         for load in dict.fromkeys(r["load"] for r in results if r["shape"] == shape):
             rs = [r for r in results if r["shape"] == shape and r["load"] == load]
             lines += [f"## {shape}, load {load}: {len(rs)} runs", "",
-                      f"migrate exit codes {[r['rc'] for r in rs]}; wall {_span([r['wall_s'] for r in rs])} s; "
+                      f"migrate exit codes {[r['rc'] for r in rs]}; wall s per run {[r['wall_s'] for r in rs]}; "
+                      f"retry lines per run {[len(r['retry_lines']) for r in rs]}; "
                       f"window {_span([r['window_s'] for r in rs])} s (one upgrade session holding a writer-blocking lock without a break); "
                       f"AccessExclusive on 20+ tables {_span([r['ae20_window_s'] for r in rs])} s; "
                       f"widest sample gap {max(r['max_sample_gap_s'] for r in rs):.3f} s; tables held over {LIMIT_S} s per run "
@@ -428,8 +462,9 @@ def report(header: list[str], results: list[dict], rules: list[dict], top: int =
             for w in sorted(worst.values(), key=lambda w: -w["hold_s"])[:top]:
                 lines.append(f"| {w['table']} | {w['mode']} | {w['hold_s']:.2f} | {w['over']} | `{w['stmt'].replace('|', '/')}` |")
             lines.append("")
-    lines += ["## Gate", "", "| shape | rule | kind | result | detail |", "|---|---|---|---|---|"]
-    lines += [f"| {r['shape']} | {r['rule']} | {'blocking' if r['blocking'] else 'report'} | {'PASS' if r['ok'] else 'FAIL'} | {r['detail']} |"
+    lines += ["## Gate", "", "| shape | group | rule | kind | result | detail |", "|---|---|---|---|---|---|"]
+    lines += [f"| {r['shape']} | {r['group']} | {r['rule']} | {'blocking' if r['blocking'] else 'report'} | {'PASS' if r['ok'] else 'FAIL'} "
+              f"| {r['detail']} |"
               for r in rules]
     return "\n".join(lines) + "\n"
 
@@ -445,6 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=int, default=900, help="seconds per migrate")
     ap.add_argument("--json", type=Path, help="one line per run is appended here")
     ap.add_argument("--report", type=Path, help="the report (markdown) is written here")
+    ap.add_argument("--online", action="store_true", help="the online readiness rules block too (a path that upgrades beside serving processes)")
     ap.add_argument("--report-only", action="store_true", help="exit 0 whatever the gate says")
     a = ap.parse_args(argv)
     host, _, port = a.pg.rpartition(":")
@@ -470,12 +506,14 @@ def main(argv: list[str] | None = None) -> int:
                     if a.json:
                         with a.json.open("a") as f:
                             f.write(json.dumps(res) + "\n")
-                    print(f"{shape} {load} run {n}: rc {res['rc']}, window {res['window_s']} s, worst stall "
+                    print(f"{shape} {load} run {n}: rc {res['rc']}, wall {res['wall_s']} s, retries {len(res['retry_lines'])}, "
+                          f"window {res['window_s']} s, worst stall "
                           f"{max((p['max_s'] for p in res['probes'].values()), default=0):.2f} s", flush=True)
-    rules = gate(results)
+    rules = gate(results, online=a.online)
     header = [f"# Upgrade lock time: {a.tag} -> {head or 'this checkout'} on {server}", "",
               "Bases: " + "; ".join(f"{b['shape']} ({b['month_leaves']} month leaves)" for b in bases),
-              f"Limit {LIMIT_S} s; {a.runs} runs per load; blocking shapes: {', '.join(sorted(BLOCKING))}"
+              f"Limits {LIMIT_S} s (online readiness), {WALL_LIMIT_S:g} s wall with the app stopped; {a.runs} runs per load; blocking: "
+              + (f"every rule of {', '.join(sorted(ONLINE_BLOCKING))} (--online)" if a.online else f"the upgrade rules of {', '.join(sorted(BLOCKING))}")
               + (" (report only: --report-only)" if a.report_only else "")]
     text = report(header, results, rules)
     print(text, flush=True)
