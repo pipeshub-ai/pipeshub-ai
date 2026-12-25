@@ -75,7 +75,13 @@ from app.services.vector_db.const.const import (
     ROOT_RECORD_GROUP_IDS_FIELD,
     SCOPE_KEYWORD_INDEXES,
 )
-from app.services.vector_db.errors import OrgRequired, PartialResult
+from app.services.vector_db.errors import (
+    EXACT_BUSY,
+    EXACT_UNSUPPORTED,
+    ExactSearchRefused,
+    OrgRequired,
+    PartialResult,
+)
 from app.services.vector_db.filters import (
     FilterTooLarge,
     forbid_fence_in_payload,
@@ -109,6 +115,7 @@ from app.services.vector_db.models import (
 )
 from app.services.vector_db.opensearch.config import OpenSearchConfig
 from app.services.vector_db.opensearch.errors import classify_opensearch_search_error
+from app.services.vector_db.opensearch.record_index import OpenSearchRecordIndexWriter
 from app.services.vector_db.opensearch.utils import (
     DEFAULT_MAX_TERMS_COUNT,
     PAGE_CONTENT_FIELD,
@@ -371,19 +378,25 @@ class OpenSearchService(IVectorDBService):
     async def _rescore_space(self, collection_name: str) -> str | None:
         """The space type of the index's dense field when the index quantizes it (its k-NN scores then depend on the segment layout, see
         ``OpenSearchUtils.leg_bodies``), else None. Read once per index."""
-        spaces: dict[str, str | None] = self.__dict__.setdefault("_rescore_spaces", {})
+        space, quantized = await self._dense_space(collection_name)
+        return space if quantized else None
+
+    async def _dense_space(self, collection_name: str) -> tuple[str | None, bool]:
+        """The space type of the index's dense field and whether the index quantizes it; ``(None, False)`` for a missing index. Read once
+        per index."""
+        spaces: dict[str, tuple[str | None, bool]] = self.__dict__.setdefault("_rescore_spaces", {})
         if collection_name not in spaces:
             try:
                 got = await self.client.indices.get_mapping(index=collection_name)  # type: ignore
             except NotFoundError:
-                return None  # the search reports the missing index; nothing is remembered
-            space = None
+                return None, False  # the search reports the missing index; nothing is remembered
+            found: tuple[str | None, bool] = (None, False)
             for body in got.values() if isinstance(got, Mapping) else ():
                 field = body.get("mappings", {}).get("properties", {}).get("dense_embedding") or {}
                 method = field.get("method") or {}
-                if (method.get("parameters") or {}).get("encoder"):
-                    space = method.get("space_type") or field.get("space_type") or "l2"     # l2: OpenSearch's default space
-            spaces[collection_name] = space
+                space = method.get("space_type") or field.get("space_type") or "l2"     # l2: OpenSearch's default space
+                found = (space, bool((method.get("parameters") or {}).get("encoder")))
+            spaces[collection_name] = found
         return spaces[collection_name]
 
     @staticmethod
@@ -551,6 +564,14 @@ class OpenSearchService(IVectorDBService):
 
     def get_capabilities(self) -> VectorDBCapabilities:
         return _OS_CAPABILITIES
+
+    def record_index_writer(self) -> OpenSearchRecordIndexWriter:
+        def client() -> AsyncOpenSearch:
+            if (c := self.client) is None:
+                raise RuntimeError("OpenSearch config not loaded. Call connect() first.")
+            return c
+
+        return OpenSearchRecordIndexWriter(client)
 
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
         return classify_opensearch_search_error(error)
@@ -1284,9 +1305,15 @@ class OpenSearchService(IVectorDBService):
         await self._assert_connected()
         rank_constant = self._cfg.rrf_rank_constant if self._cfg else _DEFAULT_RRF_RANK_CONSTANT
 
-        async def _hits(body: dict[str, Any], partial: list[int]) -> list[SearchResult]:
+        async def _hits(body: dict[str, Any], partial: list[int], *, exact: bool = False) -> list[SearchResult]:
             result = await self.client.search(index=collection_name, body=body)  # type: ignore
             _refuse_terms_limit(result)
+            if result.get("timed_out"):
+                # A shard that ran out of time answers with what it collected and is not counted as failed: an exact
+                # ranking built from that is not exact, and any other is partial.
+                if exact:
+                    raise ExactSearchRefused(f"exact search on {collection_name} timed out", reason=EXACT_BUSY)
+                partial.append(1)
             if failed := _shards_failed(result):
                 partial.append(failed)
             return [OpenSearchUtils.hit_to_search_result(h) for h in result.get("hits", {}).get("hits", [])]
@@ -1310,7 +1337,13 @@ class OpenSearchService(IVectorDBService):
             if req.dense_query is None and not req.text_query:
                 # Nothing ranks the points: the filter alone, every score equal.
                 return stable_ties(await _hits(body, partial))
-            space = await self._rescore_space(collection_name) if req.dense_query is not None else None
+            space = exact_space = None
+            if req.dense_query is not None and req.exact:
+                exact_space = (await self._dense_space(collection_name))[0]
+                if exact_space is None:
+                    raise ExactSearchRefused(f"index {collection_name} has no dense field to score exactly", reason=EXACT_UNSUPPORTED)
+            elif req.dense_query is not None:
+                space = await self._rescore_space(collection_name)
             legs = len(OpenSearchUtils.leg_bodies(body, req.limit))
             # The legs are fused here, not by the RRF pipeline: inside a leg the index ranks equal scores by where it holds the points, and a
             # point's rank in a leg sets its fused score, so two copies of one corpus would answer differently.
@@ -1318,7 +1351,9 @@ class OpenSearchService(IVectorDBService):
             # is exact, so it reads only what it returns.
             depth = req.limit if req.dense_query is None else max(req.limit * 2, 20)
             answers = await asyncio.gather(*(
-                read_leg(lambda size, i=i: _hits(OpenSearchUtils.leg_bodies(body, size, space)[i], partial), depth) for i in range(legs)
+                read_leg(lambda size, i=i: _hits(OpenSearchUtils.leg_bodies(body, size, space, exact_space=exact_space)[i], partial,
+                                                 exact=exact_space is not None), depth)
+                for i in range(legs)
             ))
             if legs == 1:
                 return answers[0][: req.limit]

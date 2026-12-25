@@ -1,0 +1,89 @@
+name: db-upgrade-lock-time
+
+# How long the upgrade from the previous release holds the tables readers and writers use, on PostgreSQL 17 and 18
+# (backend/db/tests/upgrade_locks.py). The previous release is built with its own code from its tag, then upgraded by this
+# build's db.migrate under no load, a held row lock and a 10k-row batch writer, with probes on graph, identity and kg tables.
+# Report only for now: the job's failure does not fail the run, and it is not a required check. Drop continue-on-error to make
+# it block.
+on:
+  schedule:
+    - cron: '50 1 * * *'
+  workflow_dispatch:
+    inputs:
+      from:
+        description: 'Previous release tag (blank: the release named in backend/db/released_heads.json)'
+        required: false
+        default: ''
+      runs:
+        description: 'Runs per shape and load (the gate needs 10)'
+        required: false
+        default: '10'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-upgrade-lock-time-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lock-time:
+    name: upgrade lock time (PostgreSQL ${{ matrix.pg }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['17', '18']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0      # the previous release is read from its tag
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install
+        run: pip install --require-hashes --no-deps -r backend/db/requirements-test.lock
+
+      - name: Start PostgreSQL ${{ matrix.pg }} (default settings, data in memory)
+        # The same images, pinned by digest, as db-migrations.yml and deployment/docker-compose/postgres/Dockerfile.
+        env:
+          IMAGE: ${{ matrix.pg == '17' && 'pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd' || 'pgvector/pgvector:0.8.7-pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782' }}
+        run: |
+          docker run -d --name pg --network host --tmpfs /pgdata:rw,mode=0700 -e PGDATA=/pgdata -e POSTGRES_HOST_AUTH_METHOD=trust "$IMAGE"
+          for _ in $(seq 1 60); do pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -tA -c 'SELECT version()'
+
+      - name: Upgrade lock time
+        working-directory: backend
+        env:
+          FROM_TAG: ${{ inputs.from }}
+          RUNS: ${{ inputs.runs || '10' }}
+          OUT: ${{ runner.temp }}/lock-time
+          PG: ${{ matrix.pg }}
+        run: |
+          case "$RUNS" in ''|*[!0-9]*) echo "::error::runs must be a whole number"; exit 2 ;; esac
+          mkdir -p "$OUT"
+          args=(--pg 127.0.0.1:5432 --runs "$RUNS" --json "$OUT/pg$PG.jsonl" --report "$OUT/pg$PG.md")
+          if [ -n "$FROM_TAG" ]; then args+=(--from "$FROM_TAG"); fi
+          python -m db.tests.upgrade_locks "${args[@]}"
+
+      - name: Report in the job summary
+        if: ${{ always() }}
+        env:
+          REPORT: ${{ runner.temp }}/lock-time/pg${{ matrix.pg }}.md
+        run: if [ -f "$REPORT" ]; then cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload the report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-lock-time-pg${{ matrix.pg }}
+          path: ${{ runner.temp }}/lock-time/
+          if-no-files-found: error

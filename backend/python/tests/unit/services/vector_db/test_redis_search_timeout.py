@@ -416,3 +416,32 @@ async def test_a_failed_request_cancels_its_siblings_and_awaits_their_cleanup_be
     with pytest.raises(ResponseError):
         await asyncio.wait_for(svc.query_nearest_points("c", [HybridSearchRequest(limit=1), HybridSearchRequest(limit=2)]), timeout=5)
     assert sibling.cancelled and sibling.cleaned
+
+
+@pytest.mark.parametrize("warning", [b"Timeout limit was reached", b"Max prefix expansions limit was reached"])
+async def test_an_exact_search_whose_dense_leg_was_cut_is_refused_as_busy(warning: bytes) -> None:
+    from app.services.vector_db.errors import EXACT_BUSY, ExactSearchRefused
+
+    svc = _bare_service()
+
+    async def run(*cmd: object) -> dict:
+        return _hit_reply(warning) if "KNN" in str(cmd[2]) else _hit_reply()
+
+    svc.client = _SearchClient(run)  # type: ignore[assignment]
+    exact = HybridSearchRequest(dense_query=[0.1, 0.2], text_query="hello", limit=3, with_payload=False, exact=True)
+    with pytest.raises(ExactSearchRefused) as refused:
+        await svc.query_nearest_points("c", [exact])
+    assert refused.value.reason == EXACT_BUSY
+
+
+async def test_an_exact_search_whose_lexical_leg_alone_was_cut_answers_flagged() -> None:
+    svc = _bare_service()
+
+    async def run(*cmd: object) -> dict:
+        return _hit_reply() if "KNN" in str(cmd[2]) else _hit_reply(b"Timeout limit was reached")
+
+    svc.client = _SearchClient(run)  # type: ignore[assignment]
+    exact = HybridSearchRequest(dense_query=[0.1, 0.2], text_query="hello", limit=3, with_payload=False, exact=True)
+    with degraded_notice.collect():
+        [hits] = await svc.query_nearest_points("c", [exact])
+    assert [h.degraded for h in hits] == ["timeout"]
