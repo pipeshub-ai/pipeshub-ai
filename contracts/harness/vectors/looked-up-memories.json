@@ -1,0 +1,55 @@
+{
+  "description": "How a memory the run looked up (recall_memories) is named among the skillLabels of x.pipeshub.citations.recorded. The worker writes 'written', which the event's schema allows; Node (turn-labels memoryHolders: whose memories an answer holds) and the worker (labels SessionSourceLedger: the run holds something private) read every entry of 'read'. 'memory' is the id the entry names, null when it is a skill's.",
+  "written": {
+    "memoryId": "mem-1",
+    "entry": {
+      "skill": "memory:mem-1",
+      "label": {
+        "complete": true,
+        "sources": []
+      }
+    }
+  },
+  "read": [
+    {
+      "entry": {
+        "skill": "memory:mem-1",
+        "label": {
+          "complete": true,
+          "sources": []
+        }
+      },
+      "memory": "mem-1"
+    },
+    {
+      "entry": {
+        "memory": "mem-1",
+        "label": {
+          "complete": true,
+          "sources": []
+        }
+      },
+      "memory": "mem-1"
+    },
+    {
+      "entry": {
+        "skill": "deploy",
+        "label": {
+          "complete": true,
+          "sources": []
+        }
+      },
+      "memory": null
+    },
+    {
+      "entry": {
+        "skill": "memory",
+        "label": {
+          "complete": true,
+          "sources": []
+        }
+      },
+      "memory": null
+    }
+  ]
+}

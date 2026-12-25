@@ -623,7 +623,7 @@ def test_a_file_names_every_source_only_when_a_memory_says_nothing_is_missing(lo
 
 @pytest.mark.parametrize("missing", [False, True], ids=["all-named", "reads-missing"])
 @pytest.mark.parametrize("looked_up", [False, True], ids=["given-at-the-start", "looked-up"])
-async def test_a_file_made_with_a_memory_whose_reads_may_be_missing_is_its_maker_s(
+async def test_a_file_made_with_a_memory_is_its_maker_s(
     world: tuple[FakeGraphProvider, ArtifactRegistryService], looked_up: bool, missing: bool,
 ) -> None:
     graph, registry = world
@@ -644,12 +644,10 @@ async def test_a_file_made_with_a_memory_whose_reads_may_be_missing_is_its_maker
         "role": "READER", "type": "USER",
     }], CollectionNames.PERMISSION.value)
     graph.access.grant(made, user="reader")
+    # A memory is one person's: whoever else may read all it was learned from does not open the file, its maker does.
+    with pytest.raises(ArtifactNotFoundError):
+        _ = await registry.get_content(actor=reader, artifact_id=made)
     assert await registry.get_content(actor=OWNER, artifact_id=made) == b"v1"
-    if missing:
-        with pytest.raises(ArtifactNotFoundError):
-            _ = await registry.get_content(actor=reader, artifact_id=made)
-    else:
-        assert await registry.get_content(actor=reader, artifact_id=made) == b"v1"
 
 
 def test_the_earlier_answers_a_run_was_given_are_among_its_sources() -> None:
