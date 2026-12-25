@@ -11,6 +11,9 @@ as READS: a method added to the interface fails ``test_attr_rev_writer_classific
 - ``NOT_A_NODE_PROPERTY_WRITE``: take a ``collection`` but write no node properties (edges, deletes) or no record or type
   row (sync points, taxonomy, apps).
 - ``NO_RECORD_WRITE``: write no record and no type row.
+- ``DOES_NOT_BUMP``: write a record's resolved values, an output of the record index: they must NOT bump, or the feed hands the
+  record back and the projection loops. Each has a real-store recipe that proves ``attrRev`` and ``changedAt`` unchanged
+  (``tests/integration/graph_db/test_projection_feed_real_backends.py``), and the Neo4j scan allowlists its statement.
 """
 
 from __future__ import annotations
@@ -84,7 +87,12 @@ NO_RECORD_WRITE = frozenset("""
     upsert_person_by_email upsert_person_by_source_key
 """.split())
 
+DOES_NOT_BUMP = frozenset("""
+    write_resolved_values
+""".split())
+
 BUCKETS = {
     "NODE_WRITERS": NODE_WRITERS, "RECORD_WRITERS": RECORD_WRITERS, "STORE_BUMPED": STORE_BUMPED,
     "NOT_A_NODE_PROPERTY_WRITE": NOT_A_NODE_PROPERTY_WRITE, "NO_RECORD_WRITE": NO_RECORD_WRITE,
+    "DOES_NOT_BUMP": DOES_NOT_BUMP,
 }

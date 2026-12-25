@@ -4,15 +4,16 @@ from alembic import op
 from db.lib.ddl import ensure_partitioned_index
 from db.lib.vetted import run_vetted
 
-revision = "graph_0049"
-down_revision = "graph_0048"
+revision = "graph_0050"
+down_revision = "graph_0049"
 branch_labels = None
 depends_on = None
 older_code_compatible = "adds indexes and two functions; older code writes no link state or link key"
 FUNCTIONS = ("system_owed_link_states", "system_owed_link_keys")
-# A database migrated by a pre-release build of this change (where it was graph_0043 or graph_0046, revisions main now uses for other steps) is not
-# repaired by migrate, which never runs an applied revision again: with that build run `PG_MIGRATE_ALLOW_DOWNGRADE=1 python -m db.migrate downgrade`
-# to the revision before that build's (graph_0042 or graph_0045), then `python -m db.migrate` with this one, or reset the database.
+# A database migrated by a pre-release build of this change (where it was graph_0043, graph_0046 or graph_0049, revisions main now uses for other
+# steps) is not repaired by migrate, which never runs an applied revision again: with that build run `PG_MIGRATE_ALLOW_DOWNGRADE=1 python -m
+# db.migrate downgrade` to the revision before that build's (graph_0042, graph_0045 or graph_0048), then `python -m db.migrate` with this one, or
+# reset the database.
 
 ONLINE_INDEXES = [
     {"table": "graph.nodes", "name": "nodes_link_state_owed", "cols": "(doc->'workAt'), id",

@@ -261,6 +261,7 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
     **dict.fromkeys(["add_named_entity_aliases", "mark_orphan_named_entities"], "targeted"),
     **dict.fromkeys(["delete_nodes_if", "delete_org_data_page", "delete_edges_of_nodes", "delete_dangling_edges"], "none"),
+    "write_resolved_values": "none",             # the rv column, outside doc, which the schema judges; ResolvedValuesRow checks its names and types
     **dict.fromkeys(["copy_named_entity_mentions", "delete_dangling_named_entity_mentions", "delete_dangling_named_entity_values", "delete_orphan_named_entities",
                      "clear_orphan_named_entity_marks", "clear_named_entity_persist_retry"], "none"),
     # taxonomy.py: the taxonomy collections have no schema; the hierarchy edge is built from a timestamp; a move carries the stored edge with a provenance key

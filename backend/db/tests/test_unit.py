@@ -1691,8 +1691,8 @@ def test_a_development_downgrade_retries_a_lock_timeout_to_the_deadline(monkeypa
 
 
 def test_the_link_keys_downgrade_drops_every_function_and_index_its_upgrade_adds(monkeypatch):
-    path = Path(__file__).resolve().parents[1] / "versions" / "graph" / "0049_link_keys.py"
-    spec = importlib.util.spec_from_file_location("link_keys_0049", path)
+    path = Path(__file__).resolve().parents[1] / "versions" / "graph" / "0050_link_keys.py"
+    spec = importlib.util.spec_from_file_location("link_keys_0050", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     ran: list[str] = []

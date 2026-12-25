@@ -258,6 +258,8 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "record_change_index_online": (Rule.WRITE, "reads an index state; reads no record"),
     "get_records_updated_since": (Rule.LIVE, "the projection sweep's change seek: live records of one connector and org"),
     "get_records_needing_projection": (Rule.LIVE, "the projection sweep's walk: live records of one connector and org"),
+    "get_records_changed_since": (Rule.ALL, "the record index's change feed: a record that went to the trash is a change, which the index writes as a not-live tombstone"),
+    "get_connector_record_keys": (Rule.ALL, "the record index's full pass: every record of the connector by key, trashed ones too, so the index can tombstone them"),
     "set_record_properties": (Rule.WRITE, "writes projected values onto a record the caller read live; on a trashed one they are inert"),
     "compare_and_set_record_fields": (Rule.WRITE, "writes only records still on the given contentRev"),
     "stage_states_delete_for_virtual_records": (
