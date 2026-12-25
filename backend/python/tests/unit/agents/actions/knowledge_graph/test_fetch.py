@@ -578,3 +578,60 @@ class TestFetchTraceForTheOptInFrame:
         ctx = await self._fetch()
 
         assert "fetch_render_outcomes" not in ctx.tool_state
+
+
+def _text_record(rid: str, title: str) -> dict[str, Any]:
+    return {
+        "id": rid,
+        "virtual_record_id": f"vr-{rid}",
+        "record_name": title,
+        "frontend_url": "https://app.example",
+        "block_containers": {
+            "blocks": [{"index": 0, "type": "text", "parent_index": None, "data": f"{title} body"}],
+            "block_groups": [],
+        },
+    }
+
+
+class TestAReadJoinsTheShownRecords:
+    """`tool_records` holds the records the run showed the model; a read shows a record's own text, as a search does."""
+
+    @pytest.mark.asyncio
+    async def test_a_read_record_is_held_as_a_content_row_beside_the_listing_row(self) -> None:
+        from app.utils.chat_helpers import CitationRefMapper
+        from app.utils.citations import LISTED_FACTS_KEY
+
+        listing_row = {"id": "rec-1", "virtual_record_id": "vr-rec-1", "record_name": "Plan", LISTED_FACTS_KEY: "listed"}
+        record = _text_record("rec-1", "Plan")
+        ctx = _make_context(tool_state={"tool_records": [listing_row]})
+        with patch(
+            "app.utils.fetch_full_record.create_fetch_full_record_tool",
+            return_value=_fake_tool_returning([record]),
+        ):
+            output, _ = await execute_fetch_record(
+                context=ctx, virtual_records={"vr-rec-1": record},
+                citation_ref_mapper=CitationRefMapper(), record_ids=["rec-1"],
+            )
+
+        assert output.success is True
+        assert ctx.tool_state["tool_records"] == [listing_row, record]
+
+    @pytest.mark.asyncio
+    async def test_a_read_that_found_nothing_adds_no_row(self) -> None:
+        from app.utils.chat_helpers import CitationRefMapper
+
+        tool = MagicMock()
+        tool.coroutine = AsyncMock(return_value={"ok": False, "not_available_ids": ["rec-1"], "error": "x"})
+        ctx = _make_context(tool_state={"tool_records": []})
+        with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=tool):
+            await execute_fetch_record(
+                context=ctx, virtual_records={}, citation_ref_mapper=CitationRefMapper(), record_ids=["rec-1"],
+            )
+
+        assert ctx.tool_state["tool_records"] == []
+
+    def test_a_record_left_unread_or_cut_away_whole_is_not_shown(self) -> None:
+        from app.agents.actions.knowledge_graph.ops.fetch import records_shown
+
+        a, b, c, d = (_text_record(r, r) for r in ("a", "b", "c", "d"))
+        assert records_shown([a, b, c, d], unread={"b"}, kept_text={"c": "", "d": "part of d"}) == [a, d]

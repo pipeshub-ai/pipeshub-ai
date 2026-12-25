@@ -66,6 +66,9 @@ own tool-result cap equal to that size, so it is never cut in the middle.
   (`start_block` > 0). A first read ignores it: models that send it on every
   call would otherwise turn one read into several.
 - 5,000 blocks per record bounds the walk; it is a safety limit, not a size.
+- Each record the read showed joins `tool_records` as the record itself, as a
+  search's records do; a record named unread for room is not added. A record
+  reached through a listing was otherwise held there only as the listing's row.
 
 `FETCH_SIZE_BY_CHARS=false` turns this off: each result then stays under the
 shared 64,000-character cap (58,000 for the records) and the server's default
