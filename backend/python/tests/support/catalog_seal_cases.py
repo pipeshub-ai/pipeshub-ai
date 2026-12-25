@@ -478,6 +478,26 @@ async def an_unsealed_pointer_an_older_build_left_is_sealed_by_an_unchanged_save
     assert now["gen"] == pointer["gen"] and "closing" not in now
 
 
+async def a_rolled_back_scope_leaves_the_other_scopes_readable_by_scope(config: Any, org: str) -> None:  # noqa: ANN401
+    """``load_by_scope`` names the rolled-back scope and still answers every other one, a v1-only scope with no pointer
+    included; ``load`` still refuses the whole org."""
+    store = GenerationalCatalogStore(config)
+    other, legacy = "j-2", "j-3"
+    await store.save_scope(org, SCOPE, defs("a"))
+    await store.save_scope(org, other, [AttributeDefinition(key=f"{other}/b", label="B", type=AttributeType.NUMBER,
+                                                            connector_name="JIRA", connector_id=other)])
+    await v1_build(config).save_scope(org, legacy, [frozen.AttributeDefinition(
+        key=f"{legacy}/c", label="C", type=frozen.AttributeType.KEYWORD, connector_name="JIRA", connector_id=legacy)])
+    await v1_build(config).save_scope(org, SCOPE, frozen_defs("x"))
+
+    scoped = await GenerationalCatalogStore(config).load_by_scope(org)
+    assert set(scoped.unreadable) == {SCOPE} and isinstance(scoped.unreadable[SCOPE], CatalogRolledBack)
+    assert {scope: [d.key for d in found] for scope, found in scoped.scopes.items()} == {
+        other: [f"{other}/b"], legacy: [f"{legacy}/c"]}
+    with pytest.raises(CatalogRolledBack):
+        await GenerationalCatalogStore(config).load(org)
+
+
 
 async def _rolled_back_then_healed(config: Any, org: str, before: dict[str, int]) -> None:  # noqa: ANN401
     """The scope reads as rolled back; the next save logs the v1 write, publishes with every key's epoch above
@@ -665,6 +685,8 @@ CASES: dict[str, Callable[..., Awaitable[None]]] = {
     "a_v1_scope_with_no_pointer_loads_and_its_first_save_seals_it":
         a_v1_scope_with_no_pointer_loads_and_its_first_save_seals_it,
     "an_unsealed_pointer_an_older_build_left_is_sealed": an_unsealed_pointer_an_older_build_left_is_sealed_by_an_unchanged_save,
+    "a_rolled_back_scope_leaves_the_other_scopes_readable_by_scope":
+        a_rolled_back_scope_leaves_the_other_scopes_readable_by_scope,
     "a_stale_sealer_cannot_put_back_a_seal_a_v1_save_deleted": a_stale_sealer_cannot_put_back_a_seal_a_v1_save_deleted,
     "a_v1_save_between_a_sealers_read_and_its_mark_is_detected":
         a_v1_save_between_a_sealers_read_and_its_mark_is_detected,

@@ -63,7 +63,7 @@ from app.modules.attributes.rows import (
     definition_from_row,
     definition_to_row,
 )
-from app.modules.record_index.catalog import definitions_from_rows
+from app.modules.record_index.catalog import ScopedDefinitions, definitions_from_rows
 from app.modules.record_index.stores import (
     CATALOG_PAGE_MAX_STORED_BYTES as CATALOG_PAGE_MAX_STORED_BYTES,
 )
@@ -274,14 +274,28 @@ class GenerationalCatalogStore:
     async def load(self, org_id: str) -> list[AttributeDefinition]:
         """Every scope of the org. A store failure or an unreadable page raises: a scope read as empty would answer
         "no such attribute" for a source whose attributes exist."""
+        scoped = await self.load_by_scope(org_id)
+        if scoped.unreadable:
+            raise scoped.unreadable[min(scoped.unreadable)]
+        return scoped.definitions()
+
+    async def load_by_scope(self, org_id: str) -> ScopedDefinitions:
+        """Every scope of the org, each read on its own, so a scope that cannot be read (``CatalogUnreadable``, a
+        rollback among them) is named in ``unreadable`` and the others still answer. Any other failure, a listing or a
+        read the store did not serve, raises: an outage is not an unreadable scope."""
         listed = await self._config.list_keys_in_directory(f"{V2_ROOT}/{org_id}/")
         v2_scopes = sorted({_unslug(k[len(V2_ROOT) + len(org_id) + 2:].split("/", 1)[0])
                             for k in listed if k.endswith("/" + _POINTER)})
-        out: list[AttributeDefinition] = []
+        scopes: dict[str, tuple[AttributeDefinition, ...]] = {}
+        unreadable: dict[str, Exception] = {}
         for scope in v2_scopes:
-            out.extend(await self.load_scope(org_id, scope))
-        out.extend(await self._load_v1(org_id, skip=set(v2_scopes)))
-        return out
+            try:
+                scopes[scope] = await self.load_scope(org_id, scope)
+            except CatalogUnreadable as exc:
+                unreadable[scope] = exc
+        for scope, defs in (await self._load_v1(org_id, skip=set(v2_scopes))).items():
+            scopes[scope] = tuple(defs)
+        return ScopedDefinitions(scopes, unreadable)
 
     async def load_scopes(self, org_id: str, scopes: Sequence[str]) -> list[AttributeDefinition]:
         """``scopes`` only, each from its generation or, for a scope with no pointer, from v1: what ``load`` answers for
@@ -347,13 +361,15 @@ class GenerationalCatalogStore:
             out.extend(definitions_from_rows(await self._config.get_config(key, use_cache=False, raise_on_error=True)))
         return out
 
-    async def _load_v1(self, org_id: str, *, skip: set[str]) -> list[AttributeDefinition]:
-        out: list[AttributeDefinition] = []
+    async def _load_v1(self, org_id: str, *, skip: set[str]) -> dict[str, list[AttributeDefinition]]:
+        out: dict[str, list[AttributeDefinition]] = {}
         prefix = f"{V1_ROOT}/{org_id}/"
         for key in await self._config.list_keys_in_directory(prefix):
-            if _unslug(key[len(prefix):].split("/", 1)[0]) in skip:
+            scope = _unslug(key[len(prefix):].split("/", 1)[0])
+            if scope in skip:
                 continue
-            out.extend(definitions_from_rows(await self._config.get_config(key, use_cache=False, raise_on_error=True)))
+            rows = await self._config.get_config(key, use_cache=False, raise_on_error=True)
+            out.setdefault(scope, []).extend(definitions_from_rows(rows))
         return out
 
     # ---- writes ------------------------------------------------------------------------------------------------

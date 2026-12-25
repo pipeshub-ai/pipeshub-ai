@@ -19,7 +19,10 @@ from app.modules.record_index.catalog import (
 )
 from app.modules.record_index.stores import CATALOG_ROOT, StoreWriteFailed
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
+from tests.support.catalog_seal_cases import v1_build
 from tests.support.config_double import bridge_cas_class
+from tests.support.embedding_config import config_service
+from tests.unit.modules.attributes.fixtures import v1_store_c2c731c5 as frozen
 
 
 class _Config:
@@ -226,3 +229,33 @@ def test_a_misspelt_name_is_matched_off_the_event_loop(monkeypatch: pytest.Monke
     lines = asyncio.run(lookup.describe_attributes(_config(), "org", ["jira-1"], ["Story pionts"], {}))
     assert on_loop == [False]
     assert any("Closest attributes" in line for line in lines)
+
+
+def test_one_unreadable_scope_leaves_the_other_sources_attributes_found_and_says_which_source_was_not_read() -> None:
+    config = config_service()
+
+    async def lines_for(readable: list[str]) -> list[str]:
+        lookup._caches.clear()
+        return await lookup.describe_attributes(config, "org", readable, ["story points", "sprint"],
+                                                {"jira-1": "Jira EU", "jira-2": "Jira US"})
+
+    async def run() -> None:
+        store = GenerationalCatalogStore(config)
+        await store.save_scope("org", "jira-1", [_defn("jira-1", "c1", "Story points")])
+        await store.save_scope("org", "jira-2", [_defn("jira-2", "c2", "Sprint")])
+        # The oldest v1-only build saves jira-2 after v2 sealed it: that scope reads as rolled back.
+        await v1_build(config).save_scope("org", "jira-2", [frozen.AttributeDefinition(
+            key="jira-2/c3", label="Old", type=frozen.AttributeType.KEYWORD, connector_name="JIRA", connector_id="jira-2")])
+
+        lines = await lines_for(["jira-1", "jira-2"])
+        assert lookup.LOOKUP_UNAVAILABLE not in lines
+        assert "- Story points (number, from Jira EU; key jira-1/c1)" in lines
+        assert "Attributes of Jira US could not be read; a name not found here may still be one of them." in lines
+        assert 'No attribute named like "sprint" in the sources that could be read.' in lines
+        assert not [line for line in lines if "in the sources you can open" in line]
+
+        lines = await lines_for(["jira-1"])
+        assert not [line for line in lines if "could not be read" in line], "a source the asker cannot read is not named"
+        assert 'No attribute named like "sprint" in the sources you can open.' in lines
+
+    asyncio.run(run())
