@@ -3,6 +3,7 @@ import pytest
 
 from .conftest import run_migrate
 from .test_integration import connect
+from .test_online_columns import KG_HEAD
 
 
 def test_downgrading_the_writers_leaves_a_clean_catalog_and_an_upgrade_brings_them_back(db):
@@ -920,4 +921,4 @@ def test_the_default_order_depth_index_is_built_online_the_name_one_retired_afte
     assert "index kg.records_depth_updated: built in" in r.stdout and "index kg.records_depth_name: dropped (retired by a revision)" in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert _indexes(c) == (False, True)
-        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 38
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == KG_HEAD
