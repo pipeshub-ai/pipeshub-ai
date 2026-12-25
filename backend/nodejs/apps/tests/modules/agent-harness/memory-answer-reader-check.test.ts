@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect } from 'chai';
 import { InMemoryRecordReadAccess } from '../../../src/modules/agent-harness/adapters/in-memory-record-access';
 import { HarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
@@ -17,6 +19,10 @@ import {
   withMemories,
 } from '../../../src/modules/agent-harness/domain/turn-labels';
 import { MemoryHolderFixture } from './support/memory-holders';
+
+const VECTOR = JSON.parse(
+  readFileSync(join(__dirname, '../../../../../../contracts/harness/vectors/looked-up-memories.json'), 'utf8'),
+) as { written: { entry: object }; read: Array<{ entry: object; memory: string | null }> };
 
 type Line = [level: string, message: string, meta: Record<string, unknown>];
 
@@ -47,6 +53,13 @@ describe('agent-harness: the reader check of memory-derived answers (ADR-MEM-06 
         event('x.pipeshub.memory.recalled', { entries: [{ memoryId: 'm-other' }] }, 'run-2'),
       ];
       expect(memoryHolders(events, 'run-1')).to.deep.equal(['m-found', 'm-pin', 'm-shown']);
+    });
+
+    it('reads a looked-up memory as the shared vector names it', () => {
+      for (const { entry, memory } of VECTOR.read) {
+        const events = [event('x.pipeshub.citations.recorded', { skillLabels: [entry] })];
+        expect(memoryHolders(events, 'run-1'), JSON.stringify(entry)).to.deep.equal(memory === null ? [] : [memory]);
+      }
     });
 
     it('adds them to the own-work label without touching its sources or integrity; unknown stays unknown', () => {
@@ -113,6 +126,17 @@ describe('agent-harness: the reader check of memory-derived answers (ADR-MEM-06 
         { id: 'run-plain', label: holding([], 'r-open') },
       ]);
       expect([...passed].sort()).to.deep.equal(['run-here', 'run-plain']);
+    });
+
+    it('an answer whose run looked the memory up is closed to them too; the one who asked still sees it', async () => {
+      const looked = [
+        event('x.pipeshub.citations.recorded', { callId: 'c1', skillLabels: [{ ...VECTOR.written.entry, skill: 'memory:m-private' }] }),
+        event('x.pipeshub.answer.finalized', { label: { complete: true, sources: [] } }),
+      ];
+      const turns = [{ id: 'run-1', label: runLabel(looked, 'run-1') }];
+      expect([...(await service().passingAnswers(bob, turns))]).to.deep.equal([]);
+      const alice = { ...bob, authorization: 'Bearer alice', userId: 'alice' };
+      expect([...(await service().passingAnswers(alice, turns))]).to.deep.equal(['run-1']);
     });
 
     it('passes once the reader may open the conversation the memory was learned in, and again stubs when they may not', async () => {

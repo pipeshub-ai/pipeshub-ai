@@ -6,6 +6,9 @@ skill reads use, so what was learned from a record stays that record's to see.
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,9 +16,15 @@ import pytest
 
 from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
 from app.harness.assembly.assembler import _RunMemory, recall_memories_tool
-from app.harness.citations import CitationJournal
-from app.harness.labels import citation_provenance, citation_sources, tool_kind
+from app.harness.citations import CitationJournal, citations_event
+from app.harness.labels import (
+    _gave_memory,
+    citation_provenance,
+    citation_sources,
+    tool_kind,
+)
 from app.harness.presentation import PipesHubPresenter
+from harness_core.logs import HarnessLog
 from harness_core.memories import (
     MEMORY_LABEL_PREFIX,
     RECALL_MEMORIES_TOOL,
@@ -27,6 +36,7 @@ from harness_core.memories.types import RecalledMemory
 from harness_core.provenance.rules import NO_CONTENT_RULE
 from harness_core.tools.registry import ToolRegistry
 
+VECTOR = Path(__file__).resolve().parents[5] / "contracts" / "harness" / "vectors" / "looked-up-memories.json"
 RECORD_LABEL: dict[str, Any] = {"complete": True, "sources": [{"kind": "indexed", "recordId": "r1"}]}
 ROLE = RecalledMemory("mem-role", "user", "fact", "Is the CTO of PipesHub.", RECORD_LABEL)
 TOWN = RecalledMemory("mem-town", "user", "fact", "Lives in Pune.", {"complete": True, "sources": []})
@@ -65,6 +75,17 @@ async def test_mem03_a_found_memorys_label_is_journaled_beside_what_else_the_cal
     }
     named = citation_sources(event.data)
     assert named.complete and {s.record_id for s in named.sources} == {"r1", "r9"}
+
+
+async def test_mem03_a_found_memory_is_named_as_the_shared_vector_says_and_every_named_one_is_read() -> None:
+    vector = json.loads(VECTOR.read_text(encoding="utf-8"))
+    written = vector["written"]
+    tool, labels = _tool(InMemoryMemorySource(findable=[replace(ROLE, memory_id=written["memoryId"], label=written["entry"]["label"])]))
+    assert (await tool.execute(query="CTO")).success
+    assert labels == [written["entry"]]
+    assert citations_event({"skillLabels": labels}, log=HarnessLog.named("tests.mem03")).data == {"skillLabels": labels}
+    for row in vector["read"]:
+        assert _gave_memory([row["entry"]], looked_up=True) is (row["memory"] is not None), row
 
 
 async def test_mem03_nothing_found_says_so_and_notes_nothing() -> None:
