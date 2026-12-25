@@ -26,6 +26,8 @@ PRESETS = sorted(p.name for p in CHART.glob("values-*.yaml"))
 PODS = (("ci-pipeshub-ai", "pipeshub-ai"), ("ci-pipeshub-ai-parsing", "parsing"))
 # The parsing pod renders the app's environment too.
 PARSING = ("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log")
+BROKER = ("--set", "config.sandboxMode=broker", "--set", "sandbox.dind.enabled=true")
+BROKER_POD = ("ci-pipeshub-ai-sandbox-broker", "sandbox-broker")
 
 
 def helm(*args: str, chart: Path = CHART) -> str:
@@ -58,6 +60,20 @@ class ExplicitStoresTest(unittest.TestCase):
                 with self.subTest(preset=preset, pod=pod[1]):
                     env, _, _ = pod_env(rendered, pod)
                     self.assertEqual([n for n in STATED if not env.get(n)], [])
+
+    def test_every_pod_that_reads_the_key_value_store_states_where_it_is(self) -> None:
+        # The sandbox broker reads the same store as the app: under another default it would not find the app's keys.
+        readers = {}
+        for document in yaml.safe_load_all(helm(*PARSING, *BROKER)):
+            if not document or document["kind"] not in ("Deployment", "StatefulSet", "Job"):
+                continue
+            for spec in document["spec"]["template"]["spec"]["containers"]:
+                if any(e["name"] == "KV_STORE_TYPE" for e in spec.get("env", [])):
+                    readers[(document["metadata"]["name"], spec["name"])] = spec
+        self.assertIn(BROKER_POD, list(readers))
+        for pod, spec in readers.items():
+            with self.subTest(pod=pod):
+                self.assertIn({"configMapRef": {"name": STORE_DEFAULTS}}, spec.get("envFrom", []))
 
     def test_the_stated_stores_are_the_ones_a_release_gets_today(self) -> None:
         env, counts, _ = pod_env(helm(), PODS[0])
@@ -102,14 +118,14 @@ class ExplicitStoresTest(unittest.TestCase):
         # Pods do not restart for a changed ConfigMap by themselves; they would move one at a time, as they happen to.
         def checksums(rendered: str) -> list[str | None]:
             return [workload(rendered, name)["spec"]["template"]["metadata"].get("annotations", {})
-                    .get("checksum/store-defaults") for name, _ in PODS]
+                    .get("checksum/store-defaults") for name, _ in (*PODS, BROKER_POD)]
 
         with tempfile.TemporaryDirectory() as tmp:
             chart = Path(tmp) / "chart"
             shutil.copytree(CHART, chart)
             template = chart / "templates" / "store-defaults.yaml"
             template.write_text(template.read_text(encoding="utf-8").replace('"qdrant"', '"other"'), encoding="utf-8")
-            after = checksums(helm(*PARSING, chart=chart))
-        before = checksums(helm(*PARSING))
+            after = checksums(helm(*PARSING, *BROKER, chart=chart))
+        before = checksums(helm(*PARSING, *BROKER))
         self.assertTrue(all(before), before)
         self.assertTrue(all(a != b for a, b in zip(before, after)), (before, after))

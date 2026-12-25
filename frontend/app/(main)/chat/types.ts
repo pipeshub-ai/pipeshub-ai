@@ -14,6 +14,7 @@ import type {
   RuleLayer,
 } from '@/lib/contracts/harness/generated/core/enums';
 import type { ChatStreamErrorInfo } from './stream-error';
+import { openSources } from './utils/tree-selection';
 import type { TurnGatesRequest } from './run-gates';
 import type { ResolvedRunConfig } from '@/lib/contracts/control-plane/generated/resolved-run-config';
 import type { RepoActivity } from './repository-steps';
@@ -406,6 +407,8 @@ export interface AppliedFilterNode {
   mimeType?: string;
   /** Named in the question with @. Absent on messages saved before this was kept. */
   mentioned?: boolean;
+  /** Named with @ and also part of the chat's own selection, which a reopened chat goes on with. */
+  picked?: boolean;
   /**
    * A project's source the person can't open (the server checked): its name is empty, and it is never shown.
    * An empty name without this flag means the check could not answer.
@@ -441,8 +444,9 @@ export interface AppliedPeopleClause {
   labels: string[];
 }
 
-/** Shallow copy for stream/search payloads (keeps a stable object shape for callers). */
-export function buildAssistantApiFilters(filters: ChatKnowledgeFilters): ChatKnowledgeFilters {
+/** Shallow copy for stream/search payloads (keeps a stable object shape for callers), of what can be searched. */
+export function buildAssistantApiFilters(selection: ChatKnowledgeFilters): ChatKnowledgeFilters {
+  const filters = openSources(selection);
   return {
     apps: [...(filters.apps ?? [])],
     kb: [...(filters.kb ?? [])],

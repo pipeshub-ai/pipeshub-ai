@@ -99,8 +99,6 @@ services:
       - PIPESHUB_STORES_CHANGE=${PIPESHUB_STORES_CHANGE:-}
       # Stores are named so that a new default in the application never moves this stack.
       - DOC_STORE=mongo
-      # Set only when .env sets it. Unset, the app uses postgres if the key-value store and broker both are, else standalone
-      - REDIS_MODE
 
       # Graph Database config
       - DATA_STORE=neo4j
