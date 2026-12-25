@@ -15,10 +15,16 @@ import pytest
 from app.core.org_context import bound_org_id, current_or_system
 from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 from app.modules.attributes import coverage as coverage_module
-from app.modules.attributes.catalog_store import V1_ROOT, GenerationalCatalogStore
+from app.modules.attributes.catalog_store import (
+    V1_ROOT,
+    CatalogRolledBack,
+    CatalogUnreadable,
+    GenerationalCatalogStore,
+)
 from app.modules.attributes.coverage import BUILDING, INDEXED, STALE, CoverageStore
 from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.record_index import projector as projector_module
+from app.modules.record_index.catalog import ScopedDefinitions
 from app.modules.record_index.memory_writer import InMemoryIndexWriter
 from app.modules.record_index.projector import (
     FEED_OVERLAP_MS,
@@ -38,10 +44,13 @@ from app.services.vector_db.record_index import (
     WriterCapabilities,
     fence_of,
 )
+from tests.support.catalog_seal_cases import v1_build
+from tests.support.embedding_config import config_service
 from tests.support.eventually import until
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.log_capture import logged_line
 from tests.support.projection_graph import ProjectionGraph
+from tests.unit.modules.attributes.fixtures import v1_store_c2c731c5 as frozen
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -69,9 +78,12 @@ class Catalog:
         self.definitions = list(definitions)
         self.loads = 0
 
-    async def load(self, org_id: str) -> list[AttributeDefinition]:
+    async def load_by_scope(self, org_id: str) -> ScopedDefinitions:
         self.loads += 1
-        return list(self.definitions)
+        scopes: dict[str, tuple[AttributeDefinition, ...]] = {}
+        for d in self.definitions:
+            scopes[d.connector_id] = (*scopes.get(d.connector_id, ()), d)
+        return ScopedDefinitions(scopes)
 
     async def load_scopes(self, org_id: str, scopes: Sequence[str]) -> list[AttributeDefinition]:
         self.loads += 1
@@ -1419,3 +1431,161 @@ async def test_each_connectors_tombstones_check_the_org_first() -> None:
         await projector.run_deletions(ORG)
     docs = await _docs(writer, "a1", "b1")
     assert [docs[k]["tombstone"] for k in ("a1", "b1")].count(True) == 1
+
+
+# ---- a catalog scope that cannot be read ----------------------------------------------------------------------------
+
+OTHER = "conn-b"
+
+
+def _scoped_def(scope: str, field_id: str) -> AttributeDefinition:
+    return AttributeDefinition(key=f"{scope}/{field_id}", label=field_id, type=AttributeType.KEYWORD,
+                               connector_name="JIRA", connector_id=scope)
+
+
+async def _catalog_of(config: Any, *scopes: str) -> GenerationalCatalogStore:  # noqa: ANN401
+    """A real catalog over ``config``, each scope saved as v2 with one ``team`` key."""
+    catalog = GenerationalCatalogStore(config)
+    for scope in scopes:
+        await catalog.save_scope(ORG, scope, [_scoped_def(scope, "team")])
+    return catalog
+
+
+async def _roll_back(config: Any, scope: str) -> None:  # noqa: ANN401
+    """The oldest v1-only build saves ``scope`` after v2 sealed it: the scope reads as ``CatalogRolledBack``."""
+    await v1_build(config).save_scope(ORG, scope, [frozen.AttributeDefinition(
+        key=f"{scope}/old", label="Old", type=frozen.AttributeType.KEYWORD, connector_name="JIRA", connector_id=scope)])
+    with pytest.raises(CatalogRolledBack):
+        await GenerationalCatalogStore(config).load_scope(ORG, scope)
+
+
+def _store_rig(catalog: GenerationalCatalogStore, coverage: Coverage | None = None,
+               ) -> tuple[ProjectionGraph, CountingWriter, RecordIndexProjector]:
+    graph, writer = ProjectionGraph(ORG), CountingWriter()
+    projector = RecordIndexProjector(graph, writer, InMemoryProjectorState(), catalog, store=STORE, coverage=coverage,
+                                     clock_ms=lambda: graph.now_ms)
+    return graph, writer, projector
+
+
+async def test_a_rolled_back_scope_of_another_connector_does_not_stop_this_connector(
+        caplog: pytest.LogCaptureFixture) -> None:
+    config = config_service()
+    catalog = await _catalog_of(config, CONN, OTHER)
+    await _roll_back(config, OTHER)
+    graph, writer, projector = _store_rig(catalog)
+    graph.put("r1", CONN, sourceAttributes={f"{CONN}/team": "core"})
+    with caplog.at_level(logging.DEBUG):
+        await projector.run_org(ORG, [CONN, OTHER])
+    assert f"{CONN}/team=core" in (await _docs(writer, "r1"))["r1"]["attr_kw"]
+    line = logged_line(caplog.records, logging.WARNING, "record_index.project.scope_unreadable")
+    assert line.__dict__["connector_id"] == CONN and line.__dict__["unreadable_scopes"] == 1
+    failed = [r for r in caplog.records if r.getMessage() == "record_index.project.failed"]
+    assert [r.__dict__["connector_id"] for r in failed] == [OTHER], "only the connector whose scope it is stops"
+
+
+@pytest.mark.parametrize("scope", [CONN, "*", "@org"])
+async def test_a_rolled_back_own_or_shared_scope_stops_the_connector(scope: str) -> None:
+    config = config_service()
+    catalog = await _catalog_of(config, CONN, OTHER, "*", "@org")
+    await _roll_back(config, scope)
+    graph, writer, projector = _store_rig(catalog)
+    graph.put("r1", CONN, sourceAttributes={f"{CONN}/team": "core"})
+    with pytest.raises(CatalogUnreadable):
+        await projector.run_connector(ORG, CONN)
+    assert writer.written == [] and graph.rv == {}
+
+
+async def test_a_moved_record_projects_without_the_keys_of_an_unreadable_scope_and_is_never_reported_covered_for_them(
+) -> None:
+    config = config_service()
+    catalog = await _catalog_of(config, CONN, OTHER)
+    await _roll_back(config, OTHER)
+    coverage = Coverage()
+    graph, writer, projector = _store_rig(catalog, coverage)
+    # Moved here from the other connector: it still carries that connector's key.
+    graph.put("r1", CONN, sourceAttributes={f"{CONN}/team": "core", f"{OTHER}/team": "infra"})
+    report = await projector.run_connector(ORG, CONN)
+    assert report.finished
+    doc = (await _docs(writer, "r1"))["r1"]
+    assert f"{CONN}/team=core" in doc["attr_kw"] and f"{CONN}/team" in doc["attr_present"]
+    assert not [v for v in (*doc["attr_kw"], *doc["attr_present"], *doc["attr_unknown"]) if v.startswith(f"{OTHER}/")]
+    assert not [v for v in graph.rv["r1"].values() if isinstance(v, list) and any(
+        str(x).startswith(f"{OTHER}/") for x in v)]
+    assert coverage.history, "the first pass held and released this connector's keys"
+    assert not [k for held in coverage.history for k in held if k.startswith(f"{OTHER}/")]
+
+
+@pytest.mark.parametrize("down", [f"/services/attributeCatalog/v2/{ORG}/{OTHER}/", f"{V1_ROOT}/{ORG}/{OTHER}/v2"],
+                         ids=["attribute_keys", "seal"])
+async def test_a_store_failure_on_another_scope_still_fails_the_run(down: str, caplog: pytest.LogCaptureFixture) -> None:
+    """An outage on any key another connector's scope reads, its seal included, is never a scope that cannot be read."""
+    config = config_service()
+    catalog = await _catalog_of(config, CONN, OTHER)
+    real = config.get_config
+
+    async def other_scope_down(key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if key.startswith(down):
+            raise ConnectionError("store down")
+        return await real(key, *args, **kwargs)
+
+    config.get_config = other_scope_down  # type: ignore[method-assign]
+    graph, writer, projector = _store_rig(catalog)
+    graph.put("r1", CONN, sourceAttributes={f"{CONN}/team": "core"})
+    with pytest.raises(ConnectionError):
+        await projector.run_connector(ORG, CONN)
+    with caplog.at_level(logging.DEBUG):
+        await project_all_orgs(projector, org_ids=_async([ORG]), connector_ids=lambda _org: _async([CONN])(),
+                               store=STORE)
+    assert writer.written == [] and graph.rv == {}
+    assert [r for r in caplog.records if r.getMessage() == "record_index.project.failed"]
+
+
+async def _malformed_pointer(config: Any, scope: str) -> None:  # noqa: ANN401
+    key = f"/services/attributeCatalog/v2/{ORG}/{scope}/pointer"
+    assert await config.update_config(key, lambda _current: {"gen": 7})
+
+
+async def _foreign_seal(config: Any, scope: str) -> None:  # noqa: ANN401
+    key = f"{V1_ROOT}/{ORG}/{scope}/v2"
+    await config.delete_config(key)
+    assert await config.create_config_if_absent(key, "not a seal")
+
+
+@pytest.mark.parametrize("spoil", [_roll_back, _malformed_pointer, _foreign_seal],
+                         ids=["rolled_back", "malformed_pointer", "foreign_seal"])
+async def test_stored_content_another_scope_cannot_be_read_by_is_contained(spoil: Any) -> None:  # noqa: ANN401
+    """Content the store served but that cannot be trusted is contained to its scope; only an outage fails the run."""
+    config = config_service()
+    catalog = await _catalog_of(config, CONN, OTHER)
+    await spoil(config, OTHER)
+    with pytest.raises(CatalogUnreadable):
+        await GenerationalCatalogStore(config).load_scope(ORG, OTHER)
+    graph, writer, projector = _store_rig(catalog)
+    graph.put("r1", CONN, sourceAttributes={f"{CONN}/team": "core"})
+    assert (await projector.run_connector(ORG, CONN)).finished
+    assert f"{CONN}/team=core" in (await _docs(writer, "r1"))["r1"]["attr_kw"]
+
+
+def _async(value: Any) -> Any:  # noqa: ANN401
+    async def answer() -> Any:  # noqa: ANN401
+        return value
+    return answer
+
+
+async def test_a_round_reads_each_scope_once() -> None:
+    config = config_service()
+    connectors = [CONN, OTHER, "conn-c"]
+    catalog = await _catalog_of(config, *connectors, "*", "@org")
+    pointers: list[str] = []
+    real = config.get_config
+
+    async def counted(key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if key.startswith("/services/attributeCatalog/v2/") and key.endswith("/pointer"):
+            pointers.append(key)
+        return await real(key, *args, **kwargs)
+
+    config.get_config = counted  # type: ignore[method-assign]
+    graph, _, projector = _store_rig(catalog)
+    await projector.run_org(ORG, connectors)
+    assert sorted(pointers) == sorted(f"/services/attributeCatalog/v2/{ORG}/{slug}/pointer"
+                                      for slug in (*connectors, "any", "@org")), pointers
