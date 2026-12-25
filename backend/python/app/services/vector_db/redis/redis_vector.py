@@ -64,6 +64,8 @@ from app.services.vector_db.const.const import (
     SCOPE_KEYWORD_INDEXES,
 )
 from app.services.vector_db.errors import (
+    EXACT_BUSY,
+    ExactSearchRefused,
     OrgRequired,
     PartialResult,
     VectorsNotFetchable,
@@ -1673,6 +1675,10 @@ class RedisVectorService(IVectorDBService):
         depth = max(limit * 2, 20)
         pair = {"score": lambda p: p[1], "ident": lambda p: p[0]}
         answers = await _all_or_cancel(*(read_leg(fetch, depth, **pair) for fetch in fetches))
+        if req.exact and "dense" in cut:
+            # A cut brute-force leg ranked only part of the admitted points: no exact answer, so none (the lexical leg's cut
+            # leaves the dense order exact and is flagged as for any search).
+            raise ExactSearchRefused(f"exact search on {collection_name} was cut short ({cut['dense']})", reason=EXACT_BUSY)
         await self._confirm_complete_after_read(idx, search_query, filter_query)
         key_score_pairs = rrf([[key for key, _ in answer] for answer in answers], limit, _RRF_CONSTANT)
 
