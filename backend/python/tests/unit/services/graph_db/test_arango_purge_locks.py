@@ -34,6 +34,7 @@ def _provider(error: Exception) -> ArangoHTTPProvider:
     provider = ArangoHTTPProvider(logging.getLogger("purge-locks-test"), MagicMock())
     provider.http_client = MagicMock()
     provider.__dict__["_deletion_log_ready"] = True
+    provider.__dict__["_link_collections_ready"] = True
     provider.http_client.begin_transaction = AsyncMock(side_effect=error)
     provider._get_all_edge_collections = AsyncMock(return_value=["recordRelations", "belongsTo"])
     return provider
@@ -70,6 +71,7 @@ def _purging(monkeypatch: pytest.MonkeyPatch, removes: list[object]) -> ArangoHT
     provider.http_client.commit_transaction = AsyncMock()
     provider.http_client.abort_transaction = AsyncMock()
     provider.http_client.execute_aql = AsyncMock(side_effect=removes)
+    provider._link_hard_delete = AsyncMock()        # its own statement, ahead of the REMOVE these answer
     provider.execute_query = AsyncMock(return_value=[{"record": {"_key": "r1"}, "due": True, "type_target": None}])
     provider._delete_edges_by_node_ids = AsyncMock(return_value=(0, []))
     provider._delete_type_docs_matching_record_keys = AsyncMock()
