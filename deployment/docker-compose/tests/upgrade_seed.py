@@ -23,6 +23,7 @@ Only the standard library is used, so this runs on a bare CI runner.
 from __future__ import annotations
 
 import json
+import os
 import ssl
 import sys
 import time
@@ -138,6 +139,7 @@ def ensure_org(base: str) -> None:
                 "adminFullName": ADMIN_NAME,
                 "password": ORG_PASSWORD,
                 "sendEmail": False,
+                "setupToken": os.environ.get("PIPESHUB_SETUP_TOKEN", ""),
             },
         )
 

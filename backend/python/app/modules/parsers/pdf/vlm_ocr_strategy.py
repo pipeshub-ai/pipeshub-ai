@@ -32,6 +32,8 @@ from app.modules.parsers.pdf.pdf_rasterizer import (
 from app.services.llm_gateway.gateway import get_llm_gateway, provider_key
 from app.services.paid_cache import NotCached, cache_key, paid_cache_for
 from app.services.paid_cache.keys import KIND_OCR_PAGE, sha256_hex
+from app.services.paid_calls.interface import PaidCallFailed, PaidCallsLeaves
+from app.services.paid_calls.tripwire import PaidCallOutsideCore
 from app.utils.aimodels import (
     INDEXING_SDK_RETRIES,
     LLMProvider,
@@ -55,6 +57,8 @@ from app.utils.llm import (
 from app.utils.opik import get_llm_invoke_config
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.config.configuration_service import ConfigurationService
 
 # Every page is one model call, so a longer scan is refused rather than read at any cost.
@@ -85,6 +89,11 @@ class VlmOutputTruncated(DocumentProcessingError):
         super().__init__(message)
         self.partial = partial
         self.usage = usage or {}
+        #: Set when the answer came from the trusted core: whether a larger resend is possible for the model
+        #: (the parsing process cannot know; ``None`` for an answer this process produced itself).
+        self.resend_possible: bool | None = None
+        #: Set with ``resend_possible``: whether core's answer cost a provider request.
+        self.sent: bool = False
 
 
 def _output_usage(response: object) -> dict[str, int]:
@@ -242,6 +251,17 @@ class VLMOCRStrategy(OCRStrategy):
     # always stops the run. Declared on the class too, because tests build strategies with ``__new__``.
     contain_page_refusals = False
 
+    #: Core's page reader, for a record whose paid calls run in the trusted core: ``await remote_pages(image_base64,
+    #: page_number, resend)`` returns ``(markdown, sent)`` or raises ``VlmOutputTruncated`` (with ``resend_possible``
+    #: and ``sent``).
+    #: ``None``: this process reads the page itself (today's route). Declared on the class too, because tests build
+    #: strategies with ``__new__``.
+    remote_pages: "Optional[Callable[[str, int, bool], Awaitable[tuple[str, bool]]]]" = None
+    #: Awaited before each provider call this strategy makes (a cache miss), with the page number. The trusted core
+    #: sets it to count the call against the grant's spend ceiling.
+    provider_call_hook: "Optional[Callable[[int], Awaitable[None]]]" = None
+    _remote_resend = False
+
     # Default DPI for rendering pages (configurable via RENDER_DPI env var)
     RENDER_DPI = int(os.getenv('RENDER_DPI', '200'))
 
@@ -311,7 +331,8 @@ You are a precise document OCR specialist. Convert the provided document image t
 Return ONLY the extracted markdown. No preamble, no explanations, no commentary."""
 
     def __init__(
-        self, logger: logging.Logger, config: "ConfigurationService", *, contain_page_refusals: bool = False
+        self, logger: logging.Logger, config: "ConfigurationService", *, contain_page_refusals: bool = False,
+        remote_pages: "Optional[Callable[[str, int, bool], Awaitable[tuple[str, bool]]]]" = None,
     ) -> None:
         """
         Initialize VLM OCR strategy
@@ -324,6 +345,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         super().__init__(logger)
         self.config = config
         self.contain_page_refusals = contain_page_refusals
+        self.remote_pages = remote_pages
         self.doc = None
         self.llm = None
         self.llm_config = None
@@ -519,6 +541,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
 
     async def _send_page(self, image_base64: str, page_number: int, max_tokens: int | None = None) -> str:
         """One paid model call for a page, noting that it went out unless the provider refused it before sending."""
+        if self.provider_call_hook is not None:
+            await self.provider_call_hook(page_number)
         try:
             markdown = await self._ocr_page_with_model(image_base64, page_number, max_tokens)
         except LLMUnavailableError as error:
@@ -540,6 +564,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         the same key (the page render's hash, the model, the prompt and the call's params), so a page that was
         read once is never paid for again. An empty page is returned but not stored.
         """
+        if self.remote_pages is not None:
+            return await self._remote_markdown(image_base64, page_number, max_tokens)
         llm = self.llm
         key = None if llm is None else cache_key(
             KIND_OCR_PAGE,
@@ -556,6 +582,30 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             return markdown if markdown else NotCached(markdown)
 
         return await paid_cache_for(self.config, self.logger).get_or_compute(key, compute)
+
+    async def _remote_markdown(self, image_base64: str, page_number: int, max_tokens: int | None) -> str:
+        """The page read by the trusted core (the cache, the model and the gateway are its). A cut-off answer comes back
+        as ``VlmOutputTruncated``, so ``read_page`` reads the page another way exactly as for a local call."""
+        assert self.remote_pages is not None
+        try:
+            markdown, sent = await self.remote_pages(image_base64, page_number, max_tokens is not None)
+        except VlmOutputTruncated as cut:
+            self._remote_resend = bool(cut.resend_possible)
+            if cut.sent:
+                self._note_page_sent()
+            raise
+        except LLMUnavailableError as error:
+            if error.sent is not False:
+                self._note_page_sent()
+            raise
+        except PaidCallFailed:
+            # Core's model call failed after it went out, as ``_send_page`` counts any failure of its own call.
+            self._note_page_sent()
+            raise
+        if sent:
+            # Core's provider request counts like this process's own; a page core served from its cache does not.
+            self._note_page_sent()
+        return markdown
 
     async def _ocr_page_with_model(self, image_base64: str, page_number: int, max_tokens: int | None = None) -> str:
         """One paid call: the page image to markdown."""
@@ -650,6 +700,9 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         Only an OpenAI-compatible call carries a per-call cap (``_invoke_kwargs``); other providers would get the same
         answer again. A configured context window bounds it, so the input still fits.
         """
+        if self.remote_pages is not None:
+            # Core knows the model; the cap itself is its choice. Any value stands for "a resend is possible".
+            return self.RETRY_MAX_OUTPUT_TOKENS if self._remote_resend else None
         config = self.llm_config or {}
         if config.get("provider") != LLMProvider.OPENAI_COMPATIBLE.value:
             return None
@@ -782,7 +835,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             try:
                 return await read_page(page, page_number)
             except NonRetryableError as refusal:
-                if not self.contain_page_refusals:
+                if not self.contain_page_refusals or isinstance(refusal, PaidCallsLeaves | PaidCallOutsideCore):
                     raise
                 _without_frames(refusal)
                 refused_pages.append(page_number)
@@ -1025,8 +1078,9 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     f"{max_pages} read with OCR ({MAX_PAGES_ENV})"
                 )
 
-            self.logger.debug("Getting multimodal LLM")
-            self.llm = await self._get_multimodal_llm()
+            if self.remote_pages is None:
+                self.logger.debug("Getting multimodal LLM")
+                self.llm = await self._get_multimodal_llm()
 
             self.logger.debug("Processing document pages")
             self.document_analysis_result = await self._preprocess_document()

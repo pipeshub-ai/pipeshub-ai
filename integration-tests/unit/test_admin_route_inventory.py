@@ -1074,6 +1074,26 @@ def test_the_python_reader_follows_only_this_module_s_functions(tmp_path: Path) 
     }
 
 
+def test_a_check_picked_when_it_is_called_is_followed(tmp_path: Path) -> None:
+    _write(tmp_path, "routes.py", """
+        async def setter_is_admin(request, check=None):
+            return bool(await (check or _check_user_is_admin)(request))
+
+        async def fetch_either(request, load=None):
+            return await (load or load_default)(request)
+
+        @router.post("/picked")
+        async def picked(request):
+            if not await setter_is_admin(request):
+                raise HTTPException(status_code=403)
+
+        @router.get("/no-check")
+        async def no_check(request):
+            return await fetch_either(request)
+    """)
+    assert discover_python_admin_handlers(tmp_path) == {"routes.py::picked": "POST /picked"}
+
+
 def test_the_reader_finds_inline_and_router_wide_admin_checks(tmp_path: Path) -> None:
     source = _write(tmp_path, "sample.routes.ts", """
         export function createSampleRouter(container: Container) {
