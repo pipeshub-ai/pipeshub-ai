@@ -1,5 +1,6 @@
 import type { RunCommand } from '../domain/commands';
 import { HarnessRun } from '../domain/execution';
+import type { SourcesRead } from '../domain/sources-read';
 import type { TurnLabel } from '../domain/turn-labels';
 import type { AccountedConversation } from '../domain/session-import';
 
@@ -44,8 +45,12 @@ export type RunTranscript = (
       stop?: { scope: string; reason: string };
       /** `out_of_memory`: the sandbox's memory limit in MB, which the web app names (R31GVISO-FU-3). */
       memoryLimitMb?: number;
-      /** The run's steering messages, kept with the failure (C-21); absent: none. */
+      /**
+       * The run's steering messages, kept with the failure (C-21), and the answers it gave before them; absent: none.
+       */
       parts?: Array<Record<string, unknown>>;
+      /** What the run's tools read, as on an answer; set when `parts` keeps an answer. Absent: it read no record. */
+      sourcesRead?: SourcesRead;
     }
 ) & {
   /**

@@ -14,6 +14,7 @@ that only shrinks. A new reference anywhere in the closure fails until it moves 
 from __future__ import annotations
 
 import ast
+import functools
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -102,7 +103,7 @@ def closure(entries: tuple[str, ...] = ENTRY_MODULES) -> dict[str, Path]:
         if path is None:
             continue
         seen[module] = path
-        stack.extend(_imports(ast.parse(path.read_text()), module, path.name == "__init__.py"))
+        stack.extend(_facts(path, module)[0])
         parts = module.split(".")
         stack.extend(".".join(parts[:k]) for k in range(1, len(parts)))
     return seen
@@ -188,15 +189,26 @@ class _Scan(ast.NodeVisitor):
             self._note(node.value)         # ``getattr(module, "get_llm_for_role")``
 
 
-def references(source: str, module: str, paid_names: frozenset[str] = PAID_NAMES) -> list[Reference]:
-    tree = ast.parse(source)
+def _references(tree: ast.AST, module: str, paid_names: frozenset[str]) -> list[Reference]:
     scan = _Scan(module, paid_names, _aliases(tree, paid_names))
     scan.visit(tree)
     return scan.found
 
 
+def references(source: str, module: str, paid_names: frozenset[str] = PAID_NAMES) -> list[Reference]:
+    return _references(ast.parse(source), module, paid_names)
+
+
+@functools.cache
+def _facts(path: Path, module: str) -> tuple[frozenset[str], tuple[Reference, ...]]:
+    """What a module imports and its references, from one parse: the closure is about 2,800 modules and 55 MiB, and the
+    closure and the scan of it would otherwise parse each twice. The tree is not kept (tests/support/app_tree.py)."""
+    tree = ast.parse(path.read_text())
+    return frozenset(_imports(tree, module, path.name == "__init__.py")), tuple(_references(tree, module, PAID_NAMES))
+
+
 def scan_closure(entries: tuple[str, ...] = ENTRY_MODULES) -> list[Reference]:
     found: list[Reference] = []
     for module, path in sorted(closure(entries).items()):
-        found.extend(references(path.read_text(), module))
+        found.extend(_facts(path, module)[1])
     return found
