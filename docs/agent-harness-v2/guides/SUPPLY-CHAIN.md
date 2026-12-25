@@ -76,6 +76,10 @@ Dockerfiles, CI and the dev setup install them. It runs in four steps:
 3. It installs `vcs.lock` with `--no-deps`.
 4. It installs the project itself, if `--project` is given.
 
+In GitHub Actions the `runtime` and `dev` sets are installed by uv instead of pip, from the same locks with the same
+`--require-hashes --no-deps`, because uv unpacks wheels in parallel. pip installs uv first, from its hashed entry in
+`tools.lock`. Image builds and local installs use pip. `INSTALL_WITH=pip` or `INSTALL_WITH=uv` chooses by hand.
+
 The script refuses any interpreter other than CPython 3.12.
 
 The legacy code sandbox image installs its own Python packages. Its lock is

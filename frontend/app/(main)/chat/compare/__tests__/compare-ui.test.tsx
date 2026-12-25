@@ -183,6 +183,15 @@ describe('Compare toggle availability', () => {
     expect(available()).toBe(false);
   });
 
+  it.each([{ isTemporaryChat: true }, { openedTemporaryChat: true }])('is not offered in a temporary chat (%o)', (slot) => {
+    setup();
+    const id = useChatStore.getState().createSlot(null);
+    useChatStore.setState({ activeSlotId: id });
+    expect(available()).toBe(true);
+    useChatStore.getState().updateSlot(id, slot);
+    expect(available()).toBe(false);
+  });
+
   it("is offered in the viewer's own chat that nobody else reads", () => {
     setup();
     const id = useChatStore.getState().createSlot('conv-mine');
