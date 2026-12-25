@@ -10,6 +10,7 @@ its own, a file attached to the epic, and a design page the epic links to.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -23,8 +24,9 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
-from app.modules.retrieval.record_query import extensions, policy
+from app.modules.retrieval.record_query import engine, extensions, policy
 from app.modules.retrieval.record_query.engine import QueryNotRunnable, run_record_query
+from app.modules.retrieval.record_query.inside import InsideValue
 from app.modules.retrieval.record_query.membership import (
     ConnectorDeclaration,
     DeclaredMembership,
@@ -33,6 +35,7 @@ from app.modules.retrieval.record_query.membership import (
 )
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_types import MembershipKind
+from tests.support.log_capture import assert_not_logged, assert_text_free
 from tests.unit.modules.retrieval.record_query_conformance.graph import (
     Node,
     WorkGraph,
@@ -70,9 +73,9 @@ def tracker() -> WorkGraph:
 
 
 async def ask(g: WorkGraph, where: list[dict[str, Any]], **query: Any) -> Any:  # noqa: ANN401
-    engine = query.pop("_engine", {})
+    options = query.pop("_engine", {})
     q = RecordQuery.model_validate({"where": where, "limit": 50, **query})
-    result = await run_record_query(g, context("tracker"), q, **engine)
+    result = await run_record_query(g, context("tracker"), q, **options)
     return q, result
 
 
@@ -108,6 +111,163 @@ async def test_parent_in_is_the_same_walk_as_inside_at_depth_one() -> None:
 async def test_parent_in_several_records_counts_the_children_of_each() -> None:
     _, result = await ask(tracker(), [{"field": "parent", "in": ["S1", "S3"]}])
     assert ids(result) == {"T1", "T2", "T3"}
+
+
+async def test_a_story_named_beside_its_epic_is_counted_as_the_epics_child() -> None:
+    both = [{"field": "parent", "in": ["E", "S1"]}]
+    q, result = await ask(tracker(), both)
+    assert ids(result) == {"S1", "S2", "S3", "S4", "S5", "T1", "T2"}
+    assert (result.total, result.approximate) == (7, False)
+    assert "Within Checkout epic, Story one: 7 sub-items found, 1 level down" in render(q, result)
+    # The order the parents are named in changes nothing.
+    _, swapped = await ask(tracker(), [{"field": "parent", "in": ["S1", "E"]}])
+    assert swapped.matched_ids == result.matched_ids
+
+
+async def test_a_record_that_lies_below_itself_is_not_its_own_sub_item() -> None:
+    g = tracker()
+    g.children.append(("T1", "S1"))
+    _, alone = await ask(g, [{"field": "parent", "in": ["S1"]}])
+    assert ids(alone) == {"T1", "T2"}
+    _, deep = await ask(g, [{"inside": {"id": "S1"}}])
+    assert ids(deep) == {"T1", "T2"}
+    _, both = await ask(g, [{"field": "parent", "in": ["S1", "T1"]}])
+    assert ids(both) == {"S1", "T1", "T2"}
+
+
+async def test_a_named_parent_the_asker_cannot_open_is_not_counted_and_opens_nothing() -> None:
+    g = tracker()
+    _, both = await ask(g, [{"field": "parent", "in": ["E", "H"]}])
+    _, epic = await ask(g, [{"field": "parent", "in": ["E"]}])
+    assert (both.total, both.matched_ids, both.notes) == (epic.total, epic.matched_ids, epic.notes)
+    # HT lies below the epic only through the hidden story.
+    _, below = await ask(g, [{"field": "parent", "in": ["E", "HT"]}])
+    assert ids(below) == {"S1", "S2", "S3", "S4", "S5"}
+
+
+async def test_a_walk_from_nested_parents_stopped_at_its_cap_is_approximate() -> None:
+    q, result = await ask(tracker(), [{"field": "parent", "in": ["E", "S1"]}], _engine={"walk_node_cap": 3})
+    assert result.approximate and result.total < 7
+    assert "approximate: the walk stopped at its limit" in render(q, result)
+
+
+# ---------------------------------------------------------------- a root of an app the request leaves out
+
+
+def _two_apps() -> WorkGraph:
+    g = tracker()
+    g.add(Node("O", "Other epic", item_type="EPIC", connector_id="other"))
+    g.add(Node("O1", "Other story", item_type="STORY", connector_id="other"), "O")
+    return g
+
+
+@pytest.mark.parametrize("below", [
+    lambda root: {"inside": {"id": root, "depth": 1}}, lambda root: {"field": "parent", "in": [root]},
+], ids=["inside", "parent"])
+@pytest.mark.parametrize(("in_reach", "apps"), [(("tracker",), None), (("tracker", "other"), ["tracker"])],
+                         ids=["app out of reach", "app filtered out"])
+async def test_a_root_of_an_app_left_out_reads_as_an_id_that_names_nothing(
+    below: Any, in_reach: tuple[str, ...], apps: list[str] | None,  # noqa: ANN401
+) -> None:
+    async def answer(root: str) -> tuple[dict[str, Any], str]:
+        query = RecordQuery.model_validate({"where": [below(root)], "limit": 50})
+        result = await run_record_query(_two_apps(), context(*in_reach), query, apps=apps)
+        return result.model_dump(exclude={"resolved_query"}), render(query, result).replace(root, "ID")
+
+    assert await answer("O") == await answer("no-such-record")
+
+
+async def test_a_left_out_parent_is_not_named_beside_one_that_is_read() -> None:
+    query = RecordQuery.model_validate({"where": [{"field": "parent", "in": ["E", "O"]}], "limit": 50})
+    result = await run_record_query(_two_apps(), context("tracker", "other"), query, apps=["tracker"])
+    assert result.total == 5 and "Other epic" not in render(query, result)
+    # With both apps read, both parents are.
+    both = await run_record_query(_two_apps(), context("tracker", "other"), query)
+    assert both.total == 6 and "Checkout epic, Other epic" in render(query, both)
+
+
+@pytest.mark.parametrize("in_reach", [("tracker", "other"), ("tracker",)], ids=["app filtered out", "app out of reach"])
+async def test_a_left_out_record_on_the_way_is_passed_through_but_not_counted_or_named(in_reach: tuple[str, ...]) -> None:
+    g = WorkGraph()
+    g.add(Node("R", "Root epic"))
+    g.add(Node("M", "Middle story", connector_id="other"), "R")
+    g.add(Node("C", "Child task"), "M")
+    query = RecordQuery.model_validate({"where": [{"inside": {"id": "R"}}], "limit": 50})
+    result = await run_record_query(g, context(*in_reach), query, apps=["tracker"])
+    assert (result.matched_ids, result.total, result.approximate) == ({"C"}, 1, False)
+    text = render(query, result)
+    assert "Within Root epic: 1 sub-item found" in text and "Middle story" not in text
+    # A record the asker cannot open is another matter: it ends the way.
+    g.readable.discard("M")
+    assert (await run_record_query(g, context(*in_reach), query, apps=["tracker"])).total == 0
+
+
+async def test_an_extension_that_names_a_left_out_root_without_reading_it_walks_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Unread:
+        name, model, description = "unread", InsideValue, ""
+
+        async def resolve(self, value: InsideValue, ctx: Any) -> extensions.Resolution:  # noqa: ANN401
+            return extensions.Resolution(walk=extensions.Walk((value.id,), frozenset({"TICKET"})))
+
+        def record_ids(self, value: InsideValue) -> list[str]:
+            return [value.id]
+
+        def with_record_ids(self, value: InsideValue, ids: list[str]) -> InsideValue:
+            return value
+
+        def summary(self, value: Any, resolution: Any, walk: Any) -> str:  # noqa: ANN401
+            return "walked"
+
+    monkeypatch.setattr(edition_config, "record_query_extensions", ("x:UNREAD",))
+    monkeypatch.setattr(extensions, "_load", lambda path: extensions.RecordQueryExtension(conditions=(Unread(),)))
+    extensions.registry.cache_clear()
+    query = RecordQuery.model_validate({"where": [{"unread": {"id": "O"}}]})
+    left_out = await run_record_query(_two_apps(), context("tracker", "other"), query, apps=["tracker"])
+    assert (left_out.total, left_out.notes) == (0, [])
+    assert (await run_record_query(_two_apps(), context("tracker", "other"), query)).notes == ["walked"]
+
+
+def _collection(folder_app: str | None) -> WorkGraph:
+    """A folder of a collection with a file and a sub-folder that holds one more file."""
+    g = tracker()
+    for record, app, parent in (("FOLD", folder_app, None), ("DOC", "kb", "FOLD"), ("SUB", "kb", "FOLD"),
+                                ("DEEP", "kb", "SUB")):
+        g.add(Node(record, f"Name of {record}", record_type="FILE", state=None, connector_id=app), parent)
+    return g
+
+
+@pytest.mark.parametrize(("folder_app", "apps", "want"), [
+    pytest.param("kb", None, 3, id="no filter"),
+    pytest.param("kb", ["kb"], 3, id="filtered to the collection"),
+    pytest.param("kb", ["tracker"], 0, id="filtered to another app"),
+    pytest.param("demo", None, 0, id="demo data off"),
+    pytest.param(None, None, 0, id="no app stored"),
+])
+async def test_a_folder_of_a_collection_counts_only_when_its_app_is_read(
+    folder_app: str | None, apps: list[str] | None, want: int, caplog: pytest.LogCaptureFixture,
+) -> None:
+    query = RecordQuery.model_validate({"where": [{"inside": {"id": "FOLD"}}], "limit": 50})
+    with caplog.at_level(logging.DEBUG, logger=engine.logger.name):
+        result = await run_record_query(_collection(folder_app), context("tracker", "kb"), query, apps=apps)
+    assert (result.total, result.approximate, result.not_exact) == (want, False, [])
+    assert bool(result.notes) is bool(want)
+    # A record the asker can open but whose app is not read is dropped without a word in the answer: the log says which.
+    dropped = [r for r in caplog.records if r.getMessage() == "record_query.record_app_not_read"]
+    assert [(r.levelno, r.record_id, getattr(r, "connector_id", None)) for r in dropped] == (
+        [] if want else [(logging.DEBUG, "FOLD", folder_app)])
+    assert_text_free(caplog.records, "Name of")
+
+
+async def test_a_record_the_asker_cannot_open_is_not_logged_as_left_out_for_its_app(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    g = _collection("demo")
+    g.readable.discard("FOLD")
+    with caplog.at_level(logging.DEBUG, logger=engine.logger.name):
+        await ask(g, [{"inside": {"id": "FOLD"}}])
+    assert_not_logged(caplog.records, "record_app_not_read")
 
 
 async def test_the_answer_through_find_records_states_the_count(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -310,11 +470,38 @@ async def test_linked_to_a_record_with_no_links_but_with_sub_items_points_to_ins
     assert policy.LINKED_ZERO_GUARD.format(record_id="S1", n="2") in result.notes
 
 
+async def test_a_left_out_record_with_sub_items_in_an_app_that_is_read_points_to_nothing() -> None:
+    g = _two_apps()
+    g.add(Node("X", "Child of another app", item_type="STORY"), "O")
+    query = RecordQuery.model_validate({"where": [{"linked_to": {"ids": ["O"]}}], "limit": 50})
+    result = await run_record_query(g, context("tracker", "other"), query, apps=["tracker"])
+    assert (result.total, result.notes) == (0, [])
+    # With its app read, the pointer is there.
+    both = await run_record_query(g, context("tracker", "other"), query)
+    assert policy.LINKED_ZERO_GUARD.format(record_id="O", n="2") in both.notes
+
+
 async def test_inside_a_record_with_no_sub_items_but_with_links_points_to_linked_to() -> None:
     g = tracker()
     g.links.append(("T1", "P", "LINKED_TO"))
     _, result = await ask(g, [{"inside": {"id": "T1"}}])
     assert policy.INSIDE_ZERO_GUARD.format(record_id="T1", n="1") in result.notes
+
+
+async def test_the_pointer_to_links_leaves_out_records_of_an_app_that_is_not_read() -> None:
+    g = _two_apps()
+    g.links += [("T1", "O", "LINKED_TO"), ("T1", "O1", "LINKED_TO")]
+    query = RecordQuery.model_validate({"where": [{"inside": {"id": "T1"}}], "limit": 50})
+
+    async def pointers(*reach: str, apps: list[str] | None = None) -> list[str]:
+        result = await run_record_query(g, context(*reach), query, apps=apps)
+        return [note for note in result.notes if "it links to" in note]
+
+    assert await pointers("tracker", "other") == [policy.INSIDE_ZERO_GUARD.format(record_id="T1", n="2")]
+    assert await pointers("tracker", "other", apps=["tracker"]) == await pointers("tracker") == []
+    g.links.append(("T1", "P", "LINKED_TO"))
+    one = [policy.INSIDE_ZERO_GUARD.format(record_id="T1", n="1")]
+    assert await pointers("tracker", "other", apps=["tracker"]) == await pointers("tracker") == one
 
 
 async def test_zero_guards_count_only_what_the_asker_can_open() -> None:

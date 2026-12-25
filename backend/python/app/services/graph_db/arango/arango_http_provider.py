@@ -27915,9 +27915,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
     # then a breadth-first walk down PARENT_CHILD from the roots and those,
     # each record visited once a start, never entering a record of a type
     # outside @record_types; then every PARENT_CHILD parent of each walked record, so a record
-    # reached from several parents keeps each edge. Shallowest first, so a
-    # walk cut at its cap keeps the records nearest the roots. Bounded by @limit records
-    # and @parents_per_node parents a record.
+    # reached from several parents keeps each edge. Bounded by @limit records and
+    # @parents_per_node parents a record. @limit cuts start by start, not by level, so a walk
+    # from several starts that met it can miss records near the last of them. Two starts may
+    # reach one record, and each reach counts against @limit, so ``cut`` says the bound was
+    # met: records may be missing though fewer than @limit came back.
     @classmethod
     def _walk_query(cls, direction: str) -> str:
         """The walk, its link hop in ``direction`` (checked against a closed set by the fragment)."""
@@ -27945,6 +27947,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     LIMIT @limit
                     RETURN {{id: v._id, key: v._key, connectorId: v.connectorId,
                              depth: s.base + LENGTH(p.edges)}})
+        LET cut = LENGTH(walked) >= @limit OR LENGTH(linked) >= @limit
         FOR n IN APPEND(walked, linked[* RETURN UNSET(CURRENT, "parent")])
             COLLECT id = n.id, key = n.key, connectorId = n.connectorId AGGREGATE depth = MIN(n.depth)
             SORT depth, key
@@ -27952,7 +27955,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 FILTER pe.relationshipType == "{WALK_RELATION}"
                     AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", pv)
                 LIMIT @parents_per_node RETURN pv._key)
-            RETURN {{id: key, connectorId, parents,
+            RETURN {{id: key, connectorId, parents, cut,
                      linkedFrom: linked[* FILTER CURRENT.key == key RETURN CURRENT.parent]}}"""
 
 
@@ -27983,7 +27986,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             if parent in known
         ]
         walk, dropped = bounded_walk(roots, edges, cap)
-        capped = dropped or len(walked - set(roots)) > cap
+        capped = dropped or len(walked - set(roots)) > cap or any(r.get("cut") for r in rows)
         self.logger.debug("record query walk: roots=%d levels<=%d edges=%d records=%d capped=%s", len(roots),
                           walk_levels(pushed), len(walk), len({e.id for e in walk}), capped)
         return walk, capped

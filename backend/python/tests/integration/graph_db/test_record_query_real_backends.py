@@ -1647,6 +1647,33 @@ async def test_the_walk_equals_the_reference_on_every_backend(seeded: Graph, roo
     assert all(isinstance(e, WalkEdge) and e.connector_id in (tracker, desk) for e in found.walk)
 
 
+# A1 lies below R, B1 below A1, and K1 below K0: each also a root of its own here.
+NESTED_ROOTS = [("R", "A1"), ("A1", "R"), ("R", "A1", "B1"), ("A3", "R", "M"), ("K0", "K1", "K3")]
+
+
+@pytest.mark.parametrize("roots", NESTED_ROOTS, ids="-".join)
+async def test_a_walk_from_several_roots_holds_the_edges_of_each_alone_on_every_backend(
+    seeded: Graph, roots: tuple[str, ...],
+) -> None:
+    g = seeded
+    await _seed_walk(g)
+    prefix = f"{g.org}-walk-"
+    for depth in (1, WALK_DEPTH):
+        expected = set().union(*(_expected_edges(root, depth + 1) for root in roots))
+        assert {child for child, _ in expected} & set(roots), "a root lies below another"
+        # Every cap from the smallest: a walk that lacks an edge says it was cut.
+        for cap in (*range(1, 12), 1_000):
+            pushed = Pushdown(walk={"ids": [_walk_id(g, r) for r in roots], "link_relations": [], "depth": depth,
+                                    "record_types": sorted(WALKED_TYPES), "max_nodes": cap})
+            found = await g.graph.get_record_query_candidates(
+                g.org, connector_ids=list(_walk_apps(g)), pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+            )
+            walked = {(e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk}
+            assert walked <= expected, (depth, cap)
+            assert found.walk_capped or walked == expected, (depth, cap)
+        assert found.walk_capped is False, depth
+
+
 class _Reachable:
     """A test condition: the records a walk from a record reaches, an article's links included."""
 
@@ -2184,6 +2211,21 @@ async def test_inside_a_work_record_counts_its_open_sub_items_on_every_backend(s
     assert any(policy.DEPTH_SENTENCE in n for n in deep.notes)
     by_parent = await _ask_walk_world(g, [{"field": "parent", "in": [_walk_id(g, "R")]}])
     assert (_short(g, by_parent), by_parent.total) == ({"A1", "A2"}, 2)
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_parents_named_beside_their_own_children_count_as_each_does_alone_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_walk(g)
+
+    async def below(*parents: str) -> Any:  # noqa: ANN401
+        return await _ask_walk_world(g, [{"field": "parent", "in": [_walk_id(g, p) for p in parents]}])
+
+    both = await below("R", "A1")
+    assert _short(g, both) == _short(g, await below("R")) | _short(g, await below("A1")) == {"A1", "A2", "B1", "M"}
+    assert (both.total, both.approximate) == (4, False)
+    # A3 is hidden: it is not counted, and B2 below it only counts for a parent ann can open.
+    assert _short(g, await below("R", "A3", "B2")) == {"A1", "A2"}
 
 
 @pytest.mark.usefixtures("default_extensions")
