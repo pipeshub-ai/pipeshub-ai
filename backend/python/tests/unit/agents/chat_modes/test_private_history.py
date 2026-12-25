@@ -255,6 +255,8 @@ class TestOnlyCitationsChange:
         page = "https://app.test/record/r-1/preview"
         assert replayable_answer(f"Fact [1 2]({page}).") == "Fact."
         assert replayable_answer(f"They sold [10 000]({page}) units.") == "They sold 10 000 units."
+        hours = "Support is open [24 7](https://acme.example/support)."
+        assert replayable_answer(hours) == hours
 
     def test_a_badge_numbered_over_99_goes_and_a_figure_stays(self) -> None:
         for page in ("https://example.com/page", "https://app.test/record/r-1/preview"):

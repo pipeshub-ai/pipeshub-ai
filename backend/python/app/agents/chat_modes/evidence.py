@@ -278,7 +278,7 @@ def accepted_turn_citations(
             return space + keep(f"{bang}[{words}]({target})")
         removed += 1
         removed_refs += _ids_in(match.group(0))
-        dropped = _only_cites(words, (ref_number(target),))
+        dropped = _only_cites(words, target)
         return "" if dropped else space + words
 
     def bracket(match: re.Match[str]) -> str:
@@ -369,10 +369,13 @@ def _inline_code(text: str, start: int, end: int) -> list[tuple[int, int]]:
     return spans
 
 
-def _only_cites(words: str, own_numbers: Collection[str]) -> bool:
-    """Whether a link's words only name its source: a label, a number, or several short numbers ("1 2")."""
+def _only_cites(words: str, target: str, badges: Collection[str] = ()) -> bool:
+    """Whether a link's words only name its source: a label, a number, or several short numbers ("1 2") on a citation's
+    link. On any other link such a list is the answer's own ("open 24 7")."""
     words = words.strip(_AROUND_A_NUMBER)
-    return is_citation_label(words, own_numbers) or _NUMBER_LIST_RE.fullmatch(words) is not None
+    if is_citation_label(words, (ref_number(target), *badges)):
+        return True
+    return _NUMBER_LIST_RE.fullmatch(words) is not None and _RECORD_LINK_RE.search(target) is not None
 
 
 def _badge_numbers(text: str) -> frozenset[str]:
@@ -396,7 +399,7 @@ def _citation_edits(prose: str, offset: int, badges: frozenset[str] = frozenset(
     for m in _LINK_RE.finditer(prose):
         _space, bang, words, target = m.groups()
         target = target[1:-1].strip() if target.startswith("<") else target
-        label = _only_cites(words, (ref_number(target), *badges))
+        label = _only_cites(words, target, badges)
         if bang or not (label or _RECORD_LINK_RE.search(target)):
             continue
         found.append((m.start(2), m.end(), "" if label else words))
