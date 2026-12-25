@@ -73,7 +73,10 @@ async def seed(provider: Any, writers: int, records_each: int, *, app_document: 
     try:
         await _seed(provider, w, app_document=app_document)
     except BaseException:
-        await remove(provider, w)
+        try:
+            await remove(provider, w)
+        except Exception:      # the caller needs the seeding's own failure, not this one
+            logging.getLogger("grant-writers").warning("grant_writers.world_left_behind", exc_info=True)
         raise
     return w
 

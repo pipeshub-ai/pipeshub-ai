@@ -618,7 +618,8 @@ _LOCK_NODES_AQL = """
                               LET app = t == null ? null : (g.c == "apps" ? t._key : t.connectorId)
                               LET own_app = app != null AND DOCUMENT(CONCAT("apps/", app)) != null
                               RETURN {c: g.c, k: g.k, connectorId: own_app ? app : null, orgId: own_app ? null : (t == null ? @lock_org : t.orgId)})"""
-# A grant is never written unlocked: a node none of whose lock documents exists fails the statement (``GraphWriteError``).
+# A grant is never added or changed unlocked: a node none of whose lock documents exists fails the statement (``GraphWriteError``). A write
+# that only removes grants takes the locks that exist (``_grant_write``).
 _NO_LOCK = "grant lock: no lock document exists for a node a grant is written into"
 _LOCK_CHECK_AQL = f"""
             LET lock_missing = (FOR t IN lock_nodes FILTER t.connectorId == null
@@ -653,11 +654,15 @@ _F = TypeVar("_F")
 
 def _grant_write(applies: Callable[[Mapping[str, Any]], bool],
                  find: Callable[[ArangoHTTPProvider, Mapping[str, Any], str], Awaitable[Sequence[tuple[str, str]]]],
-                 *, writes: Sequence[str] = (_PERM,)) -> Callable[[_F], _F]:
+                 *, writes: Sequence[str] = (_PERM,), only_removes: bool = False) -> Callable[[_F], _F]:
     """A provider method that writes grants (``applies`` to its arguments) holds the grant locks (``_app_lock_aql``) of the nodes ``find``
     names before it runs, in the caller's transaction or, with none, in one of its own (``_in_grant_transaction``, which declares
     ``writes``). Every write of a grant does so (an add, a replace, a revoke, one node or many): writers of one app's grants take turns, and
-    their grants come out as some serial order of them."""
+    their grants come out as some serial order of them.
+
+    ``only_removes``: the method never adds or changes a grant, so a node none of whose lock documents exists does not stop it. Access must
+    stay revocable (one orphaned node would otherwise keep every other grant of a deleted account too), and no add can race the removal
+    there: an add into that node is refused for the same missing lock."""
     def wrap(method: _F) -> _F:
         signature = inspect.signature(method)
 
@@ -669,7 +674,7 @@ def _grant_write(applies: Callable[[Mapping[str, Any]], bool],
                 return await method(self, *args, **kwargs)
 
             async def locked(transaction: str) -> Any:  # noqa: ANN401
-                await self.lock_grant_apps(await find(self, bound.arguments, transaction), transaction)
+                await self.lock_grant_apps(await find(self, bound.arguments, transaction), transaction, required=not only_removes)
                 bound.arguments["transaction"] = transaction
                 return await method(*bound.args, **bound.kwargs)
             if bound.arguments.get("transaction") is not None:
@@ -6553,7 +6558,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_edge")
             return None
 
-    @_grant_write(_grants(), lambda p, a, t: _nodes((a["to_collection"], a["to_id"])))
+    @_grant_write(_grants(), lambda p, a, t: _nodes((a["to_collection"], a["to_id"])), only_removes=True)
     async def delete_edge(
         self,
         from_id: str,
@@ -6597,7 +6602,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         except Exception:
             raise
 
-    @_grant_write(_grants(), lambda p, a, t: _nodes(*_edge_targets(a["edges"])))
+    @_grant_write(_grants(), lambda p, a, t: _nodes(*_edge_targets(a["edges"])), only_removes=True)
     async def batch_delete_edges(
         self,
         edges: list[dict],
@@ -6640,7 +6645,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         except Exception:
             raise
 
-    @_grant_write(_grants(), lambda p, a, t: _holder_targets(p, f"{a['from_collection']}/{a['from_id']}", t))
+    @_grant_write(_grants(), lambda p, a, t: _holder_targets(p, f"{a['from_collection']}/{a['from_id']}", t), only_removes=True)
     async def delete_edges_from(
         self,
         from_id: str,
@@ -6730,7 +6735,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         except Exception:
             raise
 
-    @_grant_write(_grants(), lambda p, a, t: _nodes((a["to_collection"], a["to_id"])))
+    @_grant_write(_grants(), lambda p, a, t: _nodes((a["to_collection"], a["to_id"])), only_removes=True)
     async def delete_edges_to(
         self,
         to_id: str,
@@ -6771,7 +6776,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         except Exception:
             raise
 
-    @_grant_write(_grants(), lambda p, a, t: _node_and_holder_targets(p, a["node_key"], t))
+    @_grant_write(_grants(), lambda p, a, t: _node_and_holder_targets(p, a["node_key"], t), only_removes=True)
     async def delete_all_edges_for_node(
         self,
         node_key: str,
@@ -12033,11 +12038,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             raise
 
     @staticmethod
-    def _app_lock_aql(lock_grants: Sequence[tuple[str, str, str, str]], lock_held: set[str] | None = None) -> tuple[str, dict]:
+    def _app_lock_aql(lock_grants: Sequence[tuple[str, str, str, str]], lock_held: set[str] | None = None, *,
+                      required: bool = True) -> tuple[str, dict]:
         """The head of a query that writes ``lock_grants``: a write of the documents of their targets' apps (``common.grant_locks``),
         which the app's reaper writes too, so that one of two such transactions conflicts (ArangoDB has no shared lock: writers of one app
         conflict too, and their caller runs them again). A document in ``lock_held`` (this transaction wrote it) is not written again; the
-        keys written are ``lock_orgs`` and ``lock_apps``. ("", {}) when there is none.
+        keys written are ``lock_orgs`` and ``lock_apps``. ("", {}) when there is none. ``required``: a target with no lock document fails the
+        query; without it, that target is passed over.
 
         The document is replaced by itself, which gives it a new revision. An empty update writes nothing the server counts: a transaction
         whose snapshot is older than the last holder's commit took the lock all the same and wrote under it from that snapshot (a grant
@@ -12047,9 +12054,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         if not targets:
             return "", {}
         # a node without a connector (a team) keeps memberships of every app of its org: its org's document is written, as every reaper does
-        return _LOCK_NODES_AQL + _LOCK_CHECK_AQL + _lock_docs_aql(
+        orgs = "UNIQUE(FOR t IN lock_nodes FILTER t.connectorId == null AND t.orgId != null RETURN t.orgId)"
+        return _LOCK_NODES_AQL + (_LOCK_CHECK_AQL if required else "") + _lock_docs_aql(
             # through lock_checked, so the check is part of what the statement computes and is not left out as unused
-            "(lock_checked ? UNIQUE(FOR t IN lock_nodes FILTER t.connectorId == null AND t.orgId != null RETURN t.orgId) : [])[* FILTER CURRENT NOT IN @lock_held]",
+            f"({f'lock_checked ? {orgs} : []' if required else orgs})[* FILTER CURRENT NOT IN @lock_held]",
             "UNIQUE(FOR t IN lock_nodes FILTER t.connectorId != null RETURN t.connectorId)[* FILTER CURRENT NOT IN @lock_held]"), {
             "lock_targets": [{"c": c, "k": k} for c, k in targets], "lock_held": sorted(lock_held or ()), "lock_org": bound_org_id()}
 
@@ -12130,16 +12138,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         return sorted({(*f["entry"].split("/", 1), f["app"]) for f in rows or []})
 
     async def lock_grant_apps(self, targets: Sequence[tuple[str, str]], transaction: str | None = None, *,
-                              lock_held: set[str] | None = None) -> None:
-        """Writes the documents of the apps of ``targets`` (each replaced by itself), as a grant's query does (``_app_lock_aql``)."""
-        await self._run_under_app_lock("", {}, [("", "", c, k) for c, k in targets], lock_held, transaction)
+                              lock_held: set[str] | None = None, required: bool = True) -> None:
+        """Writes the documents of the apps of ``targets`` (each replaced by itself), as a grant's query does (``_app_lock_aql``, which
+        says what ``required`` means)."""
+        await self._run_under_app_lock("", {}, [("", "", c, k) for c, k in targets], lock_held, transaction, required=required)
 
     async def _run_under_app_lock(self, query: str, bind_vars: dict, lock_grants: Sequence[tuple[str, str, str, str]], lock_held: set[str] | None,
-                                  transaction: str | None) -> list:
+                                  transaction: str | None, *, required: bool = True) -> list:
         """Runs ``query`` after the app-lock head of ``lock_grants`` in one query and returns its rows, adding the documents the head wrote to
         ``lock_held``; just ``query`` when there is nothing to lock."""
         held = self._held(transaction) if transaction is not None else set()
-        head, lock_vars = self._app_lock_aql(lock_grants, held | (lock_held or set()))
+        head, lock_vars = self._app_lock_aql(lock_grants, held | (lock_held or set()), required=required)
         if not head:
             return await self.http_client.execute_aql(query, bind_vars, txn_id=transaction) if query else []
         rows = f"LET rows = ({query})" if query else "LET rows = []"
@@ -15325,7 +15334,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         except Exception:
             raise
 
-    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["connector_id"])))
+    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["connector_id"])), only_removes=True)
     async def remove_user_access_to_record(
         self,
         connector_id: str,
@@ -15385,7 +15394,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         except Exception:
             raise
 
-    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["connector_id"])))
+    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["connector_id"])), only_removes=True)
     async def remove_user_access_to_connector(
         self,
         connector_id: str,
@@ -15445,7 +15454,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 "records": CollectionNames.RECORDS.value, "@groups": CollectionNames.RECORD_GROUPS.value,
                 "@belongs": CollectionNames.BELONGS_TO.value}
 
-    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["connector_id"])))
+    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["connector_id"])), only_removes=True)
     async def remove_grants_on_records_owned_by(
         self,
         connector_id: str,
@@ -18327,7 +18336,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                                     op="delete_edges_to_groups", collection=collection)
             return 0
 
-    @_grant_write(_grants("edge_collection"), lambda p, a, t: _holder_targets(p, f"{a['from_collection']}/{a['from_id']}", t, a["to_collection"]))
+    @_grant_write(_grants("edge_collection"), lambda p, a, t: _holder_targets(p, f"{a['from_collection']}/{a['from_id']}", t, a["to_collection"]), only_removes=True)
     async def delete_edges_between_collections(
         self,
         from_id: str,
@@ -22258,7 +22267,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="count_kb_owners")
             return 0
 
-    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["kb_id"])))
+    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["kb_id"])), only_removes=True)
     async def remove_kb_permission(
         self,
         kb_id: str,
@@ -33601,7 +33610,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_team_users")
             return None
 
-    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.TEAMS.value, a["team_id"])))
+    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.TEAMS.value, a["team_id"])), only_removes=True)
     async def delete_team_member_edges(
         self,
         team_id: str,
@@ -33670,7 +33679,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         )
         return updated_permissions if updated_permissions else []
 
-    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.TEAMS.value, a["team_id"])))
+    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.TEAMS.value, a["team_id"])), only_removes=True)
     async def delete_all_team_permissions(
         self,
         team_id: str,

@@ -1,6 +1,7 @@
 """The grant-writer worlds the real-store tests seed are removed when seeding them fails part way, so none is left in the shared database."""
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -35,6 +36,16 @@ async def test_a_world_whose_seeding_fails_is_removed() -> None:
         await gw.seed(p, 2, 1)
     seeded = {d["_key"] for call in p.batch_upsert_nodes.await_args_list for d in call.args[0]}
     assert seeded and seeded <= _removed(p)
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("first failure"), asyncio.CancelledError("first failure")])
+async def test_the_seedings_own_failure_is_raised_when_the_clean_up_fails_too(failure: BaseException) -> None:
+    p = _provider()
+    p.batch_upsert_nodes.side_effect = failure
+    p.delete_edges_to.side_effect = RuntimeError("clean-up failure")
+    with pytest.raises(type(failure), match="first failure"):
+        await gw.seed(p, 2, 1)
+    p.delete_edges_to.assert_awaited()
 
 
 async def test_a_seeded_world_keeps_its_app_document_by_default() -> None:

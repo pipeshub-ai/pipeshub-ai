@@ -78,7 +78,34 @@ async def test_a_grant_into_a_node_with_no_lock_document_is_refused(arango: Any)
             await arango.batch_create_edges([gw._grant(w.users[0], w.shared)], P)
         with for_org(w.org, job="grant-writers"):
             assert await arango.get_edges_to_node(f"{R}/{w.shared}", P, raise_on_error=True) == []
-    finally:      # the org's document back, so the clean-up's own grant deletes have a lock
-        await arango.batch_upsert_nodes([{"_key": w.org, "id": w.org, "name": "gw", "accountType": "individual", "isActive": True,
-                                          "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], "organizations")
+    finally:
         await gw.remove(arango, w)
+
+
+@pytest.mark.parametrize("remove", ["from-the-holder", "to-the-node", "one", "batch"])
+async def test_a_grant_into_a_node_with_no_lock_document_can_still_be_removed(arango: Any, remove: str) -> None:  # noqa: ANN401
+    """An account's grants go even when one of its nodes has neither its app nor its org any more: that node must not keep the others."""
+    w, healthy = await gw.seed(arango, 2, 1), None
+    try:
+        healthy = await gw.seed(arango, 2, 1)
+        user = w.users[0]
+        for world in (w, healthy):
+            with for_org(world.org, job="grant-writers"):
+                await arango.batch_create_edges([gw._grant(user, world.shared)], P)
+        await _drop(arango, "apps", w.conn)
+        await _drop(arango, "organizations", w.org)
+        both = [gw._grant(user, w.shared), gw._grant(user, healthy.shared)]
+        with for_org(w.org, job="grant-writers"):
+            if remove == "from-the-holder":
+                await arango.delete_edges_from(user, U, P)
+            elif remove == "batch":
+                await arango.batch_delete_edges(both, P)
+            else:
+                for world in (w, healthy):
+                    await (arango.delete_edges_to(world.shared, R, P) if remove == "to-the-node" else arango.delete_edge(user, U, world.shared, R, P))
+            for world in (w, healthy):
+                assert await arango.get_edges_to_node(f"{R}/{world.shared}", P, raise_on_error=True) == []
+    finally:
+        for world in (w, healthy):
+            if world is not None:
+                await gw.remove(arango, world)
