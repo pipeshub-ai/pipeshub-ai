@@ -37,7 +37,7 @@ import type { ActivityRepository } from '../../../../src/libs/repositories/activ
 import { setDelegationRepository } from '../../../../src/libs/repositories/delegation';
 import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
 import { InMemorySessionFamilies } from '../../../support/auth/in-memory-session-families';
-import { setProjectRepository } from '../../../../src/libs/repositories/project';
+import { getProjectRepository, setProjectRepository } from '../../../../src/libs/repositories/project';
 import { Logger } from '../../../../src/libs/services/logger.service';
 import type { OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
@@ -151,7 +151,10 @@ describe('UserController', () => {
     setOAuthTokenRepository(tokenRepo as unknown as OAuthTokenRepository);
     setDelegationRepository({ revokeAllForSubject: sinon.stub().resolves(0) } as never);
     setSessionFamilyRepository(new InMemorySessionFamilies());
-    setProjectRepository({ transferOwner: sinon.stub().resolves([]) } as never);
+    setProjectRepository({
+      transferOwner: sinon.stub().resolves([]),
+      list: sinon.stub().resolves({ total: 0, rows: [] }),
+    } as never);
     mockConfig = {
       frontendUrl: 'http://localhost:3000',
       scopedJwtSecret: 'test-secret',
@@ -1121,6 +1124,8 @@ describe('UserController', () => {
       await controller.reactivateUser(req, res, next);
 
       expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      // Files that waited for their owner are checked again.
+      expect((getProjectRepository().list as sinon.SinonStub).firstCall.args.slice(0, 2)).to.deep.equal(['507f1f77bcf86cd799439012', memberId]);
       expect(published()).to.have.length(1);
       expect(published()[0].payload).to.include({ userId: memberId, isDisabled: false });
     });
@@ -4200,6 +4205,8 @@ describe('UserController', () => {
       const [docs] = record.firstCall.args as any[];
       expect(docs).to.have.lengthOf(1);
       expect(docs[0]).to.include({ userId: 'du1', activityType: 'ACCOUNT RESTORED' });
+      // Files of their projects that waited for them are checked again.
+      expect((getProjectRepository().list as sinon.SinonStub).firstCall.args[1]).to.equal('du1');
     });
 
     it('refuses with 409 and restores nothing while the account is being permanently deleted', async () => {

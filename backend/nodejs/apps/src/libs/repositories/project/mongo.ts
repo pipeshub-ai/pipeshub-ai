@@ -572,7 +572,12 @@ export class MongoProjectRepository implements ProjectRepository {
         orgId: new Types.ObjectId(orgId),
         isDeleted: false,
         linkedKnowledgeBaseId: { $ne: null },
-        accessMark: neverChecked ? null : { $gt: '' },
+        accessMark: neverChecked
+          ? null
+          : {
+              $gt: '',
+              $not: { $gt: `wait:${String(Date.now())}`, $lt: 'wait;' },
+            },
         ...(afterId && { _id: { $gt: new Types.ObjectId(afterId) } }),
       },
       { accessMark: 1 },

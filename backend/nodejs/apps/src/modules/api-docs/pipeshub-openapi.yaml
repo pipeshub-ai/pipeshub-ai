@@ -95842,6 +95842,10 @@ paths:
                   items:
                     type: string
                   description: Teams that keep their access; `all_<orgId>` is the whole organization.
+                ownerGone:
+                  type: boolean
+                  default: false
+                  description: The OWNER is gone or deactivated, so no other owner is kept until they have the files.
       responses:
         '200':
           description: |

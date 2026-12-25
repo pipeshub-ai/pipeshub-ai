@@ -2595,7 +2595,8 @@ class KnowledgeBaseService:
                 return refusal
             owner = await self.graph_provider.get_user_by_user_id(owner_id, raise_on_error=True, org_id=org_id)
             if not owner or not is_live_identity(owner):
-                return _people_gone()
+                # Its own code: no other refusal says that the person isn't there.
+                return {"success": False, "code": 410, "reason": PEOPLE_GONE}
             # Overwrites a lower role they hold.
             result = await self.graph_provider.create_kb_permissions(
                 kb_id=kb_id, requester_id=owner_id, user_ids=[owner.get("id") or owner["_key"]], team_ids=[], role="OWNER",

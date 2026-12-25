@@ -216,7 +216,7 @@ async def check_an_owner_is_a_user_of_the_organization(graph: IGraphDBProvider, 
             assert await edges(kb) == {}
 
         await grant(kb, f"key-{former}")
-        for kb_id, who, code in ((kb, inactive, 400), (kb, elsewhere, 400), (kb, f"none-{run}", 400), (plain["id"], named, 403),
+        for kb_id, who, code in ((kb, inactive, 410), (kb, elsewhere, 410), (kb, f"none-{run}", 410), (plain["id"], named, 403),
                                  (f"none-{run}", named, 404)):
             refused = await service.give_project_files_to_owner(kb_id, who)
             assert (refused["success"], refused["code"]) == (False, code), (who, refused)
@@ -224,6 +224,11 @@ async def check_an_owner_is_a_user_of_the_organization(graph: IGraphDBProvider, 
         refused = await in_other_org(lambda: service.give_project_files_to_owner(kb, elsewhere))
         assert (refused["success"], refused["code"]) == (False, 404), refused
         assert await edges(kb) == await edges(plain["id"]) == {f"key-{former}": "OWNER"}
+
+        # With no owner named, as for one who is gone, nobody is kept as one.
+        assert await limit(kb, {named: "WRITER", former: "READER"}) == {"closed": 0, "lowered": 1, "ownersLeft": 0, "owned": False}
+        assert await edges(kb) == {f"key-{former}": "READER"}
+        await grant(kb, f"key-{former}")
 
         assert (await service.give_project_files_to_owner(kb, named))["success"]
         assert await edges(kb) == {f"key-{former}": "OWNER", f"key-{named}": "OWNER"}

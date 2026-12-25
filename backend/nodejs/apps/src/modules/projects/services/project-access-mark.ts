@@ -19,9 +19,11 @@ const logger = Logger.getInstance({ service: 'ProjectFileAccess' });
  * `<time>:<id>` is written before every grant, so it outlives this process, whichever server sent the grant. The
  * `projectFileAccess` task checks marked projects until a check that began `LONGEST_GRANT_MS` after the last grant went
  * well. While a check runs the note reads `checking:<time>:<the note before>`: a grant waits for its end, as the check
- * would otherwise take away what a save it has not read just gave.
+ * would otherwise take away what a save it has not read just gave. `wait:<until>:<checks>:<the note before>` puts off the
+ * next check of files whose owner could not be given them; the next grant's note, or the owner's return, ends the wait.
  */
 const CHECKING = 'checking:';
+const WAIT = /^wait:\d+:(\d+):(.*)$/;
 
 /**
  * No grant is written later than this after it was sent. The connectors service ends one 25 s after it came in, but a
@@ -37,6 +39,10 @@ const WAIT_MS = 10_000;
 const POLL_MS = 200;
 /** A project marked this recently is left alone: the save that marked it is probably still at work, and closes it itself. */
 const STILL_SAVED_MS = 60_000;
+
+/** The first wait for an owner who could not be given the files; each further one is twice as long, up to a day. */
+const FIRST_WAIT_MS = 2 * 60_000;
+const LONGEST_WAIT_MS = 24 * 60 * 60_000;
 
 const LIMIT_PATH = '/api/v1/entity/internal/project-access/limit';
 
@@ -103,6 +109,8 @@ interface LimitBody {
   collectionId: string;
   users: Record<string, 'OWNER' | 'WRITER' | 'READER'>;
   teamIds: string[];
+  /** The owner can't be given the files, as they are gone: no other owner is kept for them. */
+  ownerGone?: true;
 }
 
 type Limited =
@@ -147,12 +155,15 @@ export const grantToken = (
     scopes: [TokenScopes.PROJECT_FILES_GRANT],
   });
 
-/** Gives the project's stored owner, and nobody else, the owner's grant. False when it is refused, as for one who is gone or deactivated. */
+/**
+ * Gives the project's stored owner, and nobody else, the owner's grant. 'gone' only when the connectors service says that
+ * the person is gone or deactivated: any other refusal says nothing about them.
+ */
 async function giveOwner(
   config: Pick<AppConfig, 'connectorBackend'> & TokenConfig,
   project: ProjectDto,
   collectionId: string,
-): Promise<boolean> {
+): Promise<'given' | 'gone' | 'refused'> {
   const { statusCode } = await new AIServiceCommand({
     uri: `${config.connectorBackend}/api/v1/kb/${encodeURIComponent(collectionId)}/permissions`,
     method: HttpMethod.POST,
@@ -173,41 +184,19 @@ async function giveOwner(
       `Giving a project's owner its files answered ${String(statusCode)}`,
     );
   }
-  if (statusCode < 400) return true;
+  if (statusCode < 400) return 'given';
   logger.warn('The owner of a project could not be given its files', {
     projectId: project._id,
     statusCode,
   });
-  return false;
+  return statusCode === 410 ? 'gone' : 'refused';
 }
 
-/**
- * Takes away what the project's files give and the project doesn't, on a service token for its organization: nobody has
- * to be signed in, nor the owner active. The route can't give access. A stored owner without the owner's grant is given it,
- * and another owner's goes at the next check. Returns how many grants it took or lowered; throws when that failed, and the
- * project stays marked.
- */
-export async function checkFileAccess(
-  config: Pick<AppConfig, 'connectorBackend' | 'jwtSecret' | 'scopedJwtSecret'>,
+async function limitAccess(
+  config: Pick<AppConfig, 'connectorBackend'> & TokenConfig,
   orgId: string,
-  projectId: string,
-  mark: string | null,
-): Promise<number> {
-  const projects = getProjectRepository();
-  const began = Date.now();
-  if (isChecked(mark) || (mark && began - timeOf(mark) < STILL_SAVED_MS))
-    return 0;
-  // What an earlier check that never ended had found; '0:' for a project never checked.
-  const before = mark?.startsWith(CHECKING) ? noteIn(mark) : (mark ?? '0:');
-  const checking = `${CHECKING}${String(began)}:${before}`;
-  // A grant marked it since it was listed: the next run takes it.
-  if (!(await projects.moveAccessMark(projectId, mark, checking))) return 0;
-  // Read only now: a save stored later gives its access once this check has ended.
-  const project = await projects.getLive(projectId);
-  const collectionId = project?.linkedKnowledgeBaseId;
-  if (!project || project.orgId !== orgId || !collectionId) return 0;
-  const body: LimitBody = { collectionId, ...givenBy(project) };
-  // When this throws the note stays: the request may still be at work, so grants wait until it no longer counts.
+  body: LimitBody,
+): Promise<Limited> {
   const response = await new AIServiceCommand<Limited>({
     uri: `${config.connectorBackend}${LIMIT_PATH}`,
     method: HttpMethod.POST,
@@ -221,13 +210,76 @@ export async function checkFileAccess(
     body,
     timeoutMs: CHECK_TIMEOUT_MS,
   }).execute();
-  const limited = response.data;
-  if (response.statusCode !== 200 || !limited) {
+  if (response.statusCode !== 200 || !response.data) {
     throw new Error(
       `Limiting project file access answered ${String(response.statusCode)}`,
     );
   }
-  const taken = limited.found ? limited.closed + limited.lowered : 0;
+  return response.data;
+}
+
+/** The person is back: their projects that wait for them are checked at the next run. Doesn't throw: each wait ends by itself. */
+export async function checkOwnedSoon(
+  orgId: string,
+  ownerId: string,
+): Promise<void> {
+  const projects = getProjectRepository();
+  try {
+    const limit = 100;
+    for (let skip = 0, total = 1; skip < total; skip += limit) {
+      const page = await projects.list(orgId, ownerId, {
+        scope: 'mine',
+        includeArchived: true,
+        teamIds: [],
+        skip,
+        limit,
+      });
+      total = page.total;
+      for (const { _id: id, linkedKnowledgeBaseId } of page.rows) {
+        const mark = linkedKnowledgeBaseId && (await projects.accessMark(id));
+        const before = mark && WAIT.exec(mark)?.[2];
+        if (before) await projects.moveAccessMark(id, mark, before);
+      }
+    }
+  } catch (error) {
+    logger.warn('The projects of a person who is back are checked later', {
+      orgId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * Takes away what the project's files give and the project doesn't, on a service token for its organization: nobody has
+ * to be signed in, nor the owner active. The route can't give access. A stored owner without the owner's grant is given it,
+ * and another owner's goes at the next check, or at once when the stored one is gone. Until they have it the project stays
+ * marked, checked less and less often. Returns how many grants it took or lowered; throws when that failed, and the project
+ * stays marked.
+ */
+export async function checkFileAccess(
+  config: Pick<AppConfig, 'connectorBackend' | 'jwtSecret' | 'scopedJwtSecret'>,
+  orgId: string,
+  projectId: string,
+  mark: string | null,
+): Promise<number> {
+  const projects = getProjectRepository();
+  const began = Date.now();
+  if (isChecked(mark) || (mark && began - timeOf(mark) < STILL_SAVED_MS))
+    return 0;
+  // What an earlier check that never ended had found; '0:' for a project never checked.
+  const found = mark?.startsWith(CHECKING) ? noteIn(mark) : (mark ?? '0:');
+  const [, checks = '0', before = found] = WAIT.exec(found) ?? [];
+  const checking = `${CHECKING}${String(began)}:${found}`;
+  // A grant marked it since it was listed: the next run takes it.
+  if (!(await projects.moveAccessMark(projectId, mark, checking))) return 0;
+  // Read only now: a save stored later gives its access once this check has ended.
+  const project = await projects.getLive(projectId);
+  const collectionId = project?.linkedKnowledgeBaseId;
+  if (!project || project.orgId !== orgId || !collectionId) return 0;
+  const body: LimitBody = { collectionId, ...givenBy(project) };
+  // When this throws the note stays: the request may still be at work, so grants wait until it no longer counts.
+  const limited = await limitAccess(config, orgId, body);
+  let taken = limited.found ? limited.closed + limited.lowered : 0;
   let note = checking;
   let given = false;
   if (limited.found && limited.owned === false) {
@@ -236,12 +288,30 @@ export async function checkFileAccess(
     note = `${CHECKING}${now}:${now}:${randomUUID()}`;
     if (!(await projects.moveAccessMark(projectId, checking, note)))
       return taken;
-    given = await giveOwner(config, project, collectionId);
+    const owner = await giveOwner(config, project, collectionId);
+    given = owner === 'given';
+    if (owner === 'gone' && limited.ownersLeft > 0) {
+      // Held anew, as this is another request that grants wait for.
+      const held = `${CHECKING}${String(Date.now())}:${before}`;
+      if (!(await projects.moveAccessMark(projectId, note, held))) return taken;
+      note = held;
+      const rest = await limitAccess(config, orgId, {
+        ...body,
+        ownerGone: true,
+      });
+      if (rest.found) taken += rest.closed + rest.lowered;
+    }
   }
-  const settled =
-    began - timeOf(before) > LONGEST_GRANT_MS &&
-    (!limited.found || (limited.ownersLeft === 0 && limited.owned !== false));
-  const next = given ? noteIn(note) : settled ? '' : before;
+  let next = before;
+  if (given) next = noteIn(note);
+  else if (began - timeOf(before) > LONGEST_GRANT_MS) {
+    const owned =
+      !limited.found || (limited.ownersLeft === 0 && limited.owned !== false);
+    const wait = Math.min(FIRST_WAIT_MS * 2 ** Number(checks), LONGEST_WAIT_MS);
+    next = owned
+      ? ''
+      : `wait:${String(Date.now() + wait)}:${String(Number(checks) + 1)}:${before}`;
+  }
   await projects.moveAccessMark(projectId, note, next);
   return taken;
 }

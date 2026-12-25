@@ -37,6 +37,12 @@ def test_the_last_owner_stays_until_the_named_one_has_a_grant() -> None:
     assert limit_grants([former, OWNER], GIVES, []) == (["former"], [], 0, True)
 
 
+def test_no_owner_is_kept_when_none_is_named() -> None:
+    held = [HeldGrant("a", USERS, "u-1", "WRITER"), HeldGrant("b", USERS, "u-2", "OWNER"), HeldGrant("c", USERS, "u-9", "OWNER")]
+    limit = limit_grants(held, {**GIVES, "u-1": "WRITER"}, [])
+    assert (limit.remove, limit.lower, limit.owners_left, limit.owned) == (["c"], [(held[1], "WRITER")], 0, False)
+
+
 @pytest.mark.parametrize("held", [
     HeldGrant("g", USERS, None, "OWNER"),
     HeldGrant("g", ORGS, "org-1", "OWNER"),

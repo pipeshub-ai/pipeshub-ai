@@ -12,7 +12,7 @@ import { getProjectRepository } from '../../../../src/libs/repositories/project'
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
 import jwt from 'jsonwebtoken';
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command';
-import { checkFileAccess, LONGEST_GRANT_MS, markAccess } from '../../../../src/modules/projects/services/project-access-mark';
+import { checkFileAccess, checkOwnedSoon, LONGEST_GRANT_MS, markAccess } from '../../../../src/modules/projects/services/project-access-mark';
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum';
 import {
   BadGatewayError,
@@ -1024,6 +1024,8 @@ describe('ProjectKnowledgeBaseService', () => {
       let ownersLeft: number;
       /** Grants the check itself sent, with the note that stood then. */
       let gifts: Array<{ uri: string; headers: Record<string, string>; body: any; mark: string | null }>;
+      /** People who are gone or deactivated: the connectors service answers 410. */
+      let gone: Set<string>;
       const RANK: Record<string, number> = { READER: 1, WRITER: 2, OWNER: 3 };
       const check = () => checkFileAccess(appConfig, ORG_ID, PROJECT_ID, mark);
       /** The process ends right after a request of the save was answered: nothing after it runs. */
@@ -1042,10 +1044,12 @@ describe('ProjectKnowledgeBaseService', () => {
         meanwhile = undefined;
         ownersLeft = 0;
         gifts = [];
+        gone = new Set();
         sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
           const body = JSON.parse(this.body);
           if (this.uri === permissionsUrl(KB)) {
             gifts.push({ uri: this.uri, headers: this.headers, body, mark });
+            if (gone.has(body.userIds[0])) return respond(410, { detail: 'gone' });
             if (refused(HttpMethod.POST, body)) return respond(400, { detail: 'refused by the collection' });
             body.userIds.forEach((id: string) => users.set(id, body.role));
             return respond(200);
@@ -1057,7 +1061,7 @@ describe('ProjectKnowledgeBaseService', () => {
           let closed = 0;
           let lowered = 0;
           const owned = [...users].some(([id, role]) => role === 'OWNER' && body.users[id] === 'OWNER');
-          const kept = [...users].filter(([id, role]) => !owned && role === 'OWNER' && body.users[id] !== 'OWNER');
+          const kept = [...users].filter(([id, role]) => !owned && !body.ownerGone && role === 'OWNER' && body.users[id] !== 'OWNER');
           ownersLeft = Math.max(ownersLeft, kept.length);
           for (const [id, role] of [...users]) {
             const most = body.users[id];
@@ -1222,7 +1226,7 @@ describe('ProjectKnowledgeBaseService', () => {
         clock.tick(MINUTE);
         ownersLeft = 1;
         await check();
-        expect(mark).to.equal(noted);
+        expect(mark).to.equal(`wait:${Date.now() + 2 * MINUTE}:1:${noted}`);
         ownersLeft = 0;
         await check();
         expect(mark).to.equal('');
@@ -1255,37 +1259,91 @@ describe('ProjectKnowledgeBaseService', () => {
         expect(gifts).to.have.length(1);
       });
 
-      it('goes on checking while the stored owner is gone or deactivated, and gives them the files once they are back', async () => {
-        stored = project({ userId: 'gone' });
-        unknown.add('gone');
-        const warn = sinon.stub(Logger.prototype, 'warn');
-        for (let i = 0; i < 2; i++) {
-          clock.tick(2 * LONGEST_GRANT_MS);
+      it('keeps no other owner for one who is gone, waits longer each time, and gives them the files once they are back', async () => {
+        const viewer = userMember('viewer');
+        stored = project({ userId: 'gone', members: [viewer.member, { principalType: 'user', principalId: OWNER_ID, role: 'viewer' }] });
+        users.set('other', 'OWNER');
+        users.set('gone', 'READER');
+        gone.add('gone');
+        sinon.stub(Logger.prototype, 'warn');
+        expect(await check()).to.equal(2);
+        expect(limits.map((l) => l.body.ownerGone)).to.deep.equal([undefined, true]);
+        expect(limits[1]!.body).to.deep.equal({ ...limits[0]!.body, ownerGone: true });
+        expect(state().users).to.deep.equal({ [OWNER_ID]: 'READER', gone: 'READER' });
+
+        ownersLeft = 0;
+        const waits: number[] = [];
+        for (let i = 0; i < 12; i++) {
+          const [, until, checks] = mark!.split(':');
+          expect(checks).to.equal(String(i + 1));
+          waits.push((Number(until) - Date.now()) / MINUTE);
+          clock.tick(Number(until) - Date.now());
           await check();
-          expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
-          expect(mark).to.equal('0:');
         }
-        expect(warn.getCalls().map((c) => c.args[1])).to.deep.equal(
-          [400, 400].map((statusCode) => ({ projectId: PROJECT_ID, statusCode })),
-        );
-        unknown.clear();
+        expect(waits).to.deep.equal([2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 1440, 1440]);
+        expect(limits, 'with no other owner left, one request a check').to.have.length(14);
+
+        const list = sinon.stub(getProjectRepository(), 'list').resolves({ total: 1, rows: [project({ userId: 'gone' })] } as any);
+        await checkOwnedSoon(ORG_ID, 'gone');
+        expect(list.firstCall.args.slice(0, 2)).to.deep.equal([ORG_ID, 'gone']);
+        expect(mark).to.equal('0:');
+        gone.clear();
         await check();
-        expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', gone: 'OWNER' });
+        expect(state().users).to.deep.equal({ [OWNER_ID]: 'READER', gone: 'OWNER' });
+        expect(mark).to.match(new RegExp(`^${Date.now()}:`));
       });
 
-      it('is not done with files that have no owner while giving them to the stored one is refused', async () => {
+      [400, 403, 404, 409, 429].forEach((statusCode) => {
+        it(`keeps the other owner, and the note, when the grant is refused with ${statusCode}`, async () => {
+          stored = project({ userId: 'next' });
+          const warn = sinon.stub(Logger.prototype, 'warn');
+          const execute = AIServiceCommand.prototype.execute as sinon.SinonStub;
+          execute.onCall(1).resolves(respond(statusCode));
+          await check();
+          expect(limits).to.have.length(1);
+          expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
+          expect(mark).to.equal(`wait:${Date.now() + 2 * MINUTE}:1:0:`);
+          expect(warn.firstCall.args[1]).to.deep.equal({ projectId: PROJECT_ID, statusCode });
+        });
+      });
+
+      it('is not done with files that have no owner, and the next save ends the wait', async () => {
         stored = project({ userId: 'next' });
         users.clear();
         unknown.add('next');
-        for (let i = 0; i < 2; i++) {
-          clock.tick(2 * LONGEST_GRANT_MS);
-          await check();
-          expect(gifts).to.have.length(i + 1);
-          expect(mark).to.equal('0:');
-        }
+        sinon.stub(Logger.prototype, 'warn');
+        await check();
+        expect(mark).to.match(/^wait:\d+:1:0:$/);
         unknown.clear();
+        // Nobody can read who has access, so the save can't give it; its note has the files checked.
+        await expectRejection(sync(), ServiceUnavailableError);
+        expect(mark).to.match(/^\d+:/);
+        clock.tick(MINUTE);
         await check();
         expect(state().users).to.deep.equal({ next: 'OWNER' });
+      });
+
+      it('does not wait while a grant sent before can still be written', async () => {
+        await endsAfterGrant();
+        const noted = mark;
+        stored = project({ userId: 'gone' });
+        gone.add('gone');
+        sinon.stub(Logger.prototype, 'warn');
+        clock.tick(MINUTE);
+        await check();
+        expect(mark).to.equal(noted);
+      });
+
+      it('leaves another note alone when a person is back, and does not fail their return', async () => {
+        const list = sinon.stub(getProjectRepository(), 'list').resolves({ total: 1, rows: [project()] } as any);
+        for (const m of [null, '', '5:x', 'checking:5:0:']) {
+          mark = m;
+          await checkOwnedSoon(ORG_ID, OWNER_ID);
+          expect(mark).to.equal(m);
+        }
+        list.rejects(new Error('store down'));
+        sinon.stub(Logger.prototype, 'warn');
+        await checkOwnedSoon(ORG_ID, OWNER_ID);
       });
 
       it('asks an older connectors service for no grant', async () => {
@@ -1294,7 +1352,7 @@ describe('ProjectKnowledgeBaseService', () => {
         execute.onCall(0).resolves(respond(200, { found: true, closed: 0, lowered: 0, ownersLeft: 1 }));
         await check();
         expect(gifts).to.have.length(0);
-        expect(mark).to.equal('0:');
+        expect(mark).to.match(/^wait:\d+:1:0:$/);
       });
 
       it('sends no grant when another save or check has noted the project meanwhile', async () => {
