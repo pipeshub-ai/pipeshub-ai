@@ -1370,7 +1370,7 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
 #!/usr/bin/env bash
 case "$1 $2" in
   "--version "*) echo "Docker version 27.0.0" ;;
-  "compose version") echo "2.29.0" ;;
+  "compose version") echo "2.29.1" ;;
   "volume inspect") [[ "$3" == *"_${VOLUME}" ]]; exit ;;
   "image inspect") exit 1 ;;
 esac
@@ -1388,6 +1388,34 @@ STUB
   [[ -s "$work/.env" ]] && pass "without the volume the install goes on" || fail "without the volume the install goes on"
   (cd "$work" && VOLUME=postgres_data PATH="$work/bin:$PATH" bash ./install.sh --reconfigure --yes --print-env-only </dev/null >/dev/null 2>&1) \
     && pass "--reconfigure with the saved password goes on" || fail "--reconfigure with the saved password goes on"
+)
+
+# A Compose older than MIN_COMPOSE cannot read docker-compose.yml, so the run stops before anything is written, with the version to
+# upgrade to, instead of failing later on a schema error. compose_floor_test.sh checks MIN_COMPOSE itself reads every file.
+(
+  work="$TMP_ROOT/compose-floor"; mkdir -p "$work/bin"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  cat >"$work/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "--version "*) echo "Docker version 27.0.0" ;;
+  "compose version") echo "$COMPOSE_V" ;;
+  "volume inspect"|"image inspect") exit 1 ;;
+esac
+exit 0
+STUB
+  chmod +x "$work/bin/docker"
+  min="$(sed -n 's/^MIN_COMPOSE="\(.*\)"$/\1/p' "$INNER_INSTALLER")"
+  run() { (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" COMPOSE_V="$1" bash ./install.sh --yes --print-env-only </dev/null 2>&1); }
+  for v in 2.28.1 v2.20.0; do
+    rm -f "$work/.env"
+    out="$(run "$v")" && fail "Compose $v stops the run" || pass "Compose $v stops the run"
+    check "and names the oldest release that works" "$out" "${v#v} cannot read docker-compose.yml: ${min} or later is required"
+    [[ ! -e "$work/.env" ]] && pass "and writes no .env" || fail "and writes no .env"
+  done
+  rm -f "$work/.env"
+  run "$min" >/dev/null && [[ -s "$work/.env" ]] && pass "Compose $min goes on" || fail "Compose $min goes on"
 )
 
 # A reused .env from before the metrics login gets PG_MONITOR_PASSWORD once (the exporters cannot log in without it); later runs and
@@ -3875,7 +3903,7 @@ echo "== In-tree installer: a version that can neither be pulled nor found here 
 echo "docker $*" >>"$DOCKER_LOG"
 case "$1 $2" in
   "--version "*) echo "Docker version 27.0.0"; exit 0 ;;
-  "compose version") echo "2.29.0"; exit 0 ;;
+  "compose version") echo "2.29.1"; exit 0 ;;
   "volume "*) exit 1 ;;
   "image inspect") for i in "$@"; do case " $HAVE " in *" $i "*) exit 0 ;; esac; done; exit 1 ;;
 esac
@@ -3984,7 +4012,7 @@ docker_shim() { # dir
     printf '#!/bin/sh\n'
     printf 'case "$1 $2" in\n'
     printf '  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
-    printf '  "compose version") echo "2.29.0"; exit 0 ;;\n'
+    printf '  "compose version") echo "2.29.1"; exit 0 ;;\n'
     printf '  "info "*) exit 0 ;;\n'
     # DOCKER_SHIM_VOLUMES (unset: none, as a new install has) lists the volume names, without the project, that exist.
     printf '  "volume inspect") for v in ${DOCKER_SHIM_VOLUMES:-}; do case "$3" in *"_$v") exit 0 ;; esac; done; exit 1 ;;\n'
@@ -4204,7 +4232,7 @@ EOF
   {
     printf '#!/bin/sh\necho "docker $*" >>"%s/docker.log"\n' "$work"
     printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
-    printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
+    printf '  "compose version") echo "2.29.1"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
     # The app image is on this machine, so a pull that fails does not end the run.
     printf 'case " $* " in *capabilities*) ;; *" image inspect pipeshubai/pipeshub-ai:"*) exit 0 ;; esac\n'
     printf 'case " $* " in *" image inspect "*) exec "%s/docker/bin/docker" "$@" ;; esac\n' "$work"
@@ -4907,7 +4935,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   {
     printf '#!/bin/sh\n'
     printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
-    printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
+    printf '  "compose version") echo "2.29.1"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
     # Docker's record of this project's local-llm: llm.up while one exists; rm.fail makes its removal fail.
     printf 'case " $* " in *" ps "*" local-llm "*) [ ! -f "%s/llm.up" ] || echo c0ffee; exit 0 ;;\nesac\n' "$work"
     printf 'case " $* " in *" rm "*) echo "$*" >>"%s/rm.log"; [ ! -f "%s/rm.fail" ] || exit 1; rm -f "%s/llm.up" ;;\nesac\n' "$work" "$work" "$work"

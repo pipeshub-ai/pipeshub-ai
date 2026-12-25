@@ -9,8 +9,8 @@ set -euo pipefail
 
 COMPOSE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Change both with MIN_COMPOSE in install.sh. The sha256 is docker-compose-linux-x86_64.sha256 on the release page.
-PINNED_VERSION="2.20.0"
-PINNED_SHA256="b49e358d11c198fa228fb7eca2a177affd8e1e33e06d29940668668482f797cd"
+PINNED_VERSION="2.29.1"
+PINNED_SHA256="5ea89dd65d33912a83737d8a4bf070d5de534a32b8493a21fbefc924484786a9"
 # Not layered on docker-compose.yml: the two build files stand alone, and mongo-app-user.yml is retired (it refuses to render).
 STANDALONE="docker-compose.build.neo4j.yml docker-compose.prod-legacy.yml"
 RETIRED="docker-compose.mongo-app-user.yml"

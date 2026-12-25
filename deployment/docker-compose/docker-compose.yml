@@ -65,7 +65,7 @@
 # each fallback. install.sh writes true on a fresh install, and --upgrade offers
 # to switch. Internal routes refuse public callers on either profile.
 #
-# Requires Docker Compose v2.20+ for `required: false` on depends_on.
+# Requires Docker Compose v2.29.1 or later (install.sh MIN_COMPOSE; tests/compose_floor_test.sh renders every file with it).
 
 # Every service starts from this baseline (ADR-OPS-02, SEC-D-02/SEC-D-10) and adds
 # back only what its image proves it needs, with the reason beside it. Docker's

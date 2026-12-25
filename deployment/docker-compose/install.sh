@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Requires: bash 3.2+, Docker Engine with Compose v2.20+
+# Requires: bash 3.2+, Docker Engine with Compose v2.29.1+
 # ==============================================================================
 # PipesHub AI — Interactive Installer  v1.0.0
 # ==============================================================================
@@ -3596,14 +3596,14 @@ if ! docker compose version >/dev/null 2>&1; then
   die "Docker Compose v2 (plugin) is required. Update Docker Desktop or install the plugin: https://docs.docker.com/compose/install/"
 fi
 COMPOSE_VERSION="$(docker compose version --short 2>/dev/null || echo "unknown")"
-success "Docker Compose found: $COMPOSE_VERSION"
+COMPOSE_VERSION="${COMPOSE_VERSION#v}"
+success "Docker Compose found: ${COMPOSE_VERSION:-unknown}"
 
-# Require Compose >= 2.20 for depends_on required:false
-MIN_COMPOSE="2.20.0"
-if [[ "$COMPOSE_VERSION" != "unknown" ]]; then
-  if ! semver_gte "$COMPOSE_VERSION" "$MIN_COMPOSE" 2>/dev/null; then
-    warn "Docker Compose ${COMPOSE_VERSION} < ${MIN_COMPOSE}: depends_on 'required: false' may not work. Please upgrade Docker."
-  fi
+# The oldest Compose that reads every shipped compose file (an older one refuses the interpolated pids limit in
+# docker-compose.yml, so nothing would start). tests/compose_floor_test.sh renders them with exactly this release.
+MIN_COMPOSE="2.29.1"
+if [[ -n "$COMPOSE_VERSION" && "$COMPOSE_VERSION" != "unknown" ]] && ! semver_gte "$COMPOSE_VERSION" "$MIN_COMPOSE"; then
+  die "Docker Compose ${COMPOSE_VERSION} cannot read docker-compose.yml: ${MIN_COMPOSE} or later is required. Update Docker Desktop, or upgrade the Compose plugin: https://docs.docker.com/compose/install/linux/"
 fi
 
 # compose.yml must be present
