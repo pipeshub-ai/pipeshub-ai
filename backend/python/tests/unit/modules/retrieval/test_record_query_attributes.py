@@ -81,7 +81,7 @@ def _row(i: int, values: dict[str, Any] | None, *, connector: str = JIRA, priori
     }
     if claims_mode:
         row["sourceVersion"] = 100
-        row["valuesAsOf"] = json.dumps({"1": read_at if read_at is not None else 100})
+        row["valuesAsOf"] = encode_map({"1": read_at if read_at is not None else 100})
     if extracted:
         row["extractedAttributes"] = json.dumps(extracted)
     return row

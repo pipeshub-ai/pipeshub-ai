@@ -14,6 +14,7 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.modules.attributes.claims import encode_map
 from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageUnreadable
 from app.modules.attributes.definition import AttributeType, Visibility
 from app.modules.retrieval import entity_permissions as access_module
@@ -725,7 +726,7 @@ def test_two_keys_that_share_a_label_each_keep_their_value() -> None:
 def _current(world: dict[str, Any]) -> None:
     """Every record's values chunk read at its current version, as after a finished sync."""
     for row in world["provider"].rows:
-        row["sourceVersion"], row["valuesAsOf"] = 100, json.dumps({"1": 100})
+        row["sourceVersion"], row["valuesAsOf"] = 100, encode_map({"1": 100})
 
 
 async def test_a_key_whose_coverage_is_building_answers_unknown_not_missing(world: dict[str, Any]) -> None:

@@ -31,6 +31,7 @@ from app.config.constants.arangodb import (
 )
 from app.models.entities import RecordType, TicketRecord
 from app.models.work_state import state_category_of
+from app.modules.attributes.claims import encode_map
 from app.modules.attributes.definition import (
     AttributeDefinition,
     AttributeType,
@@ -111,12 +112,12 @@ class Graph:
         return f"{self.apps['jira']}/{field_id}"
 
     def stored(self, spec: Spec) -> dict[str, Any]:
-        """The stored claim fields of a record: keys are scoped to the Jira site."""
+        """The stored claim fields of a record, in the claim writer's encoding: keys are scoped to the Jira site."""
         values = {self.key(k): v for k, v in (spec.values or {}).items()}
-        out: dict[str, Any] = {"sourceAttributes": json.dumps(values, sort_keys=True) if values else None}
+        out: dict[str, Any] = {"sourceAttributes": encode_map(values) if values else None}
         if spec.mode in ("claims", "stale", "unread"):
             out["sourceVersion"] = 100
-            out["valuesAsOf"] = None if spec.mode == "unread" else json.dumps({"1": 50 if spec.mode == "stale" else 100})
+            out["valuesAsOf"] = None if spec.mode == "unread" else encode_map({"1": 50 if spec.mode == "stale" else 100})
         return out
 
 
@@ -322,13 +323,13 @@ async def _not_shown_current(g: Graph) -> None:
     a (current, no source value, a draft extraction of another value), b (only chunk 2 read), c (stale, holds Low), f
     (stale, holds nothing)."""
     draft = {"x@1": {g.key(SEV): [{"v": "Low", "c": 0.9, "x": "x@1", "r": "draft", "cr": ""}]}}
-    await _set_claims(g, g.rid("a"), {"sourceVersion": 100, "valuesAsOf": json.dumps({"1": 100}),
-                                      "sourceAttributes": None, "extractedAttributes": json.dumps(draft)})
-    await _set_claims(g, g.rid("b"), {"sourceVersion": 100, "valuesAsOf": json.dumps({"2": 100}),
-                                      "sourceAttributes": json.dumps({g.key(SEV): "Low"})})
-    await _set_claims(g, g.rid("c"), {"sourceVersion": 200, "valuesAsOf": json.dumps({"1": 100}),
-                                      "sourceAttributes": json.dumps({g.key(SEV): "Low"})})
-    await _set_claims(g, g.rid("f"), {"sourceVersion": 200, "valuesAsOf": json.dumps({"1": 100})})
+    await _set_claims(g, g.rid("a"), {"sourceVersion": 100, "valuesAsOf": encode_map({"1": 100}),
+                                      "sourceAttributes": None, "extractedAttributes": encode_map(draft)})
+    await _set_claims(g, g.rid("b"), {"sourceVersion": 100, "valuesAsOf": encode_map({"2": 100}),
+                                      "sourceAttributes": encode_map({g.key(SEV): "Low"})})
+    await _set_claims(g, g.rid("c"), {"sourceVersion": 200, "valuesAsOf": encode_map({"1": 100}),
+                                      "sourceAttributes": encode_map({g.key(SEV): "Low"})})
+    await _set_claims(g, g.rid("f"), {"sourceVersion": 200, "valuesAsOf": encode_map({"1": 100})})
 
 
 @pytest.mark.parametrize("form", ["in", "any_of"])
@@ -352,8 +353,8 @@ async def test_a_record_the_store_cannot_show_current_reaches_the_evaluator_and_
 async def test_a_current_record_that_holds_another_value_is_still_pruned(seeded: Graph) -> None:
     g = seeded
     # c's chunk-1 stamp equals its version, with another chunk after it in the stored map: a known miss.
-    await _set_claims(g, g.rid("c"), {"sourceVersion": 100, "valuesAsOf": json.dumps({"1": 100, "2": 50}),
-                                      "sourceAttributes": json.dumps({g.key(SEV): "Low"})})
+    await _set_claims(g, g.rid("c"), {"sourceVersion": 100, "valuesAsOf": encode_map({"1": 100, "2": 50}),
+                                      "sourceAttributes": encode_map({g.key(SEV): "Low"})})
     binding = _binding(g, SEV)
     found = await _candidates(g, RecordQuery.model_validate({"where": [{"field": g.key(SEV), "in": ["High"]}]}),
                               binding)
@@ -407,7 +408,7 @@ async def test_past_due_follows_the_askers_calendar_date_west_of_utc(seeded: Gra
     g = seeded
     for name, due in (("c", "2026-12-19"), ("b", "2026-12-20")):
         await _set_due(g, g.rid(name), _day(due))
-        await _set_claims(g, g.rid(name), {"sourceAttributes": json.dumps({g.key(SHIP): due})})
+        await _set_claims(g, g.rid(name), {"sourceAttributes": encode_map({g.key(SHIP): due})})
     los_angeles = TimeAnchor.current(current_time="2026-12-20T10:00:00+00:00", timezone="America/Los_Angeles")
     binding = _binding(g, SHIP)
     for field_name in ("due", g.key(SHIP)):
@@ -442,8 +443,8 @@ async def test_a_holder_probe_reads_past_hidden_holders_to_a_readable_one_and_en
     await _set_claims(g, g.rid("i"), g.stored(Spec("HIGH", None, {SEV: "High", ESC: "Tier 1"})))
     # d's and h's values read at their version: a record not read since it changed could hold any key, and would answer
     # the probe first.
-    await _set_claims(g, g.rid("h"), {"valuesAsOf": json.dumps({"1": 100})})
-    await _set_claims(g, g.rid("d"), {"valuesAsOf": json.dumps({"1": 100})})
+    await _set_claims(g, g.rid("h"), {"valuesAsOf": encode_map({"1": 100})})
+    await _set_claims(g, g.rid("d"), {"valuesAsOf": encode_map({"1": 100})})
 
     async def probe(field_id: str, *, until_deadline: bool) -> Any:  # noqa: ANN401
         query = RecordQuery.model_validate({"where": [{"field": g.key(field_id), "missing": False}], "limit": 0})
