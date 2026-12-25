@@ -7,11 +7,16 @@ with none of V's record ids in it, whatever stopped the walk.
 from __future__ import annotations
 
 import base64
+import binascii
+import hmac
 import re
+from hashlib import sha256
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.agents.actions.knowledge_graph.ops import values
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
@@ -58,13 +63,29 @@ async def _ask(graph: AsyncMock, **args: object) -> tuple[bool, str]:
     return await values.execute_find_records_by_value(_state(graph), **args)
 
 
+def _is_sealed(cursor: str) -> bool:
+    """Whether everything after the prefix is ciphertext that opens under the reader's key."""
+    blob = cursor[len(values._SEALED_PREFIX):]
+    key = hmac.new(b"test-scoped-secret", values._BOUNDARY_KEY_LABEL, sha256).digest()
+    try:
+        raw = base64.urlsafe_b64decode(blob + "=" * (-len(blob) % 4))
+        AESGCM(key).decrypt(raw[:12], raw[12:], b"org\x00u1")
+    except (binascii.Error, InvalidTag, ValueError):
+        return False
+    return True
+
+
 def _named_ids(body: str) -> set[str]:
-    """The record ids a reply names in the clear. A sealed continuation (``"s<base64url>"``) is ciphertext, where four
-    characters can read as an id; one in the clear (``"<sortTs>:<recordId>"``) stays in, its id counts."""
+    """The record ids a reply names in the clear. A sealed continuation is left out only when all of it is ciphertext
+    (it opens under the reader's key), where four characters can read as an id; any other cursor stays in."""
     cursor = _cursor(body)
-    if cursor and cursor.startswith(values._SEALED_PREFIX):
+    if cursor and cursor.startswith(values._SEALED_PREFIX) and _is_sealed(cursor):
         body = body.replace(cursor, "")
     return set(re.findall(r"r\d{3}", body))
+
+
+async def test_a_cursor_that_does_not_open_under_the_readers_key_is_read_for_ids() -> None:
+    assert _named_ids('cursor="sr050AAAA"') == {"r050"}
 
 
 def _assert_hidden(reply: tuple[bool, str], unknown: tuple[bool, str]) -> None:
