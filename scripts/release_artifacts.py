@@ -149,13 +149,26 @@ CAPABILITIES_LABEL = "ai.pipeshub.capabilities"
 _CHART_CAPABILITIES = re.compile(r'^image:\n(?:(?:[ #].*)?\n)*?  capabilities:[ \t]*"([^"]*)"', re.M)
 
 
+# What `auto` stands for, in the helper that reads it: every name it adds to the list, a release's own included.
+_AUTO_CAPABILITIES = re.compile(r'if has "auto" \$caps -\}\}\n(.*?)\n\{\{- end -\}\}\n', re.S)
+
+
+def _auto_capabilities(repo: Path) -> set[str]:
+    found = _AUTO_CAPABILITIES.search((repo / CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8"))
+    names = {name for group in re.findall(r'(?:\(list|append \$caps)((?: "[a-z-]+")+)', found[1] if found else "")
+             for name in re.findall(r'"([a-z-]+)"', group)}
+    if not names:
+        raise SystemExit("::error::the chart's _helpers.tpl does not say what image.capabilities=auto stands for")
+    return names
+
+
 def chart_capabilities(repo: Path = REPO) -> set[str]:
-    """What the chart's default `image.capabilities` says the image it runs can do."""
+    """What the chart's default `image.capabilities` says the release it runs can do."""
     found = _CHART_CAPABILITIES.search((repo / CHART / "values.yaml").read_text(encoding="utf-8"))
     names = {name.strip() for name in found[1].split(",") if name.strip()} if found else set()
     if not names:
         raise SystemExit("::error::the chart's values.yaml has no default image.capabilities to check the image against")
-    return names
+    return names - {"auto"} | _auto_capabilities(repo) if "auto" in names else names
 
 
 def image_label_problems(labels: object, version: str, repo: Path = REPO) -> list[str]:
