@@ -8,7 +8,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
 # Each line: a file, then why it is safe.
-LIST="$(cat <<'END'
+# read, not $(cat <<END): bash 3.2 cannot parse a here-document with an apostrophe inside $( ).
+IFS= read -r -d '' LIST <<'END' || true
 .github/workflows/db-migrations.yml CI: upgrades a throwaway database
 backend/db/Dockerfile the migration image; Compose runs it as pipeshub-migrate, which the app waits for and is stopped for
 backend/db/doctor.py names the command in its advice and reads the runner's report; upgrades nothing
@@ -22,7 +23,6 @@ deployment/e2e/pg_migrate.sh the end-to-end lane's one-shot job, before the app 
 deployment/native/launcher/src/launcher.ts the native launcher migrates on start, before it starts any service
 scripts/prepare_pg_test_db.sh prepares a test database
 END
-)"
 reason() { printf '%s\n' "$LIST" | awk -v f="$1" '$1 == f {sub(/^[^ ]+ +/, ""); print; found = 1} END {exit !found}'; }
 
 # `-m db.migrate` on a command line, "db.migrate" as a module name in a list or call, an import of db.migrate or db.wait_schema
