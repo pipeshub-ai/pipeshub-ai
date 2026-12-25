@@ -1237,6 +1237,21 @@ describe('ProjectKnowledgeBaseService', () => {
         expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', gone: 'OWNER' });
       });
 
+      it('is not done with files that have no owner while giving them to the stored one is refused', async () => {
+        stored = project({ userId: 'next' });
+        users.clear();
+        unknown.add('next');
+        for (let i = 0; i < 2; i++) {
+          clock.tick(2 * LONGEST_GRANT_MS);
+          await check();
+          expect(gifts).to.have.length(i + 1);
+          expect(mark).to.equal('0:');
+        }
+        unknown.clear();
+        await check();
+        expect(state().users).to.deep.equal({ next: 'OWNER' });
+      });
+
       it('asks an older connectors service for no grant', async () => {
         stored = project({ userId: 'next' });
         const execute = AIServiceCommand.prototype.execute as sinon.SinonStub;
