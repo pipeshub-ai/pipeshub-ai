@@ -217,8 +217,17 @@ async def _projector_quiesce(deps: OrgPurgeDeps, org_id: str, now: int) -> dict[
     state = await deps.config_service.get_config(key, use_cache=False, raise_on_error=True)
     since = state.get("since") if isinstance(state, dict) else None
     if not isinstance(since, (int, float)):
-        await deps.config_service.update_config(key, lambda _current: {"since": now}, keep_in_cache=False)
         since = now
+
+        def begin(current: Any) -> Any:  # noqa: ANN401
+            nonlocal since
+            since = current.get("since") if isinstance(current, dict) else None
+            if isinstance(since, (int, float)):  # another pass began the wait meanwhile
+                return NO_CHANGE
+            since = now
+            return {"since": now}
+
+        await deps.config_service.update_config(key, begin, keep_in_cache=False)
     if now - since < ORG_PURGE_PROJECTOR_QUIESCE_S * 1000:
         return {"state": "busy", "at": now, "reason": "projector", "waitingSince": since}
     return None

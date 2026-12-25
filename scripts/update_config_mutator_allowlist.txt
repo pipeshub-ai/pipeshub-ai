@@ -80,6 +80,7 @@ backend/python/app/connectors/sources/box/connector.py::BoxConnector._forget_unf
 backend/python/app/connectors/sources/box/connector.py::BoxConnector._save_unfound: the unfound folders of the current filter, recomputed whole by the full sync that owns them
 backend/python/app/modules/record_index/stores.py::ConfigCatalogStore.save_scope: a catalog page recomputed whole from the connector's declared attributes; the stored page is only compared before the write
 backend/python/app/modules/record_index/stores.py::ConfigCheckpointStore.save: a backfill checkpoint written whole by the one backfill that owns it
+backend/python/app/modules/record_index/projector_state.py::ConfigProjectorState._set: a projector run's own watermarks and checkpoint, written whole and never past what that run projected
 backend/python/app/services/vector_db/collection_manifest.py::CollectionManifestStore._put: one collection's own manifest entry, written whole under the store's lock after the type check on a fresh read
 backend/python/app/modules/indexing/symbol_unit_kind_backfill.py::backfill_symbol_unit_kind.save_position: backfill progress written whole by the one run that holds the backfill lease
 backend/python/app/services/vector_db/symbol_unit_kind.py::mark_backfilled: the backfill's done marker: the same value however often it is set

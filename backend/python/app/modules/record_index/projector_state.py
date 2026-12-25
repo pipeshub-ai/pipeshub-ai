@@ -92,7 +92,11 @@ class ConfigProjectorState:
         return raw if isinstance(raw, dict) else None
 
     async def _set(self, key: str, value: dict[str, Any]) -> None:
-        if not await self._config.set_config(key, value):
+        try:
+            saved = await self._config.update_config(key, lambda _current: value)
+        except ConnectionError as e:  # the store refused the write, as a False from it did
+            raise StoreWriteFailed("record index projector state was not saved") from e
+        if not saved:
             raise StoreWriteFailed("record index projector state was not saved")
 
     async def load(self, org_id: str, connector_id: str, store: str) -> dict[str, Any] | None:

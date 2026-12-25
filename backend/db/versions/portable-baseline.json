@@ -111,6 +111,9 @@
  "graph/0044_sync_lookups.py": {
   "formatted-sql": 2
  },
+ "graph/0049_record_change_feed.py": {
+  "formatted-sql": 2
+ },
  "harness/0003_execution.py": {
   "formatted-sql": 2
  },
