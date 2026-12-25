@@ -4,12 +4,10 @@
     python -m db.released_heads --check         # exit 1 when the file's epochs are not the tree's heads
     python -m db.released_heads --check-release # exit 1 when they are not the heads of the release the file names and of the newest release tag
 """
-import io
 import json
 import re
 import subprocess
 import sys
-import tarfile
 import tempfile
 from pathlib import Path
 
@@ -54,7 +52,11 @@ def tag_epochs(tag: str, db_dir: Path = locations.DB_DIR) -> dict[str, int]:
     dirs = [str(Path(d).resolve().relative_to(top)) for d in locations.version_locations(db_dir / "versions")]
     present = [d for d in _git(top, "ls-tree", "-d", "--name-only", tag, "--", *dirs).decode().split("\n") if d]   # a branch the tag lacks has no head there
     with tempfile.TemporaryDirectory() as tmp:
-        tarfile.open(fileobj=io.BytesIO(_git(top, "archive", tag, "--", *present))).extractall(tmp, filter="data")
+        for d in present:   # the heads read only each branch's top-level revision files; a tree entry name holds no '/'
+            (out := Path(tmp, d)).mkdir(parents=True)
+            for name in _git(top, "ls-tree", "--name-only", f"{tag}:{d}").decode().split("\n"):
+                if name.endswith(".py"):
+                    (out / name).write_bytes(_git(top, "show", f"{tag}:{d}/{name}"))
         heads, _ = epoch_lint.expected_heads([Path(tmp, d) for d in present])
     return {branch: epoch for branch, (epoch, _) in sorted(heads.items())}
 
