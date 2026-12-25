@@ -6,6 +6,8 @@
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
+import { readdirSync, readFileSync } from 'fs';
+import { join } from 'path';
 import mongoose, { Connection, Model } from 'mongoose';
 import { Db, MongoClient } from 'mongodb';
 import {
@@ -17,58 +19,31 @@ import {
   IndexDefinition,
   indexLabel,
 } from '../../../src/libs/utils/mongo-index-migration';
+import { REGION_PATH } from '../../../src/libs/repositories/agent-harness/schema/harness-model.schema';
 import { migrateHarnessStore } from '../../../src/libs/repositories/agent-harness/journal-startup/mongo';
-import * as executionModels from '../../../src/libs/repositories/agent-harness/execution/schema/execution.schema';
-import * as journalModels from '../../../src/libs/repositories/agent-harness/journal/schema/journal.schema';
-import * as auditModels from '../../../src/libs/repositories/agent-harness/audit/schema/audit.schema';
-import * as dataProtectionModels from '../../../src/libs/repositories/agent-harness/data-protection/schema/data-protection.schema';
-import * as erasureModels from '../../../src/libs/repositories/agent-harness/session-erasure/schema/session-erasure.schema';
-import * as workspaceModels from '../../../src/libs/repositories/agent-harness/workspace/schema/workspace.schema';
-import * as livenessModels from '../../../src/libs/repositories/agent-harness/control-plane-liveness/mongo';
-import * as budgetModels from '../../../src/libs/repositories/agent-harness/budget-ledger/schema/budget-ledger.schema';
-import * as sessionForkModels from '../../../src/libs/repositories/agent-harness/session-forks/schema/session-forks.schema';
-import * as scheduleModels from '../../../src/libs/repositories/agent-harness/schedules/schema/schedules.schema';
-import * as memoryModels from '../../../src/libs/repositories/agent-harness/memory/schema/memory.schema';
-import * as memoryTombstoneModels from '../../../src/libs/repositories/agent-harness/memory/schema/memory-tombstone.schema';
-import * as memoryPartModels from '../../../src/libs/repositories/agent-harness/memory-parts/schema/memory-parts.schema';
-import * as memoryIndexFeedModels from '../../../src/libs/repositories/agent-harness/memory-index-feed/schema/memory-index-feed.schema';
-import * as backfillModels from '../../../src/libs/repositories/agent-harness/erasure-backfill/schema/erasure-backfill.schema';
-import * as sandboxSnapshotModels from '../../../src/libs/repositories/agent-harness/sandbox-snapshots/schema/sandbox-snapshots.schema';
-import * as inboxModels from '../../../src/libs/repositories/agent-harness/inbox/schema/inbox.schema';
-import * as recordIndexModels from '../../../src/libs/repositories/agent-harness/journal-record-index/schema/journal-record-index.schema';
 import { harnessMongoUri } from './support/harness-mongo';
 import { AUDIT_PENDING } from '../../../src/libs/repositories/agent-harness/audit-linking/mongo';
 
 // Per process: the lanes share one MongoDB, and a fixed name let one gate drop the database another was migrating.
 const DATABASE = process.env.D2_IT_DB ?? `pxh_d2_${Date.now()}_${process.pid}`;
 
-const harnessModels = (): Array<Model<unknown>> =>
-  [
-    executionModels,
-    journalModels,
-    auditModels,
-    dataProtectionModels,
-    erasureModels,
-    workspaceModels,
-    livenessModels,
-    budgetModels,
-    sessionForkModels,
-    scheduleModels,
-    memoryModels,
-    memoryTombstoneModels,
-    memoryPartModels,
-    memoryIndexFeedModels,
-    backfillModels,
-    sandboxSnapshotModels,
-    inboxModels,
-    recordIndexModels,
-  ].flatMap((module) =>
-    Object.values(module).filter(
-      (value): value is Model<unknown> =>
-        typeof value === 'function' &&
-        typeof (value as Partial<Model<unknown>>).modelName === 'string',
-    ),
-  );
+const HARNESS_REPOSITORIES = join(__dirname, '../../../src/libs/repositories/agent-harness');
+
+/**
+ * Every harness model, found the way they are made: each module under the harness repositories that calls
+ * `harnessModel` is loaded, and every model it registered carries the region path that call stamps. A hand-kept
+ * list missed the memory index feed (#8730), so MG-5 built one index fewer than the migrations declare.
+ */
+const harnessModels = (): Array<Model<unknown>> => {
+  for (const file of readdirSync(HARNESS_REPOSITORIES, { recursive: true, encoding: 'utf8' })) {
+    if (!file.endsWith('.ts') || file.endsWith('harness-model.schema.ts')) continue;
+    const path = join(HARNESS_REPOSITORIES, file);
+    if (/harnessModel(<[^>]*>)?\(/.test(readFileSync(path, 'utf8'))) require(path);
+  }
+  return Object.values(mongoose.models).filter(
+    (model) => model.schema.path(REGION_PATH) !== undefined,
+  ) as Array<Model<unknown>>;
+};
 
 const expected = (): IndexDefinition[] =>
   HARNESS_MIGRATIONS.flatMap((migration) => [...migration.indexes]);
@@ -168,6 +143,16 @@ describe('D2 harness index migrations on a MongoDB replica set', function () {
   after(async () => {
     await db.dropDatabase();
     await client.close();
+  });
+
+  it('MG-0: the migrations and the harness models name the same indexed collections', () => {
+    const models = harnessModels();
+    const modelled = new Set(models.map((model) => model.collection.collectionName));
+    const indexed = models
+      .filter((model) => model.schema.indexes().length > 0)
+      .map((model) => model.collection.collectionName);
+    expect(collections().filter((c) => !modelled.has(c)), 'migrated collections with no harness model').to.deep.equal([]);
+    expect(indexed.filter((c) => !collections().includes(c)), 'harness models whose indexes no migration builds').to.deep.equal([]);
   });
 
   it('MG-1 + MG-2 (C-15d): up builds exactly the declared set, once', async () => {

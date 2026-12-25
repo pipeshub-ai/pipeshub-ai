@@ -4,7 +4,8 @@ The list must be exactly what ``check_access`` admits, by the reference model (`
 passes the app's gate when it belongs to the app, sits under it by the hierarchy with no deleted hop, or under a group that declares its
 scope (RULE-K01, RULE-K02, R8, R12), and never when its orgId is not the request's, when it is a placeholder or when nothing places it under
 the app. Every read is checked against that: through the cache, live (cache off), with a metadata filter, with a time range, inside a shared
-timeline walk, as copies, pinned to some virtual record ids (cache on and off) and scoped to the app. A read that walks the inheritance edges
+timeline walk, as copies, pinned to some virtual record ids (cache on and off), scoped to the app, and in the record filter's walk
+(which must also hold every record check_access admits of a Collection, ``collection_worlds``). A read that walks the inheritance edges
 alone leaves out what is only filed under the app; a read of every record of the app names what the check denies.
 (PostgreSQL: ``graph_db/postgres/test_app_level_search_every_path_pg.py``.)
 Needs the throwaway stores of `tests/integration/graph_permissions/docker-compose.yml`."""
@@ -26,7 +27,7 @@ from tests.unit.services.cache.test_accessible_records_cache import FakeRedis
 from . import oracle
 from .graph import Namespace, compile_world
 from .layers import arango_layer, neo4j_layer
-from .model import Gate, Node, Parent, Principal, World
+from .model import Gate, Grant, Node, Parent, Principal, World
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
@@ -149,6 +150,124 @@ def findings(name: str, w: World, prefix: str, got: dict[str, Any]) -> list[str]
             for read in got if got[read] != (want := expected(w, prefix, read.removeprefix("cache on, ")))]
 
 
+def collection_worlds() -> dict[str, World]:
+    """A Collection K whose records check_access admits by every arm but membership: under a filed folder by the hierarchy alone, as an
+    attachment, in a group under K, and by a grant on the record. The Collection's own walk lists only what is filed under it, so the record
+    filter's walk must read its records whole to hold these."""
+    k = Node("K", "app", app_type="KB")
+
+    def records(origin: str) -> tuple[Node, ...]:
+        return (
+            Node("member", "record", connector="K", belongs=("K",), origin=origin),
+            Node("F", "record", connector="K", parents=(Parent("K"),), belongs=("K",), origin=origin),
+            Node("hier", "record", connector="K", parents=(Parent("F"),), origin=origin),
+            Node("att", "record", connector="K", parents=(Parent("F", rel="ATTACHMENT"),), origin=origin),
+            Node("S", "group", connector="K", parents=(Parent("K"),), belongs=("K",)),
+            Node("inS", "record", connector="K", parents=(Parent("S"),), belongs=("S",), origin=origin),
+            Node("granted", "record", connector="K", origin=origin))
+    viewer = (Principal(VIEWER),)
+    on_granted = Grant(VIEWER, "granted")
+    return {
+        "collection_gate": World(principals=viewer, nodes=(k, *records("UPLOAD")), gates=(Gate(VIEWER, "K"),), grants=(on_granted,)),
+        "collection_direct_grant": World(principals=viewer, nodes=(k, *records("UPLOAD")), grants=(Grant(VIEWER, "K"), on_granted)),
+        "collection_connector_origin": World(principals=viewer, nodes=(k, *records("CONNECTOR")), gates=(Gate(VIEWER, "K"),),
+                                             grants=(on_granted,)),
+    }
+
+
+async def walk_findings(provider: Any, name: str, w: World, prefix: str, org: str | None = None, *, app: str = "A",  # noqa: ANN401
+                        exact: bool = True) -> list[str]:
+    """The record filter's walk over ``app`` (``record_filter_readable``) holds every virtual record id check_access admits of it, and
+    with ``exact`` names no other: a walk may name more and stay safe (each hit is still checked), but every extra one is work and brings
+    the walk nearer its ceiling."""
+    ns = Namespace(prefix)
+    org = org or ns.org
+    with for_org(org, job="permission-conformance"):
+        walk, complete = await provider.record_filter_readable(
+            ns.id(VIEWER), org, connector_ids=[ns.id(app)], filters=None, time_range=None, ceiling=1000)
+    got = sorted(ns.local(v) for v in walk)
+    want = sorted(v for v, r in expected(w, prefix, "cache off").items() if w.node(r).connector == app)
+    if not complete or not set(want) <= set(got):
+        return [f"{name} / record filter walk: got {got} (complete={complete}), misses {sorted(set(want) - set(got))} check_access admits"]
+    return [f"{name} / record filter walk: got {got}, check_access admits only {want}"] if exact and got != want else []
+
+
+async def collection_walk_findings(provider: Any, layer: Any, org_of: Any = None, skip: tuple[str, ...] = ()) -> list[str]:  # noqa: ANN401
+    """``walk_findings`` over each Collection world but ``skip``, which must admit something beyond the Collection's members."""
+    ws = {name: w for name, w in collection_worlds().items() if name not in skip}
+    found: list[str] = []
+    try:
+        await layer.preload(list(ws.values()))
+        for name, w in ws.items():
+            prefix = layer._prefix[w]
+            admitted = set(expected(w, prefix, "cache off").values())
+            assert {"hier", "att", "inS", "granted"} <= admitted, f"{name}: the reference model admits only {sorted(admitted)}"
+            org = org_of(Namespace(prefix)) if org_of else None
+            found += await walk_findings(provider, name, w, prefix, org, app="K", exact=False)
+    finally:
+        await layer.release(list(ws.values()))
+    return found
+
+
+async def granted_mid_walk_findings(provider: Any, layer: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:  # noqa: ANN401
+    """A's gate opens between the enumeration's gate read and the walk's own: the enumeration reads nothing of A, so the walk
+    must read A's records itself rather than take them as already listed."""
+    w = worlds()["filed_and_walked"]
+    enumerating = [False]
+    enumerated: list[Any] = []
+    gate, enumerate_ = provider.get_gated_apps, provider._accessible_virtual_ids
+
+    async def gated_before_the_grant(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        apps = await gate(*args, **kwargs)
+        return [a for a in apps if not enumerating[0] or str(a.get("_key") or a.get("id")) != ns.id("A")]
+
+    async def enumeration(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        enumerating[0] = True
+        try:
+            enumerated.append(found := await enumerate_(*args, **kwargs))
+            return found
+        finally:
+            enumerating[0] = False
+
+    try:
+        await layer.preload([w])
+        ns = Namespace(layer._prefix[w])
+        monkeypatch.setattr(provider, "get_gated_apps", gated_before_the_grant)
+        monkeypatch.setattr(provider, "_accessible_virtual_ids", enumeration)
+        found = await walk_findings(provider, "granted mid-walk", w, layer._prefix[w], exact=False)
+        assert enumerated and not any(enumerated[0]), f"the enumeration still read A: {enumerated}"
+        return found
+    finally:
+        await layer.release([w])
+
+
+async def model_flip_findings(provider: Any, layer: Any, set_model: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:  # noqa: ANN401
+    """A is record-level while the enumeration reads it and app-level again before the walk's own gate read: the enumeration took the
+    walk arm, so it did not list A whole, and the walk must read A's own records itself."""
+    w = worlds()["filed_and_walked"]
+    enumerated: list[Any] = []
+    enumerate_ = provider._accessible_virtual_ids
+    try:
+        await layer.preload([w])
+        ns = Namespace(layer._prefix[w])
+
+        async def enumeration(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            await set_model(ns.id("A"), None)
+            try:
+                enumerated.append(found := await enumerate_(*args, **kwargs))
+                return found
+            finally:
+                await set_model(ns.id("A"), "APP_LEVEL")
+
+        monkeypatch.setattr(provider, "_accessible_virtual_ids", enumeration)
+        found = await walk_findings(provider, "model flips mid-walk", w, layer._prefix[w], exact=False)
+        got = {ns.local(v) for v in enumerated[0]}
+        assert "v-walked" in got and "v-alone" not in got, f"the enumeration did not take the walk arm: {got}"
+        return found
+    finally:
+        await layer.release([w])
+
+
 async def _date_and_file_neo4j(settings: dict, prefix: str) -> None:
     """Every record of the world dated and filed under one category, so a filtered read keeps all of them."""
     driver = AsyncGraphDatabase.driver(settings["uri"], auth=(settings["username"], settings["password"]))
@@ -201,6 +320,7 @@ async def test_neo4j_lists_what_the_access_check_admits_of_an_app_level_connecto
             neo4j_provider.accessible_records_cache = AccessibleRecordsCache(MagicMock(), FakeRedis(), 300, True)
             got |= {f"cache on, {read}": await listed(neo4j_provider, ns, w, read) for read in CACHED_READS}
             found += findings(name, w, prefix, got)
+            found += await walk_findings(neo4j_provider, name, w, prefix)
             # the member arm the read decides itself (_CYPHER_APP_MEMBER) equals check_access's
             rows = await neo4j_provider.client.execute_query(
                 f"MATCH (r:Record {{connectorId: $connectorId}}) WHERE r.orgId = $orgId AND {neo4j_module._CYPHER_APP_MEMBER} RETURN r.id AS id",
@@ -226,12 +346,57 @@ async def test_arango_lists_what_the_access_check_admits_of_an_app_level_connect
             await _date_and_file_arango(arango_provider, prefix)
             got = {read: await listed(arango_provider, Namespace(prefix), w, read) for read in READS}    # ArangoDB reads no cache
             found += findings(name, w, prefix, got)
+            found += await walk_findings(arango_provider, name, w, prefix)
         assert not found, "\n".join(found)
     finally:
         for w in ws.values():
             if w in layer._prefix:
                 await _drop_category_arango(arango_provider, layer._prefix[w])
         await layer.release(list(ws.values()))
+
+
+async def test_neo4j_the_record_filter_walk_holds_what_the_access_check_admits_of_a_collection(neo4j_provider, neo4j_settings) -> None:
+    found = await collection_walk_findings(neo4j_provider, neo4j_layer(neo4j_provider, neo4j_settings))
+    assert not found, "\n".join(found)
+
+
+async def test_arango_the_record_filter_walk_holds_what_the_access_check_admits_of_a_collection(arango_provider, arango_settings) -> None:
+    found = await collection_walk_findings(arango_provider, arango_layer(arango_provider, arango_settings))
+    assert not found, "\n".join(found)
+
+
+async def test_neo4j_the_record_filter_walk_reads_an_app_the_enumeration_did_not_list(neo4j_provider, neo4j_settings, monkeypatch) -> None:
+    found = await granted_mid_walk_findings(neo4j_provider, neo4j_layer(neo4j_provider, neo4j_settings), monkeypatch)
+    assert not found, "\n".join(found)
+
+
+async def test_arango_the_record_filter_walk_reads_an_app_the_enumeration_did_not_list(arango_provider, arango_settings, monkeypatch) -> None:
+    found = await granted_mid_walk_findings(arango_provider, arango_layer(arango_provider, arango_settings), monkeypatch)
+    assert not found, "\n".join(found)
+
+
+async def test_neo4j_the_record_filter_walk_reads_an_app_that_became_app_level_after_the_enumeration(
+        neo4j_provider, neo4j_settings, monkeypatch) -> None:
+    async def set_model(app: str, model: str | None) -> None:
+        driver = AsyncGraphDatabase.driver(neo4j_settings["uri"], auth=(neo4j_settings["username"], neo4j_settings["password"]))
+        try:
+            async with driver.session(database=neo4j_settings["database"]) as session:
+                row = await (await session.run("MATCH (a:App {id: $id}) SET a.permissionModel = $m RETURN count(a) AS n", id=app, m=model)).single()
+                assert row["n"] == 1
+        finally:
+            await driver.close()
+    found = await model_flip_findings(neo4j_provider, neo4j_layer(neo4j_provider, neo4j_settings), set_model, monkeypatch)
+    assert not found, "\n".join(found)
+
+
+async def test_arango_the_record_filter_walk_reads_an_app_that_became_app_level_after_the_enumeration(
+        arango_provider, arango_settings, monkeypatch) -> None:
+    async def set_model(app: str, model: str | None) -> None:
+        got = await arango_provider.execute_query(
+            "UPDATE @key WITH {permissionModel: @m} IN apps OPTIONS {keepNull: true} RETURN NEW._key", bind_vars={"key": app, "m": model})
+        assert got == [app], got
+    found = await model_flip_findings(arango_provider, arango_layer(arango_provider, arango_settings), set_model, monkeypatch)
+    assert not found, "\n".join(found)
 
 
 def stale_world() -> World:
@@ -284,6 +449,7 @@ async def test_arango_reads_a_large_connector_in_several_cursor_batches(arango_p
     n = 25
     w = World(principals=(Principal(VIEWER),), gates=(Gate(VIEWER, "A"), Gate(VIEWER, "B")), nodes=(
         A, B, *(Node(f"a{i:02d}", "record", connector="A", belongs=("A",)) for i in range(n)),
+        # Under B by the hierarchy too: the walk reads only the children the check can climb back up from.
         *(Node(f"b{i:02d}", "record", connector="B", parents=(Parent("B"),), inherits=("B",), belongs=("B",)) for i in range(n))))
     layer = arango_layer(arango_provider, arango_settings)
     client = arango_provider.http_client

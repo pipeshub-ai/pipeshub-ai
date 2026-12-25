@@ -1,4 +1,4 @@
-"""Scope fields are on by default; on a graph store that does not serve them (PostgreSQL today) writers write the stale marker
+"""Scope fields are on by default; on a graph store with no permission stamp graph (PostgreSQL today) writers write the stale marker
 without trying and no sweep, back-fill or rewrite starts, so a PostgreSQL install logs no failure per write and no failing connector per pass."""
 
 from __future__ import annotations
@@ -9,13 +9,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app import platform_events
-from app.core.org_context import for_org
 from app.modules.indexing import scope_sweep_loop
 from app.modules.record_index import access
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.graph_db.postgres.base import NotImplementedInPostgres
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
-from app.services.permissions.explain import ExplainNotFound, ExplainService
 from app.services.permissions.mode import graph_serves_scope_fields
 from app.services.permissions.scope_fields import ScopeFields
 from app.services.vector_db import membership
@@ -58,13 +57,12 @@ async def test_no_sweep_starts_on_postgres(monkeypatch: pytest.MonkeyPatch) -> N
     assert swept.called
 
 
-async def test_postgres_explains_an_access_decision_from_its_stamp_graph_and_still_serves_no_scope_fields() -> None:
+def test_postgres_refuses_the_stamp_graph_loudly_never_with_an_empty_walk() -> None:
+    """The subtree walk the scope rewrite stamps record index documents from is not served on PostgreSQL: asking raises, so nothing reads
+    "no records below this root" from it."""
     provider = _bare(PostgresGraphProvider)
-    read = AsyncMock(return_value={})      # the store holds no such record
-    provider._q = read
-    with for_org("o1", job="test"), pytest.raises(ExplainNotFound):      # the answer for a missing record, never "not implemented"
-        await ExplainService(provider)._facts("o1", "r1", "u1")
-    assert read.await_count == 1
+    with pytest.raises(NotImplementedInPostgres):
+        provider.permission_stamp_graph()
     assert not provider.serves("permission_stamp_graph")
     assert not graph_serves_scope_fields(provider)
 

@@ -17,7 +17,8 @@ services:
         soft: 65536
         hard: 65536
     cap_drop: [ALL]
-    security_opt:
+    # !override: layered after docker-compose.monitoring.yml, Compose appends the list to that file's and refuses the repeat.
+    security_opt: !override
       - no-new-privileges:true
     pids_limit: 1024
     mem_limit: 256m

@@ -16,6 +16,7 @@ import re
 from unittest.mock import MagicMock
 
 import pytest
+
 from app.config.constants.arangodb import CollectionNames
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import ACCESS_WALK_MAX_DEPTH
@@ -170,9 +171,8 @@ async def test_a_pinned_read_climbs_by_the_hops_the_walk_takes_down(backend: str
     inheritance edge without the hierarchy) is not taken up either; a record that is a seed itself is kept whatever its rule."""
     if backend == "neo4j":
         from app.services.graph_db.neo4j.neo4j_provider import (
+            _CYPHER_WALK_UP_HOP,
             _VRID_COPIES_HINT,
-            _WALK_HIERARCHY,
-            _WALK_RULE,
         )
 
         class Seeded(_Recorder):
@@ -182,8 +182,8 @@ async def test_a_pinned_read_climbs_by_the_hops_the_walk_takes_down(backend: str
         recorder = Seeded()
     else:
         from app.services.graph_db.arango.arango_http_provider import (
+            _AQL_CLIMB_STOP,
             _AQL_WALK_HOP,
-            _AQL_WALK_STOP,
         )
         recorder = _Recorder()
     await _MAKE[backend](recorder)._get_virtual_ids_for_connector(
@@ -193,14 +193,9 @@ async def test_a_pinned_read_climbs_by_the_hops_the_walk_takes_down(backend: str
 
     if backend == "neo4j":
         assert "INHERIT_PERMISSIONS*" not in query
-        hop = (f"[(kh_wc)<-[kh_wh:NODE_RELATION]-(kh_wp) WHERE {_WALK_HIERARCHY} AND {_WALK_RULE.replace('(r.', '(kh_wc.')}"
-               " AND EXISTS { (kh_wc)-[:INHERIT_PERMISSIONS]->(kh_wp) } | kh_wp]")
-        assert query.count(hop) == 1
-        assert f"range(1, {ACCESS_WALK_MAX_DEPTH})" in query
-        assert "(elementId(r) IN $seeds OR any(kh_a IN " in query
-        # one MATCH, sought by the virtual record id: the climb is a test on the record it found
-        assert query.count("MATCH") == query.count("COUNT { MATCH") + query.count("EXISTS { MATCH") + 1 and _VRID_COPIES_HINT in query
+        assert query.count(f"MATCH (r) {_CYPHER_WALK_UP_HOP}{{0,{ACCESS_WALK_MAX_DEPTH}}} (a)") == 1
+        assert _VRID_COPIES_HINT in query
     else:
-        climb = re.search(rf"IN 1\.\.{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {_INHERIT}\s+PRUNE (.+)", query)
-        assert climb and climb[1] == _AQL_WALK_STOP.replace("record.", "ancestor.")
-        assert f") > 0 AND {_AQL_WALK_HOP} OR record._id IN seedIds" in query
+        climb = re.search(rf"IN 0\.\.{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {_INHERIT}\s+PRUNE (.+)", query)
+        assert climb and climb[1] == f"kh_pe != null AND ({_AQL_CLIMB_STOP})"
+        assert f"FILTER kh_pe == null OR ({_AQL_WALK_HOP})" in query

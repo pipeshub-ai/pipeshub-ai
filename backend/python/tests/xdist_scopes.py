@@ -15,6 +15,12 @@ PER_TEST_FILES = frozenset({
     "tests/unit/connectors/core/links/test_link_interleavings.py",
     # 4 to 10 min on one worker, and one of the messaging shard's last files to start: the shard waited for it alone.
     "tests/unit/services/parsing/providers/test_pdfplumber_page_ocr.py",
+    # 11 to 14 min each on one worker, longer than the rest of their job. Each test builds its own fakes and stores: no
+    # module state and no fixture wider than a test.
+    "tests/unit/connectors/sources/google/behaviour/test_drive_workspace_sync_behaviour.py",
+    "tests/unit/connectors/sources/microsoft/behaviour/test_onedrive_sync_behaviour.py",
+    "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_behaviour.py",
+    "tests/unit/modules/pipeline/test_followers_model.py",
 })
 
 

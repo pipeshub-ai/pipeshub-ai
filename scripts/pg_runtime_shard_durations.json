@@ -1,5 +1,5 @@
 {
- "_source": "pg-runtime runs 51746092844, 51709464041, 51709927105",
+ "_source": "pg-runtime runs 51746092844, 51709464041, 51709927105; cases they did not name: the values of the file before",
  "_units": "Seconds of pytest time (set-up, call and tear-down) per node id, relative to backend/python.",
  "tests": {
   "tests/integration/graph_db/postgres/test_access.py::test_a_call_without_an_org_fails_instead_of_denying": 0.02,
@@ -3097,13 +3097,17 @@
   "tests/integration/graph_db/postgres/test_people_lookup.py::test_generated_worlds": 13.82,
   "tests/integration/graph_db/postgres/test_people_lookup.py::test_injection_chars_in_q_are_literal": 1.35,
   "tests/integration/graph_db/postgres/test_people_lookup.py::test_matching_parity_with_the_lookup_it_replaces": 4.33,
+  "tests/integration/graph_db/postgres/test_people_lookup.py::test_member_whose_node_is_gone": 0.33,
   "tests/integration/graph_db/postgres/test_people_lookup.py::test_members_listed_after_linked_people": 0.52,
   "tests/integration/graph_db/postgres/test_people_lookup.py::test_no_cap_exact_hit_or_namesake_decides": 4.44,
   "tests/integration/graph_db/postgres/test_people_lookup.py::test_no_match_unreadable_and_other_org_alike": 9.87,
   "tests/integration/graph_db/postgres/test_people_lookup.py::test_other_org_and_same_email_never_listed": 0.86,
+  "tests/integration/graph_db/postgres/test_people_lookup.py::test_other_orgs_dangling_member": 0.39,
   "tests/integration/graph_db/postgres/test_people_lookup.py::test_outsider_only_for_readers_of_p2": 0.4,
   "tests/integration/graph_db/postgres/test_people_lookup.py::test_prefix_returns_only_readable_people": 0.55,
   "tests/integration/graph_db/postgres/test_people_lookup.py::test_removed_member_stays_listed_to_readers": 0.56,
+  "tests/integration/graph_db/postgres/test_people_lookup.py::test_reused_key_of_a_dangling_member": 0.39,
+  "tests/integration/graph_db/postgres/test_people_lookup.py::test_stray_membership_edge_from_another_org": 0.34,
   "tests/integration/graph_db/postgres/test_people_lookup.py::test_three_copies_order": 0.71,
   "tests/integration/graph_db/postgres/test_people_lookup.py::test_unindexed_record_author_offered": 0.93,
   "tests/integration/graph_db/postgres/test_people_lookup.py::test_unreadable_only_person_listed_nowhere": 0.43,
@@ -4176,4 +4180,3 @@
   "tests/integration/graph_db/postgres/test_zendesk_end_user_fields_pg.py::test_the_requester_finds_their_ticket_at_the_app_root_and_never_the_folder_name": 1.48
  }
 }
-

@@ -222,6 +222,13 @@ fields:
   purge_last_failed_at:
     required: false
     type: integer
+  # Digests of where the record lives and what it refers to; internal, present only once a save wrote them.
+  link_keys_digest:
+    required: false
+    type: string
+  link_refs_digest:
+    required: false
+    type: string
   md5_hash:
     required: false
     type: string

@@ -278,10 +278,10 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     auditNames: { members: new HarnessMemberProfiles(), chats: new HarnessChatTitles() },
     approvalSettings: { document: approvals },
     memory: { policies: createMemoryPolicyStore(store, platformCipher) },
-    // Its consumer never starts here: the seeding registers each org's parts by the reconciler.
+    // Binds the memory index authority, so its worker-only routes are mounted and swept; the rig starts no consumer.
     memoryParts: {
       consumer: () => {
-        throw new Error('no part consumer in this rig');
+        throw new Error('the cross-tenant rig starts no part consumer');
       },
     },
     modelAccounts: new ModelAccountVault(kv, platformCipher),

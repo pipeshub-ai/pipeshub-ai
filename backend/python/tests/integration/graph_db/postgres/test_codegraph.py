@@ -81,6 +81,7 @@ CALLS = [
     ("delete_edges_by_source_keys", (["blocks/b1"], "nodeRelations")), ("delete_edges_touching_nodes", (["b1"], "blocks", "nodeRelations")),
     ("max_edge_generation", ("recordLinks", {"recordGroupId": "g1"})),
     ("get_edge_rollup_by_file_prefix", ("o", "src/", ["CALLS"], "outbound", "c")), ("get_file_paths_for_records", ("o", ["r1"])),
+    ("get_code_file_ids", ("o", "g1")), ("_records_of_repository", ("SELECT 1", "g1")),
     ("find_blocks_by_external_ref_prefix", ("o", "c", ["time:"], 10)),
     ("find_uncalled_blocks", ("o", "c", ["r1"], ["function"], ["CALLS"], 10)),
     ("delete_blocks_for_records", (["r1"],)), ("backfill_block_name_folded", ()), ("backfill_code_path_scope", ()), ("code_path_scope_pending", ()), ("compare_and_set_record_fields", (["r1"], "1", {"a": 1})),
@@ -90,7 +91,6 @@ CALLS = [
     ("get_switch_pointers", (None, 10)), ("get_revision_pointers", (None, 10)), ("stage_states_unheld_revisions", (["v"],)),
     ("stage_states_delete_unheld_revisions", ([("v", "1")],)),
     ("stage_state_followers_cas", ("s",)), ("stage_states_followers_due", (1, 10)),
-    ("get_code_file_ids", ("o", "g1")), ("_records_of_repository", ("SELECT 1", "g1")),
 ]
 SWEEPS = {"get_switch_pointers", "get_revision_pointers", "stage_states_stale", "stage_states_unheld_revisions", "stage_states_delete_unheld_revisions",
           "backfill_block_name_folded", "backfill_code_path_scope", "code_path_scope_pending", "stage_states_followers_due"}
