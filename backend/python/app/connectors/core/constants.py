@@ -111,7 +111,7 @@ class SyncRunOutcome(str, Enum):
     """How the last sync run ended, stored on the app doc as ``lastSyncOutcome``."""
 
     SUCCEEDED = "succeeded"
-    # Ran to the end, but a full sync did not read all of the source or could not remove what is gone there.
+    # Ran to the end, but did not read all of the source, or a full sync could not remove what is gone there.
     PARTIAL = "partial"
     FAILED = "failed"
     STOPPED = "stopped"
@@ -125,6 +125,9 @@ class ConnectorStateKeys:
     IS_ACTIVE = "isActive"
     # Counts sync toggles; each appEnabled/appDisabled event a toggle sends carries the count it took.
     TOGGLE_SEQ = "toggleSeq"
+    # The toggleSeq of the last turn-on whose appEnabled was published, written once the publish returned. A turn-on
+    # retried while that one's publish is still out sees it lower than toggleSeq, and leaves the off markers alone.
+    HANDED_OFF_SEQ = "handedOffSeq"
     PENDING_FULL_SYNC = "pendingFullSync"
     # When a filter save narrowed what the connector syncs; the next full sync may delete more than usual.
     SCOPE_CHANGED_AT = "scopeChangedAt"
@@ -138,6 +141,11 @@ class ConnectorStateKeys:
     VECTOR_MEMBERSHIP_BACKFILL_VRIDS = "vectorMembershipBackfillVrids"
     VECTOR_MEMBERSHIP_BACKFILL_EXHAUSTED = "vectorMembershipBackfillExhausted"
     ROOT_MEMBERSHIP_REQUESTED = "rootMembershipRequested"
+    # The version-time runner: how far its one-time scan for records from before version times got, that it finished,
+    # and that the connector has owed no version time since (a record written later is still read).
+    VERSION_TIME_MARK_AFTER_KEY = "versionTimeMarkAfterKey"
+    VERSION_TIME_MARK_DONE = "versionTimeMarkDone"
+    VERSION_TIME_BACKFILLED = "versionTimeBackfilled"
     PENDING_RESYNC = "pendingResync"
     LAST_SYNC_STARTED_AT = "lastSyncStartedAtTimestamp"
     LAST_SYNC_FINISHED_AT = "lastSyncFinishedAtTimestamp"
@@ -147,6 +155,15 @@ class ConnectorStateKeys:
     # Failed runs in a row; a succeeded run sets 0, a stopped or skipped one leaves it.
     FAILED_SYNCS_IN_A_ROW = "failedSyncsInARow"
     ACTION_ITEMS = "actionItems"
+    # app.connectors.core.sync.sync_progress: the running sync's live view, the
+    # last runs, and why the last one failed. JSON text, so every graph store holds them.
+    SYNC_PROGRESS = "syncProgress"
+    SYNC_RUNS = "syncRuns"
+    LAST_SYNC_ERROR = "lastSyncError"
+    # Set when a connector's first sync starts and cleared once that content is
+    # searchable (app.connectors.core.sync.first_sync_watch).
+    AWAITING_FIRST_SYNC = "awaitingFirstSync"
+    READY_AT = "readyAtTimestamp"
     UPDATED_AT_TIMESTAMP = "updatedAtTimestamp"
     UPDATED_BY = "updatedBy"
     CREATED_AT_TIMESTAMP = "createdAtTimestamp"

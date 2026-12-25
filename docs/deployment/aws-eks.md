@@ -44,15 +44,28 @@ It shows a plan and asks once before creating anything; `--yes` skips the prompt
 5. Creates a private, encrypted, versioned S3 bucket and gives the app access through Pod Identity
 6. Runs `install.sh`, which generates the passwords and installs the chart
 7. Saves `secret-key` to Secrets Manager as `<cluster>/secret-key`
-8. Points the hostname at the load balancer
+8. Points the hostname at the load balancer, if no record exists for it or the record already points at this install
 9. Sets up daily EBS backups, kept 30 days (`--no-backups` to skip)
 10. Checks `https://<domain>/api/v1/health`
 
 When it finishes, it prints the S3 bucket name and region. Open the URL, create the admin account, and during onboarding, on the Storage step, choose S3 and enter that bucket and region. Leave the access keys empty. Do this before anyone uploads a file.
 
+Run one PipesHub install per cluster: the saved key, the IAM roles and the backup plan are named after the cluster.
+
+The script protects what it did not create, and the only copy of the encryption key:
+
+- **A release installed by hand.** If `helm install` made the key Secret itself, the upgrade would delete it. The script stops and prints the `kubectl annotate` command that keeps it.
+- **`secret-key`.** A saved `<cluster>/secret-key` is compared with the one in the cluster before anything is changed. If they differ, the script changes neither, stops, and prints how to keep either one. If the cluster has no Secret (for example after `--destroy`), it asks to reuse the saved key; `--yes` reuses it. If the release is still there but its Secret is gone, it stops: restore the whole Secret. You need `secretsmanager:DescribeSecret` and `secretsmanager:GetSecretValue`.
+- **DNS.** A record for the hostname that points anywhere else is left as it is. The script finishes the install, warns, prints how to move the hostname here, and exits with status 3. That includes a record you point at a CDN in front of the load balancer on purpose: every run then exits 3.
+- **S3.** A bucket you name with `--bucket` that already exists is only read, and the script lists what differs from the settings above. Add `--configure-bucket` to apply them. The same holds for a bucket with the default name that you pass with `--bucket`, unless this install has a record that it created it. On the bucket it created, a re-run adds a setting that is missing and leaves a KMS key you have set since. A bucket with those settings missing still works. Reading them needs `s3:ListBucket`, `s3:GetBucketPublicAccessBlock`, `s3:GetEncryptionConfiguration` and `s3:GetBucketVersioning`.
+
 If a step fails, the script prints the command that failed. Fix the cause and run the same command again. Every step skips what already exists. Run it again later to update the chart.
 
 `./deployment/helm/aws/deploy.sh --help` prints what the command does and the full option list, including `--image`, `--namespace`, `--release`, `--no-backups`, `--destroy`, and `--purge`.
+
+Before asking for confirmation, `--destroy` lists what it will delete and what it leaves. It deletes the DNS record only when the record points at this install's load balancer.
+
+Deleting a cluster deletes the only running copy of `secret-key`, and the disks and backups you keep cannot be read without it. So `--destroy` of a cluster this script created first compares every Secret in the cluster that holds a `secret-key` with `<cluster>/secret-key`. It stops, before deleting anything, if one is missing or different, if the Secrets or releases cannot be listed, if a release has no such Secret, or if a Secret is in the middle of a key rotation, because the second key is not saved. With `--existing-cluster` the Secret stays, so the same checks only warn, except for a Secret that `helm uninstall` would delete. `--discard-unsaved-key` goes on anyway. `--purge` deletes the key for good, saved copy included. It does not delete the `<cluster>/secret-key-<...>` copies saved while repairing or separating keys, and prints the commands that do.
 
 To remove the release and the cluster, and keep the database disks:
 
@@ -84,7 +97,7 @@ From the repository root, with AWS credentials for the account that owns the clu
 
 This creates:
 
-- the S3 bucket `pipeshub-<cluster>-<account>-<region>`: private, SSE-KMS, versioned. Pass `--bucket` for another name.
+- the S3 bucket `pipeshub-<cluster>-<account>-<region>`: private, SSE-KMS, versioned. Pass `--bucket` for another name. An existing bucket is not changed without `--configure-bucket`.
 - the IAM role `PipesHub-<cluster>-S3`, limited to that bucket, with a Pod Identity association for the app's service account.
 - the ACM certificate, the Route 53 record when the zone is in this account, and the Helm release.
 - a Secrets Manager copy of `secret-key` as `<cluster>/secret-key`.
@@ -397,8 +410,9 @@ To keep these in AWS Secrets Manager instead, install External Secrets Operator,
 `secret-key` encrypts the key-value store. If you lose it or change it, stored credentials cannot be decrypted. Right after step 6, copy it to Secrets Manager:
 
 ```bash
-aws secretsmanager create-secret --region "$AWS_REGION" --name pipeshub/secret-key \
-  --secret-string "$(kubectl get secret -n "$NAMESPACE" pipeshub-ai-secrets -o jsonpath='{.data.secret-key}' | base64 -d)"
+kubectl get secret -n "$NAMESPACE" pipeshub-ai-secrets -o jsonpath='{.data.secret-key}' | base64 -d \
+  | aws secretsmanager create-secret --region "$AWS_REGION" --name pipeshub/secret-key \
+      --secret-string file:///dev/stdin
 ```
 
 Do not commit it or paste it into a ticket.
@@ -484,22 +498,22 @@ kubectl exec -n "$NAMESPACE" pipeshub-ai-neo4j-0 -- bash -c \
 
 Expect `ok` and `1`.
 
-Sandbox, the Docker daemon next to each app pod:
+Sandbox, the Docker daemon in the sandbox-broker pod (`config.sandboxMode: broker`, what a new install from this guide runs):
 
 ```bash
-kubectl exec -n "$NAMESPACE" deploy/pipeshub-ai -c dind -- docker info --format '{{.ServerVersion}}'
+kubectl exec -n "$NAMESPACE" svc/pipeshub-ai-sandbox-broker -c dind -- docker info --format '{{.ServerVersion}}'
 ```
 
 Expect a version number. The first `run_code` call pulls `pipeshubai/pipeshub-sandbox:0.8.0` into that pod's daemon.
 
-The app reaches that daemon only through the `docker-proxy` sidecar, which refuses anything a sandbox run does not need:
+The broker reaches that daemon only through the `docker-proxy` sidecar, which refuses anything a sandbox run does not need:
 
 ```bash
-kubectl exec -n "$NAMESPACE" deploy/pipeshub-ai -c docker-proxy -- \
+kubectl exec -n "$NAMESPACE" svc/pipeshub-ai-sandbox-broker -c docker-proxy -- \
   python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:2375/_ping', timeout=3).read())"
 ```
 
-Expect `b'OK'`. If `docker-proxy` is crash-looping, `image.tag` predates the proxy. Upgrade it, or set `sandbox.proxy.image` to a newer app image.
+Expect `b'OK'`. A release that still runs `config.sandboxMode: docker` has both sidecars in the app pods instead: run the two commands against `svc/pipeshub-ai`. If `docker-proxy` is crash-looping, `image.tag` predates the proxy. Upgrade it, or set `sandbox.proxy.image` to a newer app image.
 
 ## 8. Store files in S3
 
@@ -550,10 +564,18 @@ Pods get Pod Identity credentials when they start, so the restart is required.
 Verify:
 
 ```bash
-kubectl exec -n "$NAMESPACE" deploy/pipeshub-ai -c pipeshub-ai -- env | grep AWS_CONTAINER_CREDENTIALS_FULL_URI
+kubectl exec -n "$NAMESPACE" svc/pipeshub-ai -c pipeshub-ai -- env | grep AWS_CONTAINER_CREDENTIALS_FULL_URI
 ```
 
-Expect a line that ends with `169.254.170.23/v1/credentials`.
+Expect a line that ends with `169.254.170.23/v1/credentials`. If your role may not read Services, the refusal says
+nothing about Pod Identity: run the same check on an app pod named by its labels instead of `svc/pipeshub-ai`:
+
+```bash
+# A pod that is shutting down (after a restart) started before the association and has no credentials: skip it.
+POD=$(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/instance=pipeshub-ai,app.kubernetes.io/component=main \
+  -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' | head -n 1)
+kubectl exec -n "$NAMESPACE" "$POD" -c pipeshub-ai -- env | grep AWS_CONTAINER_CREDENTIALS_FULL_URI
+```
 
 During onboarding, on the Storage step, choose S3. Enter `$BUCKET` and `$AWS_REGION` from this section. Leave the access key and secret key empty, so the app uses the Pod Identity role. Save before uploading documents or connecting sources.
 
@@ -573,6 +595,7 @@ helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set 'ingress.hosts[1].paths[0].pathType=Prefix' \
   --set 'ingress.hosts[1].paths[0].port=8088' \
   --set config.connectorPublicBackend=https://connect.example.com \
+  ${ALB_SSL_POLICY:+"--set-string=ingress.annotations.alb\.ingress\.kubernetes\.io/ssl-policy=${ALB_SSL_POLICY}"} \
   --wait --timeout 30m
 ```
 
@@ -668,10 +691,11 @@ helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
   --reuse-values \
   --set image.tag=0.10.0-slim \
   --set config.sandboxDockerImage=pipeshubai/pipeshub-sandbox:0.8.0 \
+  ${ALB_SSL_POLICY:+"--set-string=ingress.annotations.alb\.ingress\.kubernetes\.io/ssl-policy=${ALB_SSL_POLICY}"} \
   --wait --timeout 30m
 ```
 
-`--reuse-values` keeps the public URL, the ingress hosts, and the existing Secret, because `values-eks.yaml` does not set those. Do not pass a new `secret-key`. Take an on-demand backup in AWS Backup first.
+`--reuse-values` keeps the public URL, the ingress hosts, and the existing Secret, because `values-eks.yaml` does not set those. It does not keep a TLS policy you chose with `ALB_SSL_POLICY`: `values-eks.yaml` sets the default policy and wins over the stored value. Export the same `ALB_SSL_POLICY` before these commands and the line above passes it again; with it unset, the line adds nothing. Do not pass a new `secret-key`. Take an on-demand backup in AWS Backup first.
 
 MongoDB and Qdrant spread across zones. When you upgrade node groups, drain one node at a time. The disruption budgets allow one database pod down. Neo4j and the Redis master have one pod each and are briefly unavailable while their node drains.
 
@@ -707,7 +731,9 @@ Keep the database disks:
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --destroy
 ```
 
-Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`:
+The command stops if `secret-key` is not saved as `<cluster>/secret-key` or differs from the saved copy, and prints how to save it.
+
+Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`. The key cannot be recovered afterwards:
 
 ```bash
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --purge --yes
@@ -717,7 +743,7 @@ The KMS key `alias/<cluster>-eks` is kept. Disks that are still attached are lef
 
 ## Security checklist
 
-- HTTP redirects to HTTPS. The ALB terminates TLS with an ACM certificate. Add a WAFv2 web ACL with the `alb.ingress.kubernetes.io/wafv2-acl-arn` annotation if you want managed rules.
+- HTTP redirects to HTTPS. The ALB terminates TLS with an ACM certificate under the TLS policy `ELBSecurityPolicy-TLS13-1-2-Res-2021-06` (`values-eks.yaml`): TLS 1.3 preferred, TLS 1.2 only with ECDHE + AES-GCM ciphers. Without a policy AWS would accept TLS 1.0 and 1.1. For TLS 1.3 only, set `ALB_SSL_POLICY=ELBSecurityPolicy-TLS13-1-3-2021-06` before `install.sh`, which refuses a policy below TLS 1.2. Clients that cannot do TLS 1.2 with those ciphers can no longer connect. Add a WAFv2 web ACL with the `alb.ingress.kubernetes.io/wafv2-acl-arn` annotation if you want managed rules.
 - Create the first admin account right after install.
 - Node groups are in private subnets. IMDSv1 is off and pods cannot reach instance metadata. AWS access is only through the Pod Identity and IRSA roles in this guide.
 - Node IAM roles have no extra policies. The EBS driver, the load balancer controller, and S3 each use their own role.

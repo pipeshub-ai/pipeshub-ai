@@ -34,9 +34,11 @@ import {
 import { AGUI_PROTOCOL, AGUIEventType, frameAGUI } from '../utils/agui';
 import { startAIStream } from '../utils/ai-stream';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { userFacingChatError } from '../utils/chat-error-messages';
 import { emitTurnStarted } from '../utils/compare-turn';
 import { createFirstTurn } from '../utils/first-turn';
+import { requireUsableAgent } from '../utils/agent-turn-access';
 import {
   aiRequestBody,
   FollowUpBody,
@@ -101,6 +103,14 @@ export const firstSendStream = (
       kind === 'agent'
         ? { kind: 'agent', agentKey: agentKey as string }
         : { kind: 'assistant' };
+    // Before anything is stored: an agent the caller cannot run gets no conversation.
+    await requireUsableAgent(
+      req,
+      target,
+      { userId: String(userId), orgId: String(orgId) },
+      appConfig,
+      deps.agentAccess,
+    );
 
     // The heartbeat and the client's close can fire before the pump exists, so they reach it through this holder.
     const live: { pump?: TurnStreamPump; lost: boolean } = { lost: false };
@@ -247,6 +257,11 @@ export const firstSendStream = (
           extraPayload: turns.aiPayloadFields(conversation),
           project: link.project,
           guestAgent: responder.respondingAgentKey !== undefined,
+          measurementFrames:
+            body.includeRetrievalContext === true &&
+            (await mayReceiveMeasurementFrames(
+              'user' in req ? req.user : undefined,
+            )),
         },
       );
       if (link.projectId) {

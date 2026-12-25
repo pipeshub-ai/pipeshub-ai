@@ -34,15 +34,19 @@ die() { echo "neo4j memory: $*" >&2; exit 1; }
 # for the two transaction-memory settings); otherwise a size below 1 MiB is refused.
 NL='
 '
+bad_size() { die "cannot read the memory size '$1': use digits and k, m, g or t, optionally with iB or B (2g, 1536m, 2GiB)"; }
 size_mib() {
   case $1 in *"$NL"*) die "cannot read the memory size '$1': it has a line break" ;; esac
-  printf %s "$1" | grep -Eq "$SIZE_PATTERN" || die "cannot read the memory size '$1': use digits and k, m, g or t, optionally with iB or B (2g, 1536m, 2GiB)"
+  printf %s "$1" | grep -E "$SIZE_PATTERN" >/dev/null || bad_size "$1"
   s=$(printf %s "$1" | tr 'A-Z' 'a-z')
   s=${s%b}; s=${s%i}
   unit=${s##*[0-9]}
   n=${s%"$unit"}
   ip=${n%%.*} frac=
   case $n in *.*) frac=${n#*.} ;; esac
+  # BSD grep (macOS) drops the {1,12} and {1,6} bounds of SIZE_PATTERN inside its optional unit group, so 17 digits or a 7-digit
+  # fraction pass it and then wrap 64 bits below: the lengths are checked here too.
+  [ ${#ip} -le 12 ] && [ ${#frac} -le 6 ] || bad_size "$1"
   while [ ${#ip} -gt 1 ] && [ "${ip#0}" != "$ip" ]; do ip=${ip#0}; done  # 010 is ten, not octal eight
   fnum=$frac
   while [ ${#fnum} -gt 1 ] && [ "${fnum#0}" != "$fnum" ]; do fnum=${fnum#0}; done
@@ -110,7 +114,7 @@ walk_limits() {
     wdir=${wdir%/*}
   done
 }
-rel=$(sed -n 's/^0:://p' "$proc_cg" 2>/dev/null | head -1)
+rel=$(sed -n 's/^0:://p' "$proc_cg" 2>/dev/null | sed -n 1p)
 found=0
 if [ -r "$cg/memory.max" ]; then                                   # cgroup v2, own namespace
   read_limit "$cg/memory.max" || KNOWN=0
@@ -164,7 +168,7 @@ cpu_walk() {
 }
 if [ -r "$cg/cpu.max" ] || [ -r "$cg/cgroup.controllers" ]; then
   # The process's own group when /proc/self/cgroup names one below the mount (a host namespace, or a child group), else the mount root.
-  crel=$(sed -n 's/^0:://p' "$proc_cg" 2>/dev/null | head -1)
+  crel=$(sed -n 's/^0:://p' "$proc_cg" 2>/dev/null | sed -n 1p)
   cdir="$cg$crel"
   { [ -n "$crel" ] && [ "$crel" != / ] && [ -d "$cdir" ]; } || cdir=$cg
   cpu_walk "$cdir" "$cg"
@@ -193,7 +197,7 @@ set -f
 # jvm_size_mib TEXT: a size in the JVM's own syntax (digits, optionally k, m or g: no decimals, no iB), whole MiB. The wrapper forwards the text
 # unchanged, and HotSpot refuses 1.5g, so a decimal here would be budgeted as 1536 MiB and then stop the JVM.
 jvm_size_mib() {
-  printf %s "$1" | grep -Eq '^[0-9]{1,12}[kKmMgG]?$' || die "the JVM flag value '$1' is not a size the JVM reads: use whole numbers with k, m or g (for example 256m)"
+  printf %s "$1" | grep -E '^[0-9]{1,12}[kKmMgG]?$' >/dev/null || die "the JVM flag value '$1' is not a size the JVM reads: use whole numbers with k, m or g (for example 256m)"
   size_mib "$1"
 }
 for tok in ${NEO4J_server_jvm_additional:-}; do
@@ -240,7 +244,7 @@ elif [ -z "$limit" ]; then
   [ -n "$host_kb" ] || die "the container has no memory limit and the host memory is unknown: set a memory limit"
   share_text=${NEO4J_MEMORY_SHARE:-0.25}
   case $share_text in *"$NL"*) die "NEO4J_MEMORY_SHARE must be above 0 and at most 1, got '$share_text'" ;; esac
-  printf %s "$share_text" | grep -Eq "$SHARE_PATTERN" || die "NEO4J_MEMORY_SHARE must be above 0 and at most 1, got '$share_text'"
+  printf %s "$share_text" | grep -E "$SHARE_PATTERN" >/dev/null || die "NEO4J_MEMORY_SHARE must be above 0 and at most 1, got '$share_text'"
   # whole percent, half up, from the decimal digits (0.145 is 15; binary floating point makes it 14.499...)
   share=$(awk -v s="$share_text" 'BEGIN { n = split(s, a, "."); ip = a[1] + 0; f = substr(a[2] "000", 1, 3); p = ip * 100 + substr(f, 1, 2) + (substr(f, 3, 1) >= 5 ? 1 : 0); if (p >= 1 && p <= 100) print p }')
   [ -n "$share" ] || die "NEO4J_MEMORY_SHARE must be above 0 and at most 1, got '$share_text'"

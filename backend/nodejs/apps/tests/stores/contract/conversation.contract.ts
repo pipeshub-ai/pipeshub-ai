@@ -13,6 +13,7 @@ import { SessionExistsError } from '../../../src/libs/repositories/conversation'
 import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/context/orgContext';
 import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configuration_manager/services/migrations/agent_chats_out_of_projects.migration';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
+import { unverified, type CitationVerificationResult, type CitationVerificationWriter } from '../../../src/libs/repositories/citation-verification';
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
 import { failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
@@ -37,6 +38,8 @@ export interface ConversationFixture {
   storeRawRedactionVersion(orgId: string, recordId: string, version: number): Promise<void>;
   /** The chat's rev and the row's change stamp, read outside the repository: a quiet close must move neither. */
   stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number; updatedAt?: number }>;
+  /** The same store's citation verification rows (CIT-3b: they go with their citations). */
+  verifications: CitationVerificationWriter;
 }
 
 const CHAT: SessionScope = { kind: 'chat' };
@@ -114,6 +117,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const bareRows = await repo.listMessages(bare._id, { orgId: org });
       const stored = (bareRows[0]!.dto.appliedFilters ?? {}) as Record<string, unknown>;
       expect(stored).to.not.have.property('people');
+    });
+
+    it('appliedFilters keep whether a project chat was narrowed, either way, and say nothing when the question did not', async () => {
+      const org = fx.newId(), user = fx.newId();
+      for (const narrowed of [true, false]) {
+        const s = await open(org, user, {}, { ...userMsg('asked'), appliedFilters: { apps: [], kb: [], narrowed } });
+        const [row] = await repo.listMessages(s._id, { orgId: org });
+        expect(row!.dto.appliedFilters).to.deep.equal({ apps: [], kb: [], narrowed });
+      }
+      const s = await open(org, user, {}, { ...userMsg('asked'), appliedFilters: { apps: [], kb: [] } });
+      const [row] = await repo.listMessages(s._id, { orgId: org });
+      expect(row!.dto.appliedFilters).to.deep.equal({ apps: [], kb: [] });
     });
 
     it('appliedFilters stored before people existed read back with exactly the stored keys', async () => {
@@ -1125,6 +1140,72 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.deleteMessages([], org)).to.equal(0);
     });
 
+    describe('CIT-3b: a citation erased takes its verification row with it', () => {
+      const verified = (citationId: string): CitationVerificationResult => ({
+        citationId, status: 'verified', verifiedRevision: 'r1', checks: [], policy: { mode: 'on_event', maxAgeMs: null },
+      });
+      const verify = async (org: string, ...ids: string[]) => {
+        for (const id of ids) expect(await fx.verifications.recordVerification(org, verified(id), unverified(id, 'on_event'))).to.equal(true);
+      };
+      const rowsOf = async (org: string, ids: string[]) => [...(await fx.verifications.getVerifications(org, ids)).keys()].sort();
+      const cite = (org: string, n: number) =>
+        repo.createCitations(Array.from({ length: n }, (_, i) => ({
+          content: `c${i}`, chunkIndex: i, citationType: 't', metadata: { orgId: org, mimeType: 'm', recordId: 'r', recordName: 'n', origin: 'o' },
+        })));
+
+      it('deleteMessages and deleteCitations: the rows of erased citations go; one another chat still names, and another org\'s, stay', async () => {
+        const org = fx.newId(), user = fx.newId(), other = fx.newId();
+        const [c1, c2, c3] = (await cite(org, 3)).map((c) => c._id);
+        const s1 = await open(org, user);
+        const s2 = await open(org, user);
+        const [m1] = await repo.appendMessages(s1._id, org, [botMsg('a', { citations: [{ citationId: c1! }, { citationId: c3! }] })]);
+        await repo.appendMessages(s2._id, org, [botMsg('b', { citations: [{ citationId: c3! }] })]);
+        await verify(org, c1!, c2!, c3!);
+        await verify(other, c1!);
+
+        expect(await repo.deleteMessages([m1!._id], org)).to.equal(1);
+        expect(await rowsOf(org, [c1!, c2!, c3!])).to.deep.equal([c2!, c3!].sort());
+        expect(await repo.deleteCitations([c2!], org)).to.equal(1);
+        expect(await rowsOf(org, [c1!, c2!, c3!])).to.deep.equal([c3!]);
+        expect(await rowsOf(other, [c1!])).to.deep.equal([c1!]);
+      });
+
+      it('QA-CIT3b-I1: hardDeleteTemporary deletes no citation of another org, whatever its messages name', async () => {
+        const org = fx.newId(), user = fx.newId(), other = fx.newId();
+        const [theirs] = (await cite(other, 1)).map((c) => c._id);
+        const s = await open(org, user, { isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
+        await repo.appendMessages(s._id, org, [botMsg('a', { citations: [{ citationId: theirs! }] })]);
+        await verify(other, theirs!);
+        expect(await repo.hardDeleteTemporary(s._id, actor(org, user))).to.not.equal(null);
+        expect((await repo.getCitations([theirs!], other)).map((c) => c._id)).to.deep.equal([theirs]);
+        expect(await rowsOf(other, [theirs!])).to.deep.equal([theirs]);
+      });
+
+      it('QA-CIT3b-I1: hardDeleteTemporary keeps a citation another chat still names, and its row', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const [own, shared] = (await cite(org, 2)).map((c) => c._id);
+        const temporary = await open(org, user, { isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
+        await repo.appendMessages(temporary._id, org, [botMsg('a', { citations: [{ citationId: own! }, { citationId: shared! }] })]);
+        const other = await open(org, user);
+        await repo.appendMessages(other._id, org, [botMsg('b', { citations: [{ citationId: shared! }] })]);
+        await verify(org, own!, shared!);
+        expect(await repo.hardDeleteTemporary(temporary._id, actor(org, user))).to.not.equal(null);
+        expect((await repo.getCitations([own!, shared!], org)).map((c) => c._id)).to.deep.equal([shared]);
+        expect(await rowsOf(org, [own!, shared!])).to.deep.equal([shared]);
+      });
+
+      it('hardDeleteTemporary: the rows of the purged chat\'s citations go with it', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const [c1, c2] = (await cite(org, 2)).map((c) => c._id);
+        const s = await open(org, user, { isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
+        await repo.appendMessages(s._id, org, [botMsg('a', { citations: [{ citationId: c1! }] })]);
+        await verify(org, c1!, c2!);
+
+        expect(await repo.hardDeleteTemporary(s._id, actor(org, user))).to.not.equal(null);
+        expect(await rowsOf(org, [c1!, c2!])).to.deep.equal([c2!]);
+      });
+    });
+
     it('deleteMessages given a session deletes only that session’s rows', async () => {
       const org = fx.newId(), user = fx.newId();
       const s1 = await open(org, user);
@@ -1250,7 +1331,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const row = (await repo.listMessageLabels(org, [a._id])).get(a._id)!;
       expect(row).to.include({ requestedBy: dana, runId: 'run-1' });
       expect(await shareOf(org, a._id)).to.deep.equal({ by: dana, scope: 'people', people: [bob] });
-      expect((await repo.findMessage(s._id, org, a._id))!.consent, 'the share is on the row as read').to.include({ ver, scope: 'people' });
+      expect(((await repo.findMessage(s._id, org, a._id)) as { consent?: object } | null)!.consent, 'the share is on the row as read').to.include({ ver, scope: 'people' });
       const marks = await repo.listShareMarks(org, [s._id]);
       expect(marks.map((m) => [m._id, m.sessionId, m.labelVer, (m.consent as { ver?: string }).ver])).to.deep.equal([[a._id, s._id, ver, ver]]);
       expect(await repo.listShareMarks(fx.newId(), [s._id]), 'another org').to.deep.equal([]);
@@ -1821,6 +1902,176 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const [stored] = await repo.getCitations([id], org);
       expect(stored!.metadata).to.include({ sourceKind: 'live', externalRecordId: 'file-1', bounding_box: null });
       expect(stored!.metadata).to.not.have.property('virtualRecordId');
+    });
+
+    // CIT-01 (MEM-V2-CIT-1a): the verification fields are kept before any writer sets them, and change nothing else.
+    const VERIFICATION_FIELDS = {
+      sourceKind: 'indexed',
+      externalRevisionId: 'etag-7',
+      blockId: 'blk-1',
+      span: { start: 4, end: 19 },
+      quote: { exact: 'ships in May', prefix: 'The plan ', suffix: '.' },
+      blockHash: 'sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=',
+      quoteHash: 'sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=',
+      recordHash: 'md5-1B2M2Y8AsgTpgAmY7PhCfg==',
+      fetchedAt: '2026-12-15T10:00:00.000Z',
+      indexedAt: '2026-12-14T09:30:00.000Z',
+    };
+
+    it('createCitations keeps every verification field as written, and a citation without them reads as before', async () => {
+      const org = fx.newId(), withFields = fx.newId(), without = fx.newId();
+      const meta = { orgId: org, recordId: 'r1', mimeType: 'text/plain', recordName: 'n', origin: 'chat' };
+      await repo.createCitations([
+        { id: withFields, content: 'c', chunkIndex: 0, citationType: 't', metadata: { ...meta, ...VERIFICATION_FIELDS } },
+        { id: without, content: 'c', chunkIndex: 0, citationType: 't', metadata: meta },
+      ]);
+      const [a, b] = await repo.getCitations([withFields, without], org).then((rows) =>
+        [withFields, without].map((id) => rows.find((r) => r._id === id)!),
+      );
+      for (const [k, v] of Object.entries(VERIFICATION_FIELDS)) expect(a!.metadata[k], k).to.deep.equal(v);
+      // Each row's metadata `_id` is its own; the rest must match.
+      const withoutId = (m: Record<string, unknown>) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== '_id'));
+      const restA = withoutId(a!.metadata), restB = withoutId(b!.metadata);
+      const newKeys = Object.keys(VERIFICATION_FIELDS).filter((k) => k !== 'sourceKind');
+      expect(restB, 'no new key appears on an older citation').to.not.have.any.keys(...newKeys, 'sourceKind');
+      const sameRest = Object.fromEntries(Object.entries(restA).filter(([k]) => !(k in VERIFICATION_FIELDS)));
+      expect(sameRest).to.deep.equal(restB);
+    });
+
+    it('createCitations stores a chat citation with its references and hashes and no text at all (R4-1)', async () => {
+      const org = fx.newId(), chat = fx.newId(), textFree = fx.newId(), record = fx.newId();
+      const meta = { orgId: org, recordId: 'r1', mimeType: 'text/plain', recordName: 'n', origin: 'chat' };
+      const { quote, ...refs } = { ...VERIFICATION_FIELDS, sourceKind: 'chat' };
+      await repo.createCitations([
+        // A writer that sends the chat's text anyway: none of it is kept; ' Chat ' is the chat kind.
+        { id: chat, content: 'SECRET A', chunkIndex: 0, citationType: 't', metadata: { ...meta, ...VERIFICATION_FIELDS, sourceKind: ' Chat ', blockText: 'SECRET A', webUrl: 'https://x.test/c#:~:text=SECRET%20A' } },
+        // What CIT-1b writes: references and hashes, no name and no text.
+        { id: textFree, content: '', chunkIndex: 1, citationType: 't', metadata: { ...meta, recordName: '', sourceKind: 'chat', blockId: 'pv-1', span: { start: 0, end: 7 }, quoteHash: VERIFICATION_FIELDS.quoteHash } },
+        { id: record, content: 'kept', chunkIndex: 2, citationType: 't', metadata: { ...meta, ...VERIFICATION_FIELDS, blockText: 'kept' } },
+      ]);
+      const rows = await repo.getCitations([chat, textFree, record], org);
+      const row = (id: string) => rows.find((r) => r._id === id)!;
+      for (const id of [chat, textFree]) {
+        expect(row(id).content, id).to.equal('');
+        // CIT-08: nor a link whose text fragment spells the words.
+        expect(row(id).metadata).to.not.have.any.keys('quote', 'blockText', 'recordName', 'webUrl');
+        expect(row(id).metadata.sourceKind).to.equal('chat');
+      }
+      for (const [k, v] of Object.entries(refs)) expect(row(chat).metadata[k], k).to.deep.equal(v);
+      expect(row(textFree).metadata).to.include({ blockId: 'pv-1' });
+      expect(row(record).content).to.equal('kept');
+      expect(row(record).metadata).to.deep.include({ quote, blockText: 'kept' });
+    });
+
+    it('createCitations drops a malformed verification field and keeps the citation and the well-formed fields', async () => {
+      const org = fx.newId(), id = fx.newId();
+      const meta = {
+        orgId: org, recordId: 'r1', mimeType: 'm', recordName: 'n', origin: 'o',
+        span: 'x', quote: 'q', blockHash: {}, quoteHash: 'deadbeef', fetchedAt: '15/12/2026', blockId: 'blk-1',
+        indexedAt: VERIFICATION_FIELDS.indexedAt, recordHash: VERIFICATION_FIELDS.recordHash,
+      };
+      await repo.createCitations([{ id, content: 'c', chunkIndex: 0, citationType: 't', metadata: meta }]);
+      const [stored] = await repo.getCitations([id], org);
+      expect(stored!.content).to.equal('c');
+      expect(stored!.metadata).to.not.have.any.keys('span', 'quote', 'blockHash', 'quoteHash', 'fetchedAt');
+      expect(stored!.metadata).to.include({ blockId: 'blk-1', indexedAt: meta.indexedAt, recordHash: meta.recordHash });
+    });
+
+    it('createCitations keeps only the declared fields of a span and a quote', async () => {
+      const org = fx.newId(), id = fx.newId();
+      const meta = {
+        orgId: org, recordId: 'r1', mimeType: 'm', recordName: 'n', origin: 'o',
+        span: { start: 1, end: 2, unit: 'char' }, quote: { exact: 'x', hint: 'y' }, fetchedAt: VERIFICATION_FIELDS.fetchedAt,
+      };
+      await repo.createCitations([{ id, content: 'c', chunkIndex: 0, citationType: 't', metadata: meta }]);
+      const [stored] = await repo.getCitations([id], org);
+      expect(stored!.metadata.span).to.deep.equal({ start: 1, end: 2 });
+      expect(stored!.metadata.quote).to.deep.equal({ exact: 'x' });
+    });
+
+    // CIT-09 (MEM-V2-CIT-5): the backfill of an older answer citation's block references.
+    const legacyMeta = (org: string, over: Record<string, unknown> = {}) => ({
+      orgId: org, recordId: 'r1', mimeType: 'text/plain', recordName: 'n', origin: 'o',
+      blockNum: [3], blockType: 'text', blockText: 'The plan ships in May.', ...over,
+    });
+    const HASH = VERIFICATION_FIELDS.blockHash;
+
+    it('citationsAfter pages one org\'s citations in id order after a cursor', async () => {
+      const org = fx.newId(), other = fx.newId();
+      const ids = [fx.newId(), fx.newId(), fx.newId()].sort();
+      // Written in reverse, so the page's order is its own and not the order the store kept them in.
+      for (const id of [...ids].reverse())
+        await repo.createCitations([{ id, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) }]);
+      await repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(other) }]);
+      const first = await repo.citationsAfter(org, { limit: 2 });
+      expect(first.map((c) => c._id)).to.deep.equal(ids.slice(0, 2));
+      expect(first[0]!.metadata).to.include({ blockText: 'The plan ships in May.', blockType: 'text' });
+      expect(first[0]!.metadata.blockNum).to.deep.equal([3]);
+      expect((await repo.citationsAfter(org, { after: ids[1], limit: 2 })).map((c) => c._id)).to.deep.equal([ids[2]]);
+      expect(await repo.citationsAfter(org, { after: ids[2], limit: 2 })).to.deep.equal([]);
+      expect(await repo.citationsAfter(org, { limit: 0 })).to.deep.equal([]);
+    });
+
+    it('fillCitationBlocks sets the block id and hash of a citation that has none, and nothing else', async () => {
+      const org = fx.newId(), id = fx.newId(), noHash = fx.newId();
+      await repo.createCitations([
+        { id, content: 'chunk text', chunkIndex: 4, citationType: 't', metadata: legacyMeta(org) },
+        { id: noHash, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) },
+      ]);
+      const [before] = await repo.getCitations([id], org);
+      expect(await repo.fillCitationBlocks(org, [{ citationId: id, blockId: 'blk-3', blockHash: HASH }, { citationId: noHash, blockId: 'blk-9' }])).to.equal(2);
+      const rows = await repo.getCitations([id, noHash], org);
+      const after = rows.find((r) => r._id === id)!;
+      expect(after.metadata).to.include({ blockId: 'blk-3', blockHash: HASH });
+      const strip = (m: Record<string, unknown>) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== 'blockId' && k !== 'blockHash'));
+      expect(strip(after.metadata), 'no quote or span invented; the rest as it was').to.deep.equal(strip(before!.metadata));
+      expect(after.metadata).to.not.have.any.keys('quote', 'span', 'quoteHash');
+      expect([after.content, after.chunkIndex]).to.deep.equal(['chunk text', 4]);
+      const bare = rows.find((r) => r._id === noHash)!;
+      expect(bare.metadata.blockId).to.equal('blk-9');
+      expect(bare.metadata).to.not.have.property('blockHash');
+    });
+
+    it('fillCitationBlocks never overwrites a block id, never writes another org\'s or a redacted citation, and a second run writes nothing', async () => {
+      const org = fx.newId(), other = fx.newId();
+      const has = fx.newId(), theirs = fx.newId(), redacted = fx.newId(), fresh = fx.newId();
+      await repo.createCitations([
+        { id: has, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org, { blockId: 'emitted', blockHash: HASH }) },
+        { id: redacted, content: '', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org, { blockText: undefined, recordDeleted: true }) },
+        { id: fresh, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) },
+      ]);
+      await repo.createCitations([{ id: theirs, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(other) }]);
+      const fills = [has, theirs, redacted, fresh].map((citationId) => ({ citationId, blockId: 'filled' }));
+      expect(await repo.fillCitationBlocks(org, fills)).to.equal(1);
+      expect(await repo.fillCitationBlocks(org, fills), 'a second run').to.equal(0);
+      const mine = await repo.getCitations([has, redacted, fresh], org);
+      const by = (id: string) => mine.find((r) => r._id === id)!.metadata;
+      expect(by(has)).to.include({ blockId: 'emitted' });
+      expect(by(redacted)).to.not.have.property('blockId');
+      expect(by(fresh)).to.include({ blockId: 'filled' });
+      expect((await repo.getCitations([theirs], other))[0]!.metadata).to.not.have.property('blockId');
+    });
+
+    it('fillCitationBlocks refuses a malformed block id and drops a malformed hash, and a chat citation is never filled', async () => {
+      const org = fx.newId(), a = fx.newId(), b = fx.newId(), chat = fx.newId();
+      await repo.createCitations([
+        { id: a, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) },
+        { id: b, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) },
+        { id: chat, content: '', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org, { sourceKind: 'chat', blockText: undefined, recordName: '' }) },
+      ]);
+      expect(await repo.fillCitationBlocks(org, [
+        { citationId: a, blockId: '' },
+        { citationId: b, blockId: 'blk-1', blockHash: 'deadbeef' },
+        { citationId: chat, blockId: 'pv-1' },
+        { citationId: 'not-an-id', blockId: 'blk-1' },
+      ])).to.equal(1);
+      const rows = await repo.getCitations([a, b, chat], org);
+      const by = (id: string) => rows.find((r) => r._id === id)!.metadata;
+      expect(by(a)).to.not.have.property('blockId');
+      expect(by(b)).to.include({ blockId: 'blk-1' });
+      expect(by(b)).to.not.have.property('blockHash');
+      expect(by(chat)).to.not.have.property('blockId');
+      expect(await repo.fillCitationBlocks(org, [])).to.equal(0);
     });
   });
 
@@ -3321,6 +3572,24 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect((await repo.listCitedRecordIds(org, null, 100)).recordIds).to.deep.equal(['r1', 'r3']);
         expect(await repo.listCitedRecordIds(fx.newId(), null, 100)).to.deep.equal({ recordIds: [], next: null });
       });
+
+      it('a chat citation never ends a page, so a graph citation of the same record id is still listed (MEM-V2-CIT-1a)', async () => {
+        const org = fx.newId();
+        await repo.createCitations([
+          { content: '', chunkIndex: 0, citationType: 'vectordb|document', metadata: meta(org, 'shared-id', { sourceKind: 'chat', recordName: '' }) },
+          { content: 'c', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'shared-id') },
+          { content: 'c', chunkIndex: 2, citationType: 'vectordb|document', metadata: meta(org, 'z-last') },
+        ]);
+        const seen: string[] = [];
+        let after: string | null = null;
+        for (let i = 0; i < 5; i += 1) {
+          const page: { recordIds: string[]; next: string | null } = await repo.listCitedRecordIds(org, after, 1);
+          seen.push(...page.recordIds);
+          if (page.next === null) break;
+          after = page.next;
+        }
+        expect(seen).to.deep.equal(['shared-id', 'z-last']);
+      });
     });
 
     it("a person's deletion: their own sessions with whether they are shared; a shared one moves to an admin, who no longer holds a share", async () => {
@@ -3335,8 +3604,10 @@ export function describeConversationContract(fx: ConversationFixture): void {
         [{ sessionId: own._id, shared: false }, { sessionId: shared._id, shared: true }].sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
       );
       expect(await repo.listOwnedForHandover(fx.newId(), user)).to.deep.equal([]);
-      expect(await repo.transferOwners(org, [shared._id], reader, admin)).to.equal(0);
-      expect(await repo.transferOwners(org, [shared._id, 'bad'], user, admin)).to.equal(1);
+      expect(await repo.transferOwners(org, [shared._id], reader, admin)).to.deep.equal([]);
+      expect(await repo.transferOwners(org, [shared._id, 'bad'], user, admin)).to.deep.equal([shared._id]);
+      // Moved already: a second transfer names none, so its caller retires and journals nothing again.
+      expect(await repo.transferOwners(org, [shared._id], user, admin)).to.deep.equal([]);
       const moved = await repo.findById(shared._id);
       expect(moved).to.include({ userId: admin, initiator: admin });
       expect((moved!.sharedWith ?? []).map((m) => m.userId)).to.deep.equal([reader]);
@@ -3434,6 +3705,42 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listCarriedAttachments(org, ['r1'], s._id)).to.deep.equal([]);
       expect(await repo.listCarriedAttachments(fx.newId(), ['r1'])).to.deep.equal([]);
       expect(await repo.listSessionAttachmentRefs(fx.newId(), s._id)).to.deep.equal([]);
+    });
+
+    it('liveOnly counts an upload as carried only while a chat that carries it is live', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const carrying = () => open(org, user, {}, { ...userMsg('q'), attachments: [{ recordId: 'r1' }] });
+      const ending = await carrying(), deleted = await carrying();
+      await repo.softDelete(deleted._id, actor(org, user));
+      expect(await repo.listCarriedAttachments(org, ['r1'], ending._id)).to.deep.equal(['r1']);
+      expect(await repo.listCarriedAttachments(org, ['r1'], ending._id, { liveOnly: true })).to.deep.equal([]);
+      await carrying();
+      expect(await repo.listCarriedAttachments(org, ['r1'], ending._id, { liveOnly: true })).to.deep.equal(['r1']);
+      expect(await repo.listCarriedAttachments(fx.newId(), ['r1'], ending._id, { liveOnly: true })).to.deep.equal([]);
+    });
+
+    it('pages expired temporary chats by (expiresAt, id); deleted, unexpired and ordinary chats are left out', async () => {
+      const org = fx.newId(), user = fx.newId();
+      // Long past, so chats other tests left behind sort after these.
+      const at = (ms: number) => ({ isTemporary: true, expiresAt: new Date(ms) });
+      const tied = [await open(org, user, at(1_000)), await open(org, user, at(1_000))].map((s) => s._id).sort();
+      const last = await open(org, user, at(2_000));
+      const deleted = await open(org, user, at(1_500));
+      await repo.softDelete(deleted._id, actor(org, user));
+      await open(org, user, at(Date.now() + 60_000));
+      await open(org, user);
+      const now = new Date();
+      const ours = async (after: { expiresAt: number; id: string } | null, limit = 10_000) =>
+        (await repo.listExpiredTemporary(now, after, limit)).filter((r) => r.orgId === org);
+      const all = await ours(null);
+      expect(all).to.deep.equal([
+        { id: tied[0], orgId: org, userId: user, expiresAt: 1_000 },
+        { id: tied[1], orgId: org, userId: user, expiresAt: 1_000 },
+        { id: last._id, orgId: org, userId: user, expiresAt: 2_000 },
+      ]);
+      expect((await ours(all[0]!)).map((r) => r.id)).to.deep.equal([tied[1], last._id]);
+      expect((await ours(all[0]!, 1)).map((r) => r.id)).to.deep.equal([tied[1]]);
+      expect(await ours(all[2]!)).to.deep.equal([]);
     });
   });
 

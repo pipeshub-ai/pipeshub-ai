@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Install PipesHub on an existing EKS cluster. Does not create the cluster.
 # PIPESHUB_TOPOLOGY=single-az keeps every pod in one zone of a cluster you
-# already run. See docs/deployment/aws-eks.md.
+# already run. ALB_SSL_POLICY replaces the load balancer's TLS policy from
+# values-eks.yaml (TLS 1.3 preferred, TLS 1.2 with ECDHE + AES-GCM only), for
+# example ELBSecurityPolicy-TLS13-1-3-2021-06 for TLS 1.3 only; a policy that
+# allows less than TLS 1.2 is refused. See docs/deployment/aws-eks.md.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -12,8 +15,20 @@ SECRET_NAME="${SECRET_NAME:-pipeshub-ai-secrets}"
 STORAGE_CLASS="${STORAGE_CLASS:-gp3}"
 PIPESHUB_TOPOLOGY="${PIPESHUB_TOPOLOGY:-dedicated}"
 PIPESHUB_INGRESS="${PIPESHUB_INGRESS:-true}"
+# A key deploy.sh restored from Secrets Manager. Unexported, so helm and kubectl do not inherit it.
+RESTORED_SECRET_KEY="${PIPESHUB_SECRET_KEY:-}"
+unset PIPESHUB_SECRET_KEY
 
 die() { echo "install-eks: $*" >&2; exit 1; }
+# A TLS policy of the ALB is accepted only when AWS names it as TLS 1.2 or newer
+# (https://docs.aws.amazon.com/elasticloadbalancing/latest/application/describe-ssl-policies.html), as a whole name:
+# ELBSecurityPolicy-TLS13-1-2, -TLS13-1-3, -TLS-1-2 or -FS-1-2, then its variant words (Res, Ext1, FIPS, PQ, ...),
+# then the year and month (2021-06). Anything else, such as ELBSecurityPolicy-2016-08 (TLS 1.0), a TLS 1.0 or 1.1
+# policy, or a malformed name (a missing date, -2021-6), is refused before Helm runs.
+SSL_POLICY_TLS12_RE='^ELBSecurityPolicy-(TLS13-1-[23]|TLS-1-2|FS-1-2)(-[A-Za-z0-9]+)*-20[0-9]{2}-(0[1-9]|1[0-2])$'
+ssl_policy_is_tls12_plus() { # <policy name>
+  [[ "$1" =~ $SSL_POLICY_TLS12_RE ]]
+}
 # shellcheck source=registry-auth.sh
 source "${ROOT}/deployment/helm/aws/registry-auth.sh"
 
@@ -35,6 +50,9 @@ case "${PIPESHUB_INGRESS}" in
   true|false) ;;
   *) die "PIPESHUB_INGRESS must be true or false (got ${PIPESHUB_INGRESS})" ;;
 esac
+if [[ -n "${ALB_SSL_POLICY:-}" ]] && ! ssl_policy_is_tls12_plus "${ALB_SSL_POLICY}"; then
+  die "ALB_SSL_POLICY ${ALB_SSL_POLICY} is not a TLS 1.2 or newer policy. Use ELBSecurityPolicy-TLS13-1-2-Res-2021-06 (the default) or ELBSecurityPolicy-TLS13-1-3-2021-06 (TLS 1.3 only)"
+fi
 
 kubectl get storageclass "${STORAGE_CLASS}" >/dev/null 2>&1 || die "StorageClass ${STORAGE_CLASS} is missing. kubectl apply -f deployment/helm/aws/storageclass-gp3.yaml"
 binding="$(kubectl get storageclass "${STORAGE_CLASS}" -o jsonpath='{.volumeBindingMode}')"
@@ -91,14 +109,31 @@ if kubectl get secret -n "${NAMESPACE}" "${SECRET_NAME}" >/dev/null 2>&1; then
   echo "install-eks: reusing secret ${SECRET_NAME}"
 else
   echo "install-eks: creating secret ${SECRET_NAME}"
-  kubectl create secret generic "${SECRET_NAME}" -n "${NAMESPACE}" \
-    --from-literal=secret-key="$(openssl rand -hex 32)" \
-    --from-literal=mongodb-username=root \
-    --from-literal=mongodb-password="$(openssl rand -hex 24)" \
-    --from-literal=redis-password="$(openssl rand -hex 24)" \
-    --from-literal=neo4j-password="$(openssl rand -hex 24)" \
-    --from-literal=qdrant-api-key="$(openssl rand -hex 24)"
+  secret_key="${RESTORED_SECRET_KEY:-$(openssl rand -hex 32)}"
+  mongodb_password="$(openssl rand -hex 24)"
+  redis_password="$(openssl rand -hex 24)"
+  neo4j_password="$(openssl rand -hex 24)"
+  qdrant_api_key="$(openssl rand -hex 24)"
+  # A manifest on stdin: an argument would be visible in the process list.
+  b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
+  kubectl create -f - <<EOF
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ${SECRET_NAME}
+  namespace: ${NAMESPACE}
+type: Opaque
+data:
+  secret-key: $(b64 "$secret_key")
+  mongodb-username: $(b64 root)
+  mongodb-password: $(b64 "$mongodb_password")
+  redis-password: $(b64 "$redis_password")
+  neo4j-password: $(b64 "$neo4j_password")
+  qdrant-api-key: $(b64 "$qdrant_api_key")
+EOF
+  unset secret_key mongodb_password redis_password neo4j_password qdrant_api_key
 fi
+unset RESTORED_SECRET_KEY
 
 helm dependency build "${CHART}"
 
@@ -122,7 +157,7 @@ release_hardened() {
     echo true; return
   fi
   given="$(helm get values "${RELEASE}" --namespace "${NAMESPACE}" -o yaml 2>/dev/null \
-    | sed -n 's/^hardened:[[:space:]]*"\{0,1\}\([A-Za-z0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' | head -n 1)"
+    | sed -n 's/^hardened:[[:space:]]*"\{0,1\}\([A-Za-z0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' | sed -n 1p)"
   case "$(printf '%s' "$given" | tr '[:upper:]' '[:lower:]')" in
     true|1|yes|on) echo true ;;
     *) echo false ;;
@@ -187,6 +222,9 @@ else
   if [[ -n "${ALB_CERT_ARN:-}" ]]; then
     helm_args+=(--set "ingress.annotations.alb\\.ingress\\.kubernetes\\.io/certificate-arn=${ALB_CERT_ARN}")
   fi
+  if [[ -n "${ALB_SSL_POLICY:-}" ]]; then
+    helm_args+=(--set-string "ingress.annotations.alb\\.ingress\\.kubernetes\\.io/ssl-policy=${ALB_SSL_POLICY}")
+  fi
 fi
 if [[ ${#helm_image_args[@]} -gt 0 ]]; then
   helm_args+=("${helm_image_args[@]}")
@@ -230,7 +268,7 @@ fi
 # so every signed-in query request fails with 503 until the key exists.
 # By label: deploy/<name> can resolve to a Redis pod, whose labels its selector also matches.
 app_pod="$(kubectl get pods -n "${NAMESPACE}" -l "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=main" \
-  --field-selector=status.phase=Running -o name | head -1)"
+  --field-selector=status.phase=Running -o name | sed -n 1p)"
 if [[ -z "${app_pod}" ]] \
   || ! kubectl exec -i -n "${NAMESPACE}" "${app_pod}" -c pipeshub-ai -- sh -c 'cd /app/python && python3 -' <<'PY'; then
 import asyncio, logging, os

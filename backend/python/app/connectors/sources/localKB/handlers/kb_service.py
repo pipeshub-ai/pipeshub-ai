@@ -1131,7 +1131,6 @@ class KnowledgeBaseService:
             )
 
             if result:
-                self.logger.info(f"Knowledge base retrieved successfully: {result}")
                 return result
             else:
                 self.logger.warning("Knowledge base not found after permission check")
@@ -2099,7 +2098,7 @@ class KnowledgeBaseService:
             return None, {
                 "success": False,
                 "code": 404,
-                "reason": f"User not found for user_id: {user_id}",
+                "reason": "Record not found",
             }
         user_key = user.get("id") or user.get("_key")
         user_role = await self.graph_provider.get_user_kb_permission(

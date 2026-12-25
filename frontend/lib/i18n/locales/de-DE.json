@@ -40,6 +40,7 @@
       "emptyDescriptionCanCreate": "Agenten, die Sie erstellen oder verwenden können, erscheinen hier. Um einen zu erstellen, wählen Sie Neuer Agent.",
       "searchPlaceholder": "Agenten suchen…",
       "searchLabel": "Agenten suchen",
+      "awaitingConfirmation": "Service-Account-Agenten, deren Tools ein Admin noch bestätigen muss:",
       "closeSearch": "Suche schließen",
       "noSearchMatchesTitle": "Keine Agenten entsprechen Ihrer Suche",
       "noSearchMatchesDescription": "Versuchen Sie eine andere Suche."
@@ -77,6 +78,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Denkt nach…",
+    "takingLonger": "Das dauert länger als üblich. Sie können weiter warten oder abbrechen.",
     "refiningResponse": "Antwort wird verfeinert…",
     "reconnecting": "Verbindung wird wiederhergestellt…",
     "durableStreamLost": "Die Verbindung ist abgebrochen, aber die Antwort wird weiter erstellt. Laden Sie die Seite neu, um sie zu sehen.",
@@ -327,7 +329,7 @@
       "accessKeyPlaceholder": "Zugriffsschlüssel eingeben",
       "secretKeyLabel": "Geheimer Schlüssel (optional)",
       "secretKeyPlaceholder": "Geheimen Schlüssel eingeben",
-      "credentialsHint": "Lassen Sie beide Schlüssel leer, um sich mit der IAM-Rolle der EC2-/ECS-Instanz zu authentifizieren.",
+      "credentialsHint": "Lassen Sie beide Schlüssel leer, um die IAM-Rolle des Pods oder der Instanz zu verwenden, auf der PipesHub läuft (EKS, ECS oder EC2).",
       "credentialsPartialError": "Geben Sie Zugriffsschlüssel und geheimen Schlüssel gemeinsam an oder lassen Sie beide leer, um die IAM-Rolle der Instanz zu verwenden.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Bucket eingeben",
@@ -344,7 +346,17 @@
       "baseUrlLabel": "Basis-URL (optional)",
       "baseUrlPlaceholder": "z.B.: http://localhost:3000/files",
       "saveSuccessFallback": "Speicherkonfiguration gespeichert.",
-      "saveErrorFallback": "Speicherkonfiguration konnte nicht gespeichert werden."
+      "saveErrorFallback": "Speicherkonfiguration konnte nicht gespeichert werden.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Gespeichert. Leer lassen, um ihn zu behalten",
+      "credentialsLabel": "Anmeldedaten",
+      "credentialsKeepStored": "Gespeichertes Zugriffsschlüsselpaar behalten",
+      "credentialsEnterNew": "Neues Zugriffsschlüsselpaar eingeben",
+      "credentialsUseIamRole": "IAM-Rolle des Pods oder der Instanz verwenden, auf der PipesHub läuft (EKS, ECS oder EC2)",
+      "credentialsNewPairPartialError": "Geben Sie die Zugriffsschlüssel-ID und den geheimen Zugriffsschlüssel ein, oder wählen Sie oben die IAM-Rolle.",
+      "credentialsKeptOnlyForSameBucket": "Das gespeicherte Schlüsselpaar bleibt nur für den Bucket und die Region erhalten, mit denen es gespeichert wurde. Geben Sie die Schlüssel erneut ein oder wählen Sie die IAM-Rolle.",
+      "regionPlaceholder": "z. B. us-east-1",
+      "reloadFailed": "Die gespeicherten Einstellungen konnten nach dem Speichern nicht gelesen werden. Laden Sie die Seite neu, bevor Sie erneut speichern."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -453,7 +465,8 @@
       "shared": "Geteilt"
     },
     "share": {
-      "title": "Artefakt teilen"
+      "title": "Artefakt teilen",
+      "sharedHint": "Diese Personen können die Datei nur öffnen, wenn wir bestätigen können, dass sie Zugriff auf alles haben, was für die Datei verwendet wurde."
     },
     "emptyShared": "Noch nichts mit Ihnen geteilt",
     "emptySharedHint": "Artefakte, die Ihre Teammitglieder mit Ihnen teilen, erscheinen hier.",
@@ -964,6 +977,7 @@
       "collectionExists": "Sie haben bereits eine Sammlung namens \"{{name}}\". Wählen Sie einen anderen Namen."
     },
     "sourcesNotReady": "Einige Quellen werden noch vorbereitet und sind noch nicht aufgeführt ({{count}}). Versuchen Sie es gleich noch einmal.",
+    "fewerThanOverview": "Diese Liste ist kürzer als die Zahl beim Connector, weil einige Datensätze an Orten liegen, die Ihr Konto nicht öffnen kann.",
     "sourcePreparing": "Diese Quelle wird vorbereitet… Ihre Einträge erscheinen hier gleich.",
     "selectionActionsNotice": "Zuerst indexieren",
     "selectionActionsNoticeEnterprise": "Auszuwählen, welche markierten Elemente zuerst indexiert werden, ist Teil der Enterprise Edition.",
@@ -1303,6 +1317,8 @@
     "downloadCsv": "Als CSV herunterladen",
     "loadFailedTitle": "Dieser Chat konnte nicht geladen werden",
     "loadFailedDescription": "Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+    "loadRefusedTitle": "Dieser Chat ist nicht verfügbar",
+    "loadRefusedDescription": "Er wurde möglicherweise gelöscht, oder Sie haben keinen Zugriff darauf.",
     "toasts": {
       "stopStreamTitle": "Wird gestoppt…",
       "stopStreamDescription": "Die Antwort wird in Kürze gestoppt. Eine bereits erzeugte Teilantwort bleibt erhalten.",
@@ -2009,6 +2025,7 @@
       "downloadFile": "{{name}} herunterladen"
     },
     "deleteChatArtifactsNote": "Dateien, die der Assistent in diesem Chat erstellt hat, werden ebenfalls gelöscht.",
+    "sourcesSettingUp": "Wird noch eingerichtet: {{sources}}. Antworten enthalten eventuell noch nicht alles aus diesen Quellen.",
     "noResultsFor": "Keine Ergebnisse für „{{query}}“",
     "matchedByName": "Nach Name gefunden",
     "contentNotIndexedYet": "Inhalt noch nicht indexiert",
@@ -2053,6 +2070,8 @@
       "keysHintTick": "↑ ↓ zum Wechseln · Eingabe zum Auswählen · Alt+Eingabe zum Ankreuzen · → öffnet eine Quelle · Esc zum Schließen",
       "tooManySources": "Eine Nachricht kann bis zu {{max}} Quellen nennen. Entfernen Sie einige und senden Sie erneut.",
       "projectFiles": "Projektdateien",
+      "internalSearchOff": "Die interne Suche ist aus, daher werden die gewählten Quellen nicht durchsucht.",
+      "internalSearchTurnOn": "Interne Suche einschalten",
       "notInProject": "Nicht in diesem Projekt, daher nicht gesendet: {{names}}",
       "projectSourcesFailed": "Einige Projektquellen konnten nicht geladen werden.",
       "someSourcesNotSearched": "Einige Quellen wurden nicht durchsucht. Öffnen Sie eine Quelle, um darin zu suchen."
@@ -2091,6 +2110,8 @@
       "description": "Prüfen Sie den Link oder fragen Sie die Person, die ihn geteilt hat.",
       "back": "Zurück zu den Chats"
     },
+    "loadOlderMessages": "Ältere Nachrichten laden",
+    "loadOlderMessagesFailed": "Ältere Nachrichten konnten nicht geladen werden. Versuchen Sie es erneut.",
     "latestMessages": "Neueste Nachrichten",
     "questionRail": "Fragen in diesem Chat",
     "sendFeedback": "Feedback senden",
@@ -2565,6 +2586,8 @@
         "successDescriptionCount_other": "{{count}} Benutzer wurden eingeladen",
         "alreadyMembersSkipped_one": "{{count}} Adresse gehört bereits einem Mitglied, daher wurde keine Einladung gesendet.",
         "alreadyMembersSkipped_other": "{{count}} Adressen gehören bereits Mitgliedern, daher wurden keine Einladungen gesendet.",
+        "noSeatsTitle": "Nicht alle wurden eingeladen",
+        "noSeatsDescription": "Für die noch aufgeführten Adressen war kein Platz frei. Senden Sie erneut, sobald Benutzer entfernt oder Plätze hinzugefügt wurden.",
         "alreadyMembersTitle": "Bereits Mitglieder – keine Einladungen gesendet",
         "alreadyMembersDescription_one": "Diese Adresse gehört bereits einem aktiven Mitglied.",
         "alreadyMembersDescription_other": "Jede Adresse gehört bereits einem aktiven Mitglied.",
@@ -2808,13 +2831,13 @@
           "included": "Enthalten",
           "notIncluded": "Nicht enthalten",
           "communityHas": {
-            "permissionSync": "Nach einer Übergangsfrist von 21 Tagen, sobald Lizenzschlüssel erforderlich sind, auf den Ersteller des Connectors beschränkt",
+            "permissionSync": "Auf den Ersteller des Connectors beschränkt",
             "samlSso": "Passwort, Einmalcode per E-Mail, Google und Microsoft",
             "scim": "Manuelle Benutzerverwaltung",
             "collaborativeChat": "Einen Chat zum Lesen teilen",
             "groups": "Teams",
             "oidc": "Google und Microsoft",
-            "personalConnectors": "Nach einer Übergangsfrist von 21 Tagen, sobald Lizenzschlüssel erforderlich sind, bis zu 5 Personen pro App"
+            "personalConnectors": "Bis zu 5 Personen pro App"
           }
         },
         "faq": {
@@ -3056,6 +3079,9 @@
         "deleteTypedConfirmBodyLine1": "Möchten Sie {{name}} wirklich löschen? Dies kann nicht rückgängig gemacht werden.",
         "deleteTypedConfirmBodyLine2": "Alle mit dieser Anwendung verknüpften Daten werden dauerhaft entfernt.",
         "deleteTypedConfirmBodyLine3": "Dazu gehören Client-Anmeldedaten, Tokens und alle Autorisierungsdatensätze.",
+        "regenerateTypedConfirmBodyLine1": "Möchten Sie wirklich ein neues Client-Geheimnis für {{name}} erzeugen? Dies kann nicht rückgängig gemacht werden.",
+        "regenerateTypedConfirmBodyLine2": "Das aktuelle Geheimnis und alle Access- und Refresh-Tokens für diese Anwendung werden sofort ungültig. Hinterlegen Sie das neue Geheimnis in Ihrer Anwendung. Nutzer müssen sie möglicherweise erneut autorisieren.",
+        "regenerateConfirmAction": "Neues Geheimnis erzeugen",
         "revokeTypedConfirmTitle": "Alle Tokens widerrufen",
         "revokeTypedConfirmBodyLine1": "Möchten Sie wirklich alle Tokens für {{name}} widerrufen? Dies kann nicht rückgängig gemacht werden.",
         "revokeTypedConfirmBodyLine2": "Alle Access- und Refresh-Tokens für diese Anwendung werden sofort ungültig. Nutzer müssen sich erneut autorisieren, um neue Tokens zu erhalten.",
@@ -3256,6 +3282,8 @@
         "indexingRoleDescription": "Modell für Dokumentzusammenfassung, Klassifizierung und Datenextraktion während der Indizierung. Ein kleineres, kostengünstigeres Modell reduziert Kosten.",
         "indexingRoleAssigned": "Verwende {{model}} für die Indizierung",
         "indexingRoleFallback": "Nicht gesetzt – fällt auf Ihr Abfragemodell zurück.",
+        "noImageReader": "Kein konfiguriertes Modell kann Bilder lesen, daher beschreibt kein Modell Bilder und liest keine gescannten Seiten oder Bilddateien. Fügen Sie ein Modell mit aktiviertem Multimodal hinzu und wählen Sie es als Indexierungsmodell.",
+        "imageReaderOther": "Bilder und gescannte Seiten liest {{model}}, weil das Indexierungsmodell keine Bilder lesen kann.",
         "requiredHint": "Bitte wählen Sie das Verhalten des Indizierungsmodells, um fortzufahren.",
         "useDefaultModel": "Wie Abfragemodell",
         "selectModel": "Modell auswählen",
@@ -3701,7 +3729,8 @@
         "memories": "Erinnerungen",
         "aiSettings": "KI-Einstellungen",
         "agentActivity": "Agentenaktivität",
-        "license": "Lizenz"
+        "license": "Lizenz",
+        "storage": "Speicher"
       }
     },
     "actions": {
@@ -4421,6 +4450,8 @@
         "confirming": "Wird deaktiviert..."
       },
       "disabledSearchNotice": "Datensätze aus diesem Konnektor bleiben durchsuchbar, mit den Zugriffsrechten, die sie beim Deaktivieren hatten. Änderungen an der Freigabe in {{source}} erreichen PipesHub erst, wenn Sie ihn wieder aktivieren. Um die Datensätze zu entfernen, löschen Sie den Konnektor.",
+      "disabledHiddenNotice": "Datensätze dieses Connectors werden in Suche, Chat, Knowledge Hub und API ausgeblendet, bis Sie ihn wieder aktivieren. Es wird nichts gelöscht.",
+      "disabledForSaveHiddenNotice": "Datensätze dieses Connectors bleiben 30 Minuten lang durchsuchbar, während Sie speichern. Ist er danach noch deaktiviert, werden sie in Suche, Chat, Knowledge Hub und API ausgeblendet, bis Sie ihn wieder aktivieren. Es wird nichts gelöscht.",
       "fullSync": {
         "disabledTooltip": "Stoppen Sie die laufende Synchronisierung, bevor Sie eine vollständige Synchronisierung starten"
       },
@@ -4650,6 +4681,8 @@
           "pruned": "{{count}} entfernt, nicht mehr auf der Website",
           "sitemapUrls": "{{count}} in Sitemaps gefunden",
           "resumed": "Unvollständige Synchronisierung fortgesetzt",
+          "versionTimesPending": "Versionsdaten: {{count, number}} ausstehend",
+          "versionTimesEta": "Versionsdaten: {{count, number}} ausstehend, noch etwa {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -4671,7 +4704,22 @@
         "syncInterval": "Synchronisierungsintervall",
         "syncIntervalHelper": "Legen Sie fest, wie oft {{name}}-Daten aktualisiert werden",
         "removeInstance": "Konnektorinstanz entfernen",
-        "removeInstanceDescription": "Entfernen Sie diese Konnektorinstanz dauerhaft und beenden Sie die Synchronisierung ihrer Daten. Dies kann nicht rückgängig gemacht werden."
+        "removeInstanceDescription": "Entfernen Sie diese Konnektorinstanz dauerhaft und beenden Sie die Synchronisierung ihrer Daten. Dies kann nicht rückgängig gemacht werden.",
+        "recordsWhenOff": {
+          "title": "Wenn dieser Connector aus ist",
+          "label": "Was mit den Datensätzen dieses Connectors passiert, während er aus ist",
+          "intro": "Legen Sie fest, was aus diesem Connector noch auffindbar ist, während er ausgeschaltet ist.",
+          "keep": {
+            "label": "Datensätze durchsuchbar lassen",
+            "description": "Datensätze bleiben in Suche, Chat und Knowledge Hub mit den Zugriffsrechten, die sie beim Ausschalten hatten. Änderungen an Freigaben in {{source}} erreichen PipesHub erst, wenn Sie ihn wieder einschalten."
+          },
+          "hide": {
+            "label": "Datensätze ausblenden",
+            "description": "Beim Ausschalten werden die Datensätze sofort ausgeblendet. Akzeptiert {{source}} die Anmeldung des Connectors nicht mehr, bleiben die Datensätze 24 Stunden durchsuchbar und werden dann ausgeblendet, bis sich jemand erneut anmeldet. Ausschalten nur zum Speichern von Konfigurationsänderungen blendet sie erst nach 30 Minuten aus. Es wird nichts gelöscht; Einschalten zeigt sie wieder an."
+          },
+          "adminOnly": "Bei einem Team-Connector kann nur ein Admin dies ändern.",
+          "saveError": "Die Einstellung konnte nicht gespeichert werden. Versuchen Sie es erneut."
+        }
       },
       "instanceCard": {
         "recordsSelected": "Ausgewählte Datensätze",
@@ -5006,6 +5054,177 @@
             "message_exclude": "Kein Ordner, den dieser Connector synchronisiert, passt zu {{values}}, daher schließt es nichts aus. Prüfen Sie die Schreibweise im Filter „Folders“.",
             "title_several_exclude": "{{count}} Ordnermuster ohne Treffer",
             "message_several_exclude": "Kein Ordner, den dieser Connector synchronisiert, passt zu {{values}}, daher schließen sie nichts aus. Prüfen Sie die Schreibweise im Filter „Folders“."
+          }
+        }
+      },
+      "progress": {
+        "label": "Status",
+        "removing": "Dieser Konnektor wird entfernt…",
+        "off": "Aus. Es wird nichts synchronisiert.",
+        "queued": "Wartet auf einen freien Synchronisierungsplatz",
+        "notSyncedYet": "Noch nicht synchronisiert",
+        "noSyncRecorded": "Durchsuchbar · der Verlauf beginnt mit der nächsten Synchronisierung",
+        "upToDate": "Aktuell",
+        "upToDateAgo": "Aktuell · synchronisiert {{time}}",
+        "withFailures": "{{base}} · nicht indiziert: {{n, number}}",
+        "lastFailed": "Letzte Synchronisierung fehlgeschlagen: {{reason}}",
+        "skipped": "Letzte Synchronisierung übersprungen: Die Desktop-App war nicht verbunden",
+        "stopped": "Letzte Synchronisierung wurde vor dem Ende angehalten",
+        "partial": "Letzte Synchronisierung abgeschlossen, aber nicht alles wurde erfasst",
+        "stoppedAfterFailure": "Letzte Synchronisierung wurde angehalten. Die davor ist fehlgeschlagen: {{reason}}",
+        "approximate": "Diese Synchronisierung ist zu groß, um jedes Element genau zu zählen. Deshalb werden keine Zahlen angezeigt.",
+        "viewRecords": "Datensätze anzeigen",
+        "run": {
+          "starting": "Lesen aus {{source}} wird gestartet",
+          "people": "Personen und Gruppen werden aus {{source}} gelesen",
+          "containers": "Zu lesende Bereiche in {{source}} werden ermittelt · Orte bisher: {{containers, number}}",
+          "content": "Lesen aus {{source}} · gefunden: {{found, number}} · neu oder geändert: {{changed, number}}",
+          "finishing": "Abschluss: Was {{source}} nicht mehr enthält, wird entfernt",
+          "units": "Lesen aus {{source}} · {{unitName}}: {{done, number}} von {{total, number}} · gefunden: {{found, number}}",
+          "ofTotal": "Lesen aus {{source}} · {{found, number}} von {{total, number}}",
+          "throttled": "Pausiert: {{source}} hat um langsameres Lesen gebeten · weiter ca. {{time}}",
+          "stalled": "Seit {{n, number}} Min. kein Fortschritt. Die Quelle ist eventuell langsam oder nicht erreichbar."
+        },
+        "indexing": {
+          "left": "Wird durchsuchbar gemacht · verbleibend: {{n, number}}",
+          "leftWithEta": "Wird durchsuchbar gemacht · verbleibend: {{n, number}} · {{eta}}",
+          "inLine": "Warten auf Indizierung: {{n, number}}. Derzeit wird keines davon indiziert.",
+          "inLineHelp": "Die Indizierung wird mit anderen Konnektoren geteilt. Diese Elemente warten möglicherweise, bis andere Aufgaben erledigt sind."
+        },
+        "eta": {
+          "underMinute": "weniger als eine Minute",
+          "minutes": "ca. {{n, number}} Min.",
+          "hours": "ca. {{n, number}} Std.",
+          "longer": "mehrere Stunden",
+          "unknown": "Noch keine Schätzung"
+        },
+        "duration": {
+          "underMinute": "unter einer Minute",
+          "minutes": "{{n, number}} Min."
+        },
+        "stage": {
+          "reading": "Lesen aus {{source}}"
+        },
+        "count": {
+          "found": "Gefunden",
+          "changed": "Neu oder geändert",
+          "unchanged": "Unverändert",
+          "removed": "Entfernt",
+          "filtered": "Durch Filter ausgeschlossen",
+          "failed": "Nicht indiziert"
+        },
+        "units": {
+          "user": "Personen",
+          "mailbox": "Postfächer",
+          "drive": "Laufwerke",
+          "site": "Websites",
+          "bucket": "Buckets",
+          "share": "Freigaben",
+          "channel": "Kanäle",
+          "space": "Bereiche",
+          "project": "Projekte",
+          "repository": "Repositorys",
+          "table": "Tabellen",
+          "feed": "Feeds",
+          "page": "Seiten",
+          "container": "Container",
+          "folder": "Ordner",
+          "item": "Elemente"
+        },
+        "attention": {
+          "title": "Erfordert Aufmerksamkeit"
+        },
+        "records": {
+          "title": "Datensätze",
+          "viewAll": "Alle Datensätze anzeigen",
+          "searchable": "Durchsuchbar",
+          "ofTotal": "von {{total, number}} Datensätzen",
+          "indexing": "Wird indiziert",
+          "notIndexed": "Nicht indiziert",
+          "byType": "Nach Typ",
+          "showDetails": "Details anzeigen",
+          "hideDetails": "Details ausblenden"
+        },
+        "actions": {
+          "syncNow": "Jetzt synchronisieren",
+          "reindexFailed": "Fehlgeschlagene neu indizieren ({{n, number}})",
+          "manualIndex": "Manuell indizieren ({{n, number}})"
+        },
+        "list": {
+          "showAll": "Alle {{n, number}} anzeigen",
+          "showFewer": "Weniger anzeigen"
+        },
+        "notIndexed": {
+          "title": "Nicht indiziert – wegen Einstellungen oder der Art des Inhalts"
+        },
+        "status": {
+          "FAILED": "Konnte nicht indiziert werden",
+          "ENABLE_MULTIMODAL_MODELS": "Benötigt ein KI-Modell, das Bilder lesen kann",
+          "AUTO_INDEX_OFF": "Nur manuelle Indizierung",
+          "FILE_TYPE_NOT_SUPPORTED": "Dateityp nicht unterstützt",
+          "EMPTY": "Leer",
+          "SKIPPED": "Übersprungen",
+          "PAUSED": "Pausiert",
+          "PASSWORD_PROTECTED": "Passwortgeschützt"
+        },
+        "history": {
+          "title": "Letzte Synchronisierungen",
+          "full": "Vollständige Synchronisierung",
+          "quick": "Synchronisierung",
+          "line": "{{kind}} · {{trigger}} · {{time}}",
+          "counts": "gefunden: {{found, number}} · neu oder geändert: {{changed, number}}",
+          "removed": "entfernt: {{removed, number}}"
+        },
+        "trigger": {
+          "manual": "manuell gestartet",
+          "schedule": "geplant",
+          "enable": "Konnektor eingeschaltet",
+          "startup": "nach einem Neustart",
+          "resume": "nach einem Neustart fortgesetzt",
+          "follow_up": "angefordert, während eine andere Synchronisierung lief",
+          "unknown": "gestartet"
+        },
+        "error": {
+          "detail": "Details: {{detail}}",
+          "auth": {
+            "title": "{{source}} hat die Anmeldung abgelehnt",
+            "action": "Verbinden Sie das Konto in den Einstellungen dieses Konnektors erneut. Wenn es weiterhin fehlschlägt, muss eventuell ein Admin die App oder ihre Berechtigungen genehmigen."
+          },
+          "permission": {
+            "title": "PipesHub hat keinen Zugriff auf einen Teil von {{source}}",
+            "action": "Geben Sie dem verbundenen Konto Zugriff auf alles, was dieser Konnektor lesen soll, und synchronisieren Sie dann erneut."
+          },
+          "rate_limit": {
+            "title": "{{source}} hat die Lesegeschwindigkeit begrenzt",
+            "action": "Im Moment ist nichts zu tun: Die nächste Synchronisierung macht weiter. Wenn das häufiger passiert, synchronisieren Sie seltener."
+          },
+          "network": {
+            "title": "{{source}} war nicht erreichbar",
+            "action": "Prüfen Sie, ob {{source}} von dort erreichbar ist, wo PipesHub läuft, und synchronisieren Sie dann erneut."
+          },
+          "source_unavailable": {
+            "title": "Bei {{source}} ist ein Problem aufgetreten",
+            "action": "Das ist meist nur vorübergehend. Synchronisieren Sie in ein paar Minuten erneut."
+          },
+          "not_found": {
+            "title": "Etwas, das dieser Konnektor liest, gibt es in {{source}} nicht mehr",
+            "action": "Prüfen Sie die Einstellungen des Konnektors: Ein ausgewählter Ordner, eine Website oder ein Projekt wurde eventuell entfernt oder umbenannt."
+          },
+          "config": {
+            "title": "Die Einstellungen des Konnektors müssen geprüft werden",
+            "action": "Öffnen Sie die Einstellungen des Konnektors, prüfen Sie Adresse und Optionen und synchronisieren Sie dann erneut."
+          },
+          "incomplete": {
+            "title": "Ein Teil von {{source}} konnte nicht gelesen werden",
+            "action": "Alles andere wurde synchronisiert. Die nächste Synchronisierung versucht den fehlenden Teil erneut."
+          },
+          "interrupted": {
+            "title": "PipesHub wurde während der Synchronisierung neu gestartet",
+            "action": "Die Synchronisierung läuft von selbst erneut: zum nächsten geplanten Termin oder sofort, wenn es eine vollständige Synchronisierung war."
+          },
+          "unknown": {
+            "title": "Etwas ist schiefgelaufen",
+            "action": "Synchronisieren Sie erneut. Wenn es weiterhin fehlschlägt, prüfen Sie die Einstellungen des Konnektors oder wenden Sie sich an Ihren Admin."
           }
         }
       },
@@ -5393,6 +5612,7 @@
           "personal": "Jede Person nutzt eigene Zugangsdaten",
           "personalHint": "Personen melden sich mit ihren eigenen Zugangsdaten an und erhalten nur deren Zugriff.",
           "shared": "Gemeinsame Zugangsdaten für alle",
+          "sharedPeopleNotice": "Jeder, der diesen Server über einen beliebigen Agenten nutzt, sieht, was das Konto dieser Anmeldung sehen kann, einschließlich seiner Listen von Personen und Gruppen.",
           "sharedHint": "Sie fügen sie einmal unten hinzu. Alle handeln mit deren Zugriff."
         },
         "advanced": "Erweitert",
@@ -6158,7 +6378,9 @@
         "title": "Der Suchindex passt nicht in den Arbeitsspeicher der Vektordatenbank",
         "message": "Der Suchindex braucht etwa {{needed}} GB Arbeitsspeicher, um schnell zu bleiben; die Vektordatenbank hat etwa {{available}} GB. Suchen lesen deshalb von der Festplatte und werden noch langsamer, wenn mehrere gleichzeitig laufen.",
         "messageHost": "Der Suchindex braucht etwa {{needed}} GB Arbeitsspeicher, um schnell zu bleiben; der Server der Vektordatenbank hat insgesamt nur etwa {{available}} GB. Suchen lesen deshalb von der Festplatte und werden noch langsamer, wenn mehrere gleichzeitig laufen.",
-        "guide": "Leitfaden zur Größe der Vektordatenbank"
+        "guide": "Leitfaden zur Größe der Vektordatenbank",
+        "layoutColdTitle": "Ein Teil des Suchindex wird von der Festplatte gelesen",
+        "layoutColdMessage": "Ein Teil dessen, was jede Suche liest, liegt auf der Festplatte. Suchen sind daher langsamer als nötig. Der Leitfaden zur Dimensionierung erklärt, wie er im Arbeitsspeicher bleibt."
       }
     },
     "tenants": {
@@ -7022,6 +7244,7 @@
       },
       "notForProduction": "Nicht für den Produktivbetrieb",
       "unlimitedSeats": "Unbegrenzt",
+      "seatsInUse": "{{used}} von {{seats}} belegt",
       "fields": {
         "type": "Plan",
         "licensee": "Lizenziert für",
@@ -7033,7 +7256,6 @@
       },
       "on": "Ein",
       "off": "Aus",
-      "notEnforced": "Diese Version verlangt noch keinen Lizenzschlüssel, daher bleibt die Berechtigungssynchronisierung aktiv. Die SAML-Anmeldung braucht einen Schlüssel, der sie enthält.",
       "installTitle": "Lizenzschlüssel installieren",
       "installDescription": "Fügen Sie den Inhalt Ihrer Lizenzschlüsseldatei ein oder laden Sie die Datei hoch. Welcher Schlüssel gerade verwendet wird, zeigt der Status auf dieser Seite.",
       "keyLabel": "Lizenzschlüssel",
@@ -7102,7 +7324,12 @@
         "pastDue": "Die letzte Zahlung ist fehlgeschlagen. Aktualisieren Sie Ihre Karte unter Abonnement verwalten, um Ihre Lizenz zu behalten.",
         "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch während seiner Kulanzzeit.",
         "changeSeats": "Plätze ändern",
-        "seatsChanged": "Plätze geändert. Der neue Schlüssel ist installiert.",
+        "seatsChanged": "Plätze geändert.",
+        "seatsGoDown": "Ab {{date}} beträgt die Zahl der Benutzer {{seats}}. Bis dahin behalten Sie die bezahlten Plätze.",
+        "seatsHint": "Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet. Weniger Benutzer: gilt ab der nächsten Verlängerung, ohne Gutschrift.",
+        "seatsHintCancelled": "Dieses Abonnement endet am {{date}}, daher gibt es keine Verlängerung, ab der eine niedrigere Zahl gelten könnte. Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet.",
+        "seatsRenewalShort": "Derzeit belegen {{used}} Personen einen Platz, ab dem {{date}} sind aber nur {{seats}} abgedeckt. Entfernen Sie vorher Benutzer oder wählen Sie eine höhere Zahl. Andernfalls können keine neuen Benutzer mehr hinzugefügt werden, und die kostenpflichtigen Funktionen werden 14 Tage später abgeschaltet.",
+        "seatsTooMany": "Für mehr als {{max}} Benutzer schreiben Sie an {{email}}.",
         "manageSubscription": "Abonnement verwalten",
         "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
         "errors": {
@@ -7125,6 +7352,7 @@
           "seats_in_use": "Mehr Personen haben bereits einen Platz. Wählen Sie eine größere Zahl oder entfernen Sie zuerst Personen.",
           "payment_failed": "Die Karte wurde abgelehnt, daher hat sich nichts geändert. Aktualisieren Sie sie unter Abonnement verwalten.",
           "subscription_not_active": "Das Abonnement ist nicht aktiv. Klären Sie das zuerst unter Abonnement verwalten.",
+          "subscription_cancelled": "Dieses Abonnement ist gekündigt, daher gibt es keine Verlängerung, ab der eine niedrigere Zahl gelten könnte.",
           "license_expired": "Der Schlüssel hier ist abgelaufen. Er wird bei der nächsten täglichen Aktualisierung ersetzt, oder öffnen Sie Abonnement verwalten.",
           "license_revoked": "Dieses Abonnement wurde widerrufen.",
           "rate_limited": "Zu viele Anfragen. Warten Sie eine Minute und versuchen Sie es erneut.",
@@ -7132,6 +7360,39 @@
           "no_subscription": "Hier ist kein gekaufter Schlüssel installiert.",
           "generic": "Etwas ist schiefgelaufen. Versuchen Sie es erneut."
         }
+      }
+    },
+    "storage": {
+      "title": "Speicher",
+      "subtitle": "Wo PipesHub hochgeladene Dateien und ihre Versionen ablegt.",
+      "loading": "Speichereinstellungen werden geladen",
+      "loadFailed": "Die Speichereinstellungen konnten nicht geladen werden.",
+      "retry": "Erneut versuchen",
+      "currentTitle": "Aktueller Speicher",
+      "noneSaved": "Es ist noch kein Speicher gespeichert. Dateien landen im lokalen Speicher, bis Sie einen speichern.",
+      "notSet": "Nicht festgelegt",
+      "editTitle": "Speicher ändern",
+      "editDescription": "Amazon-S3-Einstellungen werden vor dem Speichern am Bucket geprüft. Geheime Schlüssel werden nie angezeigt; lassen Sie ein Geheimnis leer, um das gespeicherte zu behalten.",
+      "save": "Speichern",
+      "saving": "Wird gespeichert…",
+      "saved": "Speichereinstellungen gespeichert",
+      "summary": {
+        "provider": "Anbieter",
+        "bucket": "Bucket",
+        "region": "Region",
+        "credentials": "Anmeldedaten",
+        "iamRole": "IAM-Rolle des Pods oder der Instanz",
+        "account": "Konto",
+        "connectionString": "Verbindungszeichenfolge (gespeichert)",
+        "container": "Container",
+        "mountName": "Mount-Name",
+        "baseUrl": "Basis-URL",
+        "accessKeyPair": "Zugriffsschlüsselpaar (gespeichert)"
+      },
+      "switchDialog": {
+        "title": "Speicherort für Dateien ändern?",
+        "message": "Bereits hochgeladene Dateien bleiben, wo sie sind: Sie werden weder verschoben noch kopiert. Neue Dateien gehen in den neuen Speicher, und Dateien im aktuellen Speicher können in PipesHub erst wieder geöffnet oder heruntergeladen werden, wenn Sie zu ihm zurückwechseln.",
+        "confirm": "Speicher ändern"
       }
     }
   },
@@ -7376,6 +7637,13 @@
     "reconnectOAuth": "Erneut verbinden",
     "reauthenticateCta": "Erneut authentifizieren",
     "agentCredentialScopeCallout": "Diese Anmeldedaten werden für den Agenten gespeichert, nicht für einzelne Benutzer. Alle Nutzer dieses Agenten teilen sie bei Aufrufen dieses Toolsets.",
+    "agentCredentialPersonalSignInWarning": "Wenn Sie sich mit dem eigenen Konto einer Person anmelden, kann jeder, der diesen Agenten nutzt, lesen, was dieses Konto lesen kann, einschließlich privater Kanäle und Direktnachrichten. Verwenden Sie eine App- oder Bot-Anmeldung, wo der Dienst eine anbietet.",
+    "agentPeopleListsNotice": "Tools, die Personen, Mitglieder, Gruppen oder Zugriffsanfragen auflisten, werden nicht mit einer Aktion hinzugefügt. Alle Nutzer dieses Agenten sehen diese Listen so wie das verbundene Konto; fügen Sie sie nur einzeln hinzu, wenn das gewollt ist.",
+    "agentToolsConfirmWaitingAdmin": "Noch kein Admin hat die Tools dieses Agenten bestätigt, daher sind seine Tools, die Personen auflisten, zurückgehalten. Prüfen Sie Tools und Anmeldedaten und bestätigen Sie dann.",
+    "agentToolsConfirmWaitingMember": "Noch kein Admin hat die Tools dieses Agenten bestätigt, daher sind seine Tools, die Personen auflisten, zurückgehalten, bis ein Admin das tut.",
+    "agentToolsConfirmButton": "Tools bestätigen",
+    "agentToolsConfirmed": "Tools bestätigt",
+    "agentToolsConfirmFailed": "Die Tools konnten nicht bestätigt werden",
     "agentCredentialsFieldsHeading": "Agenten-Anmeldedaten",
     "credentialUpdateHint": "Der Agent ist authentifiziert. Geben Sie neue Werte ein und speichern Sie, um die gespeicherten Anmeldedaten zu aktualisieren.",
     "availableToolsHeading": "Verfügbare Tools ({{count}})",
@@ -7774,6 +8042,10 @@
       "version": "Version",
       "createdAt": "Erstellt am",
       "updatedAt": "Aktualisiert am",
+      "versionDate": "Versionsdatum",
+      "documentDate": "Dokumentdatum",
+      "statedByUser": "angegeben von einer Person",
+      "statedByApp": "angegeben von einer App",
       "collection": "Sammlung",
       "permissions": "Berechtigungen",
       "noPermissions": "Keine Berechtigungen zugewiesen",
@@ -9251,7 +9523,7 @@
         "unknown": "Konnte gerade nicht geprüft werden. Prüfen Sie erneut, um es noch einmal zu versuchen.",
         "reason": {
           "code_execution_off": "Die Codeausführung ist auf diesem Server aus, daher haben Coding-Engines keine Sandbox. Schalten Sie sie mit der Lösung unten ein, oder fragen Sie den Betreiber Ihres Servers.",
-          "no_sandbox_broker": "Dieser Server führt Code ohne den Sandbox-Broker aus, und Coding-Engines brauchen ihn.",
+          "no_sandbox_broker": "Der Sandbox-Broker ist auf diesem Server nicht eingerichtet, und Coding-Engines brauchen ihn.",
           "needs_engine_sandbox": "Braucht zuerst die Engine-Sandbox.",
           "broker_unreachable": "Der Sandbox-Broker war nicht erreichbar. Prüfen Sie erneut, um es noch einmal zu versuchen. Wurden Coding-Engines auf diesem Server nie eingerichtet, schaltet sie der Betreiber mit ./install.sh --enable-engines ein.",
           "broker_unreachable_short": "Der Sandbox-Broker war nicht erreichbar. Prüfen Sie erneut, um es noch einmal zu versuchen."
@@ -9371,6 +9643,7 @@
       "title": "Dinge über mich merken",
       "description": "An: Agenten nutzen Ihre Erinnerungen in Ihren Chats und merken sich neue. Aus: keines von beidem. Die Erinnerungen unten bleiben, bis Sie sie löschen.",
       "unavailable": "Ihre Gedächtnis-Einstellung kann gerade nicht gelesen werden. Versuchen Sie es gleich noch einmal.",
+      "unknownState": "Derzeit nicht prüfbar",
       "failed": "Ihre Gedächtnis-Einstellung wurde nicht gespeichert. Versuchen Sie es gleich noch einmal."
     },
     "filterLabel": "Anzeigen",
@@ -9387,6 +9660,9 @@
     "editedByYou": "Von Ihnen bearbeitet",
     "unknownOrigin": "Das stammt aus Inhalten unbekannter Herkunft. Nur Sie sehen es, und es wird erst verwendet, wenn Sie es akzeptieren.",
     "followedOutsideContent": "Das wurde vorgeschlagen, nachdem der Assistent Inhalte von außerhalb Ihrer Organisation gelesen hat, etwa eine Webseite oder eine externe E-Mail. Prüfen Sie, ob Sie das wirklich möchten, bevor Sie es akzeptieren.",
+    "targetChanged": "Die Erinnerung, die hiermit korrigiert wird, wurde geändert, nachdem dies vorgeschlagen wurde. Wenn Sie es akzeptieren, ersetzt es die aktuelle Version.",
+    "targetChangedTo": "Die Erinnerung, die hiermit korrigiert wird, wurde geändert, nachdem dies vorgeschlagen wurde. Wenn Sie es akzeptieren, ersetzt es die aktuelle Version: „{{content}}“.",
+    "targetDeleted": "Die Erinnerung, die hiermit korrigiert wird, wurde gelöscht, nachdem dies vorgeschlagen wurde. Wenn Sie es akzeptieren, wird es als neue Erinnerung gespeichert.",
     "status": {
       "pending": "Noch nicht geprüft",
       "proposed": "Wartet auf Prüfung",
@@ -9423,7 +9699,8 @@
       "notReviewable": "Diese Erinnerung wurde bereits geprüft.",
       "policyInvalid": "Prüfen Sie die Erinnerungseinstellungen.",
       "replaceUnknown": "Diese Erinnerung kann hier nicht ersetzt werden.",
-      "forgetNotApproved": "Diese Erinnerung wurde nicht vergessen: Deine Zustimmung zu dieser Anfrage konnte nicht bestätigt werden. Du kannst sie hier löschen."
+      "forgetNotApproved": "Diese Erinnerung wurde nicht vergessen: Deine Zustimmung zu dieser Anfrage konnte nicht bestätigt werden. Du kannst sie hier löschen.",
+      "changed": "Diese Erinnerung wurde inzwischen geändert. Laden Sie neu, um die aktuelle Version zu sehen."
     },
     "notSaving": "Der Agent speichert keine neuen Erinnerungen, solange der dauerhafte Agent-Chat ausgeschaltet ist. Sie können Gespeichertes hier weiterhin prüfen, bearbeiten und löschen."
   },
@@ -9891,6 +10168,7 @@
       "credentialMissingMcp": "{{item}} ist für Ihr Konto nicht verbunden, daher konnte diese Antwort es nicht nutzen. Verbinden Sie es unter MCP-Server und fragen Sie dann erneut.",
       "connectItem": "{{item}} verbinden",
       "signinUnavailable": "Ihr Claude-Konto kann auf diesem Server noch nicht genutzt werden, daher lief diese Aufgabe mit dem Konto Ihrer Organisation.",
+      "memoryUnavailable": "Ihr Gedächtnis konnte zu Beginn dieser Antwort nicht geprüft werden, daher fehlt ihr möglicherweise, was Sie zuvor gesagt haben.",
       "resumed": "Diese Aufgabe wurde unterbrochen (ein Server wurde neu gestartet) und dort fortgesetzt, wo sie stehen geblieben war.",
       "dryRun": "Dies war ein Testlauf: Nichts in dieser Antwort wurde tatsächlich geändert, gesendet oder gelöscht.",
       "verified": "Geprüft: Diese Antwort hat ihre Prüfungen bestanden.",
@@ -10437,7 +10715,8 @@
         "notAttachment": "Diese Dateien liegen im Ordner der Sandbox, damit Code sie nutzen kann. Sie werden Ihrer nächsten Nachricht nicht angehängt.",
         "tooLarge": "Zu groß: höchstens 100 MiB pro Datei, 512 MiB pro Upload und 2 GiB im Arbeitsbereich.",
         "refusedPath": "Diese Dateien können dort nicht hin: ein Name, den manche Computer nicht zulassen (etwa CON oder ein Name mit Punkt am Ende), ein Einstellungsordner einer Engine oder ein Pfad außerhalb des Arbeitsbereichs.",
-        "failed": "Die Dateien konnten nicht zum Arbeitsbereich hinzugefügt werden. Versuchen Sie es erneut."
+        "failed": "Die Dateien konnten nicht zum Arbeitsbereich hinzugefügt werden. Versuchen Sie es erneut.",
+        "ownerChanging": "Der Arbeitsbereich dieses Chats wird für Sie als neuen Eigentümer eingerichtet; die Dateien des vorherigen Eigentümers sind darin nicht enthalten. Warten Sie einige Minuten und versuchen Sie es dann erneut. Wenn es nach einer Stunde noch immer fehlschlägt, bitten Sie die Person, die PipesHub für Ihre Organisation betreibt, es zu prüfen."
       },
       "engine": {
         "heading": "Coding-Engine für diesen Chat",
@@ -11766,8 +12045,9 @@
     "graceKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie auf die Personen beschränkt, die sie erstellt haben, auch nach dem Start des Schlüssels. Es wird nichts gelöscht.",
     "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "openLicensePage": "Lizenzeinstellungen öffnen",
-    "seatsOver": "Ihre Installation hat {{used}} aktive Benutzer; Ihre Lizenz deckt {{seats}} ab. Neue Benutzer können bis zum {{date}} hinzugefügt werden.",
-    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Neue Benutzer können erst hinzugefügt werden, wenn Sie Benutzer entfernen oder einen Schlüssel für mehr Benutzer installieren.",
+    "seatsFull": "Alle {{seats}} Plätze Ihrer Lizenz sind belegt, eingeladene und deaktivierte Benutzer mitgezählt. Um weitere hinzuzufügen, buchen Sie Plätze hinzu oder entfernen Sie Benutzer.",
+    "seatsOver": "Ihre Installation hat {{used}} Benutzer, eingeladene und deaktivierte mitgezählt; Ihre Lizenz deckt {{seats}} ab. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen werden am {{date}} abgeschaltet.",
+    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen (Deaktivieren gibt keinen Platz frei) oder einen Schlüssel für mehr Benutzer installieren.",
     "syncEndingKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "syncEndingKeyEnds": "Ihr Lizenzschlüssel läuft am {{ended}} ab. Mit seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht."
   },
@@ -12226,7 +12506,8 @@
       "createCollectionFirst": "Legen Sie zuerst über + eine Sammlung an und laden Sie dann Dateien hinein.",
       "createSchedule": "Klicken Sie auf Neuer Zeitplan, um einen anzulegen.",
       "runSchedule": "Klicken Sie auf Jetzt ausführen, um diesen Zeitplan zu testen.",
-      "createScheduleFirst": "Legen Sie zuerst über Neuer Zeitplan einen Zeitplan an."
+      "createScheduleFirst": "Legen Sie zuerst über Neuer Zeitplan einen Zeitplan an.",
+      "connectorPanel": "Füllen Sie die Felder aus und gehen Sie mit dieser Schaltfläche weiter."
     },
     "back": "Zurück",
     "goals": {

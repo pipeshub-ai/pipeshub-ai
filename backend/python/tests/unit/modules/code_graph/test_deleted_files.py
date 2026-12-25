@@ -50,6 +50,8 @@ async def test_remember_keeps_one_sync_point_per_deletion() -> None:
     point = next(iter(store.points.values()))
     assert point["deletedNames"] == ["helper"]
     assert point["recordGroupId"] == GROUP_ID and point["connectorId"] == "conn1"
+    assert await store.delete_sync_points_by_connector_id("conn1") == (0, True), \
+        "a full sync keeps the build state, so the names its next build needs stay too"
     assert await deleted_files.was_remembered(store, ORG_ID, "rec-util")
     store.records.add("rec-util")
     assert await deleted_files.pending(store, ORG_ID, GROUP_ID) == ([], set()), \
