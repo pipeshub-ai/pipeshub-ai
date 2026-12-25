@@ -8972,7 +8972,9 @@ async def handle_oauth_callback(
             updates=updates,
             user_id=user_id,
             org_id=org_id,
-            is_admin=is_admin
+            is_admin=is_admin,
+            # A notice still owed for the revoked sign-in this replaces would tell its owner it is off after they signed in.
+            unset=(ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT,),
         ):
             raise OAuthStoreUnavailableError("The connector's sign-in could not be recorded")
         await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
@@ -10112,6 +10114,7 @@ async def _build_and_store_connector(
                 org_id=org_id,
                 is_admin=is_admin,
                 raise_on_error=True,
+                unset=(ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT,),  # as the OAuth sign-in: no late notice of the old one
             )
         except Exception:
             with contextlib.suppress(Exception):
@@ -10404,6 +10407,14 @@ async def toggle_connector_instance(
                 "message": f"Connector instance {connector_id} {toggle_type} was already "
                 f"{'enabled' if target_status else 'disabled'}",
             }
+        if toggle_type == "sync" and target_status and stored.get(CREDENTIALS_REVOKED_AT) is not None \
+                and stored.get(ConnectorStateKeys.IS_AUTHENTICATED) is False:
+            # Switched off because the source stopped accepting its sign-in: only a new sign-in clears that (and the mark), so
+            # turning it on without one would run a sync on a revoked credential. Read as stored, before any cached instance.
+            logger.info("connector.update.refused connector_id=%s op=toggle reason=sign_in_revoked", connector_id)
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value, detail="Sign in again to turn this connector back on.",
+            )
         # Checked here rather than as a route dependency, so a retried request that
         # changes nothing still succeeds while a sync it started holds the lock.
         _check_connector_not_locked(instance)
