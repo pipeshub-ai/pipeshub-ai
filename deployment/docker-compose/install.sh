@@ -82,7 +82,8 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
               LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
               LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
-              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN PIPESHUB_REQUIRE_HEALTHY; do
+              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN PIPESHUB_REQUIRE_HEALTHY \
+              PIPESHUB_SETUP_TOKEN; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -1167,6 +1168,64 @@ print(host)
 # inside single quotes, Bash cannot; Compose interpolates $ unquoted and in double quotes), so any other is refused.
 ENV_STORABLE_HINT="it holds a character that cannot be saved in .env as written (only letters, digits and . _ : / ? = % + , @ [ ] - are read the same by this installer and by Compose)"
 env_value_storable() { local re='^[][A-Za-z0-9._:/?=%+,@-]*$'; [[ "$1" =~ $re ]]; }
+
+# Creating the first organisation needs this token, so nobody else can claim a new instance. `ensure` saves one in
+# .env before the app starts (an exported PIPESHUB_SETUP_TOKEN wins over a new one) and refuses one the app would
+# refuse; `show` prints it at the end while there is no organisation yet. The app trims the value, so it is trimmed here.
+# Taken now: sourcing .env later overwrites the exported value with the file's, blank line included.
+SETUP_TOKEN_EXPORTED="${PIPESHUB_SETUP_TOKEN:-}"
+# A token without the bytes 0x09 to 0x0D and 0x20 at its ends: what the app, the chart and bootstrap-first-run.sh
+# strip, and nothing else, whatever the locale.
+setup_token_strip() { # args: token
+  local LC_ALL=C value="$1" blank=$' \t\n\v\f\r'
+  value="${value#"${value%%[!$blank]*}"}"
+  printf '%s' "${value%"${value##*[!$blank]}"}"
+}
+# Why a stripped token is not one (16 to 256 printable ASCII characters, as the app has it); empty if it is.
+setup_token_fault() { # args: token
+  local LC_ALL=C other='[! -~]'
+  if [[ "$1" == *[[:cntrl:]]* ]]; then
+    echo "holds a control character (a tab or line break, for example), which a setup token may not"
+  elif [[ "$1" == *$other* ]]; then
+    echo "holds a character outside ASCII (an accented letter, a non-breaking space or a byte order mark, for example), which a setup token may not"
+  elif (( ${#1} < 16 )); then
+    echo "is shorter than 16 characters"
+  elif (( ${#1} > 256 )); then
+    echo "is longer than 256 characters"
+  fi
+}
+setup_token() { # args: ensure|show
+  local value saved answer fault exported
+  saved="$(setup_token_strip "$(env_unquoted PIPESHUB_SETUP_TOKEN)")"
+  if [[ "$1" == ensure ]]; then
+    value="${saved:-${SETUP_TOKEN_EXPORTED:-${PIPESHUB_SETUP_TOKEN:-}}}"
+    value="$(setup_token_strip "$value")"
+    [[ -n "$value" ]] || value="$(gen_secret 16)"
+    fault="$(setup_token_fault "$value")"
+    [[ -z "$fault" ]] \
+      || die "PIPESHUB_SETUP_TOKEN${saved:+ in ${ENV_FILE}} ${fault}. Set another (openssl rand -hex 16), or unset it and leave the .env line empty to have one generated."
+    if [[ -n "$saved" ]]; then
+      exported="$(setup_token_strip "${SETUP_TOKEN_EXPORTED:-}")"
+      [[ -z "$exported" || "$exported" == "$saved" ]] \
+        || info "An exported PIPESHUB_SETUP_TOKEN is ignored: the one saved in ${ENV_FILE} is kept (edit that line to change it)."
+      return 0
+    fi
+    env_value_storable "$value" || die "PIPESHUB_SETUP_TOKEN: ${ENV_STORABLE_HINT}"
+    persist_env_var PIPESHUB_SETUP_TOKEN "$value"
+    return 0
+  fi
+  [[ -n "$saved" ]] || return 0
+  # Only an instance that answers that it has an organisation is known not to need it.
+  # Read into a variable first: a pipe into `grep -q` can fail under pipefail although the answer matched.
+  answer="$(compose_app_exec curl -sf http://localhost:3000/api/v1/org/exists 2>/dev/null)" || answer=""
+  if [[ "$answer" == *'"exists":true'* ]]; then
+    return 0
+  fi
+  printf "\n  ${BOLD}Setup token${RESET} (asked for when you create the first account)\n"
+  printf "  ${DIM}%s${RESET}\n" "$(printf '─%.0s' {1..53})"
+  printf "  %s\n" "$saved"
+  printf "  ${DIM}Also saved as PIPESHUB_SETUP_TOKEN in %s${RESET}\n" "$ENV_FILE"
+}
 
 # The bundled server's key file, as Compose mounts it: LOCAL_LLM_API_KEY_FILE, read from this directory (the project's)
 # when relative.
@@ -5153,7 +5212,8 @@ ENVFILE
       ! grep -qE "^${_old_key}=" <<<"$_new_lines" && ! grep -qE "^# ${_old_key}=" "$ENV_FILE" || continue
       # A name this shell already holds (PATH, UID, the installer's own FLAG_* and settings, ...): the summary sources
       # the new .env, so the old value would replace the installer's, or stop it for a readonly name.
-      if declare -p "$_old_key" >/dev/null 2>&1; then
+      # Not the setup token: the saved one wins over an exported one (setup_token), so it is carried whatever the shell holds.
+      if [[ "$_old_key" != PIPESHUB_SETUP_TOKEN ]] && declare -p "$_old_key" >/dev/null 2>&1; then
         warn "${_old_key} was not carried over to the new .env (the installer uses that name itself); copy it from $(basename "$_backup") by hand if you need it."
         continue
       fi
@@ -5200,6 +5260,7 @@ fi
 
 # Keep .env and -p in sync so later --stop / --uninstall only tear down this copy.
 persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
+setup_token ensure
 # A .env written before the metrics login existed (reused, or --upgrade) gets its password once: the exported one, if any, as
 # pg-roles.sh may have created the role with it; else a new one. A value already in .env is kept. Single-quoted, as in the writer
 # above: bash, which reads .env back, expands a leading ~ (an allowed character), and Compose reads quotes as literal.
@@ -7540,6 +7601,7 @@ if [[ -n "${FRONTEND_PUBLIC_URL:-}" ]]; then
     printf "  and that your reverse proxy (Nginx, Caddy, Cloudflare) is configured.\n"
   fi
 fi
+setup_token show
 # curl | bash leaves the user's shell wherever they started. Clone users can
 # re-run the repo-root wrapper; standalone users must use this directory.
 resolve_banner_dirs

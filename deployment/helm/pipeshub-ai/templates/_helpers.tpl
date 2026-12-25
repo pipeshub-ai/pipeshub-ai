@@ -3132,6 +3132,13 @@ An extraEnv entry of the same name wins. */}}
                   name: {{ include "pipeshub-ai.secretName" . }}
                   key: secret-key-previous
                   optional: true
+            # What creating the first organisation asks for. Without the key the app generates one and logs it once.
+            - name: PIPESHUB_SETUP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.secretName" . }}
+                  key: setup-token
+                  optional: true
             # ADR-KEY-02: the broker's own key; the app seals the broker's document under it.
             - name: SANDBOX_BROKER_COMPONENT_KEY
               valueFrom:
