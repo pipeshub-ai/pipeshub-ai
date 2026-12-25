@@ -366,6 +366,8 @@ export interface RunFailureFields {
   errorStop?: { scope: string; reason: string };
   /** WP-89: the failure as the typed outcome an answered run carries. */
   runOutcome?: OutcomeView;
+  /** What the run's tools read, when the row keeps answers the run gave before it failed. */
+  sourcesRead?: SourcesRead;
 }
 
 /** What a classic turn's failure adds to its error message: its code, and the label the AI backend sent with it. */
@@ -396,6 +398,7 @@ export const buildAIFailureResponseMessage = (
       : {}),
     ...(run?.errorStop !== undefined ? { errorStop: run.errorStop } : {}),
     ...(run?.runOutcome !== undefined ? { runOutcome: run.runOutcome } : {}),
+    ...(run?.sourcesRead !== undefined ? { sourcesRead: run.sourcesRead } : {}),
     ...(label && { provenance: label }),
     createdAt: new Date(),
     updatedAt: new Date(),
