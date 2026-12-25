@@ -941,7 +941,8 @@ class InstallNotes(unittest.TestCase):
         self.assertIn(f"(umask 077; kubectl get secret {APP_SECRET} --namespace default -o yaml > {APP_SECRET}-backup.yaml)",
                       text)
         for line in text.splitlines():
-            if "kubectl get secret" in line and APP_SECRET in line:
+            # The one-time setup token is meant to be read off the screen; every other read of the Secret is not.
+            if "kubectl get secret" in line and APP_SECRET in line and "jsonpath='{.data.setup-token}'" not in line:
                 self.assertIn(">", line.split("-o yaml")[-1], line)
 
     def uninstall_notes(self, *args: str) -> tuple[str, str]:

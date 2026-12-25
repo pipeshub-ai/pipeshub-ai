@@ -19,7 +19,9 @@ import unittest
 import yaml
 
 from test_app_rollout import notes
+from chart_probe import probe_chart
 from test_node_logging import CHART, SECRETS
+from test_secret_safety import APP_SECRET, BASE, helm
 
 
 def attempt(*args: str) -> subprocess.CompletedProcess[str]:
@@ -206,6 +208,20 @@ class OtherCallers(unittest.TestCase):
                                       check=True, env={"PATH": os.environ["PATH"],
                                                        "PIPESHUB_SETUP_TOKEN": "the-exported-token-0123456789"})
             self.assertEqual(done.stdout.splitlines(), ["SECRET_KEY=k", "PIPESHUB_SETUP_TOKEN=the-exported-token-0123456789"])
+
+
+class KeptKey(unittest.TestCase):
+    def test_an_empty_secret_key_derives_from_the_kept_one(self) -> None:
+        tokens = []
+        for kept in ("kept-key", "other-key"):
+            with probe_chart() as chart:
+                done = helm(*BASE, "--set-string", f"probe.secrets.{APP_SECRET}.secret-key={kept}",
+                            "--set", "secretKey=", chart=chart)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            secret = next(d for d in yaml.safe_load_all(done.stdout)
+                          if d and d["kind"] == "Secret" and d["metadata"]["name"] == APP_SECRET)
+            tokens.append(secret["data"]["setup-token"])
+        self.assertNotEqual(tokens[0], tokens[1])
 
 
 if __name__ == "__main__":
