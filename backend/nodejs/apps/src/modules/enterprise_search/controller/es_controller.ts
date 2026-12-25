@@ -3363,7 +3363,10 @@ async function regenerateAnswersInternal(
           ownerId: String(existingConversation.userId),
           ...(agentChat && { agentChat }),
         }),
-        { agentChat, sent: searchedScopeOf(req.body) },
+        {
+          agentChat,
+          sent: searchedScopeOf(req.body as Record<string, unknown>),
+        },
       ),
     };
     run = turnRun;
