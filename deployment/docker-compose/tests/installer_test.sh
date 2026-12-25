@@ -4336,6 +4336,34 @@ exec "%s/docker/bin/docker" "$@"
   [[ "$ec" -ne 0 ]] && pass "Compose below the release's minimum stops the install" || fail "Compose below the release's minimum stops the install"
   check "naming the minimum" "$out" "Docker Compose 2.28.9 cannot read the docker-compose.yml of v9.9.9: $(sed -n 's/^MIN_COMPOSE="\(.*\)"$/\1/p' "$INNER_INSTALLER") or later is required"
   check_exact "and leaves every file of the running install as it was" "$(live_state)" "$before"
+  # --stop and --uninstall start nothing: the wrapper hands them to the installer, which only warns, so --uninstall still
+  # takes the one-click upgrade helper away.
+  for mode in --stop --uninstall; do
+    out="$(PATH="$work/old-compose:$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$work/teardown$mode" \
+      bash "$work/install.sh" "$mode" --yes </dev/null 2>&1)" || true
+    check_exact "$mode with Compose below the release's minimum is not refused by the wrapper" \
+      "$(grep -c 'No file in .* was replaced' <<<"$out")" "0"
+    check "and reaches the installer, which warns" "$out" "2.28.9 cannot read docker-compose.yml: "
+  done
+  # Where this user cannot reach the Docker socket the installer runs itself under sudo, and root may find an older Compose
+  # plugin than this user's: the wrapper reads the version through sudo, as the installer will run.
+  if [[ $EUID -eq 0 || ! -S /var/run/docker.sock ]]; then
+    pass "the wrapper reads Compose as root when the installer will run as root (skipped: running as root or no docker socket)"
+  else
+    mkdir -p "$work/nosock"
+    printf '#!/bin/sh\ncase "$1 $2" in "compose version") echo 2.29.1; exit 0 ;; esac\n[ "$1" = info ] && exit 1\nexec "%s/docker/bin/docker" "$@"\n' \
+      "$work" >"$work/nosock/docker"
+    printf '#!/bin/sh\necho "sudo $*" >>"%s/sudo.log"\ncase "$1 $2 $3" in "docker compose version") echo 2.28.9; exit 0 ;; esac\nexit 1\n' \
+      "$work" >"$work/nosock/sudo"
+    chmod +x "$work/nosock/docker" "$work/nosock/sudo"
+    : >"$work/sudo.log"
+    ec=0; out="$(PATH="$work/nosock:$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
+      bash "$work/install.sh" --yes --print-env-only </dev/null 2>&1)" || ec=$?
+    [[ "$ec" -ne 0 ]] && pass "root's older Compose stops the install although this user's is new enough" \
+      || fail "root's older Compose stops the install although this user's is new enough"
+    check "reading it through sudo" "$(cat "$work/sudo.log")" "sudo docker compose version --short"
+    check_exact "and leaves every file of the running install as it was" "$(live_state)" "$before"
+  fi
   # So does a target that no file can replace: Compose creates a missing bind-mount source as a directory.
   rm "$live/neo4j/memory-entrypoint.sh"; mkdir "$live/neo4j/memory-entrypoint.sh"; before="$(live_state)"
   ec=0; out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
