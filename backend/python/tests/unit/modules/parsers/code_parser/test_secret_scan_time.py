@@ -3,15 +3,15 @@ from __future__ import annotations
 
 import random
 import re
-import time
 
 import pytest
 
 from app.modules.parsers.code_parser import secret_scan
 from app.modules.parsers.code_parser.secret_scan import redact_secrets
+from tests.support.cpu_budget import thread_cpu
 
 _SIZE = 512 * 1024
-# Far above what a linear rule needs at this size.
+# CPU time, far above what a linear rule needs at this size.
 _LIMIT_SECONDS = 5.0
 
 
@@ -45,9 +45,9 @@ def test_every_rule_has_a_long_text() -> None:
 @pytest.mark.parametrize("kind", list(_LONG))
 def test_a_rule_reads_a_long_text_in_time(kind: str) -> None:
     for text in _LONG[kind]:
-        started = time.perf_counter()
-        redact_secrets(text)
-        assert time.perf_counter() - started < _LIMIT_SECONDS, f"{kind}: {text[:40]!r}"
+        with thread_cpu() as cpu:
+            redact_secrets(text)
+        assert cpu.seconds < _LIMIT_SECONDS, f"{kind}: {text[:40]!r}"
 
 
 # The rules as plain patterns: what these find must be found.
