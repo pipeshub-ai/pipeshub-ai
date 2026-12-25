@@ -276,7 +276,7 @@ Your existing data was written with whatever values the stack ran with. Do not g
    ```
 
    Then put `NEW_MONGO_PW` in `.env` as `MONGO_PASSWORD`, `NEW_ARANGO_PW` as `ARANGO_PASSWORD`, set a new `QDRANT_API_KEY` (`openssl rand -hex 32`), and run `docker compose -f docker-compose.prod-legacy.yml up -d`. Qdrant keeps no copy of its key, so changing `.env` is enough for it.
-4. **Keep `SECRET_KEY`.** PipesHub cannot re-encrypt stored credentials with a new key, so changing it on an existing install makes the saved connector and model credentials unreadable. Treat it as a secret: keep `.env` readable only by the user that runs Compose.
+4. **Keep `SECRET_KEY`.** Do not change it as part of this step: a new value in `.env` alone makes the saved connector and model credentials unreadable. To change the key on purpose, follow [Rotating SECRET_KEY](../../docs/secret-key-rotation.md), which says which of the two procedures fits your install. Treat it as a secret: keep `.env` readable only by the user that runs Compose.
 
 ---
 
@@ -504,15 +504,12 @@ Always-on services (no profile needed): `redis`, `mongodb`, `qdrant`.
 >
 > | Variable | Fallback in `docker-compose.yml` |
 > |----------|----------------------------------|
-> | `DATA_STORE` | `arangodb` (line 111) |
-> | `KV_STORE_TYPE` | `redis` (line 126) |
-> | `MESSAGE_BROKER` | `redis` (line 134) |
+> | `DATA_STORE` | `neo4j` |
+> | `KV_STORE_TYPE` | `redis` |
+> | `MESSAGE_BROKER` | `redis` |
 >
-> These are **not** the defaults you get from `install.sh`, which chooses Neo4j and writes
-> `DATA_STORE=neo4j` into `.env`. If you installed with `install.sh`, your `.env` already
-> sets all three and none of this applies. The Compose fallback for `DATA_STORE` differs
-> from the installer's choice and is due to be aligned; until then, set the variable
-> explicitly whenever you drive Compose by hand.
+> `install.sh` also chooses Neo4j and writes `DATA_STORE=neo4j` into `.env`, so an install it
+> made already sets all three. A stack that runs ArangoDB must keep `DATA_STORE=arangodb`.
 
 ### Durable agent harness topology
 
@@ -619,7 +616,9 @@ docker compose -f docker-compose.yml -p pipeshub-ai up -d
 
 ## Remote access and HTTPS
 
-The app port is published on `127.0.0.1` by default: only this machine can reach `http://localhost:3000`. Docker
+`install.sh` and `env.template` publish the app port on `127.0.0.1`, so only this machine can reach
+`http://localhost:3000`. `docker-compose.yml` on its own, with no `APP_BIND_ADDRESS` set, publishes it on every
+interface (`0.0.0.0`). Docker
 publishes ports through its own NAT rules, which bypass `ufw` and `firewalld`, so the bind address is what keeps a
 port local. A host firewall does not.
 
