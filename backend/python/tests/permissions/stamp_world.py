@@ -83,6 +83,10 @@ class WorldGraph:
         n = self.stamps.node_map.get(key)
         return [{"_from": node_id, "_to": f"recordGroups/{g}"} for g in (n.groups if n else ())]
 
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], *args: object, **kwargs: object) -> list[dict]:
+        assert collection == "apps" and field == "_key"
+        return [dict(self.app_docs[v]) for v in values if v in self.app_docs]
+
     async def update_node(self, key: str, collection: str, updates: dict, *args: object) -> bool:
         self.app_docs.setdefault(key, {"_key": key}).update(updates)
         return True

@@ -384,13 +384,17 @@ class IdentityMixin(PgBase):
                                 "createdAtTimestamp": d.get("createdAtTimestamp"), "updatedAtTimestamp": d.get("updatedAtTimestamp")}, "users"))
         return out, total
 
-    async def find_users(self, org_id: str, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
+    async def find_users(
+        self, org_id: str, query: str, *, limit: int = 10, match_email: bool = True,
+    ) -> list[dict[str, Any]]:
         # lower(), not casefold(): the stored side is lower() too, which keeps "ß". Not _soft: a failed read raises, as the interface says.
         # Lowered by the database, once, so that the stored side and the asked side are lowered by the same function.
         wanted_raw = " ".join((query or "").split())
         if not org_id or not wanted_raw or not self._mine(org_id):
             return []
         wanted = await self._q(lambda tx: tx.fetchval("/* pipeshub:graph.lower */ SELECT lower($1::text)", wanted_raw), None)
+        if "@" in wanted and not match_email:
+            return []
         if "@" in wanted:    # an email names one person: all their nodes, no name normalising
             rows = await self._id_rows("""/* pipeshub:graph.find_users_by_email */ SELECT u.id, u.doc->>'fullName' AS "fullName", u.doc->>'email' AS email FROM graph.nodes u
                 WHERE u.org_id = $1 AND u.coll = 'users' AND lower(u.doc->>'email') = $2 ORDER BY u.id COLLATE "C" """, [current_org_id(), wanted], None)
@@ -401,15 +405,15 @@ class IdentityMixin(PgBase):
                      array_to_string(array_remove(string_to_array(lower(coalesce(x.doc->>'firstName', '') || ' ' || coalesce(x.doc->>'lastName', '')), ' '), ''), ' ') AS parts
               FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'users'),
             hits AS (
-              SELECT id, name, (email = $2 OR name = $2 OR parts = $2) AS exact, CASE WHEN email <> '' THEN email ELSE 'id:' || id END AS person FROM u
-              WHERE email = $2 OR name = $2 OR parts = $2 OR (length($2) >= 3 AND (starts_with(name, $2) OR starts_with(split_part(email, '@', 1), $2)
+              SELECT id, name, (($4 AND email = $2) OR name = $2 OR parts = $2) AS exact, CASE WHEN email <> '' THEN email ELSE 'id:' || id END AS person FROM u
+              WHERE ($4 AND email = $2) OR name = $2 OR parts = $2 OR (length($2) >= 3 AND (starts_with(name, $2) OR ($4 AND starts_with(split_part(email, '@', 1), $2))
                 OR EXISTS (SELECT 1 FROM unnest(string_to_array(name, ' ')) w WHERE starts_with(w, $2))))),
             cands AS (SELECT * FROM hits WHERE exact OR NOT EXISTS (SELECT 1 FROM hits WHERE exact)),
             people AS (SELECT person FROM (SELECT DISTINCT ON (person) person, name, id FROM cands ORDER BY person, name COLLATE "C", id COLLATE "C") d
                        ORDER BY name COLLATE "C", id COLLATE "C" LIMIT $3)
             SELECT o.id, o.doc->>'fullName' AS "fullName", o.doc->>'email' AS email FROM u o
             WHERE lower(o.doc->>'email') IN (SELECT person FROM people) OR 'id:' || o.id IN (SELECT person FROM people)
-            ORDER BY lower(coalesce(o.doc->>'fullName', o.doc->>'email', '')) COLLATE "C", o.id COLLATE "C" """, [current_org_id(), wanted, max(1, limit)], None)
+            ORDER BY lower(coalesce(o.doc->>'fullName', o.doc->>'email', '')) COLLATE "C", o.id COLLATE "C" """, [current_org_id(), wanted, max(1, limit), match_email], None)
         return [dict(r) for r in rows]
 
     async def find_people(self, org_id: str, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
@@ -1158,14 +1162,14 @@ class IdentityMixin(PgBase):
         await self._enrich_created_by(teams, transaction)
         return teams, (rows[0]["total"] if rows else 0)
 
-    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
         """The user's teams of the org with their role, by team key. Not soft: an unreadable membership raises, never reads as none."""
         if not self._named_org(org_id):
             return []
         rows = await self._id_rows("""/* pipeshub:graph.get_user_team_roles */ SELECT t.id AS "teamId", p.doc->>'role' AS role FROM graph.edges p
             JOIN graph.nodes t ON t.org_id = p.org_id AND t.coll = 'teams' AND t.id = p.to_id AND t.doc->>'orgId' = $2
             WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = $3 AND p.to_coll = 'teams' ORDER BY t.id""",
-                                   [current_org_id(), org_id, user_key], None)
+                                   [current_org_id(), org_id, user_key], transaction)
         return [dict(r) for r in rows]
 
     async def _team_view(self, team_id: str, org_id: str, user_key: str, search: str | None, offset: int | None, limit: int | None,
