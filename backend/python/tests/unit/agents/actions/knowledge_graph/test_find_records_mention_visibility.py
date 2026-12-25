@@ -21,8 +21,9 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
-from app.modules.retrieval.record_query import engine, recall
+from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.engine import SCAN_CAP, TOO_BROAD_MENTION_MSG
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
@@ -61,7 +62,8 @@ def _graph(mentioned: int, readable: set[str] = frozenset(), *, searched: list[s
         keys = [CandidateKey(i, 100_000 - int(i[1:])) for i in ids][:scan_cap]
         return RecordCandidates(keys, capped=len(keys) >= scan_cap)
 
-    async def rows(org_id: str, *, record_ids: list[str], **_: Any) -> list[dict]:  # noqa: ANN401
+    async def rows(org_id: str, *, admitted: Any, **_: Any) -> list[dict]:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         return [{"_key": i, "recordName": f"Doc {i}", "recordType": "FILE", "connectorName": "JIRA",
                  "connectorId": APP, "virtualRecordId": f"v-{i}", "people": [], "organizations": [], "links": []}
                 for i in record_ids]
@@ -85,7 +87,7 @@ def _wiring(monkeypatch: pytest.MonkeyPatch) -> None:
         return frozenset(k for k in keys if k in graph.readable)
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
-    monkeypatch.setattr(recall, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=CONTEXT))
     monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
     monkeypatch.setattr(op, "_search", lambda state, context, passages=None: AsyncMock(

@@ -3628,6 +3628,8 @@
         "backend/python/tests/unit/harness/test_qafinal_erase_world.py",
         "backend/python/tests/cohesion/test_sec_sc_supply_chain.py",
         "scripts/test_supply_chain.py",
+        "scripts/test_release_artifacts.py",
+        "scripts/test_base_ref.py",
         "scripts/test_qa_matrix.py",
         "scripts/test_journey_matrix.py",
         "backend/python/tests/cohesion/test_c38_journey_registry.py",
