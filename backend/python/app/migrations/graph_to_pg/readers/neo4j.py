@@ -167,7 +167,7 @@ class Neo4jReader:
         if unknown:
             raise UnknownShape(f"labels or relationship types with no mapping to the PostgreSQL graph: {unknown}")
         if DELETION_LOG_LABEL in labels:
-            refuse_rows_not_copied({DELETION_LOG_LABEL: await self._one(f"MATCH (n:`{DELETION_LOG_LABEL}`) RETURN count(n)")})
+            refuse_rows_not_copied({DELETION_LOG_LABEL: await self._one("MATCH (n:`DeletionLog`) RETURN count(n)")})
         return sorted([Stream(NODE, self._labels[x]) for x in labels if x in self._labels]
                       + [Stream(EDGE, self._types[t]) for t in types if t in self._types], key=lambda s: (s.kind, s.coll))
 
