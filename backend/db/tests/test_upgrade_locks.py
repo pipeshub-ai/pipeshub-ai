@@ -1,6 +1,12 @@
 """The lock-time harness's own arithmetic (tests/upgrade_locks.py): hold intervals from pg_locks samples, probe stalls and the gate.
 No PostgreSQL needed."""
-from .upgrade_locks import AE, LOADS, SHARE, exit_code, gate, holds, window, worst_stall
+import subprocess
+from unittest import mock
+
+import pytest
+
+from . import upgrade_locks as ul
+from .upgrade_locks import AE, LOADS, PROBES, SHARE, exit_code, gate, holds, window, worst_stall
 
 
 def sample(t, **pids):
@@ -56,8 +62,9 @@ def test_a_probe_stall_counts_only_ops_started_while_the_upgrade_ran():
 
 
 def run(shape="realistic", load="none", rc=0, stall=0.5, errors=None, hold=1.0, n=0, wall=12.0, retries=0):
-    probes = {} if load == "stopped" else {"edges_writer": {"max_s": stall, "errors": errors or {}}}     # the app stopped: no session
+    probes = {} if load == "stopped" else {"edges_writer": {"max_s": stall, "over_3s": int(stall > 3), "errors": errors or {}}}     # the app stopped: no session
     return {"shape": shape, "load": load, "run": n, "rc": rc, "wall_s": wall, "probes": probes, "loads": {},
+            "window_s": 0.0, "ae20_window_s": 0.0, "max_sample_gap_s": 0.0,
             "retry_lines": ["migrate: lock timeout, retrying (1; 358s of PG_MIGRATE_DDL_WAIT_S left)"] * retries,
             "holds": [{"table": "graph.edges", "mode": "AccessExclusive", "hold_s": hold, "stmt": "x"}]}
 
@@ -101,7 +108,7 @@ def test_an_upgrade_rule_breach_blocks():
 
 def test_an_online_readiness_breach_is_reported_and_blocks_only_with_online():
     cases = [("stall", run(stall=3.2)), ("error", run(errors={"40P01": 1})), ("hold", run(hold=3.01)),
-             ("retry beside", run(load="rowlock", retries=2))]
+             ("retry beside", run(load="batch10k", retries=2))]
     for word, bad in cases:
         rules = gate(swap(bad))
         assert len(failed(rules)) == 1 and word in failed(rules)[0], (word, failed(rules))
@@ -141,8 +148,56 @@ def test_the_64_leaf_shape_is_reported_and_blocks_only_with_online():
     assert list(dict.fromkeys(r["shape"] for r in gate(green("leaves64") + green()))) == ["realistic", "leaves64"]   # blocking first
 
 
-def test_the_million_row_shape_never_blocks():
+def test_a_retry_under_the_held_row_lock_is_by_design_and_passes_even_online():
+    rules = gate(swap(run(load="rowlock", retries=3)), online=True)
+    assert not failed(rules) and exit_code(rules, report_only=False) == 0
+
+
+def rows1m(**kw):
+    return [run("rows1m", "stopped", n=i, **kw) for i in range(10)]
+
+
+def test_the_million_row_shape_blocks_on_its_exit_rule_only():
     for online in (False, True):
-        rules = gate(green() + green("rows1m", wall=61.0, stall=5.0), online=online)
-        assert not verdicts(rules, "rows1m")["migrate wall time at most 60 s with the app stopped"]
+        rules = gate(green() + rows1m(wall=61.0, retries=1), online=online)
+        assert sorted(failed(rules)) == ["migrate wall time at most 60 s with the app stopped",
+                                         "no lock-timeout or deadlock retry with the app stopped"]
         assert exit_code(rules, report_only=False) == 0
+        bad = rows1m()
+        bad[3]["rc"] = 1
+        rules = gate(green() + bad, online=online)
+        assert failed(rules) == ["migrate exits 0 in 10 of 10 runs of every load"]
+        assert exit_code(rules, report_only=False) == 1
+
+
+def _no_server(monkeypatch):
+    conn = mock.MagicMock()
+    cur = conn.__enter__.return_value.execute.return_value
+    cur.fetchone.return_value, cur.fetchall.return_value = ["PostgreSQL 18.0 on x86_64"], []
+    monkeypatch.setattr(ul, "_connect", lambda *a: conn)
+
+
+def test_main_runs_the_million_row_shape_app_stopped_only_and_passes_online_through(monkeypatch):
+    _no_server(monkeypatch)
+    monkeypatch.setattr(ul, "previous_release", lambda tag, dest: dest)
+    monkeypatch.setattr(ul, "build_base", lambda shape, *a: {"shape": shape, "month_leaves": 0, "epochs": {}})
+    measured, gated = [], []
+    monkeypatch.setattr(ul, "measure", lambda pg, old, new, shape, load, n, timeout: measured.append((shape, load)) or run(shape, load, n=n))
+    real_gate = ul.gate
+    monkeypatch.setattr(ul, "gate", lambda results, **kw: gated.append(kw) or real_gate(results, **kw))
+    ul.main(["--pg", "127.0.0.1:1", "--shapes", "realistic,rows1m", "--runs", "1", "--online"])
+    assert measured == [*(("realistic", load) for load in LOADS), ("rows1m", "stopped")]
+    assert gated == [{"online": True}]
+
+
+@pytest.mark.parametrize("load", ["stopped", "rowlock"])
+def test_measure_starts_an_application_session_only_beside_a_load(monkeypatch, load):
+    _no_server(monkeypatch)
+    monkeypatch.setattr(ul, "bootstrap", lambda *a: None)
+    monkeypatch.setattr(ul, "migrate", lambda *a: subprocess.CompletedProcess([], 0, "", ""))
+    made, real_loop = [], ul.Loop
+    monkeypatch.setattr(real_loop, "run", lambda self: None)
+    monkeypatch.setattr(ul, "Loop", lambda name, *a, **kw: made.append(name) or real_loop(name, *a, **kw))
+    res = ul.measure(("127.0.0.1", 1), None, None, "realistic", load, 0, 60)
+    assert res["rc"] == 0
+    assert made == ([] if load == "stopped" else [*PROBES, "rowlock"])
