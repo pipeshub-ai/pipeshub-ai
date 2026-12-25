@@ -60,6 +60,7 @@ import {
 } from './libs/services/oauth-token-service.provider';
 import { requestContextMiddleware } from './libs/middlewares/request.context';
 import { accessLog } from './libs/middlewares/access-log.middleware';
+import { pageForItsDataAddress } from './libs/middlewares/page-data-address.middleware';
 import { precompressedStatic } from './libs/middlewares/precompressed-static.middleware';
 import {
   HEADER_CHANNEL,
@@ -110,6 +111,9 @@ import { MigrationService } from './modules/configuration_manager/services/migra
 import { createOAuthRouter } from './modules/tokens_manager/routes/oauth.routes';
 import { createProcessMetricsServer } from './libs/services/process-metrics';
 import { KeyValueStoreService } from './libs/services/keyValueStore.service';
+import { getOrgRepository } from './libs/repositories/org';
+import type { SetupTokenService } from './modules/user_management/services/setup-token.service';
+import { withDeadline } from './modules/storage/utils/call-deadline';
 import { enforceDataEdition } from './libs/config/data-edition';
 import { installOrgErase } from './modules/user_management/services/org-erase.boot';
 import type { EntitiesEventProducer } from './modules/user_management/services/entity_events.service';
@@ -382,6 +386,9 @@ export function shareUserDeactivation(from: Container, to: Container): void {
     from.get(PRINCIPAL_DEACTIVATION),
   );
 }
+
+/** How long start-up waits for each step of preparing the setup token. */
+const SETUP_TOKEN_STARTUP_DEADLINE_MS = 2_000;
 
 export class Application {
   private app: Express;
@@ -714,6 +721,7 @@ export class Application {
       // Serve static frontend files\
       const publicDir = path.join(__dirname, 'public');
       const staticAssetPrefix = `${path.sep}_next${path.sep}static${path.sep}`;
+      this.app.use(pageForItsDataAddress());
       this.app.use(precompressedStatic(publicDir));
       this.app.use(
         express.static(publicDir, {
@@ -1439,11 +1447,36 @@ export class Application {
     })();
   }
 
+  // A new install prints or points at its setup token. Only a preset token that could never be accepted stops
+  // start-up. A count or a store that fails or is slow does not: org creation still demands the token, and makes it
+  // if this could not.
+  private async announceSetupToken(): Promise<void> {
+    const bounded = <T>(work: Promise<T>): Promise<T> =>
+      withDeadline(work, SETUP_TOKEN_STARTUP_DEADLINE_MS, 'setup token');
+    let setupTokens: SetupTokenService;
+    try {
+      if ((await bounded(getOrgRepository().countLive())) > 0) return;
+      setupTokens =
+        this.entityManagerContainer.get<SetupTokenService>('SetupTokenService');
+    } catch (error) {
+      this.logger.warn('Could not prepare the setup token', { error });
+      return;
+    }
+    setupTokens.assertPresetUsable();
+    try {
+      await bounded(setupTokens.announce());
+    } catch (error) {
+      this.logger.warn('Could not prepare the setup token', { error });
+    }
+  }
+
   async start(): Promise<void> {
     try {
       // Sessions are timed by the document store's clock: read its offset before the first request can start one. If it
       // cannot be read yet, the server still starts; starting or ending a session answers 503 until a read succeeds.
       await ensureSessionClock().catch(() => undefined);
+      // Before the server listens, so a sign-up never arrives ahead of the token it needs.
+      await this.announceSetupToken();
       // Before the server listens: records that the session-end records are being rewritten (the wait is bounded, and a failure never stops start-up).
       // A record held for retry is dropped, not written, once its organisation has been erased.
       setHeldRecordGuard(erasedByNow);

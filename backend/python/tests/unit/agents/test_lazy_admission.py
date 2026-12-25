@@ -1,8 +1,8 @@
 """R26-LAZY stage (c), ADR-OWD-07 D-LAZY-2: admission lists no MCP server for a worker that lists them at first use.
 
 Node asks for the definition with ``mcpFirstUse`` only while a live worker advertises ``mcp_first_use``. Then a saved
-agent's servers grant their attached tools unpinned, the default chat's servers are granted whole (``atFirstUse``),
-and under an edition's approval gate the stored approvals are pinned: none of them lists a server. Without it (an
+agent's servers grant their attached tools unpinned, its ``allTools`` servers and the default chat's are granted whole
+(``atFirstUse``), and under an edition's approval gate the stored approvals are pinned: none of them lists a server. Without it (an
 older worker during a rolling deploy) admission lists and pins as before.
 """
 
@@ -38,10 +38,13 @@ def _agent_versions(monkeypatch: pytest.MonkeyPatch) -> None:
     versions_beside(monkeypatch, "app.api.routes.agent")
 
 
-async def _saved(*, first_use: bool, hub: bool = True) -> tuple[dict[str, Any], AsyncMock]:
+async def _saved(
+    *, first_use: bool, hub: bool = True, servers: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], AsyncMock]:
     from app.api.routes.agent import get_agent_run_definition
 
-    services = saved._services({"role": "READER"}, saved._agent())
+    agent = saved._agent() if servers is None else {**saved._agent(), "mcpServers": servers}
+    services = saved._services({"role": "READER"}, agent)
     services["graph_provider"].get_document = AsyncMock(return_value={"orgId": "org-1"})
     listing = AsyncMock(return_value=({"mcp-9": {"list_prs": "sha256:" + "d" * 64}}, frozenset({"mcp-9"})))
     with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
@@ -300,3 +303,61 @@ def test_la11_a_tools_full_name_is_always_named_after_its_server(namespace: str,
 
     assert may_name_tool_of(build_namespaced_tool_name(namespace, tool), namespace)
     assert not may_name_tool_of(build_namespaced_tool_name("other", tool), namespace)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+@pytest.mark.parametrize("first_use", [False, True], ids=["older-worker", "first-use"])
+async def test_la16_a_server_the_agent_may_not_use_is_neither_granted_nor_listed(
+    *, first_use: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unusable = AsyncMock(return_value=frozenset({"mcp-9"}))
+    monkeypatch.setattr("app.edition_config.unusable_agent_mcp_server_ids", unusable)
+    definition, listing = await _saved(first_use=first_use)
+    assert definition["mcpServers"] == []
+    listing.assert_not_awaited()
+    assert unusable.await_args is not None and unusable.await_args.kwargs["agent"]["_key"] == "agent-1"
+
+
+_EVERY = {"instanceId": "mcp-all", "name": "github", "typeId": "github", "allTools": True}
+_CHOSEN = {
+    "instanceId": "mcp-9", "name": "jira", "typeId": "jira", "allTools": False,
+    "tools": [{"name": "list_prs", "fullName": "mcp_jira_list_prs"}],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+@pytest.mark.parametrize("listed", [[], [{"name": "old", "fullName": "mcp_github_old"}]], ids=["no-list", "saved-list"])
+async def test_la17_a_server_attached_with_all_its_tools_is_granted_whole(listed: list[dict[str, str]]) -> None:
+    definition, listing = await _saved(first_use=True, servers=[_CHOSEN, {**_EVERY, "tools": listed}])
+    listing.assert_not_awaited()
+    chosen, every = definition["mcpServers"]
+    assert "atFirstUse" not in chosen and [t["name"] for t in chosen["tools"]] == ["list_prs"]
+    assert every["atFirstUse"] is True
+    assert [t["name"] for t in every["tools"]] == [t["name"] for t in listed], "what a turn may choose from by name"
+
+
+@pytest.mark.asyncio
+async def test_la18_under_an_approval_gate_all_tools_are_the_approved_ones(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.harness.mcp_hub import run_pinning
+
+    class Gate(run_pinning.LiveMcpPinning):
+        async def assistant_servers(self, servers, base, *, first_use, list_servers):  # noqa: ANN202
+            return [{**s, "tools": [{"name": "approved", "fullName": "mcp_github_approved"}]} for s in servers], base
+
+    monkeypatch.setattr(run_pinning, "mcp_run_pinning", AsyncMock(return_value=Gate()))
+    definition, _ = await _saved(first_use=True, servers=[{**_EVERY, "tools": [{"name": "old", "fullName": "x_old"}]}])
+    [server] = definition["mcpServers"]
+    assert "atFirstUse" not in server and [t["name"] for t in server["tools"]] == ["approved"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+async def test_la19_a_server_the_agent_may_not_use_is_not_granted_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "app.edition_config.unusable_agent_mcp_server_ids", AsyncMock(return_value=frozenset({"mcp-all"})),
+    )
+    definition, listing = await _saved(first_use=True, servers=[_CHOSEN, _EVERY])
+    assert [server["instanceId"] for server in definition["mcpServers"]] == ["mcp-9"]
+    listing.assert_not_awaited()

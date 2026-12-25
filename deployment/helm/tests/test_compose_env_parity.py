@@ -5,11 +5,12 @@ compose-env-not-in-chart.txt. A new Compose variable cannot miss the chart unnot
 caught up with must leave the list. Vector and Qdrant variables are pinned value by value in
 test_qdrant_vector_storage.py.
 
-The parity checks read files only. The slow-query checks render the chart (skipped when helm is not on PATH).
+The parity checks read files only. The value checks render the chart (skipped when helm is not on PATH).
 """
 
 import re
 import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -18,6 +19,10 @@ import yaml
 from test_qdrant_vector_storage import COMPOSE, container, helm, workload
 from test_node_logging import CHART
 
+CONFIG_ENV = (
+    "HIDE_EMAIL", "JANITOR_ORG_PURGE_DRY_RUN", "QUERY_MAX_TURNS_PER_WORKER", "SEARCH_CONTAINER_FILTER",
+    "RERANKER_URL", "RERANKER_MODEL", "RERANKER_WIRE_FORMAT", "RERANKER_API_KEY",
+)
 KNOWN_GAPS = Path(__file__).with_name("compose-env-not-in-chart.txt")
 OWNED_ELSEWHERE = ("VECTOR_", "QDRANT_")
 SLOW_QUERY = {
@@ -35,13 +40,23 @@ def compose_app_names() -> set[str]:
 
 
 def chart_sets(name: str, templates: str) -> bool:
-    # An env entry (`name: X`) or a key of a name-to-value dict (`"X" $value`); a comment does not count.
+    # An env entry (`name: X`) or a key of a name-to-value dict (`"X" $value`). A comment does not count, and neither
+    # does a member of `list "X" "Y"`: a template that only compares or refuses those names does not set them.
+    templates = re.sub(r'\blist(?:\s+"[^"]*")+', "", templates)
     return re.search(r'(?:name:\s*|")' + re.escape(name) + r"\b", templates) is not None
 
 
 def known_gaps() -> set[str]:
     lines = KNOWN_GAPS.read_text(encoding="utf-8").splitlines()
     return {line.strip() for line in lines if line.strip() and not line.startswith("#")}
+
+
+class ChartSetsTest(unittest.TestCase):
+    def test_only_an_env_entry_or_a_dict_key_counts(self) -> None:
+        for text, expected in (("- name: X_Y", True), ('dict "A" 1 "X_Y" $v', True), ('"X_Y" (list "A" "B")', True),
+                               ('range list "A" "X_Y"', False), ('list "X_Y" "A"', False), ("reads X_Y", False)):
+            with self.subTest(text=text):
+                self.assertEqual(chart_sets("X_Y", text), expected)
 
 
 class ComposeEnvParityTest(unittest.TestCase):
@@ -81,3 +96,75 @@ class SlowQueryEnvTest(unittest.TestCase):
             "DB_SLOW_QUERY_STATEMENT": "off", "DB_SLOW_QUERY_PARAMETERS": "true",
         })
 
+def app_env(*args: str) -> list[dict]:
+    return container(workload(helm(*args), "ci-pipeshub-ai"), "pipeshub-ai")["env"]
+
+
+def entries(env: list[dict], name: str) -> list[dict]:
+    return [e for e in env if e["name"] == name]
+
+
+KEY_SECRET = ("--set", "config.reranker.apiKeySecret.name=reranker", "--set", "config.reranker.apiKeySecret.key=api-key")
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm not on PATH")
+class ConfigEnvTest(unittest.TestCase):
+    def test_empty_values_leave_the_variables_unset(self) -> None:
+        self.assertFalse({e["name"] for e in app_env()} & set(CONFIG_ENV))
+
+    def test_each_value_reaches_the_app(self) -> None:
+        # false and 0 are settings, not empty values: "false" turns the purge on, 0 lifts the turn limit.
+        env = app_env(
+            "--set", "config.hideEmail=true", "--set", "config.janitorOrgPurgeDryRun=false",
+            "--set", "config.queryMaxTurnsPerWorker=0", "--set-string", "config.searchContainerFilter=on",
+            "--set-string", "config.reranker.url=http://tei:8080/rerank", "--set-string", "config.reranker.model=m",
+            "--set-string", "config.reranker.wireFormat=voyage", *KEY_SECRET,
+        )
+        expected = {
+            "HIDE_EMAIL": "true", "JANITOR_ORG_PURGE_DRY_RUN": "false", "QUERY_MAX_TURNS_PER_WORKER": "0",
+            "SEARCH_CONTAINER_FILTER": "on", "RERANKER_URL": "http://tei:8080/rerank", "RERANKER_MODEL": "m",
+            "RERANKER_WIRE_FORMAT": "voyage",
+        }
+        self.assertEqual({n: [e.get("value") for e in entries(env, n)] for n in expected},
+                         {n: [v] for n, v in expected.items()})
+        self.assertEqual(entries(env, "RERANKER_API_KEY"), [{
+            "name": "RERANKER_API_KEY", "valueFrom": {"secretKeyRef": {"name": "reranker", "key": "api-key"}},
+        }])
+
+    def test_an_extraenv_entry_wins_and_is_not_repeated(self) -> None:
+        env = app_env(
+            "--set", "config.hideEmail=true", "--set-string", "config.reranker.url=https://values.example/rerank",
+            *KEY_SECRET,
+            "--set", "extraEnv[0].name=HIDE_EMAIL", "--set-string", "extraEnv[0].value=false",
+            "--set", "extraEnv[1].name=RERANKER_URL", "--set", "extraEnv[1].value=https://extra.example/rerank",
+            "--set", "extraEnv[2].name=RERANKER_API_KEY", "--set", "extraEnv[2].value=from-extra",
+        )
+        for name, value in (("HIDE_EMAIL", "false"), ("RERANKER_URL", "https://extra.example/rerank"),
+                            ("RERANKER_API_KEY", "from-extra")):
+            with self.subTest(name):
+                self.assertEqual(entries(env, name), [{"name": name, "value": value}])
+
+    def test_the_reranker_key_stays_out_of_the_parsing_pods(self) -> None:
+        rendered = helm("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log", *KEY_SECRET)
+        docs = [d for d in yaml.safe_load_all(rendered) if d]
+        holders = [d["metadata"]["name"] for d in docs if "RERANKER_API_KEY" in yaml.safe_dump(d)]
+        self.assertTrue([d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("-parsing")])
+        self.assertEqual(holders, ["ci-pipeshub-ai"])
+
+    def test_half_a_secret_reference_is_refused(self) -> None:
+        for given, missing in (("name", "key"), ("key", "name")):
+            with self.subTest(given=given):
+                with self.assertRaises(subprocess.CalledProcessError) as refused:
+                    helm("--set", f"config.reranker.apiKeySecret.{given}=x")
+                self.assertIn(f"config.reranker.apiKeySecret.{missing} is required", refused.exception.stderr)
+
+    def test_values_of_an_older_release_still_render(self) -> None:
+        # `--reuse-values` renders the new templates with the values an older chart stored: the keys are absent.
+        args = [a for key in ("hideEmail", "janitorOrgPurgeDryRun", "queryMaxTurnsPerWorker",
+                              "searchContainerFilter", "reranker")
+                for a in ("--set", f"config.{key}=null")]
+        self.assertFalse({e["name"] for e in app_env(*args)} & set(CONFIG_ENV))
+
+
+if __name__ == "__main__":
+    unittest.main()

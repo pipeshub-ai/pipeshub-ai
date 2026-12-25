@@ -10,6 +10,7 @@ import json
 import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 from harness_core.context.notes import (
     MISSING_NOTE_ITEM,
@@ -215,6 +216,20 @@ async def test_sn9_the_resolver_serves_only_what_the_run_is_still_given_and_its_
     # TEAM is still given to the run, but this note did not ask for it.
     assert got == {HEADER_REF: HEADER, memory_ref("mem_pref"): ENTRY_PREF}
     assert await resolver.resolve([memory_ref("mem_team")]) == {memory_ref("mem_team"): ENTRY_TEAM}
+
+
+async def test_sn9b_the_note_shows_the_day_a_memory_was_learned_in_the_person_s_zone() -> None:
+    # 2026-12-20T23:59:59.999Z: 2026-12-21 in Tokyo.
+    dated = RecalledMemory("mem_move", "user", "fact", "Moved to Lisbon.", learned_at=1_797_811_199_999)
+    source = InMemoryMemorySource([dated, PREF])
+    resolver = MemoryNoteResolver(source, zone=ZoneInfo("Asia/Tokyo"), log=LOG)
+    got = await resolver.resolve([memory_ref("mem_move"), memory_ref("mem_pref")])
+    assert got[memory_ref("mem_move")] == (
+        '<memory id="mem_move" scope="user" kind="fact" learned="2026-12-21">Moved to Lisbon.</memory>'
+    )
+    assert got[memory_ref("mem_pref")] == ENTRY_PREF
+    utc = await MemoryNoteResolver(source, log=LOG).resolve([memory_ref("mem_move")])
+    assert 'learned="2026-12-20"' in utc[memory_ref("mem_move")]
 
 
 async def test_sn10_on_the_shaped_path_a_store_that_cannot_answer_renders_unavailable_and_logs_no_text(
