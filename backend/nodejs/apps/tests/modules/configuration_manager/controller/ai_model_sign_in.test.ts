@@ -182,6 +182,17 @@ describe('AI models: signing in with the server\'s identity', () => {
     })
   }
 
+  for (const value of [{ type: 'service_account' }, 7]) {
+    it(`refuses a serviceAccountJson of type ${typeof value} on a keyless model`, async () => {
+      const store = memoryStore()
+
+      const res = await add(store, { ...VERTEX, configuration: { ...VERTEX.configuration, serviceAccountJson: value } })
+
+      expect([res.refused, res.statusCode]).to.deep.equal([true, 400])
+      expect(store.snapshot().llm).to.deep.equal([])
+    })
+  }
+
   it('lets a keyed model move to a new endpoint by switching to the identity, with nothing to type again', async () => {
     const store = memoryStore(keyedAzure())
     const moved = 'https://other.openai.azure.com/'

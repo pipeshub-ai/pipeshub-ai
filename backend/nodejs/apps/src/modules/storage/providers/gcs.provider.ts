@@ -53,8 +53,11 @@ export const GCS_HOST = 'storage.googleapis.com';
 /** With the server's identity Google signs the link itself, and only guarantees the key it used for 12 hours. */
 const ADC_LINK_MAX_MS = 12 * 60 * 60 * 1000;
 
-/** Files up to this size go in one request; larger ones use a resumable upload. */
-const RESUMABLE_ABOVE_BYTES = 8 * 1024 * 1024;
+/**
+ * Files up to this size go in one request, which shows no progress while it is sent: 1 MiB needs 23 KiB/s to make the
+ * allowed 46 s. Larger ones use a resumable upload, watched as it goes.
+ */
+const RESUMABLE_ABOVE_BYTES = 1024 * 1024;
 const DIRECT_UPLOAD_TTL_MS = 3600_000;
 /** Requests in flight at once for a batch of deletes. */
 const DELETE_CONCURRENCY = 16;
@@ -71,12 +74,22 @@ const md5EtagOf = (metadata: FileMetadata): string | null =>
     ? Buffer.from(metadata.md5Hash, 'base64').toString('hex')
     : null;
 
+/** The version a listing names: the ETag, and the generation that had it. Only this adapter reads it. */
+const LISTED_VERSION = /^(.*):g=(\d+)$/;
+
+const versionOf = (tag: string): { etag: string; generation?: string } => {
+  const normalized = normalizeEtag(tag);
+  const [, etag, generation] = LISTED_VERSION.exec(normalized) ?? [];
+  return etag === undefined ? { etag: normalized } : { etag, generation };
+};
+
 /**
  * Google Cloud Storage. Objects are addressed by key; the stored URL is
  * `https://storage.googleapis.com/<bucket>/<encoded key>`.
  *
  * Conditional operations use the object's generation, which Google checks atomically. Callers hold ETags (what a signed
- * GET reports), so each one is turned into the generation that currently has that ETag.
+ * GET reports), so each one is turned into the generation that currently has that ETag. A listing's tag also names the
+ * generation listed (`<etag>:g=<generation>`): the same bytes written again keep the ETag but not the generation.
  */
 @injectable()
 class GoogleCloudStorageAdapter implements StorageServiceInterface {
@@ -483,9 +496,10 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
     // 0 means "only if there is no object".
     if (options.ifAbsent === true) return '0';
     if (options.ifMatch === undefined) return undefined;
+    const { etag, generation } = versionOf(options.ifMatch);
+    if (generation !== undefined) return generation;
     const metadata = await this.metadataOf(key);
-    return metadata &&
-      (await this.etagOf(key, metadata)) === normalizeEtag(options.ifMatch)
+    return metadata && (await this.etagOf(key, metadata)) === etag
       ? String(metadata.generation)
       : NO_GENERATION;
   }
@@ -511,14 +525,21 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
         const batch = files.slice(i, i + DELETE_CONCURRENCY);
         objects.push(
           ...(await Promise.all(
-            batch.map(async (file) => ({
-              key: file.name,
-              size: Number(file.metadata.size ?? 0),
-              lastModifiedMs: file.metadata.updated
-                ? Date.parse(file.metadata.updated)
-                : 0,
-              etag: await this.etagOf(file.name, file.metadata),
-            })),
+            batch.map(async (file) => {
+              const etag = await this.etagOf(file.name, file.metadata);
+              const { generation } = file.metadata;
+              return {
+                key: file.name,
+                size: Number(file.metadata.size ?? 0),
+                lastModifiedMs: file.metadata.updated
+                  ? Date.parse(file.metadata.updated)
+                  : 0,
+                etag:
+                  etag !== '' && generation !== undefined
+                    ? `${etag}:g=${String(generation)}`
+                    : etag,
+              };
+            }),
           )),
         );
       }
@@ -574,28 +595,40 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
       StorageUploadError,
       'Failed to delete objects from Google Cloud Storage',
       () =>
-        this.inBatches(items, ({ key, etag }) =>
-          withDeadline(
+        this.inBatches(items, ({ key, etag }) => {
+          const deadline = Date.now() + this.callDeadlineMs;
+          return withDeadline(
             (async () => {
-              const metadata = await this.metadataOf(key);
-              if (!metadata) return;
-              if ((await this.etagOf(key, metadata)) !== normalizeEtag(etag)) {
-                changed.push(key);
-                return;
+              const listed = versionOf(etag);
+              let { generation } = listed;
+              if (generation === undefined) {
+                const metadata = await this.metadataOf(key);
+                if (!metadata) return;
+                if ((await this.etagOf(key, metadata)) !== listed.etag) {
+                  changed.push(key);
+                  return;
+                }
+                generation = String(metadata.generation);
+              }
+              // The caller has been told this failed: nothing is deleted after that.
+              if (Date.now() >= deadline) {
+                throw new StorageUploadError(
+                  'Deleting by version ran out of time',
+                );
               }
               try {
                 await this.bucket
                   .file(key)
-                  .delete({ ifGenerationMatch: Number(metadata.generation) });
+                  .delete({ ifGenerationMatch: Number(generation) });
               } catch (error) {
                 if (gcsStatusOf(error) === 412) changed.push(key);
-                else if (gcsStatusOf(error) !== 404) throw error;
+                else if (!isNoSuchObject(error)) throw error;
               }
             })(),
             this.callDeadlineMs,
             'delete by version',
-          ),
-        ),
+          );
+        }),
     );
     return { changed };
   }

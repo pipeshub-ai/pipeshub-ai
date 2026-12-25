@@ -11,7 +11,7 @@ import axios from 'axios'
 import { File, Storage } from '@google-cloud/storage'
 import { GoogleAuth, PassThroughClient } from 'google-auth-library'
 import GoogleCloudStorageAdapter from '../../../../src/modules/storage/providers/gcs.provider'
-import { gcsClient, gcsUploadRetry, parseServiceAccountKey, readGcsObject, writeGcsObject } from '../../../../src/modules/storage/utils/gcs-client.util'
+import { endRequestsAtDeadline, gcsClient, gcsRequestDeadline, gcsUploadRetry, parseServiceAccountKey, readGcsObject, writeGcsObject } from '../../../../src/modules/storage/utils/gcs-client.util'
 import { checkGcsAccess } from '../../../../src/modules/storage/utils/gcs-health-check.util'
 import {
   MultipartUploadError,
@@ -126,13 +126,15 @@ describe('GoogleCloudStorageAdapter', () => {
   })
 
   it('keeps the vendor text out of its errors', async () => {
-    const download = sinon.stub().rejects(vendorError('secret bucket path', 403))
-    const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient({ download }).client)
+    const createReadStream = sinon.stub().callsFake(() =>
+      new Readable({ read() { this.destroy(vendorError('secret bucket path', 403)) } }))
+    const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient({ createReadStream }).client)
 
     await adapter.getBufferFromStorageService(documentAt(STORED)).then(
       () => expect.fail(),
       (error: StorageDownloadError) => {
         expect(error).to.be.instanceOf(StorageDownloadError)
+        expect(error.metadata).to.include({ statusCode: 403 })
         expect(error.message).to.not.include('secret')
         expect(JSON.stringify(error.metadata)).to.not.include('secret')
       },
@@ -210,6 +212,71 @@ describe('GoogleCloudStorageAdapter', () => {
     })
 
     expect(parseServiceAccountKey(JSON.stringify({ ...JSON.parse(KEY), private_key: ec }))).to.equal(null)
+  })
+
+  // One object written twice with the same bytes: the MD5, and so the ETag, stays; the generation moves.
+  const rewritten = () => {
+    let generation = 7
+    const file = {
+      getMetadata: sinon.stub().callsFake(async () => [{ md5Hash: md5Base64, generation: String(generation) }]),
+      delete: sinon.stub().callsFake(async (options: { ifGenerationMatch: number }) => {
+        if (options.ifGenerationMatch !== generation) throw vendorError('conditionNotMet', 412)
+      }),
+      getSignedUrl: sinon.stub().resolves(['https://signed']),
+    }
+    const getFiles = sinon.stub().resolves([[{ name: 'p/a', metadata: { md5Hash: md5Base64, generation: '7' } }], null])
+    const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient(file, { getFiles }).client)
+    return { adapter, file, rewrite: () => { generation = 8 } }
+  }
+
+  it('keeps an object written again with the same bytes after it was listed', async () => {
+    const { adapter, file, rewrite } = rewritten()
+    const [listed] = (await adapter.listObjects('p/', { limit: 10 })).objects
+    rewrite()
+
+    const result = await adapter.deleteObjectsIfMatch([{ key: 'p/a', etag: listed!.etag! }])
+
+    expect(result).to.deep.equal({ changed: ['p/a'] })
+    expect(file.delete.firstCall.args[0]).to.deep.equal({ ifGenerationMatch: 7 })
+  })
+
+  it('signs a write over the listed generation, not a later one with the same bytes', async () => {
+    const { adapter, rewrite } = rewritten()
+    const [listed] = (await adapter.listObjects('p/', { limit: 10 })).objects
+    rewrite()
+
+    const signed = await adapter.signObjectUrl('p/a', { method: 'PUT', expiresInSeconds: 60, ifMatch: listed!.etag } as never)
+
+    expect(signed.headers['x-goog-if-generation-match']).to.equal('7')
+  })
+
+  it('starts no delete once its deadline has passed', async () => {
+    const remove = sinon.stub().resolves()
+    const getMetadata = sinon.stub().resolves([{ md5Hash: md5Base64, generation: '7' }])
+    const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient({ getMetadata, delete: remove }).client)
+    adapter.callDeadlineMs = 20
+    // Working out the ETag can take a read of its own, after the metadata was in time.
+    sinon.stub(adapter as unknown as { etagOf: () => Promise<string> }, 'etagOf').callsFake(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      return md5Hex
+    })
+
+    expect(await rejection(adapter.deleteObjectsIfMatch([{ key: 'k', etag: md5Hex }]))).to.be.instanceOf(StorageError)
+    await new Promise((resolve) => setTimeout(resolve, 90))
+
+    expect(remove.called).to.equal(false)
+  })
+
+  it('sends a file above 1 MiB as a resumable upload, which shows its progress', async () => {
+    const createWriteStream = sinon.stub().callsFake(() => new Writable({ write: (_c, _e, done) => done() }))
+    const file = { createWriteStream, getMetadata: sinon.stub().rejects(vendorError('No such object: bucket/x', 404)) }
+    const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient(file).client)
+
+    await adapter.uploadDocumentToStorageService({
+      buffer: Buffer.alloc(1024 * 1024 + 1), documentPath: 'k', mimeType: 'text/plain',
+    } as never)
+
+    expect(createWriteStream.firstCall.args[0]).to.include({ resumable: true })
   })
 
   it('writes the whole buffer in one request, with its type', async () => {
@@ -348,6 +415,44 @@ describe('GoogleCloudStorageAdapter', () => {
       const serviceAccountKey = JSON.stringify({ ...JSON.parse(KEY), private_key: privateKey.slice(0, 200) })
 
       expect(await checkGcsAccess({ ...SETTINGS, serviceAccountKey })).to.equal('refused')
+    })
+
+    const settle = async () => {
+      for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve))
+    }
+
+    it('reports the signing refusal when removing the test object hangs', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const file = working()
+      file.getSignedUrl.rejects(Object.assign(new Error('signBlob denied'), { name: 'SigningError' }))
+      file.delete.returns(new Promise(() => undefined))
+
+      const outcome = run(file)
+      await settle()
+      await clock.tickAsync(15_000)
+
+      expect(await outcome).to.equal('cannotSign')
+    })
+
+    it('removes a test object that lands after the check gave up', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const file = working()
+      let land: (() => void) | undefined
+      file.createWriteStream.callsFake(() => new Writable({
+        write: (_chunk, _encoding, done) => done(),
+        final: (done) => { land = done },
+      }))
+
+      const outcome = run(file)
+      await settle()
+      await clock.tickAsync(15_000)
+      expect(await outcome).to.equal('unavailable')
+      expect(file.delete.called).to.equal(false)
+      land!()
+      await settle()
+
+      expect(file.delete.calledOnce).to.equal(true)
+      expect(file.getSignedUrl.called).to.equal(false)
     })
 
     it('tells a server with no service account attached that it has no identity', async () => {
@@ -662,6 +767,23 @@ describe('Google Cloud Storage calls that are not answered', () => {
 
     expect(error.name).to.equal('TimeoutError')
   })
+
+  for (const [name, call] of [
+    ['a metadata read', (file: File) => file.getMetadata()],
+    ['a delete', (file: File) => file.delete()],
+  ] as const) {
+    it(`aborts ${name} at the deadline, so nothing runs on after it`, async () => {
+      sinon.stub(gcsRequestDeadline, 'ms').value(100)
+      let closed: (() => void) | undefined
+      const dropped = new Promise<void>((resolve) => { closed = resolve })
+      handle = (_request, response) => { response.on('close', () => closed!()) }
+      const file = object()
+      endRequestsAtDeadline(file.storage)
+
+      await rejection(call(file))
+      await dropped
+    })
+  }
 
   const DATA = Buffer.alloc(24 * 1024 * 1024, 'u')
   /** A resumable upload whose bytes are taken `perPause` at a time; with `stall` none are taken after the first. */

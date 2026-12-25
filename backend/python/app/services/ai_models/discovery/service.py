@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from http import HTTPStatus
+
 from app.config.ai_models.types import CAPABILITY_TO_MODEL_TYPE
 from app.services.ai_models.discovery.cache import DiscoveryCache
 from app.services.ai_models.discovery.classifier import classify
@@ -16,7 +18,11 @@ from app.services.ai_models.discovery.types import (
     DiscoveryRequest,
     DiscoveryResult,
 )
-from app.utils.cloud_identity import CloudIdentityError, uses_server_identity
+from app.utils.cloud_identity import (
+    CloudIdentityError,
+    CloudIdentityUnavailableError,
+    uses_server_identity,
+)
 from app.utils.openai_hosts import endpoint_path_problem
 
 
@@ -86,6 +92,12 @@ class ModelDiscoveryService:
             )
         except DiscoveryHttpError as exc:
             return DiscoveryResult(supported=True, error_code=exc.code, message=exc.message)
+        except CloudIdentityUnavailableError as exc:
+            code = (
+                DiscoveryErrorCode.TIMEOUT if exc.status == HTTPStatus.GATEWAY_TIMEOUT
+                else DiscoveryErrorCode.UNREACHABLE
+            )
+            return DiscoveryResult(supported=True, error_code=code, message=str(exc))
         except ValueError as exc:
             return DiscoveryResult(
                 supported=True,

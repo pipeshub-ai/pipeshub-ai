@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import httpx
@@ -26,6 +27,9 @@ from app.utils.aimodels import (
     vetted_model_configuration,
 )
 from app.utils.cloud_identity import CloudIdentityError
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 ENDPOINT = "https://res.openai.azure.com/"
 
@@ -290,6 +294,30 @@ async def test_model_listing_under_the_identity_asks_for_no_key(azure: FakeCrede
     assert seen == [{"Authorization": "Bearer token-1"}]
 
 
+@pytest.mark.asyncio
+async def test_listing_models_says_to_try_again_when_the_identity_is_busy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.ai_models.discovery.service import ModelDiscoveryService
+    from app.services.ai_models.discovery.types import (
+        DiscoveryErrorCode,
+        DiscoveryRequest,
+    )
+
+    def busy(_endpoint: object) -> Callable[[], Awaitable[str]]:
+        async def get() -> str:
+            raise cloud_identity.CloudIdentityUnavailableError(cloud_identity.AZURE_IDENTITY_BUSY, 503)
+
+        return get
+
+    monkeypatch.setattr("app.services.ai_models.discovery.strategies.azure_async_token_provider", busy)
+
+    result = await ModelDiscoveryService().discover(
+        DiscoveryRequest(provider="azureOpenAI", configuration={"endpoint": ENDPOINT, "authMethod": "entraId"}),
+    )
+
+    assert result.message == cloud_identity.AZURE_IDENTITY_BUSY
+    assert result.error_code == DiscoveryErrorCode.UNREACHABLE
+
+
 async def _headers_sent(client: object) -> list[httpx.Headers]:
     """The headers of one request made through an OpenAI SDK client, sync or async, without a network."""
     seen: list[httpx.Headers] = []
@@ -416,9 +444,9 @@ def test_looking_for_a_google_identity_is_given_up_after_a_time_limit(monkeypatc
     monkeypatch.setattr(cloud_identity, "_GOOGLE_LOOKUP_TIMEOUT_S", 0.2, raising=False)
     try:
         for _ in range(3):
-            with pytest.raises(CloudIdentityError) as refused:
+            with pytest.raises(cloud_identity.CloudIdentityUnavailableError) as refused:
                 cloud_identity.google_application_default_credentials()
-            assert str(refused.value) == cloud_identity.NO_GOOGLE_IDENTITY
+            assert str(refused.value) == cloud_identity.GOOGLE_LOOKUP_UNFINISHED
         # A second caller waits on the same lookup instead of starting another.
         assert default.call_count == 1
         # Every caller was answered while the lookup was still stalled.

@@ -8,7 +8,9 @@ The configurations are the ones Node posts and stores (its tests read the same f
 from __future__ import annotations
 
 import json
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -18,6 +20,7 @@ import httpx
 import jwt
 import pytest
 from azure.core.credentials import AccessToken
+from azure.identity import ChainedTokenCredential, ManagedIdentityCredential
 from fastapi.testclient import TestClient
 from google.auth.credentials import Credentials
 from google.auth.exceptions import RefreshError
@@ -231,3 +234,85 @@ def test_the_bulk_check_tells_a_google_server_without_an_identity_too(case, clou
     assert response.status_code == 400, response.text
     assert response.json()["message"] == cloud_identity.NO_GOOGLE_IDENTITY
     assert "VENDORTEXT" not in response.text
+
+
+@pytest.mark.parametrize("bulk", [False, True], ids=["per-model", "bulk"])
+@pytest.mark.parametrize("case", [c for c in _CASES if c["provider"] == "vertexAI"], ids=["llm", "embedding"])
+def test_a_google_lookup_that_times_out_is_a_timeout_not_a_missing_identity(
+    case, bulk, cloud, query_service, monkeypatch,
+) -> None:
+    release = threading.Event()
+
+    def _slow(scopes: object = None, **_: object) -> tuple[object, str]:
+        release.wait(5)
+        return _GoogleIdentity(), "example-project"
+
+    monkeypatch.setattr("google.auth.default", _slow)
+    monkeypatch.setattr(cloud_identity, "_GOOGLE_LOOKUP_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(app.container, "retrieval_service", AsyncMock(return_value=MagicMock()), raising=False)
+    client = query_service()
+
+    try:
+        response = client.post(
+            f"/api/v1/{case['modelType']}-health-check",
+            json=[{"provider": case["provider"], "configuration": case["configuration"], "isDefault": True}],
+            headers={"Authorization": f"Bearer {_token(**_SESSION)}"},
+        ) if bulk else _post(client, case, _token(**_SESSION))
+    finally:
+        release.set()
+
+    assert response.status_code == 504, response.text
+    assert response.json()["message"] == cloud_identity.GOOGLE_LOOKUP_UNFINISHED
+
+
+@pytest.fixture
+def identity_endpoint(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
+    """A managed-identity endpoint on this machine answering the status in the list, reached by the real SDK."""
+    status = [503]
+
+    class _Answer(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(status[0])
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error": "x", "error_description": "VENDORTEXT"}')
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Answer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "IDENTITY_ENDPOINT", "MSI_ENDPOINT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AZURE_POD_IDENTITY_AUTHORITY_HOST", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(
+        "azure.identity.DefaultAzureCredential",
+        lambda **kwargs: ChainedTokenCredential(ManagedIdentityCredential(retry_total=0, **kwargs)),
+    )
+    cloud_identity.reset_for_tests()
+    yield status
+    cloud_identity.reset_for_tests()
+    server.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("answered", "expected", "message"),
+    [
+        (503, 503, cloud_identity.AZURE_IDENTITY_BUSY),
+        (429, 503, cloud_identity.AZURE_IDENTITY_BUSY),
+        (400, 400, cloud_identity.NO_AZURE_IDENTITY),
+    ],
+)
+def test_a_busy_identity_endpoint_is_not_reported_as_a_server_without_an_identity(
+    identity_endpoint, answered: int, expected: int, message: str,
+) -> None:
+    identity_endpoint[0] = answered
+    token = cloud_identity.azure_token_provider("https://res.openai.azure.com/")
+
+    with pytest.raises((cloud_identity.CloudIdentityError, cloud_identity.CloudIdentityUnavailableError)) as failed:
+        token()
+
+    assert str(failed.value) == message
+    assert getattr(failed.value, "status", 400) == expected
+    error = health._identity_unavailable(failed.value)
+    assert (error is not None) == (expected != 400)

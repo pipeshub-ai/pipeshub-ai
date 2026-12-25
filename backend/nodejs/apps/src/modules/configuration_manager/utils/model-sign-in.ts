@@ -50,10 +50,11 @@ export function sendsUnusedSecret(
   const unused = unusedSecretOf(incoming.authMethod ?? stored.authMethod);
   if (unused === undefined) return false;
   const value = incoming[unused];
+  if (value === undefined || value === null) return false;
+  // Anything else that is not blank text, an object or a number too, would be stored as it came.
   return (
-    typeof value === 'string' &&
-    value.trim() !== '' &&
-    value !== CONFIG_SECRET_PLACEHOLDER
+    typeof value !== 'string' ||
+    (value.trim() !== '' && value !== CONFIG_SECRET_PLACEHOLDER)
   );
 }
 

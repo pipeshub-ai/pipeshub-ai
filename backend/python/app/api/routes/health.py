@@ -56,6 +56,7 @@ from app.utils.cloud_identity import (
     APPLICATION_DEFAULT_AUTH,
     NO_GOOGLE_IDENTITY,
     CloudIdentityError,
+    CloudIdentityUnavailableError,
 )
 from app.utils.embedding_model_name import normalize_embedding_model_name
 from app.utils.error_class import classify_error, error_text
@@ -677,6 +678,15 @@ async def _model_setup_failed_response(
         return _config_error(str(e), model_config, model, error_code="credentials_required")
     if isinstance(e, ModelSettingsError):
         return _config_error(str(e), model_config, model, error_code="invalid_settings")
+    if (unavailable := _identity_unavailable(e)) is not None:
+        return JSONResponse(
+            status_code=unavailable.status,
+            content={
+                "status": "error",
+                "message": str(unavailable),
+                "details": {"provider": provider, "model": model, "error_code": "identity_unavailable"},
+            },
+        )
     # The token is fetched inside the SDK's request, so it may be wrapped in the SDK's own error.
     if (identity := _cloud_identity_problem(e) or _identity_without_a_token(e, provider, configuration)) is not None:
         return _config_error(str(identity), model_config, model, error_code="invalid_settings")
@@ -857,6 +867,17 @@ def _cloud_identity_problem(e: BaseException) -> CloudIdentityError | None:
     return None
 
 
+def _identity_unavailable(e: BaseException) -> CloudIdentityUnavailableError | None:
+    seen: set[int] = set()
+    current: BaseException | None = e
+    while current is not None and id(current) not in seen:
+        if isinstance(current, CloudIdentityUnavailableError):
+            return current
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
+
+
 def _identity_without_a_token(e: BaseException, provider: str | None, configuration: dict) -> CloudIdentityError | None:
     """A Google server with no service account attached finds credentials and then gets no token for them. Read so only
     for a keyless model: the same error from a service account key means the key was refused."""
@@ -888,7 +909,10 @@ def _is_settings_failure(e: BaseException, model_config: dict | None = None) -> 
 def _is_upstream_failure(e: BaseException, model_config: dict | None = None) -> bool:
     """Whether a model check failed because of what the provider or the network answered (a settings refusal, a timeout, an
     unreachable endpoint, any HTTP answer) rather than a fault of ours: those get the same reason and status as the chat check."""
-    return _is_settings_failure(e, model_config) or _timed_out(e) or provider_response_status(e) is not None
+    return (
+        _is_settings_failure(e, model_config) or _identity_unavailable(e) is not None or _timed_out(e)
+        or provider_response_status(e) is not None
+    )
 
 
 def _chosen_embedding_config(embedding_configs: list[dict]) -> dict:
@@ -1513,7 +1537,7 @@ async def initialize_embedding_model(request: Request, embedding_configs: list[d
                 raise ModelSettingsError(_EMBEDDING_SETTINGS_INVALID)
     except Exception as e:
         logger.error(f"Failed to initialize embedding model: {error_text(e)}", exc_info=True)
-        if _is_settings_failure(e, _chosen_embedding_config(embedding_configs)):
+        if _is_settings_failure(e, _chosen_embedding_config(embedding_configs)) or _identity_unavailable(e):
             raise
         raise HTTPException(
             status_code=500,

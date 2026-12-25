@@ -139,12 +139,45 @@ const keepSigningStatus = (client: Storage): Storage => {
   return client;
 };
 
+export const gcsRequestDeadline = { ms: PAID_RESULT_CALL_DEADLINE_MS };
+
+/**
+ * Gives every request that moves no file content a signal that aborts it at the deadline, its retries included, so a
+ * call we stopped waiting for does not run on. Uploads and downloads are ended when their bytes stop instead.
+ */
+export const endRequestsAtDeadline = (client: Storage): Storage => {
+  // The library takes no signal per call; its transport passes one on to the request.
+  const transport = (
+    client as unknown as {
+      storageTransport: {
+        makeRequest: (
+          request: {
+            responseType?: unknown;
+            multipart?: unknown;
+            signal?: AbortSignal;
+          },
+          callback?: unknown,
+        ) => unknown;
+      };
+    }
+  ).storageTransport;
+  const make = transport.makeRequest.bind(transport);
+  transport.makeRequest = (request, callback) =>
+    make(
+      request.responseType === 'stream' || request.multipart !== undefined
+        ? request
+        : { ...request, signal: AbortSignal.timeout(gcsRequestDeadline.ms) },
+      callback,
+    );
+  return client;
+};
+
 export const gcsUploadRetry = { attempts: 4, baseDelayMs: 200 };
 
 /*
  * Google's client waits for an answer for ever, and its `timeout` option bounds a whole request, which would cut off a
  * large transfer that is still moving. So a request for metadata has a deadline, and a transfer is ended only after
- * that long with no bytes moving.
+ * that long with no bytes moving. A one-request upload is buffered before it is sent, so only small files use one.
  */
 const UPLOAD_PIECE_BYTES = 256 * 1024;
 /*
@@ -334,7 +367,7 @@ export function gcsClient(settings: {
   if (settings.authMethod === GCS_APPLICATION_DEFAULT) {
     let client = clients.get(GCS_APPLICATION_DEFAULT);
     if (!client) {
-      client = keepSigningStatus(new Storage());
+      client = endRequestsAtDeadline(keepSigningStatus(new Storage()));
       clients.set(GCS_APPLICATION_DEFAULT, client);
     }
     return client;
@@ -359,8 +392,10 @@ export function gcsClient(settings: {
     });
     // URLs are signed in the account's name, which GoogleAuth does not take from a client.
     auth.jsonContent = { client_email: key.clientEmail };
-    client = keepSigningStatus(
-      new Storage({ projectId: key.projectId, authClient: auth }),
+    client = endRequestsAtDeadline(
+      keepSigningStatus(
+        new Storage({ projectId: key.projectId, authClient: auth }),
+      ),
     );
     clients.set(id, client);
   }

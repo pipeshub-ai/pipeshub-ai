@@ -83,15 +83,28 @@ export async function checkGcsAccess(
   client?: Storage,
 ): Promise<GcsCheckOutcome> {
   let timer: NodeJS.Timeout | undefined;
+  const givenUp = new AbortController();
+  // What signing answered, kept while the test object is tidied away.
+  let signingFailure: unknown;
+  let discard: (() => void) | undefined;
   try {
     const file = (client ?? gcsClient(settings))
       .bucket(settings.bucketName)
       .file(`paid-results-conditional-probe/settings-${randomUUID()}`);
+    const written = writeGcsObject(file, Buffer.from('ok'), {
+      resumable: false,
+      contentType: 'text/plain',
+    });
+    // For a probe given up on: a write may land after that, and nothing else would remove it.
+    discard = () => {
+      void written
+        .catch(() => undefined)
+        .then(() => file.delete({ ignoreNotFound: true }))
+        .catch(() => undefined);
+    };
     const probe = async (): Promise<void> => {
-      await writeGcsObject(file, Buffer.from('ok'), {
-        resumable: false,
-        contentType: 'text/plain',
-      });
+      await written;
+      if (givenUp.signal.aborted) return;
       try {
         await file.getSignedUrl({
           version: 'v4',
@@ -99,6 +112,7 @@ export async function checkGcsAccess(
           expires: Date.now() + 60_000,
         });
       } catch (error) {
+        signingFailure = error;
         // The signing failure is the answer; the object is only tidied away.
         await file.delete({ ignoreNotFound: true }).catch(() => undefined);
         throw error;
@@ -110,18 +124,20 @@ export async function checkGcsAccess(
     await Promise.race([
       work,
       new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('Google Cloud Storage check timed out')),
-          GCS_CHECK_TIMEOUT_MS,
-        );
+        timer = setTimeout(() => {
+          givenUp.abort();
+          reject(new Error('Google Cloud Storage check timed out'));
+        }, GCS_CHECK_TIMEOUT_MS);
       }),
     ]);
     return 'accepted';
   } catch (error) {
-    const outcome = outcomeOf(error, settings.authMethod);
+    if (givenUp.signal.aborted) discard?.();
+    const cause = signingFailure ?? error;
+    const outcome = outcomeOf(cause, settings.authMethod);
     logger.warn('Google Cloud Storage settings check failed', {
       outcome,
-      ...storageCause(gcsFailure(error)),
+      ...storageCause(gcsFailure(cause)),
     });
     return outcome;
   } finally {

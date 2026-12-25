@@ -9,6 +9,7 @@ import asyncio
 import threading
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -46,6 +47,12 @@ NO_GOOGLE_IDENTITY = (
     "This server has no Google Cloud application default credentials. Attach a service account to the VM or "
     "Kubernetes workload and give it the Vertex AI User role, or upload a service account key."
 )
+AZURE_IDENTITY_BUSY = (
+    "Microsoft Entra ID could not give this server a token just now. The settings may be fine: try again."
+)
+GOOGLE_LOOKUP_UNFINISHED = (
+    "Looking up this server's Google Cloud credentials did not finish in time. The settings may be fine: try again."
+)
 AZURE_ENDPOINT_NOT_ALLOWED = (
     "Signing in with Microsoft Entra ID needs an https Azure OpenAI endpoint, such as "
     "https://<resource>.openai.azure.com/."
@@ -54,6 +61,14 @@ AZURE_ENDPOINT_NOT_ALLOWED = (
 
 class CloudIdentityError(ValueError):
     """The model's keyless settings cannot be used. The message is written for the person who saved them."""
+
+
+class CloudIdentityUnavailableError(Exception):
+    """The identity could not be checked just now, which says nothing about the settings. ``status`` is the answer."""
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def uses_server_identity(provider: str | None, configuration: Mapping[str, Any]) -> bool:
@@ -103,10 +118,23 @@ class _Identity:
 _identity = _Identity()
 
 
+# Whether an identity endpoint answered "try again" during this thread's token request. The SDK reports a busy endpoint
+# like a missing identity, with the answer dropped, so it has to be seen on the wire.
+_token_request = threading.local()
+
+
 def _new_azure_credential() -> Any:  # noqa: ANN401
+    from azure.core.pipeline.transport import RequestsTransport
     from azure.identity import DefaultAzureCredential
 
-    return DefaultAzureCredential()
+    class _NotingTransport(RequestsTransport):
+        def send(self, request: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            response = super().send(request, **kwargs)
+            if response.status_code in (408, 429) or response.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
+                _token_request.busy = True
+            return response
+
+    return DefaultAzureCredential(transport=_NotingTransport())
 
 
 def azure_token_provider(endpoint: object) -> Callable[[], str]:
@@ -124,9 +152,12 @@ def azure_token_provider(endpoint: object) -> Callable[[], str]:
             def provider() -> str:
                 from azure.core.exceptions import ClientAuthenticationError
 
+                _token_request.busy = False
                 try:
                     return get_token()
                 except ClientAuthenticationError as e:
+                    if _token_request.busy:
+                        raise CloudIdentityUnavailableError(AZURE_IDENTITY_BUSY, HTTPStatus.SERVICE_UNAVAILABLE) from e
                     raise CloudIdentityError(NO_AZURE_IDENTITY) from e
 
             _azure_providers[scope] = provider
@@ -177,7 +208,10 @@ def google_application_default_credentials() -> Any:  # noqa: ANN401
             threading.Thread(target=_look_up_google_credentials, args=(lookup,), daemon=True).start()
     try:
         return lookup.result(timeout=_GOOGLE_LOOKUP_TIMEOUT_S)
-    except (DefaultCredentialsError, FutureTimeoutError) as e:
+    except FutureTimeoutError as e:
+        # The lookup runs on and may yet succeed.
+        raise CloudIdentityUnavailableError(GOOGLE_LOOKUP_UNFINISHED, HTTPStatus.GATEWAY_TIMEOUT) from e
+    except DefaultCredentialsError as e:
         raise CloudIdentityError(NO_GOOGLE_IDENTITY) from e
 
 
