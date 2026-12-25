@@ -9017,6 +9017,7 @@ class IGraphDBProvider(ABC):
         include_service_accounts: bool = False,
         org_id: str | None = None,
         is_org_admin: bool = False,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get all teams that a user is a member of, or every team in the
@@ -9041,6 +9042,8 @@ class IGraphDBProvider(ABC):
             is_org_admin (bool): With org_id, list every team in that
                 organisation (not only the caller's), each with
                 canEdit/canManageMembers/canDelete as for get_team_with_users.
+            raise_on_error (bool): raise when the read fails. Without it a failed read
+                returns no teams, the same as a person in none.
 
         Returns:
             Tuple[List[Dict], int]: (List of teams with members and permissions, total count)

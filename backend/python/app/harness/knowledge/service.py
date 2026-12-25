@@ -118,13 +118,14 @@ class KnowledgePublications:
         """The user as an audience is matched against; ``None`` when they are not a user of this org."""
         if not user_id:
             return None
-        user = doc(await self._graph.get_user_by_user_id(user_id, org_id=org_id))
+        # A failed read must not pass for a person who does not exist or is in no team: they would lose what is published.
+        user = doc(await self._graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id))
         if user is None or org_of(user) not in (org_id, None):
             return None
         key = text(user, "id", "_key")
         groups: frozenset[str] = frozenset()
         if key is not None:
-            teams, _ = await self._graph.get_user_teams(key, page=1, limit=_MAX_TEAMS)
+            teams, _ = await self._graph.get_user_teams(key, page=1, limit=_MAX_TEAMS, raise_on_error=True)
             groups = frozenset(t for t in (text(team, "id") for team in docs(teams)) if t is not None)
         return Principal(org_id=org_id, user_id=user_id, group_ids=groups)
 

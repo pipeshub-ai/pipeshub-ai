@@ -3,6 +3,7 @@ does. The publications are real, over the in-memory directory; the graph is a ta
 
 from __future__ import annotations
 
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -12,7 +13,8 @@ from app.agents.chat_modes.policy import resolve_chat_mode_policy
 from app.agents.chat_modes.setup import _turn_filters, refuse_unreadable_scope
 from app.api.routes import agent as agent_routes
 from app.config.constants.arangodb import CollectionNames, Connectors
-from app.harness.knowledge.service import Container
+from app.harness.knowledge.directory import GraphPublicationDirectory
+from app.harness.knowledge.service import Container, KnowledgePublications
 from app.modules.agents.knowledge_scope import resolve_agent_filters
 from app.modules.retrieval import selection_scope
 from app.services.graph_db.interface.graph_db_provider import (
@@ -181,13 +183,24 @@ async def test_a_quick_search_that_picks_nothing_is_not_refused(graph, publicati
         assert refused is not None and refused[0] == "accessible_records_not_found"
 
 
-async def test_a_failed_read_of_the_collection_refuses_nobody(graph, publications) -> None:
-    async def down(*_: object, raise_on_error: bool = False) -> None:
+@pytest.mark.parametrize("read", ["get_user_by_user_id", "get_user_teams", "get_nodes_by_filters", "get_document"])
+async def test_a_failed_read_refuses_nobody(graph, publications, read: str) -> None:
+    """The stores answer a failed read as if nothing were there, unless they are asked to raise."""
+    async def down(*_: object, raise_on_error: bool = False, **__: object) -> object:
         if raise_on_error:
             raise RuntimeError("store unreachable")
+        return {"get_user_teams": ([], 0), "get_nodes_by_filters": []}.get(read)
 
     await publish(publications, "apps/pub-kb", {"alice"}, "answer_only", pid="p1")
-    graph.get_document = AsyncMock(side_effect=down)
+    publications.directory = GraphPublicationDirectory(graph)
+    publications.principal = partial(KnowledgePublications.principal, publications)
+    graph.get_user_teams = AsyncMock(return_value=([], 0))
+    graph.get_nodes_by_filters = AsyncMock(return_value=[{
+        "id": "p1", "orgId": ORG, "containerId": "apps/pub-kb", "audienceUserIds": ["alice"], "mode": "answer_only",
+        "createdBy": "owner", "createdAtTimestamp": NOW,
+    }])
+    assert await selection_scope.unreadable_scope_error(graph, "alice", ORG, {}) is None
+    setattr(graph, read, AsyncMock(side_effect=down))
     with pytest.raises(RuntimeError):
         await selection_scope.unreadable_scope_error(graph, "alice", ORG, {})
     await refuse_unreadable_scope(graph, {"userId": "alice"}, ORG, {}, MagicMock())  # the turn still runs

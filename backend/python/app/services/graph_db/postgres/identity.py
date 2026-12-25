@@ -1129,8 +1129,10 @@ class IdentityMixin(PgBase):
     @_soft(lambda: ([], 0))
     async def get_user_teams(self, user_key: str, search: str | None = None, page: int = 1, limit: int = 100, created_by: str | None = None,
                              created_after: int | None = None, created_before: int | None = None, transaction: str | None = None, *,
-                             include_service_accounts: bool = False, org_id: str | None = None, is_org_admin: bool = False) -> tuple[list[dict], int]:
-        """The user's teams; for an organisation administrator (with ``org_id``), every team of the organisation."""
+                             include_service_accounts: bool = False, org_id: str | None = None, is_org_admin: bool = False,
+                             raise_on_error: bool = False) -> tuple[list[dict], int]:
+        """The user's teams; for an organisation administrator (with ``org_id``), every team of the organisation.
+        A failed read always raises here."""
         everyone = bool(is_org_admin and org_id)
         if everyone and not self._mine(org_id):
             return [], 0
