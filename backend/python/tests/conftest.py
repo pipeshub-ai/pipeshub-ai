@@ -1,5 +1,6 @@
 """Shared fixtures for all unit tests."""
 
+import asyncio
 import importlib.abc
 import importlib.machinery
 import importlib.util
@@ -8,6 +9,7 @@ import logging
 import os
 import sys
 import tempfile
+import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -176,7 +178,7 @@ settings.load_profile("ci")
 # ``patch.dict(os.environ)`` scope puts back the patched value once the patch has undone itself, and every later test
 # of the process then runs with that deployment. A module may hold such a world for all its tests (a module-scoped
 # fixture), so the check is at the module's edges: what the module found is what it must leave.
-_DEPLOYMENT_SWITCHES = ("PIPESHUB_ENABLE_SKILLS", "PIPESHUB_ENABLE_CODE_EXECUTION", "MCP_TOOL_APPROVALS")
+_DEPLOYMENT_SWITCHES = ("PIPESHUB_ENABLE_SKILLS", "PIPESHUB_ENABLE_CODE_EXECUTION", "MCP_TOOL_APPROVALS", "PIPESHUB_AI_MODE")
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -591,6 +593,17 @@ def _indexing_gate_is_per_test() -> Iterator[None]:
     module = sys.modules.get("app.modules.pipeline.ai_mode")
     if module is not None:
         module.reset_indexing_gate()
+
+
+@pytest.fixture(autouse=True)
+def _asyncio_sleep_is_per_test(request: pytest.FixtureRequest) -> Iterator[None]:
+    """``patch("some.module.asyncio.sleep")`` replaces it for the whole process, and stays in place when the coroutine holding
+    the patch is abandoned. A later test's renewal loop then never waited, and its worker was killed with its coverage."""
+    real = asyncio.sleep
+    yield
+    if asyncio.sleep is not real:
+        asyncio.sleep = real
+        warnings.warn(f"{request.node.nodeid} left asyncio.sleep patched", stacklevel=1)
 
 
 @pytest.fixture(autouse=True)

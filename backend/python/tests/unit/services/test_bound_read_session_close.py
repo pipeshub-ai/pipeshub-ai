@@ -22,15 +22,14 @@ from app.services.storage_documents import BoundRead
 SIZE = 32 * 1024 * 1024
 
 
-def _free_port() -> int:
+def _listener() -> socket.socket:
+    """A bound socket the server takes over: a port number alone can be taken by another worker before the server binds it."""
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+    return s
 
 
-async def _storage(port: int) -> web.AppRunner:
+async def _storage(sock: socket.socket) -> web.AppRunner:
     async def big(_req: web.Request) -> web.StreamResponse:
         resp = web.StreamResponse(headers={"Content-Length": str(SIZE)})
         await resp.prepare(_req)
@@ -43,15 +42,16 @@ async def _storage(port: int) -> web.AppRunner:
     app.router.add_get("/big", big)
     runner = web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", port).start()
+    await web.SockSite(runner, sock).start()
     return runner
 
 
 @pytest.mark.parametrize("leave", ["mid-body", "at-headers"])
 @pytest.mark.asyncio
 async def test_bound_read_session_closes_when_the_client_leaves(leave: str) -> None:
-    sport, aport = _free_port(), _free_port()
-    storage = await _storage(sport)
+    storage_sock, app_sock = _listener(), _listener()
+    sport, aport = storage_sock.getsockname()[1], app_sock.getsockname()[1]
+    storage = await _storage(storage_sock)
     sessions: list[aiohttp.ClientSession] = []
 
     async def route(_request: object) -> StreamingResponse:
@@ -61,8 +61,8 @@ async def test_bound_read_session_closes_when_the_client_leaves(leave: str) -> N
         read = BoundRead(200, SIZE, None, resp, session)
         return StreamingResponse(read.chunks(), media_type="application/pdf", headers={"Content-Length": str(SIZE)})
 
-    server = uvicorn.Server(uvicorn.Config(Starlette(routes=[Route("/s", route)]), host="127.0.0.1", port=aport, log_level="warning", lifespan="off"))
-    task = asyncio.create_task(server.serve())
+    server = uvicorn.Server(uvicorn.Config(Starlette(routes=[Route("/s", route)]), log_level="warning", lifespan="off"))
+    task = asyncio.create_task(server.serve(sockets=[app_sock]))
     try:
         while not server.started:  # noqa: ASYNC110
             await asyncio.sleep(0.02)
@@ -100,7 +100,8 @@ async def test_open_bound_closes_its_session_when_cancelled(monkeypatch: pytest.
     the storage service, or after it returned but before StreamingResponse iterates the body."""
     import app.services.storage_documents as sd
 
-    sport = _free_port()
+    sock = _listener()
+    sport = sock.getsockname()[1]
     started = asyncio.Event()
 
     async def slow(_req: web.Request) -> web.StreamResponse:
@@ -115,7 +116,7 @@ async def test_open_bound_closes_its_session_when_cancelled(monkeypatch: pytest.
     app.router.add_get("/api/v1/document/internal/d1/download", slow)
     runner = web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", sport).start()
+    await web.SockSite(runner, sock).start()
     created: list[aiohttp.ClientSession] = []
     real = aiohttp.ClientSession
 
