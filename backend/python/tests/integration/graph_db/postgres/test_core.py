@@ -176,6 +176,7 @@ CALLS = [
     ("update_edge", ("things/x", "things/y", {"v": 1}, "belongsTo"), {}),
     ("update_nodes_if", ("things", {"k": {"v": 1}}, [Cond("v", "is_null")]), {}),
     ("delete_nodes_if", ("things", ["k"]), {}),
+    ("compare_and_set_nodes", ("things", "v", [("k", {"v": 1}, None)]), {}),
     ("keys_with_edges", ("things", ["k"]), {}),
     ("edge_neighbors", ("things", ["k"]), {"match": EdgeSpec()}),
     ("list_node_collections", (), {}),

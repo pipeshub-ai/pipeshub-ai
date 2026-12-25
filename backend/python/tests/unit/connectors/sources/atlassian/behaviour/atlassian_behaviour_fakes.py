@@ -381,7 +381,9 @@ class FakeRecordsDb:
         # Source metadata only (timestamps, name): the record is upserted, its grants are left as they are.
         self.records[record.external_record_id] = record
 
-    async def on_updated_record_permissions(self, record: Record, permissions: list[Any]) -> None:
+    async def on_updated_record_permissions(
+        self, record: Record, permissions: list[Any], *, read_at_source: bool = True
+    ) -> None:
         self.permission_updates.append((record, permissions))
         # The stored grants are replaced, and the record inherits from its parent if it says so.
         self.record_permissions[record.external_record_id] = list(permissions)

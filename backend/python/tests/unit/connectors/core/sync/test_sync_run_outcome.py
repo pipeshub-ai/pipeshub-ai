@@ -118,6 +118,30 @@ async def test_a_full_sync_that_read_only_part_of_the_source_is_recorded_as_part
     assert outcomes == ["partial"] * 3
 
 
+@pytest.mark.parametrize(
+    "coverage, outcome",
+    [
+        (FullSyncCoverage(), "succeeded"),
+        (FullSyncCoverage(complete=False), "partial"),
+        (FullSyncCoverage(lists_everything=False), "succeeded"),
+        # It read a list of changes, not everything: nothing failed.
+        (FullSyncCoverage(complete=False, read_failed=False), "succeeded"),
+        (FullSyncCoverage(complete=False, read_failed=True), "partial"),
+    ],
+)
+async def test_a_quick_sync_that_could_not_read_part_of_the_source_is_not_a_good_run(
+    coverage: FullSyncCoverage, outcome: str
+) -> None:
+    connector = _connector(_ok)
+    connector.full_sync_coverage = lambda: coverage
+    gp = _graph_provider()
+    await run_sync_task(connector, "c1", gp, _LOG, start_status=AppStatus.SYNCING.value)
+    idle = _idle_write(gp)
+    assert idle[Keys.LAST_SYNC_OUTCOME] == outcome
+    # No full sync is owed for it: the next sync, quick or full, reads the part again.
+    assert Keys.PENDING_FULL_SYNC not in idle
+
+
 async def test_a_stopped_run_is_recorded_as_stopped() -> None:
     gp = _graph_provider()
     started = asyncio.Event()

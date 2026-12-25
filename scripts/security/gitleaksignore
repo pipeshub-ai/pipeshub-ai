@@ -1,3 +1,8 @@
 # Reviewed gitleaks false positives, one fingerprint per line (gitleaks prints it with each finding), each with a
 # comment line above it saying why it is not a secret. gate.py passes this file with --gitleaks-ignore-path and refuses
 # to run when the tree holds a .gitleaksignore anywhere else (gitleaks would read one at the scan root). The directory is code-owned (.github/CODEOWNERS).
+
+# Random key names in the generated classification vectors, when their field was still called "key" (see scripts/gen_secret_key_registry.py).
+37f669afefdb6330e024347984411ba4331050ff:backend/config/secret_key_classification_fuzz.json:generic-api-key:6365
+37f669afefdb6330e024347984411ba4331050ff:backend/config/secret_key_classification_fuzz.json:generic-api-key:9673
+37f669afefdb6330e024347984411ba4331050ff:backend/config/secret_key_classification_fuzz.json:generic-api-key:10829

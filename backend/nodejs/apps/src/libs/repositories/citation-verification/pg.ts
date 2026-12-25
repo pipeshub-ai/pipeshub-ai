@@ -1,5 +1,6 @@
 /** `conversation.citation_verifications`, the twin of `./mongo.ts`. */
 import type { Tx } from '../uow';
+import type { Tx as PgKernelTx } from '../../db';
 import { kernelTx } from '../pg';
 import { asOrg, inUnit } from '../pg-util';
 import {
@@ -49,6 +50,22 @@ const verificationOf = (r: StoredRow): CitationVerification => ({
   version: Number(r.version),
 });
 
+/**
+ * Deletes the verification rows of citations being erased, in the caller's unit: the same transaction as the citations'
+ * own delete, so a row never outlives its citation (QA-CIT2-7). Not a verifier write: a row with no citation is read by
+ * no one.
+ */
+export async function dropVerificationsOf(
+  k: PgKernelTx,
+  citationIds: readonly string[],
+): Promise<void> {
+  if (!citationIds.length) return;
+  await k.query(
+    '/* pipeshub:conversation.citation_verifications_drop */ DELETE FROM conversation.citation_verifications WHERE org_id = $1 AND id = ANY($2::text[])',
+    [k.orgId, [...new Set(citationIds)].map((id) => rowId(k.orgId, id))],
+  );
+}
+
 export class PgCitationVerificationStore
   implements CitationVerificationWriter, Importable
 {
@@ -67,6 +84,40 @@ export class PgCitationVerificationStore
           [k.orgId, [...new Set(citationIds)].map((id) => rowId(orgId, id))],
         );
         return new Map(rows.map((r) => [r.citation_id, verificationOf(r)]));
+      }),
+    );
+  }
+
+  listVerifications(
+    orgId: string,
+    page: { after?: string; limit: number },
+  ): Promise<CitationVerification[]> {
+    if (page.limit < 1) return Promise.resolve([]);
+    return asOrg(orgId, () =>
+      inUnit(undefined, { write: false }, async (k) => {
+        const { rows } = await k.query<StoredRow>(
+          `/* pipeshub:conversation.citation_verifications_page */ SELECT citation_id, status, last_verified_at, verified_revision,
+             checks, policy_mode, policy_max_age_ms, last_attempt_at, last_attempt_status, version
+           FROM conversation.citation_verifications WHERE org_id = $1 AND id > $2 ORDER BY id LIMIT $3`,
+          [k.orgId, rowId(orgId, page.after ?? ''), page.limit],
+        );
+        return rows.map(verificationOf);
+      }),
+    );
+  }
+
+  deleteVerifications(
+    orgId: string,
+    citationIds: readonly string[],
+  ): Promise<number> {
+    if (citationIds.length === 0) return Promise.resolve(0);
+    return asOrg(orgId, () =>
+      inUnit(undefined, { write: true }, async (k) => {
+        const { rowCount } = await k.query(
+          '/* pipeshub:conversation.citation_verifications_delete */ DELETE FROM conversation.citation_verifications WHERE org_id = $1 AND id = ANY($2::text[])',
+          [k.orgId, [...new Set(citationIds)].map((id) => rowId(orgId, id))],
+        );
+        return rowCount ?? 0;
       }),
     );
   }
