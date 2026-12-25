@@ -11974,6 +11974,8 @@
     "unsupportedMediaType": "不支持此类型的文件或内容。",
     "notImplemented": "服务器暂不支持此操作。",
     "uploadFailed": "上传未成功。请重试；如果仍然失败，请联系你的管理员。",
+    "appSessionRenewed": "您的会话已更新，因此本次内容未发送。请重试。",
+    "appSessionSignInAgain": "当前会话无法完成此操作。请退出登录，重新登录后再试。",
     "stream": {
       "sessionExpired": "你的会话已过期。请重新登录以继续。",
       "forbidden": "你无权访问此内容。如有需要，请联系工作区管理员。",

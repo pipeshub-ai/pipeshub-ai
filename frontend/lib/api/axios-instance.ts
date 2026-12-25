@@ -11,6 +11,7 @@ import {
   REFRESH_TOKEN_ENDPOINT,
   signOutExpired,
 } from './token-refresh';
+import { renewForAppSession } from './app-session-renewal';
 import { captureSession } from './session-cache';
 import { sessionUnavailableMessage } from './session-notice';
 import { missingSetupOf, watchSetupRequired } from './setup-required';
@@ -258,6 +259,15 @@ apiClient.interceptors.response.use(
         originalRequest.headers.Authorization = `Bearer ${newToken}`;
       }
       return apiClient(originalRequest);
+    }
+
+    const renewal = await renewForAppSession(error);
+    if (renewal) {
+      if (renewal.step === 'drop') return dropped();
+      if (renewal.step === 'cancel') return cancelledForAccount();
+      if (renewal.step === 'unavailable') return Promise.reject(sessionUnavailable(error));
+      if (renewal.step === 'repeat') return apiClient(renewal.request);
+      return rejectShown({ ...processError(error), ...renewal.shown }, originalRequest);
     }
 
     // A 401 here came back with the token the refresh just issued, so it is not about the session.

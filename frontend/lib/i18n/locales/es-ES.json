@@ -12304,6 +12304,8 @@
     "unsupportedMediaType": "Este tipo de archivo o contenido no es compatible.",
     "notImplemented": "El servidor aún no admite esta acción.",
     "uploadFailed": "La subida no se completó. Inténtalo de nuevo y, si sigue fallando, contacta con tu administrador.",
+    "appSessionRenewed": "Tu sesión se ha renovado, por lo que no se ha enviado. Vuelve a intentarlo.",
+    "appSessionSignInAgain": "No se ha podido hacer con tu sesión actual. Cierra sesión, vuelve a iniciarla e inténtalo de nuevo.",
     "stream": {
       "sessionExpired": "Tu sesión ha caducado. Vuelve a iniciar sesión para continuar.",
       "forbidden": "No tienes acceso a esto. Pídeselo a un administrador del espacio de trabajo si lo necesitas.",

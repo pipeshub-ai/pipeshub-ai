@@ -11974,6 +11974,8 @@
     "unsupportedMediaType": "不支援此類型的檔案或內容。",
     "notImplemented": "伺服器目前尚不支援此操作。",
     "uploadFailed": "上傳未成功。請再試一次；如果仍然失敗，請聯絡你的管理員。",
+    "appSessionRenewed": "您的工作階段已更新，因此這次的內容並未送出。請再試一次。",
+    "appSessionSignInAgain": "目前的工作階段無法完成此操作。請登出後重新登入，再試一次。",
     "stream": {
       "sessionExpired": "你的工作階段已過期。請重新登入以繼續。",
       "forbidden": "你無權存取此內容。如有需要，請聯絡工作區管理員。",

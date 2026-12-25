@@ -12090,6 +12090,8 @@
     "unsupportedMediaType": "Dieser Datei- oder Inhaltstyp wird nicht unterstützt.",
     "notImplemented": "Der Server unterstützt dies noch nicht.",
     "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator.",
+    "appSessionRenewed": "Ihre Sitzung wurde erneuert, deshalb wurde dies nicht gesendet. Bitte versuchen Sie es erneut.",
+    "appSessionSignInAgain": "Mit Ihrer aktuellen Sitzung ist das nicht möglich. Melden Sie sich ab, melden Sie sich erneut an und versuchen Sie es dann noch einmal.",
     "stream": {
       "sessionExpired": "Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an, um fortzufahren.",
       "forbidden": "Sie haben keinen Zugriff darauf. Wenden Sie sich an einen Workspace-Administrator, wenn Sie ihn benötigen.",
