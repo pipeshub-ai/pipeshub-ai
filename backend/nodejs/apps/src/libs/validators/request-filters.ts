@@ -391,6 +391,8 @@ const appliedFilterNodeSchema = z.object({
   mimeType: z.string().optional(),
   // Named in the question with @, so it is shown as a chip there.
   mentioned: z.boolean().optional(),
+  // Named with @ and also part of the chat's own selection, which a reopened chat goes on with.
+  picked: z.boolean().optional(),
 });
 
 /**
