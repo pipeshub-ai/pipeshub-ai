@@ -37,6 +37,10 @@ _reads: dict[tuple[str, str], asyncio.Task[Any]] = {}
 _next_try: dict[str, float] = {}
 # connector_id -> how long the next failure of a first list waits.
 _first_wait: dict[str, float] = {}
+# connector_id -> how many times its credentials have changed.
+_sign_ins: dict[str, int] = {}
+# Reads started with credentials since replaced: held here until they end, and no open joins them.
+_replaced: set[asyncio.Task[Any]] = set()
 
 
 def _shared(what: str, connector_id: str, read: Callable[[], Coroutine[Any, Any, Any]]) -> asyncio.Task[Any]:
@@ -47,12 +51,16 @@ def _shared(what: str, connector_id: str, read: Callable[[], Coroutine[Any, Any,
     return task
 
 
-async def _read_list(connector_id: str, discover: Callable[[], Awaitable[FieldIds]]) -> FieldIds | Exception:
+async def _read_list(
+    connector_id: str, discover: Callable[[], Awaitable[FieldIds]], signed_in: int,
+) -> FieldIds | Exception:
     """What ``discover`` gave, or raised: returned, since there may be no open left to raise it to."""
     try:
         result: FieldIds | Exception = await discover()
     except Exception as exc:
         result = exc
+    if _sign_ins.get(connector_id, 0) != signed_in:
+        return result  # read with credentials since replaced: says nothing about when to read again
     if known_field_ids(connector_id) is None:
         wait = _first_wait.get(connector_id, READ_AGAIN_AFTER_S)
         _first_wait[connector_id] = min(2 * wait, READ_AGAIN_AT_MOST_S)
@@ -73,7 +81,7 @@ async def field_ids_for_open(connector_id: str, discover: Callable[[], Awaitable
         return known or {}
     tried = connector_id in _next_try
     if time.monotonic() >= _next_try.get(connector_id, float("-inf")):
-        _shared("field-list", connector_id, lambda: _read_list(connector_id, discover))
+        _shared("field-list", connector_id, lambda: _read_list(connector_id, discover, _sign_ins.get(connector_id, 0)))
     if known is not None or tried:
         return known or {}
     result = await asyncio.shield(_reads["field-list", connector_id])
@@ -84,6 +92,12 @@ async def field_ids_for_open(connector_id: str, discover: Callable[[], Awaitable
 
 def signed_in_again(connector_id: str) -> None:
     """The connector has new credentials: what failed with the old ones says nothing about them."""
+    _sign_ins[connector_id] = _sign_ins.get(connector_id, 0) + 1
+    for what in ("field-list", "account"):
+        task = _reads.pop((what, connector_id), None)
+        if task is not None and not task.done():
+            _replaced.add(task)
+            task.add_done_callback(_replaced.discard)
     _next_try.pop(connector_id, None)
     _first_wait.pop(connector_id, None)
 

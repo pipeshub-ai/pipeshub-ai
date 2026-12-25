@@ -71,7 +71,7 @@ def parse_site_fields(fields_list: Iterable[Mapping[str, Any]]) -> list[SiteFiel
         schema = raw.get("schema")
         kind = schema.get("custom") if isinstance(schema, dict) else None
         field_id, name = raw.get("id"), " ".join(str(raw.get("name") or "").split())
-        if kind in _SHOWN_TYPES and isinstance(field_id, str) and field_id and name:
+        if isinstance(kind, str) and kind in _SHOWN_TYPES and isinstance(field_id, str) and field_id and name:
             found[field_id] = SiteField(field_id, name, _SHOWN_TYPES[kind])
     return sorted(found.values(), key=_order)
 
@@ -122,12 +122,14 @@ def _value_text(raw: Any) -> str:  # noqa: ANN401 - a Jira field value
 
 def site_field_lines(
     issue: Mapping[str, Any], fields: Sequence[SiteField] | None, already_shown: Mapping[str, str] | None = None,
+    printed: Mapping[str, str] | None = None,
 ) -> list[str]:
     """The ``Custom Fields`` section of ``issue``: its filled fields, in the order of ``fields``.
 
     ``already_shown`` are the fields the ticket's own lines carry: id to the label used there. Two fields shown under one
     name give one line when their values are equal, else a line each, the later one with its field id. What a cap leaves
     out, or was never asked for, is counted.
+    ``printed`` gives, by label, the value such a line shows where it is not this issue's.
     """
     if fields is None:
         return [NOT_READ_LINE]
@@ -142,7 +144,7 @@ def site_field_lines(
         return label, seen.setdefault(label.casefold(), set())
 
     for field_id, label in already_shown.items():
-        if value := " ".join(_value_text(values.get(field_id)).split()):
+        if value := " ".join(((printed or {}).get(label) or _value_text(values.get(field_id))).split()):
             for name in {label, site_names.get(field_id, label)}:
                 shown_as(name)[1].add((name.casefold(), value))
     lines: list[str] = []

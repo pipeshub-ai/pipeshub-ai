@@ -16,6 +16,7 @@ from app.connectors.sources.atlassian.jira.enrichment import (
     field_discovery,
     field_lists,
     service,
+    site_fields,
 )
 from app.connectors.sources.atlassian.jira.enrichment.site_fields import (
     MAX_ASKED_FIELDS,
@@ -38,6 +39,7 @@ from app.utils.chat_helpers import record_to_message_content
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from contextlib import AbstractContextManager
 
 STANDARD = "com.atlassian.jira.plugin.system.customfieldtypes:"
 BASE = "Record: PROJ-1\nTicket Information:\n* Status: Open"
@@ -59,11 +61,20 @@ def _ticket(connector_id: str = "c1", **overrides) -> TicketRecord:
     })
 
 
-async def _open(ds: MagicMock, **overrides) -> str:
+def _connected(ds: MagicMock) -> AbstractContextManager:
+    return patch.object(service, "_get_data_source", new=AsyncMock(return_value=ds))
+
+
+async def _opened(**overrides) -> str:
     ticket = _ticket(**overrides)
     service._is_cloud["c1"] = ticket.connector_name == Connectors.JIRA
-    with patch.object(service, "_get_data_source", new=AsyncMock(return_value=ds)):
-        return await service.enrich_ticket_llm_context(BASE, ticket, AsyncMock(), AsyncMock(return_value=set()))
+    return await service.enrich_ticket_llm_context(BASE, ticket, AsyncMock(), AsyncMock(return_value=set()))
+
+
+async def _open(ds: MagicMock, **overrides) -> str:
+    """One open at a time: opens that overlap share one ``_connected``, or the patch is never undone."""
+    with _connected(ds):
+        return await _opened(**overrides)
 
 
 async def _settled() -> None:
@@ -339,16 +350,17 @@ async def test_a_list_read_signed_out_is_never_kept(listed: list[dict], issue: d
     signed_in = _site([AREA, PUBLIC], SEARCH)
     if known:
         await _open(signed_in)
-        monkeypatch.setattr(field_discovery, "DISCOVERY_TTL_S", -1.0)
-    signed_out = _with(_site(listed, issue), account=SIGNED_OUT)
-    if not issue:
-        _with(signed_out, search=_response({"issues": []}))
-    text = await _open(signed_out)
-    assert text.endswith(NOT_READ_LINE) or (known and issue)
-    await _settled()
-    signed_out.get_fields.assert_awaited_once()
-    assert (field_discovery.known_field_ids("c1") is not None) == known
-    monkeypatch.undo()
+    with monkeypatch.context() as expired:
+        if known:
+            expired.setattr(field_discovery, "DISCOVERY_TTL_S", -1.0)
+        signed_out = _with(_site(listed, issue), account=SIGNED_OUT)
+        if not issue:
+            _with(signed_out, search=_response({"issues": []}))
+        text = await _open(signed_out)
+        assert text.endswith(NOT_READ_LINE) or (known and issue)
+        await _settled()
+        signed_out.get_fields.assert_awaited_once()
+        assert (field_discovery.known_field_ids("c1") is not None) == known
     field_lists.signed_in_again("c1")
     assert "* Product Area: Search" in await _open(signed_in)
 
@@ -519,11 +531,13 @@ def test_opens_at_once_share_one_read_which_outlives_them(known: str) -> None:
             await _open(_site([AREA], SEARCH))
             _make_old()
         ds = _with(_site([AREA], SEARCH), listing=_after(12, LISTED), search=_hang)
-        opens = [asyncio.ensure_future(_open(ds)) for _ in range(20)]
-        await asyncio.sleep(1)
-        for one in opens:
-            one.cancel()
-        assert all(isinstance(end, asyncio.CancelledError) for end in await asyncio.gather(*opens, return_exceptions=True))
+        with _connected(ds):
+            opens = [asyncio.ensure_future(_opened()) for _ in range(20)]
+            await asyncio.sleep(1)
+            for one in opens:
+                one.cancel()
+            ends = await asyncio.gather(*opens, return_exceptions=True)
+        assert all(isinstance(end, asyncio.CancelledError) for end in ends)
         await _settled()
         ds.get_fields.assert_awaited_once()
         assert field_discovery.list_is_fresh("c1")
@@ -887,3 +901,121 @@ async def test_a_field_with_a_ticket_line_of_its_own_is_asked_for_once() -> None
     assert await _open(ds) == f"{BASE}\n* Severity: High"
     asked = ds.search_and_reconsile_issues_using_jql_post.await_args.kwargs["fields"]
     assert [asked.count(i) for i in ("customfield_1", "customfield_7")] == [1, 1] and len(asked) == len(set(asked))
+
+
+@pytest.mark.asyncio
+async def test_a_field_with_a_type_that_is_not_a_name_hides_no_other() -> None:
+    bad = {"id": "customfield_3", "name": "Bad", "custom": True, "schema": {"custom": []}}
+    ds = _site([bad, _field(7, "Product Area")], {"customfield_7": {"value": "Search"}, "customfield_3": "x"})
+    assert await _open(ds) == f"{BASE}\n{SECTION_HEADER}\n* Product Area: Search"
+
+
+@pytest.mark.asyncio
+async def test_a_list_whose_fields_cannot_be_read_is_not_kept() -> None:
+    ds = _site([_field(7, "Product Area")], {"customfield_7": {"value": "Search"}})
+    with patch.object(site_fields, "parse_site_fields", side_effect=TypeError("a shape not met before")):
+        assert (await _open(ds)).endswith(NOT_READ_LINE)
+        await _settled()
+    assert field_discovery.known_field_ids("c1") is None and "c1" in field_lists._next_try
+
+
+def _list_is_read() -> None:
+    field_discovery._discovery_cache["c1"] = (time.monotonic(), {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("known", [True, False], ids=["renewal", "first list"])
+async def test_a_read_started_before_new_credentials_neither_delays_nor_stands_in_for_the_next(known: bool) -> None:
+    started, release, calls = asyncio.Event(), asyncio.Event(), []
+    if known:
+        _make_old_list()
+
+    async def with_the_old_token() -> dict:
+        calls.append("old")
+        started.set()
+        await release.wait()
+        raise RuntimeError("401")
+
+    async def with_the_new_token() -> dict:
+        calls.append("new")
+        _list_is_read()
+        return {}
+
+    first = asyncio.create_task(field_lists.field_ids_for_open("c1", with_the_old_token))
+    await asyncio.wait_for(started.wait(), 1)
+    old = field_lists._reads["field-list", "c1"]
+    field_lists.signed_in_again("c1")
+    await asyncio.wait_for(field_lists.field_ids_for_open("c1", with_the_new_token), 1)
+    new = field_lists._reads["field-list", "c1"]
+    if new is not old:
+        await asyncio.wait_for(asyncio.shield(new), 1)
+    release.set()
+    await asyncio.gather(old, first, return_exceptions=True)
+
+    assert calls == ["old", "new"]
+    assert "c1" not in field_lists._next_try and "c1" not in field_lists._first_wait
+
+
+def _make_old_list() -> None:
+    field_discovery._discovery_cache["c1"] = (time.monotonic() - field_discovery.DISCOVERY_TTL_S - 1, {})
+
+
+@pytest.mark.asyncio
+async def test_an_account_check_started_before_new_credentials_is_not_joined() -> None:
+    release = asyncio.Event()
+
+    async def with_the_old_token() -> bool:
+        await release.wait()
+        return False
+
+    async def with_the_new_token() -> bool:
+        return True
+
+    with patch.object(field_lists, "ACCOUNT_WAIT_S", 0.01):
+        await field_lists.account_is_confirmed("c1", with_the_old_token)
+        old = field_lists._reads["account", "c1"]
+        field_lists.signed_in_again("c1")
+        assert await field_lists.account_is_confirmed("c1", with_the_new_token) is True
+    release.set()
+    await old
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored", "live", "twin", "extra"), [
+    ("3", 5.0, 5, "\n* Story Points (customfield_2): 5"),
+    ("3", 5.0, 3, ""),
+    ("5", 5.0, 5, ""),
+    ("3", None, 3, ""),
+], ids=["the stored value differs", "the twin repeats what is shown", "stored and live agree", "no live value"])
+async def test_a_field_is_left_out_only_when_its_value_is_already_shown(
+    stored: str, live: float | None, twin: int, extra: str,
+) -> None:
+    fields = [_field(1, "Story point estimate", "float"), _field(2, "Story Points", "float")]
+    ds = _site(fields, {"customfield_1": live, "customfield_2": twin})
+    base = f"{BASE}\n* Story Points: {stored}"
+    with patch.object(service, "_get_data_source", new=AsyncMock(return_value=ds)):
+        service._is_cloud["c1"] = True
+        text = await service.enrich_ticket_llm_context(base, _ticket(), AsyncMock(), AsyncMock(return_value=set()))
+    assert text == (f"{base}\n{SECTION_HEADER}{extra}" if extra else base)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("known", [True, False], ids=["renewal", "first list"])
+async def test_a_read_that_fails_after_new_credentials_sets_no_wait(known: bool) -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+    if known:
+        _make_old_list()
+
+    async def with_the_old_token() -> dict:
+        started.set()
+        await release.wait()
+        raise RuntimeError("401")
+
+    first = asyncio.create_task(field_lists.field_ids_for_open("c1", with_the_old_token))
+    await asyncio.wait_for(started.wait(), 1)
+    old = field_lists._reads["field-list", "c1"]
+    field_lists.signed_in_again("c1")
+    release.set()
+    await asyncio.gather(old, first, return_exceptions=True)
+
+    assert "c1" not in field_lists._next_try and "c1" not in field_lists._first_wait

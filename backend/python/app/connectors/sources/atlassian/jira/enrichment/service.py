@@ -42,6 +42,7 @@ from app.connectors.sources.atlassian.jira.enrichment.value_formatter import (
     key_only_refs,
     referenced_issue_ids,
     restrict_cross_issue_refs,
+    ticket_line_values,
 )
 from app.models.entities import RecordType, TicketRecord
 from app.sources.client.http.address_guard import AddressNotAllowedError
@@ -286,10 +287,13 @@ async def enrich_ticket_llm_context(
         if parent_id in readable:
             base_context = full_base
         issue = restrict_cross_issue_refs(issue, readable, custom_ids, key_ids)
+        printed = ticket_line_values(base_context)
         enriched = enrich_from_issue(base_context, issue, custom_ids)
         try:
             own_lines = site_field_lines(
-                issue, own_fields, {field_id: CUSTOM_FIELD_LABELS.get(key, key) for key, field_id in custom_ids.items()})
+                issue, own_fields, {field_id: CUSTOM_FIELD_LABELS.get(key, key) for key, field_id in custom_ids.items()},
+                printed,
+            )
         except Exception as exc:
             # The other live lines stand on their own, and a section left out would read as fields left empty.
             logger.warning("Custom fields of ticket %s not shown: %s", ticket.external_record_id, type(exc).__name__)

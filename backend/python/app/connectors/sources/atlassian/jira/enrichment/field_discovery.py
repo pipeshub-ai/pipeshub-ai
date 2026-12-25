@@ -193,8 +193,8 @@ async def discover_custom_field_ids(
 
     if account is Account.CONFIRMED or cached is None or list_is_unconfirmed(connector_id):
         stored = time.monotonic() if account is Account.CONFIRMED else _UNCONFIRMED
+        remember_site_fields(connector_id, fields_list)  # first: if it raises, the list is not kept and is read again
         _discovery_cache[connector_id] = (stored, discovered)
-        remember_site_fields(connector_id, fields_list)
     return discovered
 
 
