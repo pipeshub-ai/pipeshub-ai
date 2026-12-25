@@ -49,7 +49,10 @@ from app.services.vector_db.const.const import (
     SCOPE_INTEGER_INDEXES,
     SCOPE_KEYWORD_INDEXES,
 )
+from app.services.vector_db.embed_probe import ProbeResult, Verdict, probe_collection
 from app.services.vector_db.embedder_fingerprint import (
+    REPAIR_COMMAND,
+    EmbedderLabelMissingError,
     EmbedderMismatchError,
     same_embedder,
 )
@@ -69,6 +72,7 @@ from app.services.vector_db.strategy import (
 )
 from app.utils.embedding_model_name import normalize_embedding_model_name
 from app.utils.error_class import error_text, log_failure
+from app.utils.logging_fields import log_event
 
 _EXISTENCE_CACHE_TTL_SECONDS = 60
 
@@ -95,6 +99,20 @@ _INDEX_RETRY_JITTER = 0.5
 # under the same name and width, while this process was not looking, looks the same as the one it saw; after this long
 # the next ensure reads the store again (one read; only what is missing is created).
 _INDEX_OBSERVATION_TTL_SECONDS = 600.0
+
+
+@dataclass(frozen=True)
+class UnnamedAssessment:
+    """What the vectors of a collection whose entry names no model say about one model, and what the epoch says.
+    ``probe`` is None when the collection does not exist."""
+
+    probe: ProbeResult | None
+    epoch_model: str | None
+    epoch_conflict: bool
+
+    @property
+    def restorable(self) -> bool:
+        return self.probe is not None and self.probe.verdict is Verdict.PASS and not self.epoch_conflict
 
 
 @dataclass(frozen=True)
@@ -615,7 +633,7 @@ class CollectionRegistry:
         # model would relabel vectors of the old one: the write is refused instead.
         stored = existing.embedding_model if existing else None
         if not same_embedder(stored, ctx.embedding_model) and await self._holds_points(name):
-            raise EmbedderMismatchError(name)
+            raise (EmbedderLabelMissingError if existing is not None and not stored else EmbedderMismatchError)(name)
         epochs = self._pins().epochs
         relabel = bool(stored) and not same_embedder(stored, ctx.embedding_model)
         # A token bound to another model with the manifest already naming this one: a relabel that moved the epoch and
@@ -885,6 +903,74 @@ class CollectionRegistry:
             if await self._reconcile_lexical(entry.name, entry.embedding_dimension)
         ]
 
+    async def heal_unnamed_entries(self, embedder, model: str, *, org_ids: list[str], multimodal: bool) -> list[str]:  # noqa: ANN001
+        """Give an entry that names no model the configured ``model``, only when its stored vectors prove ``model``
+        built them and the epoch binds no other model; never raises. Returns the collections it named.
+
+        Meant for service startup, like :meth:`reconcile_payload_indexes`. A Private floor refuses every search and write
+        of such an entry, and without one the next write would name it with whatever model writes. A read that fails
+        skips the entry: it decides nothing, and the next start tries again.
+        """
+        try:
+            managed = await self._manifest_store.list(fresh=True, raise_if_unreadable=True)
+        except Exception as e:
+            log_failure(self._logger, "vector.manifest_heal.skipped", e, include_error_text=False)
+            return []
+        healed: list[str] = []
+        for entry in managed:
+            if entry.embedding_model:
+                continue
+            try:
+                found = await self.assess_unnamed_entry(
+                    entry.name, embedder, model, org_ids=org_ids, multimodal=multimodal
+                )
+                probe = found.probe
+                if probe is None or probe.sampled == 0:
+                    log_event(self._logger, "vector.manifest_heal.empty", level=logging.DEBUG, collection=entry.name)
+                    continue
+                if not found.restorable:
+                    log_event(
+                        self._logger, "vector.manifest_heal.refused", level=logging.WARNING,
+                        collection=entry.name, model=model, verdict=probe.verdict.value,
+                        reason="epoch_binds_another_model" if found.epoch_conflict else probe.reason,
+                        sampled=probe.sampled, median=probe.median, p5=probe.p5, epoch_model=found.epoch_model,
+                        repair_command=REPAIR_COMMAND,
+                    )
+                    continue
+                if not await self.restore_model(entry.name, model):
+                    continue
+            except Exception as e:
+                log_failure(self._logger, "vector.manifest_heal.skipped", e, include_error_text=False, collection=entry.name)
+                continue
+            log_event(
+                self._logger, "vector.manifest_heal.healed",
+                collection=entry.name, model=model, sampled=probe.sampled, median=probe.median, p5=probe.p5,
+            )
+            healed.append(entry.name)
+        return healed
+
+    async def assess_unnamed_entry(
+        self, name: str, embedder, model: str, *, org_ids: list[str], multimodal: bool,  # noqa: ANN001
+    ) -> UnnamedAssessment:
+        """Probe ``name``'s stored vectors with ``embedder`` (of ``model``) and read the model its epoch is bound to.
+        A failed read raises."""
+        epoch_model = await self._pins().epochs.bound_model(name)
+        conflict = bool(epoch_model) and not same_embedder(epoch_model, model)
+        if not await self._vector_db_service.collection_exists(name):
+            return UnnamedAssessment(None, epoch_model, conflict)
+        probe = await probe_collection(
+            self._vector_db_service, name, embedder, org_ids=org_ids, multimodal=multimodal
+        )
+        return UnnamedAssessment(probe, epoch_model, conflict)
+
+    async def restore_model(self, name: str, model: str) -> bool:
+        """Name ``model`` on ``name``'s entry while it names none; False when the entry is gone or names one by now."""
+        current = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
+        if current is None or current.embedding_model:
+            return False
+        await self._manifest_store.record(replace(current, embedding_model=model))
+        return True
+
     async def _reconcile_lexical(self, name: str, dimension: int) -> bool:
         """Reconcile one collection at most once per process; never raises.
 
@@ -942,7 +1028,7 @@ class CollectionRegistry:
             # nothing to mismatch, and the search answers "nothing indexed yet".
             if not same_embedder(stored, ctx.embedding_model) and (stored or await self._holds_points(name)):
                 # Scores against another model's vectors mean nothing: an explicit error, never an empty result.
-                raise EmbedderMismatchError(name)
+                raise (EmbedderLabelMissingError if name in models and not stored else EmbedderMismatchError)(name)
         existing: list[str] = []
         for name in candidates:
             if self._existence.is_fresh(name):

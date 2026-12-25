@@ -241,6 +241,27 @@ CODE_RESIDUE_BLOCK_ID_SUFFIX = "_code_residue"
 _POINT_ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "pipeshub:vector-point")
 
 
+def embed_key(provider: str | None, model: str | None, size: int | None, *, multimodal: bool, sparse: bool) -> str:
+    """The ``metadata.embedKey`` a point written by this embedding setup carries."""
+    parts = (
+        provider or "",
+        model or "",
+        str(size),
+        str(bool(multimodal)),
+        SparseEmbedder.__name__ if sparse else "",
+        _point_policy(),
+        str(_rows_per_point()),
+        str(_max_row_points_per_table()),
+        # Only under W, so the key of every other policy, and the resume of a run it describes, stays as it was.
+        *((str(_sentence_points_per_block()),) if _point_policy() == "W" else ()),
+        # The weights are not part of it, and must not be: the key is fixed for the whole attempt and every retry of
+        # it, and what a batch comes back with is known only after the first one. One precision per index is held by
+        # the pin, checked in front of every write, and points of another one are removed at the end of a record,
+        # so no point a resume would keep can be of a precision other than the index's.
+    )
+    return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:16]
+
+
 def deterministic_point_id(metadata: dict[str, object], page_content: str, fence: Fence | None = None) -> str:
     """Stable id for the point *metadata*/*page_content* becomes.
 
@@ -4419,23 +4440,10 @@ class VectorStore(Transformer):
 
     def _embed_key(self) -> str:
         """Identity of the embedding setup: points written under another one must not be kept beside these."""
-        parts = (
-            self.embedding_provider or "",
-            self.model_name or "",
-            str(self.embedding_size),
-            str(bool(self.is_multimodal_embedding)),
-            SparseEmbedder.__name__ if self._capabilities.supports_sparse_vectors else "",
-            _point_policy(),
-            str(_rows_per_point()),
-            str(_max_row_points_per_table()),
-            # Only under W, so the key of every other policy, and the resume of a run it describes, stays as it was.
-            *((str(_sentence_points_per_block()),) if _point_policy() == "W" else ()),
-            # The weights are not part of it, and must not be: the key is fixed for the whole attempt and every retry of
-            # it, and what a batch comes back with is known only after the first one. One precision per index is held by
-            # the pin, checked in front of every write, and points of another one are removed at the end of a record,
-            # so no point a resume would keep can be of a precision other than the index's.
+        return embed_key(
+            self.embedding_provider, self.model_name, self.embedding_size,
+            multimodal=bool(self.is_multimodal_embedding), sparse=self._capabilities.supports_sparse_vectors,
         )
-        return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:16]
 
     async def _existing_ids(self, collection_name: str, ids: list[str]) -> set[str]:
         found: set[str] = set()

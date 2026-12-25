@@ -423,6 +423,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # serves search never reaches the indexing write path that would
         # otherwise do it, so it has to happen here too.
         async def _reconcile_lexical_scoring() -> None:
+            # An entry that lost its model is restored first, only when its vectors prove the configured model built them.
+            from app.services.vector_db.manifest_repair import heal_at_startup
+
+            try:
+                async with call_scope(
+                    service_principal("manifest_heal"), Workload.SYSTEM, config_service=container.config_service(), container=container,
+                ):
+                    await heal_at_startup(
+                        retrieval_service.collection_registry, container.config_service(), retrieval_service.graph_provider, logger,
+                    )
+            except Exception as heal_error:
+                logger.warning(f"Collection model heal failed (non-fatal): {error_text(heal_error)}")
             # Same reason: the payload indexes of a collection from an older release are added here, not by a first write.
             await retrieval_service.collection_registry.reconcile_payload_indexes()
             try:

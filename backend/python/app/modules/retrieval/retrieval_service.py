@@ -163,7 +163,11 @@ from app.services.vector_db.const.const import (
     RECORD_GROUP_IDS_FIELD,
     ROOT_RECORD_GROUP_IDS_FIELD,
 )
-from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
+from app.services.vector_db.embedder_fingerprint import (
+    REPAIR_COMMAND,
+    EmbedderLabelMissingError,
+    EmbedderMismatchError,
+)
 from app.services.vector_db.filters import FilterTooLarge
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
@@ -623,6 +627,13 @@ RECORD_SCOPE_TOO_LARGE_MESSAGE = (
 EMBEDDER_MISMATCH_MESSAGE = (
     "Search can't run because the knowledge base was indexed with a different embedding model than the one now "
     "configured. An admin can switch back to that model, or reindex."
+)
+# The index's entry names no model on an install held to a Private mode (EmbedderLabelMissingError): its vectors are not known
+# to be of another model, so "switch back or reindex" would be wrong and costly. Allowlisted by the Node gateway like the messages
+# above; the repair command is named in the admin log line only.
+EMBEDDER_LABEL_MISSING_MESSAGE = (
+    "Search is paused because the search index is missing its embedding-model label. "
+    "An admin can restore the label; nothing needs to be reindexed."
 )
 _SEARCH_INDEX_FAILURE_MESSAGES = {
     SearchFailureKind.TIMEOUT: SEARCH_INDEX_TIMEOUT_MESSAGE,
@@ -2846,6 +2857,10 @@ class RetrievalService:
             # The Redis index is still reading the documents already in it (after a restart or an upgrade): a search that leaves points out
             # by a field it is still filling would drop matches silently, so it is refused, with the answer the not-ready scope gives.
             return self._create_empty_response(CODE_SCOPE_NOT_READY_MESSAGE, Status.CODE_VECTOR_SCOPE_NOT_READY)
+        except EmbedderLabelMissingError as exc:
+            log_event(self.logger, "search.embedder_label_missing", level=logging.ERROR, collection=exc.collection,
+                      repair_command=REPAIR_COMMAND)
+            return self._create_empty_response(EMBEDDER_LABEL_MISSING_MESSAGE, Status.SEARCH_INDEX_UNAVAILABLE)
         except EmbedderMismatchError:
             self.logger.error("search.embedder_mismatch", extra={"org_id": org_id})
             return self._create_empty_response(EMBEDDER_MISMATCH_MESSAGE, Status.SEARCH_INDEX_UNAVAILABLE)

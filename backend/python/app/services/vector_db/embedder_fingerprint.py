@@ -15,13 +15,29 @@ from app.ai_mode.contract import env_deployment_floor
 from app.config.constants.ai_models import DEFAULT_EMBEDDING_MODEL
 from app.utils.embedding_model_name import normalize_embedding_model_name
 
+# What an admin runs to restore a collection's lost model label (named in the admin log lines, never to a reader).
+REPAIR_COMMAND = "python -m app.services.vector_db.manifest_repair"
+
 
 class EmbedderMismatchError(Exception):
     """The collection holds vectors of another embedding model than the one in use."""
 
+    _WHAT = "holds vectors of another embedding model"
+
     def __init__(self, collection: str) -> None:
-        super().__init__(f"collection '{collection}' holds vectors of another embedding model")
+        super().__init__(f"collection '{collection}' {self._WHAT}")
         self.collection = collection
+
+
+class EmbedderLabelMissingError(EmbedderMismatchError):
+    """The collection holds vectors and its manifest entry names no model, so a Private floor refuses it.
+
+    Its vectors are not known to be of another model: the label was lost. The start-up heal restores it when the
+    vectors prove the configured model built them, and ``python -m app.services.vector_db.manifest_repair`` restores
+    it otherwise; no reindex is needed.
+    """
+
+    _WHAT = "names no embedding model"
 
 
 def same_embedder(stored: str | None, current: str | None) -> bool:

@@ -1,0 +1,394 @@
+"""A collection whose manifest entry lost its model: the probe of its stored vectors, the start-up heal, the repair
+command, and what a reader and a failed record are told until then."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import logging
+import math
+import random
+from dataclasses import asdict
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.exceptions.indexing_exceptions import IndexingError
+from app.services.vector_db.collection_manifest import (
+    MANIFEST_CONFIG_KEY,
+    CollectionManifestStore,
+    ManagedCollection,
+)
+from app.services.vector_db.collection_registry import CollectionRegistry
+from app.services.vector_db.embed_probe import Verdict, probe_collection, verdict_of
+from app.services.vector_db.embedder_fingerprint import (
+    REPAIR_COMMAND,
+    EmbedderLabelMissingError,
+    EmbedderMismatchError,
+)
+from app.services.vector_db.errors import VectorsNotFetchable
+from app.services.vector_db.manifest_repair import Configured, repair
+from app.services.vector_db.models import CollectionConfig, VectorPoint
+from app.services.vector_db.strategies.single import SingleCollectionStrategy
+from app.services.vector_db.strategy import QueryContext, RecordContext
+from app.utils import user_errors
+from app.utils.logger import log_record_fields
+from tests.support.in_memory_vector_db import InMemoryVectorDBService
+from tests.unit.services.vector_db.test_collection_registry import _make_config_service
+
+ORG = "org-1"
+M3 = "BAAI/bge-m3"
+LARGE = "BAAI/bge-large-en-v1.5"
+DIM = 64
+EPOCH_POINTER = "/services/vectordb/embedding_epoch/records/current"
+
+
+def _unit(seed: str, dim: int = DIM) -> list[float]:
+    rnd = random.Random(hashlib.sha256(seed.encode()).hexdigest())
+    v = [rnd.gauss(0.0, 1.0) for _ in range(dim)]
+    norm = math.sqrt(sum(x * x for x in v))
+    return [x / norm for x in v]
+
+
+class _Embedder:
+    """Embeds a text as ``model`` would: the same text gives the same vector, another model an unrelated one."""
+
+    def __init__(self, model: str, dim: int = DIM) -> None:
+        self.model_name = model
+        self.dim = dim
+        self.calls: list[list[str]] = []
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        self.calls.append(list(texts))
+        return [_unit(f"{self.model_name}|{t}", self.dim) for t in texts]
+
+
+def _point(i: int, model: str, *, kind: str = "text", text: str | None = None) -> VectorPoint:
+    text = f"chunk {i} of the handbook" if text is None else text
+    vector = _unit(f"{model}|{text}") if kind != "image" else _unit(f"image-bytes-{i}")
+    return VectorPoint(
+        id=f"{i:08d}",
+        dense_vector=vector,
+        payload={
+            "page_content": text,
+            "metadata": {"orgId": ORG, "virtualRecordId": f"vr{i}", "blockId": f"b{i}", "blockType": kind},
+        },
+    )
+
+
+async def _store(points: list[VectorPoint]) -> InMemoryVectorDBService:
+    vdb = InMemoryVectorDBService()
+    await vdb.create_collection("records", CollectionConfig(embedding_size=DIM))
+    if points:
+        await vdb.upsert_points("records", points)
+    return vdb
+
+
+async def _probe(vdb, model: str = M3, *, multimodal: bool = False):  # noqa: ANN202
+    return await probe_collection(
+        vdb, "records", _Embedder(model), org_ids=[ORG], multimodal=multimodal, rng=random.Random(7)
+    )
+
+
+# ---------------------------------------------------------------------------
+# The probe
+# ---------------------------------------------------------------------------
+
+
+class TestProbe:
+    async def test_the_building_model_passes(self) -> None:
+        result = await _probe(await _store([_point(i, M3) for i in range(200)]))
+        assert result.verdict is Verdict.PASS
+        assert result.sampled == 32 and result.median >= 0.999 and result.p5 >= 0.999
+
+    async def test_another_model_of_the_same_dimension_fails(self) -> None:
+        result = await _probe(await _store([_point(i, M3) for i in range(200)]), LARGE)
+        assert result.verdict is Verdict.FAIL and result.median < 0.5
+
+    async def test_a_partly_rebuilt_collection_is_inconclusive_wherever_its_points_sit(self) -> None:
+        # The oldest third (first in id and insertion order) is of the other model: a first page alone would say "fail".
+        points = [_point(i, LARGE if i < 1000 else M3) for i in range(3000)]
+        result = await _probe(await _store(points))
+        assert result.verdict is Verdict.INCONCLUSIVE and result.median is not None
+
+    async def test_a_few_points_of_another_model_keep_it_from_passing(self) -> None:
+        assert verdict_of([1.0] * 28 + [0.0] * 4)[0] is Verdict.INCONCLUSIVE
+
+    @pytest.mark.parametrize("vector", [[1] + [0] * (DIM - 1), [2.0] + [0.0] * (DIM - 1)], ids=["ints", "not unit norm"])
+    async def test_vectors_that_are_not_unit_floats_are_inconclusive(self, vector) -> None:
+        points = [_point(i, M3) for i in range(20)]  # all of them are sampled
+        points[3].dense_vector = vector
+        result = await _probe(await _store(points))
+        assert result.verdict is Verdict.INCONCLUSIVE and result.reason == "vectors_not_unit_floats"
+
+    async def test_image_points_are_left_out_for_a_multimodal_embedder(self) -> None:
+        # On a multimodal embedder an image's vector is of its bytes, not of its description.
+        points = [_point(i, M3) for i in range(20)] + [_point(i, M3, kind="image") for i in range(20, 220)]
+        vdb = await _store(points)
+        assert (await _probe(vdb, multimodal=True)).verdict is Verdict.PASS
+        assert (await _probe(vdb, multimodal=False)).verdict is not Verdict.PASS
+
+    async def test_points_without_text_are_not_sampled(self) -> None:
+        points = [_point(i, M3) for i in range(10)] + [_point(i, M3, text="") for i in range(10, 50)]
+        result = await _probe(await _store(points))
+        assert result.verdict is Verdict.INCONCLUSIVE and result.reason == "too_few_points" and result.sampled == 10
+
+    async def test_an_empty_collection_has_nothing_to_judge(self) -> None:
+        result = await _probe(await _store([]))
+        assert result.sampled == 0 and result.verdict is Verdict.INCONCLUSIVE
+
+    async def test_a_store_that_cannot_return_vectors_is_inconclusive(self) -> None:
+        vdb = await _store([_point(i, M3) for i in range(40)])
+        vdb.scroll_with_vectors = AsyncMock(side_effect=VectorsNotFetchable("redis: more matches than one query returns"))
+        result = await _probe(vdb)
+        assert result.verdict is Verdict.INCONCLUSIVE and result.reason == "vectors_not_fetchable"
+
+    async def test_a_store_outage_raises_instead_of_deciding(self) -> None:
+        vdb = await _store([_point(i, M3) for i in range(40)])
+        vdb.scroll = AsyncMock(side_effect=ConnectionError("the vector store did not answer"))
+        with pytest.raises(ConnectionError):
+            await _probe(vdb)
+
+    async def test_a_different_dimension_fails(self) -> None:
+        vdb = await _store([_point(i, M3) for i in range(40)])
+        result = await probe_collection(vdb, "records", _Embedder(M3, dim=32), org_ids=[ORG], multimodal=False)
+        assert result.verdict is Verdict.FAIL and result.reason == "dimension_differs"
+
+
+# ---------------------------------------------------------------------------
+# The start-up heal
+# ---------------------------------------------------------------------------
+
+
+async def _registry(points: list[VectorPoint], *, model: str | None = None, config=None):  # noqa: ANN202
+    config = config or _make_config_service()
+    registry = CollectionRegistry(
+        vector_db_service=await _store(points),
+        strategy=SingleCollectionStrategy(),
+        collection_config_factory=lambda size: CollectionConfig(embedding_size=size),
+        manifest_store=CollectionManifestStore(config, MagicMock()),
+        logger=logging.getLogger("tests.manifest_heal"),
+    )
+    await registry.manifest_store.record(ManagedCollection("records", "records", DIM, "single", model))
+    return registry
+
+
+async def _stored_model(registry) -> str | None:
+    return (await registry.manifest_store.get("records", fresh=True, raise_if_unreadable=True)).embedding_model
+
+
+async def _heal(registry, model: str = M3) -> list[str]:
+    return await registry.heal_unnamed_entries(_Embedder(model), model, org_ids=[ORG], multimodal=False)
+
+
+def _line(caplog, event: str) -> dict:
+    lines = [r for r in caplog.records if r.getMessage() == event]
+    assert len(lines) == 1, [r.getMessage() for r in caplog.records]
+    return log_record_fields(lines[0])
+
+
+class TestHeal:
+    @pytest.fixture(autouse=True)
+    def _private(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+        caplog.set_level(logging.DEBUG, logger="tests.manifest_heal")
+
+    async def test_an_entry_whose_vectors_prove_the_model_is_named_and_searched(self, caplog) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        with pytest.raises(EmbedderLabelMissingError):
+            await registry.resolve_for_query(QueryContext(org_id=ORG, embedding_model=M3))
+
+        assert await _heal(registry) == ["records"]
+
+        assert await _stored_model(registry) == M3
+        assert _line(caplog, "vector.manifest_heal.healed")["model"] == M3
+        assert await registry.resolve_for_query(QueryContext(org_id=ORG, embedding_model=M3)) == ["records"]
+
+    @pytest.mark.parametrize(
+        ("points", "verdict"),
+        [
+            ([_point(i, LARGE) for i in range(100)], "fail"),
+            ([_point(i, LARGE if i % 4 == 0 else M3) for i in range(100)], "inconclusive"),
+        ],
+        ids=["another model", "mixed"],
+    )
+    async def test_vectors_that_do_not_prove_the_model_leave_it_refused(self, caplog, points, verdict) -> None:
+        registry = await _registry(points)
+        assert await _heal(registry) == []
+        assert await _stored_model(registry) is None
+        line = _line(caplog, "vector.manifest_heal.refused")
+        assert line["verdict"] == verdict and line["repair_command"] == REPAIR_COMMAND
+
+    async def test_an_epoch_bound_to_another_model_leaves_it_refused(self, caplog) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        await registry.manifest_store.config_service.set_config(EPOCH_POINTER, {"token": "r1", "model": LARGE})
+        assert await _heal(registry) == []
+        assert await _stored_model(registry) is None
+        line = _line(caplog, "vector.manifest_heal.refused")
+        assert line["reason"] == "epoch_binds_another_model" and line["epoch_model"] == LARGE
+
+    async def test_an_epoch_bound_to_the_same_model_heals(self) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        await registry.manifest_store.config_service.set_config(EPOCH_POINTER, {"token": "r1", "model": "bge-m3"})
+        assert await _heal(registry) == ["records"]
+
+    async def test_a_manifest_that_cannot_be_read_decides_nothing(self, caplog) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        registry.manifest_store.config_service.list_keys_in_directory.side_effect = ConnectionError("KV store down")
+        assert await _heal(registry) == []
+        assert _line(caplog, "vector.manifest_heal.skipped")["outcome"] == "failure"
+
+    async def test_a_vector_store_outage_decides_nothing(self, caplog) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        registry._vector_db_service.scroll = AsyncMock(side_effect=ConnectionError("the vector store did not answer"))
+        assert await _heal(registry) == []
+        assert await _stored_model(registry) is None
+        assert _line(caplog, "vector.manifest_heal.skipped")["collection"] == "records"
+
+    async def test_an_entry_that_names_a_model_is_left_alone(self) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)], model=LARGE)
+        embedder = _Embedder(M3)
+        assert await registry.heal_unnamed_entries(embedder, M3, org_ids=[ORG], multimodal=False) == []
+        assert await _stored_model(registry) == LARGE and embedder.calls == []
+
+    async def test_an_entry_without_points_waits_for_its_first_write(self) -> None:
+        registry = await _registry([])
+        assert await _heal(registry) == []
+        assert await _stored_model(registry) is None
+
+
+# ---------------------------------------------------------------------------
+# The refusal: a distinct error, sentence and record reason
+# ---------------------------------------------------------------------------
+
+
+class TestRefusal:
+    @pytest.fixture(autouse=True)
+    def _private(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+
+    async def test_a_write_into_an_unnamed_entry_is_refused_as_label_missing(self) -> None:
+        registry = await _registry([_point(i, M3) for i in range(10)])
+        with pytest.raises(EmbedderLabelMissingError):
+            await registry._record_in_manifest("records", RecordContext(org_id=ORG, embedding_model=M3), DIM)
+
+    async def test_a_true_mismatch_keeps_its_own_error(self) -> None:
+        registry = await _registry([_point(i, M3) for i in range(10)], model=LARGE)
+        with pytest.raises(EmbedderMismatchError) as raised:
+            await registry.resolve_for_query(QueryContext(org_id=ORG, embedding_model=M3))
+        assert type(raised.value) is EmbedderMismatchError
+
+    async def test_the_reader_is_told_the_label_is_missing_and_the_admin_log_names_the_command(self) -> None:
+        from app.modules.retrieval.retrieval_service import (
+            EMBEDDER_LABEL_MISSING_MESSAGE,
+        )
+        from tests.unit.modules.retrieval.test_evidence_permission_order import _points
+        from tests.unit.modules.retrieval.test_narrow_access_fallback import (
+            _Access,
+            _FakeStore,
+            _graph,
+            _service,
+        )
+
+        readable = {f"r{i}" for i in range(5)}
+        service = _service(_FakeStore(_points(5, 0)), _graph(_Access(readable, readable)))
+        service.collection_registry.resolve_for_query = AsyncMock(side_effect=EmbedderLabelMissingError("records"))
+        response = await service.search_with_filters(["q"], "alice", ORG, limit=5)
+        assert response["status_code"] == 503 and response["message"] == EMBEDDER_LABEL_MISSING_MESSAGE
+        assert "reindex" in response["message"] and "python" not in response["message"]
+        (call,) = [c for c in service.logger.log.call_args_list if c.args[1] == "search.embedder_label_missing"]
+        assert call.kwargs["extra"]["repair_command"] == REPAIR_COMMAND
+
+    def test_the_gateway_repeats_the_sentence_word_for_word(self) -> None:
+        from app.modules.retrieval.retrieval_service import (
+            EMBEDDER_LABEL_MISSING_MESSAGE,
+        )
+
+        gateway = Path(__file__).resolve().parents[6] / "backend/nodejs/apps/src/libs/errors/reader-friendly.ts"
+        if not gateway.exists():
+            pytest.skip("the Node sources are not in this checkout")
+        assert EMBEDDER_LABEL_MISSING_MESSAGE in gateway.read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize(
+        ("refusal", "reason"),
+        [
+            (EmbedderLabelMissingError("records"), user_errors.INDEX_MODEL_LABEL_MISSING),
+            (EmbedderMismatchError("records"), user_errors.INDEX_BUILT_WITH_ANOTHER_MODEL),
+        ],
+        ids=["label missing", "another model"],
+    )
+    def test_a_refused_write_gives_the_record_its_reason(self, refusal, reason) -> None:
+        try:
+            try:
+                raise refusal
+            except EmbedderMismatchError as e:
+                raise IndexingError("Failed to get embedding model instance") from e
+        except IndexingError as wrapped:
+            assert user_errors.to_user_reason(wrapped) == reason
+
+
+# ---------------------------------------------------------------------------
+# The repair command
+# ---------------------------------------------------------------------------
+
+
+async def _repair(registry, *, model: str | None = None, force: bool = False, configured: str = M3, dim: int = DIM):  # noqa: ANN202
+    out = io.StringIO()
+    code = await repair(
+        registry, Configured(_Embedder(configured, dim), "default", configured, False), [ORG],
+        collection="records" if model else None, model=model, force=force, sparse=False,
+        logger=logging.getLogger("tests.manifest_heal"), out=out,
+    )
+    return code, out.getvalue()
+
+
+class TestRepairCommand:
+    @pytest.fixture(autouse=True)
+    def _logs(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.INFO, logger="tests.manifest_heal")
+
+    async def test_it_shows_every_source_and_writes_nothing(self) -> None:
+        config = _make_config_service()
+        await config.set_config(MANIFEST_CONFIG_KEY, {"records": asdict(ManagedCollection("records", "records", DIM, "single", M3))})
+        await config.set_config(EPOCH_POINTER, {"token": "t0"})
+        registry = await _registry([_point(i, M3) for i in range(100)], config=config)
+
+        code, shown = await _repair(registry)
+
+        assert code == 0 and await _stored_model(registry) is None
+        assert f"older whole-map:    {M3}" in shown and "epoch bound to:     no model" in shown
+        assert "probe (configured): pass, 32 points" in shown and f"embedKey {M3}: 0 of 0" in shown
+
+    async def test_apply_writes_on_a_pass(self, caplog) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        code, shown = await _repair(registry, model="bge-m3")
+        assert code == 0 and await _stored_model(registry) == M3 and "written" in shown
+        assert _line(caplog, "vector.manifest_repair.applied")["forced"] is False
+
+    @pytest.mark.parametrize("model", [LARGE, M3], ids=["another model than configured", "probe fails"])
+    async def test_apply_refuses_without_a_pass_for_the_configured_model(self, caplog, model) -> None:
+        registry = await _registry([_point(i, LARGE) for i in range(100)])
+        code, _ = await _repair(registry, model=model)
+        assert code == 1 and await _stored_model(registry) is None
+        assert _line(caplog, "vector.manifest_repair.refused")["reason"] in {"model_not_configured", "probe_not_passed"}
+
+    async def test_apply_refuses_when_the_epoch_binds_another_model(self, caplog) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        await registry.manifest_store.config_service.set_config(EPOCH_POINTER, {"token": "r1", "model": LARGE})
+        code, _ = await _repair(registry, model=M3)
+        assert code == 1 and await _stored_model(registry) is None
+        assert _line(caplog, "vector.manifest_repair.refused")["reason"] == "epoch_binds_another_model"
+
+    async def test_force_writes_without_a_pass_and_says_so(self, caplog) -> None:
+        registry = await _registry([_point(i, LARGE) for i in range(100)])
+        code, shown = await _repair(registry, model=M3, force=True)
+        assert code == 0 and await _stored_model(registry) == M3 and "(forced)" in shown
+        line = [r for r in caplog.records if r.getMessage() == "vector.manifest_repair.applied"]
+        assert line[0].levelno == logging.WARNING and log_record_fields(line[0])["forced"] is True
+
+    async def test_force_still_refuses_another_dimension(self, caplog) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        code, _ = await _repair(registry, model=M3, force=True, dim=32)
+        assert code == 1 and await _stored_model(registry) is None
+        assert _line(caplog, "vector.manifest_repair.refused")["reason"] == "dimension_differs"
