@@ -84,7 +84,9 @@ The switch to scoped reads is where trust starts:
   off, and the next start with `scopes` moves the generation again. So change `ACL_FILTER_MODE` for every Python service in one
   rollout. A pod that still has the old value and restarts during the rollout costs one more move, and every connector is
   re-passed again. A move never makes an older stamp trusted: a stamp is trusted only at the current generation. The lines
-  `scope_generation.serving_off_recorded` and `scope_generation.serving_cycle_created` show why the connectors re-passed.
+  `scope_generation.serving_off_recorded` and `scope_generation.serving_cycle_created` show why the connectors re-passed. The
+  maintenance commands (`app.scripts.scope_projection`, `app.scripts.record_index_backfill`) are not starts: whatever their own
+  `ACL_FILTER_MODE`, they record nothing about the default and use the generation the services made.
 
 Before you turn on scoped reads:
 

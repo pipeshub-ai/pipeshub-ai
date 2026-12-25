@@ -191,7 +191,7 @@ export function PermissionFilterSetting({ instance }: { instance: ConnectorInsta
         {filter.blockers.map((code) => (
           <Text size="1" key={code} style={{ color: 'var(--gray-11)' }}>{k(`filter.blocker.${code}`)}</Text>
         ))}
-        {(saved === 'scopes' || (!blocked && filter.mode === 'scopes' && filter.effective === 'legacy')) && (
+        {filter.effective !== 'scopes' && (saved === 'scopes' || (!blocked && filter.mode === 'scopes')) && (
           <Text size="1" role={saved === 'scopes' ? 'status' : undefined} style={{ color: 'var(--gray-11)' }}>
             {k('filter.waiting', { connector: instance.name })}
           </Text>
