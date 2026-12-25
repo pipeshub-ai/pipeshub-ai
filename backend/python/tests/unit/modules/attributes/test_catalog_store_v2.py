@@ -222,8 +222,10 @@ def test_a_save_writes_no_v1_page_and_leaves_the_seal() -> None:
     config = _Config()
     config.values[f"{CATALOG_ROOT}/org/jira-1/00000"] = definitions_to_rows(_defs("jira-1", 9))
     asyncio.run(_store(config).save_scope("org", "jira-1", _defs("jira-1", 2)))
-    assert {k: v for k, v in config.values.items() if k.startswith(f"{CATALOG_ROOT}/")} == {
-        f"{CATALOG_ROOT}/org/jira-1/{cs.V1_SEAL}": cs.V1_SEAL_VALUE}
+    v1 = {k: v for k, v in config.values.items() if k.startswith(f"{CATALOG_ROOT}/")}
+    seal = v1.pop(f"{CATALOG_ROOT}/org/jira-1/{cs.V1_SEAL}")
+    assert v1 == {}
+    assert seal["v"] == cs.V1_SEAL_VERSION and seal["seal"] == config.values[f"{cs.V2_ROOT}/org/jira-1/pointer"]["v1_sealed"]
 
 
 def test_an_unreadable_definition_or_a_failed_read_raises_never_reads_empty() -> None:

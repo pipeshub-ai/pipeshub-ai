@@ -107,7 +107,7 @@ async def test_a_warm_describe_cache_sees_a_rollback_within_its_ttl(
     now[0] += catalog_module.CATALOG_CACHE_SECONDS
     assert await lookup.describe_attributes(config, "org", [SCOPE], ["story points"], {}) == [lookup.LOOKUP_UNAVAILABLE]
 
-async def test_a_pointer_with_a_leftover_closing_list_reads_and_one_with_a_malformed_seal_flag_does_not(
+async def test_a_pointer_with_a_leftover_closing_list_reads_and_one_with_a_foreign_seal_token_does_not(
     config: ConfigurationService,
 ) -> None:
     store = GenerationalCatalogStore(config)
@@ -127,7 +127,7 @@ async def test_a_pointer_with_a_leftover_closing_list_reads_and_one_with_a_malfo
 
     pointer = await config.get_config(pointer_key("org"), use_cache=False)
     assert await config.compare_and_set_config(pointer_key("org"), pointer, {**pointer, "v1_sealed": "yes"})
-    with pytest.raises(CatalogUnreadable):
+    with pytest.raises(CatalogRolledBack):
         await GenerationalCatalogStore(config).load_scope("org", SCOPE)
 
 

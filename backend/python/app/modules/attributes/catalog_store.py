@@ -21,16 +21,20 @@ documents may still carry for it.
 
 v1 (``V1_ROOT``, pages rewritten in place) is read only for a scope with no pointer, and never written. No release tag
 holds code that reads it (it first exists in ``V1_FIRST_COMMIT``), but an untagged main build from before the seal may
-still run against the store (docs/record-index.md, "Rollback"). After a save publishes, it deletes the v1 pages it read before its swap (each only if
-unchanged since) and leaves one key, the seal ``<V1_ROOT>/<org>/<scope>/v2`` = ``{"v": 2}``, then marks the pointer
-``v1_sealed``. A v1-only build reads the seal as no definitions, and its own save of the scope deletes it, since it
-deletes every key of the directory that is not one of its pages. So a sealed pointer over a directory that is not
-exactly the seal means a v1-only build wrote the scope after v2 did: the scope is read as ``CatalogRolledBack`` (never
-as the stale generation, which may hold a field the v1 build closed), and the next save logs
-``attribute_catalog.v1_write_after_v2``, publishes even when its definitions did not change, raises every key's
+still run against the store (docs/record-index.md, "Rollback"). After a save publishes, it deletes the v1 pages it
+read before its swap (each only if unchanged since) and leaves one key, the seal ``<V1_ROOT>/<org>/<scope>/v2`` =
+``{"v": 2, "seal": <token>}``, with a random token made for each create call. It then reads the seal back and marks the
+pointer ``v1_sealed`` with the token it read (its create is a no-op when another sealer's seal is there). A v1-only
+build reads the seal as no definitions, and its own save of the scope deletes it, since it deletes every key of the
+directory that is not one of its pages. So a sealed pointer over a directory that is not exactly the seal, or over a
+seal whose token is not the pointer's, means a v1-only build wrote the scope after v2 marked it: a sealer that paused
+before its create can put a seal back after a v1 save deleted it, but never the marked token. The scope is then read
+as ``CatalogRolledBack`` (never as the stale generation, which may hold a field the v1 build closed), and the next save
+logs ``attribute_catalog.v1_write_after_v2``, publishes even when its definitions did not change, raises every key's
 epoch above any the old generation had (documents may carry shapes no generation recorded) and seals again. A v1 page
-written after that save read the directory stays, and the save after it finds it. Detection is one directory listing,
-the same on every store. A pointer an older build left with a ``closing`` list is still read; the next swap drops it.
+written after that save read the directory stays, and the save after it finds it. Detection is one directory listing
+and one uncached read of the seal per sealed scope, the same on every store; a seal that cannot be read is
+``CatalogUnreadable``. A pointer an older build left with a ``closing`` list is still read; the next swap drops it.
 
 Deleting is safe because of the pointer's compare-and-set, not because of clocks. Before its first delete, ``collect``
 swaps the pointer it read to the same pointer with ``fence`` one higher, and deletes only if that swap wins. A save that
@@ -83,9 +87,10 @@ V2_ROOT = "/services/attributeCatalog/v2"
 V1_FIRST_COMMIT = "c2c731c50c"
 #: The last commit that changed how v1 pages are written; every build from it up to the seal writes them the same way.
 V1_LAST_WRITER = "812fa1e006"
-#: The key, in a scope's v1 directory, that seals it, and its value: a v1-only reader parses it as no definitions.
+#: The key, in a scope's v1 directory, that seals it. Its value is ``{"v": V1_SEAL_VERSION, "seal": <token>}`` with a
+#: token made per create call: a mapping, which a v1-only reader parses as no definitions.
 V1_SEAL = "v2"
-V1_SEAL_VALUE: dict[str, int] = {"v": 2}
+V1_SEAL_VERSION = 2
 #: Parsed definitions take about twice their JSON size in memory (measured 1.9x); the cache counts that.
 _PARSED_FACTOR = 2
 #: Seconds a generation outlives the pointer moving away from it, and an unpointed one its creation.
@@ -102,8 +107,10 @@ _GENERATIONS = "g"
 _EPOCH = "_epoch"
 #: Pointer field an older build wrote while a save was in flight; still read, never written.
 _CLOSING = "closing"
-#: Pointer field: the scope's v1 directory was sealed; anything found beside the seal since is a v1-only build's write.
+#: Pointer field: the token of the seal the scope's v1 directory held when it was marked. Anything beside that seal
+#: since, or another seal in its place, is a v1-only build's write.
 _V1_SEALED = "v1_sealed"
+_SEAL_TOKEN = "seal"
 #: Pointer field ``collect`` raises with a compare-and-set before it deletes, so every save that read the pointer
 #: before then loses its swap.
 _FENCE = "fence"
@@ -119,6 +126,11 @@ class CatalogRolledBack(CatalogUnreadable):
 
 class CatalogWriteConflict(RuntimeError):
     """Other writers kept winning the pointer swap."""
+
+
+def _seal_token(value: object) -> str | None:
+    token = value.get(_SEAL_TOKEN) if isinstance(value, dict) else None
+    return token if isinstance(token, str) and token else None
 
 
 def _slug(scope: str) -> str:
@@ -213,11 +225,34 @@ class GenerationalCatalogStore:
     def _v1_dir(org_id: str, scope: str) -> str:
         return f"{V1_ROOT}/{org_id}/{_slug(scope)}/"
 
-    async def _check_v1_sealed(self, org_id: str, scope: str) -> None:
-        """Raise ``CatalogRolledBack`` when the sealed v1 directory holds anything but the seal."""
+    async def _read_seal(self, org_id: str, scope: str) -> object:
+        """The seal's value, read uncached. A read that fails is ``CatalogUnreadable``: never a clean scope, and never
+        taken for a rollback."""
+        try:
+            return await self._config.get_config(self._v1_dir(org_id, scope) + V1_SEAL, use_cache=False,
+                                                 raise_on_error=True, keep_in_cache=False)
+        except Exception as exc:
+            raise CatalogUnreadable(f"the v1 seal of catalog scope {scope} could not be read") from exc
+
+    async def _rolled_back(self, org_id: str, scope: str, pointer: dict[str, Any],
+                           listed: set[str] | None = None) -> bool:
+        """For a sealed pointer: a v1-only build wrote the scope since it was marked. The directory must be exactly the
+        seal, and the seal must carry the token the pointer was marked with: a seal a v1 save deleted can be put back
+        by a sealer that paused before its create, but only with another token. A mark this build cannot read (the
+        boolean an earlier build wrote, or a seal with no token) counts as rolled back, so the next save heals it."""
+        token = pointer.get(_V1_SEALED)
+        if not isinstance(token, str) or not token:
+            return True
         directory = self._v1_dir(org_id, scope)
-        if set(await self._config.list_keys_in_directory(directory)) != {directory + V1_SEAL}:
-            raise CatalogRolledBack(f"catalog scope {scope} was written by a v1-only build after v2 sealed it")
+        if listed is None:
+            listed_keys, seal = await asyncio.gather(self._config.list_keys_in_directory(directory),
+                                                     self._read_seal(org_id, scope))
+            listed = set(listed_keys)
+        elif listed == {directory + V1_SEAL}:
+            seal = await self._read_seal(org_id, scope)
+        else:
+            return True
+        return listed != {directory + V1_SEAL} or _seal_token(seal) != token
 
     async def _pointer(self, org_id: str, scope: str) -> dict[str, Any] | None:
         raw = await self._config.get_config(self._scope_dir(org_id, scope) + _POINTER, use_cache=False,
@@ -231,8 +266,6 @@ class GenerationalCatalogStore:
             raise CatalogUnreadable(f"catalog pointer of scope {scope} is malformed")
         fence = raw.get(_FENCE, 0)
         if not isinstance(fence, int) or isinstance(fence, bool):
-            raise CatalogUnreadable(f"catalog pointer of scope {scope} is malformed")
-        if not isinstance(raw.get(_V1_SEALED, False), bool):
             raise CatalogUnreadable(f"catalog pointer of scope {scope} is malformed")
         return raw
 
@@ -266,8 +299,8 @@ class GenerationalCatalogStore:
             pointer = await self._pointer(org_id, scope)
             if pointer is None:
                 return ()
-            if pointer.get(_V1_SEALED):
-                await self._check_v1_sealed(org_id, scope)
+            if _V1_SEALED in pointer and await self._rolled_back(org_id, scope, pointer):
+                raise CatalogRolledBack(f"catalog scope {scope} was written by a v1-only build after v2 sealed it")
             loaded = await self._read_generation(org_id, scope, pointer)
             if loaded is not None:
                 return loaded
@@ -336,10 +369,10 @@ class GenerationalCatalogStore:
         for attempt in range(MAX_CAS_RETRIES):
             pointer = await self._pointer(org_id, scope)
             listed = set(await self._config.list_keys_in_directory(self._v1_dir(org_id, scope)))
-            clean = listed == {seal}
-            rolled_back = pointer is not None and bool(pointer.get(_V1_SEALED)) and not clean
+            sealed = pointer is not None and _V1_SEALED in pointer
+            rolled_back = sealed and await self._rolled_back(org_id, scope, pointer, listed)
             if pointer is not None and pointer.get("digest") == digest and not rolled_back:
-                if pointer.get(_V1_SEALED):
+                if sealed:
                     # Writes nothing unless a generation is past its grace: a settled scope's syncs are its only
                     # collection trigger.
                     await self.collect(org_id, scope)
@@ -384,8 +417,9 @@ class GenerationalCatalogStore:
                 new_pointer["epoch_floor"] = floor
             if pointer is not None and _FENCE in pointer:
                 new_pointer[_FENCE] = pointer[_FENCE]
-            if clean:
-                new_pointer[_V1_SEALED] = True
+            if sealed and not rolled_back:
+                # Checked clean on this attempt: the swap carries the pointer's mark, and the seal stays as it is.
+                new_pointer[_V1_SEALED] = pointer[_V1_SEALED]
             if await self._config.compare_and_set_config(directory + _POINTER, copy.deepcopy(pointer), new_pointer):
                 # target_org_id, not org_id: syncs and backfills save outside a bound org, where org_id is dropped.
                 log_event(logger, "attribute_catalog.saved", level=logging.DEBUG, target_org_id=org_id, scope=scope,
@@ -395,7 +429,7 @@ class GenerationalCatalogStore:
             await asyncio.sleep(0)
         else:
             raise CatalogWriteConflict(f"catalog scope {scope} of org {org_id}: pointer kept changing")
-        if not clean:
+        if _V1_SEALED not in new_pointer:
             await self._seal_v1(org_id, scope, new_pointer, v1_read)
         await self.collect(org_id, scope)
 
@@ -429,18 +463,19 @@ class GenerationalCatalogStore:
                 # Written since it was read: a v1-only build saved the scope during this save. It stays, and the next
                 # read or save finds it beside the seal.
                 continue
-        await self._config.create_config_if_absent(self._v1_dir(org_id, scope) + V1_SEAL, V1_SEAL_VALUE,
-                                                   keep_in_cache=False)
+        token = await self._put_seal(org_id, scope)
         current = published
         for _ in range(MAX_CAS_RETRIES):
             marked = {k: v for k, v in copy.deepcopy(current).items() if k != _CLOSING}
-            marked[_V1_SEALED] = True
+            marked[_V1_SEALED] = token
             if await self._config.compare_and_set_config(self._scope_dir(org_id, scope) + _POINTER,
                                                          copy.deepcopy(current), marked):
                 return
             current = await self._pointer(org_id, scope)
-            if current is None or current.get(_V1_SEALED):
+            if current is None or _V1_SEALED in current:
                 # The scope is gone, or its pointer is marked (by this generation's other sealer or a later save).
+                # Never re-marked from here: a mark that differs from the seal this read is how a v1 save after that
+                # mark is seen.
                 return
             if current["gen"] != published["gen"]:
                 # A later save published and has not marked yet, and may never (it can die first). This save's
@@ -449,6 +484,26 @@ class GenerationalCatalogStore:
             # Only a collect's fence moved: the generation is still current, and left unmarked its reads would not
             # check the v1 directory, so a v1-only write would go unseen.
         raise CatalogWriteConflict(f"catalog scope {scope} of org {org_id}: the seal could not be marked")
+
+    async def _put_seal(self, org_id: str, scope: str) -> str:
+        """Create the seal with a token of this call, then read back what the directory holds and return its token:
+        the create is a no-op when another sealer's seal is there, and that one is adopted. A seal with no token (an
+        earlier build's) is replaced. Raises ``CatalogWriteConflict`` when no tokened seal stays to be read."""
+        key = self._v1_dir(org_id, scope) + V1_SEAL
+        for _ in range(MAX_CAS_RETRIES):
+            await self._config.create_config_if_absent(
+                key, {"v": V1_SEAL_VERSION, _SEAL_TOKEN: secrets.token_hex(8)}, keep_in_cache=False)
+            snapshot = await self._config.read_config_for_update(key)
+            token = _seal_token(snapshot.value)
+            if token is not None:
+                return token
+            if snapshot.value is not None:
+                try:
+                    await self._config.delete_config_if_unchanged(key, snapshot)
+                except ConfigConflict:
+                    continue
+            # Gone since the create (a v1-only save deleted it) or just replaced: create again, with a new token.
+        raise CatalogWriteConflict(f"catalog scope {scope} of org {org_id}: the seal could not be put")
 
     @staticmethod
     def _admitted(org_id: str, scope: str, definitions: Sequence[AttributeDefinition]) -> list[AttributeDefinition]:

@@ -181,7 +181,8 @@ def test_the_fence_survives_a_save_and_the_seal_mark() -> None:
     config.values[pointer_key] = {k: v for k, v in config.values[pointer_key].items() if k != "v1_sealed"} | {"fence": 7}
     config.values.pop(f"{CATALOG_ROOT}/org/j-1/v2")
     asyncio.run(store.save_scope("org", "j-1", [_d("x", row_only=True), _d("y")]))
-    assert config.values[pointer_key]["fence"] == 7 and config.values[pointer_key]["v1_sealed"] is True
+    assert config.values[pointer_key]["fence"] == 7
+    assert config.values[pointer_key]["v1_sealed"] == config.values[f"{CATALOG_ROOT}/org/j-1/v2"]["seal"]
 
 
 def test_collect_deletes_nothing_when_the_scope_has_no_pointer() -> None:

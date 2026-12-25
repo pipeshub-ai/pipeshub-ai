@@ -122,7 +122,8 @@ it stays a few kilobytes whatever the key count or churn. A key new to the scope
 comes back is always bumped. A key over `MAX_KEY_CHARS` is left out of
 the save and counted (`attribute_catalog.keys_refused`); the rest of the scope is saved. A scope with no v2 pointer is
 read from v1, and its first save compares epochs with the v1 pages. After its swap a save deletes the v1 pages it read
-(each only if unchanged since, `delete_config_if_unchanged`), writes the seal and marks the pointer `v1_sealed`. A mark
+(each only if unchanged since, `delete_config_if_unchanged`), writes the seal with a token of its own, reads it back and
+marks the pointer `v1_sealed` with the token it read (see [Rollback](#rollback)). A mark
 that a `collect` fence beat is tried again on the fenced pointer while the generation is still current. A save that
 cannot mark raises `CatalogWriteConflict`, and so does one whose generation a later save replaced before that save
 marked it (the later writer may have died; this save's snapshots do not cover its generation). A save that returned left
@@ -248,28 +249,41 @@ included, runs a build with the seal and syncs every connector that registers at
 
 What happens if a build from the window runs anyway (`app/modules/attributes/catalog_store.py`):
 
-- Each v2 save leaves one key in the scope's v1 directory, the seal `<scope>/v2` = `{"v": 2}`, and marks the pointer
-  `v1_sealed`. A v1-only build reads the seal as no definitions, so it sees an empty scope until its own sync rewrites v1:
-  closed, never stale.
+- Each v2 save leaves one key in the scope's v1 directory, the seal `<scope>/v2` = `{"v": 2, "seal": "<token>"}`
+  (`V1_SEAL`, `V1_SEAL_VERSION`), with a random token (`secrets.token_hex(8)`) made for each create call and never reused.
+  The sealer then reads the seal back and marks the pointer's `v1_sealed` with the token it read, never one it did not
+  read: its create is a no-op when another sealer's seal is already there, and that seal is adopted. A save that
+  publishes over a sealed scope it found clean carries the pointer's token. A v1-only build reads the seal as no
+  definitions (it is a mapping, not a list of rows), so it sees an empty scope until its own sync rewrites v1: closed,
+  never stale.
 - Its own save of the scope deletes the seal (it deletes every key that is not one of its pages, even when nothing
-  changed). A sealed pointer over a directory that is not exactly the seal is detected with one directory listing on every
-  read: `load_scope` raises `CatalogRolledBack` (a `CatalogUnreadable`), and `describe` answers `LOOKUP_UNAVAILABLE` for
-  the org, never "no such attribute", until that connector's next save. The stale generation is not served: a field the
-  older build's sync narrowed would reopen. `describe` reads through a per-process cache of the org's catalog
-  (`CatalogCache`, `CATALOG_CACHE_SECONDS`, 60 s): a process that loaded the catalog before the v1 write answers from
-  it until the entry expires, as it does after any catalog change, and then answers `LOOKUP_UNAVAILABLE`. Only field
-  metadata is stale in that window, never values or access.
+  changed). A scope is read as rolled back when its pointer is sealed and either the directory is not exactly the seal
+  or the seal's token is not the pointer's. The token closes a race the listing alone missed: a sealer that paused
+  before its create can put a seal back after a v1-only save deleted the marked one, but only with another token. On
+  every read of a sealed scope this costs one directory listing and one uncached read of the seal, beside the pointer
+  read, the same on every store; a seal that cannot be read raises `CatalogUnreadable`, never read as clean. A
+  `v1_sealed` that is not a string (`true`, which an earlier build of this change wrote) or a seal with no token reads as
+  rolled back, never as a malformed pointer, so the next save heals it. On detection `load_scope` raises
+  `CatalogRolledBack` (a `CatalogUnreadable`), and `describe` answers `LOOKUP_UNAVAILABLE` for the org, never "no such
+  attribute", until that connector's next save. The stale generation is not served: a field the older build's sync
+  narrowed would reopen. `describe` reads through a per-process cache of the org's catalog (`CatalogCache`,
+  `CATALOG_CACHE_SECONDS`, 60 s): a process that loaded the catalog before the v1 write answers from it until the entry
+  expires, as it does after any catalog change, and then answers `LOOKUP_UNAVAILABLE`. That bound holds only for the
+  names-and-types lookup `describe` prints (label, type and key, never values or access); a read that gates values on a
+  definition reads through `load_scope` or `load_scopes`, which check the seal on every call, so it sees a rollback in
+  the same question.
 - The next v2 save logs `attribute_catalog.v1_write_after_v2` (WARNING; `target_org_id`, `scope`, `pages`), publishes a
   new generation even when its definitions did not change, sets every key's epoch one above the highest epoch and floor
   of the old generation (documents may carry shapes no generation recorded), deletes only the v1 pages it read before
-  its swap, each only if unchanged, and puts the seal back. A page written after it read the directory stays, and the
-  read or save after it finds it.
+  its swap, each only if unchanged, and puts the seal back: a seal still there is adopted and its token marked, one with
+  no token is replaced. A page written after it read the directory stays, and the read or save after it finds it.
 - A crash between the swap and the seal leaves the pointer unsealed and the scope readable; the next save seals it. A
   pointer with v1 pages and no seal (what a build from `V1_LAST_WRITER` on leaves) is not a rollback: the next save,
   changed or not, seals it.
 
 Known limits: the seal sees definition writes, not the document writes of an older pod in a mixed fleet; a sealed scope
-whose connector never syncs again stays unavailable until it is synced or removed.
+whose connector never syncs again stays unavailable until it is synced or removed; a v1-only save of an empty scope that
+lands before the pointer is first marked leaves no page and no trace, so nothing detects it.
 
 ## Guarantees and their tests
 

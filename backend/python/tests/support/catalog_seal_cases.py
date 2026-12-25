@@ -19,9 +19,9 @@ from app.modules.attributes import catalog_store as cs
 from app.modules.attributes.catalog_store import (
     V1_ROOT,
     V1_SEAL,
-    V1_SEAL_VALUE,
     V2_ROOT,
     CatalogRolledBack,
+    CatalogUnreadable,
     GenerationalCatalogStore,
 )
 from app.modules.attributes.definition import (
@@ -41,10 +41,12 @@ _WRITES = frozenset({"set_config", "create_config_if_absent", "compare_and_set_c
 
 
 class Hooked:
-    """A configuration service whose calls pass through, counting writes, with a hook before a chosen call."""
+    """A configuration service whose calls pass through, recording every call and counting writes, with a hook before
+    a chosen call."""
 
     def __init__(self, inner: Any) -> None:  # noqa: ANN401
         self._inner = inner
+        self.calls: list[tuple[str, str]] = []
         self.writes: list[tuple[str, str]] = []
         self.before: dict[str, Callable[[str], Awaitable[None]]] = {}
 
@@ -57,6 +59,7 @@ class Hooked:
             hook = self.before.get(name)
             if hook is not None:
                 await hook(key)
+            self.calls.append((name, key))
             if name in _WRITES:
                 self.writes.append((name, key))
             return await method(key, *args, **kwargs)
@@ -107,10 +110,24 @@ async def v1_keys(config: Any, org: str) -> set[str]:  # noqa: ANN401
     return set(await config.list_keys_in_directory(v1_dir(org)))
 
 
-async def assert_sealed(config: Any, org: str) -> None:  # noqa: ANN401
-    assert await v1_keys(config, org) == {v1_dir(org) + V1_SEAL}, "the v1 directory is not exactly the seal"
-    assert await config.get_config(v1_dir(org) + V1_SEAL, use_cache=False) == V1_SEAL_VALUE
-    assert (await config.get_config(pointer_key(org), use_cache=False)).get("v1_sealed") is True
+def seal_key(org: str) -> str:
+    return v1_dir(org) + V1_SEAL
+
+
+async def seal_token(config: Any, org: str) -> object:  # noqa: ANN401
+    value = await config.get_config(seal_key(org), use_cache=False)
+    return value.get("seal") if isinstance(value, dict) else None
+
+
+async def assert_sealed(config: Any, org: str) -> str:  # noqa: ANN401
+    """The directory is exactly the seal, and the pointer is marked with the seal's token; returns the token."""
+    assert await v1_keys(config, org) == {seal_key(org)}, "the v1 directory is not exactly the seal"
+    value = await config.get_config(seal_key(org), use_cache=False)
+    assert isinstance(value, dict) and value.get("v") == 2 and set(value) == {"v", "seal"}, value
+    token = value["seal"]
+    assert isinstance(token, str) and len(token) == 16, value
+    assert (await config.get_config(pointer_key(org), use_cache=False)).get("v1_sealed") == token
+    return token
 
 
 async def epochs(config: Any, org: str) -> dict[str, int]:  # noqa: ANN401
@@ -169,8 +186,13 @@ async def no_save_writes_a_v1_page(config: Any, org: str) -> None:  # noqa: ANN4
 
 
 async def a_sealed_scope_reads_as_no_definitions_in_v1(config: Any, org: str) -> None:  # noqa: ANN401
+    """The token seal is a mapping, never a list of rows: the frozen build reads it as no definitions, and its save of
+    the scope deletes it."""
     await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b"))
+    await assert_sealed(config, org)
     assert await v1_build(config).load(org) == []
+    await v1_build(config).save_scope(org, SCOPE, [])
+    assert await v1_keys(config, org) == set()
 
 
 async def a_v1_save_after_v2_makes_the_scope_unreadable(config: Any, org: str, how: str) -> None:  # noqa: ANN401
@@ -379,6 +401,168 @@ async def an_unsealed_pointer_an_older_build_left_is_sealed_by_an_unchanged_save
     assert now["gen"] == pointer["gen"] and "closing" not in now
 
 
+
+async def _rolled_back_then_healed(config: Any, org: str, before: dict[str, int]) -> None:  # noqa: ANN401
+    """The scope reads as rolled back; the next save logs the v1 write, publishes with every key's epoch above
+    ``before``'s highest and seals again; then it reads."""
+    for read in (lambda s: s.load_scope(org, SCOPE), lambda s: s.load(org), lambda s: s.load_scopes(org, [SCOPE])):
+        with pytest.raises(CatalogRolledBack):
+            await read(GenerationalCatalogStore(config))
+    old_gen = (await config.get_config(pointer_key(org), use_cache=False))["gen"]
+    with captured() as records:
+        await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b"))
+    line = logged_line(records, logging.WARNING, "attribute_catalog.v1_write_after_v2")
+    assert line.__dict__.get("target_org_id") == org and line.__dict__.get("scope") == SCOPE
+    assert (await config.get_config(pointer_key(org), use_cache=False))["gen"] != old_gen
+    after = await epochs(config, org)
+    assert set(after) == set(before) and min(after.values()) > max(before.values()), (before, after)
+    await assert_sealed(config, org)
+
+
+async def a_stale_sealer_cannot_put_back_a_seal_a_v1_save_deleted(config: Any, org: str) -> None:  # noqa: ANN401
+    """Sealer A publishes and pauses before its seal's create. B, saving the same definitions, loses the swap, finds
+    the scope unsealed, seals and marks it. The frozen v1 build then saves the scope empty, which deletes the seal.
+    A resumes and creates a seal: the directory is again exactly one seal, but not the one the pointer's mark read,
+    so the v1 write is still seen."""
+    a = Hooked(config)
+    before: dict[str, int] = {}
+
+    async def b_seals_then_v1_empties_the_scope(key: str) -> None:
+        if key != seal_key(org):
+            return
+        a.before.pop("create_config_if_absent")
+        await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b"))
+        await assert_sealed(config, org)
+        before.update(await epochs(config, org))
+        await v1_build(config).save_scope(org, SCOPE, [])
+        assert await v1_keys(config, org) == set()
+
+    a.before["create_config_if_absent"] = b_seals_then_v1_empties_the_scope
+    await GenerationalCatalogStore(a).save_scope(org, SCOPE, defs("a", "b"))
+    assert before, "B never ran"
+    assert await v1_keys(config, org) == {seal_key(org)}, "A's late create did not put a seal back"
+    await _rolled_back_then_healed(config, org, before)
+
+
+async def a_v1_save_between_a_sealers_read_and_its_mark_is_detected(config: Any, org: str) -> None:  # noqa: ANN401
+    """The sealer read its seal back; before its mark lands, the frozen v1 build saves the scope empty. The mark still
+    lands, and the next read sees the v1 write."""
+    hooked = Hooked(config)
+    read: list[str] = []
+    before: dict[str, int] = {}
+
+    async def note_the_seal_read(key: str) -> None:
+        if key == seal_key(org):
+            read.append(key)
+
+    async def v1_saves_before_the_mark(key: str) -> None:
+        if key != pointer_key(org) or not read:
+            return
+        hooked.before.pop("compare_and_set_config")
+        before.update({d.key: d.key_epoch for d in await GenerationalCatalogStore(config).load_scope(org, SCOPE)})
+        await v1_build(config).save_scope(org, SCOPE, [])
+
+    hooked.before["get_config"] = note_the_seal_read
+    hooked.before["read_config_for_update"] = note_the_seal_read
+    hooked.before["compare_and_set_config"] = v1_saves_before_the_mark
+    await GenerationalCatalogStore(hooked).save_scope(org, SCOPE, defs("a", "b"))
+    assert before, "the sealer never read its seal back before its mark"
+    assert isinstance((await config.get_config(pointer_key(org), use_cache=False)).get("v1_sealed"), str)
+    await _rolled_back_then_healed(config, org, before)
+
+
+async def two_sealers_of_one_generation_mark_the_seal_the_directory_holds(config: Any, org: str) -> None:  # noqa: ANN401
+    """Two saves of the same definitions both seal one generation, the second running whole inside the first's create
+    or inside its read back. With no v1 write, the pointer ends marked with the seal the directory holds: no
+    detection, and the next unchanged save writes nothing."""
+    for name, at in (("before_create", "create_config_if_absent"), ("before_read_back", "read_config_for_update")):
+        scope_org = f"{org}-{name}"
+        a = Hooked(config)
+        ran: list[str] = []
+
+        async def b_seals(key: str, scope_org: str = scope_org, a: Hooked = a, at: str = at,
+                          ran: list[str] = ran) -> None:
+            if key != seal_key(scope_org):
+                return
+            a.before.pop(at)
+            await GenerationalCatalogStore(config).save_scope(scope_org, SCOPE, defs("a", "b"))
+            ran.append(await assert_sealed(config, scope_org))
+
+        a.before[at] = b_seals
+        with captured() as records:
+            await GenerationalCatalogStore(a).save_scope(scope_org, SCOPE, defs("a", "b"))
+        assert ran, f"B never ran ({name})"
+        assert await assert_sealed(config, scope_org) == ran[0], name
+        assert not [r for r in records if r.getMessage() == "attribute_catalog.v1_write_after_v2"], name
+        assert {d.key for d in await GenerationalCatalogStore(config).load_scope(scope_org, SCOPE)} == {
+            f"{SCOPE}/a", f"{SCOPE}/b"}
+        quiet = Hooked(config)
+        await GenerationalCatalogStore(quiet).save_scope(scope_org, SCOPE, defs("a", "b"))
+        assert quiet.writes == [], name
+
+
+async def a_seal_that_cannot_be_read_is_unreadable_never_clean(config: Any, org: str) -> None:  # noqa: ANN401
+    """A store failure on the seal is neither a clean scope nor a rollback: reads raise ``CatalogUnreadable`` and an
+    unchanged save raises before it writes."""
+    await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b"))
+    hooked = Hooked(config)
+
+    async def down(key: str) -> None:
+        if key == seal_key(org):
+            raise ConnectionError("store down")
+
+    hooked.before["get_config"] = down
+    hooked.before["read_config_for_update"] = down
+    for read in (lambda s: s.load_scope(org, SCOPE), lambda s: s.load(org), lambda s: s.load_scopes(org, [SCOPE]),
+                 lambda s: s.save_scope(org, SCOPE, defs("a", "b"))):
+        with pytest.raises(CatalogUnreadable) as raised:
+            await read(GenerationalCatalogStore(hooked))
+        assert not isinstance(raised.value, CatalogRolledBack)
+    assert hooked.writes == []
+    await assert_sealed(config, org)
+
+
+async def a_boolean_v1_sealed_reads_as_rolled_back_and_the_next_save_heals_it(config: Any, org: str) -> None:  # noqa: ANN401
+    """The shape an earlier build of the seal wrote: ``v1_sealed: true`` over a seal with no token. Never malformed
+    (that would also stop the save that heals it): read as rolled back, and the next save marks a token."""
+    await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b"))
+    before = await epochs(config, org)
+    pointer = await config.get_config(pointer_key(org), use_cache=False)
+    assert await config.compare_and_set_config(pointer_key(org), pointer, {**pointer, "v1_sealed": True})
+    await config.delete_config(seal_key(org))
+    assert await config.create_config_if_absent(seal_key(org), {"v": 2})
+    await _rolled_back_then_healed(config, org, before)
+
+    token = await assert_sealed(config, org)
+    assert await config.update_config(seal_key(org), lambda _current: {"v": 2})
+    with pytest.raises(CatalogRolledBack):
+        await GenerationalCatalogStore(config).load_scope(org, SCOPE)
+    await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b"))
+    assert await assert_sealed(config, org) != token
+
+
+async def detection_reads_one_listing_and_one_seal_per_sealed_scope(config: Any, org: str) -> None:  # noqa: ANN401
+    """Each read of a sealed scope lists its v1 directory once and reads its seal once; an unchanged save does the same
+    and writes nothing. An unsealed scope's reads do neither."""
+    await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b"))
+    for read in (lambda s: s.load_scope(org, SCOPE), lambda s: s.load(org), lambda s: s.load_scopes(org, [SCOPE]),
+                 lambda s: s.save_scope(org, SCOPE, defs("a", "b"))):
+        hooked = Hooked(config)
+        await read(GenerationalCatalogStore(hooked))
+        assert hooked.calls.count(("list_keys_in_directory", v1_dir(org))) == 1, hooked.calls
+        assert sum(1 for _name, key in hooked.calls if key == seal_key(org)) == 1, hooked.calls
+        assert hooked.writes == []
+
+    pointer = await config.get_config(pointer_key(org), use_cache=False)
+    unsealed = {k: v for k, v in pointer.items() if k != "v1_sealed"}
+    assert await config.compare_and_set_config(pointer_key(org), pointer, unsealed)
+    for read in (lambda s: s.load_scope(org, SCOPE), lambda s: s.load(org), lambda s: s.load_scopes(org, [SCOPE])):
+        hooked = Hooked(config)
+        await read(GenerationalCatalogStore(hooked))
+        assert ("list_keys_in_directory", v1_dir(org)) not in hooked.calls, hooked.calls
+        assert not [key for _name, key in hooked.calls if key == seal_key(org)], hooked.calls
+
+
 CASES: dict[str, Callable[..., Awaitable[None]]] = {
     "no_save_writes_a_v1_page": no_save_writes_a_v1_page,
     "a_sealed_scope_reads_as_no_definitions_in_v1": a_sealed_scope_reads_as_no_definitions_in_v1,
@@ -401,4 +585,13 @@ CASES: dict[str, Callable[..., Awaitable[None]]] = {
     "a_v1_scope_with_no_pointer_loads_and_its_first_save_seals_it":
         a_v1_scope_with_no_pointer_loads_and_its_first_save_seals_it,
     "an_unsealed_pointer_an_older_build_left_is_sealed": an_unsealed_pointer_an_older_build_left_is_sealed_by_an_unchanged_save,
+    "a_stale_sealer_cannot_put_back_a_seal_a_v1_save_deleted": a_stale_sealer_cannot_put_back_a_seal_a_v1_save_deleted,
+    "a_v1_save_between_a_sealers_read_and_its_mark_is_detected":
+        a_v1_save_between_a_sealers_read_and_its_mark_is_detected,
+    "two_sealers_of_one_generation_mark_the_seal_the_directory_holds":
+        two_sealers_of_one_generation_mark_the_seal_the_directory_holds,
+    "a_seal_that_cannot_be_read_is_unreadable_never_clean": a_seal_that_cannot_be_read_is_unreadable_never_clean,
+    "a_boolean_v1_sealed_reads_as_rolled_back_and_the_next_save_heals_it":
+        a_boolean_v1_sealed_reads_as_rolled_back_and_the_next_save_heals_it,
+    "detection_reads_one_listing_and_one_seal_per_sealed_scope": detection_reads_one_listing_and_one_seal_per_sealed_scope,
 }
