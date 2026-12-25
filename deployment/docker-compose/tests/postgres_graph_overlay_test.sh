@@ -2,7 +2,7 @@
 # docker-compose.postgres-graph.yml, after docker-compose.postgres-docstore.yml: documents and graph on PostgreSQL, Redis and Qdrant
 # kept. With every profile on, and with the profiles the installer derives for it, no MongoDB, Neo4j or ArangoDB service renders;
 # PostgreSQL, PgBouncer, the migration job, Redis, Qdrant and the app do; the app selects PostgreSQL for documents and graph and
-# keeps Redis and Qdrant (no VECTOR_DB_TYPE: the default, Qdrant). Renders only (docker compose config): nothing is started. Needs docker compose v2.24.4 or later.
+# keeps Redis and Qdrant (no VECTOR_DB_TYPE: the default, Qdrant). Renders only (docker compose config): nothing is started. Needs docker compose v2.29.1 or later.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DOCKER="${DOCKER:-docker}"
