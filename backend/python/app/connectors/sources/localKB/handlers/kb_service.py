@@ -2641,7 +2641,7 @@ class KnowledgeBaseService:
                 await notify_kb_records_changed(kb_id, scope_org=org_id)
             return {"success": True, "changedTeams": changed}
         except Exception as e:
-            self.logger.error(f"❌ Failed to set a team's level on project files: {str(e)}")
+            self.logger.error(f"Failed to set a team's level on project files: {str(e)}")
             return _failed(e, action_failed("share this knowledge base"))
 
     async def update_kb_permission(
