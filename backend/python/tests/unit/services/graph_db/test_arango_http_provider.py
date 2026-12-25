@@ -19960,7 +19960,7 @@ class TestMaterialiseBoundsItsTargetLookups:
 
         plan = next(q for q in queries if "LET wanted" in q)
         lookups = plan.split("FOR l IN linkRefs")[1:]
-        assert len(lookups) == 3
+        assert len(lookups) == 4        # the first target, the holder's own, the free sites and the first free one
         assert all("LIMIT" in lookup.split("RETURN", 1)[0] for lookup in lookups)
 
 

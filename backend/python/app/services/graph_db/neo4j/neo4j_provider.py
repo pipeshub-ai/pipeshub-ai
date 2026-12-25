@@ -196,6 +196,7 @@ from app.modules.named_entities.graph_ops import (
     named_entity_neo4j_indexes,
 )
 from app.modules.pipeline import parser_identity
+from app.modules.retrieval.record_types import family_type_sets
 from app.schema.node_schema_registry import (
     JSON_ENCODED_FIELDS,
     NODE_SCHEMA_REGISTRY,
@@ -234,6 +235,7 @@ from app.services.graph_db.common.org_scope import (
 from app.services.graph_db.common.record_query_fragments import (
     Dialect,
     fragments_for,
+    hierarchy_fragments_for,
     stamp_prefix,
 )
 from app.services.graph_db.common.record_query_rows import (
@@ -353,8 +355,11 @@ from app.services.graph_db.dated_scope import (
     rows_within,
     scope_for,
 )
-from app.services.graph_db.deletion_log import NEO4J_LABEL as _DELETION_LOG_LABEL
-from app.services.graph_db.deletion_log import SCOPE_CONNECTOR, SCOPE_ORG
+from app.services.graph_db.deletion_log import (
+    DELETION_LOG_NEO4J_LABEL,
+    SCOPE_CONNECTOR,
+    SCOPE_ORG,
+)
 from app.services.graph_db.entity_index_queries import (
     APP_STATUS_DELETING,
     ENTITY_INDEX_SOURCES,
@@ -960,7 +965,7 @@ def _cypher_log_deletion(v: str) -> str:
     if not attr_rev.ATTR_REV_WRITE:
         return ""
     return (f"FOREACH (_ IN CASE WHEN {v}:Record OR {v}:RecordGroup OR {v}:App THEN [1] ELSE [] END | "
-            f"CREATE (:{_DELETION_LOG_LABEL} {{orgId: coalesce({v}.orgId, head(COLLECT {{ MATCH (dlApp:App {{id: {v}.connectorId}}) RETURN dlApp.orgId }})), "
+            f"CREATE (:{DELETION_LOG_NEO4J_LABEL} {{orgId: coalesce({v}.orgId, head(COLLECT {{ MATCH (dlApp:App {{id: {v}.connectorId}}) RETURN dlApp.orgId }})), "
             f"scope: 'node', coll: CASE WHEN {v}:Record THEN 'records' WHEN {v}:RecordGroup THEN 'recordGroups' ELSE 'apps' END, "
             f"connectorId: CASE WHEN {v}:App THEN {v}.id ELSE {v}.connectorId END, nodeId: {v}.id, deletedAt: timestamp()}}))")
 
@@ -991,6 +996,7 @@ def _cypher_replace_keeping(v: str, label: str) -> str:
     if label != Neo4jLabel.RECORDS.value:
         return f"SET {v} = $node"
     kept = ", ".join(f"{f}: {v}.{f}" for f in attr_rev.RECORD_FIELDS_A_REPLACE_KEEPS)
+    # vocabulary: closed (the property names of attr_rev.RECORD_FIELDS_A_REPLACE_KEEPS, a module constant tuple)
     return f"WITH {v}, {{{kept}}} AS replaceKeeps\n            SET {v} = $node\n            SET {v} += replaceKeeps\n            WITH {v}"
 
 
@@ -2800,7 +2806,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         indexes.extend(_STAGE_STATE_INDEXES)
         indexes.extend(LINK_KEY_SCHEMA)
         # the change feed reads an org's deletion log rows by time
-        indexes.append(f"CREATE INDEX deletion_log_at IF NOT EXISTS FOR (n:{_DELETION_LOG_LABEL}) ON (n.orgId, n.deletedAt)")
+        indexes.append(f"CREATE INDEX deletion_log_at IF NOT EXISTS FOR (n:{DELETION_LOG_NEO4J_LABEL}) ON (n.orgId, n.deletedAt)")
         indexes.append(_KH_CHILDREN_ORDER_DDL)
         # the flagged (external-collaborator) app memberships: the reaper and the memberships a write without a transaction makes again
         indexes.append("CREATE INDEX user_app_external IF NOT EXISTS FOR ()-[r:USER_APP_RELATION]-() ON (r.isExternalUser)")
@@ -4012,7 +4018,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             REMOVE n.{_MATCH_LOCK}
             WITH n
             WHERE {" AND ".join(conditions)}
-            {_cypher_replace_keeping("n", label)}
+            {_cypher_replace_keeping("n", label)  # vocabulary: closed (SET text from constants: the fixed property names of attr_rev.RECORD_FIELDS_A_REPLACE_KEEPS for a Record, "n" for the variable)
+            }
             {_cypher_kh_node_state("n") if label in _KH_STATE_LABELS else ""}
             {_cypher_type_row_bump("n", collection)}
             RETURN n.id AS id
@@ -7008,6 +7015,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     def _quoted(name: str) -> str:
         return "`" + name.replace("`", "``") + "`"
 
+    @staticmethod
+    def _label_of_known_collection(collection: str) -> str:
+        """The label of a collection the store knows. The label goes into statement text (a label cannot be a parameter), so a
+        name outside ``COLLECTION_TO_LABEL`` is refused rather than turned into a label of its own."""
+        if collection not in COLLECTION_TO_LABEL:
+            raise ValueError(f"unknown collection: {collection!r}")
+        return COLLECTION_TO_LABEL[collection]
+
     def _edge_pattern(self, spec: EdgeSpec) -> str:
         """``(n)-[r:TYPE]->(m:Label)`` for one spec, seen from ``n``."""
         rel = f":{self._quoted(edge_collection_to_relationship(spec.collection))}" if spec.collection else ""
@@ -7170,10 +7185,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         in flight and holds off the next until the read ends."""
         if not keys:
             return []
+        label = self._label_of_known_collection(collection)
         rows = await self.client.execute_query(
             f"""
             UNWIND $keys AS k
-            MATCH (n:{self._quoted(collection_to_label(collection))} {{id: k}})
+            MATCH (n:{self._quoted(label)  # vocabulary: closed (a label of COLLECTION_TO_LABEL: _label_of_known_collection refuses any other collection)
+            } {{id: k}})
             SET n.{_MATCH_LOCK} = true
             REMOVE n.{_MATCH_LOCK}
             RETURN n {{.*}} AS n
@@ -7192,7 +7209,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         """See :meth:`IGraphDBProvider.compare_and_set_nodes`."""
         if not rows:
             return []
-        label = collection_to_label(collection)
+        label = self._label_of_known_collection(collection)
         rows_in = []
         for key, updates, expected in rows:
             if any(name in updates for name in STORE_SET_FIELDS):
@@ -7203,7 +7220,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         written = await self.client.execute_query(
             f"""
             UNWIND $rows AS row
-            MATCH (n:{self._quoted(label)} {{id: row.k}})
+            MATCH (n:{self._quoted(label)  # vocabulary: closed (a label of COLLECTION_TO_LABEL: _label_of_known_collection refuses any other collection)
+            } {{id: row.k}})
             SET n.{_MATCH_LOCK} = true
             REMOVE n.{_MATCH_LOCK}
             WITH n, row WHERE (row.e IS NULL AND n[$field] IS NULL) OR n[$field] = row.e
@@ -15706,7 +15724,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         ``elementId``. The range on ``deletedAt`` stays a plain ``>=`` so ``deletion_log_at`` still serves it."""
         rows = await self.client.execute_query(
             f"""
-            MATCH (d:{_DELETION_LOG_LABEL})
+            MATCH (d:{DELETION_LOG_NEO4J_LABEL})
             WHERE d.orgId = $org_id AND d.deletedAt >= $since
               AND ($after IS NULL OR d.deletedAt > $since OR elementId(d) > $after)
             RETURN d.orgId AS orgId, d.scope AS scope, d.coll AS coll, d.connectorId AS connectorId, d.nodeId AS nodeId,
@@ -15726,7 +15744,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         if not attr_rev.ATTR_REV_WRITE:
             return
         await self.client.execute_query(
-            f"CREATE (:{_DELETION_LOG_LABEL} {{orgId: $org_id, scope: $scope, coll: null, connectorId: $connector_id, "
+            f"CREATE (:{DELETION_LOG_NEO4J_LABEL} {{orgId: $org_id, scope: $scope, coll: null, connectorId: $connector_id, "
             "nodeId: null, deletedAt: timestamp()})",
             parameters={"org_id": org_id, "scope": scope, "connector_id": connector_id if scope == SCOPE_CONNECTOR else None},
             txn_id=transaction,
@@ -15736,7 +15754,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         """See :meth:`IGraphDBProvider.trim_deletion_log`: in the order ``read_deletion_log`` reads."""
         rows = await self.client.execute_query(
             f"""
-            MATCH (d:{_DELETION_LOG_LABEL})
+            MATCH (d:{DELETION_LOG_NEO4J_LABEL})
             WHERE d.orgId = $org_id AND d.deletedAt < $before
             WITH d ORDER BY d.deletedAt, elementId(d) LIMIT $limit
             DELETE d
@@ -15749,7 +15767,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     async def purge_deletion_log(self, org_id: str) -> int:
         """See :meth:`IGraphDBProvider.purge_deletion_log`."""
         rows = await self.client.execute_query(
-            f"MATCH (d:{_DELETION_LOG_LABEL}) WHERE d.orgId = $org_id DELETE d RETURN count(*) AS removed",
+            f"MATCH (d:{DELETION_LOG_NEO4J_LABEL}) WHERE d.orgId = $org_id DELETE d RETURN count(*) AS removed",
             parameters={"org_id": org_id},
         )
         return int(rows[0]["removed"]) if rows else 0
@@ -30585,6 +30603,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 f"EXISTS {{ MATCH (rec)-[pr:ENTITYRELATIONS]-(p:User|Person) WHERE p.id IN $people_{i}_ids "
                 f"AND pr.edgeType IN $people_{i}_edges AND p.orgId = $org_id }}"
             )
+        for i, edges in enumerate(pushed.get("role_missing", [])):
+            params[f"role_missing_{i}"] = list(edges)
+            where.append(fragments_for(Dialect.CYPHER).role_missing("rec", f"role_missing_{i}", "org_id"))
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             params[f"orgs_{i}"] = list(org_ids)
             # A record not classified yet lacks the MENTIONS edges classification
@@ -30801,16 +30822,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         WHERE p.orgId = $org_id AND r.relationshipType = '{WALK_RELATION}' AND {_WALK_CHILD_OK}
         RETURN p.id AS parent, c.id AS id, c.connectorId AS connectorId
         LIMIT $limit"""
-    _WALK_FIRST_LEVEL = f"""
-        UNWIND $frontier AS pid
-        MATCH (p:Record {{id: pid}}) WHERE p.orgId = $org_id
-        CALL {{
+
+    @staticmethod
+    def _walk_first_level(*, root_children: bool, direction: str) -> str:
+        """The first level: the root's PARENT_CHILD children (unless ``root_children`` is off) and the records one
+        link hop away in ``direction``. Built from fixed fragments; ``direction`` is checked against a closed set."""
+        children = (f"""
           WITH p
           MATCH (p)-[r:NODE_RELATION]->(c:Record) WHERE r.relationshipType = '{WALK_RELATION}'
           RETURN c
-          UNION
+          UNION""" if root_children else "")
+        hop = hierarchy_fragments_for(Dialect.CYPHER).walk_link_hop("p", "c", "lk", direction)
+        return f"""
+        UNWIND $frontier AS pid
+        MATCH (p:Record {{id: pid}}) WHERE p.orgId = $org_id
+        CALL {{{children}
           WITH p
-          MATCH (p)-[lk:RECORD_LINK]-(c:Record) WHERE lk.relationshipType IN $links
+          MATCH {hop} WHERE lk.relationshipType IN $links
           RETURN c
         }}
         WITH p, c WHERE {_WALK_CHILD_OK}
@@ -30825,6 +30853,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         whether a bound stopped it."""
         spec = pushed["walk"]
         roots = list(spec["ids"])
+        cap = min(cap, int(spec.get("max_nodes") or cap))
+        root_children = bool(spec.get("root_children", True))
         options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}
         budget = cap * WALK_EDGES_PER_NODE
         edges: list[WalkEdge] = []
@@ -30832,9 +30862,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         for level in range(walk_levels(pushed)):
             if not frontier or capped:
                 break
-            linked = level == 0 and bool(spec["link_relations"])
+            linked = level == 0 and (bool(spec["link_relations"]) or not root_children)
             rows = await self.client.execute_query(
-                self._WALK_FIRST_LEVEL if linked else self._WALK_LEVEL,
+                self._walk_first_level(root_children=root_children, direction=str(spec.get("link_direction") or "any"))
+                if linked else self._WALK_LEVEL,
                 parameters={"frontier": frontier, "org_id": org_id, "record_types": list(spec["record_types"]),
                             "links": list(spec["link_relations"]), "limit": budget - len(edges) + 1},
                 **options,
@@ -30880,15 +30911,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 named.append(f"CASE WHEN {condition} THEN {{type: $ent_{i}_type, id: $ent_{i}}} END")
         entities = f"[x IN [{', '.join(named)}] WHERE x IS NOT NULL]" if named else "[]"
         row = self._record_query_row(pushdown.get("facts") or {}, entity_params)
+        parents = (f", parentIds: {hierarchy_fragments_for(Dialect.CYPHER).parent_ids('rec', 'families', admitted=admitted)}"
+                   if (pushdown.get("facts") or {}).get("parents") else "")
         rows = await self.client.execute_query(
             f"""
             UNWIND $record_ids AS rid
             MATCH (rec:Record {{id: rid}})
             WHERE rec.orgId = $org_id AND coalesce(rec.isDeleted, false) = false
-            RETURN {{{row}, entities: {entities}}} AS row
+            RETURN {{{row}, entities: {entities}{parents}}} AS row
             """,
             parameters={
                 **entity_params,
+                "families": family_type_sets(),
                 "org_id": org_id,
                 "record_ids": list(dict.fromkeys(record_ids)),
                 "person_edges": list(PERSON_EDGES),
