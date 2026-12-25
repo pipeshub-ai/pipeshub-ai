@@ -742,6 +742,7 @@ echo "== In-tree installer: the setup token for the first account (real function
 eval "$(extract_fn gen_secret "$INNER_INSTALLER")"
 eval "$(grep '^env_value_storable()' "$INNER_INSTALLER")"
 eval "$(extract_fn setup_token "$INNER_INSTALLER")"
+eval "$(extract_fn setup_token_strip "$INNER_INSTALLER")"
 eval "$(extract_fn setup_token_fault "$INNER_INSTALLER")"
 (
   unset PIPESHUB_SETUP_TOKEN
@@ -802,7 +803,7 @@ eval "$(extract_fn setup_token_fault "$INNER_INSTALLER")"
   while IFS= read -r -d '' name && IFS= read -r -d '' value && IFS= read -r -d '' fault; do
     printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
     wanted="$fault"
-    trim="${value#"${value%%[![:space:]]*}"}"; trim="${trim%"${trim##*[![:space:]]}"}"
+    trim="${value#"${value%%[!$' \t\n\v\f\r']*}"}"; trim="${trim%"${trim##*[!$' \t\n\v\f\r']}"}"
     if [[ -z "$wanted" ]] && ! env_value_storable "$trim"; then wanted="not storable"; fi
     if ( PIPESHUB_SETUP_TOKEN="$value" setup_token ensure ) >"$TMP_ROOT/case.out" 2>&1; then
       [[ -z "$wanted" && "$(saved)" == "$trim" ]] && pass "installer, exported: $name" || fail "installer, exported: $name"
@@ -1422,6 +1423,21 @@ STUB
   printf "$base" >"$work/.env"
   (cd "$work" && PG_MONITOR_PASSWORD=exportedmonitor bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
   check_exact "--reconfigure takes the exported monitoring password" "$(bash_reads)" "exportedmonitor"
+  # The saved setup token wins over an exported one, also when the wizard rewrites .env; one line says so.
+  kept() { sed -n 's/^PIPESHUB_SETUP_TOKEN=//p' "$work/.env"; }
+  for mode in "" --upgrade --reconfigure; do
+    printf "${base}PIPESHUB_SETUP_TOKEN=saved-token-0123456789\n" >"$work/.env"
+    out="$(cd "$work" && PIPESHUB_SETUP_TOKEN=exported-token-0123456789 bash ./install.sh $mode --yes --print-env-only 2>&1)"
+    check_exact "the saved setup token wins over an exported one ${mode:-on reuse}" "$(kept)" "saved-token-0123456789"
+    check_exact "the ignored export is said once ${mode:-on reuse}" "$(grep -c 'exported PIPESHUB_SETUP_TOKEN is ignored' <<<"$out")" "1"
+    check_exact "neither token is printed for that ${mode:-on reuse}" "$(grep 'is ignored' <<<"$out" | grep -c -- '-token-0123456789')" "0"
+    out="$(cd "$work" && env -u PIPESHUB_SETUP_TOKEN bash ./install.sh $mode --yes --print-env-only 2>&1)"
+    check_exact "without an export the saved setup token is kept ${mode:-on reuse}" "$(kept)" "saved-token-0123456789"
+    check_exact "and nothing is said about one ${mode:-on reuse}" "$(grep -c 'is ignored' <<<"$out")" "0"
+    printf "${base}PIPESHUB_SETUP_TOKEN=\n" >"$work/.env"
+    (cd "$work" && PIPESHUB_SETUP_TOKEN=exported-token-0123456789 bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    check_exact "an empty saved setup token takes the exported one ${mode:-on reuse}" "$(kept)" "exported-token-0123456789"
+  done
   # An empty PG_MONITOR_PASSWORD= line is no saved value: sourcing .env must not drop the exported one.
   for mode in "" --upgrade; do
     printf "${base}PG_MONITOR_PASSWORD=\n" >"$work/.env"

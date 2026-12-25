@@ -28,19 +28,32 @@ const HOW_TO_FIND =
 
 type SetupTokenStore = Pick<KeyValueStoreService, 'get' | 'compareAndSet'>;
 
-/** Why a preset token could never be typed into the sign-up form or sent back, if it could not. */
+/** Stripped from both ends of a token: bytes 0x09 to 0x0D and 0x20, the same in the chart and the install scripts. */
+const isBlank = (code: number): boolean =>
+  code === 0x20 || (code >= 0x09 && code <= 0x0d);
+
+// Not `trim()`, which also removes characters only Unicode calls blank; not a regex, which backtracks on long input.
+const stripToken = (value: string): string => {
+  let start = 0;
+  let end = value.length;
+  while (start < end && isBlank(value.charCodeAt(start))) start += 1;
+  while (end > start && isBlank(value.charCodeAt(end - 1))) end -= 1;
+  return value.slice(start, end);
+};
+
+/** Why a stripped preset token is not one: it must be MIN to MAX printable ASCII characters (0x20 to 0x7E). */
 const presetFault = (preset: string): string | undefined => {
-  // Code points, as the chart and the install scripts count.
-  const length = Array.from(preset).length;
-  if (length < MIN_SETUP_TOKEN_LENGTH) {
+  const other = /[^\x20-\x7e]/.exec(preset)?.[0];
+  if (other !== undefined) {
+    return other.charCodeAt(0) < 0x80
+      ? 'holds a control character (a tab or line break, for example), which a setup token may not'
+      : 'holds a character outside ASCII (an accented letter, a non-breaking space or a byte order mark, for example), which a setup token may not';
+  }
+  if (preset.length < MIN_SETUP_TOKEN_LENGTH) {
     return `is shorter than ${String(MIN_SETUP_TOKEN_LENGTH)} characters`;
   }
-  if (length > MAX_SETUP_TOKEN_LENGTH) {
+  if (preset.length > MAX_SETUP_TOKEN_LENGTH) {
     return `is longer than ${String(MAX_SETUP_TOKEN_LENGTH)} characters`;
-  }
-  // A one-line field drops line breaks, and the others cannot be typed.
-  if (/\p{Cc}/u.test(preset)) {
-    return 'holds a line break, tab or other control character';
   }
   return undefined;
 };
@@ -77,7 +90,7 @@ export class SetupTokenService {
   ) {}
 
   private preset(): string {
-    return this.env[SETUP_TOKEN_ENV]?.trim() ?? '';
+    return stripToken(this.env[SETUP_TOKEN_ENV] ?? '');
   }
 
   /** Throws when the preset token could never be accepted, so that a new install stops at start-up. */
@@ -163,7 +176,7 @@ export class SetupTokenService {
   /** Throws unless `presented` is the setup token. */
   async verify(presented: unknown): Promise<void> {
     const expected = await this.expectedHash();
-    const given = typeof presented === 'string' ? presented.trim() : '';
+    const given = typeof presented === 'string' ? stripToken(presented) : '';
     if (given === '') {
       throw new ForbiddenError(`A setup token is required. ${HOW_TO_FIND}`, {
         reasonCode: 'setup_token_required',

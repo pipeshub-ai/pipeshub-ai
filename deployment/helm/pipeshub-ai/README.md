@@ -84,7 +84,7 @@ the token:
 kubectl get secret pipeshub-ai-secrets --namespace pipeshub-local -o jsonpath='{.data.setup-token}' | base64 -d
 ```
 
-Set it yourself with `setupToken` (16 characters or more). Otherwise it is derived from `secretKey`, so `helm template`
+Set it yourself with `setupToken` (16 to 256 printable ASCII characters; letters, digits, `-` and `_` are safest). Otherwise it is derived from `secretKey`, so `helm template`
 and GitOps renders agree. Pods read it when they start: after changing only `setupToken`, restart them
 (`kubectl rollout restart deployment/pipeshub-ai -n pipeshub-local`). With existing or external secrets, add `setup-token` to the app
 secret, or read the one the app logs at every start until the first account exists (every app pod logs the same one):

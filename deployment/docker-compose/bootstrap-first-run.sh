@@ -129,21 +129,23 @@ allowed = {
     "PIPESHUB_ALLOW_NONLOCAL",
 }
 path = sys.argv[1]
+# ASCII blanks only: a Unicode space is part of a value, for the checks to refuse.
+blank = " \t\n\v\f\r"
 out = {}
 with open(path, encoding="utf-8") as f:
     for raw in f:
-        line = raw.strip()
+        line = raw.strip(blank)
         if not line or line.startswith("#"):
             continue
         if line.startswith("export "):
-            line = line[7:].strip()
+            line = line[7:].strip(blank)
         if "=" not in line:
             raise SystemExit(f"invalid env line (expected KEY=VALUE): {line!r}")
         key, _, val = line.partition("=")
         key = key.strip()
         if key not in allowed:
             raise SystemExit(f"unknown env key {key!r} — will not load it")
-        val = val.strip()
+        val = val.strip(blank)
         if (val.startswith("'") and val.endswith("'")) or (val.startswith('"') and val.endswith('"')):
             val = val[1:-1]
         out[key] = val
@@ -182,14 +184,18 @@ ALLOW_NONLOCAL="${PIPESHUB_ALLOW_NONLOCAL:-0}"
 # The app's rules for a token, checked before any request (the installer and the chart apply the same).
 if [[ -n "$SETUP_TOKEN" ]]; then
   token_fault="$(SETUP_TOKEN="$SETUP_TOKEN" python3 -I - <<'PY'
-import os, unicodedata
-token = os.environ["SETUP_TOKEN"].encode("utf-8", "surrogateescape").decode("utf-8", "replace").strip()
-if token and len(token) < 16:
+import os
+# Bytes: 0x09 to 0x0D and 0x20 come off both ends, and the rest must be printable ASCII.
+token = os.environb[b"SETUP_TOKEN"].strip(b" \t\n\v\f\r")
+other = next((byte for byte in token if not 0x20 <= byte <= 0x7E), None)
+if other is not None and (other < 0x20 or other == 0x7F):
+    print("holds a control character (a tab or line break, for example), which a setup token may not")
+elif other is not None:
+    print("holds a character outside ASCII (an accented letter, a non-breaking space or a byte order mark, for example), which a setup token may not")
+elif token and len(token) < 16:
     print("is shorter than 16 characters")
 elif len(token) > 256:
     print("is longer than 256 characters")
-elif any(unicodedata.category(c) == "Cc" for c in token):
-    print("holds a line break, tab or other control character")
 PY
 )"
   [[ -z "$token_fault" ]] || die "PIPESHUB_SETUP_TOKEN ${token_fault}. Give the token the instance was set up with."

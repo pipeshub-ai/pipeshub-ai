@@ -1174,32 +1174,42 @@ env_value_storable() { local re='^[][A-Za-z0-9._:/?=%+,@-]*$'; [[ "$1" =~ $re ]]
 # refuse; `show` prints it at the end while there is no organisation yet. The app trims the value, so it is trimmed here.
 # Taken now: sourcing .env later overwrites the exported value with the file's, blank line included.
 SETUP_TOKEN_EXPORTED="${PIPESHUB_SETUP_TOKEN:-}"
-# Why the app would refuse a trimmed token (the chart and bootstrap-first-run.sh apply the same rules); empty if it
-# would not. Bytes are read, so the answer is the same in every locale.
+# A token without the bytes 0x09 to 0x0D and 0x20 at its ends: what the app, the chart and bootstrap-first-run.sh
+# strip, and nothing else, whatever the locale.
+setup_token_strip() { # args: token
+  local LC_ALL=C value="$1" blank=$' \t\n\v\f\r'
+  value="${value#"${value%%[!$blank]*}"}"
+  printf '%s' "${value%"${value##*[!$blank]}"}"
+}
+# Why a stripped token is not one (16 to 256 printable ASCII characters, as the app has it); empty if it is.
 setup_token_fault() { # args: token
-  local LC_ALL=C length c1=$'\xc2['$'\x80''-'$'\x9f'']'
-  # Characters, not bytes: the bytes that continue a UTF-8 character are left out of the count.
-  length="$(printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c)"
-  if (( length < 16 )); then
+  local LC_ALL=C other='[! -~]'
+  if [[ "$1" == *[[:cntrl:]]* ]]; then
+    echo "holds a control character (a tab or line break, for example), which a setup token may not"
+  elif [[ "$1" == *$other* ]]; then
+    echo "holds a character outside ASCII (an accented letter, a non-breaking space or a byte order mark, for example), which a setup token may not"
+  elif (( ${#1} < 16 )); then
     echo "is shorter than 16 characters"
-  elif (( length > 256 )); then
+  elif (( ${#1} > 256 )); then
     echo "is longer than 256 characters"
-  elif [[ "$1" == *[[:cntrl:]]* || "$1" =~ $c1 ]]; then
-    echo "holds a line break, tab or other control character"
   fi
 }
 setup_token() { # args: ensure|show
-  local value saved trim answer fault
-  saved="$(env_unquoted PIPESHUB_SETUP_TOKEN)"
-  trim="${saved#"${saved%%[![:space:]]*}"}"; saved="${trim%"${trim##*[![:space:]]}"}"
+  local value saved answer fault exported
+  saved="$(setup_token_strip "$(env_unquoted PIPESHUB_SETUP_TOKEN)")"
   if [[ "$1" == ensure ]]; then
     value="${saved:-${SETUP_TOKEN_EXPORTED:-${PIPESHUB_SETUP_TOKEN:-}}}"
-    trim="${value#"${value%%[![:space:]]*}"}"; value="${trim%"${trim##*[![:space:]]}"}"
+    value="$(setup_token_strip "$value")"
     [[ -n "$value" ]] || value="$(gen_secret 16)"
     fault="$(setup_token_fault "$value")"
     [[ -z "$fault" ]] \
       || die "PIPESHUB_SETUP_TOKEN${saved:+ in ${ENV_FILE}} ${fault}. Set another (openssl rand -hex 16), or unset it and leave the .env line empty to have one generated."
-    [[ -z "$saved" ]] || return 0
+    if [[ -n "$saved" ]]; then
+      exported="$(setup_token_strip "${SETUP_TOKEN_EXPORTED:-}")"
+      [[ -z "$exported" || "$exported" == "$saved" ]] \
+        || info "An exported PIPESHUB_SETUP_TOKEN is ignored: the one saved in ${ENV_FILE} is kept (edit that line to change it)."
+      return 0
+    fi
     env_value_storable "$value" || die "PIPESHUB_SETUP_TOKEN: ${ENV_STORABLE_HINT}"
     persist_env_var PIPESHUB_SETUP_TOKEN "$value"
     return 0
@@ -5184,7 +5194,8 @@ ENVFILE
       ! grep -qE "^${_old_key}=" <<<"$_new_lines" && ! grep -qE "^# ${_old_key}=" "$ENV_FILE" || continue
       # A name this shell already holds (PATH, UID, the installer's own FLAG_* and settings, ...): the summary sources
       # the new .env, so the old value would replace the installer's, or stop it for a readonly name.
-      if declare -p "$_old_key" >/dev/null 2>&1; then
+      # Not the setup token: the saved one wins over an exported one (setup_token), so it is carried whatever the shell holds.
+      if [[ "$_old_key" != PIPESHUB_SETUP_TOKEN ]] && declare -p "$_old_key" >/dev/null 2>&1; then
         warn "${_old_key} was not carried over to the new .env (the installer uses that name itself); copy it from $(basename "$_backup") by hand if you need it."
         continue
       fi

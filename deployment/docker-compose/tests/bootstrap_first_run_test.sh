@@ -279,6 +279,25 @@ done < <(python3 -I -c 'import json,sys
 for c in json.load(open(sys.argv[1], encoding="utf-8")):
     sys.stdout.buffer.write("".join(c[k] + "\0" for k in ("name", "value", "fault")).encode())' "$(dirname "$BOOTSTRAP")/../tests/setup-token-cases.json")
 
+# The same cases from --env-file: what the file's loader strips is what the app strips.
+while IFS= read -r -d '' name && IFS= read -r -d '' value && IFS= read -r -d '' fault; do
+  [[ -n "$fault" && "$value" != *$'\n'* && "$value" != *$'\r'* ]] || continue
+  : >"$CURL_LOG"
+  grep -v '^PIPESHUB_SETUP_TOKEN=' "$envf" >"$envf.case"
+  printf 'PIPESHUB_SETUP_TOKEN=%s\n' "$value" >>"$envf.case"
+  if env -u PIPESHUB_SETUP_TOKEN FAKE_ORG_EXISTS=true PATH="$bindir:$PATH" \
+    "$BOOTSTRAP" --env-file "$envf.case" --token-file "$TMP_ROOT/nope-case" >"$out" 2>&1; then
+    fail "bootstrap, env file: $name"
+  elif grep -q "$fault" "$out" && [[ ! -s "$CURL_LOG" ]]; then
+    pass "bootstrap, env file: $name"
+  else
+    fail "bootstrap, env file: $name"
+    cat "$out"
+  fi
+done < <(python3 -I -c 'import json,sys
+for c in json.load(open(sys.argv[1], encoding="utf-8")):
+    sys.stdout.buffer.write("".join(c[k] + "\0" for k in ("name", "value", "fault")).encode())' "$(dirname "$BOOTSTRAP")/../tests/setup-token-cases.json")
+
 echo "== happy path writes PAT to a file =="
 bindir="$TMP_ROOT/bin-ok"
 CURL_LOG="$TMP_ROOT/ok.log"; export CURL_LOG

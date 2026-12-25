@@ -84,12 +84,12 @@ describe('secret key classification (shared cases)', () => {
   });
 
   it('gives every fuzz key (fixed seeds, line terminators, control characters) the shared class', () => {
-    const fuzz: { key: string; class: string }[] = JSON.parse(
+    const fuzz: { name: string; class: string }[] = JSON.parse(
       fs.readFileSync(path.join(config, 'secret_key_classification_fuzz.json'), 'utf8'),
     ).cases;
     expect(fuzz.length).to.be.greaterThan(2000);
-    const wrong = fuzz.filter((c) => classify(c.key) !== builtClass(c.key, c.class));
-    expect(wrong.map((c) => `${JSON.stringify(c.key)}: ${classify(c.key)} != ${c.class}`)).to.deep.equal([]);
+    const wrong = fuzz.filter((c) => classify(c.name) !== builtClass(c.name, c.class));
+    expect(wrong.map((c) => `${JSON.stringify(c.name)}: ${classify(c.name)} != ${c.class}`)).to.deep.equal([]);
   });
 
   it('refuses a key name with a control or line-terminator character', () => {

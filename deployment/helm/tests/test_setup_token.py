@@ -77,7 +77,10 @@ class SetupTokenTest(unittest.TestCase):
                     self.assertIn(case["fault"], done.stderr)
                 else:
                     self.assertEqual(done.returncode, 0, done.stderr)
-                    self.assertEqual(token(done.stdout), case["value"].strip())
+                    self.assertEqual(token(done.stdout), case["value"].strip(" \t\n\v\f\r"))
+
+    def test_a_token_of_whitespace_is_unset_as_the_app_reads_it(self) -> None:
+        self.assertEqual(token(render("--set-json", 'setupToken="   "')), token(render()))
 
     def test_a_token_of_digits_is_taken_as_text_or_refused_clearly(self) -> None:
         self.assertEqual(token(render("--set", "setupToken=1234567890123456")), "1234567890123456")

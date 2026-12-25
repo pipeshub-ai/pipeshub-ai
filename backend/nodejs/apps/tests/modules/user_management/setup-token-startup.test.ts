@@ -67,10 +67,13 @@ describe('Application start-up and the setup token', () => {
     expect(error.message).to.include('shorter than 16');
   });
 
-  it('starts an install with an organisation whatever the preset is', async () => {
-    organisations = 1;
-    await start({ PIPESHUB_SETUP_TOKEN: 'short' });
-  });
+  // An upgrade must not stop on a value it no longer needs.
+  for (const preset of ['short', 'pr\u00e9set-token-0123456789', 'preset-token\t0123456789']) {
+    it(`starts an install with an organisation whatever the preset is: ${JSON.stringify(preset)}`, async () => {
+      organisations = 1;
+      await start({ PIPESHUB_SETUP_TOKEN: preset });
+    });
+  }
 
   it('does not hold start-up when the organisation count does not answer', async () => {
     setOrgRepository({ countLive: () => new Promise<number>(() => undefined) } as never);

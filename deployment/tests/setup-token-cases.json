@@ -1,14 +1,22 @@
 [
   {"name": "sixteen characters", "value": "a1a1a1a1a1a1a1a1", "fault": ""},
   {"name": "256 characters", "value": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "fault": ""},
-  {"name": "spaces around it", "value": "  padded-token-0123456789  ", "fault": ""},
-  {"name": "letters outside ASCII", "value": "pr\u00e9set-t\u00f6ken-0123456789", "fault": ""},
+  {"name": "ASCII whitespace around it", "value": "\t \r\n\u000b\fpadded-token-0123456789 \t\r\n", "fault": ""},
+  {"name": "256 characters with spaces around", "value": "  a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1  ", "fault": ""},
+  {"name": "a space inside", "value": "preset token 0123456789", "fault": ""},
+  {"name": "punctuation", "value": "preset<b>$'token'&0123456789~", "fault": ""},
   {"name": "fifteen characters", "value": "aaaaaaaaaaaaaaa", "fault": "shorter than 16"},
   {"name": "short once trimmed", "value": "               a", "fault": "shorter than 16"},
-  {"name": "eight characters of two UTF-16 units each", "value": "\ud83d\udd11\ud83d\udd11\ud83d\udd11\ud83d\udd11\ud83d\udd11\ud83d\udd11\ud83d\udd11\ud83d\udd11", "fault": "shorter than 16"},
   {"name": "257 characters", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fault": "longer than 256"},
   {"name": "a line break inside", "value": "preset-token-012\n3456789", "fault": "control character"},
   {"name": "a tab inside", "value": "preset-token-012\t3456789", "fault": "control character"},
   {"name": "a delete character", "value": "preset-token-012\u007f3456789", "fault": "control character"},
-  {"name": "a C1 control character", "value": "preset-token-012\u00853456789", "fault": "control character"}
+  {"name": "a unit separator at the end", "value": "preset-token-0123456789\u001f", "fault": "control character"},
+  {"name": "letters outside ASCII", "value": "pr\u00e9set-t\u00f6ken-0123456789", "fault": "outside ASCII"},
+  {"name": "a byte order mark around sixteen characters", "value": "\ufeffa1a1a1a1a1a1a1a1\ufeff", "fault": "outside ASCII"},
+  {"name": "a byte order mark and fifteen characters", "value": "\ufeffaaaaaaaaaaaaaaa", "fault": "outside ASCII"},
+  {"name": "a non-breaking space at the end", "value": "preset-token-0123456789\u00a0", "fault": "outside ASCII"},
+  {"name": "a non-breaking space inside", "value": "preset-token\u00a00123456789", "fault": "outside ASCII"},
+  {"name": "a next-line control at the end", "value": "preset-token-0123456789\u0085", "fault": "outside ASCII"},
+  {"name": "sixteen bytes in eight characters", "value": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9", "fault": "outside ASCII"}
 ]

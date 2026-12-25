@@ -191,7 +191,6 @@ describe('POST /api/v1/org with the setup token', () => {
     ['lone angle brackets', 'preset-token-0123456789 > 0 < 1'],
     ['script-like text', 'javascript:onclick=0123456789'],
     ['spaces around and inside it', '  preset token 0123456789  '],
-    ['letters outside ASCII', 'pr\u00e9set-t\u00f6ken-\u5bc6\u94a5-0123456789'],
   ] as const) {
     it(`accepts a preset token with ${name}, typed as it was set`, async () => {
       env.PIPESHUB_SETUP_TOKEN = preset;

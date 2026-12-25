@@ -1133,7 +1133,7 @@ sandbox:
 # Example: --set secretKey="$(openssl rand -base64 32)"
 secretKey: "" # Fill
 # The one-time token creating the first organisation asks for, so nobody else can claim a new install. 16 to 256
-# characters, letters and digits for preference (quoted). Empty, the chart derives one from secretKey; NOTES shows how to read it. With
+# printable ASCII characters (quoted); letters, digits, - and _ are safest. Empty, the chart derives one from secretKey; NOTES shows how to read it. With
 # existingSecrets or externalSecrets, put it in the app secret as setup-token, or leave it out and read the one the app
 # logs at every start until the first account exists. Restart the app pods after changing only this. A token set here works again if the organisation is deleted.
 setupToken: ""

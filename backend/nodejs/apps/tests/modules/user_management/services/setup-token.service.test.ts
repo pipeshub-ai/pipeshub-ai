@@ -278,6 +278,14 @@ describe('SetupTokenService', () => {
       });
     }
 
+    it('does not take a token sent with characters that only Unicode calls blank', async () => {
+      const service = replica(env);
+      await service.verify(' \t preset-token-0123456789\r\n');
+      for (const given of ['\ufeffpreset-token-0123456789', 'preset-token-0123456789\u00a0']) {
+        await refusal(service.verify(given));
+      }
+    });
+
     it('reads a blank value as unset', async () => {
       await replica({ PIPESHUB_SETUP_TOKEN: '  ' }).announce();
       expect(loggedTokens()).to.have.length(1);
