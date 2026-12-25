@@ -569,6 +569,21 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       await subscriber.stop();
     });
 
+    it('a failed start reports its own error when the disconnect fails too', async () => {
+      const consumer = {
+        connect: async () => undefined,
+        subscribe: async () => { throw new Error('subscribe refused'); },
+        consume: async () => undefined,
+        isConnected: () => true,
+        disconnect: sinon.stub().rejects(new Error('disconnect failed')),
+      };
+      const subscriber = new RecordIndexedSubscriber(() => consumer as never, timing());
+      let thrown: unknown;
+      try { await subscriber.start(); } catch (error) { thrown = error; }
+      expect((thrown as Error).message).to.equal('subscribe refused');
+      expect(consumer.disconnect.calledOnce).to.equal(true);
+    });
+
     it('a start that fails after a stop reports nothing and is not tried again', async () => {
       const warn = sinon.stub(Logger.prototype, 'warn');
       let tries = 0;
