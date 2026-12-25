@@ -9,13 +9,88 @@ Each "is it external" define answers "true" or "", and reads through parentheses
 {{- define "pipeshub-ai.external.qdrant" -}}{{ if ((.Values.qdrant).external).enabled }}true{{ end }}{{- end -}}
 {{- define "pipeshub-ai.external.kafka" -}}{{ if ((.Values.kafka).external).enabled }}true{{ end }}{{- end -}}
 
+{{/*
+TLS to an external Qdrant and Neo4j is on unless tls.enabled says false: an unset block (--reuse-values) is on, so that
+a password or API key is never sent in the clear by omission. A neo4j+s:// URI brings its own TLS.
+*/}}
+{{- define "pipeshub-ai.external.qdrantTls" -}}
+{{- if ne (toString (dig "tls" "enabled" true (.Values.qdrant.external | default dict))) "false" }}true{{ end -}}
+{{- end -}}
+{{- define "pipeshub-ai.external.neo4jTls" -}}
+{{- $n := .Values.neo4j.external | default dict -}}
+{{- if and (ne (toString (dig "tls" "enabled" true $n)) "false") (not (regexMatch "^(neo4j|bolt)\\+s" (toString $n.uri))) }}true{{ end -}}
+{{- end -}}
+
 {{- define "pipeshub-ai.external.redisSecret" -}}
 {{- if and ((.Values.redis).external).enabled .Values.redis.external.existingSecret }}{{ .Values.redis.external.existingSecret }}{{ end -}}
 {{- end -}}
 
 {{/* The release's live objects, as JSON ("{}" when there is none, always under `helm template`). Defines so a test can answer. */}}
 {{- define "pipeshub-ai.live.mongodbClaim" -}}
-{{- lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "%s-mongodb" .Release.Name) | toJson -}}
+{{- lookup "v1" "PersistentVolumeClaim" .Release.Namespace (include "pipeshub-ai.mongodbName" .) | toJson -}}
+{{- end -}}
+
+{{/* The name the MongoDB subchart gives its objects, the standalone claim included (its common.names.fullname). */}}
+{{- define "pipeshub-ai.mongodbName" -}}
+{{- $m := .Values.mongodb -}}
+{{- if $m.fullnameOverride -}}
+{{- $m.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $name := default "mongodb" $m.nameOverride -}}
+{{- $release := regexReplaceAll "(-?[^a-z\\d\\-])+-?" (lower .Release.Name) "-" -}}
+{{- if contains $name $release -}}
+{{- $release | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-%s" $release $name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.live.configMap" -}}
+{{- lookup "v1" "ConfigMap" .root.Release.Namespace .name | toJson -}}
+{{- end -}}
+
+{{/*
+Where the app keeps its configuration in Redis, for the sandbox broker: REDIS_DB and REDIS_KV_PREFIX as the app gets
+them from extraEnv or extraEnvFrom. Single keys only: the broker must not receive whatever else those sources hold.
+One source that can carry a name is referenced blind (optional: without the key the store-defaults value stays).
+With several, the last one the cluster shows to hold it wins; where the cluster cannot be read, set it in extraEnv.
+*/}}
+{{- define "pipeshub-ai.brokerRedisLocation" -}}
+{{- $root := . -}}
+{{- range $name := list "REDIS_DB" "REDIS_KV_PREFIX" -}}
+  {{- $entry := dict -}}
+  {{- range $root.Values.extraEnv -}}
+    {{- if eq (toString .name) $name -}}{{- $entry = . -}}{{- end -}}
+  {{- end -}}
+  {{- if not $entry -}}
+    {{- $sources := list -}}
+    {{- range $root.Values.extraEnvFrom -}}
+      {{- $prefix := .prefix | default "" -}}
+      {{- if hasPrefix $prefix $name -}}
+        {{- $key := trimPrefix $prefix $name -}}
+        {{- with .configMapRef -}}{{- $sources = append $sources (dict "kind" "configMap" "from" "configMapKeyRef" "name" .name "key" $key) -}}{{- end -}}
+        {{- with .secretRef -}}{{- $sources = append $sources (dict "kind" "secret" "from" "secretKeyRef" "name" .name "key" $key) -}}{{- end -}}
+      {{- end -}}
+    {{- end -}}
+    {{- $chosen := dict -}}
+    {{- if eq (len $sources) 1 -}}
+      {{- $chosen = first $sources -}}
+    {{- else -}}
+      {{- range $sources -}}
+        {{- $live := ternary "pipeshub-ai.live.secret" "pipeshub-ai.live.configMap" (eq .kind "secret") -}}
+        {{- $data := (include $live (dict "root" $root "name" .name) | fromJson).data | default dict -}}
+        {{- if hasKey $data .key -}}{{- $chosen = . -}}{{- end -}}
+      {{- end -}}
+    {{- end -}}
+    {{- if $chosen -}}
+      {{- $entry = dict "name" $name "valueFrom" (dict $chosen.from (dict "name" $chosen.name "key" $chosen.key "optional" true)) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- with $entry }}
+{{ toYaml (list .) }}
+  {{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -27,7 +102,7 @@ Usage: (dict "root" . "cap" "external-store-tls" "setting" "qdrant.external.tls.
 {{- $image := .root.Values.image -}}
 {{- $release := regexFind "^v?[0-9]+\\.[0-9]+\\.[0-9]+" ($image.tag | default .root.Chart.AppVersion | toString) | trimPrefix "v" -}}
 {{- if or (and $release (semverCompare "<= 1.3.0" $release)) (ne (include "pipeshub-ai.imageCan" (dict "root" .root "cap" .cap)) "true") -}}
-{{- fail (printf "%s needs an application image newer than release 1.3.0 whose ai.pipeshub.capabilities label lists %s: set image.tag to such a build and add %s to image.capabilities (chart README, \"External stores\")." .setting .cap .cap) -}}
+{{- fail (printf "%s needs an application image newer than release 1.3.0 whose ai.pipeshub.capabilities label lists %s: set image.tag to such a build and add %s to image.capabilities (chart README, \"External stores\").%s" .setting .cap .cap (.off | default "")) -}}
 {{- end -}}
 {{- end -}}
 
@@ -56,6 +131,7 @@ this ConfigMap; a namespace that does not exist yet has no Secrets to check eith
 {{- range $store := list "mongodb" "redis" "neo4j" "qdrant" -}}
   {{- if ((index $.Values $store).external | default dict).enabled -}}{{- $stores = append $stores $store -}}{{- end -}}
 {{- end -}}
+{{- if include "pipeshub-ai.external.kafka" . -}}{{- $stores = append $stores "kafka" -}}{{- end -}}
 {{- join "," $stores -}}
 {{- end -}}
 
@@ -68,6 +144,10 @@ that does not match the direction is refused, and going back to the chart's own 
 {{- if .Release.IsUpgrade -}}
   {{- $app := include "pipeshub-ai.live.appDeployment" . | fromJson -}}
   {{- $recorded = splitList "," (dig "metadata" "annotations" "pipeshub.ai/external-stores" "" $app) -}}
+{{- end -}}
+{{- /* The app keeps the broker list it first stored, so it would go on using the Kafka it left. */ -}}
+{{- if and (has "kafka" $recorded) (not (include "pipeshub-ai.external.kafka" .)) -}}
+  {{- fail "This release uses an external Kafka, and these values turn kafka.external off: the app keeps the broker list it stored, and events still queued there would be left behind. That move is not supported: keep kafka.external, or install anew. Nothing was changed." -}}
 {{- end -}}
 {{- range $store := list "mongodb" "redis" "neo4j" "qdrant" -}}
   {{- $external := (index $.Values $store).external | default dict -}}
@@ -136,7 +216,18 @@ not start, and the store they used is removed by the same upgrade. .keys lists t
   {{- end -}}
 {{- end -}}
 {{- $createdByThisRelease := and $root.Values.secretManagement.externalSecrets.enabled (eq $name (include "pipeshub-ai.secretName" $root)) -}}
-{{- if and (include "pipeshub-ai.live.rootCA" $root | fromJson) (not $createdByThisRelease) -}}
+{{- if $createdByThisRelease -}}
+  {{- /* Not there yet: it comes from this release's ExternalSecret, which must therefore name every key. */ -}}
+  {{- $made := list -}}
+  {{- range dig "spec" "data" list (include (print $root.Template.BasePath "/externalsecret.yaml") $root | fromYaml) -}}
+    {{- $made = append $made (toString .secretKey) -}}
+  {{- end -}}
+  {{- range .keys -}}
+    {{- if not (has (toString .) $made) -}}
+      {{- fail (printf "Secret %s is created by this release's ExternalSecret, which has no key %s, named for %s: add its remote path to secretManagement.externalSecrets.extraRemoteRefs (or the matching remoteRefs setting)." $name . $.setting) -}}
+    {{- end -}}
+  {{- end -}}
+{{- else if include "pipeshub-ai.live.rootCA" $root | fromJson -}}
   {{- $data := (include "pipeshub-ai.live.secret" (dict "root" $root "name" $name) | fromJson).data | default dict -}}
   {{- $missing := list -}}
   {{- range .keys -}}
@@ -233,18 +324,15 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
     {{- fail "neo4j.external.uri must start with neo4j://, neo4j+s://, bolt:// or bolt+s://." -}}
   {{- end -}}
   {{- $_ := required "neo4j.external.existingSecret is required: a Secret holding the password (key neo4j.external.passwordKey)" .Values.neo4j.external.existingSecret -}}
-  {{- if (.Values.neo4j.external.tls).enabled -}}
-    {{- include "pipeshub-ai.external.needsImage" (dict "root" . "cap" "external-store-tls" "setting" "neo4j.external.tls.enabled") -}}
-    {{- if regexMatch "^(neo4j|bolt)\\+s" (toString .Values.neo4j.external.uri) -}}
-      {{- fail "neo4j.external.tls.enabled is for a bolt:// or neo4j:// URI verified against storeTls.ca; a +s URI already uses TLS with the public CAs, so turn one of them off." -}}
-    {{- end -}}
+  {{- if include "pipeshub-ai.external.neo4jTls" . -}}
+    {{- include "pipeshub-ai.external.needsImage" (dict "root" . "cap" "external-store-tls" "setting" "neo4j.external.tls (on by default)" "off" " Or use a neo4j+s:// URI (public CAs), or set neo4j.external.tls.enabled=false: the password then crosses the network unencrypted.") -}}
   {{- end -}}
 {{- end -}}
 {{- if include "pipeshub-ai.external.qdrant" . -}}
   {{- $_ := required "qdrant.external.host is required" .Values.qdrant.external.host -}}
   {{- include "pipeshub-ai.external.checkHost" (dict "name" "qdrant.external.host" "value" .Values.qdrant.external.host) -}}
-  {{- if (.Values.qdrant.external.tls).enabled -}}
-    {{- include "pipeshub-ai.external.needsImage" (dict "root" . "cap" "external-store-tls" "setting" "qdrant.external.tls.enabled") -}}
+  {{- if include "pipeshub-ai.external.qdrantTls" . -}}
+    {{- include "pipeshub-ai.external.needsImage" (dict "root" . "cap" "external-store-tls" "setting" "qdrant.external.tls (on by default)" "off" " Or set qdrant.external.tls.enabled=false: the API key then crosses the network unencrypted.") -}}
   {{- end -}}
   {{- $_ := required "qdrant.external.existingSecret is required: a Secret holding the API key (key qdrant.external.apiKeyKey)" .Values.qdrant.external.existingSecret -}}
 {{- end -}}
@@ -254,7 +342,10 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
   {{- end -}}
   {{- $_ := required "kafka.external.brokers is required: a comma-separated host:port list" .Values.kafka.external.brokers -}}
   {{- range splitList "," (toString .Values.kafka.external.brokers) -}}
-    {{- if not (regexMatch "^\\s*(\\[[0-9a-fA-F:.]+\\]|[A-Za-z0-9._-]+):[0-9]+\\s*$" .) -}}
+    {{- if contains "[" . -}}
+      {{- fail "kafka.external.brokers holds an IPv6 address, which the app's Node client cannot read: use a DNS name." -}}
+    {{- end -}}
+    {{- if not (regexMatch "^\\s*[A-Za-z0-9._-]+:[0-9]+\\s*$" .) -}}
       {{- fail "kafka.external.brokers must be a comma-separated host:port list, without a scheme, user or password." -}}
     {{- end -}}
   {{- end -}}
@@ -272,12 +363,24 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
   {{- if and .Release.IsUpgrade (include "pipeshub-ai.live.kafkaStatefulSet" . | fromJson) -}}
     {{- fail "kafka.external.enabled=true on a release that runs the chart's Kafka is not supported: the app keeps the broker list it stored, and queued events would be left behind. Keep the chart's Kafka, or install anew." -}}
   {{- end -}}
+  {{- /* On Redis Streams the app has stored a Kafka record with no brokers, which wins over these. */ -}}
+  {{- if .Release.IsUpgrade -}}
+    {{- $app := include "pipeshub-ai.live.appDeployment" . | fromJson -}}
+    {{- range dig "spec" "template" "spec" "containers" list $app -}}
+      {{- range .env | default list -}}
+        {{- if and (eq .name "MESSAGE_BROKER") (ne (toString .value) "kafka") -}}
+          {{- fail (printf "kafka.external.enabled=true on a release that runs on %q is not supported: the app keeps the Kafka settings it stored, without these brokers, and queued events would be left behind. Keep the current broker, or install anew." (toString .value)) -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
 {{- end -}}
 {{- /* The Bitnami standalone claim is part of the manifest, so turning the subchart off deletes it with the data. */ -}}
 {{- if and .Release.IsUpgrade (not .Values.mongodb.enabled) (include "pipeshub-ai.external.mongodb" .) -}}
   {{- $claim := include "pipeshub-ai.live.mongodbClaim" . | fromJson -}}
   {{- if and $claim (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $claim) .Release.Name) (ne (dig "metadata" "annotations" "helm.sh/resource-policy" "" $claim) "keep") -}}
-    {{- fail (printf "Turning the bundled MongoDB off would delete PVC %s-mongodb and its data. Keep it first: kubectl -n %s annotate pvc %s-mongodb helm.sh/resource-policy=keep" .Release.Name .Release.Namespace .Release.Name) -}}
+    {{- $claimName := include "pipeshub-ai.mongodbName" . -}}
+    {{- fail (printf "Turning the bundled MongoDB off would delete PVC %s and its data. Keep it first: kubectl -n %s annotate pvc %s helm.sh/resource-policy=keep" $claimName .Release.Namespace $claimName) -}}
   {{- end -}}
 {{- end -}}
 {{- if and .Release.IsUpgrade (include "pipeshub-ai.external.mongodb" .) (not ((.Values.mongodb).external).dataMoved) -}}
@@ -349,7 +452,7 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
 {{ include "pipeshub-ai.external.secretEnv" (dict "name" "NEO4J_PASSWORD" "secret" $n.existingSecret "key" ($n.passwordKey | default "neo4j-password")) }}
 - name: NEO4J_DATABASE
   value: {{ $n.database | default "neo4j" | quote }}
-{{- if ($n.tls).enabled }}
+{{- if include "pipeshub-ai.external.neo4jTls" . }}
 - name: NEO4J_TLS_ENABLED
   value: "true"
 {{- if include "pipeshub-ai.storeTlsCaSet" . }}
@@ -371,7 +474,7 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
   value: {{ $q.grpcPort | default 6334 | quote }}
 - name: QDRANT_PORT
   value: {{ $q.port | default 6333 | quote }}
-{{- if ($q.tls).enabled }}
+{{- if include "pipeshub-ai.external.qdrantTls" . }}
 - name: QDRANT_TLS_ENABLED
   value: "true"
 {{- if include "pipeshub-ai.storeTlsCaSet" . }}

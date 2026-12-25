@@ -861,18 +861,27 @@ the chart a Secret you created; the chart renders no password for it.
 | --- | --- | --- |
 | MongoDB | `mongodb.enabled=false`, `mongodb.builtin.enabled=false`, `mongodb.external.{enabled,existingSecret}` | `mongodb-uri` (the whole URI) |
 | Redis | `redis.enabled=false`, `redis.external.{enabled,host,existingSecret}`, `redis.auth.password=""` | `redis-password` |
-| Neo4j | `neo4j.enabled=false`, `neo4j.external.{enabled,uri,existingSecret}` | `neo4j-password` |
-| Qdrant | `qdrant.external.{enabled,host,existingSecret}` | `qdrant-api-key` |
+| Neo4j | `neo4j.enabled=false`, `neo4j.external.{enabled,uri,existingSecret}`, TLS on (`neo4j.external.tls.enabled`) | `neo4j-password` |
+| Qdrant | `qdrant.external.{enabled,host,existingSecret}`, TLS on (`qdrant.external.tls.enabled`) | `qdrant-api-key` |
 | Kafka | `messageBroker.type=kafka`, `kafka.external.{enabled,brokers,existingSecret}` | `username`, `password` |
 
-TLS: a private CA goes in `storeTls.ca` (one bundle, so put every private CA in it) with
-`neo4j.external.tls.enabled`, `qdrant.external.tls.enabled`, `redis.clientTls.enabled`, or, for MongoDB,
-`tls=true&tlsCAFile=/etc/pipeshub/store-tls/ca.crt` in the URI. External Kafka trusts the public CAs only.
+TLS to an external Qdrant and Neo4j is **on by default** and verified against the public CAs, or against
+`storeTls.ca` for a private one (one bundle, so put every private CA in it). Turn it off only for a server that has no
+TLS, with `qdrant.external.tls.enabled=false` or `neo4j.external.tls.enabled=false`: the API key or password then
+crosses the network in the clear. A bundled store's TLS settings do not carry over to an external one. A `neo4j+s://`
+URI has its own TLS with the public CAs. External Redis uses TLS with `redis.clientTls.enabled=true` (off by default),
+MongoDB with `mongodb+srv://` or `tls=true` in the URI (a private CA: `&tlsCAFile=/etc/pipeshub/store-tls/ca.crt`), and
+Kafka by default (`kafka.external.ssl`, public CAs only). Kafka brokers must be host names or IPv4 addresses.
 
-`neo4j.external.tls` and `qdrant.external.tls` need an application image newer than release 1.3.0, which reads the
-settings: set `image.tag` to such a build and add `external-store-tls` to `image.capabilities`. No release up to
-1.3.0 has it, and the chart refuses those. With an older image, a `neo4j+s://` URI still encrypts Neo4j with a
-public CA; there is no equivalent for Qdrant.
+The Qdrant and Neo4j TLS settings need an application image newer than release 1.3.0, which reads them: set `image.tag`
+to such a build and add `external-store-tls` to `image.capabilities`. No release up to 1.3.0 has it, and the chart
+refuses those unless TLS is off (or, for Neo4j, the URI is `neo4j+s://`).
+
+With External Secrets, an `existingSecret` that names the Secret this release creates must have each of its keys in
+`remoteRefs` or `extraRemoteRefs`.
+
+The sandbox broker gets `REDIS_DB` and `REDIS_KV_PREFIX` as the app does, from `extraEnv` or one `extraEnvFrom` source.
+With several `extraEnvFrom` sources and no cluster access (`helm template`, Argo CD), set the two in `extraEnv`.
 
 With `networkPolicy.enabled`, a store whose address is inside `networkPolicy.clusterCidrs` needs a
 `networkPolicy.extraEgress` rule. The same is needed for any external store when
@@ -880,7 +889,18 @@ With `networkPolicy.enabled`, a store whose address is inside `networkPolicy.clu
 
 ### Switching a running release
 
-Nothing copies data. Point a new install at external stores; for an existing release, move the data yourself first.
+Nothing copies data. Point a new install at external stores; for an existing release, move the data yourself first,
+with nothing writing while you take the final copy:
+
+1. Scale the app's Deployments to 0 (`kubectl -n <namespace> scale deployment/<release>-pipeshub-ai --replicas=0`, and
+   the same for parsing and any other worker Deployments you run), and pause any autoscaler on them. Leave the stores
+   running.
+2. Copy each store you are moving.
+3. Run the upgrade, check that the replica counts are back, and check the data in the app.
+
+What is written to the external store after the switch exists only there: `helm rollback` does not copy it back, so
+going back later means stopping the app again and copying it back first, or losing it.
+
 An upgrade that would move a running release off its MongoDB, Redis, Neo4j, ArangoDB or Qdrant is refused, naming
 the store and the volume claims that stay, until you add `--set <store>.external.dataMoved=true` (`neo4j` for
 ArangoDB). The new server otherwise starts empty, and Redis holds the stored configuration and queued events.
@@ -896,8 +916,9 @@ one upgrade with this version, so going back in that first upgrade is not asked 
 MongoDB replica set also needs `mongodb.auth.replicaSetKey`, as its Secret went with the subchart.
 
 A standalone subchart MongoDB claim would be deleted with the subchart, so the upgrade is also refused until it is
-annotated `helm.sh/resource-policy=keep`. Moving a release from the chart's Kafka to an external one is refused;
-moving from Redis Streams to an external Kafka is not, and events still queued in Redis are not moved.
+annotated `helm.sh/resource-policy=keep`. Moving a release to an external Kafka, from the chart's Kafka or from Redis
+Streams, is refused, and so is turning an external Kafka off again: the app keeps the Kafka settings it first stored,
+and queued events are not moved.
 
 Where the chart can read the cluster it also refuses a Secret or key named for an external store that is not there.
 With `--create-namespace`, create the namespace and the Secrets first. `helm template`, a client-side dry run and

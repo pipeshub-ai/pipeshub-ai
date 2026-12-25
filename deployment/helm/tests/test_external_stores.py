@@ -27,7 +27,7 @@ MONGO = ["--set", "mongodb.enabled=false", "--set", "mongodb.external.enabled=tr
 NEO4J = ["--set", "neo4j.enabled=false", "--set", "neo4j.external.enabled=true", "--set", "neo4j.external.existingSecret=my-neo",
          "--set", "neo4j.external.uri=neo4j+s://graph.example.com:7687"]
 QDRANT = ["--set", "qdrant.external.enabled=true", "--set", "qdrant.external.existingSecret=my-qdrant",
-          "--set", "qdrant.external.host=vectors.example.com", "--set", "qdrant.external.tls.enabled=true", *NEWER]
+          "--set", "qdrant.external.host=vectors.example.com", *NEWER]
 KAFKA = ["--set", "messageBroker.type=kafka", "--set", "kafka.external.enabled=true",
          "--set", "kafka.external.brokers=k1.example.com:9096", "--set", "kafka.external.existingSecret=my-kafka"]
 REDIS = ["--set", "redis.enabled=false", "--set", "redis.external.enabled=true", "--set", "redis.external.host=cache.example.com",
@@ -120,7 +120,7 @@ class ExternalStoreTest(unittest.TestCase):
         got = env(pods(render(*NEO4J, *NEWER, *CA, "--set", "neo4j.external.tls.enabled=true",
                               "--set", "neo4j.external.uri=bolt://graph.example.com:7687"))["ci-pipeshub-ai"])
         self.assertEqual(got["NEO4J_TLS_REJECT_UNAUTHORIZED"]["value"], "true")
-        for args in (KAFKA + ["--set", "kafka.external.brokers=k1:9096\\, k2:9096\\,[fd00::1]:9096"],
+        for args in (KAFKA + ["--set", "kafka.external.brokers=k1:9096\\, k2:9096"],
                      REDIS + ["--set", "redis.external.host=fd00::1"]):
             self.assertEqual(helm(*args).returncode, 0, args[-1])
 
@@ -183,13 +183,14 @@ class ExternalStoreTest(unittest.TestCase):
             (["--set", "neo4j.external.existingSecret=s"], "neo4j.external.enabled"),
             (["--set", "qdrant.external.existingSecret=s"], "qdrant.external.enabled"),
             (["--set", "kafka.external.existingSecret=s"], "kafka.external.enabled"),
+            (KAFKA + ["--set", "kafka.external.brokers=k1:9096\\,[fd00::1]:9096"], "DNS name"),
             (["--set", "redis.external.existingSecret=s"], "redis.external.enabled"),
             (KAFKA + ["--set", "kafka.external.saslMechanism=none", "--set", "hardened=true"], "kafka.external.saslMechanism"),
             # Images that cannot do it: a release up to 1.3.0 whatever it claims, or a build that does not claim it.
             (QDRANT + ["--set", "image.tag=v1.2.0"], "external-store-tls"),
+            (NEO4J + ["--set", "neo4j.external.uri=neo4j://g.example.com:7687", "--set", "image.tag=1.3.0"], "external-store-tls"),
             (QDRANT + ["--set", "image.capabilities=auto"], "external-store-tls"),
-            (NEO4J + ["--set", "neo4j.external.tls.enabled=true"], "external-store-tls"),
-            (REDIS + ["--set", "redis.auth.enabled=false"], "redis.auth.enabled"),
+                        (REDIS + ["--set", "redis.auth.enabled=false"], "redis.auth.enabled"),
             (REDIS + ["--set", "redis.auth.password=x"], "redis.auth.password"),
             (["--set", "redis.mode=cluster", "--set", "celery.brokerUrl=redis://c:6379/0",
               "--set", "extraEnv[0].name=REDIS_DB", "--set-string", "extraEnv[0].value=2"], "REDIS_DB"),
@@ -211,7 +212,10 @@ LIVE = {
     "pipeshub-ai.live.rootCA": '{{- if .Values.probeCluster }}{"kind":"ConfigMap"}{{- else }}{}{{- end }}',
     "pipeshub-ai.live.appDeployment": '{{- .Values.probeApp | default dict | toJson -}}',
     "pipeshub-ai.live.secret": '{{- index (.root.Values.probeSecrets | default dict) .name | default dict | toJson -}}',
-    "pipeshub-ai.live.mongodbClaim": '{{- if .Values.probeClaim }}{{ .Values.probeClaim | toJson }}{{- else }}{}{{- end }}',
+    "pipeshub-ai.live.mongodbClaim": ('{{- if and .Values.probeClaim (eq (dig "metadata" "name" (include "pipeshub-ai.mongodbName" .) '
+                                      '.Values.probeClaim) (include "pipeshub-ai.mongodbName" .)) }}{{ .Values.probeClaim | toJson }}'
+                                      '{{- else }}{}{{- end }}'),
+    "pipeshub-ai.live.configMap": '{{- index (.root.Values.probeConfigMaps | default dict) .name | default dict | toJson -}}',
     "pipeshub-ai.live.kafkaStatefulSet": '{{- if .Values.probeKafka }}{"metadata":{"name":"k"}}{{- else }}{}{{- end }}',
 }
 
@@ -455,14 +459,100 @@ class RefusalConditionsTest(SwitchingBase):
         refused = helm(*MONGO, "--set", "probeCluster=true", "--set-json", "probeSecrets=" + json.dumps(held), chart=self.chart)
         self.assertNotEqual(refused.returncode, 0)
 
+    ESO = ["--set", "secretManagement.externalSecrets.enabled=true", "--set", "probeCluster=true",
+           "--set", "secretManagement.externalSecrets.secretStoreRef.name=s",
+           "--set", "secretManagement.externalSecrets.remoteRefs.secretKey=prod/secret-key"]
+    OWN = "ci-pipeshub-ai-secrets"
+
     def test_the_secret_external_secrets_is_about_to_create_is_not_expected_yet(self) -> None:
-        eso = ["--set", "secretManagement.externalSecrets.enabled=true", "--set", "probeCluster=true",
-               "--set", "secretManagement.externalSecrets.secretStoreRef.name=s",
-               "--set", "secretManagement.externalSecrets.remoteRefs.redisPassword.key=k"]
-        own = helm(*REDIS, *eso, "--set", "redis.external.existingSecret=ci-pipeshub-ai-secrets", chart=self.chart)
-        self.assertNotIn("named for redis.external", own.stderr)
-        other = helm(*REDIS, *eso, chart=self.chart)
+        args = [*REDIS, *self.ESO, "--set", "secretManagement.externalSecrets.remoteRefs.redisPassword=prod/redis"]
+        own = helm(*args, "--set", f"redis.external.existingSecret={self.OWN}", chart=self.chart)
+        self.assertEqual(own.returncode, 0, own.stderr)
+        other = helm(*args, chart=self.chart)
         self.assertIn("named for redis.external", other.stderr)
+
+    def test_that_external_secret_must_make_every_key_a_store_needs(self) -> None:
+        for args, store, key in ((REDIS, "redis", "redis-password"), (MONGO, "mongodb", "mongodb-uri"),
+                                 (QDRANT, "qdrant", "qdrant-api-key"), (NEO4J, "neo4j", "neo4j-password")):
+            with self.subTest(store=store):
+                named = [*args, *self.ESO, "--set", f"{store}.external.existingSecret={self.OWN}"]
+                missing = helm(*named, chart=self.chart)
+                self.assertNotEqual(missing.returncode, 0)
+                self.assertIn(f"has no key {key}", missing.stderr)
+                made = helm(*named, "--set", f"secretManagement.externalSecrets.extraRemoteRefs.{key}=prod/x", chart=self.chart)
+                self.assertEqual(made.returncode, 0, made.stderr)
+
+    def test_a_renamed_mongodb_claim_is_found(self) -> None:
+        owned = ["--set", "probeClaim.metadata.annotations.meta\\.helm\\.sh/release-name=ci"]
+        for setting, name in (("mongodb.nameOverride=docs", "ci-docs"), ("mongodb.fullnameOverride=olddb", "olddb")):
+            with self.subTest(setting=setting):
+                claims = [d["metadata"]["name"] for d in render("--set", setting)
+                          if d["kind"] == "PersistentVolumeClaim" and d["metadata"]["name"] != "ci-pipeshub-ai"]
+                self.assertEqual(claims, [name])  # what the subchart itself names it
+                refused = self.upgrade(*MONGO, *owned, "--set", setting, "--set", f"probeClaim.metadata.name={name}")
+                self.assertIn(f"annotate pvc {name} helm.sh/resource-policy=keep", refused.stderr)
+        text = (CHART / "templates" / "_external.tpl").read_text(encoding="utf-8")
+        self.assertIn('lookup "v1" "PersistentVolumeClaim" .Release.Namespace (include "pipeshub-ai.mongodbName" .)', text)
+
+    def test_the_kafka_settings_the_app_stored_are_not_left_behind(self) -> None:
+        def running(broker: str) -> str:
+            return "probeApp=" + json.dumps({"spec": {"template": {"spec": {"containers": [
+                {"env": [{"name": "MESSAGE_BROKER", "value": broker}]}]}}}})
+        refused = self.upgrade(*KAFKA, "--set-json", running("redis"))
+        self.assertIn("on a release that runs on", refused.stderr)
+        self.assertEqual(self.upgrade(*KAFKA, "--set-json", running("kafka")).returncode, 0)
+        app = next(d for d in render(*KAFKA) if d["kind"] == "Deployment" and d["metadata"]["name"] == "ci-pipeshub-ai")
+        self.assertIn("kafka", app["metadata"]["annotations"]["pipeshub.ai/external-stores"].split(","))
+        recorded = 'probeApp={"metadata":{"annotations":{"pipeshub.ai/external-stores":"kafka"}}}'
+        for broker in ("redis", "kafka"):
+            with self.subTest(broker=broker):
+                off = self.upgrade("--set", f"messageBroker.type={broker}", "--set-json", recorded)
+                self.assertNotEqual(off.returncode, 0)
+                self.assertIn("turn kafka.external off", off.stderr)
+
+    def test_the_broker_reads_the_redis_keys_the_app_does_and_nothing_else(self) -> None:
+        def broker(*args: str) -> dict:
+            done = helm("--set", "config.sandboxMode=broker", "--set", "sandbox.dind.enabled=true", *args, chart=self.chart)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return pods([d for d in yaml.safe_load_all(done.stdout) if d])["ci-pipeshub-ai-sandbox-broker"]
+
+        direct = [{"name": "REDIS_DB", "value": "3"}, {"name": "REDIS_KV_PREFIX", "value": "other:"},
+                  {"name": "OPENAI_API_KEY", "value": "sk"}]
+        got = env(broker("--set-json", "extraEnv=" + json.dumps(direct)))
+        self.assertEqual((got["REDIS_DB"]["value"], got["REDIS_KV_PREFIX"]["value"]), ("3", "other:"))
+        self.assertNotIn("OPENAI_API_KEY", got)
+
+        def ref(kind: str, name: str, key: str) -> dict:
+            return {kind: {"name": name, "key": key, "optional": True}}
+
+        pod = broker("--set-json", 'extraEnvFrom=[{"secretRef":{"name":"app-secrets"}}]')
+        self.assertEqual(env(pod)["REDIS_DB"]["valueFrom"], ref("secretKeyRef", "app-secrets", "REDIS_DB"))
+        self.assertEqual(env(pod)["REDIS_KV_PREFIX"]["valueFrom"], ref("secretKeyRef", "app-secrets", "REDIS_KV_PREFIX"))
+        self.assertEqual([list(e) for e in pod["containers"][0]["envFrom"]], [["configMapRef"]])
+        prefixed = env(broker("--set-json", 'extraEnvFrom=[{"prefix":"REDIS_","configMapRef":{"name":"loc"}}]'))
+        self.assertEqual(prefixed["REDIS_DB"]["valueFrom"], ref("configMapKeyRef", "loc", "DB"))
+        two = 'extraEnvFrom=[{"configMapRef":{"name":"a"}},{"secretRef":{"name":"b"}},{"secretRef":{"name":"c"}}]'
+        held = ["--set-json", 'probeConfigMaps={"a":{"data":{"REDIS_DB":"1"}}}',
+                "--set-json", 'probeSecrets={"b":{"data":{"REDIS_DB":"Mg=="}},"c":{"data":{"OTHER":"eA=="}}}']
+        got = env(broker("--set-json", two, *held))
+        self.assertEqual(got["REDIS_DB"]["valueFrom"], ref("secretKeyRef", "b", "REDIS_DB"))
+        self.assertNotIn("REDIS_KV_PREFIX", got)
+
+    def test_tls_to_an_external_store_is_on_unless_turned_off(self) -> None:
+        plain = ["--set", "neo4j.external.uri=bolt://graph.example.com:7687"]
+        got = env(pods(render(*QDRANT, *NEO4J, *plain, *NEWER))["ci-pipeshub-ai"])
+        self.assertEqual((got["QDRANT_TLS_ENABLED"]["value"], got["NEO4J_TLS_ENABLED"]["value"]), ("true", "true"))
+        off = ["--set", "qdrant.external.tls.enabled=false", "--set", "neo4j.external.tls.enabled=false"]
+        old = ["--set", "image.tag=1.3.0"]
+        got = env(pods(render(*QDRANT, *NEO4J, *plain, *off, *old))["ci-pipeshub-ai"])
+        self.assertNotIn("QDRANT_TLS_ENABLED", got)
+        self.assertNotIn("NEO4J_TLS_ENABLED", got)
+        for args, setting in ((QDRANT, "qdrant.external.tls.enabled=false"),
+                              (NEO4J + plain, "neo4j.external.tls.enabled=false")):
+            refused = helm(*args, *old)
+            self.assertNotEqual(refused.returncode, 0, setting)
+            self.assertIn(setting, refused.stderr)
+        self.assertNotIn("NEO4J_TLS_ENABLED", env(pods(render(*NEO4J))["ci-pipeshub-ai"]))  # neo4j+s brings its own
 
     def test_no_new_right_is_needed_to_read_secrets(self) -> None:
         templates = "".join(p.read_text(encoding="utf-8") for p in (CHART / "templates").iterdir() if p.is_file())

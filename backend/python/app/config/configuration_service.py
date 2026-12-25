@@ -611,9 +611,17 @@ class ConfigurationService:
             kafka_brokers = os.getenv("KAFKA_BROKERS")
             if kafka_brokers:
                 brokers_list = [broker.strip() for broker in kafka_brokers.split(",")]
+                # "host", "host:port", "[fd00::1]:port" or a bare IPv6 address.
+                first = brokers_list[0]
+                host, port = first, ""
+                if first.startswith("["):
+                    host, _, rest = first[1:].partition("]")
+                    port = rest.removeprefix(":")
+                elif first.count(":") == 1:
+                    host, _, port = first.partition(":")
                 config = {
-                    "host": brokers_list[0].split(":")[0] if ":" in brokers_list[0] else brokers_list[0],
-                    "port": int(brokers_list[0].split(":")[1]) if ":" in brokers_list[0] else 9092,
+                    "host": host,
+                    "port": int(port or 9092),
                     "topic": "records",
                     "bootstrap_servers": brokers_list,
                     "brokers": brokers_list,

@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.configuration_service import NO_CHANGE, ConfigConflict
+from app.config.configuration_service import NO_CHANGE, ConfigConflict, ConfigurationService
+from app.config.constants.service import config_node_constants
 from tests.support.log_capture import assert_text_free
 
 # ---------------------------------------------------------------------------
@@ -1670,3 +1671,17 @@ class TestStartupRefusesBracedKeyNamespace:
 
     def test_a_plain_namespace_starts(self) -> None:
         assert _build_service(extra_env={"REDIS_KEY_NAMESPACE": "team-a"}) is not None
+
+
+@pytest.mark.parametrize(("brokers", "host", "port"), [
+    ("[fd00::1]:9096,k2:9096", "fd00::1", 9096),
+    ("fd00::1", "fd00::1", 9092),
+    ("Kafka.example.com:9096", "Kafka.example.com", 9096),
+    ("kafka", "kafka", 9092),
+])
+def test_kafka_env_fallback_reads_ipv6_brokers(monkeypatch: pytest.MonkeyPatch, brokers: str, host: str, port: int) -> None:
+    monkeypatch.setenv("KAFKA_BROKERS", brokers)
+    service = ConfigurationService.__new__(ConfigurationService)
+    config = service._get_env_fallback(config_node_constants.KAFKA.value)
+    assert (config["host"], config["port"]) == (host, port)
+    assert config["brokers"] == brokers.split(",")
