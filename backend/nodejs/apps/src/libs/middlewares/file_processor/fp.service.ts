@@ -61,6 +61,14 @@ const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
   'application/msword': OLE,
   'application/vnd.ms-excel': OLE,
   'application/vnd.ms-powerpoint': OLE,
+  // .docm, .xlsm, .pptm, .dotx, .potx
+  'application/vnd.ms-word.document.macroEnabled.12': OOXML,
+  'application/vnd.ms-excel.sheet.macroEnabled.12': OOXML,
+  'application/vnd.ms-powerpoint.presentation.macroEnabled.12': OOXML,
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.template':
+    OOXML,
+  'application/vnd.openxmlformats-officedocument.presentationml.template':
+    OOXML,
 };
 
 /** Whether `mimeType` has a known signature, so `contentMatchesType` really checks it. */
@@ -266,7 +274,21 @@ export class FileProcessorService implements IFileUploadService {
       const ext = getFileExtension(file.originalname);
       return !!ext && allowedExtensions.includes(ext);
     }
-    return this.configuration.allowedMimeTypes.includes(file.mimetype);
+    return this.allowedMimeType(file) !== undefined;
+  }
+
+  /**
+   * The allowed type this file was sent as, in the spelling of the allowlist.
+   * Case carries no meaning in a MIME type and the multipart parser lower-cases
+   * it, while the names Office registered (`macroEnabled`) do not.
+   */
+  private allowedMimeType(
+    file: Pick<Express.Multer.File, 'mimetype'>,
+  ): string | undefined {
+    const sent = file.mimetype.toLowerCase();
+    return this.configuration.allowedMimeTypes.find(
+      (allowed) => allowed.toLowerCase() === sent,
+    );
   }
 
   private getRejectionList(req: Request): RejectedFileInfo[] {
@@ -327,8 +349,9 @@ export class FileProcessorService implements IFileUploadService {
    * report with empty/generic MIME — .md, .csv — still carry a valid MIME).
    */
   private effectiveMimeType(file: Express.Multer.File): string {
-    if (this.configuration.allowedMimeTypes.includes(file.mimetype)) {
-      return file.mimetype;
+    const allowed = this.allowedMimeType(file);
+    if (allowed !== undefined) {
+      return allowed;
     }
     const ext = getFileExtension(file.originalname);
     const resolved = ext ? this.configuration.resolveMimeType?.(ext) : null;
