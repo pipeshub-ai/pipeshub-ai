@@ -34,7 +34,7 @@ from app.utils.citations import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping
 
     from app.utils.chat_helpers import CitationRefMapper
 
@@ -278,7 +278,7 @@ def accepted_turn_citations(
             return space + keep(f"{bang}[{words}]({target})")
         removed += 1
         removed_refs += _ids_in(match.group(0))
-        dropped = is_citation_label(words.strip(_AROUND_A_NUMBER), (ref_number(target),))
+        dropped = _only_cites(words, (ref_number(target),))
         return "" if dropped else space + words
 
     def bracket(match: re.Match[str]) -> str:
@@ -320,6 +320,8 @@ _FENCE_RE: Final = re.compile(r" {0,3}(`{3,}|~{3,})")
 _BACKTICKS_RE: Final = re.compile(r"`+")
 # A link of an earlier turn's answer that is a citation: to a record's page, or to a citation id.
 _RECORD_LINK_RE: Final = re.compile(r"/record/[^/\s]+(?:/preview)?(?:[#?]|$)|^ref\d+$")
+# Citation numbers with only blanks between them. Never three digits: "10 000" is a figure.
+_NUMBER_LIST_RE: Final = re.compile(r"\d{1,2}(?:\s+\d{1,2})+")
 # What may stand between two citations of one run: blanks and one comma or semicolon (ASCII or full-width, and the
 # ideographic comma). A full stop ends a sentence, so it never joins a run.
 _BETWEEN_CITATIONS_RE: Final = re.compile(r"[ \t]*[,;\uff0c\u3001\uff1b]?[ \t]*")
@@ -367,9 +369,19 @@ def _inline_code(text: str, start: int, end: int) -> list[tuple[int, int]]:
     return spans
 
 
+def _only_cites(words: str, own_numbers: Collection[str]) -> bool:
+    """Whether a link's words only name its source: a label, a number, or several short numbers ("1 2")."""
+    words = words.strip(_AROUND_A_NUMBER)
+    return is_citation_label(words, own_numbers) or _NUMBER_LIST_RE.fullmatch(words) is not None
+
+
 def _badge_numbers(text: str) -> frozenset[str]:
     """The numbers of a stored answer's badges: they count from 1, so a number that follows on is one, a figure is not."""
-    numbers = {m.group(3).strip(_AROUND_A_NUMBER) for m in _LINK_RE.finditer(text)}
+    code = _code_spans(text)
+    numbers = {
+        m.group(3).strip(_AROUND_A_NUMBER) for m in _LINK_RE.finditer(text)
+        if not m.group(2) and not any(start <= m.start(2) < end for start, end in code)
+    }
     last = 0
     while str(last + 1) in numbers:
         last += 1
@@ -384,7 +396,7 @@ def _citation_edits(prose: str, offset: int, badges: frozenset[str] = frozenset(
     for m in _LINK_RE.finditer(prose):
         _space, bang, words, target = m.groups()
         target = target[1:-1].strip() if target.startswith("<") else target
-        label = is_citation_label(words.strip(_AROUND_A_NUMBER), (ref_number(target), *badges))
+        label = _only_cites(words, (ref_number(target), *badges))
         if bang or not (label or _RECORD_LINK_RE.search(target)):
             continue
         found.append((m.start(2), m.end(), "" if label else words))

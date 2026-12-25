@@ -139,6 +139,10 @@ class TestCitationsInAnAnswer:
         text, kept, removed = accept_turn_citations(f"Every 14 days [{label}](ref9).", mapper)
         assert (text, kept, removed) == ("Every 14 days.", 0, 1)
 
+    def test_a_removed_link_on_several_short_numbers_goes_with_them(self) -> None:
+        mapper, _ = self._mapper()
+        assert accept_turn_citations("Fact [1 2](ref9).", mapper)[0] == "Fact."
+
     @pytest.mark.parametrize("figure", ["527", "1,250", "4.5"])
     def test_a_removed_link_leaves_the_figure_it_was_written_on(self, figure: str) -> None:
         mapper, _ = self._mapper()
