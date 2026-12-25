@@ -50,6 +50,8 @@ class MemoryEmbedder(Protocol):
 class SparseMemoryEmbedder(Protocol):
     async def embed_documents(self, texts: list[str]) -> list[SparseVector]: ...
 
+    async def embed_query(self, text: str) -> SparseVector: ...
+
 
 @dataclass(frozen=True)
 class RoundResult:

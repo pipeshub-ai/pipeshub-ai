@@ -106,6 +106,10 @@ class MemoryHit:
     status: str
     record_id: str | None = None
     block_id: str | None = None
+    # Whose words (``user`` or ``assistant``) and where the span's text came from (``typed``, ``pasted``, ``attached``,
+    # ``unknown``, ``mixed``): what a packet marks; None where the point does not say.
+    speaker: str | None = None
+    origin: str | None = None
 
 
 @dataclass(frozen=True)
@@ -323,6 +327,24 @@ class MemoryIndex:
         ``said`` keeps the parts said inside the range, ``kinds`` the item kinds named. One single-leg request: memory fuses its
         own legs (``MemorySearch``), so no store's server-side fusion or score scale decides an order. ``partial`` carries the
         store's reasons when it answered from less than its full search (a failed shard, a cut leg), with hits or without."""
+        return await self._leg(org_id, partition, {"dense_query": list(vector)}, limit=limit, said=said, kinds=kinds)
+
+    async def matching(
+        self, org_id: str, partition: PartitionKey, text: str, sparse: SparseVector | None, *, limit: int,
+        said: SaidRange | None = None, kinds: Sequence[str] = (),
+    ) -> Nearest:
+        """The lexical leg: the partition's parts that best match ``text`` by BM25, as ``nearest`` answers. A store that keeps
+        sparse vectors (``keeps_sparse``) ranks by ``sparse``, the query's BM25 vector; the others rank the stored text by
+        ``text`` themselves. Each store reads only the field it searches, so both go."""
+        return await self._leg(
+            org_id, partition, {"text_query": text, "sparse_query": sparse if self.keeps_sparse else None},
+            limit=limit, said=said, kinds=kinds,
+        )
+
+    async def _leg(
+        self, org_id: str, partition: PartitionKey, query: dict[str, object], *, limit: int,
+        said: SaidRange | None, kinds: Sequence[str],
+    ) -> Nearest:
         if limit <= 0:
             raise ValueError("a search asks for at least one part")
         if not await self._db.collection_exists(self.collection):
@@ -337,7 +359,7 @@ class MemoryIndex:
         while True:
             with degraded_notice.collect() as noted:
                 [results] = await self._db.query_nearest_points(
-                    self.collection, [HybridSearchRequest(dense_query=list(vector), filter=flt, limit=asked)])
+                    self.collection, [HybridSearchRequest(filter=flt, limit=asked, **query)])  # type: ignore[arg-type]
             hits: dict[str, MemoryHit] = {}
             for result in results:
                 hit = _hit((result.payload or {}), said)
@@ -387,6 +409,7 @@ def _hit(payload: dict, said: SaidRange | None) -> MemoryHit | None:
         part_id=part_id, item_kind=str(meta.get("itemKind") or ""), said_at_ms=said_at, span=(start, end),
         text=str(payload.get("page_content") or ""), scope=str(meta.get("scope") or ""), status=str(meta.get("status") or ""),
         record_id=meta.get("recordId") or None, block_id=meta.get("blockId") or None,
+        speaker=meta.get("speaker") or None, origin=meta.get("origin") or None,
     )
 
 
