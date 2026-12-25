@@ -1,4 +1,5 @@
 import {
+  BlobGenerateSasUrlOptions,
   BlobSASPermissions,
   BlobServiceClient,
   BlockBlobClient,
@@ -41,6 +42,7 @@ import {
   quoteEtag,
   type ObjectStat,
 } from '../utils/storage-fingerprint';
+import { signedLinkLifetimeSeconds } from '../utils/signed-link-lifetime';
 
 /**
  * Containers (by URL) that a check in this process has seen to exist, and until when. The verification expires, so a
@@ -58,6 +60,20 @@ export const forgetVerifiedContainers = (): void => {
   verifiedContainers.clear();
   announcedAdapters.clear();
 };
+
+/** The only place an Azure SAS URL is signed: the expiry is set here, never by the caller. */
+function signSasUrl(
+  blobClient: BlockBlobClient,
+  lifetimeSeconds: number | undefined,
+  options: Omit<BlobGenerateSasUrlOptions, 'expiresOn'>,
+): Promise<string> {
+  return blobClient.generateSasUrl({
+    ...options,
+    expiresOn: new Date(
+      Date.now() + signedLinkLifetimeSeconds(lifetimeSeconds) * 1000,
+    ),
+  });
+}
 
 @injectable()
 class AzureBlobStorageAdapter implements StorageServiceInterface {
@@ -449,11 +465,10 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       const filenameStar = fullName ? encodeRFC5987(fullName) : undefined;
 
       // Generate SAS token
-      const sasUrl = await blobClient.generateSasUrl({
+      const sasUrl = await signSasUrl(blobClient, expirationTimeInSeconds, {
         // The SDK parses permissions from their string form, so a plain
         // object literal is rejected ("Invalid permission: [").
         permissions: BlobSASPermissions.from({ read: true }),
-        expiresOn: new Date(Date.now() + expirationTimeInSeconds * 1000),
         ...(fullName && {
           contentDisposition: `attachment; filename*=UTF-8''${filenameStar}`,
         }),
@@ -548,9 +563,8 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       await this.waitForContainer();
       const blobClient = this.containerClient.getBlockBlobClient(documentPath);
 
-      const sasUrl = await blobClient.generateSasUrl({
+      const sasUrl = await signSasUrl(blobClient, undefined, {
         permissions: BlobSASPermissions.from({ write: true }),
-        expiresOn: new Date(Date.now() + 3600000), // 1 hour
       });
 
       return {
@@ -577,13 +591,12 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
     try {
       await this.waitForContainer();
       const blobClient = this.containerClient.getBlockBlobClient(storageKey);
-      const url = await blobClient.generateSasUrl({
+      const url = await signSasUrl(blobClient, options.expiresInSeconds, {
         permissions: BlobSASPermissions.from(
           options.method === 'PUT'
             ? { create: true, write: true }
             : { read: true },
         ),
-        expiresOn: new Date(Date.now() + options.expiresInSeconds * 1000),
       });
       if (options.method === 'PUT') {
         return {

@@ -15,6 +15,7 @@ import {
 import { Upload } from '@aws-sdk/lib-storage';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Logger } from '../../../libs/services/logger.service';
+import { signedLinkLifetimeSeconds } from '../utils/signed-link-lifetime';
 
 /**
  * v2-shaped S3 client implemented with AWS SDK v3.
@@ -334,8 +335,7 @@ export function createS3Service(config: S3ServiceConfig): S3Service {
       return promised(() => send(client, new CopyObjectCommand(params)));
     },
     async getSignedUrlPromise(operation, params) {
-      const expiresIn =
-        typeof params.Expires === 'number' ? params.Expires : 3600;
+      const expiresIn = signedLinkLifetimeSeconds(params.Expires);
       const { Expires: _expires, ...rest } = params;
       const input = rest as {
         Bucket: string;

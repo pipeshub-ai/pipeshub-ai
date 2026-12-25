@@ -8,6 +8,7 @@ import {
   CUT_OFF_FAIL_REASON,
   isCutOffAnswer,
 } from '../../../modules/enterprise_search/utils/cut-off-answer';
+import { hasSignedUrlQuery } from '../../../modules/enterprise_search/utils/signed-url';
 
 // ---------------------------------------------------------------------------
 // Interfaces & Types
@@ -2213,7 +2214,13 @@ export function resolveSlackArtifactLink(artifact: {
     return buildFrontendRecordUrl(recordId);
   }
   const downloadUrl = artifact.downloadUrl?.trim() || "";
-  if (!downloadUrl || downloadUrl.startsWith("record:")) {
+  // A signed storage link opens the file for whoever reads the message, with no
+  // access check, so it is never posted.
+  if (
+    !downloadUrl ||
+    downloadUrl.startsWith("record:") ||
+    hasSignedUrlQuery(downloadUrl)
+  ) {
     return null;
   }
   if (/^https?:\/\//i.test(downloadUrl)) {

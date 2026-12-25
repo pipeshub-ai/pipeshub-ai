@@ -51563,10 +51563,15 @@ paths:
         - name: expirationTimeInSeconds
           in: query
           required: false
-          description: How long the download link stays valid.
+          description: |
+            How many seconds the download link stays valid. A link works for at most one hour (3600), which is
+            also the default: a larger value up to 604800 (7 days) is accepted and cut to 3600, and a value over
+            604800 is refused with 400.
           schema:
             type: integer
             minimum: 1
+            maximum: 604800
+            default: 3600
         - name: ifMatch
           in: query
           required: false

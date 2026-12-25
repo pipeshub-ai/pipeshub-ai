@@ -119,6 +119,9 @@ from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
 
+# A file link works for at most one hour; the bucket checks the expiry when the download starts.
+_SIGNED_URL_LIFETIME_SECONDS = 3600
+
 _STATUS_CODES = {
     HttpStatusCode.UNAUTHORIZED.value: "Unauthorized",
     HttpStatusCode.FORBIDDEN.value: "Forbidden",
@@ -1705,7 +1708,7 @@ class GCSConnector(BaseConnector):
             response = await self.data_source.generate_signed_url(
                 bucket_name=bucket_name,
                 blob_name=key,
-                expiration=86400,  # 24 hours
+                expiration=_SIGNED_URL_LIFETIME_SECONDS,
             )
 
             if response.success and response.data:

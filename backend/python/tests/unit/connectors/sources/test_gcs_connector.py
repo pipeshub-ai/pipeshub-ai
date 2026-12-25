@@ -1653,6 +1653,8 @@ class TestGetSignedUrl95:
                            external_record_id="bucket/file.txt", record_name="file.txt")
         result = await connector.get_signed_url(record)
         assert result == "https://signed.url"
+        # A file link works for at most one hour.
+        assert connector.data_source.generate_signed_url.await_args.kwargs["expiration"] == 3600
 
     @pytest.mark.asyncio
     async def test_access_denied(self, connector):
