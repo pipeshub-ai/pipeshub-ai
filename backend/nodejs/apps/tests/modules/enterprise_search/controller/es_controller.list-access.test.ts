@@ -14,7 +14,7 @@ import {
 } from '../../../../src/modules/enterprise_search/utils/utils'
 import * as searchUtils from '../../../../src/modules/enterprise_search/utils/utils'
 import { EXCLUDE_AGENT, ONLY_AGENT } from '../../../../src/modules/enterprise_search/constants/constants'
-import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
+import { FakeAIBackend, FakeSSEResponse, holdMetadataAs, InMemoryChatStore, METADATA_FORMS, oid, settle, textOf } from './chat-test-harness'
 import { agentArchivesScope, agentListScope, chatArchivesScope, chatListScope, ListScopeEnv, withListScope } from '../helpers/list-scope'
 
 const ORG = oid()
@@ -269,6 +269,43 @@ describe('es_controller list surfaces', () => {
       const member = await call<{ conversations: Row[] }>(list, PMEMBER, { query: { source: 'shared', search: 'project' } })
       expect(titles(member.body.conversations)).to.deep.equal(['project', 'project shared'])
     })
+  })
+
+  for (const form of METADATA_FORMS) it(`no list tells anyone whose chat it was before a hand-over, and other metadata stays (${form})`, async () => {
+    const EARLIER = String(oid())
+    const metadata = { forkedFromConversationId: 'source-1', handedOver: [{ from: EARLIER, seq: 3 }] }
+    const seed = (): void => {
+      const store = seedWorld()
+      sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
+      sinon.stub(ChatSession, 'aggregate').callsFake((async ([stage]: [{ $match: Filter }]) =>
+        ChatSession.find(stage.$match as never).lean().exec()) as never)
+      const shared = { orgId: ORG, userId: OWNER, initiator: OWNER, isShared: true, sharedWith: [{ userId: READER, accessLevel: 'read' }], metadata }
+      for (const chat of [
+        { title: 'archived handed over', isArchived: true, archivedBy: OWNER },
+        { title: 'handed over' },
+        { title: 'agent handed over', sessionType: 'agent', agentKey: AGENT_KEY },
+      ]) holdMetadataAs(store.addSession({ ...shared, ...chat }), form)
+    }
+    const routes: Array<[JsonHandler, Parameters<typeof withListScope>[1], Parameters<typeof withListScope>[2], Parameters<typeof call>[2]]> = [
+      [controller.getAllConversations as JsonHandler, 'chat', chatListScope, { query: { source: 'owned' } }],
+      [controller.getAllConversations as JsonHandler, 'chat', chatListScope, { query: { source: 'shared' } }],
+      [controller.listAllArchivesConversation(appConfig) as JsonHandler, 'chat', chatArchivesScope, {}],
+      [controller.searchArchivedConversations(appConfig) as JsonHandler, 'chat', chatArchivesScope, { query: { search: 'archived' } }],
+      [controller.getAllAgentConversations as JsonHandler, 'agent', agentListScope, { params: { agentKey: AGENT_KEY } }],
+    ]
+    for (const [at, [handler, kind, scope, request]] of routes.entries()) {
+      let shown = 0
+      for (const user of [OWNER, READER]) {
+        seed()
+        const wire = textOf((await call(withListScope(handler, kind, scope, DEFAULT_SCOPE), user, request)).body)
+        expect(wire).to.not.include(EARLIER)
+        expect(wire).to.not.include('handedOver"')
+        if (wire.includes('source-1')) shown += 1
+        sinon.restore()
+        sinon.stub(ProjectsFeature, 'isEnabled').resolves(true)
+      }
+      expect(shown, `route ${String(at)} lists the chat with its other metadata`).to.be.greaterThan(0)
+    }
   })
 
   describe("an archive row of a chat the caller does not own carries no sharedWith", () => {
