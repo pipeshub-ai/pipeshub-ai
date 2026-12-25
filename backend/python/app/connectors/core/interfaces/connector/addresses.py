@@ -49,10 +49,12 @@ class LinkTarget:
 @dataclass(frozen=True)
 class AddressParts:
     """A cleaned web address: ``origin`` is ``scheme://host`` in lower case, without
-    credentials; ``path`` is as written."""
+    credentials; ``path`` and ``query`` are as written. Most schemes read the path only;
+    one whose site names a record in the query (``?pageId=``) reads it too."""
 
     origin: str
     path: str
+    query: str = ""
 
     @property
     def host(self) -> str:
@@ -77,7 +79,7 @@ def address_parts(url: str) -> AddressParts | None:
         return None
     # userinfo (``user:pass@``) is a credential, never part of the address.
     host = parts.netloc.rsplit("@", 1)[-1].casefold()
-    return AddressParts(f"{(parts.scheme or 'https').casefold()}://{host}", parts.path)
+    return AddressParts(f"{(parts.scheme or 'https').casefold()}://{host}", parts.path, parts.query)
 
 
 class BareKey:
@@ -94,6 +96,10 @@ class BareKey:
         raise NotImplementedError
 
     def is_on_site(self, address: str, site: str) -> bool:
+        raise NotImplementedError
+
+    def key_at(self, address: str) -> str | None:
+        """The bare key an address of this family names, or None when it is not one."""
         raise NotImplementedError
 
 
@@ -120,6 +126,17 @@ class AddressScheme:
         """For a host-bound scheme, whether ``host`` is one of its hosts. Required:
         registration refuses a host-bound scheme that does not give it."""
         raise NotImplementedError
+
+    def identity(self, target: LinkTarget) -> str:
+        """What names the record ``target`` points at, whatever form the address took: two addresses with one
+        identity are one record. A scheme whose site serves one record at several addresses overrides it."""
+        return target.url
+
+    def also_served_at(self, target: LinkTarget) -> tuple[str, ...]:
+        """More addresses the record at ``target`` is served at that this scheme cannot read back from the address
+        alone (another site may use the same shape for something else). A paste of one is a generic address, so the
+        record also lives at the generic key of each."""
+        return ()
 
     def linking_forms(self, target: LinkTarget) -> tuple[str, ...]:
         """More forms a link to ``target`` may have been stored under before link

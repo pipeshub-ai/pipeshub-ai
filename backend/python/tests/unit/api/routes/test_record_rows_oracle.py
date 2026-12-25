@@ -218,7 +218,16 @@ async def test_one_node_check_never_carries_more_than_a_batch_of_ids_and_copies_
     nodes = [c[1]["nodes"] for c in graph.calls if c[0] == "check_access_rows" and c[1]["nodes"]]
     assert max(nodes) <= 10 and sum(nodes) >= 25, nodes
     pages = [c[1] for c in graph.calls if c[0] == "get_vrid_copies"]
-    assert {p["limit"] for p in pages} == {10} and len(pages) >= 3, pages
+    assert {p["limit"] for p in pages} == {11} and len(pages) == 3, pages  # 28 copies: 10, 10, 8 (a row past each page)
+
+
+async def test_copies_that_fill_a_page_exactly_take_one_read_per_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """20 copies at a page of 10: two copies reads, never a third that only finds nothing (each read asks for a row past the page)."""
+    monkeypatch.setattr(engine, "CHECK_BATCH", 10)
+    graph, u = _shape([(f"c{i:02d}", "AB"[i % 2], "readable" if i == 19 else "hidden") for i in range(20)])
+    answer = await ask(graph, u, {"columns": ["connector"]})
+    assert answer["total"] == 1 and answer["rows"][0]["recordId"] == graph.ns.id("c19")
+    assert [c[1]["limit"] for c in graph.calls if c[0] == "get_vrid_copies"] == [11, 11]
 
 
 async def test_a_scoped_fallback_cites_a_readable_copy_in_the_asked_connector() -> None:
