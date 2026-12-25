@@ -25,7 +25,11 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app.services.graph_db.attr_rev import ATTR_REV, RESOLVED_VALUE_PROPERTIES, STORE_SET_FIELDS
+from app.services.graph_db.attr_rev import (
+    ATTR_REV,
+    RESOLVED_VALUE_PROPERTIES,
+    STORE_SET_FIELDS,
+)
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
