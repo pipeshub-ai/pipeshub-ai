@@ -36,7 +36,7 @@ How a query reaches each store:
 | `postgres/kg/registry.py` | Every PostgreSQL method that writes `graph.nodes` or `graph.edges`, and whether it changes `kg` |
 | `memory_collections.py` | Memory's own graph collections (`memoryItems`, memory v2), kept out of `CollectionNames` |
 | `common/` | Helpers shared by the providers (record visibility, name matching, cascade retry) |
-| `capture/` | The graph write capture: its two ports (`ports.py`: `GraphCapture`, `ChangeFeed`), the per-process runtime and the wrapper on every provider method (`runtime.py`), and what holds the copy's floor (`ledger.py`); the copy's reads on PostgreSQL (`feed.py`), as the import role, at a `(txid, seq)` position below the snapshot's xmin, since a lower `seq` can commit after a higher one. `Neo4jClient.write_observer` and `ArangoHTTPClient.write_observer` tell it about writes that bypass a provider method |
+| `capture/` | The graph write capture: its two ports (`ports.py`: `GraphCapture`, `ChangeFeed`), the per-process runtime and the wrapper on every provider method (`runtime.py`), and what holds the copy's floor (`ledger.py`); the copy's reads on PostgreSQL (`feed.py`), as the import role, at a `(txid, seq)` position below the snapshot's xmin, since a lower `seq` can commit after a higher one, and its cursor, one row per epoch, written as the migrate role. `Neo4jClient.write_observer` and `ArangoHTTPClient.write_observer` tell it about writes that bypass a provider method |
 | `record_choice.py` | The one rule for which record to cite when several accessible records share a `virtualRecordId`: the smallest record id. `check_access`, the Neo4j and ArangoDB maps and `dated_scope` call it; PostgreSQL sorts its candidates by id and keeps the first of each |
 | `conditions.py`, `push_claim.py`, `edge_effects.py` | Shared types for conditional writes, push claims and edge-write results |
 | `graph_db_factory.py`, `arango/arango.py`, `interface/graph_db.py` | The old `GraphDBFactory` / `ArangoService` / `IGraphService`. Only example scripts and `sources/client/asana` use them. Don't use them in new code |
@@ -140,6 +140,9 @@ The app's ArangoDB login (`ARANGO_APP_USERNAME`, written by `arango-users` in Co
 - **A process keeps reading the switch and sending its heartbeat once a switch is configured**, from its first read on: today a first read of `off` is final, so a process started before a move is planned never learns of it.
 - **The heartbeat row exists before the process's first intent can commit, and its floor is never empty** (`capture/ledger.py`).
 - **The heartbeat retries kept markers and reports "markers pending"**, and a pending marker blocks the copy's barrier and the fence. Today a marker that could not be recorded is retried only by the next captured write, so a process that stops writing keeps it unrecorded.
+- **The feed's lease covers every live writer.** `PostgresChangeFeed`'s `lease_s` is at least the heartbeat interval plus `T_write` plus a clock margin, and the feed and the writers' self-fence take it from one value: a feed lease shorter than the writers' assumption drops a live writer's floor with no sign, which can lose a grant removal.
+- **A writer fences itself.** It refuses captured writes once its last successful heartbeat is older than `lease_s - T_write`: past the lease its row no longer holds the feed. A process inserts its heartbeat row once (`RETURNING instance`) and updates only that row.
+- **The importer checks a marker's collections** (one the graph schema knows, or `*`) before it turns the marker into a re-copy: the database records any name.
 
 Collection DDL (`create_collection`, `create_graph`) is not reported: it adds no document or edge, so there is nothing for the copy to re-read.
 
