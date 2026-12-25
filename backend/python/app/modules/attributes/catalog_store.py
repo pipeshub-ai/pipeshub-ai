@@ -239,6 +239,17 @@ class GenerationalCatalogStore:
         out.extend(await self._load_v1(org_id, skip=set(v2_scopes)))
         return out
 
+    async def load_scopes(self, org_id: str, scopes: Sequence[str]) -> list[AttributeDefinition]:
+        """``scopes`` only, each from its generation or, for a scope with no pointer, from v1: what ``load`` answers for
+        them, read without listing the org's other scopes."""
+        out: list[AttributeDefinition] = []
+        for scope in dict.fromkeys(scopes):
+            if await self._pointer(org_id, scope) is not None:
+                out.extend(await self.load_scope(org_id, scope))
+            else:
+                out.extend(await self._load_v1_scope(org_id, scope))
+        return out
+
     async def load_scope(self, org_id: str, scope: str) -> tuple[AttributeDefinition, ...]:
         for _ in range(2):
             pointer = await self._pointer(org_id, scope)

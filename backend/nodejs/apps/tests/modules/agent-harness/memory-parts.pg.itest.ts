@@ -13,6 +13,8 @@ import { PgPartRegistry } from '../../../src/libs/repositories/agent-harness/mem
 import { registrationOf } from '../../../src/modules/agent-harness/domain/memory-parts';
 import { newObjectId } from '../../../src/libs/repositories/ids';
 import { describePartRegistryContract } from './support/part-registry-contract';
+import { describeMemoryIndexFeedContract } from './support/memory-index-feed-contract';
+import { PgMemoryIndexFeed } from '../../../src/libs/repositories/agent-harness/memory-index-feed/pg';
 import { describeMemoryPartsContract, type MemoryPartsFixture } from '../../stores/contract/memory-parts.contract';
 import { PgStack, hexOrg, inOrg, pgBins, pgSuite, resetHarnessPg, startHarnessPg } from './support/harness-pg';
 
@@ -63,6 +65,7 @@ for (const bin of pgBins()) {
     };
     describeMemoryPartsContract(partsFixture);
     describePartRegistryContract(partsFixture);
+    describeMemoryIndexFeedContract({ feed: () => new PgMemoryIndexFeed(), newId: hexOrg });
 
     describe('erasure and org isolation', () => {
       beforeEach(() => resetHarnessPg(stack));

@@ -275,7 +275,7 @@ Your existing data was written with whatever values the stack ran with. Do not g
    ```
 
    Then put `NEW_MONGO_PW` in `.env` as `MONGO_PASSWORD`, `NEW_ARANGO_PW` as `ARANGO_PASSWORD`, set a new `QDRANT_API_KEY` (`openssl rand -hex 32`), and run `docker compose -f docker-compose.prod-legacy.yml up -d`. Qdrant keeps no copy of its key, so changing `.env` is enough for it.
-4. **Keep `SECRET_KEY`.** PipesHub cannot re-encrypt stored credentials with a new key, so changing it on an existing install makes the saved connector and model credentials unreadable. Treat it as a secret: keep `.env` readable only by the user that runs Compose.
+4. **Keep `SECRET_KEY`.** Do not change it as part of this step: a new value in `.env` alone makes the saved connector and model credentials unreadable. To change the key on purpose, follow [Rotating SECRET_KEY](../../docs/secret-key-rotation.md), which says which of the two procedures fits your install. Treat it as a secret: keep `.env` readable only by the user that runs Compose.
 
 ---
 
@@ -503,15 +503,12 @@ Always-on services (no profile needed): `redis`, `mongodb`, `qdrant`.
 >
 > | Variable | Fallback in `docker-compose.yml` |
 > |----------|----------------------------------|
-> | `DATA_STORE` | `arangodb` (line 111) |
-> | `KV_STORE_TYPE` | `redis` (line 126) |
-> | `MESSAGE_BROKER` | `redis` (line 134) |
+> | `DATA_STORE` | `neo4j` |
+> | `KV_STORE_TYPE` | `redis` |
+> | `MESSAGE_BROKER` | `redis` |
 >
-> These are **not** the defaults you get from `install.sh`, which chooses Neo4j and writes
-> `DATA_STORE=neo4j` into `.env`. If you installed with `install.sh`, your `.env` already
-> sets all three and none of this applies. The Compose fallback for `DATA_STORE` differs
-> from the installer's choice and is due to be aligned; until then, set the variable
-> explicitly whenever you drive Compose by hand.
+> `install.sh` also chooses Neo4j and writes `DATA_STORE=neo4j` into `.env`, so an install it
+> made already sets all three. A stack that runs ArangoDB must keep `DATA_STORE=arangodb`.
 
 ### Durable agent harness topology
 
@@ -618,7 +615,9 @@ docker compose -f docker-compose.yml -p pipeshub-ai up -d
 
 ## Remote access and HTTPS
 
-The app port is published on `127.0.0.1` by default: only this machine can reach `http://localhost:3000`. Docker
+`install.sh` and `env.template` publish the app port on `127.0.0.1`, so only this machine can reach
+`http://localhost:3000`. `docker-compose.yml` on its own, with no `APP_BIND_ADDRESS` set, publishes it on every
+interface (`0.0.0.0`). Docker
 publishes ports through its own NAT rules, which bypass `ufw` and `firewalld`, so the bind address is what keeps a
 port local. A host firewall does not.
 
@@ -686,7 +685,7 @@ Every store starts only with its credential, and the app refuses to start agains
 | Kafka (`broker-kafka`) | `KAFKA_PASSWORD` (user `KAFKA_USERNAME`, default `pipeshub`) | SCRAM-SHA-512. `kafka-init` writes the user at each start, so changing the password and restarting rotates it. ZooKeeper is reachable by Kafka alone. |
 | etcd (`kv-etcd`) | client certificates | TLS with `--client-cert-auth`. `etcd-tls` keeps a CA in its own volume and gives the app, the egress proxy and the sandbox broker one certificate each, renewed before expiry on any start. |
 
-On the hardened profile (`PIPESHUB_HARDENED=true`), the Redis and MongoDB containers also exit with an error when their password is empty, and name the variable on stderr. `STORE_AUTH_CHECK=warn` lets them start without one, for a store protected another way. The compatibility profile is unchanged: they start open and warn, and the app logs one warning at start that names the open stores. The admin health report (`GET /api/v1/health`, `deployment.securityProfile`) says `compatibility` or `hardened`.
+On the hardened profile (`PIPESHUB_HARDENED=true`), the Redis and MongoDB containers also exit with an error when their password is empty, and name the variable on stderr. `STORE_AUTH_CHECK=warn` lets them start without one, for a store protected another way. With no profile set, they exit the same way on a new install (an empty data volume), so a fresh `docker compose up` without `install.sh` gets no open store; set `PIPESHUB_HARDENED=false` to choose the compatibility profile there. An existing store with no profile set, and the compatibility profile, are unchanged: they start open and warn, and the app logs one warning at start that names the open stores. The admin health report (`GET /api/v1/health`, `deployment.securityProfile`) says `compatibility` or `hardened`.
 
 An interactive `./install.sh --upgrade` on the compatibility profile offers to switch to the hardened one (Enter accepts). Switching generates the missing store passwords, adds MongoDB's root user to its volume before MongoDB starts with authentication (the data is not changed), and keeps the app port where it is published: an install on every interface gets `APP_BIND_ADDRESS=0.0.0.0` written to `.env` (set `127.0.0.1` to keep it on this machine). Only a new install binds `127.0.0.1` by default. When MongoDB already has its root user but `.env` has no `MONGO_PASSWORD`, the switch stops before it writes or stops anything and says to set the password first. `PIPESHUB_HARDENED=true ./install.sh --upgrade --yes` switches without a prompt; `--yes` alone, or a run with no terminal, keeps the profile.
 

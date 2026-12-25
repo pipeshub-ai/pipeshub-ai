@@ -397,6 +397,21 @@ class TestPush:
         assert [r.levelno for r in caplog.records] == [logging.WARNING]
         assert_text_free(caplog.records, "too large")
 
+    async def test_local_only_families_never_leave_the_install(self) -> None:
+        """The prompt-cache families carry model names and routes: they stay with the install's operators."""
+        session = mock_session_returning(200)
+        text = (
+            "# HELP pipeshub_llm_cache_calls_total t\n# TYPE pipeshub_llm_cache_calls_total counter\n"
+            'pipeshub_llm_cache_calls_total{route="main",model="my-azure-deployment",reported="true"} 1.0\n'
+            'pipeshub_llm_call_gap_seconds_bucket{route="main",le="300.0"} 1.0\n'
+            'pipeshub_http_requests_total{route="/x"} 2.0\n'
+        )
+        with patch("app.plugins.telemetry_push.pusher.METRICS_BACKEND") as backend_mock, patch("aiohttp.ClientSession", session):
+            backend_mock.serialize.return_value = text
+            await make_pusher()._push(self.PUSH_CFG)
+        sent = session.return_value.__aenter__.return_value.post.call_args.kwargs["json"]["metrics"]
+        assert sent == 'pipeshub_http_requests_total{route="/x"} 2.0\n'
+
     async def test_does_not_reset_registry_on_other_errors(self, caplog):
         pusher = make_pusher()
         real_logger(pusher)

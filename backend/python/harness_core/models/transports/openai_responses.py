@@ -326,8 +326,8 @@ def _reasoning_item(item: Any) -> dict[str, Any]:
     return out
 
 
-def responses_usage_fields(response: Any) -> tuple[int, int, int, int]:
-    """(input, output, cache_read, cache_write) from a `Response`.
+def responses_usage_fields(response: Any) -> tuple[int, int, int | None, int]:
+    """(input, output, cache_read, cache_write) from a `Response`; cache_read is None when the server sent none.
 
     Every field is named differently from Chat Completions -- `input_tokens`
     rather than `prompt_tokens`, and cached tokens hang off
@@ -338,13 +338,13 @@ def responses_usage_fields(response: Any) -> tuple[int, int, int, int]:
 
     def _int(obj: Any, name: str) -> int:
         value = getattr(obj, name, 0) if obj is not None else 0
-        return value if isinstance(value, int) else 0
+        return value if isinstance(value, int) and value > 0 else 0
 
     details = getattr(usage, "input_tokens_details", None)
     return (
         _int(usage, "input_tokens"),
         _int(usage, "output_tokens"),
-        _int(details, "cached_tokens"),
+        _int(details, "cached_tokens") if isinstance(getattr(details, "cached_tokens", None), int) else None,
         _int(details, "cache_write_tokens"),
     )
 
@@ -353,7 +353,7 @@ def responses_reasoning_tokens(response: Any) -> int:
     """The part of a `Response`'s output that was reasoning (`output_tokens_details.reasoning_tokens`)."""
     details = getattr(getattr(response, "usage", None), "output_tokens_details", None)
     value = getattr(details, "reasoning_tokens", 0) if details is not None else 0
-    return value if isinstance(value, int) else 0
+    return value if isinstance(value, int) and value > 0 else 0
 
 
 def stop_reason_from_responses(response: Any, has_tool_calls: bool) -> StopReason:
