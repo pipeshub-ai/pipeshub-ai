@@ -419,6 +419,9 @@ class Neo4jLinkKeysMixin:
                            MATCH (h)-[c:NODE_RELATION]->(l:Record)
                            WHERE c.relationshipType = 'PARENT_CHILD' AND l.recordType = 'LINK' AND l.orgId = $org_id
                              AND l.webUrl IS NOT NULL
+                             AND (coalesce(l.isDeleted, false) <> true
+                                  OR (h.isDeleted = true AND l.deleteBatchId IS NOT NULL
+                                      AND l.deleteBatchId = h.deleteBatchId))
                            RETURN l.webUrl ORDER BY l.id LIMIT $holder_urls
                        } ELSE [] END AS holderUrls
             }

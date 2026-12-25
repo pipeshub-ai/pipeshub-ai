@@ -204,13 +204,17 @@ class LinkReconciler:
             grace_ms=grace_ms, deadline=deadline)
 
     # -- backfill ---------------------------------------------------------------------------------------------------------
-    async def backfill_org(self, org_id: str, *, pages: int = LINK_BACKFILL_PAGES_PER_TICK) -> BackfillStep:
-        """Key up to ``pages`` pages of the org's records. Inside ``for_org``."""
+    async def backfill_org(self, org_id: str, *, pages: int = LINK_BACKFILL_PAGES_PER_TICK,
+                           deadline: float | None = None) -> BackfillStep:
+        """Key up to ``pages`` pages of the org's records, starting no page after ``deadline`` (the first excepted, so
+        a tick that reaches the org always moves it on). Inside ``for_org``."""
         marker = await self.provider.get_document(cursor_id(org_id), "linkStates")
         if marker and marker.get("linkKeysVersion") == LINK_KEYS_VERSION and marker.get("linkKeysBackfilledAt"):
             return BackfillStep(done=True, pages=0)
         after = (marker or {}).get("backfillAfter") if (marker or {}).get("linkKeysVersion") == LINK_KEYS_VERSION else None
         for read in range(1, pages + 1):
+            if read > 1 and deadline is not None and self.monotonic() >= deadline:
+                return BackfillStep(done=False, pages=read - 1)
             rows = await self.provider.link_backfill_page(org_id, after, LINK_BACKFILL_PAGE)
             if rows:
                 await self._backfill_page(org_id, rows)
@@ -259,7 +263,7 @@ class LinkReconciler:
                 self._backfill_last_org = org_id
                 try:
                     with for_org(org_id, job="link_backfill"):
-                        step = await self.backfill_org(org_id, pages=pages_left)
+                        step = await self.backfill_org(org_id, pages=pages_left, deadline=deadline)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:

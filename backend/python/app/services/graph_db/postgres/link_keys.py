@@ -399,6 +399,9 @@ class LinkKeysMixin:
                     WHERE c.org_id = $1 AND c.coll = 'nodeRelations' AND c.from_coll = 'records' AND c.from_id = h.id
                       AND c.to_coll = 'records' AND c.doc->>'relationshipType' = 'PARENT_CHILD'
                       AND l.doc->>'recordType' = 'LINK' AND (l.doc->>'webUrl') IS NOT NULL
+                      AND (coalesce(l.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb
+                           OR (h.doc->'isDeleted' = 'true'::jsonb AND (l.doc->>'deleteBatchId') IS NOT NULL
+                               AND l.doc->>'deleteBatchId' = h.doc->>'deleteBatchId'))
                     ORDER BY l.id LIMIT $4) END AS "holderUrls"
             FROM graph.nodes r
             LEFT JOIN LATERAL (SELECT hn.id, hn.doc FROM graph.edges p

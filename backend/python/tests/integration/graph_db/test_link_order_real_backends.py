@@ -51,12 +51,12 @@ def _arango_hooks(graph: object) -> tuple:
         return [tuple(r) for r in rows]
 
     async def purge(org_id: str, ids: list[str]) -> None:
-        for coll in ("records", "files", "linkStates"):
+        for coll in ("records", "files", "links", "linkStates"):
             await graph.http_client.execute_aql(f"FOR d IN {coll} FILTER d._key IN @ids REMOVE d IN {coll}",
                                                 {"ids": ids})
         await graph.http_client.execute_aql("FOR d IN linkKeys FILTER d.orgId == @org REMOVE d IN linkKeys",
                                             {"org": org_id})
-        for coll in ("linkRefs", "recordLinks", "isOfType"):
+        for coll in ("linkRefs", "recordLinks", "isOfType", "nodeRelations"):
             await graph.http_client.execute_aql(
                 f"FOR e IN {coll} FILTER PARSE_IDENTIFIER(e._from).key IN @ids REMOVE e IN {coll}", {"ids": ids})
 
@@ -162,6 +162,18 @@ async def test_an_unchanged_save_owes_no_work_and_rewrites_no_link_edge(make_sto
 
 async def test_a_bare_key_one_site_holds_twice_joins_that_sites_first_copy(make_store) -> None:
     await cases.case_a_bare_key_one_site_holds_twice_joins_its_first_copy(await make_store())
+
+
+async def test_the_backfill_takes_no_reference_from_a_link_child_trashed_on_its_own(make_store) -> None:
+    await cases.case_the_backfill_skips_a_link_child_trashed_on_its_own(await make_store())
+
+
+async def test_a_holder_trashed_with_its_link_children_keeps_both_links_after_restore(make_store) -> None:
+    await cases.case_a_holder_trashed_with_its_children_keeps_both_links_after_restore(await make_store())
+
+
+async def test_a_trashed_holder_gets_no_reference_from_a_child_trashed_in_another_batch(make_store) -> None:
+    await cases.case_a_trashed_holder_gets_no_reference_from_a_child_trashed_in_another_batch(await make_store())
 
 
 async def test_two_hundred_overlapping_worlds_all_join(make_store) -> None:

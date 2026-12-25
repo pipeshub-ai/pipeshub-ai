@@ -147,6 +147,18 @@ async def test_a_bare_key_one_site_holds_twice_joins_that_sites_first_copy(make_
     await cases.case_a_bare_key_one_site_holds_twice_joins_its_first_copy(await make_store())
 
 
+async def test_the_backfill_takes_no_reference_from_a_link_child_trashed_on_its_own(make_store) -> None:
+    await cases.case_the_backfill_skips_a_link_child_trashed_on_its_own(await make_store())
+
+
+async def test_a_holder_trashed_with_its_link_children_keeps_both_links_after_restore(make_store) -> None:
+    await cases.case_a_holder_trashed_with_its_children_keeps_both_links_after_restore(await make_store())
+
+
+async def test_a_trashed_holder_gets_no_reference_from_a_child_trashed_in_another_batch(make_store) -> None:
+    await cases.case_a_trashed_holder_gets_no_reference_from_a_child_trashed_in_another_batch(await make_store())
+
+
 async def test_two_hundred_overlapping_worlds_all_join(make_store) -> None:
     await cases.case_concurrent_worlds(make_store)
 

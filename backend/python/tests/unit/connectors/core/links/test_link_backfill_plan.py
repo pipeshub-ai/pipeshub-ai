@@ -272,3 +272,19 @@ async def test_keys_agree_from_threads_and_the_loop_at_once() -> None:
     record = Record.model_construct(id="x", org_id=ORG, weburl=URLS[1], record_type=RecordType.CONFLUENCE_PAGE.value,
                                     is_dependent_node=False, is_placeholder=False)
     assert keys_of(ORG, record) == keys_at(ORG, URLS[1], RecordType.CONFLUENCE_PAGE.value)
+
+
+def test_a_keyed_row_whose_address_moved_is_rekeyed_against_its_stored_digest() -> None:
+    """A record an older build moved keeps the keys of its old address; the plan recomputes them from the stored
+    address and conditions the write on the digest it read, so a save that rekeyed the record meanwhile wins."""
+    old, new = URLS[1], f"{SITE}/wiki/spaces/ENG/pages/5151/Moved"
+    stale = keys_digest(keys_at(ORG, old, RecordType.CONFLUENCE_PAGE.value))
+    keys = keys_at(ORG, new, RecordType.CONFLUENCE_PAGE.value)
+
+    plan = plan_backfill_page(ORG, [{"id": "r200", "webUrl": new, "recordType": RecordType.CONFLUENCE_PAGE.value,
+                                     "linkKeysDigest": stale}])
+
+    assert plan.refs == []
+    assert plan.attach == [{"id": "r200", "keys": [k.as_row() for k in keys.keys], "dependent": False,
+                            "origin": keys.origin, "digest": keys_digest(keys), "expect": {"digest": stale}}]
+    assert keys_digest(keys) != stale

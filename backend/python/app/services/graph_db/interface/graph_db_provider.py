@@ -4419,7 +4419,10 @@ class IGraphDBProvider(ABC):
         ``isDependentNode``, ``isPlaceholder``, ``isDeleted``, ``linkKeysDigest``, ``linkRefsDigest`` and, for a
         ``LINK`` record, ``holderId`` (its parent record), ``holderRefsDigest`` and, while that is unset,
         ``holderUrls``: the addresses of all the holder's ``LINK`` children, by id, up to
-        ``LINK_BACKFILL_HOLDER_URLS``, whichever page they fall on."""
+        ``LINK_BACKFILL_HOLDER_URLS``, whichever page they fall on. A child counts while it is live, or while the
+        holder is trashed and the child carries the holder's ``deleteBatchId`` (restoring that batch brings both back):
+        a child trashed on its own is a link someone removed. A trashed holder is still answered, since a soft delete
+        keeps a record's references and a restore after the backfill would otherwise leave it with none."""
 
     @abstractmethod
     async def get_records_by_parent(

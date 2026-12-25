@@ -340,6 +340,27 @@ async def test_the_backfill_reads_at_most_the_ticks_pages_across_all_orgs() -> N
     assert LINK_BACKFILL_PAGE == len(await store.link_backfill_page("x", None, LINK_BACKFILL_PAGE))
 
 
+async def test_the_backfill_starts_no_page_after_the_ticks_deadline() -> None:
+    """A page that ends past the tick's time budget is the last: the next page waits for the next tick, which starts
+    from the cursor that page committed."""
+    store = _Pages()
+    now = [0.0]
+    read_page = store.link_backfill_page
+
+    async def slow_page(org_id: str, after: str | None, limit: int) -> list[dict]:
+        now[0] += link_jobs.LINK_RECONCILE_TICK_BUDGET_S + 1
+        return await read_page(org_id, after, limit)
+
+    store.link_backfill_page = slow_page  # type: ignore[method-assign]
+    reconciler = LinkReconciler(store, _Quiet(), clock_ms=lambda: 1, monotonic=lambda: now[0])  # type: ignore[arg-type]
+
+    async def orgs() -> list[str]:
+        return ["org-1"]
+
+    await reconciler.tick(orgs)
+    assert store.read == ["org-1"]
+
+
 async def test_an_org_with_a_long_backfill_does_not_hold_the_others_back() -> None:
     """Each tick starts at the org after the one the last tick stopped in, so an org that fills every tick's budget
     takes its turn with the others instead of before them."""

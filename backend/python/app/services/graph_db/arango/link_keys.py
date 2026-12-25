@@ -482,6 +482,8 @@ class ArangoLinkKeysMixin:
                     FOR c IN nodeRelations FILTER c._from == holder._id AND c.relationshipType == 'PARENT_CHILD'
                         LET l = DOCUMENT(c._to)
                         FILTER l != null AND l.recordType == 'LINK' AND l.orgId == @org AND l.webUrl != null
+                        FILTER l.isDeleted != true OR (holder.isDeleted == true AND l.deleteBatchId != null
+                            AND l.deleteBatchId == holder.deleteBatchId)
                         SORT l._key LIMIT @holder_urls RETURN l.webUrl) : []
                 RETURN {{id: r._key, webUrl: r.webUrl, recordType: r.recordType, isDependentNode: r.isDependentNode,
                          isPlaceholder: r.isPlaceholder, isDeleted: r.isDeleted, linkKeysDigest: r.linkKeysDigest,

@@ -43,7 +43,15 @@ from app.connectors.core.base.data_store.graph_data_store import (
     read_collections,
     write_collections,
 )
-from app.models.entities import FileRecord, Record, RecordType, RelatedExternalRecord
+from app.core.org_context import for_org
+from app.models.entities import (
+    FileRecord,
+    LinkPublicStatus,
+    LinkRecord,
+    Record,
+    RecordType,
+    RelatedExternalRecord,
+)
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -205,6 +213,48 @@ class LinkStore:
         keys = await _unbound(self.graph.owed_link_keys(10**15, 10_000))
         return ([h.id for h in holders if h.org_id == self.org_id],
                 [k.key for k in keys if k.org_id == self.org_id])
+
+    async def stored_before_links(self, name: str, url: str) -> None:
+        """A record as a build without link writes stored it: no keys, no digests."""
+        record = self._record(name, url, mentions=None)
+        await self.graph.batch_upsert_records([record])
+        self.made.append(record.id)
+
+    async def link_child(self, holder: str, name: str, url: str) -> None:
+        """A ``LINK`` record under ``holder``, as a connector stores a link it found in the holder's content."""
+        child = LinkRecord(
+            id=self.rid(name), org_id=self.org_id, record_name=name, record_type=RecordType.LINK,
+            external_record_id=f"ext-{self.rid(name)}", version=1, origin=OriginTypes.CONNECTOR,
+            connector_name=Connectors.GOOGLE_DRIVE, connector_id=self.connector_id, mime_type="text/markdown",
+            weburl=url, url=url, is_public=LinkPublicStatus.UNKNOWN, is_dependent_node=True,
+        )
+        await self.graph.batch_upsert_records([child])
+        self.made.append(child.id)
+        now = get_epoch_timestamp_in_ms()
+        records = CollectionNames.RECORDS.value
+        await self.graph.batch_create_edges([{
+            "from_id": self.rid(holder), "from_collection": records, "to_id": child.id, "to_collection": records,
+            "relationshipType": "PARENT_CHILD", "createdAtTimestamp": now, "updatedAtTimestamp": now,
+        }], collection=CollectionNames.NODE_RELATIONS.value)
+
+    async def trash(self, names: list[str]) -> str:
+        """Soft-deletes ``names`` and their live children in one batch; returns the batch id."""
+        batch = uuid.uuid4().hex
+        result = await self.graph.soft_delete_records([self.rid(n) for n in names], self.connector_id,
+                                                      delete_source=DeleteSource.CONNECTOR.value, batch_id=batch)
+        assert result["successfully_deleted"] == len(names), result
+        return batch
+
+    async def backfill(self) -> None:
+        """The org's link backfill run to its end, as the reconciler's tick runs it."""
+        reconciler = LinkReconciler(self.graph, logger, clock_ms=get_epoch_timestamp_in_ms)
+
+        async def run() -> None:
+            with for_org(self.org_id, job="link_backfill"):
+                while not (await reconciler.backfill_org(self.org_id, pages=8)).done:
+                    pass
+
+        await _unbound(run())
 
     async def reconcile(self) -> None:
         reconciler = LinkReconciler(self.graph, logger, clock_ms=get_epoch_timestamp_in_ms)
@@ -571,6 +621,64 @@ async def case_a_bare_key_one_site_holds_twice_joins_its_first_copy(store: LinkS
     await store.save("other-site", "https://beta.atlassian.net/browse/PB-7")
     await store.reconcile()
     assert await store.links() == set()
+    assert await store.owed() == ([], [])
+
+
+async def _backfill_world(store: LinkStore) -> tuple[str, str]:
+    """Targets at A and B, and a holder stored before links with ``LINK`` children at A and B."""
+    a, b = f"{SITE}/wiki/spaces/ENG/pages/101/A", f"{SITE}/wiki/spaces/ENG/pages/102/B"
+    await store.save("target-a", a)
+    await store.save("target-b", b)
+    await store.stored_before_links("holder", f"{SITE}/browse/PK-1")
+    await store.link_child("holder", "link-a", a)
+    await store.link_child("holder", "link-b", b)
+    return a, b
+
+
+async def case_the_backfill_skips_a_link_child_trashed_on_its_own(store: LinkStore) -> None:
+    """A live holder's link someone trashed is not a reference: the backfill links the holder to A only."""
+    await _backfill_world(store)
+    await store.trash(["link-b"])
+
+    await store.backfill()
+    await store.reconcile()
+
+    assert await store.links() == {("holder", "target-a")}
+    assert await store.owed() == ([], [])
+
+
+async def case_a_holder_trashed_with_its_children_keeps_both_links_after_restore(store: LinkStore) -> None:
+    """A holder trashed in one batch with its children still gets its references from the backfill, so restoring
+    the batch after the backfill has passed brings both links back."""
+    await _backfill_world(store)
+    batch = await store.trash(["holder"])
+
+    await store.backfill()
+    await store.reconcile()
+    restored = await store.graph.restore_records(
+        [{"id": store.rid(n)} for n in ("holder", "link-a", "link-b")], batch, connector_id=store.connector_id)
+    assert sorted(restored) == sorted(store.rid(n) for n in ("holder", "link-a", "link-b")), restored
+    await store.reconcile()
+
+    assert await store.links() == {("holder", "target-a"), ("holder", "target-b")}
+    assert await store.owed() == ([], [])
+
+
+async def case_a_trashed_holder_gets_no_reference_from_a_child_trashed_in_another_batch(store: LinkStore) -> None:
+    """A child trashed on its own before its holder keeps its own batch: restoring the holder's batch does not
+    bring it back, so the backfill gives the holder no reference to it."""
+    await _backfill_world(store)
+    await store.trash(["link-b"])
+    batch = await store.trash(["holder"])
+
+    await store.backfill()
+    await store.reconcile()
+    restored = await store.graph.restore_records(
+        [{"id": store.rid(n)} for n in ("holder", "link-a")], batch, connector_id=store.connector_id)
+    assert sorted(restored) == sorted(store.rid(n) for n in ("holder", "link-a")), restored
+    await store.reconcile()
+
+    assert await store.links() == {("holder", "target-a")}
     assert await store.owed() == ([], [])
 
 
