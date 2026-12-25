@@ -84,6 +84,15 @@ K8S_VERSION=1.20 run
 check "an unpinned minor is refused" '[[ "$(cat "$TMP/rc")" != 0 ]] && grep -q "no pinned kubectl for Kubernetes 1.20" "$TMP/out"'
 check "and nothing is downloaded for it" '[[ ! -s "$CALLS" ]]'
 
+echo "== the guide's upgrades need Helm 3.14 (--reset-then-reuse-values) =="
+shadow_except none
+for v in 3.13.3 3.14.0; do
+  printf '#!/usr/bin/env bash\necho v%s\n' "$v" >"$STUB/helm"
+  env -i HOME="$TMP" PATH="$STUB:/usr/bin:/bin" PIPESHUB_HOME="$TMP/.pipeshub" bash "$SCRIPT" --check >"$TMP/out-$v" 2>&1
+done
+check "3.13 is too old" 'grep -q "3.13.3 is older than 3.14.0" "$TMP/out-3.13.3"'
+check "3.14 is accepted" '! grep -q "older than" "$TMP/out-3.14.0"'
+
 echo "== the pin table =="
 eval "$(sed -n '/^KUBECTL_VERSIONS=/p; /^HELM_VERSION=/p; /^EKSCTL_VERSION=/p; /^AWS_CLI_VERSION=/p' "$SCRIPT")"
 eval "$(awk '/^pinned_sha256\(\) \{/{g=1} g{print} g && $0 == "}"{exit}' "$SCRIPT")"
