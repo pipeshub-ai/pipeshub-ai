@@ -70265,7 +70265,7 @@ paths:
         - Agents
       summary: Get agent conversation by ID
       description: |
-        Returns the conversation with paginated/sorted messages and filter metadata.
+        Returns the conversation with one page of its messages and filter metadata.
 
         **Message Pagination:**
 
