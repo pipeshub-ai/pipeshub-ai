@@ -375,7 +375,9 @@ def _only_cites(words: str, target: str, badges: Collection[str] = ()) -> bool:
     words = words.strip(_AROUND_A_NUMBER)
     if is_citation_label(words, (ref_number(target), *badges)):
         return True
-    return _NUMBER_LIST_RE.fullmatch(words) is not None and _RECORD_LINK_RE.search(target) is not None
+    return _NUMBER_LIST_RE.fullmatch(words) is not None and all(
+        _RECORD_LINK_RE.search(source) or extract_tiny_ref(source) for source in re.split(r"[,;]", target)
+    )
 
 
 def _badge_numbers(text: str) -> frozenset[str]:

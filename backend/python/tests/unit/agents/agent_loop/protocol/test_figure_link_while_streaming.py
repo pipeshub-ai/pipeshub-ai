@@ -18,3 +18,9 @@ def test_a_figure_keeps_its_place_in_front_of_the_badge(written: str, shown: str
     once = TranscriptCollector._prenormalize_source_citations(written)
     assert once == shown
     assert TranscriptCollector._prenormalize_source_citations(once) == shown
+
+
+def test_a_hundred_badges_keep_their_numbers_when_read_again() -> None:
+    once = TranscriptCollector._prenormalize_source_citations(" ".join(f"[source](ref{n})" for n in range(500, 602)))
+    assert once.endswith("[99](ref598) [100](ref599) [101](ref600) [102](ref601)")
+    assert TranscriptCollector._prenormalize_source_citations(once) == once

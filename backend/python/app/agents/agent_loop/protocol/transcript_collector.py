@@ -348,6 +348,9 @@ class TranscriptCollector(EventEmitter):
             return f"{kept} [{num}]({url})" if kept else f"[{num}]({url})"
 
         def _replacer(m: re.Match[str], written: str) -> str:
+            label = m.group(1)
+            if label.isdecimal() and f"[{int(label) - 1}](" in text:
+                return m.group(0)  # badge 100 follows badge 99; a figure follows on nothing
             key = f"ref{m.group('ref')}" if m.group('ref') is not None else m.group('record')
             if key not in seen:
                 seen[key] = len(seen) + 1
