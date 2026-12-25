@@ -81,6 +81,7 @@ CALLS = [
     ("delete_edges_by_source_keys", (["blocks/b1"], "nodeRelations")), ("delete_edges_touching_nodes", (["b1"], "blocks", "nodeRelations")),
     ("max_edge_generation", ("recordLinks", {"recordGroupId": "g1"})),
     ("get_edge_rollup_by_file_prefix", ("o", "src/", ["CALLS"], "outbound", "c")), ("get_file_paths_for_records", ("o", ["r1"])),
+    ("get_code_file_ids", ("o", "g1")), ("_records_of_repository", ("SELECT 1", "g1")),
     ("find_blocks_by_external_ref_prefix", ("o", "c", ["time:"], 10)),
     ("find_uncalled_blocks", ("o", "c", ["r1"], ["function"], ["CALLS"], 10)),
     ("delete_blocks_for_records", (["r1"],)), ("backfill_block_name_folded", ()), ("backfill_code_path_scope", ()), ("code_path_scope_pending", ()), ("compare_and_set_record_fields", (["r1"], "1", {"a": 1})),
