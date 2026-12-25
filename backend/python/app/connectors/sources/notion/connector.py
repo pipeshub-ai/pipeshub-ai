@@ -3838,7 +3838,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             datasource = await self._get_fresh_datasource()
             response = await datasource.retrieve_data_source_by_id(data_source_id)
             if not response.success or response.data is None:
-                self._row_columns[data_source_id] = []  # not asked again this run
+                if self._is_definitive_not_found(response):
+                    self._row_columns[data_source_id] = []  # not asked again this run
                 return []
             self._note_columns({**response.data.json(), "id": data_source_id}, "data_source")
         return self._row_columns.get(data_source_id, [])

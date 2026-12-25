@@ -89,9 +89,9 @@ def _value(prop: dict[str, Any], parser: NotionBlockParser) -> str:
     number = prop.get("number")
     if kind == "number" and isinstance(number, float):
         return format(Decimal(repr(number)), "f")  # 0.00001, not 1e-05
-    value = parser._extract_property_value(prop)
+    value = parser._extract_property_value(prop) or ""  # Notion sends null for a date or option it has none of
     zone = (prop.get("date") or {}).get("time_zone") if kind == "date" else None
-    return f"{value} ({zone})" if zone else value
+    return f"{value} ({zone})" if zone and value else value
 
 
 async def render_row_properties(
@@ -115,13 +115,12 @@ async def render_row_properties(
     left_out = any(name not in properties and kind not in _NO_VALUE_TYPES for name, kind in columns)
     for name in order:
         prop = shown.get(name)
-        if prop is None or not _is_stored_value(prop):
+        # A value left cut is not shown: what follows may be a mention or a link to another page.
+        if prop is None or (page_id, prop.get("id")) in cut or not _is_stored_value(prop):
             left_out = left_out or (properties[name] or {}).get("type") not in _NO_VALUE_TYPES
             continue
         value = _value(prop, parser)
         value = _flat(value) if value.strip() else "(empty)"
-        if (page_id, prop.get("id")) in cut:
-            value += " (incomplete: only the first part could be read, the rest is in Notion)"
         lines.append(f"{_flat(name)}: {value}")
     if left_out:
         lines.append("Some columns are not shown here; open the page in Notion to see them.")

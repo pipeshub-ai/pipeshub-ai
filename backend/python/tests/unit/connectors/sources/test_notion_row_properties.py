@@ -306,6 +306,25 @@ class TestARowPageShowsItsValues:
         text = await _values(notion)
         assert "Notes:" not in text and _OTHER not in text
 
+    @pytest.mark.parametrize("prop", [
+        {"type": "date", "date": {"start": None, "end": None}},
+        {"type": "date", "date": {"start": None, "end": None, "time_zone": "Asia/Kolkata"}},
+        {"type": "select", "select": {"name": None}},
+        {"type": "status", "status": {"name": None}},
+    ], ids=["date", "date with a zone", "select", "status"])
+    async def test_a_value_notion_sends_as_null_is_empty(self, prop: dict) -> None:
+        notion = _Notion(_page(_properties(Extra={"id": "e", **prop})))
+        assert "Extra: (empty)" in (await _values(notion)).splitlines()
+
+    @pytest.mark.parametrize("column", ["rich_text", "title"])
+    async def test_text_that_cannot_be_read_past_25_items_leaves_its_column_out(self, column: str) -> None:
+        # What follows may be a mention, so what was read cannot be shown either.
+        name = {"rich_text": "Notes", "title": "Name"}[column]
+        notion = _Notion(_page(_properties(**{name: {"id": "t", "type": column, column: [_text("a")] * 25}})))
+        lines = (await _values(notion)).splitlines()
+        assert notion.requests["property_item"] == 1
+        assert not any(line.startswith(f"{name}:") for line in lines) and lines[-1] == _NOT_SHOWN
+
     async def test_a_row_that_cannot_be_read_fails_rather_than_index_without_values(self) -> None:
         notion = _Notion()
         connector = _connector(notion)
@@ -373,6 +392,19 @@ class TestRequests:
         connector._sync_comments.clear()
         await _stream(connector, revision)
         assert notion.requests["data_source"] == 1
+
+    @pytest.mark.parametrize("status", [429, 500, 502, 503])
+    async def test_a_schema_read_that_failed_for_now_is_tried_again(self, status: int) -> None:
+        notion = _Notion()
+        notion.schema_status = status
+        connector = _connector(notion)
+        revision = await _saved_revision(connector, notion.page)
+        await _stream(connector, revision)
+        notion.schema_status = 200
+        connector._sync_comments.clear()
+        text = (await _stream(connector, revision))[0]["data"]
+        assert notion.requests["data_source"] == 2
+        assert text.splitlines()[0] == "Name: Acme"  # the database's column order, not the page object's
 
     async def test_the_row_cache_is_bounded_by_size(self) -> None:
         connector = _connector(_Notion())
