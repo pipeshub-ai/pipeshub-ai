@@ -15,9 +15,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from app.services.permissions.mode import scope_fields_enabled
 from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
-from app.services.vector_db.const.const import PAYLOAD_KEYWORD_INDEXES
+from app.services.vector_db.const.const import (
+    PAYLOAD_KEYWORD_INDEXES,
+    SCOPE_INTEGER_INDEXES,
+    SCOPE_KEYWORD_INDEXES,
+)
 from app.services.vector_db.models import (
     CollectionConfig,
     HybridSearchRequest,
@@ -117,7 +122,8 @@ async def test_searches_keep_answering_while_writers_ensure_a_collection(qdrant,
             stop.set()
             await searching
 
-        wanted = {field for field, _ in PAYLOAD_KEYWORD_INDEXES}
+        scope = (*SCOPE_KEYWORD_INDEXES, *SCOPE_INTEGER_INDEXES) if scope_fields_enabled() else ()
+        wanted = {field for field, _ in (*PAYLOAD_KEYWORD_INDEXES, *scope)}
         assert sorted(created) == sorted(wanted), "each missing index is created once, and none again"
         info = await qdrant.client.get_collection(name)
         assert wanted <= set(info.payload_schema)
