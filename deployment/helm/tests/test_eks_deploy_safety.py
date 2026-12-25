@@ -1085,6 +1085,16 @@ class Bucket(EksCase):
         out = subprocess.run(["bash", str(DEPLOY), "--help"], capture_output=True, text=True, timeout=60).stdout
         self.assertRegex(" ".join(out.split()), "--configure-bucket .*Not needed for a bucket this script created")
 
+    def test_the_recovery_window_is_not_promised_for_a_key_already_scheduled(self):
+        out = subprocess.run(["bash", str(DEPLOY), "--help"], capture_output=True, text=True, timeout=60).stdout
+        guide = (ROOT / "docs/deployment/aws-eks.md").read_text()
+        for text in (out, guide):
+            text = " ".join(text.split())
+            self.assertRegex(text, "for 30 days after the first --purge|for 30 days after the first `--purge`")
+            self.assertNotRegex(text, r"restore(d the key)? for 30 days[.;]")
+        self.assertNotIn("deletes the key for good", guide)
+        self.assertIn("secretsmanager:RestoreSecret", guide)
+
     def test_flag_keeps_what_the_owner_set_after_the_plan(self):
         self.state["buckets"]["team-files"] = {"sse": "AES256"}
         self.state["buckets_later"] = {"team-files": {"sse": "aws:kms"}}
