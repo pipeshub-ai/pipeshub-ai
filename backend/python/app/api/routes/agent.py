@@ -4331,14 +4331,16 @@ async def _published_collection_ids(
 ) -> list[str]:
     """The collections published to the user. A search admits a published record only when its source is in the scope.
 
-    Collections only: the code tools take the assistant's apps as apps the user can open. A hidden collection stays
-    out, as it does from the user's own list.
+    Whole collections only: a published part of one never adds the collection, and the code tools take the assistant's
+    apps as apps the user can open. A hidden collection stays out, as it does from the user's own list.
     """
     ids: dict[str, None] = {}
     for container in await KnowledgePublications(graph_provider, config_service).containers_for(user_id, org_id):
-        app = await graph_provider.get_document(container.connector_id, CollectionNames.APPS.value)
+        if container.collection != CollectionNames.APPS.value:
+            continue
+        app = await graph_provider.get_document(container.key, CollectionNames.APPS.value)
         if app and app.get("type") == Connectors.KNOWLEDGE_BASE.value and not app.get("isHidden"):
-            ids[container.connector_id] = None
+            ids[container.key] = None
     return list(ids)
 
 

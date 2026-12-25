@@ -9,6 +9,7 @@ import pytest
 
 from app.api.routes import agent as agent_routes
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.harness.knowledge.service import Container
 from app.modules.agents.knowledge_scope import resolve_agent_filters
 from app.modules.retrieval import selection_scope
 from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
@@ -22,6 +23,8 @@ APPS = {
     "hidden-kb": {"id": "hidden-kb", "type": KB, "name": "Project files", "isHidden": True},
     "wiki": {"id": "wiki", "type": "WIKI", "name": "Wiki"},
 }
+#: A part of the collection "pub-kb": its connector is the collection.
+PART = Container("recordGroups/part", "recordGroups", "part", "pub-kb")
 
 
 def _graph() -> AsyncMock:
@@ -44,7 +47,13 @@ def graph() -> AsyncMock:
 
 @pytest.fixture
 def publications(graph: AsyncMock, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
-    service = publications_over(graph, {f"apps/{key}": {f"r-{key}"} for key in APPS})
+    service = publications_over(graph, {**{f"apps/{key}": {f"r-{key}"} for key in APPS}, PART.id: {"r-part"}})
+    whole = service.container
+
+    async def container(org_id: str, qualified: str) -> Container | None:
+        return PART if qualified == PART.id else await whole(org_id, qualified)
+
+    service.container = container
     monkeypatch.setattr("app.harness.knowledge.service.KnowledgePublications", lambda *_: service)
     monkeypatch.setattr(agent_routes, "KnowledgePublications", lambda *_: service, raising=False)
     return service
@@ -118,6 +127,12 @@ async def test_a_connector_or_a_hidden_collection_is_not_added(graph, publicatio
     assert _ids(await _knowledge(graph)) == ["own-kb"]
 
 
+async def test_a_published_part_of_a_collection_does_not_add_the_collection(graph, publications) -> None:
+    await publish(publications, PART.id, {"alice"}, "full", pid="p1")
+    assert [c.connector_id for c in await publications.containers_for("alice", ORG)] == ["pub-kb"]
+    assert _ids(await _knowledge(graph)) == ["own-kb"]
+
+
 async def test_a_failed_read_keeps_the_persons_own_sources(graph, publications) -> None:
     publications.enabled = AsyncMock(side_effect=RuntimeError("store unreachable"))
     assert _ids(await _knowledge(graph)) == ["own-kb"]
@@ -132,10 +147,27 @@ async def test_a_connected_apps_limit_leaves_it_out(graph, publications) -> None
     assert _ids(kept) == ["own-kb"]
 
 
-@pytest.mark.parametrize("filters", [{}, {"kb": ["pub-kb"]}])
-async def test_a_person_with_only_the_publication_is_not_refused(graph, publications, filters: dict) -> None:
-    await publish(publications, "apps/pub-kb", {"alice"}, "answer_only", pid="p1")
+async def _turn_of_a_person_with_no_own_source(graph: AsyncMock) -> dict:
+    graph.list_user_knowledge_bases = AsyncMock(return_value=([], 0, None))
+    return resolve_agent_filters(await _knowledge(graph), {}, is_universal_agent=True).filters
+
+
+async def test_a_person_with_only_the_publication_is_not_refused(graph, publications) -> None:
+    for number, key in enumerate(("pub-kb", "hidden-kb", "wiki")):
+        await publish(publications, f"apps/{key}", {"alice"}, "answer_only", pid=f"p{number}")
+    filters = await _turn_of_a_person_with_no_own_source(graph)
     assert await selection_scope.unreadable_scope_error(graph, "alice", ORG, filters) is None
+    admitted = await publications.published_map(Principal(org_id=ORG, user_id="alice"), filters)
+    assert set(admitted) == {"v-r-pub-kb"}
+
+
+@pytest.mark.parametrize("container", ["apps/hidden-kb", "apps/wiki", PART.id])
+async def test_a_turn_with_no_source_is_refused_whatever_else_is_published(graph, publications, container: str) -> None:
+    await publish(publications, container, {"alice"}, "answer_only", pid="p1")
+    refused = await selection_scope.unreadable_scope_error(
+        graph, "alice", ORG, await _turn_of_a_person_with_no_own_source(graph),
+    )
+    assert refused is not None and refused[0] == "accessible_records_not_found"
 
 
 @pytest.mark.parametrize(("user", "filters"), [("bob", {}), ("alice", {"kb": ["own-kb"]})])

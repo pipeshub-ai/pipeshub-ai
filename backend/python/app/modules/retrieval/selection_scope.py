@@ -27,6 +27,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     SELECTION_FILTER_KEYS,
     STRICT_SCOPE_FILTER_KEY,
     IGraphDBProvider,
+    requested_scope_ids,
 )
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
@@ -774,9 +775,10 @@ async def unreadable_scope_error(
         user_id, org_id, {key: (filters or {})[key] for key in CONTAINER_SCOPE_FILTER_KEYS if key in (filters or {})},
     )
     if containers.fallback_reason is None and containers.is_empty:
-        # What is published to the user is searched too, though they hold no role on it.
+        # What is published to the user is searched too, though they hold no role on it. Only where the turn names its
+        # sources: the assistant's list names each published collection it offers, so a turn that names none has none.
         publications = KnowledgePublications(graph_provider, getattr(graph_provider, "config_service", None))
-        if await publications.containers_for(user_id, org_id, filters):
+        if requested_scope_ids(filters) is not None and await publications.containers_for(user_id, org_id, filters):
             return None
         return "accessible_records_not_found", ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE
     return None
