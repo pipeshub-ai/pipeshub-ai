@@ -341,16 +341,3 @@ class TestAStorageOutage:
     async def test_with_nothing_found_by_name_either_stays_the_outage(self, named: dict[str, Any]) -> None:
         status, body, _ = await _search(STORAGE_DOWN, named)
         assert (status, body["status"], body["message"]) == (503, "storage_unavailable", SEARCH_STORAGE_OUTAGE_MESSAGE)
-
-    @pytest.mark.asyncio
-    async def test_a_failed_named_search_keeps_an_empty_answer_storage_left_incomplete(self) -> None:
-        """A search in parts answers an empty, incomplete 200 when one part lost its matches to storage: a named search
-        that failed after it does not replace that answer with its own error."""
-        incomplete = {
-            "searchResults": [], "records": [], "status": "empty_response", "status_code": 200,
-            "message": STORAGE_INCOMPLETE_MESSAGE, "searchIncomplete": STORAGE_INCOMPLETE_MESSAGE,
-            "searchDegraded": True, "storageIncomplete": True,
-        }
-        status, body, _ = await _search(incomplete, DOWN)
-        assert status == 200 and body["searchResults"] == []
-        assert body["storageIncomplete"] is True and body["message"] == STORAGE_INCOMPLETE_MESSAGE

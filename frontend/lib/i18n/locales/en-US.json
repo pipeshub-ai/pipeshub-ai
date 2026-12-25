@@ -2211,7 +2211,6 @@
       "paragraph": "Paragraph {{paragraph}}"
     },
     "searchDegraded": "Results may be incomplete.",
-    "searchStorageIncompleteEmpty": "Some sources couldn't be read just now, so finding nothing here doesn't mean nothing matches. Try again in a minute.",
     "compare": {
       "toggle": "Compare models",
       "pickTwo": "Pick {{max}} models to compare.",

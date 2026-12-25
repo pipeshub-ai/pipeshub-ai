@@ -2189,7 +2189,6 @@
       "paragraph": "Absatz {{paragraph}}"
     },
     "searchDegraded": "Die Ergebnisse sind möglicherweise unvollständig.",
-    "searchStorageIncompleteEmpty": "Einige Quellen konnten gerade nicht gelesen werden. Dass hier nichts gefunden wurde, heißt also nicht, dass nichts passt. Versuchen Sie es in einer Minute erneut.",
     "compare": {
       "toggle": "Modelle vergleichen",
       "pickTwo": "Wählen Sie {{max}} Modelle zum Vergleichen.",

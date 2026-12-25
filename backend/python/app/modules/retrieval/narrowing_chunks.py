@@ -11,7 +11,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.exceptions.fastapi_responses import Status
-from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_FLAG, STORAGE_INCOMPLETE_MESSAGE
+from app.modules.retrieval.degraded_notice import (
+    STORAGE_INCOMPLETE_FLAG,
+    STORAGE_INCOMPLETE_MESSAGE,
+    STORAGE_OUTAGE_MESSAGE,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -38,13 +42,19 @@ def lost_to_storage(response: Any) -> bool:  # noqa: ANN401
     return isinstance(response, dict) and (is_storage_outage(response) or response.get(STORAGE_INCOMPLETE_FLAG) is True)
 
 
+def storage_outage(out: dict[str, Any]) -> dict[str, Any]:
+    """``out`` with no readable record left after storage lost some of it: an outage (503), never an empty 200 that reads as
+    "no documents match". The other flags it carried stay."""
+    return {
+        **out, "searchResults": [], "records": [], "status": Status.STORAGE_UNAVAILABLE.value, "status_code": 503,
+        "message": STORAGE_OUTAGE_MESSAGE, "searchIncomplete": out.get("searchIncomplete") or STORAGE_INCOMPLETE_MESSAGE,
+        "searchDegraded": True, STORAGE_INCOMPLETE_FLAG: True,
+    }
+
+
 def said_incomplete(out: dict[str, Any]) -> dict[str, Any]:
     """``out`` lost passages to storage: its message says the results are incomplete, never "nothing found" or "retrieved"."""
     out[STORAGE_INCOMPLETE_FLAG] = True
-    if _is_nothing_found(out):
-        # The matches storage could not read may be the ones that answer: "nothing found" (and its 404) is not known.
-        out.update(status=Status.EMPTY_RESPONSE.value, status_code=200, message=STORAGE_INCOMPLETE_MESSAGE)
-        return out
     message = out.get("message") or ""
     if out.get("status") == Status.SUCCESS.value:
         out["message"] = STORAGE_INCOMPLETE_MESSAGE
@@ -75,7 +85,8 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
                 out[flag] = value
         if incomplete:
             out["narrowingIncomplete"] = True
-        return said_incomplete(out) if outage else out
+        # No chunk has a readable record: with storage lost anywhere, that is an outage, not "nothing found" (SEC-184).
+        return storage_outage(out) if outage else out
     seen: set[Any] = set()
     hits: list[dict[str, Any]] = []
     for response in wins:

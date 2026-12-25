@@ -2199,7 +2199,6 @@
       "paragraph": "第 {{paragraph}} 段"
     },
     "searchDegraded": "結果可能不完整。",
-    "searchStorageIncompleteEmpty": "部分來源暫時無法讀取，因此這裡沒有找到結果並不代表沒有相符內容。請一分鐘後再試。",
     "compare": {
       "toggle": "比較模型",
       "pickTwo": "選擇 {{max}} 個模型進行比較。",

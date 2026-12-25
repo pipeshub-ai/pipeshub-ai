@@ -243,31 +243,16 @@ describe('SearchResultsView narrowing', () => {
     expect(screen.queryByText(degraded)).toBeNull();
   });
 
-  it('an empty answer storage left incomplete says the results may be incomplete, not only that nothing matched', () => {
-    setResults([]);
+  it('an answer with results storage left incomplete shows the incomplete note', () => {
+    setResults(fifty());
     act(() => {
-      useChatStore.setState({ searchResponseMeta: { searchResponse: { searchResults: [], storageIncomplete: true } } as never });
+      useChatStore.setState({
+        searchResponseMeta: { searchResponse: { searchResults: fifty(), storageIncomplete: true } } as never,
+      });
     });
     renderView();
     expect(screen.getByText(i18n.t('chat.searchDegraded'))).toBeTruthy();
-    expect(screen.getByText(i18n.t('chat.searchStorageIncompleteEmpty'))).toBeTruthy();
-    expect(screen.queryByText(i18n.t('chat.noResultsFor', { query: 'pricing' }))).toBeNull();
-  });
-
-  it('searching everything that storage left incomplete and empty says so', async () => {
-    setResults(fifty());
-    search.mockResolvedValueOnce({ searchResponse: { searchResults: [], storageIncomplete: true } });
-    renderView();
-    const degraded = i18n.t('chat.searchDegraded');
-    expect(screen.queryByText(degraded)).toBeNull();
-    await pickAuthor('Priya Shah');
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Search everything with these filters' }));
-    });
-    expect(screen.getAllByText(degraded).length).toBeGreaterThan(0);
-    expect(screen.getByText(i18n.t('chat.searchStorageIncompleteEmpty'))).toBeTruthy();
-    expect(screen.queryByText(i18n.t('search.filters.noneBodySearchedEverything'))).toBeNull();
-    expect(screen.queryByText(i18n.t('search.filters.noneTitle'))).toBeNull();
+    expect(cards().length).toBeGreaterThan(0);
   });
 
   it('a source outside the search scope asks nothing and shows the empty result; the scope is never widened', async () => {

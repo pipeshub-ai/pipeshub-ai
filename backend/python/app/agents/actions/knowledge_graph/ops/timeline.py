@@ -114,7 +114,7 @@ from app.modules.agents.qna.chat_state import (
 )
 from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_FLAG, STORAGE_INCOMPLETE_MESSAGE
 from app.modules.retrieval.entity_permissions import EntityAccessError
-from app.modules.retrieval.narrowing_chunks import is_storage_outage, lost_to_storage
+from app.modules.retrieval.narrowing_chunks import lost_to_storage, storage_outage
 from app.modules.retrieval.provenance import note_retrieved_by
 from app.modules.retrieval.source_diversity import plain_ranking
 from app.modules.retrieval.turn_filters import (
@@ -841,14 +841,7 @@ async def timeline_search_response(
     if refused is not None:
         return refused
     found = isinstance(collected, _Collected) and any(h.results for h in collected.hits)
-    # Parts that answered "no accessible records" ran: beside parts whose only failure is storage that could not read
-    # their matches, the answer is an empty, incomplete one (as for a search in chunks), never that outage.
-    storage_beside_empty = (
-        any(r.get("status_code") == 404 for r in responses)
-        and any(is_storage_outage(r) for r in responses)
-        and all(is_storage_outage(r) for r in responses if r.get("status_code") in _FAILED_SEARCH_STATUS_CODES)
-    )
-    if not found and not storage_beside_empty and not any(r.get("status_code", 200) == 200 for r in responses):
+    if not found and not any(r.get("status_code", 200) == 200 for r in responses):
         # A failure wins over "no accessible records": a 404 from any search
         # is a negative only while every search ran. The whole-span search's
         # failure first, being the plain search over the span; then any
@@ -968,6 +961,9 @@ def _api_response(
         payload["searchIncomplete"] = incomplete
     if any(lost_to_storage(r) for r in responses):
         payload[STORAGE_INCOMPLETE_FLAG] = True
+        if not search_results:
+            # Nothing readable in any period, and storage lost some of it: an outage, not "no results" (SEC-184).
+            return storage_outage(payload)
     return payload
 
 

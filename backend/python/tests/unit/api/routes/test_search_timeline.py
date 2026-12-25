@@ -25,7 +25,7 @@ from app.agents.actions.knowledge_graph.ops.timeline import (
     TIMELINE_SUMMARIES_ENV_VAR,
 )
 from app.api.routes.search import SearchQuery, search
-from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE
+from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE, STORAGE_OUTAGE_MESSAGE
 
 _DAY_MS = 24 * 60 * 60 * 1000
 
@@ -649,30 +649,12 @@ class TestAPeriodStorageCouldNotReadInFull:
         assert body["searchIncomplete"] == notice
 
     @pytest.mark.asyncio
-    async def test_an_empty_timeline_says_storage_was_the_reason(self) -> None:
+    async def test_an_empty_timeline_storage_failed_for_is_an_outage(self) -> None:
+        """No period has a readable record and storage could not read some of them: a 503 that says so, never a 200
+        with no results that reads as "nothing happened then" (SEC-184)."""
         outage = {**_status(503, "down"), "status": "storage_unavailable", "searchIncomplete": STORAGE_INCOMPLETE_MESSAGE}
         empty = _status(200, "No results")
         status, body = await _scripted(_Scripted(whole=empty, period=self._april(outage, empty)))
 
-        assert status == 200 and body["searchResults"] == []
-        assert body["message"] == f"{STORAGE_INCOMPLETE_MESSAGE} No results found in any period. {_CAVEAT}"
-        assert body["storageIncomplete"] is True
-
-    @pytest.mark.asyncio
-    async def test_a_whole_span_storage_could_not_read_beside_periods_with_no_accessible_records_is_an_incomplete_200(
-        self,
-    ) -> None:
-        """Periods that answered "no accessible records" ran: as for a search in chunks, only a storage outage in every
-        part is a 503."""
-        outage = {**_status(503, "down"), "status": "storage_unavailable", "searchIncomplete": STORAGE_INCOMPLETE_MESSAGE}
-        status, body = await _scripted(_Scripted(whole=outage, period=_status(404, "none")))
-
-        assert status == 200 and body["searchResults"] == []
-        assert body["message"].startswith(STORAGE_INCOMPLETE_MESSAGE)
-        assert body["storageIncomplete"] is True
-
-    @pytest.mark.asyncio
-    async def test_a_storage_outage_in_every_part_stays_a_503(self) -> None:
-        outage = {**_status(503, "down"), "status": "storage_unavailable", "searchIncomplete": STORAGE_INCOMPLETE_MESSAGE}
-        status, _ = await _scripted(_Scripted(whole=outage, period=outage))
-        assert status == 503
+        assert status == 503 and body.get("searchResults", []) == []
+        assert body["message"] == STORAGE_OUTAGE_MESSAGE

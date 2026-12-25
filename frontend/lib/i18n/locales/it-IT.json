@@ -2245,7 +2245,6 @@
       "paragraph": "Paragrafo {{paragraph}}"
     },
     "searchDegraded": "I risultati potrebbero essere incompleti.",
-    "searchStorageIncompleteEmpty": "Alcune fonti non sono leggibili in questo momento, quindi non aver trovato nulla qui non significa che non ci siano corrispondenze. Riprova tra un minuto.",
     "compare": {
       "toggle": "Confronta modelli",
       "pickTwo": "Scegli {{max}} modelli da confrontare.",

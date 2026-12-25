@@ -130,11 +130,12 @@ class TestAStorageOutageInOneChunk:
         assert out["searchDegraded"] is True
         assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
 
-    def test_an_outage_beside_chunks_that_found_nothing_is_an_incomplete_empty_200_never_nothing_matched(self) -> None:
+    def test_an_outage_beside_chunks_that_found_nothing_is_a_503_never_an_empty_200(self) -> None:
+        """No readable record remains and a part was unavailable: a 200 with nothing would read as "no documents match"."""
         out = merge_chunk_responses([_nothing(), _outage()], 10)
-        assert out["status_code"] == 200 and out["searchResults"] == []
-        assert out["searchIncomplete"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
-        assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert (out["status"], out["status_code"]) == (Status.STORAGE_UNAVAILABLE.value, 503)
+        assert out["searchResults"] == [] and out["records"] == []
+        assert out["message"] == mod.SEARCH_STORAGE_OUTAGE_MESSAGE
         assert out["storageIncomplete"] is True
 
     def test_storage_loss_is_read_from_its_flag_never_from_the_wording(self) -> None:
@@ -155,23 +156,6 @@ class TestAStorageOutageInOneChunk:
         out = merge_chunk_responses([full, partial], 10)
         assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
         assert out["searchIncomplete"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
-
-    def test_an_empty_incomplete_answer_drops_the_readable_chunks_no_match_claim(self) -> None:
-        """Storage may have hidden matches, so "no relevant documents found" is not known: only the incomplete notice."""
-        found_nothing = {**_nothing(), "message": mod.NO_RELEVANT_DOCUMENTS_MESSAGE}
-        out = merge_chunk_responses([found_nothing, _outage()], 10)
-        assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
-        assert (out["status"], out["status_code"]) == (Status.EMPTY_RESPONSE.value, 200)
-
-    def test_a_not_found_chunk_beside_an_outage_is_an_empty_incomplete_200_never_a_404(self) -> None:
-        not_found = {
-            **_nothing(Status.ACCESSIBLE_RECORDS_NOT_FOUND), "status_code": 404,
-            "message": mod.ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE,
-        }
-        out = merge_chunk_responses([not_found, _outage()], 10)
-        assert (out["status"], out["status_code"]) == (Status.EMPTY_RESPONSE.value, 200)
-        assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
-        assert out["storageIncomplete"] is True and out["searchResults"] == []
 
     def test_only_an_outage_in_every_chunk_is_a_503(self) -> None:
         out = merge_chunk_responses([_outage(), _outage()], 10)
