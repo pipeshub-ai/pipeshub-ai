@@ -598,9 +598,10 @@ async def two_sealers_of_one_generation_mark_the_seal_the_directory_holds(config
         assert quiet.writes == [], name
 
 
-async def a_seal_that_cannot_be_read_is_unreadable_never_clean(config: Any, org: str) -> None:  # noqa: ANN401
-    """A store failure on the seal is neither a clean scope nor a rollback: reads raise ``CatalogUnreadable`` and an
-    unchanged save raises before it writes."""
+async def a_seal_the_store_did_not_serve_raises_the_outage(config: Any, org: str) -> None:  # noqa: ANN401
+    """A store failure on the seal is neither a clean scope, nor a rollback, nor a scope that cannot be read: every read,
+    ``load_by_scope`` among them, raises the store's error, and an unchanged save raises before it writes. Read as
+    ``CatalogUnreadable``, ``load_by_scope`` would leave the scope out as if its catalog were bad."""
     await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b"))
     hooked = Hooked(config)
 
@@ -610,11 +611,11 @@ async def a_seal_that_cannot_be_read_is_unreadable_never_clean(config: Any, org:
 
     hooked.before["get_config"] = down
     hooked.before["read_config_for_update"] = down
-    for read in (lambda s: s.load_scope(org, SCOPE), lambda s: s.load(org), lambda s: s.load_scopes(org, [SCOPE]),
-                 lambda s: s.save_scope(org, SCOPE, defs("a", "b"))):
-        with pytest.raises(CatalogUnreadable) as raised:
+    for read in (lambda s: s.load_scope(org, SCOPE), lambda s: s.load(org), lambda s: s.load_by_scope(org),
+                 lambda s: s.load_scopes(org, [SCOPE]), lambda s: s.save_scope(org, SCOPE, defs("a", "b"))):
+        with pytest.raises(ConnectionError) as raised:
             await read(GenerationalCatalogStore(hooked))
-        assert not isinstance(raised.value, CatalogRolledBack)
+        assert not isinstance(raised.value, CatalogUnreadable)
     assert hooked.writes == []
     await assert_sealed(config, org)
 
@@ -692,7 +693,7 @@ CASES: dict[str, Callable[..., Awaitable[None]]] = {
         a_v1_save_between_a_sealers_read_and_its_mark_is_detected,
     "two_sealers_of_one_generation_mark_the_seal_the_directory_holds":
         two_sealers_of_one_generation_mark_the_seal_the_directory_holds,
-    "a_seal_that_cannot_be_read_is_unreadable_never_clean": a_seal_that_cannot_be_read_is_unreadable_never_clean,
+    "a_seal_the_store_did_not_serve_raises_the_outage": a_seal_the_store_did_not_serve_raises_the_outage,
     "a_boolean_v1_sealed_reads_as_rolled_back_and_the_next_save_heals_it":
         a_boolean_v1_sealed_reads_as_rolled_back_and_the_next_save_heals_it,
     "detection_reads_one_listing_and_one_seal_per_sealed_scope": detection_reads_one_listing_and_one_seal_per_sealed_scope,

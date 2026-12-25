@@ -1515,13 +1515,16 @@ async def test_a_moved_record_projects_without_the_keys_of_an_unreadable_scope_a
     assert not [k for held in coverage.history for k in held if k.startswith(f"{OTHER}/")]
 
 
-async def test_a_store_failure_on_another_scope_still_fails_the_run(caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("down", [f"/services/attributeCatalog/v2/{ORG}/{OTHER}/", f"{V1_ROOT}/{ORG}/{OTHER}/v2"],
+                         ids=["attribute_keys", "seal"])
+async def test_a_store_failure_on_another_scope_still_fails_the_run(down: str, caplog: pytest.LogCaptureFixture) -> None:
+    """An outage on any key another connector's scope reads, its seal included, is never a scope that cannot be read."""
     config = config_service()
     catalog = await _catalog_of(config, CONN, OTHER)
     real = config.get_config
 
     async def other_scope_down(key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        if key.startswith(f"/services/attributeCatalog/v2/{ORG}/{OTHER}/"):
+        if key.startswith(down):
             raise ConnectionError("store down")
         return await real(key, *args, **kwargs)
 
@@ -1535,6 +1538,32 @@ async def test_a_store_failure_on_another_scope_still_fails_the_run(caplog: pyte
                                store=STORE)
     assert writer.written == [] and graph.rv == {}
     assert [r for r in caplog.records if r.getMessage() == "record_index.project.failed"]
+
+
+async def _malformed_pointer(config: Any, scope: str) -> None:  # noqa: ANN401
+    key = f"/services/attributeCatalog/v2/{ORG}/{scope}/pointer"
+    assert await config.update_config(key, lambda _current: {"gen": 7})
+
+
+async def _foreign_seal(config: Any, scope: str) -> None:  # noqa: ANN401
+    key = f"{V1_ROOT}/{ORG}/{scope}/v2"
+    await config.delete_config(key)
+    assert await config.create_config_if_absent(key, "not a seal")
+
+
+@pytest.mark.parametrize("spoil", [_roll_back, _malformed_pointer, _foreign_seal],
+                         ids=["rolled_back", "malformed_pointer", "foreign_seal"])
+async def test_stored_content_another_scope_cannot_be_read_by_is_contained(spoil: Any) -> None:  # noqa: ANN401
+    """Content the store served but that cannot be trusted is contained to its scope; only an outage fails the run."""
+    config = config_service()
+    catalog = await _catalog_of(config, CONN, OTHER)
+    await spoil(config, OTHER)
+    with pytest.raises(CatalogUnreadable):
+        await GenerationalCatalogStore(config).load_scope(ORG, OTHER)
+    graph, writer, projector = _store_rig(catalog)
+    graph.put("r1", CONN, sourceAttributes={f"{CONN}/team": "core"})
+    assert (await projector.run_connector(ORG, CONN)).finished
+    assert f"{CONN}/team=core" in (await _docs(writer, "r1"))["r1"]["attr_kw"]
 
 
 def _async(value: Any) -> Any:  # noqa: ANN401

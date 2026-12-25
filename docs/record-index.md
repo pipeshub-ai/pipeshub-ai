@@ -262,8 +262,10 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   be readable (`CatalogUnreadable` fails that connector's run, so an unreadable `*` or `@org` stops every connector).
   Another connector's unreadable scope is left out and logged once per run (`record_index.project.scope_unreadable`,
   WARNING, with the count): a record that moved in from that connector projects without its keys, as keys with no
-  definition, and no coverage of this connector names them. A read the store did not serve (anything but
-  `CatalogUnreadable`) still fails the round: an outage is not an unreadable scope. When the scope heals nothing is
+  definition, and no coverage of this connector names them. A read the store did not serve, on a scope's
+  attribute keys or its seal, raises the store's error, never `CatalogUnreadable`, and still fails the round: an outage
+  is not an unreadable scope. `CatalogUnreadable` is only content the store served that cannot be trusted (rolled
+  back, a malformed pointer or page, missing pages). When the scope heals nothing is
   repaired at once: the record's next change or the connector's next pass writes it, as for any other connector's
   epoch move.
 - **A trimmed log is a gap, not a loss.** The trimmer (`connectors/services/deletion_log_trim.py`) removes rows by age.
@@ -302,7 +304,8 @@ What happens if a build from the window runs anyway (`app/modules/attributes/cat
   or the seal's token is not the pointer's. The token closes a race the listing alone missed: a sealer that paused
   before its create can put a seal back after a v1-only save deleted the marked one, but only with another token. On
   every read of a sealed scope this costs one directory listing and one uncached read of the seal, beside the pointer
-  read, the same on every store; a seal that cannot be read raises `CatalogUnreadable`, never read as clean. A
+  read, the same on every store; a seal read the store did not serve raises the store's error (never
+  `CatalogUnreadable`, never read as clean), so an outage on the seal fails the read whole. A
   `v1_sealed` that is not a string (`true`, which an earlier build of this change wrote) or a seal with no token reads as
   rolled back, never as a malformed pointer, so the next save heals it. On detection `load_scope` raises
   `CatalogRolledBack` (a `CatalogUnreadable`) until that connector's next save. The stale generation is not served: a
@@ -364,7 +367,7 @@ that lands before the pointer is first marked leaves no page and no trace, so no
 | The key grammar's golden table | `tests/unit/modules/attributes/test_keys.py` |
 | v2 catalog: whole snapshots, swap races, GC, epochs, v1 fallback, unreadable rows raise | `tests/unit/modules/attributes/test_catalog_store_v2.py` |
 | No save writes a v1 page; a v1-only write after v2 is read as a rollback and healed by the next save, on every KV store | `tests/support/catalog_seal_cases.py`, run by `tests/unit/modules/attributes/test_catalog_v1_seal.py`, `tests/integration/kv/test_catalog_seal_it.py`, `tests/integration/pg_runtime/test_catalog_seal_pg.py` |
-| An unreadable catalog scope stops only what depends on it: the projector fails only the connectors whose own, `*` or `@org` scope it is, a store failure still fails the run, a round reads each scope once, and `describe` names the source it could not read | `test_projector.py`, `test_describe_lookup.py`, `tests/support/catalog_seal_cases.py` (every KV store) |
+| An unreadable catalog scope stops only what depends on it: the projector fails only the connectors whose own, `*` or `@org` scope it is, a store failure (on attribute keys or the seal) still fails the run, a round reads each scope once, and `describe` names the source it could not read | `test_projector.py`, `test_describe_lookup.py`, `tests/support/catalog_seal_cases.py` (every KV store) |
 | Coverage overlay: marks survive a failed state save and a newer epoch's mark survives an older release | `tests/unit/modules/attributes/test_coverage.py`, `tests/unit/modules/record_index/test_projector.py` |
 | An unclaimed key of a stale chunk reads unknown | `tests/unit/modules/record_index/test_projection.py` |
 | No projector write for an org being erased; the erase waits for the projector to quiesce | `test_projector.py`, `tests/unit/services/principal_lifecycle/test_org_purge.py` |
