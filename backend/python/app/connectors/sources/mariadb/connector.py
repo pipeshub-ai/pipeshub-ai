@@ -139,6 +139,7 @@ from app.sources.external.mariadb.profiling import (
     TableProfile,
 )
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_fetcher import HostCheckError
@@ -439,7 +440,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
                         "Personal MariaDB connector has no created_by; skipping user-app edges."
                     )
         except Exception as e:
-            self.logger.error(f"Error creating app users: {e}", exc_info=True)
+            self.logger.debug(f"Error creating app users: {e}", exc_info=True)
             raise
 
     async def init(self) -> bool:
@@ -504,38 +505,33 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
 
     async def run_sync(self) -> None:
         """Bring the graph in step with the database."""
+        self.logger.info("📦 [Sync] Starting MariaDB sync...")
+        # Before anything that can raise: a failed sync must not report the
+        # previous one's changes.
+        self.sync_stats = SyncStats()
+        self.sync_outcome = SyncOutcome()
+        self._profiling_budget = ProfilingBudget()
+        self._profiled = set()
+        self._written_tables = set()
+        self._skipped_part = False
+
+        if not self.data_source:
+            raise ConnectionError("MariaDB connector not initialized")
+
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "mariadb", self.connector_id, self.logger
+        )
         try:
-            self.logger.info("📦 [Sync] Starting MariaDB sync...")
-            # Before anything that can raise: a failed sync must not report the
-            # previous one's changes.
-            self.sync_stats = SyncStats()
-            self.sync_outcome = SyncOutcome()
-            self._profiling_budget = ProfilingBudget()
-            self._profiled = set()
-            self._written_tables = set()
-            self._skipped_part = False
-
-            if not self.data_source:
-                raise ConnectionError("MariaDB connector not initialized")
-
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "mariadb", self.connector_id, self.logger
-            )
-            try:
-                await self._sync_catalog()
-            finally:
-                # Also after a failure: the tables written before it still changed.
-                await self._resolve_restructured()
-                await self._announce_renames()
-            self.sync_stats.log_summary(self.logger)
-            self.logger.info(
-                f"📦 [Sync] {len(self.sync_outcome.restructured)} table(s) new or restructured, "
-                f"{len(self.sync_outcome.removed)} record(s) removed"
-            )
-
-        except Exception as e:
-            self.logger.error(f"❌ [Sync] Error: {e}", exc_info=True)
-            raise
+            await self._sync_catalog()
+        finally:
+            # Also after a failure: the tables written before it still changed.
+            await self._resolve_restructured()
+            await self._announce_renames()
+        self.sync_stats.log_summary(self.logger)
+        self.logger.info(
+            f"📦 [Sync] {len(self.sync_outcome.restructured)} table(s) new or restructured, "
+            f"{len(self.sync_outcome.removed)} record(s) removed"
+        )
 
     full_sync_deletes_unseen = True
 
@@ -910,7 +906,9 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             database, name = split_table_fqn(table.fqn)
             content = await self._read_table_content(database, name, max_rows=max_rows, row_estimate=table.row_count)
         except Exception as e:
-            self.logger.warning(f"Could not read {table.fqn} to check it for changes, so it will be indexed again: {e}")
+            log_skipped_part(
+                self.logger, e, f"Could not read {table.fqn} to check it for changes, so it will be indexed again: {e}"
+            )
             return None
         # information_schema returns foreign keys in no fixed order.
         content["foreign_keys"] = sorted(
@@ -1013,7 +1011,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             except Exception as e:
                 self._profiled.discard(table.fqn)
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error writing the columns of {table.fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error writing the columns of {table.fqn}: {e}")
         return missing
 
     def _with_profile(
@@ -1037,7 +1035,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             await self.data_entities_processor.on_new_records(batch)
         except Exception as e:
             self.sync_stats.errors += 1
-            self.logger.error(f"Could not write {len(batch)} new records: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Could not write {len(batch)} new records: {e}")
             return set()
         return {record.external_record_id for record, _ in batch if record.record_type == RecordType.SQL_TABLE}
 
@@ -1051,6 +1049,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
         """
         written: set[str] = set()
         batch: list[tuple[Record, list[Permission]]] = []
+        self.progress.set_units("table", 0, len(tables))
         for table in tables:
             try:
                 record, existing = await self._build_record(table)
@@ -1065,14 +1064,13 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
                         await self._remove_records(dropped, table_record_id=record.id)
                     # The catalog flags a change on a restart alone; the content says
                     # whether there is anything to embed.
-                    if not (
-                        existing.indexing_status == ProgressStatus.COMPLETED.value
-                        and existing.external_revision_id == record.external_revision_id
-                    ):
+                    if existing.external_revision_id != record.external_revision_id:
                         await self.data_entities_processor.on_record_content_update(record)
                     else:
-                        # Written again as it is, which queues nothing: a full sync
-                        # counts the records it writes, and unlinks the rest after.
+                        # Written again as it is: the save keeps an indexed, in-flight or
+                        # failed record as it is. A failed table waits for a change at the
+                        # source or a manual retry; a sync is not a retry.
+                        # A full sync counts the records it writes, and unlinks the rest after.
                         await self.data_entities_processor.on_new_records([(record, [])])
                     written.add(table.fqn)
                 else:
@@ -1081,8 +1079,10 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             except Exception as e:
                 self._profiled.discard(table.fqn)
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error writing table {table.fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error writing table {table.fqn}: {e}")
                 continue
+            finally:
+                self.progress.advance_units("table")
             if len(batch) >= self.batch_size:
                 written |= await self._write_batch(batch)
                 batch = []
@@ -1103,7 +1103,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
         """
         table_info_response = await self.data_source.get_table_info(table, database)
         if not table_info_response.success:
-            self.logger.error(f"❌ Failed to get table info for {database}.{table}: {table_info_response.error}")
+            self.logger.debug(f"❌ Failed to get table info for {database}.{table}: {table_info_response.error}")
             raise to_sql_response_error(
                 table_info_response.error, connector=self.display_name
             )
@@ -1116,7 +1116,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
         # would stream a table whose keys were refused, not absent.
         fks_response = await self.data_source.get_foreign_keys(table, database)
         if not fks_response.success:
-            self.logger.error(f"❌ Failed to get foreign keys for {database}.{table}: {fks_response.error}")
+            self.logger.debug(f"❌ Failed to get foreign keys for {database}.{table}: {fks_response.error}")
             raise to_sql_response_error(
                 fks_response.error, connector=self.display_name
             )
@@ -1126,7 +1126,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
 
         pks_response = await self.data_source.get_primary_keys(table, database)
         if not pks_response.success:
-            self.logger.error(f"❌ Failed to get primary keys for {database}.{table}: {pks_response.error}")
+            self.logger.debug(f"❌ Failed to get primary keys for {database}.{table}: {pks_response.error}")
             raise to_sql_response_error(
                 pks_response.error, connector=self.display_name
             )
@@ -1149,12 +1149,12 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             )
             rows = decode_rows(rows, columns)
         except Exception as e:
-            self.logger.error(f"❌ Failed to read rows for {database}.{table}: {e}")
+            self.logger.debug(f"❌ Failed to read rows for {database}.{table}: {e}")
             raise to_sql_stream_error(e, connector=self.display_name) from e
 
         ddl_response = await self.data_source.get_table_ddl(table, database)
         if not ddl_response.success:
-            self.logger.error(f"❌ Failed to get DDL for {database}.{table}: {ddl_response.error}")
+            self.logger.debug(f"❌ Failed to get DDL for {database}.{table}: {ddl_response.error}")
             raise to_sql_response_error(
                 ddl_response.error, connector=self.display_name
             )
@@ -1327,17 +1327,17 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
     async def reindex_records(self, records: list[Record]) -> None:
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} MariaDB records")
+            self.logger.debug(f"Starting reindex for {len(records)} MariaDB records")
 
             if not self.data_source:
                 self.logger.error("Data source not initialized. Call init() first.")
                 raise Exception("MariaDB data source not initialized")
 
             await self.data_entities_processor.reindex_existing_records(records)
-            self.logger.info(f"Published reindex events for {len(records)} records")
+            self.logger.debug(f"Published reindex events for {len(records)} records")
 
         except Exception as e:
             self.logger.error(f"Error during MariaDB reindex: {e}", exc_info=True)

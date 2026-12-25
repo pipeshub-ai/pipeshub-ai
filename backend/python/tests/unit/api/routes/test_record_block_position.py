@@ -119,11 +119,12 @@ async def test_a_block_the_record_does_not_hold_is_the_same_404_as_a_refusal(rec
     assert (err.value.status_code, err.value.detail) == (404, "Record not found")
 
 
-async def test_a_store_that_failed_is_a_500_not_the_404_of_a_missing_block() -> None:
-    """The reader answers a failed graph or blob read with a reason, not an exception: it is still a read failure."""
+async def test_a_store_that_failed_is_a_503_to_retry_not_the_404_of_a_missing_block() -> None:
+    """The reader answers a failed graph or blob read with a reason, not an exception: it is still an outage, and the
+    same retryable 503 the read route answers."""
     with pytest.raises(HTTPException) as err:
         await _position(None, 0, reason=STORAGE_ERROR)
-    assert (err.value.status_code, err.value.detail) == (500, "Failed to read the block")
+    assert (err.value.status_code, err.value.headers) == (503, {"Retry-After": "5"})
 
 
 async def test_a_hidden_demo_record_is_the_same_404_and_nothing_is_read() -> None:

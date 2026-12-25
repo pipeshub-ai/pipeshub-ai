@@ -80,7 +80,7 @@ from .ops.record_query import work_guide as _record_work_guide
 from .ops.results import result_text, search_result_summary
 from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
-    OUTSIDE_FILTERS_MESSAGE,
+    OUTSIDE_FILTERS_MESSAGES,
     _has_selection,
     browsable_app_ids,
     ids_by_turn_dates,
@@ -88,6 +88,7 @@ from .ops.scope import (
     ids_refused_by_turn_filters,
     ids_within_scope,
     navigation_nameable_ids,
+    outside_filters_message,
     resolve_scope,
     selection_browse_refusal,
     turn_dates_of,
@@ -661,7 +662,7 @@ class KnowledgeGraph:
                             state, graph_provider, user_key, org_id, [match.id for match in result.matches],
                         )
                         if refused:
-                            return True, OUTSIDE_FILTERS_MESSAGE
+                            return True, outside_filters_message(state)
                     if (
                         connection_sources_of(state.get("filters")) is not None
                         or turn_people_clauses(state) is not None
@@ -673,7 +674,7 @@ class KnowledgeGraph:
 
         refusal = await selection_browse_refusal(state, graph_provider, user_key, org_id, node_id)
         if refusal:
-            return refusal == OUTSIDE_FILTERS_MESSAGE, refusal
+            return refusal in OUTSIDE_FILTERS_MESSAGES, refusal
 
         navigator = GraphNavigator(
             graph_provider=graph_provider,
@@ -736,7 +737,7 @@ class KnowledgeGraph:
                 # The turn's people and dates hold for the node opened too. The listing opened it as the reader; the
                 # person the run acts for may not open it, and then it reads as not there.
                 refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, current)
-                return (True, OUTSIDE_FILTERS_MESSAGE) if refused else (False, NODE_NOT_FOUND_MESSAGE)
+                return (True, outside_filters_message(state)) if refused else (False, NODE_NOT_FOUND_MESSAGE)
             if turn_people_clauses(state) is not None and view.pagination is not None:
                 # shortcut: the people are applied to the page the listing read (at most 200 rows, page numbers up to
                 # 50), not pushed into get_nodes, so its totals and positions count records outside them. They are not
@@ -967,7 +968,7 @@ class KnowledgeGraph:
         )
         text, emitted = render_lookup_result_with_ids(result, record_id_shortener, cite_refs)
         if outside_filters:
-            text = "\n".join([*filter(None, [text]), *(f"{ident}: {OUTSIDE_FILTERS_MESSAGE}" for ident in outside_filters)])
+            text = "\n".join([*filter(None, [text]), *(f"{ident}: {outside_filters_message(state)}" for ident in outside_filters)])
         remember_record_ids(
             state,
             emitted,
@@ -1495,8 +1496,11 @@ class KnowledgeGraph:
             "approximate when a limit stopped it). Use it instead of counting search results. Results lead "
             "with the total, then a page of matching records to cite.\n\n"
             "where: conditions that must all hold. Each is one of {\"field\": name, \"in\": [values]}, "
-            "{\"field\": name, \"from\": ..., \"to\": ...} (dates as YYYY-MM-DD, inclusive), "
+            "{\"field\": name, \"from\": ..., \"to\": ...} (dates as YYYY-MM-DD, inclusive, or relative: now, "
+            "today, today-7d, now-24h; past due is {\"field\": \"due\", \"to\": \"today-1d\"}), "
+            "{\"field\": name, \"missing\": true|false}, "
             "{\"person\": {\"role\": role, \"name\": full name, email or \"me\"}}, "
+            "{\"person\": {\"role\": role, \"missing\": true}} (nobody holds it: unassigned), "
             "{\"organization\": {\"ids\": [...]}}, "
             "{\"linked_to\": {\"ids\": [record ids]}}, {\"entity\": {\"type\": ..., \"id\": ...}}, "
             + _added_conditions_text()
@@ -1504,15 +1508,24 @@ class KnowledgeGraph:
             + "or {\"any_of\": [...]}, {\"all_of\": [...]}, {\"not\": {...}}.\n"
             f"Fields: {_record_field_guide()}.\n{_record_work_guide()}\nRoles: {_record_roles_guide()}.\n"
             "Values are not listed here: pass describe=[field] to get a field's values among the matches; "
-            "describe also takes the name of a field not listed (a custom field such as \"story points\"), "
-            "which finds the attributes of that name in the sources the user can open. "
+            "describe also takes the name of a field not listed (a custom field such as \"story points\"): "
+            "it finds the attributes of that name you can see, each with its key and values. Use the key as "
+            "a field in where, group_by or aggregate (its values match exactly, case included). "
             "A person name matching several people lists them to pick by email. "
             "Get organization and entity ids from search_entities.\n\n"
             "Examples: highest-priority tickets opened in March: where=[{\"field\": \"priority\", \"in\": "
             "[\"HIGHEST\"]}, {\"field\": \"created\", \"from\": \"2026-03-01\", \"to\": \"2026-03-31\"}]. "
             "Won deal value by month: where=[{\"field\": \"deal_outcome\", \"in\": [\"WON\"]}], "
             "aggregate={\"op\": \"sum\", \"field\": \"amount\"}, group_by={\"month\": \"close_date\"}.\n\n"
-            "A record that does not carry a field is reported as not counted, never as a non-match."
+            "A record that does not carry a field is reported as not counted, never as a non-match.\n\n"
+            "text: the words no field covers. A word goes in where only if it names a field and value, a person, an "
+            "organisation, a container, a date window on the field meant, or a record type; topics, symptoms and wording go "
+            "in text.about, and exact strings the user typed (quoted text, error codes, ids) in text.phrases. Never drop a "
+            "word or use a neighbouring field; never also call search for the same question. The filter alone decides the "
+            "total and groups: about ranks the matches, each phrase gets its own count. Both read only each record's own "
+            "body text, not titles, comments or linked records. Open P1 bugs about checkout latency: "
+            "where=[{\"field\": \"priority\", \"in\": [\"HIGHEST\"]}, {\"field\": \"item_type\", \"in\": [\"BUG\"]}], "
+            "text={\"about\": \"checkout latency\"}."
         ),
         parameters=[
             ToolParameter(
@@ -1560,6 +1573,14 @@ class KnowledgeGraph:
                 name="cursor", type=ParameterType.STRING, required=False,
                 description="Cursor from the previous page's output, copied exactly. Omit for the first page.",
             ),
+            ToolParameter(
+                name="text", type=ParameterType.OBJECT, required=False,
+                description='{"about": topic or wording to rank by, "phrases": [exact strings the user typed, up to 5]}.',
+                properties={
+                    "about": {"type": "string"},
+                    "phrases": {"type": "array", "items": {"type": "string"}},
+                },
+            ),
         ],
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda args: "Queried records",
@@ -1575,12 +1596,13 @@ class KnowledgeGraph:
         limit: int | None = None,
         sort: str | None = None,
         cursor: str | None = None,
+        text: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
         """Exact record query — calls ops/record_query.py."""
         from .ops.record_query import execute_find_records
         return await execute_find_records(
             self.state, where=where, aggregate=aggregate, group_by=group_by, describe=describe,
-            top=top, limit=limit, sort=sort, cursor=cursor,
+            top=top, limit=limit, sort=sort, cursor=cursor, text=text,
         )
 
     @tool(

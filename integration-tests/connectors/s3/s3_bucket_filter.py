@@ -19,6 +19,7 @@ from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 from helper.graph_provider import GraphProviderProtocol
 from helper.graph_provider_utils import apply_filter_full_sync, wait_until_graph_condition
 from helper.run_folder import folder_filter, new_run_folder
+from helper.source_removal import group_removed
 from connectors.s3.s3_storage_helper import S3StorageHelper
 
 logger = logging.getLogger("s3-bucket-filter-test")
@@ -92,7 +93,7 @@ async def assert_deselected_bucket_leaves_the_index(
     async def _second_gone() -> bool:
         return (
             await graph_provider.get_record_by_name(connector_id, dropped_name) is None
-            and second not in await graph_provider.fetch_record_group_names(connector_id)
+            and await group_removed(graph_provider, connector_id, second)
         )
 
     await wait_until_graph_condition(
@@ -100,5 +101,5 @@ async def assert_deselected_bucket_leaves_the_index(
     )
     await graph_provider.assert_record_not_exists(connector_id, dropped_name)
     assert await graph_provider.get_record_by_name(connector_id, kept_name) is not None
-    assert kept in await graph_provider.fetch_record_group_names(connector_id)
+    assert not await group_removed(graph_provider, connector_id, kept)
     logger.info("TC-ACCESS-REVOKE-001 passed: %s removed, %s kept (connector %s)", second, kept, connector_id)

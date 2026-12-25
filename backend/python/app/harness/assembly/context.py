@@ -145,6 +145,8 @@ class MemoryPinRef(_Frozen):
 
     recalled: tuple[str, ...] = ()
     write_scopes: tuple[str, ...] = ()
+    # The policy or the person's switch could not be read at admission: memory is unavailable for the whole run.
+    unavailable: bool = False
 
 
 class Attachment(_Frozen):
@@ -277,10 +279,24 @@ class RunContext(_Frozen):
         """The current time the prompt shows: the client's, else, when the client gave a time
         zone, the run's admission time. Never the wall clock: a time read per turn makes
         every system prompt of the run different and the provider's prompt cache miss (EV4)."""
-        if self.current_time or not self.timezone or self.admitted_at is None:
+        return self.engine_time if self.current_time or self.timezone else None
+
+    @property
+    def engine_time(self) -> str | None:
+        """The current time a coding engine is told: ``prompt_time``, and the admission time too when the client gave
+        neither a time nor a zone. The loop's prompt names only the day then (``admitted_on``)."""
+        if self.current_time or self.admitted_at is None:
             return self.current_time
         admitted = datetime.fromtimestamp(self.admitted_at / 1000, tz=UTC)
         return admitted.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    @property
+    def admitted_on(self) -> str | None:
+        """The UTC day the run was admitted, which the prompt names when the client gave neither a time nor a zone:
+        a run resumed after midnight keeps the prompt it started with."""
+        if self.admitted_at is None:
+            return None
+        return datetime.fromtimestamp(self.admitted_at / 1000, tz=UTC).date().isoformat()
 
     @property
     def history_audience(self) -> HistoryAudience | None:
@@ -291,10 +307,9 @@ class RunContext(_Frozen):
     def workspace_id(self) -> str:
         """The workspace this run's principal owns in its session (OWD-16): a collaborator's run never the owner's.
 
-        A run whose host pinned its history (a group chat turn) works in its asker's own one, the owner's too: the
-        session's is its first owner's, and after the chat's owner changed it holds files fetched under the previous
-        owner's access, which today's loop (no session workspace) shows nobody. Node's ``principalWorkspaceId`` names
-        the same."""
+        A run whose host pinned its history (a group chat turn) works in its asker's own one, the owner's too. When
+        the chat's owner changes, Node retires the session's until its tree's manifests, heads and write leases are
+        deleted (the sealed objects and the session's key stay), and refuses it meanwhile. Node's ``principalWorkspaceId`` names the same."""
         collaborator = self.audience is not None and self.audience.session_role == "collaborator"
         return principal_workspace_id(self.session_id, self.actor_id, collaborator=collaborator or self.history_pinned)
 
@@ -479,6 +494,7 @@ class RunContext(_Frozen):
                 MemoryPinRef(
                     recalled=tuple(memory_id.root for memory_id in ext.memory.recalled),
                     write_scopes=tuple(ext.memory.write_scopes),
+                    unavailable=ext.memory.unavailable is True,
                 )
                 if ext.memory is not None
                 else None

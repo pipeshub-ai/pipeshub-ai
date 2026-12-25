@@ -40,6 +40,7 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.client.resilience import ResiliencePolicy
+from app.utils.error_class import log_skipped_part
 from app.utils.time_conversion import datetime_to_epoch_ms
 
 IMMUTABLE_ID_TYPE = "ImmutableId"
@@ -167,7 +168,7 @@ def unsynced_attachment_kind(attachment: object) -> str | None:
 def cap_attachment_indexing(record: FileRecord, logger: Logger) -> None:
     """Keep an attachment over the size cap out of automatic indexing; it still syncs and previews."""
     if (record.size_in_bytes or 0) > OutlookSyncConfig.MAX_INDEXED_ATTACHMENT_BYTES:
-        logger.info(
+        logger.debug(
             f"Attachment '{record.record_name}' ({record.size_in_bytes} bytes) is over the "
             f"{OutlookSyncConfig.MAX_INDEXED_ATTACHMENT_BYTES} byte cap; saved without indexing"
         )
@@ -431,7 +432,7 @@ class OutlookFolderInventoryMixin:
             self._full_sync_incomplete = True
         failed: set[str] = set()
         for folder_id in gone:
-            self.logger.info("Folder %s is gone from %s's mailbox; deleting it", folder_id, user.email)
+            self.logger.debug("Folder %s is gone from %s's mailbox; deleting it", folder_id, user.email)
             if not await self._delete_record_group(folder_id):
                 failed.add(folder_id)
                 continue
@@ -493,7 +494,7 @@ class OutlookFolderInventoryMixin:
             return True
         if await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, external_group_id) is None:
             return True
-        self.logger.error(f"Deleting record group {external_group_id} failed; it is retried on the next run")
+        self.logger.warning(f"Deleting record group {external_group_id} failed; it is retried on the next run")
         return False
 
     def _filter_fingerprint(self, *keys: SyncFilterKey) -> str:
@@ -599,7 +600,7 @@ class OutlookFolderInventoryMixin:
                 await self._delete_removed_mail(folder_id, removed_ids)
             except Exception as e:
                 # The old link stays, so delta reports these removals again next run.
-                self.logger.error(f"Deleting mail removed from folder {folder_id} failed; keeping its delta link: {e}")
+                log_skipped_part(self.logger, e, f"Deleting mail removed from folder {folder_id} failed; keeping its delta link: {e}")
                 self._full_sync_incomplete = True
                 continue
             await save()
@@ -608,7 +609,7 @@ class OutlookFolderInventoryMixin:
             try:
                 await self._delete_unseen_mail(folder_id, seen_ids)
             except Exception as e:
-                self.logger.error(f"Deleting mail no longer in folder {folder_id} failed: {e}")
+                log_skipped_part(self.logger, e, f"Deleting mail no longer in folder {folder_id} failed: {e}")
                 self._full_sync_incomplete = True
 
     async def _delete_removed_mail(self, folder_id: str, removed_ids: list[str]) -> None:
@@ -617,7 +618,7 @@ class OutlookFolderInventoryMixin:
             # Gone already, or moved into another synced folder, whose delta moved the record.
             if stored is None or stored.external_record_group_id not in (None, folder_id):
                 continue
-            self.logger.info(f"Deleting mail {message_id} and its attachments, removed from folder {folder_id}")
+            self.logger.debug(f"Deleting mail {message_id} and its attachments, removed from folder {folder_id}")
             await self.data_entities_processor.delete_record_by_external_id(self.connector_id, message_id)
 
     def _received_window_ms(self) -> tuple[int | None, int | None]:
@@ -652,7 +653,7 @@ class OutlookFolderInventoryMixin:
                 in_window = created is not None and (start is None or created >= start) and (end is None or created < end)
                 if (record.parent_external_record_id is None and record.external_record_id not in seen_ids
                         and (in_window or (start is None and end is None))):
-                    self.logger.info(f"Deleting mail {record.external_record_id}: no longer in folder {folder_id}")
+                    self.logger.debug(f"Deleting mail {record.external_record_id}: no longer in folder {folder_id}")
                     await self.data_entities_processor.delete_record_by_external_id(
                         self.connector_id, record.external_record_id
                     )

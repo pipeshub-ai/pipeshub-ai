@@ -36,14 +36,21 @@ export function RememberSwitch() {
     <SettingsSection title={t('memories.remember.sectionTitle')}>
       <SettingsRow label={t('memories.remember.title')} description={t('memories.remember.description')}>
         <Flex justify="end">
-          <Switch
-            checked={remember.status === 'ready' ? remember.data : false}
-            disabled={remember.status !== 'ready' || saving}
-            onCheckedChange={(next) => void change(next)}
-            aria-label={t('memories.remember.title')}
-            style={{ cursor: 'pointer' }}
-            size="1"
-          />
+          {remember.status === 'error' ? (
+            // A setting that cannot be read is shown as unknown, never as a switch that looks off.
+            <Text size="1" color="gray">
+              {t('memories.remember.unknownState')}
+            </Text>
+          ) : (
+            <Switch
+              checked={remember.status === 'ready' ? remember.data : false}
+              disabled={remember.status !== 'ready' || saving}
+              onCheckedChange={(next) => void change(next)}
+              aria-label={t('memories.remember.title')}
+              style={{ cursor: 'pointer' }}
+              size="1"
+            />
+          )}
         </Flex>
       </SettingsRow>
       {remember.status === 'error' && (

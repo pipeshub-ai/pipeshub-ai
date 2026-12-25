@@ -4,7 +4,7 @@ import json
 import sys
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Dict, List, Optional, TextIO, Tuple, TypeVar, Union
+from typing import Any, Dict, List, Optional, TextIO, Tuple, TypeVar
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -25,7 +25,6 @@ from app.modules.parsers.csv import table_detection
 from app.modules.parsers.csv.table_detection import DelimitedReadError, read_csv_tables
 from app.modules.parsers.excel.prompt_template import (
     CSVHeaderDetection,
-    TableHeaders,
     csv_header_generation_prompt,
     excel_header_detection_prompt,
     table_summary_prompt,
@@ -41,16 +40,11 @@ from app.modules.parsers.plain_table_layout import (
     table_summary_lead,
 )
 from app.modules.parsers.text_decoding import decode_text
-from app.modules.pipeline.ai_mode import indexing_mode
-from app.services.llm_gateway.gateway import get_llm_gateway, provider_key
-from app.services.paid_cache.access import cached_model_call
-from app.services.paid_cache.keys import (
-    KIND_EXCEL_HEADERS,
-    KIND_TABLE_SUMMARY,
-)
+from app.services.paid_calls.accessors import indexing_table_model, mode_is_private
+from app.services.paid_calls.interface import TablePurpose
+from app.services.paid_calls.table_sites import table_call
 from app.services.parsing.interface import ParseResult
 from app.services.resource_governor.kinds import ParseKind
-from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
 from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
 from app.utils.error_class import (
     classify_error,
@@ -60,11 +54,7 @@ from app.utils.error_class import (
 )
 from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_text
 from app.utils.indexing_metrics import note_rows_over_budget
-from app.utils.is_truncated import is_truncated
-from app.utils.llm import get_llm_for_role
 from app.utils.logger import create_logger
-from app.utils.opik import get_llm_invoke_config
-from app.utils.streaming import invoke_with_structured_output_and_reflection
 from app.utils.table_enrichment import (
     MAX_KEYED_ROWS,
     PlainRowText,
@@ -262,13 +252,11 @@ class CSVParser:
     ) -> ParseResult:
             plain = await tables_without_model(config)
             # The org's mode, not the table-summary setting: a cloud org may turn table summaries off too.
-            private = (await indexing_mode()).private
+            private = await mode_is_private()
             text = delimited_text(content, record_name.rsplit(".", 1)[-1] if "." in record_name else "csv", private=private)
             llm = None
             if not plain:
-                llm, _ = await get_llm_for_role(
-                    self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-                )
+                llm = await indexing_table_model(self.config_service)
 
             if parse_pool.should_offload(len(content)):
                 tables = await self.read_tables_in_worker(text, record_name)
@@ -471,7 +459,7 @@ class CSVParser:
             if total > len(row_indices):
                 block_groups[tg_idx].data[ROW_CAP_KEY] = row_cap_entry(table_idx, len(row_indices), total)
 
-        logger.info(
+        logger.debug(
             "Lightweight CSV parsing complete: %d blocks, %d block groups (max_rows=%d)",
             len(blocks),
             len(block_groups),
@@ -616,16 +604,6 @@ class CSVParser:
         """Find every table in the rows. See ``table_detection.find_tables``."""
         return table_detection.find_tables(all_rows)
 
-    async def _call_llm(self, llm: BaseChatModel, messages: list[Any]) -> Union[str, dict, list]:
-        """Through the LLM gateway: its cap, the provider's breaker and its 429 retries."""
-        return await get_llm_gateway().invoke(
-            llm,
-            messages,
-            provider=provider_key(llm),
-            call_site="table_summary",
-            config=get_llm_invoke_config(llm),
-        )
-
 
     def _concatenate_multirow_headers(
         self, multirow_headers: List[List[Any]], column_count: int
@@ -640,7 +618,7 @@ class CSVParser:
         Returns:
             List of concatenated header strings
         """
-        logger.info(f"Concatenating {len(multirow_headers)} header rows")
+        logger.debug(f"Concatenating {len(multirow_headers)} header rows")
         consolidated = []
 
         for col_idx in range(column_count):
@@ -706,7 +684,7 @@ class CSVParser:
 
         else:
             # Scenario 3: No headers - generate them using smart sampling
-            logger.info("No headers detected, generating with smart sampling")
+            logger.debug("No headers detected, generating with smart sampling")
 
             if len(raw_rows) > MAX_HEADER_GENERATION_ROWS:
                 sample_rows = self._select_representative_sample_rows(raw_rows)
@@ -787,22 +765,9 @@ class CSVParser:
 
             rows_text = "\n".join(rows_text_lines)
 
-            logger.info("Calling LLM for CSV header detection using Excel prompt")
-            messages = self.excel_header_detection_prompt.format_messages(
-                rows_text=rows_text
-            )
-
-            # Use centralized utility with reflection
-            parsed_response = await cached_model_call(
-                KIND_EXCEL_HEADERS,
-                llm=llm,
-                template=self.excel_header_detection_prompt,
-                rendered=rows_text,
-                params={"flow": "csv_detect"},
-                call=lambda: invoke_with_structured_output_and_reflection(llm, messages, CSVHeaderDetection),
-                encode=lambda detected: detected.model_dump(),
-                decode=CSVHeaderDetection.model_validate,
-                config_service=self.config_service,
+            logger.debug("Calling LLM for CSV header detection using Excel prompt")
+            parsed_response = await table_call(
+                llm, TablePurpose.CSV_HEADER_DETECTION, {"rows_text": rows_text}, config_service=self.config_service,
             )
 
             if parsed_response is not None:
@@ -858,24 +823,9 @@ class CSVParser:
 
             # Format as JSON string for prompt
             sample_data_str = json.dumps(sample_data, indent=2)
-            sample_count = len(sample_data)
-            messages = self.csv_header_generation_prompt.format_messages(
-                sample_data=sample_data_str,
-                column_count=column_count,
-                sample_count=sample_count,
-            )
-
-            # Use centralized utility with reflection
-            parsed_response = await cached_model_call(
-                KIND_EXCEL_HEADERS,
-                llm=llm,
-                template=self.csv_header_generation_prompt,
-                rendered="\n".join(str(getattr(m, "content", m)) for m in messages),
-                params={"flow": "csv_generate", "columns": column_count},
-                call=lambda: invoke_with_structured_output_and_reflection(llm, messages, TableHeaders),
-                encode=lambda generated: generated.model_dump(),
-                decode=TableHeaders.model_validate,
-                cacheable=lambda generated: len(generated.headers) == column_count,
+            parsed_response = await table_call(
+                llm, TablePurpose.CSV_HEADER_GENERATION,
+                {"sample_data": sample_data_str, "column_count": column_count, "sample_count": len(sample_data)},
                 config_service=self.config_service,
             )
 
@@ -912,40 +862,9 @@ class CSVParser:
                 }
                 for row in rows[:MAX_SUMMARY_SAMPLE_ROWS]
             ]
-            messages = self.table_summary_prompt.format_messages(
-                sample_data=json.dumps(sample_data, indent=2),headers=headers
-            )
-            truncated = False
-
-            async def paid_summary() -> str:
-                nonlocal truncated
-                response = await self._call_llm(llm, messages)
-                truncated = is_truncated(response)
-                # Handle response - it could be a message object with .content or a string
-                # Use getattr to safely access .content attribute
-                content = getattr(response, 'content', None)  # type: ignore
-                if content is not None:
-                    # Gemini and similar return content as a list of blocks, not a string.
-                    text = coerce_message_content_to_text(content)
-                    if '</think>' in text:
-                        text = text.split('</think>')[-1]
-                    return text
-                if isinstance(response, str):
-                    if '</think>' in response:
-                        return response.split('</think>')[-1]
-                    return response
-                # Fallback for dict/list responses
-                return str(response)
-
-            summary = await cached_model_call(
-                KIND_TABLE_SUMMARY,
-                llm=llm,
-                template=self.table_summary_prompt,
-                rendered="\n".join(str(getattr(m, "content", m)) for m in messages),
-                call=paid_summary,
-                encode=lambda text: text,
-                decode=str,
-                cacheable=lambda text: bool(text.strip()) and not truncated,
+            summary = await table_call(
+                llm, TablePurpose.CSV_SUMMARY,
+                {"sample_data": json.dumps(sample_data, indent=2), "headers": str(headers)},
                 config_service=self.config_service,
             )
             return summary or ""
@@ -1102,13 +1021,13 @@ class CSVParser:
                 csv_result, line_numbers = await _off_loop_if_many_rows(
                     len(raw_rows), self._rows_to_dicts, raw_rows[skip:], decided["headers"], width, table["start_row"] + skip
                 )
-                logger.info(f"Table {table_idx + 1}: same shape as table {decided['index'] + 1}, its headers reused")
+                logger.debug(f"Table {table_idx + 1}: same shape as table {decided['index'] + 1}, its headers reused")
             else:
                 by_model = tables_for_llm < MAX_TABLES_FOR_LLM
                 if by_model:
                     tables_for_llm += 1
                     detection = await self.detect_headers_with_llm(raw_rows[:MAX_HEADER_DETECTION_ROWS], llm)
-                    logger.info(f"Table {table_idx + 1}: has_headers={detection.has_headers}, num_header_rows={detection.num_header_rows}")
+                    logger.debug(f"Table {table_idx + 1}: has_headers={detection.has_headers}, num_header_rows={detection.num_header_rows}")
                     csv_result, line_numbers = await self.process_table_with_header_info(
                         raw_rows, detection, table["start_row"], llm
                     )
@@ -1122,7 +1041,7 @@ class CSVParser:
                     csv_result, line_numbers = await _off_loop_if_many_rows(
                         len(raw_rows), self._rows_to_dicts, raw_rows[header_rows:], headers, width, table["start_row"] + header_rows
                     )
-                    logger.info(f"Table {table_idx + 1}: past {MAX_TABLES_FOR_LLM} tables, headers decided without the model")
+                    logger.debug(f"Table {table_idx + 1}: past {MAX_TABLES_FOR_LLM} tables, headers decided without the model")
                 if csv_result:
                     kinds = _column_kinds(raw_rows[header_rows:header_rows + MAX_HEADER_DETECTION_ROWS], width)
                     decided = {
@@ -1191,7 +1110,7 @@ class CSVParser:
                         for j, text in zip(batch, texts):
                             row_texts[j] = text
                 if len(pending) < len(csv_result):
-                    logger.info(
+                    logger.debug(
                         "Table rows: %d kept from the stored version, %d described", len(csv_result) - len(pending), len(pending)
                     )
                 # A row whose text is plain fallback gets no digest: the next update describes it again.

@@ -277,6 +277,24 @@ export const HARNESS_IGNORED: IgnoredCollection[] = [
     tables: t('journal_record_refs'),
   },
   {
+    collection: 'agentMemoryParts',
+    reason:
+      'the parts registry (MEM-V2 V1.1), derived from the conversations: the part reconciler registers them again after the move',
+    tables: t('memory_parts'),
+  },
+  {
+    collection: 'agentMemoryPartHolders',
+    reason:
+      "the parts registry's holders, derived from the conversations: the part reconciler registers them again after the move",
+    tables: t('memory_part_holders'),
+  },
+  {
+    collection: 'agentMemoryIndexFeed',
+    reason:
+      "the memory projector's change sequences, derived from the parts registry: the projector reconciles every partition after the move",
+    tables: t('memory_index_feed'),
+  },
+  {
     collection: 'agentHarnessProbes',
     reason:
       'the journal durability probe writes one scratch document; PostgreSQL needs none',

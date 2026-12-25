@@ -597,6 +597,39 @@ export function describeJournalRecordRedactionContract<Tx>(
         importedHistory: { namingRows: async () => ({ rowIds: ['row-gone'], sessionIds: ['session-1'] }) },
       });
 
+    for (const indexed of [true, false]) {
+      it(`clears the quote of a recorded citation, the only event that names the record (${indexed ? 'indexed at append' : 'indexed by the backfill'})`, async () => {
+        await append(
+          'run-6',
+          [
+            workerEvent('x.pipeshub.citation.recorded', {
+              citations: [
+                { citationId: 'c1', recordId: GONE, blockIndex: 2, quote: { exact: GONE_TEXT }, quoteHash: 'sha256-gonegone' },
+                { citationId: 'c2', recordId: KEPT, quote: { exact: KEPT_TEXT } },
+              ],
+            }),
+          ],
+          indexed,
+        );
+        await end('run-6', indexed);
+        if (!indexed) {
+          await backend.beganBeforeIndex(orgId, 'session-1');
+          expect((await asOrg(() => redaction.indexOlderStreams(orgId, 10))).recordIds).to.deep.equal([GONE, KEPT]);
+        }
+
+        await asOrg(() => redaction.redact(orgId, [GONE]));
+
+        expect((await plaintexts()).texts.filter((t) => t.includes(GONE_TEXT))).to.deep.equal([]);
+        expect((await read()).find((e) => e.type === 'x.pipeshub.citation.recorded')?.data).to.deep.equal({
+          citations: [
+            { citationId: 'c1', recordId: GONE, blockIndex: 2 },
+            { citationId: 'c2', recordId: KEPT, quote: { exact: KEPT_TEXT } },
+          ],
+        });
+        expect(await asOrg(() => redaction.redact(orgId, [GONE]))).to.deep.equal({ events: 0 });
+      });
+    }
+
     it('finds again an ended run whose refs an older redaction dropped, by the sessions whose rows name the record', async () => {
       await seed();
       // An older release rewrote less of the run and dropped its refs once the run had ended.

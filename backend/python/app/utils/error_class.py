@@ -605,6 +605,38 @@ def log_failure(
             logger.log(level or logging.ERROR, event, extra={"error_type": type(exc).__name__}, stacklevel=1 + stacklevel)
 
 
+def skipped_part_level(exc: BaseException) -> int:
+    """The level for one part of a sync (a folder, a user, an item) that failed while the run goes on and records the
+    gap: WARNING, because ``sync_run.end`` decides whether the run alerts. Our own bug is an ERROR: a run that only ever
+    ends ``partial`` would not report it."""
+    return logging.ERROR if chain_has(exc, *OUR_BUGS) else logging.WARNING
+
+
+def log_skipped_part(logger: logging.Logger, exc: BaseException, message: str, /, *args: object) -> None:
+    """The line for such a part, at :func:`skipped_part_level`: the stack for our own bug, and the error behind ``exc``
+    when it was raised from one. A message that does not quote ``exc`` gets its :func:`failure_reason`, which holds no
+    text. Counted on the run, so its ``sync_run.end`` says how many parts it skipped."""
+    # Only connectors call this; utils cannot import them when it loads.
+    from app.connectors.core.sync.run_context import note_skipped_part
+
+    note_skipped_part()
+    level = skipped_part_level(exc)
+    if not str(exc) or str(exc) not in (message % args if args else message):
+        message, args = "%s | reason=%s", (message % args if args else message, failure_reason(exc))
+    if exc.__cause__ is not None:
+        cause = redact_error_for_log(_chain_text(exc.__cause__), max_len=_MAX_ERROR_MESSAGE)
+        message, args = "%s | cause=%s", (message % args if args else message, cause)
+    logger.log(level, message, *args, exc_info=exc if level >= logging.ERROR else None, stacklevel=2)
+
+
+def log_skipped_failure(logger: logging.Logger, event: str, exc: BaseException, /, **fields: object) -> None:
+    """:func:`log_skipped_part` for a part whose line is a :func:`log_failure` event: same level, also counted."""
+    from app.connectors.core.sync.run_context import note_skipped_part
+
+    note_skipped_part()
+    log_failure(logger, event, exc, level=skipped_part_level(exc), stacklevel=2, **fields)
+
+
 def log_unit_end(
     logger: logging.Logger, event: str, exc: BaseException | None, /, *,
     level: int, error_class: str | None = None, include_error_text: bool = True, **fields: object,

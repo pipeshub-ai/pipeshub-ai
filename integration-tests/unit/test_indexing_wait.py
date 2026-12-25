@@ -1,7 +1,7 @@
-"""The connector suites' wait for one record to finish indexing, when it is queued behind a sync.
+"""The connector suites' waits for one record to finish indexing, when it is queued behind a sync.
 
 A record synced with a few hundred others waits its turn, and how long that takes depends
-on the message broker. With ``queue_progress`` the wait must keep going while the records
+on the message broker. With ``queue_progress`` a wait must keep going while the records
 ahead of it are still being indexed, and must still fail soon once indexing stops moving.
 """
 
@@ -9,10 +9,15 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
-from helper import indexing_wait
-from helper.indexing_wait import wait_until_record_indexing_completed
+from helper import graph_provider_utils, indexing_wait
+from helper.graph_provider_utils import async_poll_until
+from helper.indexing_wait import indexed_so_far, wait_until_record_indexing_completed
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 pytestmark = pytest.mark.unit
 
@@ -40,8 +45,9 @@ class _Clock:
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     virtual = _Clock()
-    monkeypatch.setattr(indexing_wait, "time", SimpleNamespace(time=virtual.time))
-    monkeypatch.setattr(indexing_wait, "asyncio", SimpleNamespace(sleep=virtual.sleep))
+    for module in (indexing_wait, graph_provider_utils):
+        monkeypatch.setattr(module, "time", SimpleNamespace(time=virtual.time))
+        monkeypatch.setattr(module, "asyncio", SimpleNamespace(sleep=virtual.sleep))
     return virtual
 
 
@@ -105,3 +111,47 @@ def test_a_cap_below_the_budget_holds_when_nothing_moves(clock: _Clock) -> None:
     with pytest.raises(TimeoutError, match=r"cap"):
         asyncio.run(_wait(_Graph(clock, done_at=None), queue_progress=_queue(clock, rising_for=0), max_wait=_TIMEOUT / 3))
     assert clock.now - started < _TIMEOUT, "the wait ran past max_wait"
+
+
+def _poll(clock: _Clock, done_at: float | None, **kwargs: Callable[[], Awaitable[int]]) -> Awaitable[bool]:
+    """``async_poll_until`` on something that is done ``done_at`` seconds from now (never, when None)."""
+    start = clock.now
+
+    async def done() -> bool:
+        return done_at is not None and clock.now - start >= done_at
+
+    return async_poll_until(done, _TIMEOUT, _POLL, "its turn", **kwargs)
+
+
+def test_polling_without_a_queue_keeps_its_budget(clock: _Clock) -> None:
+    with pytest.raises(TimeoutError, match=r"its turn after 0\.3s\. Last: False"):
+        asyncio.run(_poll(clock, done_at=3 * _TIMEOUT))
+
+
+def test_polling_goes_on_while_the_queue_moves(clock: _Clock) -> None:
+    assert asyncio.run(_poll(clock, done_at=3 * _TIMEOUT, queue_progress=_queue(clock, rising_for=10)))
+
+
+def test_polling_gives_up_once_the_queue_stands_still(clock: _Clock) -> None:
+    started = clock.now
+    with pytest.raises(TimeoutError, match=r"none in the last"):
+        asyncio.run(_poll(clock, done_at=None, queue_progress=_queue(clock, rising_for=_TIMEOUT)))
+    assert clock.now - started < 3 * _TIMEOUT, "the poll ran on after the queue stopped moving"
+
+
+def test_polling_a_queue_that_moves_forever_ends(clock: _Clock) -> None:
+    started = clock.now
+    with pytest.raises(TimeoutError) as stopped:
+        asyncio.run(_poll(clock, done_at=None, queue_progress=_queue(clock, rising_for=1000)))
+    assert 5 * _TIMEOUT <= clock.now - started < 6 * _TIMEOUT
+    assert "none in the last" not in str(stopped.value), "the queue was moving until the end"
+
+
+def test_the_records_indexing_is_done_with_are_counted_however_it_ended() -> None:
+    class _Records:
+        async def fetch_records_by_type(self, connector_id: str, record_type: str) -> list[dict[str, str | None]]:
+            assert (connector_id, record_type) == ("connector", ""), "every record of this connector counts"
+            return [{"indexingStatus": s} for s in
+                    ("COMPLETED", "FAILED", "EMPTY", "QUEUED", "IN_PROGRESS", "NOT_STARTED", None)] + [{}]
+
+    assert asyncio.run(indexed_so_far(_Records(), "connector")()) == 3

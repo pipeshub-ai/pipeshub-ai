@@ -7,7 +7,7 @@ folder, so the same run works on a laptop. It runs on pull requests and every ni
 | Run | SDK | Verdict when it fails |
 | --- | --- | --- |
 | Current | Generated from this checkout's spec | BLOCK |
-| Previous | The latest GitHub release of each SDK (`find_released_sdks.sh`) | FLAG |
+| Previous | The latest GitHub release of each SDK (`find_released_sdks.sh`), with the tests in its tag and the hand-written tests of its release day | FLAG |
 
 The previous run starts only for the languages whose current run passed. The report
 goes to the job summary, a comment on the pull request, and Slack
@@ -43,6 +43,17 @@ release is tested from the next run on; there is no tag to update.
   status (a generated test calls the operation and fails on any error). The three
   languages have the same tests, and `handwritten/operations.txt` lists the operations
   they call. `generate_sdks.sh` copies them into the generated SDK.
+- **Tests of the released SDKs:** a release tag holds only the few tests Speakeasy generated
+  for it. `find_released_sdks.sh` also lists the last commit on `main` before each release
+  was published, and `checkout_released_sdks.sh` adds that commit's hand-written tests: they
+  expect what that release's users rely on, so a server change that breaks them fails the
+  previous run. A change to a hand-written test does not reach the previous run until the
+  next SDK release. The report names the commit, and an approval of a FLAG covers that
+  commit's failures only. Only `find_released_sdks.sh` gets a GitHub token; the released
+  SDKs and their tests run without one. No script from the release-day commit runs: its test
+  files are copied by today's `handwritten/install.sh`, in a step without the test login. A
+  language whose released SDK cannot be prepared is reported as such (`previous checkout`),
+  and the other languages still run.
 
 ## Rules for a test
 
@@ -107,9 +118,19 @@ python provision_sdk_test_env.py
 # 3. Current run, then the previous run for the SDKs that passed. with_oauth_app.py
 #    gives each run an OAuth app and a session JWT (the PIPESHUB_* variables).
 ./with_oauth_app.py ./run_sdk_tests.sh current /tmp/sdk-work /tmp/sdk-reports
-./find_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml
-./checkout_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml /tmp/sdk-released
-./with_oauth_app.py ./run_sdk_tests.sh previous /tmp/sdk-released /tmp/sdk-reports
+#    The previous run takes only the languages whose released SDK was prepared, as CI does: a
+#    failed one is left out, with its reason in the reports folder. The rm keeps an earlier
+#    attempt's checkouts and results out of this one.
+rm -rf /tmp/sdk-released && rm -f /tmp/sdk-reports/previous-*
+if ./find_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml; then
+  SDK_REPORTS_DIR=/tmp/sdk-reports ./checkout_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml /tmp/sdk-released
+  ready=()
+  for lang in typescript python go; do
+    [ ! -d "/tmp/sdk-released/pipeshub-sdk-$lang" ] || ready+=("$lang")
+  done
+  # With no language, run_sdk_tests.sh would run all three.
+  [ ${#ready[@]} -eq 0 ] || ./with_oauth_app.py ./run_sdk_tests.sh previous /tmp/sdk-released /tmp/sdk-reports "${ready[@]}"
+fi
 
 # 4. Verdict and report.
 python report.py /tmp/sdk-reports --out /tmp/sdk-reports/report --releases /tmp/sdk-reports/released-sdks.yaml

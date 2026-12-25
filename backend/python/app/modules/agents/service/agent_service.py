@@ -11,6 +11,9 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from fastapi import HTTPException
 
+from app.agents.agent_loop.tool_approvals import agent_credentials_admin_only
+from app.agents.agent_tool_confirmation import confirm as confirm_agent_tools
+from app.agents.constants.toolset_constants import normalize_app_name
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.data_processor.permission_sync_gate import (
@@ -110,6 +113,12 @@ class AgentWriteHooks:
     ] | None = None
     # `may_name_source(connector_id)`: whether a refusal may name that knowledge source; it is named by its id otherwise.
     may_name_source: Callable[[str], bool] | None = None
+    # `check_sources(incoming, stored_knowledge)` refuses the sources, folders and records a save adds that the caller
+    # cannot open, in the words of one that does not exist. It runs before every other check of the sources, so none
+    # of those can answer the two differently.
+    check_sources: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
+    # `closed_sources(source_ids)`: those the caller cannot open or that do not exist, never told apart.
+    closed_sources: Callable[[list[str]], Awaitable[list[str]]] | None = None
 
 
 class AgentService:
@@ -142,6 +151,24 @@ class AgentService:
     async def _check_mcp_tools(self, mcp_servers_with_tools: dict[str, dict[str, Any]]) -> None:
         if self._hooks.check_mcp_tools is not None:
             await self._hooks.check_mcp_tools(mcp_servers_with_tools)
+
+    async def _check_sources(self, incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        if self._hooks.check_sources is not None:
+            await self._hooks.check_sources(incoming, stored_knowledge)
+
+    async def _settled_sources(self, source_ids: list[str], *, keep_closed: bool) -> list[str]:
+        """The sources of a service agent for its own rule to check: those the caller can open. The rule words a source
+        by what it is, so one they cannot open, or that is gone, gets one answer here: kept as it is (a run leaves out what
+        the rule does not allow), or, on a save that makes the rule apply anew, refused."""
+        if self._hooks.closed_sources is None or not source_ids:
+            return source_ids
+        closed = set(await self._hooks.closed_sources(source_ids))
+        if closed and not keep_closed:
+            raise InvalidRequestError(
+                "This agent has a source that is gone or that you can't open, so what it searches as can't be changed. "
+                "Remove that source and try again."
+            )
+        return [cid for cid in source_ids if cid not in closed]
 
     async def _document_fields(
         self, org_id: str, agent_key: str, stored: dict[str, Any] | None,
@@ -233,6 +260,7 @@ class AgentService:
         knowledge_sources = _parse_knowledge_sources(spec.knowledge)
         if self._hooks.knowledge_to_save is not None:
             knowledge_sources = await self._hooks.knowledge_to_save(knowledge_sources, [])
+        await self._check_sources(knowledge_sources, [])
         await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
         skill_names = _parse_skills(spec.skills)
         web_search_attachment = _parse_web_search(spec.web_search)
@@ -685,6 +713,23 @@ class AgentService:
                 ),
             )
 
+        # Everyone who uses a service agent runs its tools with its stored credentials, so where only an admin sets
+        # those (`agent_credentials_admin_only`), only an admin changes which tools it has. An admin's change also
+        # confirms the agent's tools (`agent_tool_confirmation`).
+        tools_set_by_admin = False
+        if final_service_account and agent_credentials_admin_only() and _changes_tool_list(body, agent):
+            await self._admin_check(
+                detail="Only an organization admin can change the tools of a service account agent.",
+            )
+            tools_set_by_admin = True
+        elif final_service_account and agent_credentials_admin_only():
+            # Unchanged, so nothing to write. Rewriting the attachments from this request's copy, read before an
+            # admin's concurrent change commits, would restore the list the admin replaced.
+            for field in ("toolsets", "mcpServers", "apiToolsetTools"):
+                body.pop(field, None)
+        if "knowledge" in body:
+            await self._check_sources(_parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [])
+
         if "serviceAccountUserId" in body:
             body["serviceAccountUserId"] = await _checked_service_account_binding(
                 body["serviceAccountUserId"],
@@ -753,13 +798,18 @@ class AgentService:
                 graph_provider, org_key, user_id=actor.user_id, user_key=user_key,
             )
         if final_service_account and ("knowledge" in body or converting or "serviceAccountUserId" in body):
+            stored_account = str(agent.get("serviceAccountUserId") or "").strip()
+            account = str(body.get("serviceAccountUserId", stored_account) or "").strip()
             await _assert_service_account_knowledge(
-                _parse_knowledge_sources(body.get("knowledge")) if "knowledge" in body
-                else [k.get("connectorId") for k in agent.get("knowledge") or [] if k.get("connectorId")],
+                await self._settled_sources(
+                    list(_parse_knowledge_sources(body.get("knowledge"))) if "knowledge" in body
+                    else [str(k["connectorId"]).strip() for k in agent.get("knowledge") or [] if k.get("connectorId")],
+                    keep_closed=not converting and account == stored_account,
+                ),
                 graph_provider,
                 org_key,
                 user_context["userId"],
-                bound=bound,
+                bound=bool(account),
                 licensed=lambda: permission_sync_licensed(self._config),
                 may_name=self._hooks.may_name_source,
             )
@@ -1172,4 +1222,64 @@ class AgentService:
                         _rollback_failed(logger, abort_error)
                 raise
 
-        return {"status": "success", "message": "Agent updated successfully"}
+        answer: dict[str, Any] = {"status": "success", "message": "Agent updated successfully"}
+        if tools_set_by_admin:
+            saved_toolsets = list(toolsets_in_body.values()) if "toolsets" in body else agent.get("toolsets")
+            try:
+                await confirm_agent_tools(
+                    self._config, org_key, agent_id, actor.user_id, toolsets=saved_toolsets, reason="tool_edit",
+                )
+                answer["toolsConfirmed"] = True
+            except Exception as e:
+                # The edit is saved; the tools it added that list people stay held until an admin confirms the
+                # agent. Said apart from the save, since saving the same list again is no change and confirms
+                # nothing.
+                error_class.log_failure(logger, "agent.tools_confirm_failed", e, agent_key=agent_id, include_error_text=False)
+                answer["toolsConfirmed"] = False
+        return answer
+
+
+def _tool_list(toolsets: object, mcp_servers: object, api_tools: object) -> dict[str, frozenset[tuple[str, ...]]]:
+    """What an agent's tool fields select, in a form a save and the stored agent share: each toolset's (name,
+    instance, tool), each MCP server's (instance, tool) with ``*`` for all its tools, each API action."""
+    picked_toolsets: set[tuple[str, ...]] = set()
+    for ts in toolsets if isinstance(toolsets, list) else []:
+        if not isinstance(ts, dict):
+            continue
+        # Compared as stored: the toolset edge keeps `normalize_app_name` of the name.
+        name, instance = normalize_app_name(str(ts.get("name") or "").strip()), str(ts.get("instanceId") or "")
+        names = {str(t.get("name") or "") for t in ts.get("tools") or [] if isinstance(t, dict)} - {""}
+        picked_toolsets |= {(name, instance, tool) for tool in names or {""}}
+    picked_servers: set[tuple[str, ...]] = set()
+    for server in mcp_servers if isinstance(mcp_servers, list) else []:
+        if not isinstance(server, dict):
+            continue
+        instance = str(server.get("instanceId") or "").strip()
+        names = {str(t.get("name") or "").strip() for t in server.get("tools") or [] if isinstance(t, dict)} - {""}
+        if server.get("allTools") is True:
+            names = {"*"}
+        picked_servers |= {(instance, tool) for tool in names or {""}}
+    actions = {(str(a),) for a in api_tools} if isinstance(api_tools, list) else set()
+    return {
+        "toolsets": frozenset(picked_toolsets), "mcpServers": frozenset(picked_servers),
+        "apiToolsetTools": frozenset(actions),
+    }
+
+
+def _changes_tool_list(body: Mapping[str, Any], agent: Mapping[str, Any]) -> bool:
+    """Whether a save changes the agent's tools; a save that sends them unchanged does not. MCP servers that could
+    not be read count as changed."""
+    named = [field for field in ("toolsets", "mcpServers", "apiToolsetTools") if field in body]
+    if not named:
+        return False
+    if "mcpServers" in named and agent.get("mcpServersUnavailable"):
+        return True
+    # The selection the save writes, not the raw request: an entry the parsers drop (an MCP server without a
+    # name) detaches what it names, so it must not compare as unchanged.
+    sent = _tool_list(
+        list(_parse_toolsets(body.get("toolsets") or []).values()),
+        [{**server, "instanceId": key} for key, server in _parse_mcp_servers(body.get("mcpServers") or []).items()],
+        body.get("apiToolsetTools"),
+    )
+    stored = _tool_list(agent.get("toolsets"), agent.get("mcpServers"), agent.get("apiToolsetTools"))
+    return any(sent[field] != stored[field] for field in named)

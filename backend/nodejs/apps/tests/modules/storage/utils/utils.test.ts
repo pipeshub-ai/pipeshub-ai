@@ -729,7 +729,8 @@ describe('storage/utils/utils - additional coverage', () => {
   describe('serveFileFromLocalStorage - file:// URL paths', () => {
     it('should handle direct file path (no file:// prefix)', () => {
       const doc = {
-        local: { localPath: '/nonexistent/path/file.pdf' },
+        // A folder that is there and a file that is not: a missing file (a missing folder is an outage, a 500).
+        local: { localPath: `${os.tmpdir()}/nonexistent-file.pdf` },
         documentName: 'test',
         extension: '.pdf',
       } as any
@@ -750,7 +751,7 @@ describe('storage/utils/utils - additional coverage', () => {
 
     it('should handle file:// URL on Unix-like systems', () => {
       const doc = {
-        local: { localPath: 'file:///nonexistent/path/file.pdf' },
+        local: { localPath: `file://${os.tmpdir()}/nonexistent-file.pdf` },
         documentName: 'test',
         extension: '.pdf',
       } as any
@@ -770,7 +771,7 @@ describe('storage/utils/utils - additional coverage', () => {
 
     it('should handle file:// URL with encoded characters', () => {
       const doc = {
-        local: { localPath: 'file:///nonexistent/path/file%20name.pdf' },
+        local: { localPath: `file://${os.tmpdir()}/nonexistent%20file%20name.pdf` },
         documentName: 'test',
         extension: '.pdf',
       } as any

@@ -571,12 +571,17 @@ class TestSyncAllReposAndResolution:
         c = make_mock_connector()
         c.users._resolve_target_orgs = AsyncMock(return_value=([], False))
         assert await ProjectsSync(c)._resolve_repos_with_filters() == []
+        # An incomplete listing is the run's to report (WARNING until the third failed run): no ERROR here.
+        c.logger.error.assert_not_called()
+        c.logger.warning.assert_called()
 
     async def test_org_list_failure_skips_that_org(self) -> None:
         c = make_mock_connector()
         c.users._resolve_target_orgs = AsyncMock(return_value=(["acme"], True))
         c.runtime.ds_call.side_effect = _dispatch(c, {"list_org_repos": failed_response("403")})
         assert await ProjectsSync(c)._resolve_repos_with_filters() == []
+        c.logger.error.assert_not_called()
+        c.logger.warning.assert_called()
 
 
 class TestCollaboratorEdgeCases:

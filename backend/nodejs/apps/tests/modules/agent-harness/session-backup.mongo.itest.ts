@@ -144,6 +144,31 @@ describe('session backup and restore (P9, Mongo replica set)', function () {
     expect(await target.db!.collection('sessionEvents').countDocuments({})).to.equal(before);
   });
 
+  it('restores a chat citation an older write left with text as references and hashes only (MEM-V2-CIT-1a)', async () => {
+    const from = await mongoose.createConnection(harnessMongoUri(), { dbName: `pxh_cit1a_backup_src_${process.pid}` }).asPromise();
+    const into = await mongoose.createConnection(harnessMongoUri(), { dbName: `pxh_cit1a_backup_dst_${process.pid}` }).asPromise();
+    const dir = await mkdtemp(join(tmpdir(), 'pxh-cit1a-backup-'));
+    try {
+      await seed(from.db!, KEEP, 'keep');
+      // A document written before the rules (raw driver, as an older Node or a hand-made archive could hold it).
+      await from.db!.collection('citations').updateMany({}, {
+        $set: { content: 'SECRET', metadata: { orgId: ORG, recordId: 'chat-1', sourceKind: 'Chat', blockId: 'pv-1', quote: { exact: 'SECRET' }, blockText: 'SECRET' } },
+      });
+      await new MongoSessionBackup(from.db!).export(ORG, KEEP, dir);
+      await new MongoSessionBackup(into.db!).restore(dir);
+      const restored = await into.db!.collection('citations').find({}).toArray();
+      expect(restored).to.have.length(1);
+      expect(restored[0]!['content']).to.equal('');
+      expect(restored[0]!['metadata']).to.deep.equal({ orgId: ORG, recordId: 'chat-1', sourceKind: 'chat', blockId: 'pv-1' });
+    } finally {
+      await from.dropDatabase();
+      await into.dropDatabase();
+      await from.close();
+      await into.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('BR-5: a changed archive is refused before any write', async () => {
     const fresh = await mongoose
       .createConnection(harnessMongoUri(), { dbName: `pxh_p9_backup_bad_${process.pid}` })

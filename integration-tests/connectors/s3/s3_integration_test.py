@@ -15,7 +15,7 @@ Test cases:
   TC-UPDATE-001 — Content change detection (overwrite blob, verify update in place)
   TC-RENAME-001 — Rename detection (old name gone, new name present)
   TC-MOVE-001   — Move detection (file path reflects new prefix under same container group)
-  TC-DELETE-001 — Delete at the source (record and its vectors leave the index)
+  TC-DELETE-001 — Delete at the source (the record goes to the trash and nobody reaches it)
   TC-FILTER-DATE-001 — Narrowing the modified date filter removes older records
 """
 
@@ -56,6 +56,7 @@ from connectors.s3.s3_storage_helper import (  # type: ignore[import-not-found] 
     S3StorageHelper,
 )
 from helper.run_folder import folder_filter  # noqa: E402
+from helper.source_removal import assert_hidden, assert_in_trash, assert_reachable  # noqa: E402
 from helper.vector_store import VectorStoreProbe  # noqa: E402
 
 logger = logging.getLogger("s3-lifecycle-test")
@@ -475,8 +476,8 @@ class TestS3Connector:
     ) -> None:
         """
         TC-DELETE-001: Delete an object in S3. After sync:
-        - Its Record is gone from the graph
-        - Its embeddings are gone from the vector store (PP-103)
+        - Its Record is in the trash
+        - The person who found and opened it before no longer does either (PP-103)
         - The other records stay
         """
         connector_id = s3_connector["connector_id"]
@@ -495,14 +496,19 @@ class TestS3Connector:
         delete_key = next((k for k in candidates if k.endswith((".txt", ".csv", ".md"))), candidates[0])
         delete_name = Path(delete_key).name
 
-        async def _indexed() -> Dict[str, Any] | None:
+        async def _indexed() -> tuple[Dict[str, Any], str] | None:
             record = await graph_provider.get_record_by_name(connector_id, delete_name)
             vrid = (record or {}).get("virtualRecordId")
-            # A delete test that starts without embeddings proves nothing about their removal.
-            return record if vrid and await vector_store.count_for_virtual_record(vrid) else None
+            text = max(await vector_store.content_texts(vrid), key=len, default="") if vrid else ""
+            return (record, text) if text else None
 
-        record = await async_poll_until(_indexed, timeout=300, interval=10, description=f"{delete_name} indexed")
-        vrid = record["virtualRecordId"]
+        record, text = await async_poll_until(_indexed, timeout=300, interval=10, description=f"{delete_name} indexed")
+        record_id = record.get("_key") or record["id"]
+        ask = {
+            "record_id": record_id, "virtual_record_id": record["virtualRecordId"], "query": text, "what": delete_name,
+        }
+        # A delete test that starts with a file nobody can find proves nothing about hiding it.
+        await assert_reachable(pipeshub_client, connector_id, **ask)
         await async_wait_for_stable_record_count(graph_provider, connector_id)
         before_count = await graph_provider.count_records(connector_id)
 
@@ -518,14 +524,14 @@ class TestS3Connector:
             connector_id, check=_gone, timeout=180, poll_interval=10, description="delete sync",
         )
 
-        await graph_provider.assert_record_not_exists(connector_id, delete_name)
-        await vector_store.assert_embeddings_gone(vrid)
+        await assert_in_trash(graph_provider, record_id, delete_name)
+        await assert_hidden(pipeshub_client, connector_id, **ask)
         after_count = await graph_provider.count_records(connector_id)
         assert after_count == before_count - 1, (
             f"TC-DELETE-001: only {delete_name} should leave the graph; "
             f"before={before_count}, after={after_count} (connector {connector_id})"
         )
-        logger.info("TC-DELETE-001 passed: %s and its vectors removed (connector %s)", delete_name, connector_id)
+        logger.info("TC-DELETE-001 passed: %s in the trash and hidden (connector %s)", delete_name, connector_id)
 
     # ------------------------------------------------------------------ #
     # TC-FILTER-DATE-001 — Narrowing the modified date filter (PP-118)

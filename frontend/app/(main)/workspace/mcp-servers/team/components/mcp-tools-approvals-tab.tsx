@@ -34,7 +34,8 @@ interface McpToolsApprovalsTabProps {
   isBusy: boolean;
   onRefresh: () => void;
   onAuthenticate: () => void;
-  onReauthenticate: () => void;
+  /** Absent when this person can't replace the sign-in. */
+  onReauthenticate?: () => void;
   /** Opens the server's settings; absent when this person can't change them. */
   onEditServer?: () => void;
 }
@@ -235,7 +236,7 @@ function SignInCard({
   state: McpConnectionState;
   isBusy: boolean;
   onAuthenticate: () => void;
-  onReauthenticate: () => void;
+  onReauthenticate?: () => void;
   onEditServer?: () => void;
 }) {
   const { t } = useTranslation();
@@ -300,6 +301,7 @@ function SignInCard({
   const shared = usesSharedCredential(instance);
   const signedIn = instance.isAuthenticated;
   const when = instance.connectedAt ? formatRelativeTime(instance.connectedAt) : null;
+  const signIn = signedIn ? onReauthenticate : onAuthenticate;
   return (
     <Flex
       align="center"
@@ -331,12 +333,12 @@ function SignInCard({
               : t('workspace.mcpServers.configPanel.notSignedInDetail')}
         </Text>
       </Flex>
-      {state !== 'waiting_for_admin' && (
+      {state !== 'waiting_for_admin' && signIn && (
         <Button
           size="1"
           variant="soft"
           disabled={isBusy}
-          onClick={signedIn ? onReauthenticate : onAuthenticate}
+          onClick={signIn}
           style={{ flexShrink: 0 }}
         >
           {t(signedIn ? 'workspace.mcpServers.cta.reauthenticate' : 'workspace.mcpServers.cta.connect')}

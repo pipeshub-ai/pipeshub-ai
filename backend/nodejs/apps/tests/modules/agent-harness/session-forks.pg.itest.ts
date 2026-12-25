@@ -44,6 +44,7 @@ import {
 } from '../../../src/libs/repositories/agent-harness/workspace/pg';
 import { inPgDurableTransaction } from '../../../src/libs/repositories/agent-harness/durable-transaction/pg';
 import { newObjectId } from '../../../src/libs/repositories/ids';
+import { SHARE_ROW_TABLE } from '../../support/edition-stores';
 import type { Tx } from '../../../src/libs/repositories/uow';
 import { AuditedJournalStore } from '../../../src/modules/agent-harness/application/audited-journal-store';
 import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
@@ -75,6 +76,11 @@ import {
 } from './support/harness-pg';
 
 const repo = () => getConversationRepository();
+
+const partAuthorOf = (metadata: unknown): { partAuthorId?: string } => {
+  const value = (metadata as Record<string, unknown> | undefined)?.['partAuthorId'];
+  return typeof value === 'string' ? { partAuthorId: value } : {};
+};
 
 for (const bin of pgBins()) {
   pgSuite(
@@ -190,7 +196,7 @@ for (const bin of pgBins()) {
           },
           unshare: async (sessionId, userId) => {
             await stack.admin((c) =>
-              c.query(`DELETE FROM conversation.chat_session_members WHERE session_id = $1 AND user_id = $2`, [
+              c.query(`DELETE FROM ${SHARE_ROW_TABLE} WHERE session_id = $1 AND user_id = $2`, [
                 sessionId,
                 userId,
               ]),
@@ -220,6 +226,8 @@ for (const bin of pgBins()) {
               repo().listMessages(sessionId, { orgId, withCitations: true, withLabels: true }),
             );
             return rows.map(({ dto }): StoredMessage => ({
+              ...(dto.createdAt !== undefined ? { saidAt: new Date(dto.createdAt).getTime() } : {}),
+              ...partAuthorOf(dto.metadata),
               messageType: dto.messageType,
               content: dto.content,
               senderId: dto.senderId ?? null,
@@ -251,7 +259,7 @@ for (const bin of pgBins()) {
 
       describe('the SS3 contract', () => {
         after(pgAuditLinksIdle);
-        describeSessionForkContract('postgres', pgForkBackend);
+        describeSessionForkContract('postgres', pgForkBackend, { keepsSaidAt: true, keepsPartAuthor: true });
       });
 
       const forks = scopedStore(new PgHarnessSessionForkStore());

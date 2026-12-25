@@ -1157,6 +1157,23 @@ describe('XSS Sanitization Middleware', () => {
       expect(entities.body.received.params.arguments.query).to.equal(question)
     })
 
+    it('accepts source text in the MCP code tools\' fields, unchanged, but not in their other fields', async () => {
+      const cases: Array<[string, Record<string, string>]> = [
+        ['pipeshub_code_semantic_search', { query: 'File "<module>", line 3: ForeignKey(on_delete=CASCADE)' }],
+        ['pipeshub_code_search', { pattern: 'vector<int>::push_back', path: 'src/a<b>.cpp' }],
+        ['pipeshub_code_read', { qualified_name: 'operator<<', file_path: 'src/a<b>.cpp' }],
+        ['pipeshub_code_outline', { file_path: 'src/a<b>.cpp' }],
+      ]
+      for (const [tool, args] of cases) {
+        const ok = await post('/mcp', toolCall(tool, { repo: 'r', ...args }))
+        expect(ok.status, tool).to.equal(200)
+        expect(ok.body.received.params.arguments, tool).to.include(args)
+
+        const bad = await post('/mcp', toolCall(tool, { ...args, repo: '<script>alert(1)</script>' }))
+        expect(bad.status, tool).to.equal(400)
+      }
+    })
+
     it('accepts markup in the pattern of POST /api/v1/search/grep, unchanged, but not in its other fields', async () => {
       const ok = await post('/api/v1/search/grep', { pattern: '<div class="x">' })
       expect(ok.status).to.equal(200)
