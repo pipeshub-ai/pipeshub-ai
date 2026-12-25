@@ -125,6 +125,10 @@ run shell "installer unit tests" \
   'exists deployment/docker-compose/tests/installer_test.sh' \
   bash deployment/docker-compose/tests/installer_test.sh
 
+run shell "oldest supported Docker Compose reads the compose files" \
+  'exists deployment/docker-compose/tests/compose_floor_test.sh && COMPOSE_FLOOR_DOWNLOAD=0 bash deployment/docker-compose/tests/compose_floor_test.sh --available' \
+  env COMPOSE_FLOOR_DOWNLOAD=0 bash deployment/docker-compose/tests/compose_floor_test.sh
+
 run shell "fault soak guard tests" \
   'exists deployment/docker-compose/tests/pg_fault_soak_guard_test.sh' \
   bash deployment/docker-compose/tests/pg_fault_soak_guard_test.sh
@@ -153,9 +157,21 @@ run shell "eks install profile tests" \
   'exists deployment/helm/tests/aws_install_profile_test.sh' \
   bash deployment/helm/tests/aws_install_profile_test.sh
 
+run shell "kind setup keeps data tests" \
+  'exists deployment/helm/tests/kind_setup_data_test.sh' \
+  bash deployment/helm/tests/kind_setup_data_test.sh
+
+run shell "eks deploy safety tests" \
+  'exists deployment/helm/tests/test_eks_deploy_safety.py' \
+  python3 -m unittest discover -s deployment/helm/tests -p test_eks_deploy_safety.py
+
 run shell "release tooling tests" \
   'exists deployment/docker-compose/tests/release_tooling_test.sh' \
   bash deployment/docker-compose/tests/release_tooling_test.sh
+
+run shell "platform template tests" \
+  'exists deployment/platforms/tests/test_platform_templates.py && have python3 && python3 -c "import yaml" || { echo "needs python3 with PyYAML"; false; }' \
+  python3 -B -m unittest discover -s deployment/platforms/tests
 
 run shell "document-store move script tests" \
   'exists deployment/docker-compose/tests/docstore_move_scripts_test.sh' \

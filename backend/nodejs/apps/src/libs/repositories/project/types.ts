@@ -77,8 +77,15 @@ export interface ProjectRepository {
     userId: string,
     q: ProjectListQuery,
   ): Promise<{ rows: ProjectDto[]; total: number }>;
-  /** Writes the patch on the live project; null when there is none. */
-  update(id: string, patch: ProjectPatch): Promise<ProjectDto | null>;
+  /**
+   * Writes the patch on the live project; null when there is none. With `expected`, only while each field in it still
+   * holds what the caller read, and a ConflictError otherwise: of two saves that read the same lists, one is told.
+   */
+  update(
+    id: string,
+    patch: ProjectPatch,
+    expected?: ProjectPatch,
+  ): Promise<ProjectDto | null>;
   /**
    * Pins or unpins the project in one person's own list; atomic, so two people
    * pinning at once both stick. Unpinning as the owner also clears the legacy

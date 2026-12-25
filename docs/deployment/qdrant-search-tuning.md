@@ -119,8 +119,13 @@ index and payload on disk (recall and sizing in
 [vector-storage-autotune.md](vector-storage-autotune.md)). An older or
 unreadable server gets int8 scalar with every bulk structure on disk, as
 before. Any of the settings below means the operator chose the layout, and the
-default is not applied; `VECTOR_QUANTIZATION=scalar` keeps int8. Existing
-collections are never changed by the default.
+default is not applied; `VECTOR_QUANTIZATION=scalar` keeps int8. A chosen
+quantization without `VECTOR_MEMORY_QUANTIZED` or `VECTOR_MEMORY_HNSW` still gets
+the graph cached on 1.19+, and the copy pinned for TurboQuant or binary and cached
+for int8, which the layout autotuner never moves (otherwise Qdrant would put the
+copy on disk with the originals); set those tiers to choose otherwise. Existing
+collections are never changed by the default; the layout autotuner moves them
+within the memory budget ([vector-storage-autotune.md](vector-storage-autotune.md)).
 
 | Variable | Values | What it does |
 | --- | --- | --- |

@@ -35,6 +35,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_processor.indexing_off_deindex import (
     manual_indexing_on,
 )
+from app.connectors.core.base.data_processor.link_catchup import carried_stamp
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
@@ -58,6 +59,7 @@ from app.edition_services import get_data_entities_processor_cls, org_purge_exte
 from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 from app.exceptions.non_retryable import NonRetryableError
 from app.harness.knowledge.service import KnowledgePublications
+from app.modules.citation_verifier.indexed_events import RECORD_INDEXED
 from app.modules.indexing.record_diagnostics import WriteKind
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.indexing.record_republish import record_event
@@ -246,8 +248,9 @@ class EntityEventService(BaseEventService):
                 return await self._handle_app_enabled(payload)
             elif event_type == "appDisabled":
                 return await self._handle_app_disabled(payload)
-            elif event_type in DIRECTORY_EVENT_TYPES:
-                # Node's directory caches follow these (CPD-9); this service keeps nothing of them.
+            elif event_type in DIRECTORY_EVENT_TYPES or event_type == RECORD_INDEXED:
+                # Node's directory caches (CPD-9) and its citation checks (MEM-V2-CIT-3b) follow these; this service
+                # keeps nothing of them.
                 return True
             else:
                 raise NonRetryableError(f"unknown entity event type {event_type}")
@@ -836,6 +839,7 @@ class EntityEventService(BaseEventService):
                         # The boot resume reads a start time against the claim store's clock.
                         stamps[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = run_start_stamp(connector_id)
                         stamps.update(start_clock_fields(connector_id, stamps[ConnectorStateKeys.LAST_SYNC_STARTED_AT]))
+                        stamps.update(carried_stamp(app, stamps[ConnectorStateKeys.LAST_SYNC_STARTED_AT]))
                     ensure_written(await asyncio.wait_for(self.graph_provider.batch_upsert_nodes(
                         [{"id": connector_id, **stamps}], CollectionNames.APPS.value,
                     ), USER_LINK_MARK_TTL_MS / 4000), "the user-link pass mark")
@@ -1091,9 +1095,9 @@ class EntityEventService(BaseEventService):
 
     async def _relink_source_accounts(self, org_id: str, email: str, user_key: str | None = None) -> None:
         """Link the user with this address to the source accounts that hold it, in every connector that keeps its accounts in the graph
-        (the same rule as a user sync: one live account per connector, or none). With ``user_key`` (an address change), the connectors
-        the user is linked in now are relinked too, so a link made for its old address goes. A connector with the setting off is not
-        touched."""
+        (the same rule as a user sync: one live account per connector, or none). With ``user_key`` that user is the one linked, whoever
+        else still holds the address, and the connectors it is linked in now are relinked too, so a link made for its old address goes.
+        A connector with the setting off is not touched."""
         from app.connectors.core.base.data_processor.source_accounts import (
             SourceAccountGraph,
             graph_mode_key,
@@ -1115,7 +1119,7 @@ class EntityEventService(BaseEventService):
             if not (isinstance(mode, dict) and mode.get("enabled") is True):
                 continue
             async with self.graph_data_store.transaction() as tx_store:
-                await SourceAccountGraph(connector_id, org_id, self.logger).relink(tx_store, [address])
+                await SourceAccountGraph(connector_id, org_id, self.logger).relink(tx_store, [address], user_key=user_key)
 
     async def _after_user_deactivated(self, payload: dict, user_key: str) -> None:
         """What a delete or a suspend adds to the deactivation (``reason``; an event without one, from an older sender,
@@ -1208,6 +1212,9 @@ class EntityEventService(BaseEventService):
             connector_deletes=[str(c) for c in payload.get("connectorDeletes") or [] if c],
             delete_data=payload.get("deleteData") is True,
             requested_at=_request_time(payload.get("requestedAt")),
+            passed_on_chats=(
+                [str(c) for c in payload["passedOnChats"]] if isinstance(payload.get("passedOnChats"), list) else None
+            ),
         )
         if result["state"] == "done":
             await notify_principals_changed(org_id)
@@ -1338,6 +1345,7 @@ class EntityEventService(BaseEventService):
                             "scope": scope,
                             "fullSync": full_sync,
                             "syncedBy": synced_by,
+                            "trigger": "enable",
                         },
                     )
 
