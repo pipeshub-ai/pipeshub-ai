@@ -17,6 +17,9 @@ PER_TEST_FILES = frozenset({
     "tests/unit/connectors/sources/microsoft/behaviour/test_onedrive_sync_behaviour.py",
     "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_behaviour.py",
     "tests/unit/modules/pipeline/test_followers_model.py",
+    # Each case runs up to 55,000 orders of one world's steps. On one worker the file had not finished when its job was
+    # cancelled at 30 minutes. Each case builds its own world: no module state and no fixture.
+    "tests/unit/connectors/core/links/test_link_interleavings.py",
 })
 
 
