@@ -279,6 +279,15 @@ class TestHeal:
         store._read = read
         assert await _stored_model(registry) == LARGE
 
+    async def test_an_own_key_stored_without_the_model_field_is_healed(self) -> None:
+        # An older shape or a hand edit: no embedding_model key at all, which parses as an entry that names no model.
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        stored = asdict(ManagedCollection("records", "records", DIM, "single"))
+        del stored["embedding_model"]
+        await registry.manifest_store.config_service.set_config("/services/vectordb/collection_manifest/records", stored)
+        assert await _heal(registry) == ["records"]
+        assert await _stored_model(registry) == M3
+
     async def test_an_epoch_bound_to_another_model_during_the_scan_is_seen(self, caplog) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)])
         scroll = registry._vector_db_service.scroll

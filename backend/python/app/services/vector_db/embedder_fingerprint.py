@@ -32,9 +32,10 @@ class EmbedderMismatchError(Exception):
 class EmbedderLabelMissingError(EmbedderMismatchError):
     """The collection holds vectors and its manifest entry names no model, so a Private floor refuses it.
 
-    Its vectors are not known to be of another model: the label was lost. The start-up heal restores it when the
-    vectors prove the configured model built them, and ``python -m app.services.vector_db.manifest_repair`` restores
-    it otherwise; no reindex is needed.
+    Its vectors are usually the configured model's (the label was lost), but an index adopted from before models were
+    recorded can be another model's. The start-up heal restores the label when the vectors prove the configured model
+    built them, and ``python -m app.services.vector_db.manifest_repair`` otherwise; when they are another model's, an
+    admin switches back to that model or reindexes.
     """
 
     _WHAT = "names no embedding model"

@@ -159,7 +159,9 @@ class CollectionManifestStore:
                         self._remember(entry.name, entry)
                         return True
                     continue
-                expected = None if only_if_still is None else asdict(only_if_still)
+                # The value as read, not as this release would write it: a key stored without a field (an older shape, a
+                # hand edit) parses as the entry and would never equal its asdict().
+                expected = None if only_if_still is None else seen.own_raw[entry.name]
                 if not await self._put(key, asdict(entry), only_if=expected):
                     self._cache = None  # another process wrote the key since the read: the next read is fresh
                     return False
