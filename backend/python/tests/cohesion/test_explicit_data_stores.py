@@ -35,20 +35,25 @@ NATIVE = REPO_ROOT / "deployment" / "native" / "launcher" / "src" / "config.ts"
 APP_SERVICES = ("pipeshub-ai", "pipeshub")
 # Test stacks, not deployments.
 NOT_SHIPPED = {"tests", "integration"}
-STORE_NAME = (
-    r"[A-Z][A-Z0-9_]*(?:_STORE|_STORE_TYPE|_DB|_DB_TYPE|_BROKER|_SCHEDULER|_STRATEGY|_BACKEND|_REDIS_MODE"
-    r"|_QUEUE|_QUEUE_TYPE|_ENGINE|_KV_PREFIX)|REDIS_MODE"
+STORE_SUFFIXES = (
+    r"_STORE|_STORE_TYPE|_DB|_DB_TYPE|_BROKER|_SCHEDULER|_STRATEGY|_BACKEND|_REDIS_MODE"
+    r"|_QUEUE|_QUEUE_TYPE|_ENGINE|_KV_PREFIX"
 )
+STORE_NAME = rf"[A-Z][A-Z0-9_]*(?:{STORE_SUFFIXES})|REDIS_MODE"
+# Every such name holds one of these, so a source without any is not searched further.
+STORE_HINT = re.compile(rf"{STORE_SUFFIXES}|REDIS_MODE")
 # Ways the services name an environment variable: a read through any mapping, or a constant that holds the name.
 STORE_READ = re.compile(
     rf"""(?:getenv\(|\.get\(|environ\[|\benv\[|_env\w*\()\s*['"]({STORE_NAME})['"]"""
     rf"""|(?:process\.env|\benv)(?:\?\.|\.)({STORE_NAME})\b"""
-    rf"""|(?:ENV\w*|\w*ENV_VAR|\w*_ENV)\s*(?::\s*\w+\s*)?=\s*['"]({STORE_NAME})['"]"""
+    rf"""|(?:ENV\w*|_ENV)\s*(?::\s*\w+\s*)?=\s*['"]({STORE_NAME})['"]"""
 )
 DESTRUCTURED = re.compile(r"\{([^{}]*)\}\s*=\s*process\.env\b")
 
 
 def _names_read(source: str) -> set[str]:
+    if not STORE_HINT.search(source):
+        return set()
     names = {name for match in STORE_READ.finditer(source) for name in match.groups() if name}
     for block in DESTRUCTURED.findall(source):
         names.update(re.findall(rf"\b({STORE_NAME})\b", block))
@@ -131,6 +136,18 @@ def test_a_new_code_default_changes_no_compose_deployment(path: Path) -> None:
     assert {n: _effective(env, before)[n] for n in _to_state(path)} == {n: _effective(env, after)[n] for n in _to_state(path)}
 
 
+def _interpolate(value: str, dotenv: dict[str, str]) -> str:
+    """``value`` as Compose fills it in: ``:-`` takes the default for a blank variable too, ``-`` only for an unset one."""
+
+    def fill(match: re.Match[str]) -> str:
+        found = dotenv.get(match[1])
+        if found is None or (match[2] == ":-" and not found):
+            return match[3] or ""
+        return found
+
+    return re.sub(r"\$\{(\w+)(?:(:?-)([^}]*))?\}", fill, value)
+
+
 def _container(env: dict[str, str], dotenv: dict[str, str]) -> dict[str, str]:
     """What Compose puts in the container for the three settings that decide the Redis mode, given ``.env``."""
     found: dict[str, str] = {}
@@ -141,14 +158,16 @@ def _container(env: dict[str, str], dotenv: dict[str, str]) -> dict[str, str]:
             if name in dotenv:
                 found[name] = dotenv[name]
             continue
-        found[name] = re.sub(r"\$\{(\w+)(?::?-([^}]*))?\}", lambda m: dotenv.get(m[1]) or m[2] or "", env[name])
+        found[name] = _interpolate(env[name], dotenv)
     return found
 
 
 DOTENVS = [
-    {n: v for n, v in zip(("KV_STORE_TYPE", "MESSAGE_BROKER", "REDIS_MODE"), values) if v}
+    {n: v for n, v in zip(("KV_STORE_TYPE", "MESSAGE_BROKER", "REDIS_MODE"), values) if v is not None}  # None: unset
     for values in itertools.product(
-        (None, "redis", "etcd", "postgres"), (None, "redis", "kafka", "postgres"), (None, "standalone", "cluster", "postgres")
+        (None, "", "redis", "etcd", "postgres"),
+        (None, "", "redis", "kafka", "postgres"),
+        (None, "", "standalone", "cluster", "inprocess", "postgres"),
     )
 ]
 
@@ -164,15 +183,12 @@ def _mode(container: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> str:
 @pytest.mark.parametrize("path", _standalone(), ids=lambda p: p.relative_to(REPO_ROOT / "deployment").as_posix())
 def test_the_redis_mode_is_the_one_the_settings_give(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     env = _environment(_app(path) or {})
-    forwards = "$" in env["KV_STORE_TYPE"]  # .env reaches the store choices, so its REDIS_MODE must reach the app too
     wrong = []
     for dotenv in DOTENVS:
         container = _container(env, dotenv)
         derived = _mode({n: v for n, v in container.items() if n != "REDIS_MODE"}, monkeypatch)
-        if not _derives_redis_mode(path):
-            want = dotenv.get("REDIS_MODE", "standalone")  # as these files have always had it
-        else:
-            want = (forwards and dotenv.get("REDIS_MODE")) or derived
+        # As before these files named their stores: two of them pass .env's mode on, the others never did.
+        want = derived if _derives_redis_mode(path) else dotenv.get("REDIS_MODE") or "standalone"
         got = _mode(container, monkeypatch)
         if got != want:
             wrong.append((dotenv, got, want))
@@ -209,6 +225,27 @@ def test_an_override_file_still_picks_the_store(overlays: list[str], expected: d
     set_values = {name: render_defaults(value) for name, value in env.items()}
     effective = set_values | _effective(env, _code_defaults(changed=True))
     assert {n: effective[n] for n in expected} == expected
+
+
+# What a value set on the platform did before the templates named these settings. Coolify gives every service
+# ``env_file: .env``, so it reached the app; the others only fill in ``${...}`` from it, so it did not.
+PLATFORM_FILES = {"coolify/pipeshub.yaml": True, "dokploy/docker-compose.yml": False, "compose.yaml": False}
+NAMED_FOR_PLATFORMS = ("DOC_STORE", "VECTOR_DB_TYPE", "REDIS_DB", "REDIS_KV_PREFIX")
+
+
+@pytest.mark.parametrize("file", PLATFORM_FILES)
+@pytest.mark.parametrize("name", NAMED_FOR_PLATFORMS)
+def test_a_value_set_on_a_platform_reaches_the_app_only_where_it_did(file: str, name: str) -> None:
+    env = _environment(_app(PLATFORMS / file) or {})
+    reached = PLATFORM_FILES[file]
+    default = _code_defaults()[name]
+    for dotenv in ({}, {name: ""}, {name: "mine"}):
+        # ``environment`` wins over ``env_file``.
+        got = (dotenv if reached else {}).get(name)
+        if name in env:
+            got = _interpolate(env[name], dotenv)
+        want = (dotenv.get(name) if reached else None) or default
+        assert (got or default) == want, dotenv
 
 
 def test_the_env_template_agrees_with_the_compose_file() -> None:
@@ -264,6 +301,7 @@ def test_the_code_still_derives_a_following_setting(name: str) -> None:
         "process.env?.NEW_STORE",
         "const { LOG_LEVEL, NEW_STORE = 'x' } = process.env;",
         'NEW_ENV = "NEW_STORE"',
+        'BROKER_ENV_VAR: str = "NEW_STORE"',
     ],
 )
 def test_the_guard_sees_the_ways_a_setting_is_read(source: str) -> None:
