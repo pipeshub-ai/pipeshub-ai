@@ -409,7 +409,7 @@ fi
 
 # MongoDB topology per preset: data-bearing members, arbiters, and the
 # connection string the app gets. Local is a single-node replica set; the
-# harness preset (cloud) and EKS are three data members with no arbiter, and
+# harness preset (cloud), EKS and OpenShift are three data members with no arbiter, and
 # only arbiter-free sets get w=majority. The chart default keeps its PSA set.
 mongo_topology() { # variant, members, arbiters, "majority" | "no-majority"
   local doc="$OUT/$1.yaml" got
@@ -447,6 +447,7 @@ mongo_topology local-neo4j 1 0 majority
 mongo_topology local-arangodb 1 0 majority
 mongo_topology cloud 3 0 majority
 mongo_topology eks 3 0 majority
+mongo_topology openshift 3 0 majority
 mongo_topology defaults-dind 2 1 no-majority
 
 # D1: the Docker daemon (privileged DinD) lives in the sandbox-broker pod, never

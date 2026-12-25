@@ -24,7 +24,7 @@ your own values file layered on top).
 | Google GKE | `values-gke.yaml` | GKE Standard, routed by a GKE Gateway. Guide: [docs/deployment/gke.md](../../../docs/deployment/gke.md) | persistent disk per database, MongoDB ×3, Redis primary+replica, Qdrant ×3, Neo4j ×1, Filestore for the app |
 | Azure AKS | `values-aks.yaml` | AKS Standard, routed by the application routing Gateway API. Guide: [docs/deployment/aks.md](../../../docs/deployment/aks.md) | managed disk per database, MongoDB ×3, Redis primary+replica, Qdrant ×3, Neo4j ×1, Azure Files for the app |
 | Cloud HA | `values-cloud.yaml` | Any other cluster that already has RWX storage | 2× app, Bitnami Mongo ×3 data members (no arbiter), Redis master + replica as the message broker. Not for EKS |
-| OpenShift | `values-openshift.yaml` | OpenShift and OKD 4.x (not yet tested on a cluster) | Platform settings only, over the chart's defaults; see `docs/deployment/openshift.md` |
+| OpenShift | `values-openshift.yaml` | OpenShift and OKD 4.x (not yet tested on a cluster) | Platform settings over the chart's defaults, and MongoDB with 3 data members and no arbiter; see `docs/deployment/openshift.md` |
 | k3s | `values-k3s.yaml` | One k3s server (not yet tested on a host) | 1 replica of everything, Traefik, local-path; see `docs/deployment/k3s.md` |
 
 Each file or its guide documents what you have to set.
@@ -315,24 +315,62 @@ and `REPLICA_SET_AVAILABLE` is `true`. The chart derives both that flag and the
 | Preset | Members | `MONGO_URI` write concern | Durable agent runs |
 |--------|---------|---------------------------|--------------------|
 | Local | 1 data member, oplog 1 GB | `w=majority` | on |
-| Cloud HA, AWS EKS | 3 data members, no arbiter (PSS) | `w=majority` | on |
+| Cloud HA, AWS EKS, AKS, GKE, OpenShift | 3 data members, no arbiter (PSS) | `w=majority` | on |
 | Chart defaults (`values.yaml`) | 2 data members + arbiter (PSA) | server default (`w:1` with an arbiter) | off: Node's journal probe refuses an arbiter (`GET /api/v1/health` → `agentHarness.reason: arbiter`) |
 
 `w=majority` is only rendered for arbiter-free sets: with an arbiter, one data
 member down stalls every majority write. Prefer PSS for anything that must not
 lose acknowledged writes on failover.
 
-### Upgrading a release that runs an arbiter (Cloud HA)
+### Upgrading a release that runs an arbiter (Cloud HA, OpenShift)
 
-`values-cloud.yaml` no longer deploys an arbiter. Helm removes the arbiter
-StatefulSet on upgrade, but the replica-set config still lists it. Remove it
-once the upgrade is done:
+`values-cloud.yaml` and `values-openshift.yaml` no longer deploy an arbiter.
+The upgrade adds a third data member, which copies its data from the primary;
+no data moves and the existing volumes stay. The MongoDB members do not
+restart; the app pods do, to pick up `w=majority` in `MONGO_URI`. Helm removes
+the arbiter StatefulSet, but the replica-set config still lists it.
+
+**Finish right after `helm upgrade`.** Until the arbiter is removed, the set
+counts it as a voter that never answers: if any one member is down, there is no
+primary and every write stops. Durable agent runs also stay off until then
+(`GET /api/v1/health` answers `agentHarness.reason: arbiter`).
+
+Run the commands below on the primary. `<release>-mongodb-0` is the primary
+unless a failover happened; `db.hello().primary` on any member names it, and
+`rs.reconfig` and `rs.remove` fail with `NotWritablePrimary` anywhere else.
+Define this once in your shell, with the primary's pod:
 
 ```bash
-kubectl exec -n <ns> <release>-mongodb-0 -- mongosh -u root -p "$MONGO_ROOT_PASSWORD" \
-  --authenticationDatabase admin --eval \
-  'rs.remove("<release>-mongodb-arbiter-0.<release>-mongodb-arbiter-headless.<ns>.svc.cluster.local:27017")'
+on_primary() {
+  kubectl exec -n <ns> <release>-mongodb-0 -- mongosh -u root -p "$MONGO_ROOT_PASSWORD" \
+    --authenticationDatabase admin --quiet --eval "$1"
+}
 ```
+
+1. Check that the three data members vote. Wait until `<release>-mongodb-2`
+   is `SECONDARY` (`on_primary 'rs.status().members.forEach(m => print(m.name, m.stateStr))'`),
+   then list the config:
+
+   ```bash
+   on_primary 'rs.conf().members.forEach(m => print(m.host, "votes:", m.votes, "priority:", m.priority))'
+   ```
+
+   Each of the three `<release>-mongodb-N` hosts must show `votes: 1`. A new
+   member whose first copy took longer than the image waits keeps `votes: 0`
+   and `priority: 0`, and it is not given its vote later. Give it the vote:
+
+   ```bash
+   on_primary 'c = rs.conf(); x = c.members.find(m => m.host.startsWith("<release>-mongodb-2.")); x.votes = 1; x.priority = 1; rs.reconfig(c)'
+   ```
+
+2. Remove the arbiter:
+
+   ```bash
+   on_primary 'rs.remove("<release>-mongodb-arbiter-0.<release>-mongodb-arbiter-headless.<ns>.svc.cluster.local:27017")'
+   ```
+
+3. Run the check of step 1 again: three hosts, each with `votes: 1`, and no
+   arbiter.
 
 ### Standalone MongoDB to a replica set
 

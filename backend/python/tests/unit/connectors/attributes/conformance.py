@@ -8,6 +8,7 @@ test fails when an adapter in ``app/`` has none.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import inspect
 import json
@@ -25,6 +26,10 @@ from app.connectors.core.attributes.kit import (
     source_field_id,
 )
 from app.modules.attributes import keys
+from app.modules.attributes.catalog_store import (
+    CatalogRolledBack,
+    GenerationalCatalogStore,
+)
 from app.modules.attributes.coverage import (
     BUILDING,
     INDEXED,
@@ -42,6 +47,8 @@ from app.modules.attributes.definition import (
 )
 from app.modules.record_index.catalog import AttributeCatalog, definitions_to_rows
 from app.modules.record_index.document import BuildNotes, build_document
+from tests.support.catalog_seal_cases import v1_build
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -288,6 +295,30 @@ def check_mappings_inactive(case: ConformanceCase) -> None:
             "a proposed mapping changed what the adapter stores: mappings stay inactive until the ontology is signed")
 
 
+# ---------------------------------------------------------------- a v1-only build's write after the adapter's save
+
+def check_heals_after_a_v1_write(case: ConformanceCase) -> None:
+    """The oldest v1-only build saves the scope after the adapter did: the catalog reads as rolled back (never as the
+    stale definitions), and the adapter's next definitions pass heals it."""
+    config, org = InMemoryConfigService(), "org-conformance"
+
+    async def run() -> None:
+        await case.kit.register(config, org, case.definitions)  # type: ignore[arg-type]
+        await v1_build(config).save_scope(org, case.connector_id, [])
+        try:
+            await GenerationalCatalogStore(config).load(org)  # type: ignore[arg-type]
+        except CatalogRolledBack:
+            pass
+        else:
+            raise AssertionError("a v1 write after the adapter's save was read as the stale catalog")
+        found = await case.kit.register(config, org, case.definitions)  # type: ignore[arg-type]
+        loaded = await GenerationalCatalogStore(config).load(org)  # type: ignore[arg-type]
+        assert sorted(d.key for d in loaded) == sorted(d.key for d in found.definitions), (
+            "the adapter's next definitions pass did not heal the catalog")
+
+    asyncio.run(run())
+
+
 # ---------------------------------------------------------------- declaration
 
 def check_declaration_valid(case: ConformanceCase) -> None:
@@ -312,4 +343,5 @@ CHECKS: dict[str, Callable[[ConformanceCase], None]] = {
     "source_scoped_only": check_source_scoped_only,
     "mappings_inactive": check_mappings_inactive,
     "declaration_valid": check_declaration_valid,
+    "heals_after_a_v1_write": check_heals_after_a_v1_write,
 }
