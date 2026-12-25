@@ -65123,7 +65123,8 @@ paths:
             records than one query takes, or the periods of a timeline) also answers this when storage
             could read nothing in one part and the other parts found nothing.
             When records matched by name, the answer is instead a `200` that says it is incomplete, with
-            those records in `unindexedMatches`.
+            those records: an indexed record storage could read passages of is in `searchResults` and
+            `records`, and a record whose content is not indexed yet is in `unindexedMatches`.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
