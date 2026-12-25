@@ -272,6 +272,7 @@ def org_keyed_directories() -> tuple[str, ...]:
     org alone. A test checks that every key this service writes named by an org is under one of them or is removed by
     another step of the erase. Not the session ends: Node writes them and its org erase removes them."""
     # Deferred: these modules import widely.
+    from app.agents.agent_tool_confirmation import CONFIRMATIONS_PREFIX
     from app.connectors.services.conversation_redaction_intents import (
         DIRECTORY as REDACTION_INTENTS,
     )
@@ -288,7 +289,7 @@ def org_keyed_directories() -> tuple[str, ...]:
 
     return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY,
             f"{CATALOG_ROOT}/", f"{CHECKPOINT_ROOT}/", REDACTION_INTENTS, WATERMARK_DIRECTORY, f"{ATTRIBUTE_CATALOG_ROOT}/",
-            f"{COVERAGE_ROOT}/", f"{PROJECTOR_ROOT}/")
+            f"{COVERAGE_ROOT}/", f"{PROJECTOR_ROOT}/", f"{CONFIRMATIONS_PREFIX}/")
 
 
 async def delete_org_global_keys(config_service: ConfigurationService, org_id: str) -> None:
@@ -296,7 +297,7 @@ async def delete_org_global_keys(config_service: ConfigurationService, org_id: s
     storage migration state, demo data choices, harness credentials, the record index's attribute catalog
     and backfill checkpoints, the record index projector's watermarks, the conversation redaction intents of deleted connectors,
     the memory index's projection watermarks,
-    the attribute catalog and coverage), and the epoch state and precision pins of the
+    the attribute catalog and coverage, the tool confirmations of the org's agents), and the epoch state and precision pins of the
     org's collections and its pins in shared collections (``<collection>/<org>``). Org ids are unique tokens, so a
     collection whose name carries the id is the org's."""
     for directory in org_keyed_directories():
