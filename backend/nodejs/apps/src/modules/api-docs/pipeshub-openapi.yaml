@@ -68643,7 +68643,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          description: |
+            Returned before the SSE stream opens when this `runId` was already
+            sent (`HTTP_CONFLICT`); send a new one. Also when a choice from an
+            answer's choices was already used, or is being used by another
+            request. A choice is also refused while another task of this
+            conversation is still running (`RUN_ACTIVE`): it was not used, and
+            can be sent again once that task ends.
           content:
             application/json:
               schema:
@@ -68658,16 +68664,6 @@ paths:
             Retry-After:
               schema:
                 type: integer
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '409':
-          description: |
-            A choice from an answer's choices was already used, or is being
-            used by another request. A choice is also refused while another
-            task of this conversation is still running (`RUN_ACTIVE`): it was
-            not used, and can be sent again once that task ends.
           content:
             application/json:
               schema:

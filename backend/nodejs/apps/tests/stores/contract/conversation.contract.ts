@@ -15,12 +15,11 @@ import { SessionExistsError } from '../../../src/libs/repositories/conversation'
 import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/context/orgContext';
 import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configuration_manager/services/migrations/agent_chats_out_of_projects.migration';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
-import { setConversationRepository } from '../../../src/libs/repositories/conversation';
-import { ConflictError } from '../../../src/libs/errors/http.errors';
 import { ANSWER_CHOICE_FIELD, answerChoiceTurn } from '../../../src/modules/enterprise_search/utils/answer-choice-turn';
 import { unverified, type CitationVerificationResult, type CitationVerificationWriter } from '../../../src/libs/repositories/citation-verification';
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
 import { failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
+import { NO_RECORD_OPTIONS } from '../../../src/libs/utils/card-options-access';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
 
 export interface ConversationFixture {
@@ -3754,7 +3753,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
         it("goes into the next turn's history as a removed answer with no content, a steered answer's segments included", async () => {
           const w = await proseWorld();
           await repo.redactRecordText(w.org, ['gone']);
-          const turns = (await repo.listMessages(w.s._id, { orgId: w.org })).flatMap((r) => historyTurns(r.dto as unknown as IMessage));
+          const turns = (await repo.listMessages(w.s._id, { orgId: w.org })).flatMap((r) => historyTurns(r.dto as unknown as IMessage, NO_RECORD_OPTIONS));
           const history = JSON.stringify(turns);
           for (const removed of ['Carol', '185k', 'gone.pdf', 'x.test/gone', 'Carol pay', 'Q3 deck'])
             expect(history).to.not.include(removed);

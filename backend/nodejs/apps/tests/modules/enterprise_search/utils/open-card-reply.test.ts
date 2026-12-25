@@ -107,7 +107,7 @@ describe('text typed after a card', () => {
       NO_RECORD_OPTIONS,
     ) as Array<Record<string, unknown>>
     expect(turns[0]).to.include({ role: 'user_query', openCardReply: false })
-    const context = { conversationId: 'c1', previousConversations: [], isNewConversation: false }
+    const context = { conversationId: 'c1', previousConversations: [], isNewConversation: false, measurementFrames: false }
     const { payload } = buildAiChatRequest({ kind: 'assistant' }, { query: 'x', chatMode: 'quick', openCardReply: true }, context)
     expect(payload.openCardReply).to.equal(true)
     const none = buildAiChatRequest({ kind: 'assistant' }, { query: 'x', chatMode: 'quick' }, context).payload

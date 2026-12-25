@@ -49,7 +49,7 @@ async def _built(**run_fields: Any) -> _Stop:  # noqa: ANN401
     run = SimpleNamespace(
         actor_id="person", org_id="org-1", chat=SimpleNamespace(policy=lambda: SimpleNamespace(name="quick")),
         attachments=[], previous_conversations=[], knowledge=KnowledgeScope(), query="q", chat_mode="quick", timezone=None,
-        prompt_time=None, locale=None, session_id="s", run_id="r", include_retrieval_context=False,
+        prompt_time=None, admitted_on=None, locale=None, session_id="s", run_id="r", include_retrieval_context=False,
         keyword_search_budget=None, model=SimpleNamespace(model_name="m", model_key="k"),
         answer_choice=None, chosen_record_ids=(), chosen_records_unavailable=False, turn_filters={}, turn_time_range=None,
         invocation=lambda *, assistant: "assistant" if assistant else "saved_agent",

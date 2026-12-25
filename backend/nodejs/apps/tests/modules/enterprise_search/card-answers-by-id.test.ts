@@ -88,7 +88,7 @@ describe('card replies carry option ids', () => {
   })
 
   describe('the AI-service request', () => {
-    const context = { conversationId: 'c1', previousConversations: [], isNewConversation: false }
+    const context = { conversationId: 'c1', previousConversations: [], isNewConversation: false, measurementFrames: false }
 
     for (const [name, target, body] of [
       ['a search chat', { kind: 'assistant' }, { chatMode: 'internal_search' }],
@@ -110,8 +110,8 @@ describe('card replies carry option ids', () => {
 
   describe('storage and history', () => {
     it('stores the ids with the reply, and nothing when there are none', () => {
-      expect(buildUserQueryMessage(TEXT, undefined, 'quick', undefined, undefined, undefined, ANSWERS).answers).to.deep.equal(ANSWERS)
-      expect('answers' in buildUserQueryMessage(TEXT, undefined, 'quick', undefined, undefined, undefined, [])).to.equal(false)
+      expect(buildUserQueryMessage(TEXT, undefined, 'quick', undefined, undefined, undefined, undefined, ANSWERS).answers).to.deep.equal(ANSWERS)
+      expect('answers' in buildUserQueryMessage(TEXT, undefined, 'quick', undefined, undefined, undefined, undefined, [])).to.equal(false)
       expect('answers' in buildUserQueryMessage('hello')).to.equal(false)
     })
 

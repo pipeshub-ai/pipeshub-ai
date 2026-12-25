@@ -273,7 +273,7 @@ describe('a reply to a card or a block of answer choices, in every stored form',
 
     it('a stored question gains no field for a card answer beyond the list', () => {
       const plain = buildUserQueryMessage('Europe')
-      const answered = buildUserQueryMessage('Europe', undefined, undefined, undefined, undefined, { openCardReply: true }, [
+      const answered = buildUserQueryMessage('Europe', undefined, undefined, undefined, undefined, { openCardReply: true }, undefined, [
         { questionUuid: 'q-1', optionIds: ['o-1'] },
       ])
       const added = Object.keys(answered).filter((k) => !(k in plain))

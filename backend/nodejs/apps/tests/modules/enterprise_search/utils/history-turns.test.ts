@@ -309,7 +309,7 @@ describe('history turns: an answer removed because a file it used was deleted', 
   })
 
   it('is marked over a stopped status, and never sends text that reached the row', () => {
-    const turns = historyTurns(removed({ status: 'stopped', content: 'Band 3 starts at' }))
+    const turns = historyTurns(removed({ status: 'stopped', content: 'Band 3 starts at' }), NO_RECORD_OPTIONS)
     expect(turns).to.deep.equal([{ content: '', role: 'bot_response', status: 'source_removed' }])
   })
 
@@ -322,6 +322,7 @@ describe('history turns: an answer removed because a file it used was deleted', 
           { type: 'text', content: '', isFinal: true },
         ] as IMessagePart[],
       }),
+      NO_RECORD_OPTIONS,
     )
     expect(turns.map((t) => [t.role, t.content, t.status])).to.deep.equal([
       ['user_query', 'and Q3?', undefined],
@@ -343,6 +344,6 @@ describe('history turns: an answer removed because a file it used was deleted', 
 
   it('an answer no redaction removed carries no mark', () => {
     expect(formatPreviousConversations([asked, ...next], NO_RECORD_OPTIONS).some((t) => t.status === 'source_removed')).to.equal(false)
-    expect(historyTurns({ messageType: 'bot_response', content: 'a', sourceRemoved: { scope: 'whole' } } as unknown as IMessage)[0]).to.not.have.property('status')
+    expect(historyTurns({ messageType: 'bot_response', content: 'a', sourceRemoved: { scope: 'whole' } } as unknown as IMessage, NO_RECORD_OPTIONS)[0]).to.not.have.property('status')
   })
 })
