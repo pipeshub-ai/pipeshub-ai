@@ -1037,6 +1037,19 @@ echo "== In-tree installer: env_file_set replaces only a real assignment =="
   check_exact "and leaves the file as it was" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_pin_before" && echo same)" "same"
 )
 
+echo "== scripts/pipeshub-compose.sh reads the saved override list as install.sh does =="
+(
+  work="$TMP_ROOT/compose-wrapper"; mkdir -p "$work/bin" "$work/scripts"
+  cp "$COMPOSE_DIR/scripts/pipeshub-compose.sh" "$work/scripts/"
+  printf '#!/bin/sh\necho "$COMPOSE_FILE"\n' >"$work/bin/docker"; chmod +x "$work/bin/docker"
+  for line in 'PIPESHUB_COMPOSE_OVERRIDES=a.yml:b.yml' 'PIPESHUB_COMPOSE_OVERRIDES="a.yml:b.yml"' \
+    "PIPESHUB_COMPOSE_OVERRIDES='a.yml:b.yml'" 'export PIPESHUB_COMPOSE_OVERRIDES=a.yml:b.yml'; do
+    printf 'PIPESHUB_COMPOSE_OVERRIDES=old.yml\n%s\n' "$line" >"$work/.env"
+    check_exact "reads $line" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" "docker-compose.yml:a.yml:b.yml"
+  done
+  echo 'IMAGE_TAG=x' >"$work/.env"
+  check_exact "no saved list keeps the default file" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" ""
+)
 echo "== In-tree installer: the opt-in postgres profiles =="
 # SANDBOX_MODE=docker without the harness (the compatibility default, R51-COMPAT): broker mode, or the harness on in
 # docker mode, would add the sandbox-broker profile too.
