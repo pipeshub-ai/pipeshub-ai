@@ -26,8 +26,7 @@ def upgrade():
 
 
 def downgrade():
-    for name, args in FUNCTIONS.items():
-        op.execute(f"DROP FUNCTION IF EXISTS graph.{name}({args})")
+    op.execute("DROP FUNCTION IF EXISTS graph.records_changed_since(text, bigint, bigint, text, int)")
+    op.execute("DROP FUNCTION IF EXISTS graph.record_versions_by_connector(text, text, int)")
     op.execute("DELETE FROM kernel.function_registry WHERE proc::oid NOT IN (SELECT oid FROM pg_proc)")
-    for ix in ONLINE_INDEXES:
-        op.execute(f"DROP INDEX IF EXISTS graph.{ix['name']}")
+    op.execute("DROP INDEX IF EXISTS graph.nodes_record_changed")
