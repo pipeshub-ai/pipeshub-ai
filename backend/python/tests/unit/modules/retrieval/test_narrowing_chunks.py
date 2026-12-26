@@ -400,6 +400,7 @@ class TestChunksRunOneSearchEach:
             assert k == {
                 "knowledge_search": True, "time_range": {"from": 1}, "caller_user_id": "creator-1",
                 "people_self_user_id": None, "scope_flights": None, "code_vector_scope": "summary",
+                "_published_apart": {},     # what is published to the reader is noted there, for a second search
             }
         # The question a Private-mode search is evidence for reaches every chunk's search and the final one too.
         seen.clear()

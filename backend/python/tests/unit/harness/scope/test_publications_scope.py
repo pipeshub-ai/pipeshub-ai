@@ -16,7 +16,10 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops.scope import ids_outside_scope
 from app.harness.knowledge.read_gate import RecordReadGate
-from app.services.graph_db.interface.graph_db_provider import AccessibleContainers, IGraphDBProvider
+from app.services.graph_db.interface.graph_db_provider import (
+    AccessibleContainers,
+    IGraphDBProvider,
+)
 from harness_core.knowledge.publications import ReadGrant
 from tests.support import scope_world as sw
 
@@ -175,6 +178,7 @@ async def _scope(**kwargs: Any) -> tuple[Any, Any]:  # noqa: ANN401
     return graph, await _service(graph).allowed_scope(sw.USER, sw.ORG, {}, **kwargs)
 
 
+@pytest.mark.usefixtures("container_filter_on")
 async def test_the_readers_own_access_keeps_its_containers_beside_a_publication() -> None:
     """No list of every record the reader can read is built: a search index refuses one that is too long."""
     published: dict[str, Any] = {}

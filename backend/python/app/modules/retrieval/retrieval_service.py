@@ -1476,10 +1476,10 @@ class RetrievalService:
                 remembered = False
                 containers = None
                 accessible_virtual_id_to_record_id = {
-                    **{vid: rid for vid, (rid, _) in beside_own.published.items()}, **beside_own.own,
+                    **{key: disclosed[0] for key, disclosed in beside_own.published.items()}, **beside_own.own,
                 }
                 published_via = {
-                    vid: publication for vid, (_, publication) in beside_own.published.items() if vid not in beside_own.own
+                    key: disclosed[1] for key, disclosed in beside_own.published.items() if key not in beside_own.own
                 }
                 user = await self._get_user_cached(user_id, org_id)
             elif publication_scope is not None:
