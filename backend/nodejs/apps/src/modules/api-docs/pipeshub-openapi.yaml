@@ -63104,6 +63104,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The caller's access to an answer the copy would take could not be checked;
+            nothing was copied, and trying again in a moment may succeed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /conversations/{conversationId}/cancel:
     post:
       tags:
@@ -63413,7 +63421,12 @@ paths:
         '413':
           description: "`HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`: the workspace is too large to copy"
         '503':
-          description: The agent harness, the artifact copies or the workspace copy are not available
+          description: |
+            The agent harness, the artifact copies or the workspace copy are not available, or
+            the caller's access to another participant's answer, or to a citation or file the
+            copy would take, could not be checked. No conversation is created, and trying again
+            in a moment may succeed. Every check is made before anything is copied; when a later
+            step fails, files may have been copied already
 
   /conversations/{conversationId}/unshare:
     post:
@@ -69689,6 +69702,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The caller's access to an answer the copy would take could not be checked;
+            nothing was copied, and trying again in a moment may succeed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /agents/{agentKey}/conversations/{conversationId}/cancel:
     post:
       tags:
@@ -70947,7 +70968,12 @@ paths:
         '413':
           description: "`HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`: the workspace is too large to copy"
         '503':
-          description: The agent harness, the artifact copies or the workspace copy are not available
+          description: |
+            The agent harness, the artifact copies or the workspace copy are not available, or
+            the caller's access to another participant's answer, or to a citation or file the
+            copy would take, could not be checked. No conversation is created, and trying again
+            in a moment may succeed. Every check is made before anything is copied; when a later
+            step fails, files may have been copied already
 
   /agents/{agentKey}/conversations/{conversationId}:
     delete:

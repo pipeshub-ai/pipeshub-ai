@@ -565,7 +565,7 @@ describe("the harness's checks of a person's own answers", () => {
 
               const page = await redactMessagesFor(appConfig, viewer, stored(false), (m) => rowAuthorOf(m as never, messageActor(m as never, DANA)), { whole: true })
               const shown = answersIn(page.filter((m) => (m as { answerHidden?: unknown }).answerHidden === undefined))
-              const off = answersIn(formatPreviousConversations((await historyForModel(appConfig, viewer, stored(true), undefined, { ownerId: DANA })) as never) as never)
+              const off = answersIn(formatPreviousConversations((await historyForModel(appConfig, viewer, stored(true), undefined, { agentKey: undefined, ownerId: DANA })) as never) as never)
               const checked = await check()
               // An ordinary turn is given the chat as it is, another sender's turns as stubs.
               const on = answersIn((checked?.withheld?.turns ?? formatPreviousConversations(stored(true))) as never)

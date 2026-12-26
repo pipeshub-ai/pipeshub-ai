@@ -72,9 +72,11 @@ import {
   REDACTED,
   beforeDeadline,
   agentReadsCheck,
+  needsChatAgent,
   hasUnnamedResults,
   labelMayLack,
   historyForModel,
+  isCopyOfAgents,
   newReadable,
   reachedByMemory,
   readableRecordIds,
@@ -198,6 +200,11 @@ export interface RowVerdict {
    * that they can't use. Read as hidden by whatever asks only whether a row shows; a list leaves it out (`withoutAbsent`).
    */
   absent?: true;
+  /**
+   * Shown but for what a service agent read as itself, which it can't open now, or which could not be checked
+   * (`agentReadsCheck`): it shows again once the agent can. `basis` is then what it was shown by. Never stored.
+   */
+  agentLost?: true;
 }
 
 /**
@@ -276,6 +283,8 @@ export interface ReaderRow {
   answersCard?: unknown;
   /** The agents the row is kept to the users of (`agentUsersOnlyOf`). */
   agentUsersOnly?: unknown;
+  /** What the earlier answers its run was given used (`sources-given.ts`). */
+  sourcesGiven?: unknown;
 }
 
 /** The chat being read: who owns it and who it is shared with. */
@@ -4072,7 +4081,6 @@ const withStoredLabel = (
         labelVer: stored.labelVer,
         provenance: stored.provenance,
         labelHistory: stored.labelHistory,
-        sourcesRead: stored.sourcesRead,
         consent: stored.consent,
         consentTo: stored.consentTo,
         // A page's row may name no chat; what is kept of the row (its closure) is looked up by it.
@@ -4088,6 +4096,9 @@ const withStoredLabel = (
           agentUsersOnly: stored.agentUsersOnly,
         }),
         ...(isCopy(stored) && { sharedFrom: stored.sharedFrom }),
+        // The stored text's own, like its label; both named, so none stored is known to be none.
+        sourcesRead: stored.sourcesRead,
+        sourcesGiven: stored.sourcesGiven,
       }
     : {
         ...given,
@@ -4257,6 +4268,8 @@ interface Judged {
   verdicts: Map<string, RowVerdict>;
   /** The labelled rows as judged, with their stored label fields. */
   rows: ReadonlyMap<string, ReaderRow>;
+  /** The answers and copies among the rows with their stored label fields, those of a verdict already stored too. */
+  stored?: ReadonlyMap<string, ReaderRow>;
   /** When the privacy rules started, when a row from before labels was judged. */
   switchAt?: number;
   /** No label was read: the per-record view decides every row, as it did before labels. */
@@ -5111,6 +5124,7 @@ async function judgeRows(
   return {
     verdicts: out,
     rows: judge.rows,
+    stored: storedRows,
     judge,
     ...(switchAt !== undefined && { switchAt }),
   };
@@ -5132,9 +5146,168 @@ const basisOf = (
 };
 
 /**
+ * Marks in `verdicts` each answer of `agentLost` (`agentReadsCheck`) with its own marker, and its turn's cards with the
+ * turn's: one that is lost says more than one that could not be checked. A run's new answer that could not be checked
+ * says nothing by itself, and goes with its turn too.
+ */
+const hideAgentLost = (
+  rows: ReadonlyArray<ReaderRow & Plain>,
+  agentLost: ReadonlyMap<object, object>,
+  verdicts: Map<string, RowVerdict>,
+  freshIds: VisibleRowsOptions['freshIds'],
+): void => {
+  if (agentLost.size === 0) return;
+  const turns = turnsOf(rows);
+  const fresh = new Set(freshIds?.map(String));
+  const ownMarker = (row: ReaderRow & Plain): object | undefined => {
+    const marker = agentLost.get(row);
+    return marker === ANSWER_UNCONFIRMED && fresh.has(idOf(row._id) ?? '')
+      ? undefined
+      : marker;
+  };
+  const byTurn = new Map<number, object>();
+  rows.forEach((row, i) => {
+    const marker = ownMarker(row);
+    const turn = turns[i] ?? 0;
+    if (
+      marker !== undefined &&
+      idOf(row._id) !== undefined &&
+      (marker !== ANSWER_UNCONFIRMED || !byTurn.has(turn))
+    )
+      byTurn.set(turn, marker);
+  });
+  rows.forEach((row, i) => {
+    const marker = ownMarker(row) ?? byTurn.get(turns[i] ?? 0);
+    const id = idOf(row._id);
+    const verdict = id === undefined ? undefined : verdicts.get(id);
+    if (
+      marker !== undefined &&
+      id !== undefined &&
+      verdict !== undefined &&
+      verdict.verdict !== 'hidden' &&
+      (agentLost.has(row) || row.messageType === 'tool_call')
+    )
+      verdicts.set(id, {
+        ...perRecordVerdict({ ...marker }),
+        ...(verdict.verdict === 'visible' && {
+          agentLost: true as const,
+          ...(verdict.basis !== undefined && { basis: verdict.basis }),
+        }),
+      });
+  });
+};
+
+/**
+ * `judgeRows`, and of each answer it shows, whether the service agent can still open what it read (`agentReadsCheck`):
+ * its label says nothing of that. `readerView` asks it itself, beside the per-record view.
+ */
+async function judgeWithAgentReads(
+  viewer: Reader,
+  session: ReaderSession | undefined,
+  rows: readonly ReaderRow[],
+  opts: VisibleRowsOptions,
+): Promise<Map<string, RowVerdict>> {
+  // One access request answers both checks.
+  const known =
+    viewer.everyMember === true
+      ? askingNothing(opts.known?.deadline)
+      : (opts.known ?? newReadable());
+  known.deadline ??= Date.now() + (opts.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS);
+  const judged = await judgeRows(viewer, session, rows, { ...opts, known });
+  const { verdicts } = judged;
+  const ownerId = opts.ownerId ?? idOf(session?.userId);
+  const storedOf = (
+    row: ReaderRow,
+    stored: ReadonlyMap<string, ReaderRow> | undefined,
+  ): ReaderRow & Plain => ({ ...stored?.get(idOf(row._id) ?? ''), ...row });
+  let asRows = rows.map((row) => storedOf(row, judged.stored));
+  const isShown = (row: ReaderRow): boolean => {
+    const verdict = verdicts.get(idOf(row._id) ?? '')?.verdict;
+    return verdict === 'visible' || verdict === 'consented';
+  };
+  // Only an answer read anything.
+  const answers = asRows.filter((row) => isLabelledType(row) && isShown(row));
+  if (answers.length === 0) return verdicts;
+  // A row may be passed with no word of what its run read: its stored label fields say it.
+  const unsaid = answers.filter(
+    (row) => !('sourcesRead' in row) && !('sourcesGiven' in row),
+  );
+  const unread = new Set<string>();
+  if (unsaid.length > 0) {
+    const ids = unsaid.map((row) => idOf(row._id) as string);
+    try {
+      const deps = { ...configured, ...opts.deps };
+      const stored = await deps.labels(viewer.orgId, ids);
+      asRows = asRows.map((row) => storedOf(row, stored));
+    } catch {
+      for (const id of ids) unread.add(id);
+    }
+  }
+  // A search reads answers of many chats: each is judged as its own chat's.
+  const elsewhere = new Map<ReaderRow, string>();
+  for (const row of asRows) {
+    const chatId = idOf(row.sessionId);
+    if (
+      chatId !== undefined &&
+      chatId !== idOf(session?._id) &&
+      isLabelledType(row) &&
+      isShown(row) &&
+      needsChatAgent(row as unknown as ViewerMessage)
+    )
+      elsewhere.set(row, chatId);
+  }
+  let chats: ReadonlyMap<string, ReaderSession> = new Map();
+  if (elsewhere.size > 0)
+    try {
+      chats = await { ...configured, ...opts.deps }.chats(viewer.orgId, [
+        ...new Set(elsewhere.values()),
+      ]);
+    } catch {
+      // Whose chat it is can't be told now: such an answer waits.
+    }
+  for (const [row, chatId] of elsewhere)
+    if (!chats.has(chatId)) unread.add(idOf(row._id) ?? '');
+  const agentChatOf = (
+    chat: ReaderSession | undefined,
+  ): { agentChat: boolean; agentKey?: string } => {
+    const agentKey = idOf(chat?.agentKey);
+    return {
+      agentChat: agentKey !== undefined || idOf(chat?.projectId) !== undefined,
+      ...(agentKey !== undefined && { agentKey }),
+    };
+  };
+  const checked = await agentReadsCheck(
+    (opts.appConfig ?? appConfigOf?.()) as AppConfig,
+    viewer,
+    asRows.filter(
+      (row) => row.messageType === 'user_query' || isShown(row),
+    ) as unknown as ViewerMessage[],
+    (m) => rowAuthorOf(m, turnOwnerOf(m, ownerId)),
+    {
+      ...agentChatOf(session),
+      chatOfRow: (m) => {
+        const chatId = elsewhere.get(m as unknown as ReaderRow);
+        return chatId === undefined
+          ? undefined
+          : agentChatOf(chats.get(chatId));
+      },
+      known,
+      timeoutMs: opts.timeoutMs,
+      sessionId: idOf(session?._id),
+    },
+  );
+  const agentLost = new Map<object, object>(checked);
+  for (const row of asRows)
+    if (unread.has(idOf(row._id) ?? '')) agentLost.set(row, ANSWER_UNCONFIRMED);
+  hideAgentLost(asRows, agentLost, verdicts, opts.freshIds);
+  return verdicts;
+}
+
+/**
  * Each row's verdict for `viewer`, by row id. A question, note or system line is visible; an answer or error is
  * judged by its label; a card follows its turn's answer and is its asker's own; a shared copy is shown to members
- * as text. Every failed check hides.
+ * as text. An answer that rests on what a service agent read as itself is hidden once the agent can't open it. Every
+ * failed check hides.
  */
 export async function visibleRows(
   viewer: Reader,
@@ -5142,7 +5315,7 @@ export async function visibleRows(
   rows: readonly ReaderRow[],
   opts: VisibleRowsOptions = {},
 ): Promise<Map<string, RowVerdict>> {
-  return (await judgeRows(viewer, session, rows, opts)).verdicts;
+  return judgeWithAgentReads(viewer, session, rows, opts);
 }
 
 /**
@@ -5162,9 +5335,14 @@ export async function visibleToEach(
   if (id === undefined) return readers.map(() => undefined);
   const deps = readOnce({ ...configured, ...opts.deps });
   return eachAtMost(readers, PEOPLE_AT_ONCE, async (reader) =>
-    (await judgeRows(reader, session, [row], { ...opts, deps })).verdicts.get(
-      id,
-    ),
+    (
+      await judgeWithAgentReads(reader, session, [row], {
+        ...opts,
+        deps,
+        // What one reader can open says nothing of the next.
+        known: undefined,
+      })
+    ).get(id),
   );
 }
 
@@ -7093,10 +7271,23 @@ async function rowViews<M extends object>(
     });
     for (const [id, verdict] of beforeJoin) verdicts.set(id, verdict);
     // A reply to a row that is not this reader's at all quotes nothing, as under the label rule.
-    const replies = await replyVerdicts(viewer, session, asRows, verdicts, {
-      ...opts,
-      known,
-    });
+    const replies = await replyVerdicts(
+      viewer,
+      session,
+      asRows,
+      verdicts,
+      { ...opts, known },
+      (targets) =>
+        quotedByRecord(viewer, session, targets, {
+          deps,
+          known,
+          ownerId,
+          timeoutMs: opts.timeoutMs,
+          now,
+          agentChat: chat.agentChat,
+          view: (list) => perRecord(list, known, appConfig, chat),
+        }),
+    );
     const closedIn = await closedInChat();
     return {
       rows: viewedRows.map((view, i) => {
@@ -7124,7 +7315,7 @@ async function rowViews<M extends object>(
           id === undefined
             ? anothers && answersACard(row)
             : verdicts.get(id)?.cardWithheld === true;
-        return withoutAbsentReply(
+        return withoutHiddenReply(
           withoutSourcesRead(
             othersWithoutRunIds(
               withheld
@@ -7160,13 +7351,24 @@ async function rowViews<M extends object>(
   const viewed: Array<M | undefined> = new Array<M | undefined>(rows.length);
   // An answer its label alone decides says nothing of whether the service agent can still open what it read.
   const viewedByRecord = new Set(through.map(({ i }) => i));
-  const agentLost = await agentReadsCheck(
+  // Nor does a read of a chat return the label, which alone says it of a copy from before copies did (`isCopyOfAgents`).
+  const copies = new Map<M, M>();
+  for (const m of rows) {
+    const id = idOf((m as unknown as ReaderRow)._id) ?? '';
+    const labelled = { ...m, provenance: judged.stored?.get(id)?.provenance };
+    if (isCopyOfAgents(labelled)) copies.set(m, labelled);
+  }
+  const byLabel = rows.filter(
+    (m, i) =>
+      !viewedByRecord.has(i) ||
+      copies.has(m) ||
+      asRows[i]?.messageType === 'user_query',
+  );
+  const asked = byLabel.map((m) => copies.get(m) ?? m);
+  const lost = await agentReadsCheck(
     appConfig as AppConfig,
     viewer,
-    rows.filter(
-      (_m, i) =>
-        !viewedByRecord.has(i) || asRows[i]?.messageType === 'user_query',
-    ),
+    asked,
     (m) => rowAuthorOf(m, turnOwnerOf(m, ownerId)),
     {
       ...chat,
@@ -7175,33 +7377,13 @@ async function rowViews<M extends object>(
       sessionId: idOf(session?._id),
     },
   );
-  if (agentLost.size > 0) {
-    const turns = turnsOf(asRows);
-    const byTurn = new Map<number, Plain>();
-    asRows.forEach((row, i) => {
-      const marker = agentLost.get(row as unknown as ViewerMessage);
-      const id = idOf(row._id);
-      if (marker === undefined || id === undefined) return;
-      const isFresh = opts.freshIds?.map(String).includes(id) === true;
-      if (marker !== ANSWER_UNCONFIRMED || !isFresh)
-        byTurn.set(turns[i] ?? 0, { ...marker });
-    });
-    // Its turn's cards go with it.
-    asRows.forEach((row, i) => {
-      const marker = byTurn.get(turns[i] ?? 0);
-      const id = idOf(row._id);
-      const verdict = id === undefined ? undefined : verdicts.get(id);
-      if (
-        marker !== undefined &&
-        id !== undefined &&
-        verdict !== undefined &&
-        verdict.verdict !== 'hidden' &&
-        (agentLost.has(row as unknown as ViewerMessage) ||
-          row.messageType === 'tool_call')
-      )
-        verdicts.set(id, perRecordVerdict(marker));
-    });
-  }
+  const agentLost = new Map<object, object>();
+  asked.forEach((given, i) => {
+    const row = byLabel[i];
+    const marker = lost.get(given);
+    if (row !== undefined && marker !== undefined) agentLost.set(row, marker);
+  });
+  hideAgentLost(asRows, agentLost, verdicts, opts.freshIds);
   if (through.length > 0) {
     known.heldAgainstSteps = new Set(
       [...verdicts].flatMap(([id, v]) =>
@@ -7218,7 +7400,25 @@ async function rowViews<M extends object>(
       viewed[i] = out[n];
     });
   }
-  const replies = await replyVerdicts(viewer, session, asRows, verdicts, {
+  /** A share with no text, or of a run that waits on its card, shows nobody anything. */
+  const sharesNothing = (row: ReaderRow & Plain, shared: Plain): boolean =>
+    shared.content === '' || waitsForApproval(row, now);
+  // A reply quotes nothing of an answer that is hidden in its own row.
+  const quotable = new Map(verdicts);
+  viewed.forEach((view, i) => {
+    const row = asRows[i] ?? {};
+    const id = idOf(row._id);
+    if (id === undefined) return;
+    // An answer shown through a share is shown as the share's text, whatever the per-record view says of it.
+    if (verdicts.get(id)?.verdict === 'consented') {
+      if (sharesNothing(row, consentedView(row)))
+        quotable.set(id, perRecordVerdict(ANSWER_LOST));
+      return;
+    }
+    const hidden = (view as Plain | undefined)?.answerHidden;
+    if (isPlain(hidden)) quotable.set(id, perRecordVerdict(hidden));
+  });
+  const replies = await replyVerdicts(viewer, session, asRows, quotable, {
     ...opts,
     known,
   });
@@ -7283,10 +7483,10 @@ async function rowViews<M extends object>(
     }
     if (verdict.verdict === 'consented') {
       const shared = consentedView(row);
-      // A share with no text, or of a run that waits on its card, shows nobody anything: as if it were not shared.
-      const nothing = shared.content === '' || waitsForApproval(row, now);
+      // One that shows nothing: as if it were not shared.
       return (
-        nothing && rowAuthorOf(row, ownerId) !== viewer.userId
+        sharesNothing(row, shared) &&
+        rowAuthorOf(row, ownerId) !== viewer.userId
           ? hiddenRowFor(
               row,
               { verdict: 'hidden', reason: 'sources' },
@@ -7820,6 +8020,103 @@ function withoutLabels<M extends object>(
 }
 
 /**
+ * With no label rule, how the per-record view of their own chat has answers that are quoted on a page without being on
+ * it, by id. Each chat they sit in, nearly always the one read, is read once, up to the last of them; one that can't be
+ * read, or is not among its rows, is unchecked, so its quote is withheld.
+ */
+async function quotedByRecord(
+  viewer: Reader,
+  session: ReaderSession | undefined,
+  targets: readonly ReaderRow[],
+  ctx: {
+    deps: VisibilityDeps;
+    known: Readable;
+    ownerId: string | undefined;
+    timeoutMs: number | undefined;
+    now: number;
+    /** The chat read is an agent's or a project's. */
+    agentChat: boolean;
+    /** The per-record view of the chat read. */
+    view: (rows: ReaderRow[]) => Promise<ReaderRow[]>;
+  },
+): Promise<ReadonlyMap<string, RowVerdict>> {
+  const out = new Map<string, RowVerdict>();
+  const timeoutMs = ctx.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
+  const deadline = ctx.known.deadline ?? Date.now() + timeoutMs;
+  const chats = new Map<string, Map<string, number>>();
+  for (const { _id, sessionId, seq } of targets) {
+    const id = idOf(_id) ?? '';
+    out.set(id, perRecordVerdict(ANSWER_UNCONFIRMED));
+    const chat = idOf(sessionId);
+    if (chat === undefined || typeof seq !== 'number') continue;
+    chats.set(
+      chat,
+      (chats.get(chat) ?? new Map<string, number>()).set(id, seq),
+    );
+  }
+  const viewChat = async (
+    chat: string,
+    wanted: ReadonlyMap<string, number>,
+  ): Promise<void> => {
+    const isRead = chat === idOf(session?._id);
+    const ownerId = isRead ? ctx.ownerId : undefined;
+    const read = await beforeDeadline(
+      deadline,
+      ctx.deps.rowsUpTo(
+        viewer.orgId,
+        chat,
+        Math.max(...wanted.values()),
+        EARLIER_ROWS_MAX + 1,
+      ),
+    );
+    const cut = read.length > EARLIER_ROWS_MAX;
+    const rows = [...read]
+      .sort((a, b) => Number(a.seq) - Number(b.seq))
+      .slice(-EARLIER_ROWS_MAX) as Array<ReaderRow & Plain>;
+    const viewed = isRead
+      ? await ctx.view(rows)
+      : await ctx.deps.perRecordView(viewer, rows, ownerId, {
+          known: ctx.known,
+          timeoutMs,
+          leadUnknown: cut,
+        });
+    const verdicts = new Map<string, RowVerdict>();
+    withoutLabels(viewer, rows, viewed, verdicts, {
+      ownerId,
+      before: cut ? { verdict: 'unchecked', bySource: false } : undefined,
+      agentThread: isRead && session?.agentRoomId != null,
+      now: ctx.now,
+      checkFailed: checkFailedIn(ctx.known),
+      known: ctx.known,
+      // Of another chat it is not known, so it is judged as the stricter of the two.
+      agentChat: !isRead || ctx.agentChat,
+    });
+    rows.forEach((row, i) => {
+      const id = idOf(row._id) ?? '';
+      if (!wanted.has(id)) return;
+      const hidden = (viewed[i] as Plain | undefined)?.answerHidden;
+      out.set(
+        id,
+        verdicts.get(id) ??
+          (isPlain(hidden)
+            ? perRecordVerdict(hidden)
+            : {
+                verdict: 'visible',
+                basis: 'before_labels',
+                validUntil: ctx.now + UNCHECKED_TTL_MS,
+              }),
+      );
+    });
+  };
+  await Promise.all(
+    [...chats].map(([chat, wanted]) =>
+      viewChat(chat, wanted).catch(() => undefined),
+    ),
+  );
+  return out;
+}
+
+/**
  * Whether a row with no stored label was shown to the reader before labels: to its asker, and to someone who could
  * already read the chat when it was written.
  */
@@ -7917,6 +8214,10 @@ async function replyVerdicts(
   rows: ReadonlyArray<ReaderRow & Plain>,
   page: ReadonlyMap<string, RowVerdict>,
   opts: VisibleRowsOptions,
+  /** With no label rule: how the per-record view has the answers quoted from off the page (`quotedByRecord`). */
+  byRecord?: (
+    targets: readonly ReaderRow[],
+  ) => Promise<ReadonlyMap<string, RowVerdict>>,
 ): Promise<ReadonlyMap<string, QuotedAnswer>> {
   const out = new Map<string, QuotedAnswer>();
   const ids = [
@@ -8023,9 +8324,16 @@ async function replyVerdicts(
           ...opts,
           labelsLoaded: true,
         });
+  const shown = missing.filter(
+    (row) => judged.get(idOf(row._id) ?? '')?.verdict === 'visible',
+  );
+  const viewed =
+    byRecord === undefined || shown.length === 0
+      ? undefined
+      : await byRecord(shown);
   for (const id of judging) {
     const target = targets.get(id);
-    const verdict = page.get(id) ?? judged.get(id);
+    const verdict = page.get(id) ?? viewed?.get(id) ?? judged.get(id);
     out.set(id, {
       verdict,
       ver: target === undefined ? undefined : versionOf(target),
@@ -8054,6 +8362,22 @@ const withoutAbsentReply = <M>(
     return row;
   const { replyTo: _reply, ...unquoted } = r;
   return unquoted as unknown as M;
+};
+
+/** With no label rule: a reply quotes nothing of an answer that is hidden from the reader, or not theirs at all. */
+const withoutHiddenReply = <M>(
+  row: M,
+  replies: ReadonlyMap<string, QuotedAnswer>,
+): M => {
+  const unquoted = withoutAbsentReply(row, replies);
+  if (unquoted !== row) return unquoted;
+  const r = row as unknown as Plain;
+  const verdict = replies.get(replyTargetOf(r) ?? '')?.verdict?.verdict;
+  if (verdict !== 'hidden' && verdict !== 'unchecked') return row;
+  return {
+    ...r,
+    replyTo: { ...(r.replyTo as Plain), excerpt: '', withheld: true },
+  } as unknown as M;
 };
 
 /**
