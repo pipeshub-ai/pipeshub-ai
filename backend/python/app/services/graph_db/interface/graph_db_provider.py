@@ -5577,6 +5577,29 @@ class IGraphDBProvider(ABC):
         answers None unless ``raise_on_error`` is set.
         """
         pass
+
+    @abstractmethod
+    async def get_people_by_source_key_prefixes(
+        self, org_id: str, prefixes: list[str], *, after_id: str = "", limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """A page of the persons of ``org_id`` whose source key starts with one of ``prefixes``, in id order after
+        ``after_id``: ``{"id", "sourceKey", "createdAtTimestamp"}`` each, at most ``limit``. For the people merge
+        job (``people_merge_job``), which reads an identity namespace's people in pages. A failed read raises."""
+        pass
+
+    @abstractmethod
+    async def merge_people(
+        self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str,
+    ) -> list[str]:
+        """Fold the persons ``from_ids`` of ``org_id`` into the person ``into_id``, in one transaction: every
+        ``entityRelations`` edge of one of them, in either direction, is moved to ``into_id`` (one edge per record,
+        direction and edge type), they are deleted, and ``into_id`` is stored under ``source_key``. Returns the ids folded.
+
+        Only a person whose sole edges are ``entityRelations`` is folded: one that holds a grant, an app
+        membership or a CRM edge is left as it is, so a merge never moves access. An id that is not a person of the
+        org, or is ``into_id``, is skipped, so a second run is a no-op. A failure raises and leaves every node and
+        edge as it was."""
+        pass
     @abstractmethod
     async def ensure_app_membership(
         self,

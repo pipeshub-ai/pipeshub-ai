@@ -22691,6 +22691,67 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="upsert_person_by_source_key")
             return None
+
+    async def get_people_by_source_key_prefixes(
+        self, org_id: str, prefixes: list[str], *, after_id: str = "", limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_people_by_source_key_prefixes`."""
+        if not prefixes:
+            return []
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (p:{label}) WHERE p.orgId = $org_id AND p.id > $after_id AND p.sourceKey IS NOT NULL
+              AND any(pre IN $prefixes WHERE p.sourceKey STARTS WITH pre)
+            RETURN p.id AS id, p.sourceKey AS sourceKey, p.createdAtTimestamp AS createdAtTimestamp
+            ORDER BY p.id LIMIT $limit
+            """,
+            parameters={"org_id": org_id, "prefixes": list(prefixes), "after_id": after_id or "", "limit": max(1, limit)},
+        )
+        return [dict(r) for r in rows or []]
+
+    async def merge_people(
+        self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str,
+    ) -> list[str]:
+        """See :meth:`IGraphDBProvider.merge_people`. One statement, so one transaction."""
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        entity_rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (into:{label} {{id: $into_id}}) WHERE into.orgId = $org_id
+            CALL {{
+                WITH into
+                UNWIND $from_ids AS fid
+                MATCH (p:{label} {{id: fid}})
+                WHERE p.orgId = $org_id AND p.id <> into.id
+                  AND NOT EXISTS {{ (p)-[x]-() WHERE type(x) <> '{entity_rel}' }}
+                CALL {{
+                    WITH p, into
+                    MATCH (rec)-[r:{entity_rel}]->(p)
+                    MERGE (rec)-[m:{entity_rel} {{edgeType: r.edgeType}}]->(into)
+                    ON CREATE SET m = properties(r)
+                    DELETE r
+                    RETURN count(*) AS moved_in
+                }}
+                CALL {{
+                    WITH p, into
+                    MATCH (p)-[r:{entity_rel}]->(rec)
+                    MERGE (into)-[m:{entity_rel} {{edgeType: r.edgeType}}]->(rec)
+                    ON CREATE SET m = properties(r)
+                    DELETE r
+                    RETURN count(*) AS moved_out
+                }}
+                WITH p, p.id AS pid
+                DETACH DELETE p
+                RETURN collect(pid) AS folded
+            }}
+            SET into.sourceKey = $source_key, into.updatedAtTimestamp = $now
+            RETURN folded
+            """,
+            parameters={"org_id": org_id, "into_id": into_id, "from_ids": sorted({f for f in from_ids if f}),
+                        "source_key": source_key, "now": get_epoch_timestamp_in_ms()},
+        )
+        return [str(f) for f in (rows[0]["folded"] if rows else [])]
     async def ensure_app_membership(
         self,
         principal_id: str,

@@ -4135,11 +4135,13 @@ class Person(StampedOnce):
 
     Keyed by (org_id, email). A source that names a person only by its own
     user id (Jira, Notion) gives no email; such a node is keyed by
-    (org_id, source_key) instead, ``source_key`` being ``"<connector id>:<source user id>"``.
+    (org_id, source_key) instead, ``source_key`` being ``"<connector id>:<source user id>"``, or
+    ``"<namespace>:<source user id>"`` for a connector whose ids are global across a source's products
+    (``connectors/core/interfaces/connector/identity.py``).
     """
     id: str = Field(description="Unique identifier", default_factory=lambda: str(uuid4()))
     email: str | None = Field(default=None, description="Email address")
-    source_key: str | None = Field(default=None, description="'<connector id>:<source user id>' when there is no email")
+    source_key: str | None = Field(default=None, description="'<connector id or identity namespace>:<source user id>' when there is no email")
     org_id: str | None = Field(default=None, description="Owning org for this Person")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Creation timestamp")
     updated_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Update timestamp")

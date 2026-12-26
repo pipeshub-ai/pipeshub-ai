@@ -199,7 +199,13 @@ node per account and, for someone outside the org, a `person` node that
 `record_people` writes. Nodes sharing an email (case-insensitive) are one
 person; a node without one is a person on its own
 (`app/modules/retrieval/person_identity.py`, provider
-`get_person_nodes`). The engine expands every person condition's ids to all
+`get_person_nodes`). A node without an email is keyed by its source's user
+id, per connector, except where the source's ids are global across its
+products (an identity namespace, `connectors/core/interfaces/connector/identity.py`;
+only Atlassian Cloud today): there Jira and Confluence key an account alike,
+so it is one node, and the people merge job (`people_merge_job.py`, after
+every sync of such a connector) folds the nodes written under the older
+per-connector keys into it with `merge_people`. Never by name. The engine expands every person condition's ids to all
 nodes of those people before pushdown, inside the user's org only (an id of
 another org stays as given and matches nothing); the id `me` is the user
 asking. `group_by` person groups by person, keyed by one of their ids and

@@ -42,6 +42,7 @@ from app.connectors.core.base.data_processor import link_catchup
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.people_merge_job import run_people_merge
 from app.connectors.core.base.data_processor.permission_sync_gate import (
     LicenceNotCheckedError,
 )
@@ -1893,6 +1894,11 @@ async def run_sync_task(
                 summary = getattr(connector, "last_sync_summary", None)
                 summary = summary if isinstance(summary, dict) else {}
                 connector.last_sync_summary = {**summary, "versionTimes": version_times}
+            # One person node per account of an identity namespace; never fails the run.
+            await run_people_merge(
+                connector, graph_provider, run_org_id,
+                should_stop=lambda: lease is not None and (lease.stop_requested.is_set() or lease.lost.is_set()),
+            )
         if incomplete is not None:
             raise incomplete
     except asyncio.CancelledError:

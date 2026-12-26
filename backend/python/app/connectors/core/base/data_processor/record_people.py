@@ -23,6 +23,10 @@ from email.utils import getaddresses, parseaddr
 from typing import TYPE_CHECKING, Protocol
 
 from app.config.constants.arangodb import CollectionNames, EntityOrigin, EntityRelations
+from app.connectors.core.interfaces.connector.identity import (
+    legacy_source_key,
+    person_source_key,
+)
 from app.models.entities import (
     CommentRecord,
     DealRecord,
@@ -308,16 +312,22 @@ class _PersonResolver:
     async def _person(self, link: PersonLink, source_id: str, email: str) -> tuple[str, str] | None:
         if link.edge_type not in _PERSON_NODE_ROLES or not (source_id or email):
             return None
-        org_id = self._record.org_id
-        source_key = f"{self._record.connector_id}:{source_id}" if source_id else None
+        org_id, connector_id = self._record.org_id, self._record.connector_id
+        source_key = person_source_key(self._record.connector_name, connector_id, source_id) if source_id else None
+        legacy_key = legacy_source_key(connector_id, source_id) if source_id else None
         # Read first: an upsert of a node that exists still takes its write lock
         # inside the sync transaction, so popular outsiders would serialise syncs.
         # A failed read raises, as for members. By email first: the node an
         # upsert by email wrote may carry no source key, and one written under
-        # the source key alone would otherwise shadow it.
+        # the source key alone would otherwise shadow it. Then the connector's
+        # own key from before it joined a namespace: that node is the same
+        # person, and the people merge job re-keys it after the sync.
         existing = (
-            email and await self._store.get_person_by_email(email, org_id, raise_on_error=True)
-        ) or (source_key and await self._store.get_person_by_source_key(source_key, org_id))
+            (email and await self._store.get_person_by_email(email, org_id, raise_on_error=True))
+            or (source_key and await self._store.get_person_by_source_key(source_key, org_id))
+            or (legacy_key and legacy_key != source_key
+                and await self._store.get_person_by_source_key(legacy_key, org_id))
+        )
         if existing:
             if link.display_name and not existing.full_name:
                 await self._name(existing.id, link.display_name)
