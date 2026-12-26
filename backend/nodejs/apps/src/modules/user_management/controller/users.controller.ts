@@ -13,6 +13,7 @@ import {
 } from '../../agent-harness/ports/personal-instances';
 import { currentOrgContext } from '../../../libs/context/orgContext';
 import { emitPlatformEvent } from '../../../libs/platform-events';
+import type { InviteMail } from '../../../libs/middlewares/invite-mail-limit.middleware';
 import { Response, NextFunction } from 'express';
 import {
   SCHEDULE_ERASER,
@@ -178,6 +179,7 @@ import {
   undoHandOver,
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
+import { checkOwnedSoon } from '../../projects/services/project-access-mark';
 import {
   ProjectFileAccessService,
   type TakenAccess,
@@ -254,6 +256,7 @@ function timeRange(from: unknown, to: unknown): TimeRange | undefined {
 }
 
 export const MAX_BULK_INVITE = 1000;
+const NO_INVITE_MAIL: InviteMail = { count: 0, to: [] };
 export const USER_DEACTIVATE_NOT_FINISHED =
   'The account is deactivated, but some of its work could not be stopped just now. Deactivate it again to finish.';
 export const USER_DEACTIVATE_NOT_RECORDED =
@@ -303,6 +306,17 @@ interface InviteGrant {
   restoredUsers: UserDto[];
   newUsers: UserDto[];
 }
+
+/** Why a member's invite leaves a removed person out: only an admin removes people, so only an admin brings them back. */
+export const RESTORE_NEEDS_ADMIN =
+  'Only an admin can bring back a person who was removed. Ask an admin to invite them.';
+
+/** One reason for the addresses an invite refused: each of those given, once. */
+export const refusedBecause = (
+  ...reasons: (string | undefined)[]
+): string | undefined =>
+  [...new Set(reasons.filter((reason) => reason !== undefined))].join(' ') ||
+  undefined;
 
 export interface InviteResult {
   invited: number;
@@ -887,6 +901,7 @@ export class UserController {
           new ServiceUnavailableError(USER_REACTIVATE_NOT_FINISHED),
         );
       }
+      await checkOwnedSoon(user.orgId, user._id);
       res.status(200).json({ message: USER_REACTIVATED_MESSAGE });
     } catch (error) {
       next(error);
@@ -1664,8 +1679,8 @@ export class UserController {
         );
       }
 
-      // Role change: same as password change — invalidate every workspace
-      // session for this email, then push force_logout to each connected tab.
+      // Role change: end this account's sessions, then push force_logout to its connected tabs. Only this
+      // organization's: a session elsewhere carries that organization's role, and an admin here has no say there.
       if (roleChanging && id && orgId) {
         const change = {
           subjectId: id,
@@ -1684,30 +1699,19 @@ export class UserController {
       if (roleChanging && id && orgId) {
         try {
           const email = updatedUser.email;
-          const allMemberships = email
-            ? await getUserRepository().listLiveMembershipsByEmail(email)
-            : [];
-          const memberships =
-            allMemberships.length > 0 ? allMemberships : [{ _id: id, orgId }];
-
-          await getActivityRepository().recordMany(
-            memberships.map((member) => ({
-              orgId: String(member.orgId),
-              userId: String(member._id),
+          await getActivityRepository().recordMany([
+            {
+              orgId: String(orgId),
+              userId: id,
               email,
               activityType: userActivitiesType.ROLE_CHANGED,
               ipAddress: req.ip || '',
-            })),
-          );
+            },
+          ]);
 
           const notificationService =
             NotificationContainer.getNotificationService();
-          for (const member of memberships) {
-            notificationService?.emitForceLogout(
-              String(member._id),
-              'role_changed',
-            );
-          }
+          notificationService?.emitForceLogout(id, 'role_changed');
         } catch (invalidateError) {
           this.logger.error('Failed to invalidate session after role change', {
             userId: id,
@@ -2557,6 +2561,8 @@ export class UserController {
         req.user?.fullName,
         org,
         inviteRole,
+        String(req.user.userId),
+        () => isUserOrgAdmin(String(req.user?.userId), String(orgId)),
       );
 
       if (
@@ -2579,7 +2585,7 @@ export class UserController {
         );
         // A count, never the addresses: this message is logged.
         if (result.refusedReason !== undefined)
-          failure.message += ` Not added for lack of seats: ${String(result.refused.length)}. ${result.refusedReason}`;
+          failure.message += ` Not added: ${String(result.refused.length)}. ${result.refusedReason}`;
         throw failure;
       }
 
@@ -2701,31 +2707,7 @@ export class UserController {
         );
       }
 
-      let groupIds: string[] | undefined;
-      if (typeof req.body.groupIds === 'string' && req.body.groupIds) {
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(req.body.groupIds);
-        } catch {
-          parsed = undefined;
-        }
-        if (!Array.isArray(parsed)) {
-          throw new BadRequestError(
-            'groupIds must be a JSON array of group ids, such as ["<id>"]',
-          );
-        }
-        groupIds = parsed;
-      } else if (Array.isArray(req.body.groupIds)) {
-        groupIds = req.body.groupIds;
-      }
-      // Reject invalid ids on the request thread — otherwise Mongo throws a
-      // CastError deep in the background task, surfacing only as a generic
-      // failure notification.
-      if (groupIds?.some((id) => !isValidId(id))) {
-        throw new BadRequestError(
-          'groupIds must contain valid MongoDB ObjectIds',
-        );
-      }
+      const groupIds = this.uploadedGroupIds(req.body.groupIds);
 
       await this.assertMemberInviteConstraints(
         req.user.userId as string,
@@ -2761,6 +2743,9 @@ export class UserController {
             orgId as string,
             inviterName,
             org,
+            'member',
+            String(inviterUserId),
+            () => isUserOrgAdmin(String(inviterUserId), String(orgId)),
           );
           await this.notifyInviteResult(inviterUserId, orgId, {
             ...result,
@@ -2810,6 +2795,127 @@ export class UserController {
       }
     }
     return result;
+  }
+
+  /** The mail of a resent invitation, by its address, so that it shares the limit of a first one. */
+  async inviteMailOfUser(req: AuthenticatedUserRequest): Promise<InviteMail> {
+    const user = await this.userToInviteAgain(req);
+    // Nobody to mail: the handler says why.
+    return user?.email ? { count: 1, to: [user.email] } : NO_INVITE_MAIL;
+  }
+
+  protected async userToInviteAgain(
+    req: AuthenticatedUserRequest,
+  ): Promise<{ email?: string } | null> {
+    const { id } = req.params;
+    return id && req.user
+      ? await getUserRepository().getForEdit(
+          String(currentOrgContext().orgId),
+          id,
+        )
+      : null;
+  }
+
+  /** What a list of addresses would mail, for the limit on invitations. A list the handler refuses mails nobody. */
+  async inviteMailOfList(req: AuthenticatedUserRequest): Promise<InviteMail> {
+    const { emails, groupIds, role } = req.body as {
+      emails: string[];
+      groupIds?: string[];
+      role?: string;
+    };
+    if (
+      emails.some(
+        (email) => !isValidEmail(email) || isServiceAccountEmail(email),
+      )
+    )
+      return NO_INVITE_MAIL;
+    return this.inviteMailTo(
+      req,
+      this.normalizeEmails(emails),
+      role === 'admin' ? 'admin' : 'member',
+      groupIds,
+    );
+  }
+
+  /** What an uploaded list would mail, for the limit on invitations. An unreadable file mails nobody; the import says so. */
+  async inviteMailOfFile(req: AuthenticatedUserRequest): Promise<InviteMail> {
+    const { fileBuffer, groupIds } = req.body as {
+      fileBuffer?: FileBufferInfo;
+      groupIds?: unknown;
+    };
+    let to: string[];
+    let groups: string[] | undefined;
+    try {
+      to = fileBuffer
+        ? this.normalizeEmails(this.parseEmailsFromFile(fileBuffer.buffer))
+        : [];
+      groups = this.uploadedGroupIds(groupIds);
+    } catch {
+      return NO_INVITE_MAIL;
+    }
+    // Longer lists are refused by the import.
+    if (to.length > MAX_BULK_INVITE) return NO_INVITE_MAIL;
+    return this.inviteMailTo(
+      req,
+      to.filter((email) => isValidEmail(email)),
+      'member',
+      groups,
+    );
+  }
+
+  /** The addresses of *emails* an invitation mails: nobody when the caller may not send it, and not who signed in already. */
+  private async inviteMailTo(
+    req: AuthenticatedUserRequest,
+    emails: string[],
+    role: 'admin' | 'member',
+    groupIds: string[] | undefined,
+  ): Promise<InviteMail> {
+    const { userId, orgId } = req.user as { userId: string; orgId: string };
+    try {
+      await this.assertMemberInviteConstraints(userId, orgId, role, groupIds);
+    } catch (error) {
+      if (error instanceof ForbiddenError) return NO_INVITE_MAIL;
+      throw error;
+    }
+    const invitable = emails.filter((email) => !isServiceAccountEmail(email));
+    if (invitable.length === 0) return NO_INVITE_MAIL;
+    const signedIn = new Set(
+      (await getUserRepository().listByEmails(orgId, invitable))
+        .filter((user) => !user.isDeleted && user.hasLoggedIn)
+        .map((user) => user.email),
+    );
+    const to = invitable.filter((email) => !signedIn.has(email));
+    return { count: to.length, to };
+  }
+
+  /** The group ids of an upload's form, where they are a JSON array; throws the refusal of the import. */
+  private uploadedGroupIds(field: unknown): string[] | undefined {
+    let groupIds: string[] | undefined;
+    if (typeof field === 'string' && field) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(field);
+      } catch {
+        parsed = undefined;
+      }
+      if (!Array.isArray(parsed)) {
+        throw new BadRequestError(
+          'groupIds must be a JSON array of group ids, such as ["<id>"]',
+        );
+      }
+      groupIds = parsed as string[];
+    } else if (Array.isArray(field)) {
+      groupIds = field as string[];
+    }
+    // Reject invalid ids on the request thread — otherwise Mongo throws a
+    // CastError deep in the background task, surfacing only as a generic
+    // failure notification.
+    if (groupIds?.some((id) => !isValidId(id))) {
+      throw new BadRequestError(
+        'groupIds must contain valid MongoDB ObjectIds',
+      );
+    }
+    return groupIds;
   }
 
   protected parseEmailsFromFile(buffer: Buffer): string[] {
@@ -2862,6 +2968,10 @@ export class UserController {
     inviterName: string | undefined,
     org: { registeredName?: string; shortName?: string } | null,
     inviteRole: 'admin' | 'member' = 'member',
+    /** Who sends the invite. */
+    _inviterUserId?: string,
+    /** Whether removed people come back: only when an admin asks. Asked when the list names one. */
+    mayRestore: () => Promise<boolean> = () => Promise.resolve(false),
   ): Promise<InviteResult> {
     for (let retries = 3; ; retries--) {
       try {
@@ -2872,6 +2982,7 @@ export class UserController {
           inviterName,
           org,
           inviteRole,
+          mayRestore,
         );
       } catch (error) {
         // Somebody else invited one of these addresses meanwhile: read the list again, it is a pending account now.
@@ -2889,6 +3000,7 @@ export class UserController {
     inviterName: string | undefined,
     org: { registeredName?: string; shortName?: string } | null,
     inviteRole: 'admin' | 'member',
+    mayRestore: () => Promise<boolean>,
   ): Promise<InviteResult> {
     // Service-account addresses are not invitable, and are dropped before
     // anything is derived from the list. They belong to machine identities
@@ -2907,9 +3019,15 @@ export class UserController {
       ? await foundGroupIds(groupIds, (id) => groups.get(orgId, id))
       : new Set<string>();
     const readAt = Date.now();
-    const found = (await users.listByEmails(orgId, emails)).filter(
+    let found = (await users.listByEmails(orgId, emails)).filter(
       (user) => user.kind !== 'service',
     );
+    let notRestored = found
+      .filter((user) => user.isDeleted)
+      .map((user) => user.email);
+    if (notRestored.length > 0 && (await mayRestore())) notRestored = [];
+    emails = emails.filter((email) => !notRestored.includes(email));
+    found = found.filter((user) => !notRestored.includes(user.email));
     // Restoring counts as adding. In the order given, those without a live
     // account get a seat while the licence has room; the rest are refused
     // whole, before anything is written for them.
@@ -3228,8 +3346,11 @@ export class UserController {
       alreadyActive: activeUsers.length - pendingUsersToReinvite.length,
       mailFailed,
       mailErrorCode,
-      refused,
-      refusedReason: refused.length > 0 ? seats.refusal.admin : undefined,
+      refused: [...refused, ...notRestored],
+      refusedReason: refusedBecause(
+        refused.length > 0 ? seats.refusal.admin : undefined,
+        notRestored.length > 0 ? RESTORE_NEEDS_ADMIN : undefined,
+      ),
     };
   }
 
@@ -3292,6 +3413,7 @@ export class UserController {
         error,
       );
     }
+    await checkOwnedSoon(orgId, userId);
     return failed;
   }
 

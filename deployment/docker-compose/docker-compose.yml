@@ -1767,6 +1767,9 @@ services:
       SANDBOX_OPEN_EGRESS_SUBNETS: ${SANDBOX_OPEN_EGRESS_SUBNETS:-10.212.0.0/16}
       # The only image the egress firewall's root helper may run: the broker's pinned sandbox image (R44STOP-FU-3).
       SANDBOX_DOCKER_IMAGE: ${PIPESHUB_SANDBOX_PINNED:-${SANDBOX_DOCKER_IMAGE:-pipeshubai/pipeshub-sandbox:${IMAGE_TAG:-latest}}}
+      # The other images the broker may run, the names it reads: the proxy lets it pull and start no others.
+      HARNESS_ENGINE_IMAGE_REGISTRY: ${HARNESS_ENGINE_IMAGE_REGISTRY:-}
+      MCP_RUNNER_IMAGE: ${MCP_RUNNER_IMAGE:-}
       # Same value as the app's, so the reaper never removes a run still in time.
       SANDBOX_MAX_RUN_TIMEOUT_S: ${SANDBOX_MAX_RUN_TIMEOUT_S:-300}
       # All interfaces of this container, which is only on the internal
