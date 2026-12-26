@@ -44,6 +44,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
 )
 from app.utils.record_access import knowledge_user_id_of
+from app.utils.turn_memo import one_call
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -73,14 +74,15 @@ _F = TypeVar("_F", bound="Callable[..., Awaitable[Any]]")
 
 @contextmanager
 def one_tool_call() -> Iterator[None]:
-    """One tool call: inside it the gate answers each id from one read, however often the call's checks ask. Nested
-    calls share the outer one's answers."""
+    """One tool call: inside it the gate answers each id from one read, however often the call's checks ask, and the
+    user's reach is read once (``turn_memo.call_memo``). Nested calls share the outer one's answers."""
     if _CALL_MEMO.get() is not None:
         yield
         return
     token = _CALL_MEMO.set({})
     try:
-        yield
+        with one_call():
+            yield
     finally:
         _CALL_MEMO.reset(token)
 
