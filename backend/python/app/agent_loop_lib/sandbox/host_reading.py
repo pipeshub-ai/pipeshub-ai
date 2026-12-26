@@ -16,6 +16,8 @@ which is the Docker host when the daemon runs on the same machine.
   proxy, or failing that the summed stats of the proxy's containers. The
   node's ``/proc`` would pass the boot id check there but describe the whole
   node, so this mode never reads it;
+- broker mode, where the app has no credential for the Docker proxy: no
+  reading, since the app cannot ask whether the daemon shares this kernel;
 - E2B runs elsewhere: no reading.
 
 Every reader returns a ``HostSample`` and never raises; a field it cannot
@@ -421,6 +423,10 @@ def resolve_live_mode(
         return LiveMode.off("remote", "remote backend")
     if capacity.mode == "local":
         return LiveMode(mode="on:cgroup", reader=cgroup_reader(), profile="cgroup", note="own cgroup")
+    if not capacity.docker_access:
+        # The proxy refuses this process whatever machine it runs on, so
+        # asking it proves nothing, now or later: no retry.
+        return LiveMode.off("broker", "the sandbox broker holds the Docker access")
     if capacity.mode == "helm_dind":
         return resolve_sidecar_mode(capacity, settings, http_get=http_get)
     if not platform.startswith("linux"):
