@@ -2237,6 +2237,20 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._skip("Help Center articles")
         return next_start
 
+    async def _stores_help_center(self) -> bool:
+        """Whether a category, section or article is stored. Then a 404 may be a Help Center this account
+        can no longer read, so it counts as unread and nothing is removed for it."""
+        groups = await self.data_entities_processor.get_nodes_by_filters(
+            CollectionNames.RECORD_GROUPS.value, {"connectorId": self.connector_id},
+            ["externalGroupId"], raise_on_error=True,
+        )
+        if any(str(g.get("externalGroupId")).startswith(("category_", "section_")) for g in groups):
+            return True
+        # An article whose section was not listed is stored without one (_article_to_record).
+        return bool(await self.data_entities_processor.get_records_by_record_type(
+            self.connector_id, RecordType.WEBPAGE
+        ))
+
     async def _sync_help_center_sections(self) -> bool:
         """Publish the Help Center tree: category -> section -> subsection.
 
@@ -2246,10 +2260,14 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         edge to the App: present in the graph, unreachable in the UI.
         """
         datasource = await self._get_fresh_datasource()
+        refused: list[int | None] = []
         categories, categories_complete = await self._fetch_paginated_list_checked(
-            datasource.list_categories, "categories"
+            datasource.list_categories, "categories", refused=refused
         )
         if not categories_complete:
+            if not categories and refused == [HttpStatusCode.NOT_FOUND.value] and not await self._stores_help_center():
+                self.logger.info("Zendesk: this account has no Help Center")
+                return False
             self._skip("Help Center")
             self.logger.warning(
                 "Zendesk: category list truncated - sections would be filed under a "
@@ -3425,7 +3443,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         return items
 
     async def _fetch_paginated_list_checked(
-        self, api_method: Any, key: str, *, offset_only: bool = False, **kwargs: Any
+        self, api_method: Any, key: str, *, offset_only: bool = False,
+        refused: list[int | None] | None = None, **kwargs: Any
     ) -> tuple[list[dict[str, Any]], bool]:
         """Walk an endpoint to the end, reporting whether it got there.
 
@@ -3437,6 +3456,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
         Callers that rebuild state from the full result — group membership above all —
         must not treat a truncated list as authoritative, hence the second value.
+        ``refused`` is given the status of a page Zendesk refused.
         """
         label = getattr(api_method, "__name__", key)
         results: list[dict[str, Any]] = []
@@ -3467,6 +3487,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 return results, False
             if not response.success:
                 self.logger.warning(f"Zendesk {label} {where} failed: {response.error}")
+                if refused is not None:
+                    refused.append(response.status_code)
                 return results, False
             if not response.data:
                 self.logger.warning(
