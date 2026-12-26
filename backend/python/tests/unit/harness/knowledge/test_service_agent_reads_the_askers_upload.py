@@ -1,7 +1,7 @@
 """A service agent's run reads as the agent, and opens the files the person asking uploaded to the chat as that person.
 
 In a later question the run names an earlier file by its record id: ``fetch_record`` reads it, and an action's
-``attachment_record_ids`` sends it. Both decide the id for the asker only when it is attached to this conversation, is a
+``attachment_record_ids`` sends it (the code sandbox gets its input files the same way). Both decide the id for the asker only when it is attached to this conversation, is a
 live upload of this organization, and the asker owns it and can open it now. Every other id stays the agent's to open or
 not, and a read that fails opens nothing.
 """
@@ -17,6 +17,7 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops.scope import askers_own_uploads
 from app.agents.actions.util.attachments import resolve_attachments
+from app.agents.agent_loop.sandbox_bridge import _resolve_input_artifacts
 from app.harness.knowledge.knowledge_service import (
     FetchRequest,
     KnowledgeBackends,
@@ -314,6 +315,22 @@ async def test_the_answer_names_the_file_among_what_the_run_read(place: str) -> 
     if place == "fetch":
         world.state["virtual_record_id_to_result"] = {}
 
+    assert sources_read_of_state(world.state) == {"recordIds": [MINE], "complete": True, "asAgent": True}
+
+
+async def test_the_code_sandbox_gets_the_askers_upload_and_no_other_members() -> None:
+    """Code that names an attached file as its input gets it by the same decision as a file that is sent."""
+    world = World()
+    _another_members_file(world)
+    context: Any = SimpleNamespace(
+        tool_state=world.state, previous_conversations=world.state["previous_conversations"], conversation_id="chat-1",
+        artifact_actor=None,
+    )
+    with patch.object(RecordContentResolver, "_fetch", new=AsyncMock(return_value=(b"content", "blob"))):
+        files, staged, missing = await _resolve_input_artifacts(context, None, [MINE, "rec-theirs"])
+
+    assert ([entry["record_id"] for entry in staged], missing) == ([MINE], ["rec-theirs"])
+    assert list(files.values()) == [b"content"]
     assert sources_read_of_state(world.state) == {"recordIds": [MINE], "complete": True, "asAgent": True}
 
 
