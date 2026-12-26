@@ -176,7 +176,7 @@ class TestWhoCanRead:
 
         assert url == f"https://app.example/api/v1/knowledgeBase/stream/record/{entry['recordId']}"
 
-    async def test_owner_on_cloud_storage_gets_a_signed_url_once_there_are_two_versions(self) -> None:
+    async def test_a_file_with_two_versions_opens_through_the_signed_in_link_on_cloud_storage_too(self) -> None:
         graph, blob, registry = _setup(signs_urls=True)
         entry = await _export(graph, blob)
         owner = Actor(org_id=ORG, user_id=OWNER)
@@ -184,7 +184,7 @@ class TestWhoCanRead:
 
         url = await registry.get_download_url(actor=owner, artifact_id=entry["recordId"])
 
-        assert url.startswith(f"https://blob.example/download/{entry['documentId']}")
+        assert url == f"https://app.example/api/v1/knowledgeBase/stream/record/{entry['recordId']}"
 
     async def test_colleague_in_the_same_org_cannot_read_it(self) -> None:
         graph, blob, registry = _setup(signs_urls=True)

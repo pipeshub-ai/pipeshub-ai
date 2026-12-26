@@ -36,7 +36,7 @@ function dashboard(item: { form: string; json: string }): Record<string, unknown
 
 const request = JSON.parse(readFileSync(0, 'utf8')) as {
   op: 'parse' | 'canonical' | 'dashboard';
-  items: Array<{ schema: string; json: string } | string>;
+  items: Array<{ schema: string; json: string } | { form: string; json: string } | string>;
 };
 
 const results: Result[] = request.items.map((item) => {
