@@ -1,0 +1,104 @@
+import { expect } from 'chai';
+import { sourcesGivenAsRead } from '../../../src/modules/agent-harness/domain/admission';
+import { HistoryMovedError } from '../../../src/modules/agent-harness/domain/errors';
+import {
+  joinSourcesGiven,
+  MAX_READ_GIVEN,
+  MAX_SOURCES_GIVEN,
+  parseSourcesGiven,
+  sourcesGivenToOthers,
+  withPicksClosed,
+  withSourcesLeft,
+} from '../../../src/modules/agent-harness/domain/sources-given';
+
+/** What an answer keeps of the sources of the earlier answers its run was given: all of them, or none and unknown. */
+
+const ids = (count: number, prefix = 'rec') => Array.from({ length: count }, (_, i) => `${prefix}-${i}`);
+
+describe('the sources of the earlier answers an answer was given', () => {
+  it('joins them once each; nothing given is an empty list, complete', () => {
+    expect(joinSourcesGiven([])).to.deep.equal({ recordIds: [], complete: true });
+    expect(
+      joinSourcesGiven([
+        { recordIds: ['b', 'a'], read: ['c', 'a'], complete: true },
+        undefined,
+        { recordIds: ['a'], urls: ['https://a.test'], picked: ['kb'], complete: true },
+      ]),
+    ).to.deep.equal({ recordIds: ['a', 'b'], urls: ['https://a.test'], picked: ['kb'], read: ['c'], complete: true });
+  });
+
+  it('one that is incomplete leaves the whole incomplete', () => {
+    expect(joinSourcesGiven([{ recordIds: ['a'], complete: true }, { recordIds: [], complete: false }]).complete).to.equal(false);
+  });
+
+  it('past the cap none is kept, and that is said; unknown to everyone else, and to all where something unnamed is among them', () => {
+    expect(joinSourcesGiven([{ recordIds: ids(MAX_SOURCES_GIVEN), complete: true }]).complete).to.equal(true);
+    expect(joinSourcesGiven([{ recordIds: ids(MAX_SOURCES_GIVEN + 1), complete: true }])).to.deep.equal({
+      recordIds: [],
+      readCut: true,
+      tooMany: true,
+      complete: false,
+    });
+    const over = joinSourcesGiven([{ recordIds: ids(MAX_SOURCES_GIVEN + 1), complete: true }]);
+    // The next answer keeps saying so, beside what it can still name.
+    expect(joinSourcesGiven([over, { recordIds: ['a'], complete: true }])).to.deep.equal({ recordIds: ['a'], readCut: true, tooMany: true, complete: false });
+    expect(parseSourcesGiven(JSON.parse(JSON.stringify(over)))).to.deep.equal(over);
+    expect(sourcesGivenToOthers(over)).to.deep.equal({ recordIds: [], complete: false });
+    for (const parts of [
+      [over, { recordIds: [], complete: false }],
+      [{ recordIds: ids(MAX_SOURCES_GIVEN + 1), complete: false }],
+    ])
+      expect(joinSourcesGiven(parts)).to.not.have.property('tooMany');
+  });
+
+  it('too many that count for others only: unknown to others, still known to the asker', () => {
+    const cut = joinSourcesGiven([{ recordIds: ['a'], read: ids(MAX_READ_GIVEN + 1, 'read'), complete: true }]);
+    expect(cut).to.deep.equal({ recordIds: ['a'], readCut: true, complete: true });
+    expect(sourcesGivenToOthers(cut)).to.deep.include({ recordIds: ['a'], complete: false });
+  });
+
+  it('an answer written after they were found is not given unchecked; the ones before it change nothing', () => {
+    const sourcesGiven = { recordIds: ['a'], read: ['b'], complete: true };
+    const read = [{ seq: 1 }, { seq: 2 }];
+    const by = (over: Record<string, unknown>) => sourcesGivenAsRead({ sourcesGiven, sourcesGivenThrough: 2, ...over }, read);
+    expect(by({})).to.equal(sourcesGiven);
+    expect(() => by({ sourcesGivenThrough: 1 })).to.throw(HistoryMovedError);
+    expect(() => by({ sourcesGivenThrough: 0 })).to.throw(HistoryMovedError);
+    // The pinned turns are what its run gets; a command from before the check said how far it read is left as it is.
+    expect(by({ pinnedHistory: [], sourcesGivenThrough: 0 })).to.equal(sourcesGiven);
+    expect(by({ sourcesGivenThrough: undefined })).to.equal(sourcesGiven);
+  });
+
+  it('a copy for someone else is judged by all of it', () => {
+    expect(sourcesGivenToOthers({ recordIds: ['a'], read: ['b'], complete: true })).to.deep.equal({ recordIds: ['a', 'b'], complete: true });
+    expect(sourcesGivenToOthers(undefined)).to.equal(undefined);
+  });
+
+  it('a picked source closed to the asker as they asked: kept apart, and one like any other for everyone else', () => {
+    const given = withPicksClosed({ recordIds: ['a'], complete: true }, ['kb', 'kb-2'], ['kb']);
+    expect(given).to.deep.equal({ recordIds: ['a'], unopened: ['kb'], complete: true });
+    expect(parseSourcesGiven(JSON.parse(JSON.stringify(given)))).to.deep.equal(given);
+    expect(sourcesGivenToOthers(given)).to.deep.equal({ recordIds: ['a'], picked: ['kb'], complete: true });
+    // Open to one of the turns: it counts.
+    expect(joinSourcesGiven([given, { recordIds: [], picked: ['kb'], complete: true }])).to.deep.equal({ recordIds: ['a'], picked: ['kb'], complete: true });
+    // Asked for again, and open by now: the mark of the earlier turn is not this one's.
+    expect(withPicksClosed(given, ['kb'], [])).to.deep.equal({ recordIds: ['a'], complete: true });
+    expect(joinSourcesGiven([{ recordIds: [], unopened: ids(MAX_SOURCES_GIVEN + 1), complete: true }]).tooMany).to.equal(true);
+    expect(parseSourcesGiven({ recordIds: [], unopened: [1], complete: true })?.complete).to.equal(false);
+  });
+
+  it('says one of them was reached by a memory, also joined, left by a regenerate, kept for others or read back', () => {
+    const told = { recordIds: ['a'], memories: true as const, complete: true };
+    const none = { recordIds: ['b'], complete: true };
+    for (const given of [joinSourcesGiven([none, told]), withSourcesLeft(none, told), sourcesGivenToOthers(told), parseSourcesGiven(told)])
+      expect(given?.memories).to.equal(true);
+    expect(joinSourcesGiven([none])).to.not.have.property('memories');
+  });
+
+  it('none stored is not known, an empty list is; a malformed one is incomplete', () => {
+    for (const none of [undefined, null]) expect(parseSourcesGiven(none)).to.equal(undefined);
+    expect(parseSourcesGiven({ recordIds: [], complete: true })).to.deep.equal({ recordIds: [], complete: true });
+    for (const bad of [{}, 'x', { recordIds: [1], complete: true }, { recordIds: [''], complete: true }])
+      expect(parseSourcesGiven(bad)?.complete, JSON.stringify(bad)).to.equal(false);
+  });
+});
