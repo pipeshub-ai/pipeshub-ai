@@ -292,7 +292,7 @@ async def test_a_restore_that_names_no_collections_gives_back_what_was_recorded(
     g, kv = _with_heir(), FakeKv({})
     await _hand_over(g, kv)
     assert await give_back_handover(g, kv, ORG, "u1", "uk") == 3
-    assert handover_key(ORG, "u1") not in kv.keys
+    assert kv.keys[handover_key(ORG, "u1")] == {}
 
 
 async def test_a_record_that_is_deleted_while_items_are_given_back_is_not_written_again() -> None:
@@ -310,12 +310,12 @@ async def test_a_record_that_is_deleted_while_items_are_given_back_is_not_writte
     assert handover_key(ORG, "u1") not in kv.keys
 
 
-async def test_what_a_removal_records_while_items_are_given_back_comes_back_with_the_next_restore() -> None:
+@pytest.mark.parametrize("named", [{"projectCollections": ["owned"]}, {}], ids=["collections-named", "collections-not-named"])
+async def test_what_a_removal_records_while_items_are_given_back_comes_back_with_the_next_restore(named: dict) -> None:
     """Only that: an item given back is not given a second time, and what it held of the heir's role is not kept."""
     g, kv = _with_heir(), FakeKv({})
     key = handover_key(ORG, "u1")
-    await end_project_file_access(g, kv, ORG, "u1", keep=["owned"], restore=True)
-    kv.keys[key] = {**kv.keys[key], "heirUserId": "heir", "heirKey": "hk", "items": [
+    kv.keys[key] = {**named, "heirUserId": "heir", "heirKey": "hk", "items": [
         {"c": "apps", "id": "owned", "at": 5, "name": "owned", "set": {"createdBy": "u1"}, "heirRole": "READER"},
     ]}
     g.docs["apps"]["owned"]["createdBy"] = g.docs["apps"]["shared"]["createdBy"] = "heir"
@@ -335,8 +335,28 @@ async def test_what_a_removal_records_while_items_are_given_back_comes_back_with
 
     assert await give_back_handover(g, kv, ORG, "u1", "uk") == 1
     assert g.docs["apps"]["shared"]["createdBy"] == "u1"
-    assert kv.keys[key] == {"projectCollections": ["owned"]}
+    assert kv.keys[key] == named
     assert await give_back_handover(g, kv, ORG, "u1", "uk") == 0
+
+
+async def test_a_share_the_heir_lost_since_an_item_was_given_back_does_not_return() -> None:
+    """The give-back stopped before its last write, so the record still names the role the heir had at the first removal."""
+    g, kv = _with_heir(), FakeKv({})
+    key = handover_key(ORG, "u1")
+    g.link("permission", "users", "hk", "apps", "owned", role="READER")
+    await _hand_over(g, kv)
+    recorded = kv.keys[key]
+    assert {i["id"]: i.get("heirRole") for i in recorded["items"]}["owned"] == "READER"
+    await give_back_handover(g, kv, ORG, "u1", "uk")
+    assert g.edge("permission", "users", "hk", "apps", "owned")["role"] == "READER"
+    kv.keys[key] = recorded
+
+    del g.edges["permission", "users", "hk", "apps", "owned"]
+    await _hand_over(g, kv)
+    assert {i["id"]: i.get("heirRole") for i in kv.keys[key]["items"]}["owned"] is None
+    await give_back_handover(g, kv, ORG, "u1", "uk")
+    assert g.docs["apps"]["owned"]["createdBy"] == "u1"
+    assert g.edge("permission", "users", "hk", "apps", "owned") is None
 
 
 class TestTheRoute:

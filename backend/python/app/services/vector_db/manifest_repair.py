@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, TextIO
 
 from app.config.constants.service import config_node_constants
 from app.services.vector_db.collection_manifest import MANIFEST_CONFIG_KEY
+from app.services.vector_db.collection_registry import lost_label
 from app.services.vector_db.embed_probe import Verdict
 from app.services.vector_db.embedder_fingerprint import same_embedder
 from app.utils.logging_fields import log_event
@@ -116,10 +117,16 @@ async def repair(
     """Show every source for each collection whose entry names no model; with ``model``, write it when allowed."""
     store = registry.manifest_store
     managed = await store.list(fresh=True, raise_if_unreadable=True)
-    targets = [e for e in managed if not e.embedding_model and collection in (None, e.name)]
+    targets = [e for e in managed if lost_label(e) and collection in (None, e.name)]
     if collection is not None and not targets:
         named = next((e for e in managed if e.name == collection), None)
-        out.write(f"{collection}: " + (f"names {named.embedding_model}; nothing to restore\n" if named else "no entry\n"))
+        if named is None:
+            said = "no entry"
+        elif named.embedding_model:
+            said = f"names {named.embedding_model}; nothing to restore"
+        else:
+            said = f"a {named.collection_type} collection, whose model is not kept in its entry; nothing to restore"
+        out.write(f"{collection}: {said}\n")
         return EXIT_REFUSED if model else 0
     if not targets:
         out.write("No collection entry is missing its embedding model.\n")
