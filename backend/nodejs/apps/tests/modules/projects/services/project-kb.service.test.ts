@@ -2078,6 +2078,15 @@ describe('ProjectKnowledgeBaseService', () => {
         expect(grants.get('t')).to.equal('WRITER');
       });
 
+      for (const gives of ['all', 'members', 'nothing'] as const)
+        it(`is asked for once and holds up no save when the team itself is not found (${gives})`, async () => {
+          exec
+            .withArgs(permissionsUrl(KB), HttpMethod.POST, sinon.match.object, sinon.match({ teamIds: ['t'] }))
+            .resolves(respond(404, { detail: 'One or more of the selected teams no longer exists' }));
+          await sync(gives);
+          expect(sent()).to.have.length(1);
+        });
+
       it('is not raised when a save makes it a viewer before the look', async () => {
         const seen = stored;
         stored = project(team('t', 'viewer'));

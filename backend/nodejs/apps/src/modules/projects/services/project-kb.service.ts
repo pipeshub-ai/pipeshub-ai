@@ -496,8 +496,8 @@ export class ProjectKnowledgeBaseService {
     const given = new Map<string, KbRole>();
     // Whose access this call closed or lowered.
     const reduced = new Set<string>();
-    // Asked for once: a deleted team is never listed. Any other the list lacks again lost its grant since, and gets it
-    // while the project, read before and after, still names it.
+    // Asked for once, also when its old grant is still listed. Any other the list lacks again lost its grant since, and
+    // gets it while the project, read before and after, still names it.
     const deletedTeams = new Set<string>();
     // Given by this call, taken back when it can't finish. `raised` had access before.
     const added = {
@@ -572,17 +572,18 @@ export class ProjectKnowledgeBaseService {
               (level === null && given.get(id) !== 'READER'))
           );
         });
-        const openTeams = [...teams].filter(([id, level]) =>
-          has.teams.has(id)
-            ? level === 'WRITER' &&
-              (has.teams.get(id) === 'READER' ||
-                (has.teams.get(id) === null &&
-                  gives !== 'nothing' &&
-                  given.get(id) !== level))
-            : (gives === 'all' ||
+        const openTeams = [...teams].filter(
+          ([id, level]) =>
+            !deletedTeams.has(id) &&
+            (has.teams.has(id)
+              ? level === 'WRITER' &&
+                (has.teams.get(id) === 'READER' ||
+                  (has.teams.get(id) === null &&
+                    gives !== 'nothing' &&
+                    given.get(id) !== level))
+              : gives === 'all' ||
                 reduced.has(id) ||
-                (gives === 'members' && id !== allOrgTeamId(stored.orgId))) &&
-              !deletedTeams.has(id),
+                (gives === 'members' && id !== allOrgTeamId(stored.orgId))),
         );
         if (
           [
