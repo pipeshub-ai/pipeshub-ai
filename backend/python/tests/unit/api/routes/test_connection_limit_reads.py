@@ -5,7 +5,7 @@ It reuses the helpers of ``test_data_explorer_routes.py`` and the fixture of ``t
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import httpx
@@ -32,6 +32,9 @@ from tests.unit.api.routes.test_local_repos import (
     world,  # noqa: F401 - the fixture
 )
 from tests.unit.modules.data_explorer.fakes import world as graph_world
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 LIMIT = {"apps": ["another-app"], "recordGroups": [], "records": []}
 
@@ -220,7 +223,7 @@ def _after_the_check(monkeypatch: pytest.MonkeyPatch, then: Callable[[], None]) 
     """Run ``then`` once the first check of the call has answered."""
     check, pending = local_repos._outside_limit, [then]
 
-    async def checked(repo, visible):
+    async def checked(repo: store.Repo, visible: frozenset[str] | None) -> bool:
         outside = await check(repo, visible)
         if pending:
             pending.pop()()
@@ -308,7 +311,7 @@ async def test_a_limited_push_reaches_only_the_repository_it_checked(repo_c1, mo
     ):
         check = local_repos._outside_limit
 
-        async def checked(repo, visible):
+        async def checked(repo: store.Repo, visible: frozenset[str] | None) -> bool:
             outside = await check(repo, visible)
             if visible is not None and not again:
                 again.append(asyncio.create_task(register_again(owner)))
