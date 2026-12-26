@@ -4707,8 +4707,8 @@ components:
           type: object
           required: [number, url, state]
           description: >-
-            The pull request the conversation's engine opened, as its run journaled `open_pull_request`'s result
-            (the latest of the conversation's last 20 finished engine tasks). `state` is the one GitHub answered
+            The pull request the conversation's engine opened for the caller, as their run journaled
+            `open_pull_request`'s result (the latest among the conversation's last 20 finished engine tasks). `state` is the one GitHub answered
             when it was opened. Absent until one was opened.
           properties:
             number: { type: integer, example: 7 }
@@ -16573,7 +16573,6 @@ components:
         the text the model wrote between its steps.
       required:
         - redacted
-        - reason
       properties:
         redacted:
           type: boolean
@@ -16586,7 +16585,8 @@ components:
             `no_access`: the source is not the viewer's to read (shared chats and
             searches). `no_longer_accessible`: the viewer's own saved search holds
             a hit on a record they can no longer read. `access_check_unavailable`:
-            access could not be confirmed; try again.
+            access could not be confirmed; try again. Left out of a source stored
+            that way: a copied question's.
         name:
           type: string
           description: A neutral label (`Restricted source`).
@@ -62089,7 +62089,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The question already has the most branches allowed (a concurrent duplicate request).
+          description: |
+            The question already has the most branches allowed (a concurrent duplicate
+            request), or more than 5,000 messages come before it: too long to copy.
           content:
             application/json:
               schema:
@@ -62375,6 +62377,17 @@ paths:
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
             Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            None of the sources the question was asked with is open to the caller
+            (`HTTP_UNPROCESSABLE_ENTITY`). A question of someone else, or one with a source
+            that is closed to the caller, searches at most the sources stored with it; the
+            caller's own question with all its sources open takes the `filters` of the
+            request. On a stream that has begun, an error frame with the same text.
           content:
             application/json:
               schema:
@@ -68784,6 +68797,17 @@ paths:
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
             Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            None of the sources the question was asked with is open to the caller
+            (`HTTP_UNPROCESSABLE_ENTITY`). A question of someone else, or one with a source
+            that is closed to the caller, searches at most the sources stored with it; the
+            caller's own question with all its sources open takes the `filters` of the
+            request. On a stream that has begun, an error frame with the same text.
           content:
             application/json:
               schema:
