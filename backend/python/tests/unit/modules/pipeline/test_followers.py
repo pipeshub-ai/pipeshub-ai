@@ -8,7 +8,11 @@ import pytest
 from app.config.constants.arangodb import ProgressStatus
 from app.models.blocks import SemanticMetadata
 from app.modules.pipeline.coordinator import FollowerRedrive
-from app.modules.pipeline.followers import RevisionState, SettleResult
+from app.modules.pipeline.followers import (
+    SWEEP_FAILURES_IN_A_ROW,
+    RevisionState,
+    SettleResult,
+)
 from app.modules.pipeline.stages.classify import (
     RESOLUTION_SNAPSHOT_KEY,
     classification_output,
@@ -259,6 +263,71 @@ async def test_a_revision_whose_visit_fails_keeps_no_other_from_its_turn(
     with pytest.raises(RuntimeError, match="classify"):
         await world.sweep.run_org("org-1")
     assert asked == [("rev-bad", "classify"), ("rev-good", "classify"), ("rev-bad", "entities"), ("rev-good", "entities")]
-    # The caller logs the failure that is raised; the later one has its own line, without its text.
-    [line] = [r for r in caplog.records if r.getMessage().startswith("followers.visit_failed")]
-    assert (getattr(line, "virtual_record_id", None), getattr(line, "stage", None)) == ("vr-1", "entities")
+    # Each has its own line, the raised one too.
+    lines = [r for r in caplog.records if r.getMessage().startswith("followers.visit_failed")]
+    assert [(getattr(r, "virtual_record_id", None), getattr(r, "stage", None)) for r in lines] == [("vr-1", "classify"), ("vr-1", "entities")]
+
+
+def _failing_world(revs: list[str], *, bad: str) -> tuple[World, list[str]]:
+    """One due copy per revision, in this order; a redrive of a revision that starts with ``bad`` raises."""
+    world = World(copies=0)
+    for index, rev in enumerate(revs):
+        world.add_copy(f"copy-{index}", rev=rev)
+    world.clock.now_ms = max(int(r["classifyOwedDueAt"]) for r in world.graph.rows.values())
+    asked: list[str] = []
+
+    async def redrive(vrid: str, rev: str, stage: str, representative: object) -> FollowerRedrive:
+        asked.append(rev)
+        if rev.startswith(bad):
+            raise RuntimeError(rev)
+        return FollowerRedrive.CLAIMED
+
+    world.redriver.redrive_for_followers = redrive  # type: ignore[method-assign]
+    return world, asked
+
+
+@pytest.mark.asyncio
+async def test_a_copy_behind_a_page_of_failing_ones_is_visited_by_the_next_pass() -> None:
+    world, asked = _failing_world(["bad-1", "bad-2", "good"], bad="bad")
+    world.sweep._page = 2
+    now = world.clock.now_ms
+    with pytest.raises(RuntimeError, match="bad-1"):
+        await world.sweep.run_org("org-1")
+    assert asked == ["bad-1", "bad-2"]
+    assert all(_row(world, copy)["classifyOwedDueAt"] > now for copy in ("copy-0", "copy-1"))
+
+    assert await world.sweep.run_org("org-1") == 1
+    assert asked == ["bad-1", "bad-2", "good"]
+    # The failed ones still owe, and have their turn again at their new time.
+    assert world.owed() == ["copy-0", "copy-1", "copy-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_visit_whose_copies_cannot_be_deferred_ends_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    world, asked = _failing_world(["bad", "good"], bad="bad")
+    due_time = world.graph.set_owed_due_time
+
+    async def refuse(record_id: str, *args: object, **kwargs: object) -> bool:
+        if record_id == "copy-0":
+            raise ConnectionError("store down")
+        return await due_time(record_id, *args, **kwargs)
+
+    world.graph.set_owed_due_time = refuse  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="bad"):
+        await world.sweep.run_org("org-1")
+    assert asked == ["bad", "good"]
+    assert [r.getMessage().split()[0] for r in caplog.records if "_failed" in r.getMessage()] == ["followers.visit_failed", "followers.defer_failed"]
+
+
+@pytest.mark.asyncio
+async def test_failures_in_a_row_end_the_pass_and_a_visit_between_them_does_not_count() -> None:
+    world, asked = _failing_world([f"bad-{n}" for n in range(SWEEP_FAILURES_IN_A_ROW + 3)], bad="bad")
+    with pytest.raises(RuntimeError, match="bad-0"):
+        await world.sweep.run_org("org-1")
+    assert len(asked) == SWEEP_FAILURES_IN_A_ROW
+
+    half = [f"bad-{n}" for n in range(SWEEP_FAILURES_IN_A_ROW - 1)]
+    world, asked = _failing_world([*half, "good", *(f"{rev}-again" for rev in half)], bad="bad")
+    with pytest.raises(RuntimeError, match="bad-0"):
+        await world.sweep.run_org("org-1")
+    assert len(asked) == 2 * len(half) + 1

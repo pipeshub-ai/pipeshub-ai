@@ -83,6 +83,8 @@ FOLLOWER_STAGES: tuple[str, ...] = ("classify", "entities")
 FOLLOWER_PAGE = 64
 #: Copies one sweep pass reads per stage.
 SWEEP_PAGE = 500
+#: Failed visits in a row that end an org's sweep pass: the stores are down then, and every further visit would wait for its timeouts too.
+SWEEP_FAILURES_IN_A_ROW = 5
 
 #: Why a copy of a revision with no source was finalised without its enrichment.
 NO_ENRICHMENT_SOURCE = "no_enrichment_source"
@@ -976,8 +978,9 @@ class FollowerSweep:
 
     async def run_org(self, org_id: str) -> int:
         """One pass for one org (the caller binds it): at most one page of due copies per stage. Returns visits.
-        A revision whose visit fails keeps none of the others from theirs; the first failure is raised at the end."""
-        visits = 0
+        A revision whose visit fails keeps none of the others from theirs: it is logged, its copies get a later due time (they would
+        fill the next pass's page again) and the first failure is raised at the end, or after ``SWEEP_FAILURES_IN_A_ROW``."""
+        visits = failed_in_a_row = 0
         failure: Exception | None = None
         now = self._clock_ms()
         for stage in FOLLOWER_STAGES:
@@ -989,15 +992,26 @@ class FollowerSweep:
                 visits += len(members)
                 try:
                     await self._visit_group(org_id, stage, vrid, rev, members)
+                    failed_in_a_row = 0
                 except Exception as exc:
-                    if failure is None:
-                        failure = exc
-                        continue
-                    # The caller logs only the one that is raised.
                     log_failure(self._logger, "followers.visit_failed", exc, include_error_text=False, virtual_record_id=vrid, stage=stage)
+                    failure = failure or exc
+                    await self._defer_failed(stage, vrid, members)
+                    failed_in_a_row += 1
+                    if failed_in_a_row >= SWEEP_FAILURES_IN_A_ROW:
+                        raise failure from None
         if failure is not None:
             raise failure
         return visits
+
+    async def _defer_failed(self, stage: str, vrid: str, members: list[Mapping[str, Any]]) -> None:
+        """A later due time for the copies of a failed visit, fenced on the one this pass read: a copy the visit had already
+        settled or handed on keeps what it got. Never raises: a copy it cannot write stays due."""
+        try:
+            for row in members:
+                _ = await self._enrichment.retry_later(row, stage, SettleResult.SKIPPED_NOOP, fence_due=True)
+        except Exception as exc:
+            log_failure(self._logger, "followers.defer_failed", exc, include_error_text=False, virtual_record_id=vrid, stage=stage)
 
     async def settle_copy(self, copy_id: str, stage: str) -> SettleResult | None:
         """The attach path's inline settle of its own copy, right after its COMPLETED write. A stage still in flight, or a
