@@ -143,9 +143,11 @@ async def probe_collection(
     dimension = len(fresh[0]) if fresh else None
     if any(len(new) != len(p.dense_vector) for new, p in zip(fresh, points)):
         return ProbeResult(Verdict.FAIL, len(points), reason="dimension_differs", dimension=dimension, embed_keys=keys, **base)
-    cosines = [_cosine(new, p.dense_vector) for new, p in zip(fresh, points)]
-    if not all(math.isfinite(c) for c in cosines):
-        # A NaN or infinite component makes that cosine NaN, which min() and the median pass over: not a measure.
+    # A NaN or infinite component is no measure: its cosine is NaN (which min() and the median pass over), or the sum
+    # of opposite infinities raises. Checked on the components first, and on the cosines for an overflow.
+    finite = all(math.isfinite(x) for new in fresh for x in new)
+    cosines = [_cosine(new, p.dense_vector) for new, p in zip(fresh, points)] if finite else []
+    if not finite or not all(math.isfinite(c) for c in cosines):
         return ProbeResult(Verdict.INCONCLUSIVE, len(points), reason="embedding_not_finite", dimension=dimension,
                            embed_keys=keys, **base)
     verdict, median, p5 = verdict_of(cosines)
@@ -166,11 +168,13 @@ async def _draw(
         scan_filter = await vector_db.filter_collection(must={"orgId": org})
         offset = None
         while True:
-            if (max_scan is not None and scan.seen >= max_scan) or (deadline is not None and clock() >= deadline):
+            if deadline is not None and clock() >= deadline:
                 scan.capped = True
                 break
-            # Never past the point bound; a scan that ends on its last page has read everything and is not capped.
-            size = _PAGE if max_scan is None else min(_PAGE, max_scan - scan.seen)
+            # At the point bound one more point is asked for, not counted: a store can answer a full last page with a
+            # cursor (OpenSearch does for every full page), so only an empty answer shows the scan has read everything.
+            at_bound = max_scan is not None and scan.seen >= max_scan
+            size = 1 if at_bound else (_PAGE if max_scan is None else min(_PAGE, max_scan - scan.seen))
             # Bounded in flight too: a page still being read at the deadline is not waited for (Redis runs it untimed).
             bound = asyncio.timeout_at(deadline)
             try:
@@ -180,6 +184,9 @@ async def _draw(
                 if not bound.expired():
                     raise  # the store's own timeout, not the scan's bound
                 scan.capped = True
+                break
+            if at_bound:
+                scan.capped = bool(page.points)
                 break
             for point in page.points:
                 scan.seen += 1

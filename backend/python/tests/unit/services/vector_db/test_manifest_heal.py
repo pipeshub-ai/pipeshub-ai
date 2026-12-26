@@ -29,7 +29,7 @@ from app.services.vector_db.embedder_fingerprint import (
 )
 from app.services.vector_db.errors import VectorsNotFetchable
 from app.services.vector_db.manifest_repair import Configured, repair
-from app.services.vector_db.models import CollectionConfig, VectorPoint
+from app.services.vector_db.models import CollectionConfig, ScrollResult, VectorPoint
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import QueryContext, RecordContext
 from app.utils import user_errors
@@ -39,6 +39,7 @@ from tests.support.log_capture import assert_not_logged, failure_line, logged_li
 from tests.unit.services.vector_db.test_collection_registry import _make_config_service
 
 ORG = "org-1"
+_PAST_THE_END = "\uffff"  # a cursor past every point id
 M3 = "BAAI/bge-m3"
 LARGE = "BAAI/bge-large-en-v1.5"
 DIM = 64
@@ -224,6 +225,40 @@ class TestProbe:
         vdb = await _store([_point(i, M3) for i in range(1_000)])
         result = await probe_collection(vdb, "records", _Embedder(M3), org_ids=[ORG], multimodal=False, max_scan=1_000)
         assert not result.scan_capped and result.scanned == 1_000 and result.verdict is Verdict.PASS
+
+    async def test_opposite_infinities_in_a_fresh_vector_are_inconclusive_not_an_error(self) -> None:
+        # Several infinite components against stored components of both signs: their products are +inf and -inf.
+        vdb = await _store([_point(i, M3) for i in range(40)])
+        embedder = _Embedder(M3)
+        answer = embedder.aembed_documents
+
+        async def infinities(texts):  # noqa: ANN202
+            vectors = await answer(texts)
+            vectors[0] = [math.inf] * len(vectors[0])
+            return vectors
+
+        embedder.aembed_documents = infinities
+        result = await probe_collection(vdb, "records", embedder, org_ids=[ORG], multimodal=False)
+        assert result.verdict is Verdict.INCONCLUSIVE and result.reason == "embedding_not_finite"
+
+    @pytest.mark.parametrize(("points", "capped"), [(1_000, False), (1_001, True)], ids=["exactly the bound", "one more"])
+    async def test_a_cursor_after_a_full_last_page_is_not_taken_for_more_points(self, points, capped) -> None:
+        # OpenSearch answers every full page with a cursor (opensearch.py, _scroll_page_with_vectors and scroll), the last
+        # one included: a page that ends exactly at the bound does not say whether more points follow.
+        vdb = await _store([_point(i, M3) for i in range(points)])
+        scroll = vdb.scroll
+
+        async def cursor_on_every_full_page(collection, scroll_filter, limit, offset=None, with_payload=None):  # noqa: ANN202
+            if offset == _PAST_THE_END:
+                return ScrollResult(points=[], next_offset=None)
+            page = await scroll(collection, scroll_filter, limit, offset, with_payload=with_payload)
+            if len(page.points) == limit and page.next_offset is None:
+                page.next_offset = _PAST_THE_END
+            return page
+
+        vdb.scroll = cursor_on_every_full_page
+        result = await probe_collection(vdb, "records", _Embedder(M3), org_ids=[ORG], multimodal=False, max_scan=1_000)
+        assert result.scan_capped is capped and result.scanned == 1_000
 
     async def test_a_bounded_scan_says_so(self) -> None:
         vdb = await _store([_point(i, M3) for i in range(2_500)])
