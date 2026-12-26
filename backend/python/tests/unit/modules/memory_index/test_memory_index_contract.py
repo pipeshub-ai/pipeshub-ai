@@ -116,3 +116,46 @@ async def test_v14_a_period_the_store_cannot_filter_by_yet_is_answered_from_the_
     assert sorted(f.hit.part_id for f in answer.items if not f.outside_period) == ["item-7", "item-8"]
     assert [f.outside_period for f in answer.items] == [False, False, True]
     assert (empty.outcome.value, empty.reasons, empty.items) == ("incomplete", ("index_rebuilding",), ())
+
+
+class _LexicalLegFails(InMemoryVectorDBService):
+    """A store whose lexical leg (a request without a dense query) fails with ``error``."""
+
+    def __init__(self, error: BaseException) -> None:
+        super().__init__()
+        self.error = error
+
+    async def query_nearest_points(self, collection_name, requests):  # noqa: ANN202
+        if any(r.dense_query is None for r in requests):
+            raise self.error
+        return await super().query_nearest_points(collection_name, requests)
+
+
+async def test_b1_a_lexical_leg_out_of_time_keeps_the_dense_hits_and_names_the_missing_leg() -> None:
+    from app.core.org_context import for_org
+    from app.modules.memory_index.search import MemorySearch, SearchOutcome
+    from tests.support.memory_index_contract import PERSON, World, logger
+
+    service = _LexicalLegFails(TimeoutError("lexical leg out of time"))
+    world = World(service, "in-memory")
+    world.authority.put(world.org, world.item(PERSON, 1))
+    await world.run(world.projector().catch_up(world.org, PERSON))
+    with for_org(world.org, job="test"):
+        answer = await MemorySearch(world.index, world.embedder, logger).search(
+            world.org, PERSON, "line 1 v1", authority_seq=world.authority.head(world.org, PERSON))
+    assert (answer.outcome, answer.reasons) == (SearchOutcome.RESULTS, ("lexical_unavailable",))
+    assert [f.hit.part_id for f in answer.items] == ["item-1"]
+
+
+async def test_b1_a_lexical_leg_that_lost_the_store_fails_the_search() -> None:
+    from app.core.org_context import for_org
+    from app.modules.memory_index.search import MemorySearch
+    from tests.support.memory_index_contract import PERSON, World, logger
+
+    service = _LexicalLegFails(ConnectionError("store gone"))
+    world = World(service, "in-memory")
+    world.authority.put(world.org, world.item(PERSON, 1))
+    await world.run(world.projector().catch_up(world.org, PERSON))
+    with for_org(world.org, job="test"), pytest.raises(ConnectionError):
+        await MemorySearch(world.index, world.embedder, logger).search(
+            world.org, PERSON, "line 1 v1", authority_seq=world.authority.head(world.org, PERSON))
