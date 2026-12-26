@@ -303,7 +303,8 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
         add(question(asked))
         add({ ...answer(said), earlierResults: true, sourcesRead: NONE, ...(!first.old && { sourcesGiven }) })
       }
-      return first.copied ? rows.map((row) => ({ ...row, copied: true })) : rows
+      // The copy step writes the word of a memory (`withMemoryWord`).
+      return first.copied ? rows.map((row) => ({ ...row, copied: true, ...(row.sourcesRead && { sourcesRead: { memories: false, ...row.sourcesRead } }) })) : rows
     }
     const contents = async (reader: string) => answersOf(await readAs(reader)).map((m) => (m.answerHidden ? 'hidden' : m.content))
     const ALL = ['Launches go out on Tuesdays [1].', `It also found ${FIRST_SECRET}.`, 'That is all.']
