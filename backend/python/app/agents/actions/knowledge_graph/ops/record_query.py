@@ -73,8 +73,11 @@ from app.modules.retrieval.record_query.engine import (
     NO_PERSON_ID,
     SELF_ID,
     QueryNotRunnable,
+    is_archived,
+    leaves_out_archived,
     row_view,
     run_record_query,
+    split_archived,
     without_people,
 )
 from app.modules.retrieval.record_query.evaluate import (
@@ -108,6 +111,8 @@ from app.modules.retrieval.record_query.policy import (
     ROLE_NOT_WRITTEN,
     STOPPED_BEFORE_ANY_MSG,
     TOP_GROUPS_CAPPED,
+    WORDS_ONLY_RANKING,
+    archived_not_listed,
 )
 from app.modules.retrieval.record_query.recall import (
     MAX_POSSIBLE_SHOWN,
@@ -118,6 +123,7 @@ from app.modules.retrieval.record_query.recall import (
 )
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
 from app.modules.retrieval.record_query.text_step import (
+    TEXT_EMBED_WAIT_SECONDS,
     Hits,
     Match,
     RankedWithin,
@@ -144,7 +150,7 @@ from app.utils.record_access import knowledge_user_id_of
 from harness_core.deadline import extra_s
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
     from app.modules.agents.qna.chat_state import ChatState
     from app.modules.retrieval.entity_permissions import EntityAccessContext
@@ -207,6 +213,16 @@ RANKED_IN_TOP_PASSAGES = (
 )
 RANKED_IN_SCOPE = (
     'No filter: ranked by relevance to "{about}" among the records you can open; this is not a count. To count, name a '
+    "condition (source, type, project, date)."
+)
+# The same three for a ranking by the question's words alone (``WORDS_ONLY``): never called relevance.
+WORDS_IN_FILTER = 'Ranked by the words of "{about}" among every match (an order, not a count):'
+WORDS_IN_TOP_PASSAGES = (
+    'Ranked among the passages that best match the words of "{about}" that you can read, matches only (an order over part of '
+    "the matches, not a count; a narrower filter ranks every match):"
+)
+WORDS_IN_SCOPE = (
+    'No filter: ranked by the words of "{about}" among the records you can open; this is not a count. To count, name a '
     "condition (source, type, project, date)."
 )
 NARROW_TO_RANK = (
@@ -542,17 +558,23 @@ class _TextSearcher:
     async def count_points(self, virtual_record_ids: list[str]) -> int:
         return await self.retrieval.count_record_points(self.org_id, self.user_id, virtual_record_ids)
 
-    async def hybrid(self, query: str, virtual_record_ids: list[str] | None, *, exact: bool, limit: int) -> Hits:
+    async def hybrid(
+        self, query: str, virtual_record_ids: list[str] | None, *, exact: bool, limit: int,
+        dense_by: float | None = None,
+    ) -> Hits:
         turn: dict[str, Any] = {} if virtual_record_ids is not None else {
             "time_range": self.time_range, "people_self_user_id": self.self_user_id,
         }
         groups = {**self.groups, **(self.people if virtual_record_ids is None else {})}
         found = await self.retrieval.search_with_filters(
             queries=[query], org_id=self.org_id, user_id=self.user_id, limit=limit, filter_groups=groups,
-            virtual_record_ids_from_tool=virtual_record_ids, exact=exact, **turn,
+            virtual_record_ids_from_tool=virtual_record_ids, exact=exact, dense_wait_seconds=TEXT_EMBED_WAIT_SECONDS,
+            dense_by=dense_by, **turn,
         )
         if not isinstance(found, dict):
             return Hits([], "failed")
+        if found.get("denseLate"):
+            return Hits([], "timeout")
         if refused := found.get("exactRefused"):
             # Only "more points than the exact scan reads" says anything about the size; busy or unsupported is no ranking.
             return Hits([], {EXACT_TOO_MANY: "refused", EXACT_BUSY: "busy"}.get(refused, "failed"))
@@ -565,7 +587,7 @@ class _TextSearcher:
             meta = (hit.get("metadata") or {}) if isinstance(hit, dict) else {}
             if meta.get("recordId") or meta.get("virtualRecordId"):
                 pairs.append((str(meta.get("recordId") or ""), str(meta.get("virtualRecordId") or "")))
-        return Hits(pairs)
+        return Hits(pairs, words_only=bool(found.get("sparseOnly")))
 
     async def lexical(self, word: str, virtual_record_ids: list[str] | None) -> LexicalSearchResult:
         if virtual_record_ids is None and (self.people or self.time_range):
@@ -647,12 +669,21 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
     except RuntimeError:
         outcome = TextOutcome(TextStep.DID_NOT_RUN, reason="failed")
     else:
-        outcome = await run_text_step(query.text, None, searcher, limit=_ranked_limit(query), correlation_id=qid)
-    records = await _records_by_id(state, context, outcome.ranked)
+        keep = _phrase_holders_shown(state, context) if leaves_out_archived(query) else None
+        outcome = await run_text_step(query.text, None, searcher, limit=_ranked_limit(query), correlation_id=qid,
+                                      keep_holders=keep)
+    try:
+        records = await _records_by_id(state, context, outcome.ranked)
+    except Exception:  # without the rows the archived ones cannot be told apart, so nothing is listed
+        logger.warning("find_records text rows: read failed", exc_info=True)
+        return False, LOOKUP_FAILED_MSG
     # The policy the main query applies: a request without people and companies shows neither, whichever path ran.
     people = knowledge_graph_policy_in(state).people_and_companies
-    rows = [row_view(records[i] if people else without_people(records[i]), context.app_names)
-            for i in outcome.ranked if i in records]
+    # Left out as the counted route leaves them out, after ranking so the order is search's.
+    listed, archived = split_archived(query, [records[i] for i in outcome.ranked if i in records])
+    if archived:
+        result.notes.append(archived_not_listed([str(r.get("recordType") or "") for r in archived]))
+    rows = [row_view(r if people else without_people(r), context.app_names) for r in listed]
     _keep_outcome(result, outcome, rows)
     if outcome.contains:
         note_unnamed(state)  # how many records hold a phrase, those not listed too
@@ -668,20 +699,31 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
 
 async def _records_by_id(state: ChatState, context: EntityAccessContext, ids: list[str]) -> dict[str, dict[str, Any]]:
     """The rows of records search returned, read as the record query reads rows. The search checked them, and they
-    pass the access check again here: a record fact is read only with its proof. A failed check raises."""
+    pass the access check again here: a record fact is read only with its proof. A failed check or read raises: a
+    record listed without its row could be one the answer leaves out."""
     if not ids:
         return {}
     proof = await admit(state["graph_provider"], context, ids)
     if not proof.ids:
         return {}
-    try:
-        rows = await state["graph_provider"].get_record_query_rows(context.org_id, admitted=proof, pushdown={})
-    except Exception:  # the ranking stands without rows; they are listed by id
-        logger.warning("find_records text rows: read failed", exc_info=True)
-        # Only the records the check admitted now: one whose grant left since the search is never listed.
-        admitted = set(proof.ids)
-        return {i: {"_key": i} for i in ids if i in admitted}
+    rows = await state["graph_provider"].get_record_query_rows(context.org_id, admitted=proof, pushdown={})
     return {str(r["_key"]): r for r in rows}
+
+
+def _phrase_holders_shown(state: ChatState, context: EntityAccessContext) -> Callable[[set[str]], Awaitable[set[str]]]:
+    """For a phrase counted over the user's scope: of the virtual records holding it, those held by a live record the user
+    can open that the answer does not leave out as archived. A text whose only readable holders are archived is not counted,
+    as the ranking does not list them."""
+    graph = state["graph_provider"]
+
+    async def keep(virtual_record_ids: set[str]) -> set[str]:
+        holders = await graph.get_virtual_record_holders(sorted(virtual_record_ids), context.org_id)
+        ids = sorted({str(h["id"]) for held in holders.values() for h in held if not h.get("isDeleted")})
+        rows = await _records_by_id(state, context, ids)
+        shown = {i for i, row in rows.items() if not is_archived(row)}
+        return {v for v, held in holders.items() if any(str(h["id"]) in shown for h in held)}
+
+    return keep
 
 
 def _asks_for_caller(query: RecordQuery) -> bool:
@@ -1194,8 +1236,14 @@ def _text_lines(
     elif result.text_step == TextStep.NARROW_TO_RANK.value:
         lines.append(NARROW_TO_RANK.format(about=about))
     elif about:
-        header = {RankedWithin.FILTER.value: RANKED_IN_FILTER, RankedWithin.TOP_PASSAGES.value: RANKED_IN_TOP_PASSAGES,
-                  RankedWithin.SCOPE.value: RANKED_IN_SCOPE}.get(result.ranked_within or "", RANKED_IN_FILTER)
+        words_only = result.text_step == TextStep.WORDS_ONLY.value
+        in_filter, in_top_passages, in_scope = (
+            (WORDS_IN_FILTER, WORDS_IN_TOP_PASSAGES, WORDS_IN_SCOPE) if words_only
+            else (RANKED_IN_FILTER, RANKED_IN_TOP_PASSAGES, RANKED_IN_SCOPE))
+        header = {RankedWithin.TOP_PASSAGES.value: in_top_passages,
+                  RankedWithin.SCOPE.value: in_scope}.get(result.ranked_within or "", in_filter)
+        if words_only:
+            lines.append(WORDS_ONLY_RANKING)
         lines.append(header.format(about=about) + ("" if result.ranked else " none."))
         lines += [_listed(row, cite_refs, shortener) for row in result.ranked]
     scope = ("records you can open" if not query.where
@@ -1213,7 +1261,7 @@ def render_text_only(
     cite_refs: Mapping[str, str] | None = None, scope_note: str = "",
 ) -> str:
     lines = [scope_note] if scope_note else []
-    return "\n".join(lines + _text_lines(query, result, cite_refs or {}, shortener))
+    return "\n".join(lines + _text_lines(query, result, cite_refs or {}, shortener) + result.notes)
 
 
 def _recall_lines(

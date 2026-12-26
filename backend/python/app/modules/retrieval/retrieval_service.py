@@ -10,6 +10,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Coroutine,
     Iterable,
     Iterator,
     Mapping,
@@ -168,7 +169,7 @@ from app.services.vector_db.embedder_fingerprint import (
     EmbedderLabelMissingError,
     EmbedderMismatchError,
 )
-from app.services.vector_db.errors import ExactSearchRefused
+from app.services.vector_db.errors import ExactSearchRefused, SparseLegUnavailable
 from app.services.vector_db.filters import FilterTooLarge
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
@@ -572,6 +573,12 @@ class _QueryPlan:
     fill_after_check: bool = False
     # Every vector request of this search is exact (``HybridSearchRequest.exact``).
     exact: bool = False
+    # Seconds the query's dense embed may take before this search runs its sparse leg alone (None: it waits for the dense vector).
+    dense_wait: float | None = None
+    # The moment (``time.monotonic``) the wait ends at the latest, however late this search's embed began.
+    dense_by: float | None = None
+    # The dense vector did not come within ``dense_wait``: every request ran its sparse leg only, a ranking by the question's words.
+    sparse_only: bool = False
 
     def incomplete_notice(self) -> str | None:
         if self.failed_collections:
@@ -897,6 +904,59 @@ class QueryEmbeddingRefusedError(Exception):
 
     def __init__(self) -> None:
         super().__init__("the embedding provider refused the query")
+
+
+class DenseEmbedLate(Exception):
+    """The query's dense vector did not come within the caller's wait (``dense_wait_seconds``), and this search cannot run its sparse leg
+    alone: the store keeps no sparse vectors, or the question has no word the sparse index keeps."""
+
+    def __init__(self) -> None:
+        super().__init__("the query's dense vector did not come in time")
+
+
+# What a caller's dense wait sleeps on: a test puts a fake clock here.
+_sleep = asyncio.sleep
+
+
+async def _embed_within(
+    queries: list[str], dense: list[Coroutine[Any, Any, list[float]]], sparse_embedder: SparseEmbedder | None, wait: float,
+) -> tuple[list[Any], list[Any], bool]:
+    """``(dense, sparse, sparse_only)`` vectors of ``queries``, the dense embed given ``wait`` seconds. The sparse vectors are computed in
+    this process, beside it. Past the wait the dense embed is cancelled and every request carries its sparse vector alone (the same
+    search, ranked by its sparse leg); ``DenseEmbedLate`` when a request would carry none, as a request with neither leg would rank
+    arbitrary passages."""
+
+    async def all_dense() -> list[Any]:
+        return list(await asyncio.gather(*dense))
+
+    async def all_sparse() -> list[Any]:
+        return list(await asyncio.gather(*(sparse_embedder.embed_query(q) for q in queries)))  # type: ignore[union-attr]
+
+    dense_task = spawn_in_request(all_dense(), name="query-dense-embed")
+    sparse_task = spawn_in_request(all_sparse(), name="query-sparse-embed") if sparse_embedder is not None else None
+    timer = spawn_in_request(_sleep(max(wait, 0.0)), name="query-dense-wait")
+    pending = {t for t in (dense_task, sparse_task, timer) if t is not None}
+    try:
+        await asyncio.wait({dense_task, timer}, return_when=asyncio.FIRST_COMPLETED)
+        if dense_task.done():
+            timer.cancel()
+            # Read first: a failed dense embed fails the search now, not once the sparse vectors are done.
+            vectors = dense_task.result()
+            sparse = await sparse_task if sparse_task is not None else [None] * len(queries)
+            return vectors, sparse, False
+        dense_task.cancel()
+        if sparse_task is None:
+            raise DenseEmbedLate
+        sparse = await sparse_task
+        if any(not getattr(vector, "indices", None) for vector in sparse):
+            raise DenseEmbedLate
+        return [None] * len(queries), sparse, True
+    finally:
+        # Also when the caller is cancelled: nothing started here runs on after the search.
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 @contextmanager
@@ -1828,6 +1888,8 @@ class RetrievalService:
         *,
         exact: bool = False,
         hosted_rerank: bool = True,
+        dense_wait_seconds: float | None = None,
+        dense_by: float | None = None,
     ) -> dict[str, Any]:
         """Perform semantic search on records the given user may access (graph permission checks).
 
@@ -1853,6 +1915,12 @@ class RetrievalService:
         ``hosted_rerank``: False from a caller that will not use the standard mode's rerank plan (a search over
         several sources, one call each), so no such plan is made and the search fetches only what was asked for.
 
+        ``dense_wait_seconds``: how long the query's dense embed may take. Past it the same search runs its sparse leg only (same
+        filter and access check, the sparse vector computed in this process) and the answer carries ``sparseOnly``: a ranking by the
+        question's words, never by its meaning. A store that keeps no sparse vectors, or a question with no word its sparse index keeps,
+        answers ``search_timed_out`` with ``denseLate`` instead. None: the search waits for the dense vector as it always did.
+        ``dense_by``: with it, the moment (``time.monotonic``) that wait ends at the latest, so a caller with a deadline keeps time to search.
+
         An edition's narrowing whose ids do not fit one query (``VectorNarrowing.chunks``) makes this run the search once per chunk, inside one deadline
         (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter."""
         started = time.monotonic()
@@ -1863,7 +1931,9 @@ class RetrievalService:
                 "code_vector_scope": code_vector_scope,
                 # Only when set, so a search without them makes the calls it always made.
                 **({"evidence_for": evidence_for} if evidence_for else {}), **({"exact": True} if exact else {}),
-                **({} if hosted_rerank else {"hosted_rerank": False})}
+                **({} if hosted_rerank else {"hosted_rerank": False}),
+                **({} if dense_wait_seconds is None else {"dense_wait_seconds": dense_wait_seconds}),
+                **({} if dense_by is None else {"dense_by": dense_by})}
         deadline = started + _NARROWING_REQUEST_SECONDS
         # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
         # a search without chunks keeps its own timing.
@@ -1888,6 +1958,11 @@ class RetrievalService:
         if plan is None:
             return first
         size = DEFAULT_SEARCH_LIMIT if limit is None else limit
+        if dense_wait_seconds is not None:
+            # One wait for the whole search: once the first chunk waited it out, the others rank by words at once. A vector that
+            # did come is cached, and needs no wait.
+            waited_until = started + dense_wait_seconds
+            opts["dense_by"] = waited_until if dense_by is None else min(waited_until, dense_by)
         answers = [first]
         cut = False
         rest = plan.alternatives[1:] if plan.alternatives else [dataclasses.replace(plan, values=chunk, chunks=[]) for chunk in plan.chunks[1:]]
@@ -1952,6 +2027,8 @@ class RetrievalService:
         evidence_for: str | None = None,
         exact: bool = False,
         hosted_rerank: bool = True,
+        dense_wait_seconds: float | None = None,
+        dense_by: float | None = None,
         _narrowing: VectorNarrowing | None = None,
         _chunk_sink: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -2019,7 +2096,7 @@ class RetrievalService:
                 list(scope.narrowed_tool_vrids) if scope.narrowed_tool_vrids is not None else None
             )
             memo_key = scope.memo_key
-            plan = _QueryPlan(exact=exact)
+            plan = _QueryPlan(exact=exact, dense_wait=dense_wait_seconds, dense_by=dense_by)
             plan.fill_after_check = evidence_plan is not None
             plan.access_apps = notice_apps
             plan.access_notices = access_status.notices(notice_apps)
@@ -2044,6 +2121,8 @@ class RetrievalService:
                     response["searchDegraded"] = True
                 if plan.narrowing_incomplete:
                     response["narrowingIncomplete"] = True
+                if plan.sparse_only:
+                    response["sparseOnly"] = True
                 # Nothing found: a syncing connector is now worth saying, whatever its history.
                 notices = access_status.notices(plan.access_apps, empty=True)
                 if notices:
@@ -2837,6 +2916,8 @@ class RetrievalService:
                     response_data["searchDegraded"] = True
                 if plan.narrowing_incomplete:
                     response_data["narrowingIncomplete"] = True
+                if plan.sparse_only:
+                    response_data["sparseOnly"] = True
                 if plan.access_notices:
                     response_data["accessNotices"] = plan.access_notices
 
@@ -2894,6 +2975,10 @@ class RetrievalService:
         except QueryEmbeddingRateLimitedError as e:
             log_failure(self.logger, "search.failed", e, include_error_text=False)
             return self._create_empty_response(EMBEDDING_RATE_LIMITED_MESSAGE, Status.EMBEDDING_RATE_LIMITED)
+        except (DenseEmbedLate, SparseLegUnavailable):
+            # Either way there is no vector this store can rank by: the dense one is late, or its words alone rank nothing here.
+            self.logger.info("search.dense_embed_late", extra={"org_id": org_id})
+            return {**self._create_empty_response(SEARCH_TIMED_OUT_MESSAGE, Status.SEARCH_TIMED_OUT), "denseLate": True}
         except ExactSearchRefused as e:
             # A caller that asked for an exact search falls back to its own answer: a refusal, not a server fault.
             self.logger.info("search.exact_refused", extra={"org_id": org_id, "reason": e.reason})
@@ -3989,7 +4074,11 @@ class RetrievalService:
         answered = [(name, out) for name, out in zip(collections, outcomes) if not isinstance(out, BaseException)]
         failures = [out for out in outcomes if isinstance(out, BaseException)]
         if failures and not answered:
-            raise failures[0]
+            failure = next((f for f in failures if not isinstance(f, SparseLegUnavailable)), None)
+            if failure is None:
+                # No collection here keeps the vectors a keyword is looked up by: the same answer as a store with no lexical index.
+                raise LexicalSearchUnavailableError("no collection searched keeps a lexical index") from failures[0]
+            raise failure
         return answered, len(failures)
 
     async def _lexical_legs(self, queries: list[str]) -> list[tuple[Any, str | None]]:
@@ -4377,8 +4466,12 @@ class RetrievalService:
         cache: QueryEmbeddingCache[float] | None = getattr(self, "_query_embeddings", None)
         instructed = [instruct_query(dense_embeddings, query) for query in queries]
 
+        # Read once: whether to wait and what to search with are answered by the same read, or a vector that expired in between
+        # would be fetched after the wait for it was dropped.
+        held = {text: cache.get(org_id, config_hash, text) for text in instructed} if cache is not None else {}
+
         async def embed(text: str) -> list[float]:
-            if cache is not None and (cached := cache.get(org_id, config_hash, text)) is not None:
+            if (cached := held.get(text)) is not None:
                 return cached
             vector = await asyncio.wait_for(await_with_retry(
                 # A provider 429 pauses the key for the fleet; this search keeps retrying it for a bounded window.
@@ -4396,11 +4489,21 @@ class RetrievalService:
 
         dense_tasks = [embed(text) for text in instructed]
         supports_sparse = self._capabilities.supports_sparse_vectors
+        wait = plan.dense_wait if plan is not None else None
+        if wait is not None and all(held.get(text) is not None for text in instructed):
+            wait = None                     # nothing to wait for
+        if wait is not None and plan is not None and plan.dense_by is not None:
+            wait = min(wait, plan.dense_by - time.monotonic())
+        sparse_only = False
 
         # The tasks gather() starts copy the context when they are created, so the
         # scope has to be open across the awaits, not just where the coroutines are built.
         with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"), _naming_provider_failures():
-            if sparse_embedder is not None and supports_sparse:
+            if wait is not None:
+                dense_query_embeddings, sparse_query_embeddings, sparse_only = await _embed_within(
+                    queries, dense_tasks, sparse_embedder if supports_sparse else None, wait,
+                )
+            elif sparse_embedder is not None and supports_sparse:
                 # Parallelise dense and sparse embedding generation
                 sparse_tasks = [sparse_embedder.embed_query(query) for query in queries]
                 (dense_query_embeddings, sparse_query_embeddings) = await asyncio.gather(
@@ -4415,6 +4518,7 @@ class RetrievalService:
             plan.dense = dense_query_embeddings
             plan.sparse = sparse_query_embeddings
             plan.embedding_model = embedding_model
+            plan.sparse_only = sparse_only
 
         return await self._run_searches(
             queries, filter, limit, org_id, user_id,
