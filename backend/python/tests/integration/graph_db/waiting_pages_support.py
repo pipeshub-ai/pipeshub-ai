@@ -61,9 +61,10 @@ class World:
         return f"{name}-{self.run}"
 
     async def seed(self, docs: list[dict[str, Any]]) -> None:
-        """Insert records (``record_doc`` shapes, ``id`` the key) in batches of 20,000."""
-        for start in range(0, len(docs), 20_000):
-            await self._insert(docs[start:start + 20_000])
+        """Insert records (``record_doc`` shapes, ``id`` the key) in batches of 5,000: each batch is one transaction, and with the
+        indexes on Record one of 20,000 holds more than the 200 MiB ``db.memory.transaction.max`` of the real-store stack."""
+        for start in range(0, len(docs), 5_000):
+            await self._insert(docs[start:start + 5_000])
         self.created += [d["id"] for d in docs]
 
     async def _insert(self, docs: list[dict[str, Any]]) -> None:
