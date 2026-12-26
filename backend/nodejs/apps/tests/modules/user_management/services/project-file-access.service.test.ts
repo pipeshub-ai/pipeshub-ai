@@ -207,6 +207,21 @@ describe('ProjectFileAccessService', () => {
       ]);
     });
 
+    for (const gone of [false, true]) {
+      it(`what an owner was given ${gone ? 'goes too when the account was removed meanwhile' : 'stays'} after a failure`, async () => {
+        const execute = AIServiceCommand.prototype.execute as sinon.SinonStub;
+        execute.onCall(gone ? 1 : 0).callsFake(function (this: AIServiceCommand<unknown>) {
+          calls.push(this as unknown as Call);
+          return Promise.reject(new Error('socket hang up'));
+        });
+        if (gone) removed = [false, true];
+        const own = { id: 'kb-own', role: 'OWNER', listed: true };
+        expect(await ProjectFileAccessService.giveBack(config, ORG, U, [own, ...WRITER])).to.equal(false);
+        const last = JSON.parse(calls[calls.length - 1]!.body) as unknown;
+        expect(last).to.deep.equal({ userId: U, keep: [], only: gone ? ['kb-own', 'kb-x'] : ['kb-x'], restore: false });
+      });
+    }
+
     for (const failing of [true, false]) {
       it(`a project joined and one created while it is ${failing ? 'failing' : 'on its way'} stay theirs: only what was given is named`, async () => {
         const execute = AIServiceCommand.prototype.execute as sinon.SinonStub;

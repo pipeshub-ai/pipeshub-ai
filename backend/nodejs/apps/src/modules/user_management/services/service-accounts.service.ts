@@ -450,7 +450,10 @@ export class ServiceAccountsService {
     const { email } = account;
     let heir = account;
     const activeHeir = async (): Promise<string | null> => {
-      heir = await withActiveHeir(heir, isReplicaSet());
+      heir = await withActiveHeir(
+        { ...heir, deletedAt: account.deletedAt },
+        isReplicaSet(),
+      );
       return heir.purge?.heirUserId ?? null;
     };
     return runRemovalSteps(account, [

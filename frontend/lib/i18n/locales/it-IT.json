@@ -2681,6 +2681,7 @@
         "alreadyMembersSkipped_many": "{{count}} indirizzi appartengono già a dei membri, quindi non sono stati inviati inviti.",
         "noSeatsTitle": "Non tutti sono stati invitati",
         "noSeatsDescription": "Non c'erano postazioni libere per gli indirizzi ancora in elenco. Quando saranno stati rimossi utenti o aggiunte postazioni, invia di nuovo.",
+        "notRestoredDescription": "Al momento non è stato possibile ripristinare queste persone: {{emails}}. Invia di nuovo tra poco.",
         "alreadyMembersTitle": "Già membri — nessun invito inviato",
         "alreadyMembersDescription_one": "Questo indirizzo appartiene già a un membro attivo.",
         "alreadyMembersDescription_other": "Tutti gli indirizzi appartengono già a membri attivi.",

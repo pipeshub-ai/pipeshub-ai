@@ -1184,7 +1184,7 @@ export class MongoUserRepository implements UserRepository {
         _id: id,
         orgId,
         isDeleted: true,
-        deletedAt: deletedAt ?? { $exists: false },
+        deletedAt: deletedAt as Date, // null matches a missing one too
         // null matches an account without a request.
         ...(opts?.whileRequestedAt === undefined
           ? {}
@@ -1276,7 +1276,7 @@ export class MongoUserRepository implements UserRepository {
         _id: id,
         orgId,
         isDeleted: true,
-        deletedAt: deletedAt ?? { $exists: false },
+        deletedAt: deletedAt as Date, // null matches a missing one too
       },
       { $inc: { approvalDecisionFence: 1 } },
       { session: sessionOf(tx), strict: false, returnDocument: 'after' },

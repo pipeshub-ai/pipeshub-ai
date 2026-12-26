@@ -133,10 +133,12 @@ export class ProjectFileAccessService {
       }
       if (back.length === 0) return true;
       let again: TakenAccess[];
+      let removed = false;
       try {
         await this.call(config, orgId, 'give-back', { userId, taken: back });
         // Removed by another delete meanwhile. One that removes them later ends the access itself.
-        if (await gone()) {
+        removed = await gone();
+        if (removed) {
           await this.endForRemoval(config, orgId, userId);
           return true;
         }
@@ -148,7 +150,12 @@ export class ProjectFileAccessService {
         again = await this.takeAgain(config, orgId, userId, changed);
       } catch (error) {
         // Not known whether it was given, or whether they still have it: it goes again, and the caller says so.
-        await this.takeAgain(config, orgId, userId, back);
+        // An owner still here keeps theirs: they would be locked out of their own project.
+        const others = back.filter(
+          ({ id }) => removed || given.get(id) !== 'owner',
+        );
+        if (others.length > 0)
+          await this.takeAgain(config, orgId, userId, others);
         throw error;
       }
       return await this.giveBack(config, orgId, userId, again);

@@ -2608,6 +2608,7 @@
         "alreadyMembersSkipped_other": "주소 {{count}}개는 이미 구성원의 주소이므로 초대를 보내지 않았습니다.",
         "noSeatsTitle": "일부 사용자는 초대되지 않았습니다",
         "noSeatsDescription": "목록에 남아 있는 주소에는 빈 좌석이 없었습니다. 사용자를 제거하거나 좌석을 추가한 후 다시 보내세요.",
+        "notRestoredDescription": "지금은 다음 사용자를 복원할 수 없습니다: {{emails}}. 잠시 후 다시 보내세요.",
         "alreadyMembersTitle": "이미 구성원입니다 — 초대를 보내지 않았습니다",
         "alreadyMembersDescription_other": "모든 주소가 이미 활성 구성원의 주소입니다.",
         "importUnsupportedType": ".csv, .xlsx, .xls 파일만 가져올 수 있습니다.",

@@ -2609,6 +2609,7 @@
         "alreadyMembersSkipped_other": "{{count}} Adressen gehören bereits Mitgliedern, daher wurden keine Einladungen gesendet.",
         "noSeatsTitle": "Nicht alle wurden eingeladen",
         "noSeatsDescription": "Für die noch aufgeführten Adressen war kein Platz frei. Senden Sie erneut, sobald Benutzer entfernt oder Plätze hinzugefügt wurden.",
+        "notRestoredDescription": "Diese Personen konnten gerade nicht wiederhergestellt werden: {{emails}}. Senden Sie in Kürze erneut.",
         "alreadyMembersTitle": "Bereits Mitglieder – keine Einladungen gesendet",
         "alreadyMembersDescription_one": "Diese Adresse gehört bereits einem aktiven Mitglied.",
         "alreadyMembersDescription_other": "Jede Adresse gehört bereits einem aktiven Mitglied.",

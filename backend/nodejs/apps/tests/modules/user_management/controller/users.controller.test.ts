@@ -44,7 +44,7 @@ import { setProjectRepository } from '../../../../src/libs/repositories/project'
 import { Logger } from '../../../../src/libs/services/logger.service';
 import type { OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
-import { REMOVAL_NOT_FINISHED, REMOVAL_RESTORED } from '../../../../src/modules/user_management/services/user-lifecycle.service';
+import { REMOVAL_NOT_FINISHED, REMOVAL_RESTORED, runRemovalSteps } from '../../../../src/modules/user_management/services/user-lifecycle.service';
 import { ProjectFileAccessService } from '../../../../src/modules/user_management/services/project-file-access.service';
 import { principalErasers } from '../support/principal-erasers';
 import { threadCpuMs, threadCpuMsAsync } from '../../../support/cpu-budget';
@@ -2812,6 +2812,22 @@ describe('UserController', () => {
       expect((UserGroups.updateMany as sinon.SinonStub).called).to.be.false;
     });
 
+    it('a removal without a time that is given one while the steps run goes on, with that time', async () => {
+      const removed = { ...memberRow(), isDeleted: true } as any;
+      delete removed.deletedAt;
+      const at = new Date('2026-12-03T00:00:00Z');
+      sinon.stub(MongoUserRepository.prototype, 'getAny').callsFake(async () => ({ ...removed }));
+      const ran: Array<[string, unknown]> = [];
+      const account = { ...removed };
+      await runRemovalSteps(account, [
+        ['one', () => { ran.push(['one', account.deletedAt]); removed.deletedAt = at; }],
+        ['two', () => { ran.push(['two', account.deletedAt]); }],
+        ['three', () => { ran.push(['three', account.deletedAt]); removed.deletedAt = new Date(at.getTime() + 1); }],
+        ['four', () => { ran.push(['four', account.deletedAt]); }],
+      ]);
+      expect(ran).to.deep.equal([['one', undefined], ['two', at], ['three', at]]);
+    });
+
     it('restored and removed again by another delete while the steps run: the older delete stops', async () => {
       const mockUser = memberRow();
       sinon.stub(Users, 'findOne').resolves(mockUser as any);
@@ -5189,8 +5205,15 @@ describe('UserController', () => {
         expect((recorded.firstCall.args[0] as any[]).map(({ email }) => email)).to.deep.equal(back);
         expect(added.args.map(([, , id]) => id)).to.deep.equal(step ? ['du2'] : ['du1', 'du2']);
         expect(leave.calledBefore(restore) && (step === 'groups' || clear.calledBefore(restore))).to.be.true;
-        if (!step) expect(next.called).to.be.false;
-        else expect(next.firstCall.args[0]).to.include({ statusCode: 503, message: USERS_NOT_RESTORED });
+        // The answer names who is missing, so that a repeat goes to them alone.
+        expect(next.called).to.be.false;
+        expect(res.json.firstCall.args[0]).to.deep.include({ restored: back.length, notRestored: step ? ['deleted@test.com'] : [] });
+
+        if (!step) return;
+        req.body = { emails: ['deleted@test.com'], groupIds: [] };
+        (Users.find as sinon.SinonStub).resolves([gone]);
+        await controller.addManyUsers(req, res, next);
+        expect(next.firstCall.args[0]).to.include({ statusCode: 503, message: USERS_NOT_RESTORED });
       });
     }
 
@@ -5203,7 +5226,7 @@ describe('UserController', () => {
       sinon.stub(MongoUserRepository.prototype, 'getAny').resolves(old as any);
       // The real `holdRemoved`: the store has no `deletedAt` for them.
       const hold = sinon.stub(Users, 'findOneAndUpdate').callsFake(((filter: any) => ({
-        lean: async () => (filter.isDeleted && filter.deletedAt?.$exists === false ? old : null),
+        lean: async () => (filter.isDeleted && filter.deletedAt === null ? old : null),
       })) as any);
       sinon.stub(UserActivities, 'insertMany').resolves([] as any);
       const leave = sinon.stub(MongoGroupRepository.prototype, 'removeFromAll').resolves();
@@ -8476,6 +8499,26 @@ describe('UserController', () => {
         mockNotificationProducer.publishEvent.lastCall.args[0].payload;
       expect(payload.message).to.include('failed to email');
       expect(next.called).to.be.false;
+    });
+
+    it('names who could not be brought back, and invites the others', async () => {
+      req.body = { fileBuffer: { buffer: Buffer.from('Email\nold@test.com\nnew@test.com\n') } };
+      const old = { _id: 'du1', orgId: req.user.orgId, email: 'old@test.com', isDeleted: true, role: 'member', deletedBy: 'admin-1' };
+      sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp', shortName: 'C' } as any);
+      sinon.stub(Users, 'find').resolves([old] as any);
+      sinon.stub(Users, 'create').resolves([{ _id: 'u-new', email: 'new@test.com' }] as any);
+      sinon.stub(MongoUserRepository.prototype, 'getAny').rejects(new Error('mongo timeout'));
+      sinon.stub(UserGroups, 'updateMany').resolves();
+      sinon.stub(UserGroups, 'updateOne').resolves();
+      mockMailService.sendMail.resolves({ statusCode: 200 });
+
+      await controller.addManyUsersFromFile(req, res, next);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      expect(mockMailService.sendMail.args.map(([mail]: any[]) => mail.usersMails[0])).to.deep.equal(['new@test.com']);
+      const { payload } = mockNotificationProducer.publishEvent.lastCall.args[0];
+      expect(payload.message).to.include('1 not brought back');
+      expect(JSON.stringify(payload)).to.include('"notRestored":["old@test.com"]');
     });
   });
 

@@ -42341,8 +42341,8 @@ paths:
 
             - `The account is deleted, but part of the clean-up did not finish. Delete it again to finish.` The user
               is removed and signed out. The same request finishes the clean-up.
-            - `We couldn't delete this user just now. They are still a member, but their access to project files may
-              have to be shared again.` Nothing else of theirs was changed. Safe to retry.
+            - `We couldn't delete this user just now. They are still a member; please
+              check their access to project files.` Nothing else of theirs was changed. Safe to retry.
             - `The account was restored while it was being deleted, and part of the clean-up had failed. Check what the
               account can still use.` The user is a member; do not repeat the request to finish.
           content:
@@ -42982,7 +42982,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [message, queued, invited, reinvited, restored, alreadyActive, refused]
+                required: [message, queued, invited, reinvited, restored, alreadyActive, refused, notRestored]
                 properties:
                   message:
                     type: string
@@ -43014,6 +43014,10 @@ paths:
                   refusedReason:
                     type: string
                     description: Present when `refused` is not empty, such as `Your license covers 10 users. Remove users or add seats to invite more.`
+                  notRestored:
+                    type: array
+                    items: { type: string }
+                    description: Addresses of deleted accounts that could not be restored this time and stay deleted; invite them again
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
@@ -43214,8 +43218,8 @@ paths:
         Invalid email addresses are skipped (not rejected); valid ones follow the same
         new/restored/pending logic as `POST /users/bulk/invite`. When the batch finishes, a
         notification is sent to the uploading admin summarizing the result
-        (invited / re-invited / restored / already-members / invalid / failed-to-email, and how many were
-        not added because the license has no seat left, with the reason).
+        (invited / re-invited / restored / already-members / invalid / failed-to-email, how many were
+        not added because the license has no seat left, with the reason, and how many could not be brought back).
 
         Exactly one file, under the form field `file`. The declared part type must be `text/csv`,
         `application/vnd.ms-excel`, the `.xlsx` type or `application/octet-stream`; it is parsed as a

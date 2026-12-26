@@ -578,13 +578,21 @@ export async function runRemovalSteps(
   steps: RemovalStep[],
 ): Promise<void> {
   const { orgId, _id: userId } = removed;
-  const at = (u: UserDto): number => new Date(u.deletedAt ?? 0).getTime();
+  // One without a time may be given one meanwhile (`stampDeletedAt`): still the same removal, and the steps go on with it.
+  const same = (now: UserDto): boolean => {
+    if (!now.isDeleted) return false;
+    removed.deletedAt ??= now.deletedAt;
+    return (
+      removedAt(now.deletedAt)?.getTime() ===
+      removedAt(removed.deletedAt)?.getTime()
+    );
+  };
   let failed: unknown;
   let message = REMOVAL_NOT_FINISHED;
   for (const [step, run] of steps) {
     try {
       const now = await getUserRepository().getAny(orgId, userId);
-      if (!now?.isDeleted || at(now) !== at(removed)) {
+      if (!now || !same(now)) {
         message = REMOVAL_RESTORED;
         break;
       }

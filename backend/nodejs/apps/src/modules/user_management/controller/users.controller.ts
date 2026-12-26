@@ -280,9 +280,9 @@ export const USER_REACTIVATE_NOT_FINISHED =
 export const USER_DELETE_NOT_RECORDED =
   "We couldn't delete this user just now. They are still a member; please try again in a moment.";
 export const USERS_NOT_RESTORED =
-  "We couldn't bring everyone back just now. Please invite the people who are still missing again.";
+  "We couldn't bring the people you invited back just now. Please try again in a moment.";
 export const USER_DELETE_STOPPED =
-  "We couldn't delete this user just now. They are still a member, but their access to project files may have to be shared again.";
+  "We couldn't delete this user just now. They are still a member; please check their access to project files.";
 
 /** What an invite finds at an address. The same tests as `processInvites`: a started erasure refuses the invite. */
 const inviteAddressStatus = (
@@ -333,6 +333,8 @@ export interface InviteResult {
   /** Addresses not added or restored because the licence has no seat left, and why. */
   refused: string[];
   refusedReason?: string;
+  /** Addresses of removed accounts that stay removed, as their earlier access could not be ended: invite them again. */
+  notRestored: string[];
 }
 
 // The store names the violated key; only the email key is a duplicate address.
@@ -2101,7 +2103,7 @@ export class UserController {
     let account = user;
     const activeHeir = async (): Promise<string | null> => {
       account = await withActiveHeir(
-        account,
+        { ...account, deletedAt: user.deletedAt },
         this.config.rsAvailable === 'true',
       );
       return account.purge?.heirUserId ?? null;
@@ -2651,6 +2653,8 @@ export class UserController {
         result.restored === 0 &&
         result.reinvited === 0
       ) {
+        if (result.notRestored.length > 0)
+          throw markClientSafe(new ServiceUnavailableError(USERS_NOT_RESTORED));
         if (result.refusedReason !== undefined) {
           throw new ForbiddenError(result.refusedReason);
         }
@@ -2667,6 +2671,8 @@ export class UserController {
         // A count, never the addresses: this message is logged.
         if (result.refusedReason !== undefined)
           failure.message += ` Not added for lack of seats: ${String(result.refused.length)}. ${result.refusedReason}`;
+        if (result.notRestored.length > 0)
+          failure.message += ` Not brought back yet: ${String(result.notRestored.length)}. Please invite them again.`;
         throw failure;
       }
 
@@ -2680,6 +2686,7 @@ export class UserController {
         alreadyActive: result.alreadyActive,
         refused: result.refused,
         refusedReason: result.refusedReason,
+        notRestored: result.notRestored,
       });
     } catch (error) {
       auditUserRefusal('user.invite', error);
@@ -3057,7 +3064,6 @@ export class UserController {
       throw new ConflictError(USER_BEING_PURGED);
     }
 
-    let failed: Error | undefined;
     // Access to project files that an earlier removal left them. For all of them before any comes back: when one fails,
     // nobody is restored and the invite can be sent again.
     const stayRemoved = new Set<string>();
@@ -3080,9 +3086,6 @@ export class UserController {
           errorType: error instanceof Error ? error.name : typeof error,
         });
         stayRemoved.add(removed._id);
-        failed ??= markClientSafe(
-          withCause(new ServiceUnavailableError(USERS_NOT_RESTORED), error),
-        );
       }
     }
     const comingBack = deletedUsers.filter(({ _id }) => !stayRemoved.has(_id));
@@ -3171,6 +3174,7 @@ export class UserController {
     }
     // Nothing that can fail stands between the restore and this, and one person's failure keeps nobody else from theirs;
     // the first one is thrown once everything else is done. A restore an earlier invite could not finish is finished here.
+    let failed: Error | undefined;
     for (const user of [
       ...restoredUsers,
       ...activeUsers.filter((u) => u.purge?.restoredAt !== undefined),
@@ -3338,6 +3342,9 @@ export class UserController {
       mailErrorCode,
       refused,
       refusedReason: refused.length > 0 ? seats.refusal.admin : undefined,
+      notRestored: deletedUsers
+        .filter(({ _id }) => stayRemoved.has(_id))
+        .map(({ email }) => email),
     };
   }
 
@@ -3520,8 +3527,14 @@ export class UserController {
         `${summary.refused.length} not added: ${summary.refusedReason ?? ''}`,
       );
     }
+    if (summary.notRestored.length > 0) {
+      parts.push(
+        `${summary.notRestored.length} not brought back, please invite them again`,
+      );
+    }
     const severity =
       summary.mailFailed.length > 0 ||
+      summary.notRestored.length > 0 ||
       summary.invalid.length > 0 ||
       summary.refused.length > 0
         ? 'warning'
@@ -3536,6 +3549,7 @@ export class UserController {
         invalid: summary.invalid,
         mailFailed: summary.mailFailed,
         refused: summary.refused,
+        notRestored: summary.notRestored,
       },
     );
   }
