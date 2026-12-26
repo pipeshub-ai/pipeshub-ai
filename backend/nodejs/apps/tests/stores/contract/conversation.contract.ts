@@ -8,9 +8,10 @@ import { expect } from 'chai';
 import { ConflictError } from '../../../src/libs/repositories/errors';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS, setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { earlierFileOwnersOf, earlierOwnersOf } from '../../../src/libs/repositories/conversation/chat-files';
+import { outsideUnit } from '../../../src/libs/db/uow';
 import { onPlatformEvent } from '../../../src/libs/platform-events';
 import { CURRENT_REDACTION_VERSION } from '../../../src/libs/repositories/conversation/record-redaction';
-import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
+import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, RunReservation, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
 import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/context/orgContext';
 import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configuration_manager/services/migrations/agent_chats_out_of_projects.migration';
@@ -996,16 +997,22 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const s = await open(org, user, { status: 'Complete' });
       const first = (await repo.reserveRun(CHAT, s._id, actor(org, user), 300))!;
       await repo.releaseRun(first);
-      let taken: Promise<unknown> | undefined;
-      let took = false;
+      let next: Promise<RunReservation | null> | undefined;
+      let answered = false;
       await fx.uow.run(async (tx) => {
         expect(await repo.holdRun(first, tx)).to.equal(true);
-        taken ??= repo.reserveRun(CHAT, s._id, actor(org, user), 5_000).then(() => (took = true));
+        // Another request: outside this unit, on a connection of its own.
+        next ??= outsideUnit(() => repo.reserveRun(CHAT, s._id, actor(org, user), 5_000));
+        const done = () => void (answered = true);
+        next.then(done, done);
         await new Promise((resolve) => setTimeout(resolve, 200));
-        expect(took).to.equal(false);
+        expect(answered, 'it waits, neither let in nor refused').to.equal(false);
+        expect(await repo.holdRun(first, tx), 'still held').to.equal(true);
       }, { org, user });
-      await taken;
+      const second = await next;
+      expect(second, 'let in once the unit is done').to.include({ sessionId: s._id, previousStatus: 'Complete' });
       expect(await repo.holdRun(first)).to.equal(false);
+      expect(await repo.holdRun(second!)).to.equal(true);
     });
 
     it('listIdleRuns finds the silent runs of chats and agents, never a live, durable, leased, ended or deleted one', async () => {
