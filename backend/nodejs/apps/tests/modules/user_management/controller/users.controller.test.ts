@@ -3995,6 +3995,8 @@ describe('UserController', () => {
         const rows = (ids: string[]) =>
           ids.map((_id) => ({ _id, userId: owner[_id], visibility: 'private', members: [], linkedKnowledgeBaseId: `kb-${_id}` }));
         setProjectRepository({
+          accessMark: async () => '',
+          moveAccessMark: async () => true,
           list: async (_o: string, of: string) => ({ rows: rows(Object.keys(owner).filter((id) => owner[id] === of)), total: 1 }),
           listWithLinkedKb: async (_o: string, ids: string[]) => rows(ids),
           transferOwner: async (_o: string, from: string, to: string, ids: string[]) => {
