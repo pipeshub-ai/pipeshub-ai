@@ -639,9 +639,11 @@ async def team_reach_grows(
     org_id: str,
 ) -> bool:
     """Whether a save lets a service agent search more of a team connector without an access limit than its editor may
-    decide: a limit widened or lifted, or such a connector added that the editor has no access to. Everybody may be given
-    such a connector, but each person finds only their own items in it, and the agent finds its account's. Access to the
-    connector is not access to every item, so it does not carry a wider limit. A failed read raises."""
+    decide: a limit widened or lifted, such a connector added whole, or one added with a limit that the editor has no
+    access to; the items of that limit are ``sources_not_open_to``'s to check. Everybody may be given such a connector, but
+    each person finds only their own items in it, and the agent finds its account's. Access to the connector is not access
+    to every item, so it carries neither a wider limit nor the whole connector, also not once it was removed from the
+    agent. A failed read raises."""
     stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
     wider, _ = _limit_changes(incoming, stored)
     on_agent = {str(k["connectorId"]).strip() for k in stored}
@@ -653,7 +655,8 @@ async def team_reach_grows(
         for a in await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=sorted(wider | added))
         if a.get("scope") == ConnectorScope.TEAM.value and a.get("accessLimit") is None and not _is_collection(a)
     }
-    if wider & team:
+    whole = {cid for cid, limit in source_reach(incoming.values()).items() if limit is None}
+    if (wider | (added & whole)) & team:
         return True
     asked = sorted(added & team)
     return bool(asked) and not set(asked) <= (await graph_provider.check_access(user_key, org_id, node_ids=asked)).node_ids

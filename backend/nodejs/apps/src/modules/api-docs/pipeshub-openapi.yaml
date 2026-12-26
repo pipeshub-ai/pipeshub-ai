@@ -66811,7 +66811,9 @@ paths:
         On a service-account agent bound to a service account, an editor who
         is neither its owner nor an administrator may keep, narrow or remove a
         team connector without an access limit, but not widen or lift its
-        limit, and may add one only with access to that connector.
+        limit. They may add one only with a limit, to items they can open,
+        and with access to that connector; adding it whole is the owner's or
+        an administrator's call, also when it was on the agent before.
 
         **Success response**
 

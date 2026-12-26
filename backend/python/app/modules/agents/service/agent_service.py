@@ -821,7 +821,7 @@ class AgentService:
             await self._admin_check(
                 detail=(
                     "Only the agent's owner or an administrator can let this service agent search more of a team connector. "
-                    "You can add one that you have access to yourself."
+                    "You can add one that you have access to, limited to items you can open."
                 ),
             )
 

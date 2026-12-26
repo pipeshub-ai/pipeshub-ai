@@ -553,7 +553,7 @@ def test_a_save_waits_for_another_one_under_way(
 
 MORE_OF_A_TEAM_CONNECTOR = (
     403, "Only the agent's owner or an administrator can let this service agent search more of a team connector. "
-         "You can add one that you have access to yourself.")
+         "You can add one that you have access to, limited to items you can open.")
 
 
 def _edited_by_bob(graph: InMemoryGraph, kind: str, filters: dict[str, Any] | None) -> str:
@@ -607,18 +607,30 @@ def test_an_editor_keeps_narrows_or_removes_a_team_connector(
 
 
 @pytest.mark.usefixtures("a_member_saves")
-@pytest.mark.parametrize("removed_first", [False, True])
-def test_an_editor_adds_a_team_connector_only_with_access_to_it(client: TestClient, graph: InMemoryGraph, removed_first: bool) -> None:
-    agent = _edited_by_bob(graph, "sa-bound", STORED if removed_first else None)
-    if removed_first:
-        assert _put(client, "bob", agent)[0] == 200
+@pytest.mark.parametrize("whole", [{}, {"records": []}, {"Records": ["open-item"]}], ids=["no limit", "empty list", "misspelled filter"])
+def test_an_editor_with_access_does_not_lift_a_limit_by_removing_and_adding_the_connector(
+    client: TestClient, graph: InMemoryGraph, whole: dict[str, Any],
+) -> None:
+    graph.let_open("bob", "drive-team", "open-item")
+    agent = _edited_by_bob(graph, "sa-bound", STORED)
 
-    assert _put(client, "bob", agent, {}) == MORE_OF_A_TEAM_CONNECTOR
+    assert _put(client, "bob", agent)[0] == 200
+    assert _put(client, "bob", agent, whole) == MORE_OF_A_TEAM_CONNECTOR
     assert _knowledge(graph, agent) == {}
 
-    graph.let_open("bob", "drive-team")
-    assert _put(client, "bob", agent, {})[0] == 200
-    assert _knowledge(graph, agent) == {"drive-team": {}}
+
+@pytest.mark.usefixtures("a_member_saves")
+@pytest.mark.parametrize(("opens", "status"), [
+    (["drive-team", "open-item"], 200), (["drive-team"], 400), (["open-item"], 403), ([], 403),
+], ids=["both", "only the connector", "only the item", "neither"])
+def test_an_editor_adds_a_team_connector_limited_to_items_they_can_open(
+    client: TestClient, graph: InMemoryGraph, opens: list[str], status: int,
+) -> None:
+    graph.let_open("bob", *opens)
+    agent = _edited_by_bob(graph, "sa-bound", None)
+
+    assert _put(client, "bob", agent, {"records": ["open-item"]})[0] == status
+    assert _knowledge(graph, agent) == ({"drive-team": {"records": ["open-item"]}} if status == 200 else {})
 
 
 @pytest.mark.usefixtures("a_member_saves")
@@ -643,7 +655,7 @@ def test_an_ordinary_agent_takes_any_limit_of_a_team_connector(client: TestClien
 def test_a_team_connector_that_cannot_be_checked_is_not_added(client: TestClient, graph: InMemoryGraph, method: str) -> None:
     agent = _edited_by_bob(graph, "sa-bound", None)
     graph.fail(method)
-    status, detail = _put(client, "bob", agent, {})
+    status, detail = _put(client, "bob", agent, {"records": ["open-item"]})
     assert status == 503
     assert "couldn't be checked" in detail
     assert _knowledge(graph, agent) == {}
