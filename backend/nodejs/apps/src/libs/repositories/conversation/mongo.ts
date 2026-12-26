@@ -4788,7 +4788,7 @@ export class MongoConversationRepository implements ConversationRepository {
           .lean()
       ).map((r) => String(r._id));
       if (ids.length === 0) return 0;
-      await ChatSession.updateMany(
+      const { modifiedCount } = await ChatSession.updateMany(
         { ...open, _id: { $in: oids(ids) } },
         {
           $set: { projectVisibility: 'private' },
@@ -4797,7 +4797,7 @@ export class MongoConversationRepository implements ConversationRepository {
         opts(unit),
       );
       await this.sessionsChanged(orgId, 'session.visibility', ids, unit);
-      return ids.length;
+      return modifiedCount;
     });
   }
 
@@ -4820,20 +4820,25 @@ export class MongoConversationRepository implements ConversationRepository {
           .batchSize(HANDOVER_BATCH)
           .lean()
       ).map((r) => String(r._id));
-      if (ids.length === 0) return [];
-      await ChatSession.updateMany(
-        { ...taken, _id: { $in: oids(ids) } },
-        {
-          $unset: {
-            projectId: '',
-            projectVisibility: '',
-            projectVisibleAt: '',
+      // One conditional write each, so an id is returned only for a chat this call took out.
+      const out: string[] = [];
+      for (const id of ids) {
+        const { modifiedCount } = await ChatSession.updateOne(
+          { ...taken, _id: oid(id) },
+          {
+            $unset: {
+              projectId: '',
+              projectVisibility: '',
+              projectVisibleAt: '',
+            },
           },
-        },
-        opts(unit),
-      );
-      await this.sessionsChanged(orgId, 'session.project', ids, unit);
-      return ids;
+          opts(unit),
+        );
+        if (modifiedCount === 1) out.push(id);
+      }
+      if (out.length > 0)
+        await this.sessionsChanged(orgId, 'session.project', out, unit);
+      return out;
     });
   }
 
