@@ -362,6 +362,7 @@ async def execute_find_records(
         if query.attribute_keys or query.attribute_lookups:
             try:
                 catalog = await load_catalog(state, context)
+                catalog.require_read(query.attribute_keys)
             except CatalogUnreadable as exc:
                 logger.warning("record query %s: attribute catalog not read (%s)", qid, exc)
                 if query.attribute_keys:
