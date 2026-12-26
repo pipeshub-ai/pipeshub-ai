@@ -26,6 +26,7 @@ from copy import copy
 from typing import TYPE_CHECKING, Any, cast
 
 from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
+from app.harness.grounding import SEARCHABLE_WORDS_KEY, searchable_words
 from app.models.citation_source import is_live_record_id
 from app.utils.record_access import read_as_agent
 from app.web.addresses import WEB_ADDRESSES_KEY, WebAddresses, web_addresses
@@ -82,6 +83,9 @@ _WRITER_KEYS = ("connector", "connector_name", "connectorName", "sourceKind", "o
 # A trimmed record or block keeps what names it (ids, connector, kind, publication, attributes), not what it says.
 _CONTENT_KEYS = frozenset({"content", "block_containers", "blocks", "data", "text"})
 _STUB_VALUE_MAX_BYTES = 1024
+# What the blocks trimmed in one delta may keep, together, of the words grounding matches (``searchable_words``): room
+# for some hundred full blocks, and a small part of what the excerpts an answer cites have.
+STUB_WORDS_MAX_BYTES = 256 * 1024
 # What ``labels.classify_record`` and ``provenance.source_label`` read: kept in a stub whatever its length.
 _LABEL_KEYS = frozenset({
     "recordId", "record_id", "id", "_key",
@@ -99,7 +103,8 @@ _NOT_COUNTED = frozenset({"_context", "_registry", "_log"})
 
 
 def _stub(entry: dict[str, Any], *, mark: bool = True) -> dict[str, Any]:
-    """``entry`` without its content: every short value but the content keys, ``metadata`` likewise."""
+    """``entry`` without its content: every short value but the content keys, ``metadata`` likewise. A block's
+    ``searchable_words`` are added apart (``_StubWords``)."""
     out: dict[str, Any] = {}
     for key, value in entry.items():
         if key in _LABEL_KEYS:
@@ -138,6 +143,54 @@ def _cut_down(field: str, entry: dict[str, Any]) -> dict[str, Any]:
     metadata = entry.get("metadata")
     written = cast("dict[str, Any]", metadata) if isinstance(metadata, dict) else {}
     return {**{k: v for k in _WRITER_KEYS if isinstance(v := written.get(k) or entry.get(k), str)}, TRIMMED_KEY: True}
+
+
+class _StubWords:
+    """Gives a trimmed block the words grounding matches it on, within ``STUB_WORDS_MAX_BYTES`` for the delta. Node's
+    redaction of a deleted record keeps only ``_LABEL_KEYS``, so the words go with the record."""
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self._data = data
+        self._room = STUB_WORDS_MAX_BYTES - sum(_size(block[SEARCHABLE_WORDS_KEY]) for _, block in self._holders())
+
+    def _holders(self) -> list[tuple[int, dict[str, Any]]]:
+        blocks = self._data.get("finalResults")
+        return [(i, b) for i, b in enumerate(blocks or ()) if isinstance(b, dict) and SEARCHABLE_WORDS_KEY in b]
+
+    def _take(self, at: int, block: dict[str, Any]) -> int:
+        """The block at ``at`` without its words, as a copy: a restored stub is the run's own. The bytes that freed."""
+        rest = {key: value for key, value in block.items() if key != SEARCHABLE_WORDS_KEY}
+        self._data["finalResults"][at] = rest
+        return _size(block) - _size(rest)
+
+    def cut_down(self, field: str, entry: dict[str, Any]) -> dict[str, Any]:
+        """``_cut_down``, with the entry's words when it is a block, they fit and the stub is still the smaller."""
+        stub = _cut_down(field, entry)
+        if field != "finalResults":
+            return stub
+        held = entry.get(SEARCHABLE_WORDS_KEY)
+        words = held if isinstance(held, str) else searchable_words(entry)
+        size = _size(words)
+        worded = {**stub, SEARCHABLE_WORDS_KEY: words}
+        # An entry that is a stub already has its words counted.
+        if (size > self._room and not isinstance(held, str)) or _size(worded) >= _size(entry):
+            return stub
+        if not isinstance(held, str):
+            self._room -= size
+        return worded
+
+    def hold(self) -> None:
+        """Takes the oldest words out until the rest fit: stubs of several deltas, each within the bound, come together
+        in what a resumed run or a child exports."""
+        for at, block in self._holders():
+            if self._room >= 0:
+                return
+            self._room += _size(block[SEARCHABLE_WORDS_KEY])
+            _ = self._take(at, block)
+
+    def drop(self) -> int:
+        """Takes every block's words out; the bytes that freed."""
+        return sum(self._take(at, block) for at, block in self._holders())
 
 
 class _LeftOut:
@@ -249,6 +302,7 @@ def _bound_items(data: dict[str, Any]) -> int:
     for field in _BOUNDED_FIELDS:
         _drop_while(lambda f=field: len(data.get(f) or ()) > _FIELD_MAX_ITEMS, data, (field,), drop)
     total, _ = json_items(data)
+    words = _StubWords(data)
     most = DELTA_MAX_ITEMS - 4  # room for what ``mark`` adds, and the key of ``knownRecordIds``
     entries: list[tuple[bool, int, bool, str, Any, Any]] = []
     for field in ("records", "toolRecords", "webRecords", "finalResults"):
@@ -262,7 +316,7 @@ def _bound_items(data: dict[str, Any]) -> int:
     for _, items, fits, field, key, entry in sorted(entries, key=lambda e: e[:2]):
         if fits and total <= most:
             continue
-        stub = _cut_down(field, entry)
+        stub = words.cut_down(field, entry)
         saved = -items - json_items(stub)[0]
         if saved > 0:
             data[field][key] = stub
@@ -328,8 +382,9 @@ def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
     """Trims ``data`` toward ``DELTA_MAX_BYTES`` in place; ``(entries trimmed, bytes before, bytes after)``.
 
     In turn, while it is over: web records go down to their address; records, blocks and tool records go down to a
-    stub that names them as the whole entry did (``_stub``); the newest web links and refs go. Only if the stubs
-    still do not fit, the newest stubs go too (``_drop_while``), then ids, each accounted for (``_LeftOut``).
+    stub that names them as the whole entry did (``_stub``), a block's with its ``searchable_words``; the newest web
+    links and refs go. Only if the stubs still do not fit, those words go, then the newest stubs (``_drop_while``),
+    then ids, each accounted for (``_LeftOut``).
     """
     before = size = _size(data)
     if size <= DELTA_MAX_BYTES:
@@ -337,6 +392,7 @@ def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
         return 0, before, size
     trimmed = 0
     left = _LeftOut(data)
+    words = _StubWords(data)
     most = DELTA_MAX_BYTES - 64  # room for what ``mark`` adds
 
     def swap(field: str, key: Any, stub: Any, saved: int) -> None:  # noqa: ANN401 - a JSON value
@@ -363,12 +419,14 @@ def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
                 break
             if field == "webRecords" or field in _SOURCE_FIELDS:
                 if isinstance(entry, dict) and not entry.get(TRIMMED_KEY):
-                    stub = _cut_down(field, entry)
+                    stub = words.cut_down(field, entry)
                     saved = _size(entry) - _size(stub)
                     if saved > 0:
                         swap(field, key, stub, saved)
             else:
                 drop(field, key, entry)
+    if size > most:  # a source's name before the words of any
+        size -= words.drop()
     _drop_while(lambda: size > most, data, ("webRecords", "toolRecords", "finalResults", "records"), drop)
     if size > most:
         trimmed += _halve_ids(lambda: _size(data) > most, data, left)
@@ -452,6 +510,7 @@ def _any_id(entry: dict[str, Any]) -> str | None:
 
 def bound_delta(data: dict[str, Any], *, log: HarnessLog, call_id: str | None = None) -> None:
     """``data`` held to ``DELTA_MAX_ITEMS`` and ``DELTA_MAX_BYTES`` in place, logged whenever it was over."""
+    _StubWords(data).hold()
     trimmed_items = _bound_items(data)
     if trimmed_items:
         log.warning(
