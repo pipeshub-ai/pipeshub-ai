@@ -74,6 +74,7 @@ import {
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { isValidId } from '../../../libs/repositories/ids';
+import { namedByAsker } from '../../../libs/utils/applied-filters';
 import { writerOf } from '../../../libs/repositories/conversation/chat-files';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
@@ -81,7 +82,6 @@ import {
   holdsSteps,
   idOf as idOfValue,
   isWithheld,
-  namedByAsker,
   othersTextPart,
   readAsServiceAgent,
   readerView,
@@ -1635,14 +1635,18 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         ...[
           ...(given.picked ?? []),
           ...(isWhole ? (given.unopened ?? []) : []),
-        ].filter((id) => !pickedAndDeleted(id)),
+          // For another reader a picked source counts also when it is deleted.
+        ].filter((id) => isWhole || !pickedAndDeleted(id)),
       );
       urls.push(
         ...(given.urls ?? []).filter((url) => !readable.unmatched.has(url)),
       );
       // Too many to keep: its asker is judged by their chat's earlier answers (`mayRepeat`).
       const byChat = given.tooMany === true && !isWhole;
-      if ((!given.complete && !byChat) || (given.readCut === true && isWhole))
+      if (
+        (!given.complete && !byChat) ||
+        (isWhole && given.readCut === true && given.allNamed !== true)
+      )
         unknown = true;
     }
     return { ids, urls, filters, unknown, denied };
@@ -1760,7 +1764,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const own = usedBy(m, agentRead);
     const named =
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
-    const askerDeps = judgedWhole(m) ? turnDeps : ownDeps;
+    // A picked source counts for another person's answer also when it is deleted.
+    const askerDeps = ofAnother(m) || judgedWhole(m) ? turnDeps : ownDeps;
+    if (named && ofAnother(m))
+      own.ids.push(...(turnDeps[t]?.filters ?? []).filter(pickedAndDeleted));
     const strict = judgedBy(m, own, (named ? namedDeps : askerDeps)[t]);
     const read = strict === ANSWER_LOST ? readAgain(m) : undefined;
     const again = againDeps[t];
@@ -1773,9 +1780,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     own: ReturnType<typeof usedBy>,
     deps: TurnDeps | undefined,
   ): HiddenMarker | null => {
-    // A source its question picked that was closed to the asker as they asked gave their answer nothing.
+    // A source its question picked that was closed to the asker as they asked gave their answer nothing, unless the
+    // run read it after all.
     const unopened = new Set(
-      ofAnother(m) || judgedWhole(m) ? [] : (givenOf(m)?.unopened ?? []),
+      ofAnother(m) || judgedWhole(m)
+        ? []
+        : stillUnopened(givenOf(m), withReads(m)),
     );
     const ids = [
       ...own.ids,
@@ -3000,15 +3010,19 @@ export const sourcesGivenBy = async (
       ? parseSourcesGiven(before)
       : sourcesGivenToOthers(before);
     // What this answer's own question picked while it was closed to them; one it was given from an earlier turn counts there.
-    const unopened = new Set(inherited?.unopened ?? []);
+    const unopened = new Set(stillUnopened(inherited, m));
     const part: Required<
-      Omit<SourcesGiven, 'readCut' | 'tooMany' | 'unopened' | 'memories'>
+      Omit<
+        SourcesGiven,
+        'readCut' | 'allNamed' | 'tooMany' | 'unopened' | 'memories'
+      >
     > &
-      Pick<SourcesGiven, 'readCut' | 'tooMany' | 'memories'> = {
+      Pick<SourcesGiven, 'readCut' | 'allNamed' | 'tooMany' | 'memories'> = {
       recordIds: [],
       urls: [],
       picked: [],
       read: [],
+      mayLack: [...(agentRead ?? [])],
       complete: true,
     };
     const add = (id: string): void => {
@@ -3057,16 +3071,34 @@ export const sourcesGivenBy = async (
         (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
       );
       const whole = read.complete && ids.length === read.recordIds.length;
-      if (mine) part.read.push(...ids);
-      else {
+      if (mine) {
+        part.read.push(...ids);
+        // It may have been read as the agent itself: not known to be the asker's.
+        if (opts.agentChat === true && !saysWhoRead(m))
+          part.mayLack.push(...ids);
+      } else {
         // Another person's answer is read by what its run read too, cited or not.
         part.recordIds.push(...ids);
         if (!whole) part.complete = false;
       }
     }
+    // It counts what the answer was given among what it names, so it says nothing on a row that lost that list.
+    if (part.readCut === true && part.complete && saysAllNamed(m))
+      part.allNamed = true;
     parts.push(part, ...(inherited === undefined ? [] : [inherited]));
   }
   return joinSourcesGiven(parts);
+};
+
+/** The sources `given` says were closed as `row`'s question was asked, without those its run read once they opened. */
+const stillUnopened = (
+  given: SourcesGiven | undefined,
+  row: object,
+): string[] => {
+  const read = new Set(
+    parseSourcesRead((row as { sourcesRead?: unknown }).sourcesRead)?.recordIds,
+  );
+  return (given?.unopened ?? []).filter((id) => !read.has(id));
 };
 
 /**
@@ -3218,9 +3250,31 @@ export const hasUnnamedResults = (row: object): boolean => {
   const given = parseSourcesGiven(m.sourcesGiven);
   return (
     given?.complete !== true ||
-    given.readCut === true ||
+    (given.readCut === true && given.allNamed !== true) ||
     given.tooMany === true ||
     reachedByMemory(m)
+  );
+};
+
+/**
+ * Whether the AI backend said of this stored answer that its two lists name all that reached it (`SourcesRead.allNamed`),
+ * where its steps can't say it. It holds with both lists alone, for a whole answer, and not over a live item.
+ */
+const saysAllNamed = (m: ViewerMessage): boolean => {
+  const row = m as {
+    sourcesRead?: unknown;
+    sourcesGiven?: unknown;
+    status?: unknown;
+  };
+  const read = parseSourcesRead(row.sourcesRead);
+  return (
+    read?.allNamed === true &&
+    (row.sourcesGiven ?? null) !== null &&
+    m.messageType !== 'error' &&
+    row.status !== 'stopped' &&
+    !read.recordIds.some((id) => id.startsWith(LIVE_RECORD_ID_PREFIX)) &&
+    // Named by the vendor's id alone, which no check can decide.
+    !(m.referenceData ?? []).some((e) => e !== null && !namesPlace(e))
   );
 };
 
@@ -3318,6 +3372,23 @@ const readsAsAgent = (m: ViewerMessage): boolean =>
   readAsAgentBy(m, new Set()) !== undefined;
 
 /**
+ * Whether `m` says whom its run read as, the person or the agent itself: an answer of an agent's chat from before that
+ * was kept does not.
+ */
+const saysWhoRead = (m: ViewerMessage): boolean => {
+  const row = m as ViewerMessage & {
+    sourcesGiven?: unknown;
+    provenance?: { complete?: unknown; direct?: { agents?: unknown } } | null;
+  };
+  const agents = row.provenance?.direct?.agents;
+  return (
+    (row.sourcesGiven ?? null) !== null ||
+    row.provenance?.complete === true ||
+    (Array.isArray(agents) && agents.length > 0)
+  );
+};
+
+/**
  * What a person's own answer that shows no source is judged by: the records its run read. Such an answer says nothing of
  * where its words came from, and may state any of them; one that names a source is judged by what it names, since a
  * search also returns records its answer never uses. What its question picked names none: a collection still open says
@@ -3343,23 +3414,14 @@ const readUnshown = (
     (m.messageType === 'error' && (m.parts ?? []).length === 0)
   )
     return [];
-  const row = m as ViewerMessage & {
-    sourcesRead?: unknown;
-    sourcesGiven?: unknown;
-    provenance?: { complete?: unknown; direct?: { agents?: unknown } } | null;
-  };
-  const ids = (parseSourcesRead(row.sourcesRead)?.recordIds ?? []).filter(
+  const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
+  const ids = (read?.recordIds ?? []).filter(
     (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
   );
   const told = recordsTold(m);
   if (readsAsAgent(m))
     return ids.filter((id) => brought.has(id) || told.has(id));
-  const agents = row.provenance?.direct?.agents;
-  const saysWhoRead =
-    (row.sourcesGiven ?? null) !== null ||
-    row.provenance?.complete === true ||
-    (Array.isArray(agents) && agents.length > 0);
-  return agentChat && !saysWhoRead ? [] : ids;
+  return agentChat && !saysWhoRead(m) ? [] : ids;
 };
 
 const attachedIds = (m: ViewerMessage): string[] =>

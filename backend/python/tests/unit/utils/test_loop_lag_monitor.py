@@ -6,6 +6,7 @@ import logging
 import re
 import threading
 import time
+from collections import deque
 
 import pytest
 
@@ -324,6 +325,41 @@ async def test_the_collector_is_hooked_once_and_only_for_a_watchdog(logger, monk
 async def _yield_to_the_monitor() -> None:
     for _ in range(3):
         await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_loop_that_runs_again_is_not_reported_as_stalled(logger, caplog, monkeypatch) -> None:
+    hold = holdable_loop_time(monkeypatch)
+    loop = asyncio.get_running_loop()
+    monitor = LoopLagMonitor(logger, "worker", stack_after=None, clock=loop.time)
+    checks: list[bool] = []
+
+    class _CheckedWhileTidied(deque):
+        """The watchdog's check lands while the monitor's own late tick drops an old hold."""
+
+        def popleft(self) -> tuple[float, float]:
+            checks.append(monitor.check_stalled())
+            return super().popleft()
+
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor.start()
+        try:
+            await _yield_to_the_monitor()
+            # Set after start(), so no watchdog thread runs: the only check is the one above.
+            monitor.stack_after = 5.0
+            now = loop.time()
+            monitor._holds = _CheckedWhileTidied([(now - 62.0, now - 61.0)])
+            hold(9.0)
+            await _yield_to_the_monitor()
+        finally:
+            monitor.stop()
+
+    assert checks == [False]
+    assert monitor.stats()["stalls_with_stack"] == 0
+    # The pause itself is still reported, by the late tick.
+    warnings = _warnings(caplog)
+    assert len(warnings) == 1
+    assert "Event loop worker lagged 8.5" in warnings[0]
 
 
 @pytest.mark.asyncio

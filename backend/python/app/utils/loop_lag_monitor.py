@@ -244,6 +244,8 @@ class LoopLagMonitor:
                 self._due = self._clock() + self.interval
                 await asyncio.sleep(self.interval)
                 now = self._clock()
+                # First: until it is set, the watchdog takes this running loop for a stalled one and logs this frame.
+                self._last_tick = now
                 lag = max(0.0, now - self._due)
                 # Recorded and closed with no await in between, so held_since never counts this hold twice.
                 if lag >= _LATE_SECONDS:
@@ -251,7 +253,6 @@ class LoopLagMonitor:
                 while self._holds and self._holds[0][1] < now - _HOLDS_HORIZON_SECONDS:
                     self._holds.popleft()
                 self._due = None
-                self._last_tick = now
                 # The loop ran again, so the next stall gets its own stack.
                 self._stall_reported = False
                 self.observe(lag, now)
