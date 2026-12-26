@@ -3132,7 +3132,7 @@ async function regenerateAnswersInternal(
     let plainConversation: unknown;
     if (withConversation) {
       try {
-        plainConversation = await reloadForErrorFrame(
+        const reloaded = await reloadForErrorFrame(
           conversationId ?? '',
           messageId ?? '',
           run,
@@ -3141,11 +3141,12 @@ async function regenerateAnswersInternal(
         );
         // The conversation an error event carries is hidden for its reader as in a fetch; its error row is this
         // run's own, as an answer frame's new answer is.
-        if (plainConversation) {
+        // Without that check it is not sent.
+        if (reloaded) {
           plainConversation = await conversationForViewer(
             appConfig,
             viewerOf(userId, orgId, connectionLimitOf(req.user)),
-            plainConversation as { messages?: unknown },
+            reloaded as { messages?: unknown },
             {
               ...(messageId !== undefined &&
                 !kept && { freshIds: [messageId] }),
@@ -3764,6 +3765,7 @@ async function regenerateAnswersInternal(
 
     const writeAnswered = async (): Promise<void> => {
       let outcome: TurnOutcome = 'failed';
+      let saved = false;
       let lastFrame = (): Promise<void> => Promise.resolve();
       try {
         await Promise.all(pendingWrites);
@@ -3839,6 +3841,9 @@ async function regenerateAnswersInternal(
               turnRun,
               frame,
               streamExtension.answer,
+              () => {
+                saved = true;
+              },
             );
           if (await dropReplacedTurn()) {
             const shown = responseConversation as {
@@ -3913,7 +3918,20 @@ async function regenerateAnswersInternal(
         }
         streamRun.end({ kind: 'answered' });
       } catch (dbError: unknown) {
-        if (dbError instanceof LeaseLostError) {
+        if (saved) {
+          // The answer is stored and only its frame failed: the turn stands, its question with it.
+          logger.error('Failed to send the saved regenerated answer', {
+            requestId,
+            conversationId: existingConversation?._id,
+            messageId,
+            error: dbError instanceof Error ? dbError.message : String(dbError),
+          });
+          streamRun.end({ kind: 'answered' });
+          outcome = outcomeForStatus(existingConversation?.status);
+          await dropReplacedTurn();
+          lastFrame = () =>
+            sendErrorFrame(CHAT_ERROR_MESSAGES.savedNotShown, undefined, true);
+        } else if (dbError instanceof LeaseLostError) {
           streamRun.end(stoppedEnding());
           outcome = 'stopped';
           // The answer went nowhere, so its question goes back, unless whoever holds the chat now wrote it since.

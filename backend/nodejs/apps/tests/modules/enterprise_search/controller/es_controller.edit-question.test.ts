@@ -1173,6 +1173,22 @@ describe('es_controller editing the last question', () => {
       })
     }
 
+    for (const turn of ['plain', 'card'] as const)
+      it(`keeps the edited question with its answer when the saved answer of a ${turn} turn cannot be shown`, async () => {
+        const view = sinon.stub(searchUtils, 'conversationForViewer').rejects(new Error('the view failed'))
+        const run = await start({ edit: 'What changed in v2?', ...(turn === 'card' && { turn }) })
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+
+        expect(view.called).to.equal(true)
+        expect(rowsOf(run)).to.deep.equal(['user_query: What changed in v2?', 'bot_response: Two things.'])
+        expect(run.conversation().title).to.equal('What changed in v2?')
+        expect(run.conversation().status).to.not.equal('Failed')
+        const [error] = run.res.eventsOf('RUN_ERROR')
+        expect(error?.data.message).to.match(/^The answer was saved/)
+        expect(JSON.stringify(error?.data), 'nothing unchecked is sent').to.not.include('Two things.')
+      })
+
     it('saves no question for a run that no longer holds the chat', async () => {
       const write = sinon.spy(searchUtils, 'updateUserQueryContent')
       sinon.stub(turnRun, 'turnWrite').rejects(new LeaseLostError('run-1'))
