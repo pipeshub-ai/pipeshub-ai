@@ -100,7 +100,6 @@ _MAX_RESULT_CHARS = 20_000
 # How much of it the call's row keeps.
 _MAX_PREVIEW_CHARS = 2_000
 # Arguments larger than this are shown on the card as a preview only.
-_MAX_CARD_ARGUMENT_CHARS = 8_000
 # The stopped turn is kept (`parked_turn`) until the card can no longer be answered.
 TURN_TTL_SECONDS = APPROVAL_TTL_SECONDS + 600
 # The longest a scheduled turn's ask waits for its person: a firing's longest deadline (Node's MAX_DEADLINE_S),
@@ -118,8 +117,8 @@ Source = Literal["mcp", "toolset", "platform", "tool"]
 # Set on a call's `ToolCallContext.metadata` by a check that will ask about it on a restricted
 # card: the gate then asks no card of its own for it.
 RESTRICTED_CALL = "_tool_approval_restricted"
-# A restricted card shows the whole call; a larger one isn't asked about.
-MAX_RESTRICTED_CARD_BYTES = 64 * 1024
+# A card shows the whole call, since an answer runs all of it; a larger one isn't asked about.
+MAX_CARD_BYTES = 64 * 1024
 
 # `context.tool_state` keys.
 TOOLS_BY_PATH = "_mcp_tools_by_path"
@@ -663,13 +662,6 @@ def _blocked_message(reason: str, target: ApprovalTarget) -> str:
     return f"{tool} on {owner} is blocked in {whose} tool approval rules, so it wasn't run."
 
 
-def _card_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
-    text = json.dumps(arguments, default=str, ensure_ascii=False)
-    if len(text) <= _MAX_CARD_ARGUMENT_CHARS:
-        return {"arguments": arguments}
-    return {"arguments": None, "argumentsPreview": text[:_MAX_CARD_ARGUMENT_CHARS] + "…"}
-
-
 # Kept as they are on the card: line breaks and tabs.
 _SHOWN_CONTROLS = frozenset("\n\r\t")
 
@@ -686,7 +678,7 @@ def _shown_text(text: str) -> str:
 
 
 def shown_value(value: Any) -> Any:  # noqa: ANN401
-    """A JSON-like value as a restricted card shows it: every string through `_shown_text`."""
+    """A JSON-like value as a card shows it: every string through `_shown_text`."""
     if isinstance(value, str):
         return _shown_text(value)
     if isinstance(value, dict):
@@ -696,8 +688,16 @@ def shown_value(value: Any) -> Any:  # noqa: ANN401
     return value
 
 
-def restricted_card_too_large(arguments: dict[str, Any]) -> bool:
-    return len(json.dumps(arguments, default=str, ensure_ascii=False).encode()) > MAX_RESTRICTED_CARD_BYTES
+def card_too_large(arguments: dict[str, Any]) -> bool:
+    return len(json.dumps(arguments, default=str, ensure_ascii=False).encode()) > MAX_CARD_BYTES
+
+
+def _deny_too_large(ctx: "ToolCallContext", target: ApprovalTarget) -> None:
+    ctx.deny(
+        f"{target.tool_name} on {target.owner} wasn't run: what it would send is too large to show the user "
+        "in full for approval. Tell the user what you wanted to send.",
+        code="restricted_card_too_large",
+    )
 
 
 # `Verdict.reason` -> the `deny_reason` on the call's tool_call.end.
@@ -758,13 +758,6 @@ async def ask_restricted(
 ) -> None:
     """Holds the call on a restricted card: the whole payload, characters nobody can see written out,
     `card`'s fields, and no "Don't ask again". A payload too large to show is refused instead."""
-    if restricted_card_too_large(ctx.tool_input):
-        ctx.deny(
-            f"{target.tool_name} on {target.owner} wasn't run: what it would send is too large to show the user "
-            "in full for approval. Tell the user what you wanted to send.",
-            code="restricted_card_too_large",
-        )
-        return
     await _ask(context, ctx, target, restricted=card)
 
 
@@ -773,6 +766,9 @@ async def _ask(
     restricted: Optional[dict[str, Any]] = None, shown: Optional[dict[str, Any]] = None,
 ) -> None:
     tool_name, server = target.tool_name, target.owner
+    if card_too_large(ctx.tool_input):
+        _deny_too_large(ctx, target)
+        return
     if context.tool_state.get(_APPROVED_CALL) is not None:
         # Only the approved call runs while its answer runs it; held again here, it isn't what the card showed.
         ctx.deny(
@@ -834,10 +830,9 @@ async def _ask(
     asked = f"“{server}”" if target.source == "tool" else f"{tool_name} on {server}"
     message = f"{WAITING_PREFIX} {asked}."
     context.tool_state[PENDING_MESSAGE] = message
-    card_arguments = (
-        {"arguments": shown_value(pending.arguments), "restricted": True, **restricted}
-        if restricted is not None else _card_arguments(pending.arguments)
-    )
+    card_arguments = {"arguments": shown_value(pending.arguments)}
+    if restricted is not None:
+        card_arguments = {**card_arguments, "restricted": True, **restricted}
     ctx.ask_later(PendingApproval(
         message=message,
         details={

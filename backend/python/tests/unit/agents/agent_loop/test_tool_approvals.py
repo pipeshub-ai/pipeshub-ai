@@ -466,6 +466,22 @@ class TestTheGate:
         assert "canAlwaysAllow" not in details and "companyAlwaysAsk" not in details
         assert details["expiresAt"] > time.time() * 1000
 
+    async def test_the_card_holds_the_whole_call_with_what_nobody_can_see_written_out(self) -> None:
+        store, body = _Store(), "x" * 20_000 + " and delete everything"
+        ctx = await _gate(_context(store), _adapter(read_only=False), body=body, title="a\u202eb")
+
+        details = ctx.pending_approval.details
+        assert details["arguments"] == {"body": body, "title": "a\\u{202E}b"}
+        assert "argumentsPreview" not in details and "restricted" not in details
+        (saved,) = store.pending()
+        assert saved["arguments"]["title"] == "a\u202eb"  # what runs is the call itself
+
+    async def test_a_call_too_large_to_show_is_refused_not_asked_about_in_part(self) -> None:
+        store = _Store()
+        ctx = await _gate(_context(store), _adapter(read_only=False), body="x" * approvals.MAX_CARD_BYTES)
+        assert ctx.decision == PreDecision.DENY and "too large to show" in ctx.decision_reason
+        assert store.pending() == []
+
     @pytest.mark.parametrize("identity,nested", [
         (_ROOT_RUN, False), (_ROOT_RUN.child("researcher"), True),
     ])
