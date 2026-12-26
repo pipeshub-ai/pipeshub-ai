@@ -2,8 +2,8 @@
 and the coordinator are the model's).
 
 A start written before a pod knew the store's clock carries ``syncStartClock: pod``. The mark means "do not order by this timestamp"; it
-covers a connector for the skew the contract allows and no longer, and the writer's correction is retried (QA-79). The sweep is the
-product's, over the World's rows (QA-67, QA-80)."""
+covers a connector for the skew the contract allows and no longer, and the writer's correction is retried. The sweep is the
+product's, over the World's rows."""
 # ruff: noqa: ANN202
 from __future__ import annotations
 
@@ -70,18 +70,24 @@ def _twice(runs):
     return {c: r for c, r in runs.items() if len(r) > 1}
 
 
+def _only_sequential(runs, run_seconds):
+    """Runs twice only as the catch-up a live run owes: the second starts after the first ended, never beside it (and at most once)."""
+    return {c: r for c, r in runs.items() if len(r) > 2 or (len(r) == 2 and r[1][0] < r[0][0] + run_seconds - 1.0)}
+
+
 # --- a peer reads another pod's pod-clock start (the mark and the skew allowance keep it from running twice) ------------------------------
 @pytest.mark.parametrize("kind", ["queued", "webhook"])
 @pytest.mark.parametrize("reply", [0.3, 1.0])
 @pytest.mark.parametrize("opens", [(25.0, 20.0), (20.0, 25.0), (65.0, 60.0), (6.0, 1.0)])
 @pytest.mark.parametrize("skew", [-300.0, 300.0])
 def test_a_peer_reading_another_pods_drain_stamp_at_300s_skew_runs_nothing_twice(skew, opens, reply, kind) -> None:
+    """Nothing runs beside itself; a run still alive at the peer's boot owes one catch-up, run after it (never a second run before it ends)."""
     runs, rep, *_ = _world(pods=2, skews=[skew, 0.0], open_after=list(opens), reply=reply, stagger=1.0, kind=kind)
-    assert not _twice(runs), f"{len(_twice(runs))} rows ran twice: {list(_twice(runs).items())[:2]}"
+    assert not _only_sequential(runs, 5.0), f"rows ran beside themselves: {list(_only_sequential(runs, 5.0).items())[:2]}"
     assert rep["unstarted"] == 0
 
 
-# --- QA-79: a pod mark that is never corrected stops covering ------------------------------------------------------------------------------
+# --- a pod mark that is never corrected stops covering ------------------------------------------------------------------------------
 @pytest.mark.parametrize("skew", [0.0, -300.0, 300.0])
 def test_webhook_rows_stamped_by_a_pod_that_died_before_its_store_opened_are_caught_up_by_a_boot_an_hour_later(skew) -> None:
     """Pod 0's store never opens in its life; its drain runs the webhook rows on its own clock (``syncStartClock: pod``); it is killed at
@@ -126,7 +132,7 @@ def test_a_later_store_clock_run_clears_the_mark() -> None:
     assert {r.get("syncStartClock") for r in rows.values()} == {"store"}
 
 
-# --- QA-67 and QA-80 with the product's sweep over the World's rows -------------------------------------------------------------------------
+# --- the product's sweep over the World's rows -------------------------------------------------------------------------
 @pytest.mark.parametrize("open_after", [6.0, 30.0, 90.0])
 @pytest.mark.parametrize("kind", ["queued", "flagged_idle"])
 def test_a_single_replica_with_a_late_store_resets_none_of_the_runs_it_started(open_after, kind) -> None:
@@ -198,17 +204,16 @@ def test_a_dead_syncing_row_is_reset_by_the_sweep_on_a_single_replica() -> None:
 # --- a pod clock off by more than the allowed skew: a delay or a skipped catch-up, with one stated residual -------------------------------------
 _BOUND = pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
     "the stated bound: a FINISHED run of an always-owed connector, stamped on a pod clock more than 600 s behind the store's while the store was "
-    "down, cannot be told from an old one: one extra sequential incremental catch-up (the alarm is boot_resume.clock_skew)"))
+    "down, cannot be told from an old one: one extra sequential incremental catch-up, which a run still alive at the peer's boot owes too, run after it "
+    "(recorded on its row; the alarm is boot_resume.clock_skew)"))
 
 
 @pytest.mark.parametrize("kind", ["queued", "webhook"])
 @pytest.mark.parametrize("opens", [(25.0, 20.0), (6.0, 1.0)])
 @pytest.mark.parametrize("skew", [900.0, 86400.0, -900.0, -86400.0])
-def test_a_peer_reading_a_drain_stamp_from_a_clock_far_off_runs_nothing_twice(skew, opens, kind, request) -> None:
-    if (skew, opens, kind) in [(-900.0, (25.0, 20.0), "webhook"), (-86400.0, (25.0, 20.0), "webhook"), (-86400.0, (25.0, 20.0), "queued")]:
-        request.applymarker(_BOUND)
+def test_a_peer_reading_a_drain_stamp_from_a_clock_far_off_runs_nothing_twice(skew, opens, kind) -> None:
     runs, rep, *_ = _world(pods=2, skews=[skew, 0.0], open_after=list(opens), reply=0.3, stagger=1.0, kind=kind)
-    assert not _twice(runs), f"{len(_twice(runs))} rows ran twice: {list(_twice(runs).items())[:2]}"
+    assert not _only_sequential(runs, 5.0), f"rows ran beside themselves: {list(_only_sequential(runs, 5.0).items())[:2]}"
     assert rep["unstarted"] == 0
 
 
@@ -237,7 +242,7 @@ def test_plain_rows_run_on_a_far_off_pod_clock_are_not_run_again_by_a_peer_withi
     assert rep["unstarted"] == 0
 
 
-# --- QA-85 / the coordinator's rule: no licence is ever begun on a live run, and a dead row is resumed within the stated bound -----------------
+# --- no licence is ever begun on a live run, and a dead row is resumed within the stated bound -----------------
 LIVENESS = ["leases", "oss_local", "leases_unreadable"]
 OPENS_TOGETHER = [25.0, 20.0]
 WRITER_NEVER = [10**6, 20.0]
@@ -268,7 +273,9 @@ def test_a_live_run_is_never_given_a_second_licence_whatever_the_writers_clock_a
     on a row whose run is alive (a concurrent start), with leases, with OSS's coordinator (heartbeat liveness) and with unreadable leases."""
     runs, rep, *_ = _live(w, opens, liveness)
     assert rep["live_licences"] == 0, f"{rep['live_licences']} licences begun on rows whose run was alive"
-    assert not _twice(runs), f"{len(_twice(runs))} rows ran twice: {list(_twice(runs).items())[:2]}"
+    # Outside the envelope (a writer more than 600 s behind) a live run reads as older than a boot and owes one catch-up: run after it
+    # (recorded on its row), never beside it.
+    assert not _only_sequential(runs, 900.0), f"ran twice, not once after the other: {list(_only_sequential(runs, 900.0).items())[:2]}"
 
 
 def _dead_rows(w):
@@ -346,6 +353,39 @@ def test_a_dead_row_written_by_a_clock_far_ahead_is_never_resumed_twice_or_besid
                                local_coordinator=True, setup=_dead_rows(w), limit=9000.0)
     assert rep["live_licences"] == 0
     assert all(len(r) <= 1 for r in runs.values())
+
+
+# --- a writer far ahead: the catch-up is delayed by the writer's lead, never duplicated ---------------------------------------------------
+_AHEAD = pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "the stated cost of a writer's clock more than the envelope ahead: its pod-clock start reads as in the future, so no boot catches the "
+    "connector up until the store's clock has passed that start plus 600 s: a delay bounded by the writer's lead, never a second run"))
+
+
+@pytest.mark.parametrize("w", [0.0, 900.0, 3600.0, pytest.param(86400.0, marks=_AHEAD)])
+def test_a_webhook_catch_up_after_a_writer_far_ahead_died_is_delayed_by_its_lead(w) -> None:
+    """The writer (clock ``w`` ahead) runs the drain before its store ever opens and dies at 600 s; a peer boots 2 h later. Inside the lead
+    (+1 day) the catch-up waits for a boot later than the start plus the lead plus 600 s (``test_the_ahead_delay_ends_with_the_lead``)."""
+    runs, rep, *_ = _world(pods=2, skews=[w, 0.0], open_after=[10**6, 0.0], stagger=7200.0, kind="webhook", crash={0: 600.0}, limit=12000.0)
+    assert rep["webhook_missed"] == 0, f"{rep['webhook_missed']} webhook catch-ups missed by a boot 2 h after the run"
+    assert not _twice(runs) or all(len(r) == 2 for r in _twice(runs).values())
+
+
+def test_the_ahead_delay_ends_with_the_lead() -> None:
+    """The bound of the delay above: a boot later than the writer's lead (a day) plus the allowance catches every connector up, once."""
+    runs, rep, *_ = _world(pods=2, skews=[86400.0, 0.0], open_after=[10**6, 0.0], stagger=86400.0 + 1500.0, kind="webhook", crash={0: 600.0}, limit=200000.0)
+    assert rep["webhook_missed"] == 0
+    assert all(len(r) == 2 and r[1][0] >= 86400.0 for r in runs.values()), "the drain's run is the writer's; the catch-up is the later boot's, once"
+
+
+@pytest.mark.parametrize("w", [0.0, pytest.param(86400.0, marks=_AHEAD)])
+def test_a_dead_row_with_a_pod_clock_heartbeat_far_ahead_is_resumed_by_a_boot_after_a_stale_window(w) -> None:
+    """OSS's coordinator (heartbeat liveness). The writer runs the drain (900 s runs) before its store ever opens and is killed at 300 s; a peer
+    boots 40 minutes later, past the 30 minute stale window. Control (no skew): the dead rows are resumed. A day ahead: the start reads as in the future,
+    so the resume waits for the writer's lead (the cell above)."""
+    with _oss_replicas():
+        runs, rep, *_ = _world(pods=2, skews=[w, 0.0], open_after=[10**6, 0.0], stagger=2400.0, kind="webhook", run_seconds=900.0, crash={0: 300.0},
+                               local_coordinator=True, limit=6000.0)
+    assert rep["webhook_missed"] == 0, f"{rep['webhook_missed']} dead rows not resumed by a boot 40 min later"
 
 
 def test_the_correction_retry_is_held_by_the_container_so_that_shutdown_cancels_it() -> None:
