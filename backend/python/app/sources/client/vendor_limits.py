@@ -112,7 +112,7 @@ _USUAL = (Limit(), Limit(1))
 _created = itertools.count()
 
 
-class LimitReached(Exception):
+class VendorLimitReached(Exception):
     """The vendor will not serve the call before the caller's deadline, but ``seconds`` from now."""
 
     def __init__(self, seconds: float) -> None:
@@ -357,7 +357,7 @@ class VendorLimits:
         self._ever = 0.0  # points spent
         self._refusals = 0.0  # not made up for yet
         # After a refusal, or when nobody knows how many may be open: one call, then one more for each that is served.
-        self._may_open = math.inf
+        self._may_open = 1 if self._at_once.value == math.inf else math.inf
         self.paused_until = -math.inf
         self.turn = asyncio.Lock()
         self._answered = asyncio.Event()
@@ -381,7 +381,7 @@ class VendorLimits:
             if wait > patience and self._goes_anyway(points, now, patience):
                 return
             if deadline - now < wait < math.inf:
-                raise LimitReached(wait)
+                raise VendorLimitReached(wait)
             self._answered.clear()
             with contextlib.suppress(TimeoutError):  # once a minute at least: by then it may go anyway
                 _ = await asyncio.wait_for(self._answered.wait(), min(wait, MAX_WAIT_S))
@@ -496,11 +496,11 @@ class VendorLimits:
     async def _recall(self) -> None:
         if self._stored_as and budget_enabled():
             learned = await shared_budget().recall(self._stored_as)
+            if learned is None:  # the next call asks again; until then nothing is kept, so as not to replace it
+                return
             for number in self._all:
                 number.value = learned.get(f"{number.seconds:g}", number.value)
         self._stored = self._numbers()
-        if self._at_once.value == math.inf:
-            self._may_open = 1
 
     def _store(self) -> None:
         """Keep what was learned. A change while the last one is being written goes with a later answer."""
@@ -508,8 +508,11 @@ class VendorLimits:
         if not self._stored_as or self._stored in (None, numbers) or not budget_enabled():
             return
         if self._storing is None or self._storing.done():
+            self._storing = spawn_in_request(self._keep_learned(numbers))
+
+    async def _keep_learned(self, numbers: dict[str, float]) -> None:
+        if await shared_budget().remember(self._stored_as, numbers):  # else a later answer tries again
             self._stored = numbers
-            self._storing = spawn_in_request(shared_budget().remember(self._stored_as, numbers))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -562,26 +565,44 @@ class Call:
             _ = self._loop.call_soon_threadsafe(self.end)
 
 
-async def acquire(spends: Mapping[VendorLimits, float], deadline: float = math.inf) -> Call:
+async def acquire(
+    spends: Mapping[VendorLimits, float], deadline: float = math.inf, account_paused_until: Callable[[], float] | None = None
+) -> Call:
     """Wait, first come first served, until the vendor should serve a call that spends this many points of each limit.
 
-    ``LimitReached`` when that is not before ``deadline`` (a time of the event loop). A call that waits for open ones is
-    sent all the same when none began for a minute: readers that hang must not hold up the rest.
+    ``VendorLimitReached`` when that is not before ``deadline`` (a time of the event loop). A call that waits for open ones is
+    sent all the same when none began for a minute: readers that hang must not hold up the rest. ``account_paused_until``
+    says when the whole account may be called again, for a pause that the limits do not know of.
     """
-    now = asyncio.get_running_loop().time()
-    if (paused := max((limits.paused_until for limits in spends), default=now)) > deadline:
-        raise LimitReached(paused - now)  # not only when its turn comes: a sync ahead of it may wait for longer
-    patient_until = min(deadline, now + MAX_WAIT_S)
+    loop = asyncio.get_running_loop()
+
+    def paused() -> float:
+        """For how long nothing may be sent. ``VendorLimitReached`` when that is past the deadline."""
+        until = [limits.paused_until for limits in spends]
+        if account_paused_until is not None:
+            until.append(account_paused_until())
+        wait = max(until, default=-math.inf) - loop.time()
+        if wait > max(0.0, deadline - loop.time()):
+            raise VendorLimitReached(wait)
+        return wait
+
+    _ = paused()  # not only when its turn comes: a sync ahead of it may wait for longer
+    patient_until = min(deadline, loop.time() + MAX_WAIT_S)
+    in_order = sorted(spends.items(), key=lambda spend: spend[0].order)
     try:
         async with asyncio.timeout_at(None if deadline == math.inf else deadline), contextlib.AsyncExitStack() as turns:
-            for limits, points in sorted(spends.items(), key=lambda spend: spend[0].order):
+            for limits, points in in_order:
                 await turns.enter_async_context(limits.turn)
                 await limits.ready(points, patient_until, deadline)
+            while (wait := paused()) > 0:  # since: for the account, or for one that was ready before another was
+                await asyncio.sleep(wait)
+                for limits, points in in_order:
+                    await limits.ready(points, patient_until, deadline)
             return Call(spends)  # it is counted everywhere when it is sent, not while it waits for the next limit
     except TimeoutError:
-        now = asyncio.get_running_loop().time()
-        if wait := max(limits.come_back_in(points, now) for limits, points in spends.items()):
-            raise LimitReached(wait) from None
+        _ = paused()
+        if wait := max(limits.come_back_in(points, loop.time()) for limits, points in in_order):
+            raise VendorLimitReached(wait) from None
         return Call(spends)
 
 
@@ -616,9 +637,14 @@ def limit_request(request: httpx.Request, limits: VendorLimits, points: float = 
     request.extensions[_LIMITS] = {**request.extensions.get(_LIMITS, {}), limits: points}
 
 
-def also_wait_for(request: httpx.Request, pause: Callable[[], Awaitable[None]]) -> None:
-    """Have ``request`` wait for ``pause`` too once its limits let it go: the account can have been paused meanwhile."""
-    request.extensions[_PAUSE] = pause
+def also_wait_for(request: httpx.Request, account_paused_until: Callable[[], float]) -> None:
+    """Have ``request`` wait for the pause of its account too: it can begin while the request waits for its limits."""
+    request.extensions[_PAUSE] = account_paused_until
+
+
+def until_deadline(request: httpx.Request, seconds: float) -> float:
+    """``seconds``, or what is left of the time ``request`` may wait: its limits then tell whether it can go."""
+    return min(seconds, max(0.0, request.extensions[_DEADLINE] - asyncio.get_running_loop().time()))
 
 
 def refused_for_own_limits(request: httpx.Request, response: httpx.Response) -> bool:
@@ -648,8 +674,8 @@ async def send_within_limits(
     may_wait = _MAX_WAIT_IN_A_SYNC_S if get_run_sync_id() else MAX_WAIT_S
     deadline = request.extensions.setdefault(_DEADLINE, asyncio.get_running_loop().time() + may_wait)
     try:
-        call = await acquire(request.extensions[_LIMITS], deadline)
-    except LimitReached as reached:
+        call = await acquire(request.extensions[_LIMITS], deadline, request.extensions.get(_PAUSE))
+    except VendorLimitReached as reached:
         return httpx.Response(
             HttpStatusCode.TOO_MANY_REQUESTS.value,
             headers={"Retry-After": str(math.ceil(reached.seconds))},
@@ -657,8 +683,6 @@ async def send_within_limits(
             request=request,
         )
     try:
-        if pause := request.extensions.get(_PAUSE):
-            await pause()
         response = await send()
         if response.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value:
             try:

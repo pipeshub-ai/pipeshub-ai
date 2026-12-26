@@ -199,8 +199,7 @@ class ResiliencePolicy:
         if self.shared is not None:
             self.shared.pause_soon(min(seconds, self.max_delay))
 
-    async def wait_for_gate(self) -> None:
-        """Wait out any active backoff."""
+    async def _wait_for_gate(self) -> None:
         loop = asyncio.get_running_loop()
         waited = False
         while True:
@@ -213,6 +212,10 @@ class ResiliencePolicy:
             # Waiters released together would otherwise resume in lockstep.
             await asyncio.sleep(random.uniform(0, self.base_delay * _GATE_WAKE_JITTER))
 
+    def paused_until(self) -> float:
+        """When the active backoff ends, or the last one ended (a time of the event loop)."""
+        return self._resume_at
+
     def _gate_is_closed(self) -> bool:
         try:
             return self._resume_at > asyncio.get_running_loop().time()
@@ -223,7 +226,7 @@ class ResiliencePolicy:
         """Wait out any active backoff, then take one rate-limit slot, and one of the shared budget's."""
         limiter = self._limiter()
         while True:
-            await self.wait_for_gate()
+            await self._wait_for_gate()
             if limiter is not None:
                 await limiter.acquire()
             # Waiting for a token can take a long time when the queue is deep, and

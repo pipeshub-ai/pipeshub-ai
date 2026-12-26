@@ -170,12 +170,14 @@ class IRateBudget(ABC):
     async def pause(self, account: RateAccount, seconds: float) -> None:
         """Hold every caller of the account back for ``seconds``; never shortens a pause already armed."""
 
-    async def recall(self, name: str) -> dict[str, float]:
-        """The numbers ``remember`` last kept under ``name`` (``app.sources.client.vendor_limits``), if any."""
+    async def recall(self, name: str) -> dict[str, float] | None:
+        """The numbers ``remember`` last kept under ``name`` (``app.sources.client.vendor_limits``), if any; None when
+        they cannot be read now."""
         return {}
 
-    async def remember(self, name: str, numbers: dict[str, float]) -> None:
-        """Keep the vendor limits learned for ``name``, for a week after they last changed."""
+    async def remember(self, name: str, numbers: dict[str, float]) -> bool:
+        """Keep the vendor limits learned for ``name``, for a week after they last changed. Whether that worked."""
+        return True
 
 
 class RedisRateBudget(IRateBudget):
@@ -254,14 +256,14 @@ class RedisRateBudget(IRateBudget):
         return f"{namespace}:{KEY_PREFIX}:learned:{name}" if namespace else f"{KEY_PREFIX}:learned:{name}"
 
     @override
-    async def recall(self, name: str) -> dict[str, float]:
+    async def recall(self, name: str) -> dict[str, float] | None:
         if not self._available():
-            return {}
+            return None
         try:
             kept = await self._redis().get_client().get(self._learned_key(name))
         except Exception as exc:  # as take()
             self._outage("recall", exc)
-            return {}
+            return None
         try:
             numbers = json.loads(kept or "{}")
         except ValueError:
@@ -271,13 +273,15 @@ class RedisRateBudget(IRateBudget):
         return {key: n for key, n in numbers.items() if isinstance(n, (int, float)) and 1 <= n < math.inf}
 
     @override
-    async def remember(self, name: str, numbers: dict[str, float]) -> None:
+    async def remember(self, name: str, numbers: dict[str, float]) -> bool:
         if not self._available():
-            return
+            return False
         try:
             _ = await self._redis().get_client().set(self._learned_key(name), json.dumps(numbers), ex=_LEARNED_TTL_S)
         except Exception as exc:  # as take()
             self._outage("remember", exc)
+            return False
+        return True
 
 
 _priority: ContextVar[RatePriority | None] = ContextVar("rate_priority", default=None)

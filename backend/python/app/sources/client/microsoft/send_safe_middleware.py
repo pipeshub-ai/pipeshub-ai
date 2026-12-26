@@ -42,6 +42,7 @@ from app.sources.client.vendor_limits import (
     refused_for_own_limits,
     refused_for_too_long,
     send_within_limits,
+    until_deadline,
 )
 
 GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default"
@@ -73,7 +74,7 @@ class SendSafeRetryHandler(RetryHandler):
         for those (``send_within_limits``)."""
         seconds = cast("float", super().get_delay_time(retry_count, response, delay))  # pyright: ignore[reportUnknownMemberType]
         if response is not None and refused_for_own_limits(response.request, response):
-            return min(seconds, RetryHandlerOption.MAX_DELAY - 1)
+            return until_deadline(response.request, min(seconds, RetryHandlerOption.MAX_DELAY - 1))
         return seconds
 
 
@@ -87,7 +88,7 @@ class ResilienceHandler(BaseMiddleware):
     @override
     async def send(self, request: httpx.Request, transport: httpx.AsyncBaseTransport) -> httpx.Response:
         await self._policy.acquire()
-        also_wait_for(request, self._policy.wait_for_gate)
+        also_wait_for(request, self._policy.paused_until)
         response = cast("httpx.Response", await super().send(request, transport))  # pyright: ignore[reportUnknownMemberType]
         retry_after = parse_retry_after(response.headers)
         if is_throttle(response.status_code, retry_after) and not refused_for_own_limits(request, response):

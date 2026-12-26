@@ -23,7 +23,7 @@ from app.sources.client.resilience import ResiliencePolicy
 from app.sources.client.vendor_limits import (
     MAX_WAIT_S,
     Limit,
-    LimitReached,
+    VendorLimitReached,
     VendorLimits,
     acquire,
     also_wait_for,
@@ -93,7 +93,7 @@ async def read(vendor: Vendor, *spends: VendorLimits, points: float = 1, patienc
     while True:
         try:
             call = await acquire(dict.fromkeys(spends, points), deadline)
-        except LimitReached as reached:
+        except VendorLimitReached as reached:
             if reached.seconds > 20:
                 raise
             await asyncio.sleep(reached.seconds)
@@ -557,7 +557,7 @@ async def test_what_the_headers_say_is_not_doubted() -> None:
     assert learned(limits)[HOUR] == 100, "a refusal has another cause"
     assert await sync(vendor, limits, calls=20) < MINUTE, "a job that fits is not slowed"
     await asyncio.sleep(10 * MINUTE)
-    with pytest.raises(LimitReached):
+    with pytest.raises(VendorLimitReached):
         await read(vendor, limits, patience=5)
     assert not vendor.refused_at, "there is nothing to ask"
     await asyncio.sleep(HOUR)
@@ -582,7 +582,7 @@ async def test_what_is_left_is_what_the_vendor_says_and_not_what_was_counted(res
     call = await acquire({limits: 1})
     call.served({HEADERS[0]: "100", HEADERS[1]: "0", **reset})
     call.end()
-    with pytest.raises(LimitReached):  # others spent the rest
+    with pytest.raises(VendorLimitReached):  # others spent the rest
         await acquire({limits: 1}, loop.time())
 
 
@@ -798,14 +798,14 @@ async def test_a_call_that_cannot_go_in_time_is_told_when_it_can() -> None:
     limits = VendorLimits("test", [Limit(guess=1), Limit(HOUR, 1_000)])
     (await acquire({limits: 1})).refused(600)
     now = asyncio.get_running_loop().time()
-    with pytest.raises(LimitReached) as reached:
+    with pytest.raises(VendorLimitReached) as reached:
         await acquire({limits: 1}, now + 60)
     assert reached.value.seconds == pytest.approx(600)
     assert asyncio.get_running_loop().time() == now, "there is no point in waiting for it"
 
     limits = VendorLimits("test", [Limit(MINUTE, 5)])
     await sync(Vendor(), limits, calls=5)
-    with pytest.raises(LimitReached) as reached:
+    with pytest.raises(VendorLimitReached) as reached:
         await acquire({limits: 1}, asyncio.get_running_loop().time() + 5)
     assert 40 < reached.value.seconds < 62, "soon enough not to ask the vendor before"
 
@@ -817,11 +817,51 @@ async def test_a_call_is_told_at_once_also_when_a_sync_waits_before_it() -> None
     sync_call = asyncio.create_task(acquire({limits: 1}, loop.time() + 900))
     await asyncio.sleep(1)
     asked = loop.time()
-    with pytest.raises(LimitReached) as reached:
+    with pytest.raises(VendorLimitReached) as reached:
         await acquire({limits: 1}, asked + 60)
     assert loop.time() == asked
     assert reached.value.seconds == pytest.approx(299)
     (await sync_call).end()
+
+
+@on_virtual_time
+async def test_a_limit_that_was_ready_is_looked_at_again_after_the_wait_for_the_next() -> None:
+    user, app = VendorLimits("user", [Limit(guess=4)], narrow=2), VendorLimits("app", [Limit(guess=4)], narrow=1)
+    loop, started = asyncio.get_running_loop(), asyncio.get_running_loop().time()
+    still_open = await acquire({user: 1})
+    (await acquire({app: 1})).refused(20)
+    waiting = asyncio.create_task(acquire({user: 1, app: 1}))
+    await asyncio.sleep(1)
+    still_open.refused(50)
+    (await waiting).end()
+    assert loop.time() - started == pytest.approx(51, abs=0.1)
+
+
+@on_virtual_time
+async def test_after_that_look_the_calls_come_back_one_by_one_too() -> None:
+    user, app = VendorLimits("user", [Limit(guess=4)], narrow=2), VendorLimits("app", [Limit(guess=4)], narrow=1)
+    refused, still_open = await acquire({user: 1}), await acquire({user: 1})
+    (await acquire({app: 1})).refused(20)
+    waiting = asyncio.create_task(acquire({user: 1, app: 1}))
+    await asyncio.sleep(1)
+    refused.refused(25)
+    await asyncio.sleep(35)
+    assert not waiting.done(), "the only one that may be open still is"
+    still_open.served()
+    still_open.end()
+    (await waiting).end()
+
+
+@on_virtual_time
+async def test_a_number_is_not_asked_about_during_a_pause() -> None:
+    limits, loop = VendorLimits("test", [Limit(guess=8), Limit(HOUR, 5)]), asyncio.get_running_loop()
+    for _ in range(5):
+        await read(Vendor(), limits)
+    limits.paused_until = loop.time() + 300
+    waiting = asyncio.create_task(acquire({limits: 1}))
+    await asyncio.sleep(290)
+    assert limits.wait(1, loop.time()) > 300, "the hour's number still holds"
+    (await waiting).end()
 
 
 @on_virtual_time
@@ -841,7 +881,7 @@ async def test_a_call_that_waits_for_hung_ones_goes_after_a_minute(patience: flo
     for minute in (1, 2):
         _never_read_either = await acquire({limits: 1}, loop.time() + patience)
         assert loop.time() == pytest.approx(minute * MINUTE, abs=1)
-        with pytest.raises(LimitReached):
+        with pytest.raises(VendorLimitReached):
             await acquire({limits: 1}, loop.time())
 
 
@@ -870,7 +910,7 @@ async def test_a_number_that_is_too_low_does_not_hold_the_calls_back(patience: f
     took = await sync(vendor, limits, calls=4_900, patience=patience)
     assert took < 5 * MINUTE
     assert not vendor.refused_at
-    with pytest.raises(LimitReached):
+    with pytest.raises(VendorLimitReached):
         await sync(vendor, limits, calls=1_000, patience=MAX_WAIT_S)
     assert learned(limits)[HOUR] == 5_000
 
@@ -885,7 +925,7 @@ async def test_a_number_that_is_right_is_asked_about_less_and_less_often(says: f
     limits._windows[-1].proven = 9  # before the vendor lowered it
     asked = []
     while loop.time() < 40 * MINUTE:
-        with contextlib.suppress(LimitReached):
+        with contextlib.suppress(VendorLimitReached):
             (await acquire({limits: 1}, loop.time() + patience)).refused(says)
             asked.append(loop.time())
         await asyncio.sleep(5)
@@ -899,7 +939,7 @@ async def test_the_last_part_is_spread_once_the_vendor_confirmed_the_number() ->
     vendor, limits, loop = Vendor(per={HOUR: 1_000}), VendorLimits("test", [Limit(HOUR, 1_000)]), asyncio.get_running_loop()
     assert await sync(vendor, limits, calls=1_000) < MINUTE, "a job that fits is not slowed for a number nobody confirmed"
     late = await asyncio.gather(*(read(vendor, limits, patience=10) for _ in range(16)), return_exceptions=True)
-    assert [type(error) for error in late] == [LimitReached] * 16
+    assert [type(error) for error in late] == [VendorLimitReached] * 16
     assert len(vendor.refused_at) == 1, "one of them asked the vendor"
 
     await asyncio.sleep(1.1 * HOUR)
@@ -980,6 +1020,31 @@ class TestWhatIsKept:
         assert learned(limits) == {0: 8}
         assert budget._available(), "Redis answered"
 
+    async def test_an_outage_neither_loses_nor_replaces_what_was_learned(self, redis: FakeRedisConnectionProvider, monkeypatch) -> None:
+        budget, get_client = vendor_limits.shared_budget(), redis.get_client
+        limits = limits_of("mailbox", ("a",), [Limit(guess=8), Limit(HOUR, 1_000)])
+        key = budget._learned_key(limits._stored_as)
+        await get_client().set(key, '{"0": 3, "3600": 500}')
+        monkeypatch.setattr(redis, "get_client", lambda: 1 / 0)
+        calls = [await acquire({limits: 1}) for _ in range(3)]
+        calls.pop().refused(at_once=True)
+        assert (learned(limits), limits._storing) == ({0: 4, HOUR: 1_000}, None)
+
+        monkeypatch.setattr(redis, "get_client", get_client)
+        budget._skip_until = 0.0
+        (await acquire({limits: 1})).end()
+        assert learned(limits) == {0: 3, HOUR: 500}, "read as soon as it can be"
+
+        monkeypatch.setattr(redis, "get_client", lambda: 1 / 0)
+        limits._at_once.value = 2
+        calls.pop().served()
+        await limits._storing
+        monkeypatch.setattr(redis, "get_client", get_client)
+        budget._skip_until = 0.0
+        calls.pop().served()
+        await limits._storing
+        assert await get_client().get(key) in ('{"0": 2, "3600": 500}', b'{"0": 2, "3600": 500}')
+
     async def test_without_redis_it_starts_from_the_published_number(self, redis: FakeRedisConnectionProvider, monkeypatch) -> None:
         monkeypatch.setattr(redis, "get_client", lambda: 1 / 0)
         limits = limits_of("mailbox", ("a",), [Limit(guess=8)])
@@ -1058,17 +1123,28 @@ class TestRequests:
         assert (refused.status_code, refused.headers["Retry-After"]) == (429, "900")
         assert limits._at_once.used == 0
 
+    @pytest.mark.parametrize(("pause", "longer", "mailbox_too", "status", "at"), [
+        (30, 0, 0, 200, 31), (30, 20, 0, 200, 41), (30, 0, 20, 200, 41), (80, 0, 0, 429, 20), (30, 0, 60, 429, 31),
+    ])
     @on_virtual_time
-    async def test_an_account_that_was_paused_meanwhile_is_waited_for_too(self) -> None:
-        limits, policy, loop = VendorLimits("test", [Limit(guess=4)]), ResiliencePolicy(), asyncio.get_running_loop()
+    async def test_an_account_that_was_paused_meanwhile_is_waited_for_too(
+        self, pause: int, longer: int, mailbox_too: int, status: int, at: int
+    ) -> None:
+        """Paused after 1 s, while the request waits 20 s for its mailbox, which can be paused again while it waits for that."""
+        limits, policy, loop = VendorLimits("test", [Limit(guess=4)]), ResiliencePolicy(max_delay=100), asyncio.get_running_loop()
         (await acquire({limits: 1})).refused(20)
         request, started = self.request(limits), loop.time()
-        also_wait_for(request, policy.wait_for_gate)
+        also_wait_for(request, policy.paused_until)
         sending = asyncio.create_task(self.send(request))
         await asyncio.sleep(1)
-        policy.pause(50)
-        assert (await sending).status_code == 200
-        assert loop.time() - started == pytest.approx(51, abs=1)
+        policy.pause(pause)
+        await asyncio.sleep(20)
+        policy.pause(longer)
+        if mailbox_too:
+            limits.paused_until = loop.time() + mailbox_too
+        assert (await sending).status_code == status
+        assert loop.time() - started == pytest.approx(max(at, 21), abs=1)
+        assert limits._at_once.used == 0
 
     @on_virtual_time
     async def test_all_attempts_of_a_request_wait_a_minute_together(self) -> None:

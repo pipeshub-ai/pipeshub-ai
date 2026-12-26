@@ -256,6 +256,21 @@ class TestRetryAfter:
         assert (policy._resume_at > 0) is everybody_waits
 
     @pytest.mark.asyncio
+    async def test_a_429_without_a_wait_is_not_waited_for_past_the_deadline(self, transport_factory, monkeypatch) -> None:
+        virtual_loop_time(monkeypatch)
+        policy = _policy(max_retries=20, base_delay=50.0, max_delay=50.0)
+        monkeypatch.setattr(policy, "backoff", lambda *_: 50.0)
+        transport = transport_factory(policy, [_response(429) for _ in range(21)])
+        request, loop = httpx.Request("GET", URL), asyncio.get_running_loop()
+        limit_request(request, VendorLimits("mailbox", [Limit(guess=4)]))
+        started = loop.time()
+
+        response = await transport.handle_async_request(request)
+
+        assert response.status_code == 429
+        assert loop.time() - started <= 61
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(("says", "status", "waited"), [("50", 200, 50), ("90", 429, 0)])
     async def test_a_429_for_longer_than_a_request_may_wait_is_passed_on_at_once(
         self, transport_factory, monkeypatch, says: str, status: int, waited: int

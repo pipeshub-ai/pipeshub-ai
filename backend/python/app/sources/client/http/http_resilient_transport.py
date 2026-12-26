@@ -29,6 +29,7 @@ from app.sources.client.vendor_limits import (
     refused_for_own_limits,
     refused_for_too_long,
     send_within_limits,
+    until_deadline,
 )
 from app.utils.url_redaction import redact_sensitive_query_params
 
@@ -50,7 +51,7 @@ class ResilientHTTPTransport(httpx.AsyncHTTPTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         policy = self._policy
         send = super().handle_async_request
-        also_wait_for(request, policy.wait_for_gate)
+        also_wait_for(request, policy.paused_until)
         # One limiter token per HTTP attempt, retries included: the upstream
         # budget counts retries as requests, so exempting them would push the
         # real send rate above the configured limit and cause more throttling.
@@ -97,9 +98,12 @@ class ResilientHTTPTransport(httpx.AsyncHTTPTransport):
             note_status = getattr(policy, "note_response_status", None)
             if note_status is not None:
                 note_status(response.status_code, response.headers)
-            wait = policy.backoff if refused_for_own_limits(request, response) else policy.note_retry
+            retry_after = parse_retry_after(response.headers)
             try:
-                delay = wait(attempt, parse_retry_after(response.headers))
+                if refused_for_own_limits(request, response):
+                    delay = until_deadline(request, policy.backoff(attempt, retry_after))
+                else:
+                    delay = policy.note_retry(attempt, retry_after)
                 report_source_throttled(response.status_code, delay)
             except BaseException:
                 # A policy may refuse to wait (an hourly quota spent); the response still holds a connection.
