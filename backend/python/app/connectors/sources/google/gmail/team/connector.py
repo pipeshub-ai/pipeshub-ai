@@ -85,7 +85,7 @@ from app.connectors.sources.google.common.directory_listing import partial_direc
 from app.connectors.sources.google.common.gmail_call_policy import GmailCallPolicy
 from app.connectors.sources.google.common.gmail_drive_links import keep_placeholder
 from app.connectors.sources.google.common.gmail_endpoint import gmail_api_base_url
-from app.connectors.sources.google.common.gmail_errors import classify
+from app.connectors.sources.google.common.gmail_errors import GmailFailure, classify
 from app.connectors.sources.google.common.gmail_mailbox_sync import (
     GmailMailboxApi,
     GmailMailboxSync,
@@ -141,6 +141,9 @@ _GMAIL_TEAM_MAX_CONCURRENCY = 4
 
 # The mailboxes the last complete directory listing had, kept in the users sync point.
 _MAILBOXES_SYNC_POINT_KEY = "mailboxes"
+
+# How many of the people an incomplete directory listing leaves out are looked up in one run.
+_MAX_ACCOUNTS_LOOKED_UP = 50
 
 # Bytes fetched per MediaIoBaseDownload.next_chunk() call. The library default is
 # 100 MB, which buffers a whole slice in memory before any of it reaches the
@@ -1732,18 +1735,22 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
 
     async def _revoke_departed_mailboxes(self, users: List[AppUser]) -> None:
         """People the directory no longer lists (deleted from the Workspace) lose their mailbox grant: Google
-        deletes their mail. The records stay until a full sync removes what it did not see. Only a complete,
-        non-empty listing is acted on, and only mailboxes this connector listed before. Any other listing takes nothing
-        off and forgets nobody."""
-        current = sorted({user.email.lower() for user in users if user.email})
+        deletes their mail. The records stay until a full sync removes what it did not see. Only mailboxes this connector
+        listed before are acted on. A listing that may leave people out proves nobody gone: then an account goes only
+        once Google does not find it."""
+        current = {user.email.lower(): user.source_user_id or "" for user in users if user.email}
         if not current:
             return
-        known = (await self.user_sync_point.read_sync_point(_MAILBOXES_SYNC_POINT_KEY) or {}).get("emails") or []
+        stored = await self.user_sync_point.read_sync_point(_MAILBOXES_SYNC_POINT_KEY) or {}
+        account_of = {email: account for account, _, email in (a.partition(" ") for a in stored.get("accounts") or [])}
+        known = {email: account_of.get(email, "") for email in stored.get("emails") or []}
+        looked_up_to = stored.get("lookedUpTo") or ""
         listing = self._user_listing
-        whole = listing is not None and not listing.is_cut and not listing.lost_rows
-        unlisted = set(known) - set(current)
-        kept: set[str] = set() if whole else set(unlisted)
-        for email in sorted(unlisted - kept):
+        gone = known.keys() - current.keys()
+        if listing is None or listing.is_cut or listing.lost_rows:
+            gone, looked_up_to = await self._accounts_google_does_not_find({e: known[e] for e in gone if known[e]}, looked_up_to)
+        kept = known.keys() - current.keys() - gone
+        for email in sorted(gone):
             self.logger.debug(f"{email} is no longer in the Workspace directory; removing their mailbox grant")
             try:
                 await self._grant_mailbox_to_nobody(email, await self._mailbox_record_group_id(email))
@@ -1752,9 +1759,29 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 log_skipped_part(self.logger, e, f"Could not take the grant off the mailbox of a departed user: {e}")
                 self._sync_health.record(email, e, "departed mailbox")
         # Kept by a full sync's preparation, or a grant that could not be taken off would be forgotten there.
-        await self.user_sync_point.update_sync_point(
-            _MAILBOXES_SYNC_POINT_KEY, {"keepOnFullSync": True, "emails": sorted({*current, *kept})})
+        remembered = {**{email: known[email] for email in kept}, **current}
+        await self.user_sync_point.update_sync_point(_MAILBOXES_SYNC_POINT_KEY, {
+            "keepOnFullSync": True, "emails": sorted(remembered), "lookedUpTo": looked_up_to,
+            "accounts": [f"{account} {email}" for email, account in sorted(remembered.items()) if account],
+        })
         await self._remove_earlier_mailboxes(users)
+
+    async def _accounts_google_does_not_find(self, accounts: dict[str, str], after: str) -> tuple[set[str], str]:
+        """Which of ``accounts`` (address -> account id) Google does not find. Looked up by id: the address may belong to
+        another account by now. An account that is found, refused or could not be read is not among them. At most
+        ``_MAX_ACCOUNTS_LOOKED_UP`` a run, going on behind the address ``after``; also returns where the next run goes on."""
+        turn = sorted(accounts, key=lambda email: (email <= after, email))[:_MAX_ACCOUNTS_LOOKED_UP]
+        gone: set[str] = set()
+        for email in turn:
+            try:
+                await self.admin_data_source.users_get(userKey=accounts[email])
+            except Exception as e:
+                failure = classify(e)
+                if failure is GmailFailure.NOT_FOUND:
+                    gone.add(email)
+                else:
+                    self.logger.debug("Could not look up a user the directory listing left out: %s", failure.value)
+        return gone, turn[-1] if turn else after
 
     async def _grant_mailbox_to_nobody(self, email: str, external_group_id: str) -> None:
         await self.data_entities_processor.on_new_record_groups([(

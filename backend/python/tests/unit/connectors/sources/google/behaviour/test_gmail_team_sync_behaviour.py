@@ -469,31 +469,27 @@ async def test_a_departed_users_mailbox_that_failed_is_tried_again_and_stops_nob
     assert ws.records.record_group_permissions[f"mailbox:{ALICE}"] == []
 
 
+def _leave_out(ws: Harness, *emails: str) -> None:
+    """The user listing stops early, without these people."""
+    ws.directory.cut_user_listing, ws.directory.user_listing_stops_early = set(emails), True
+
+
+def _mailbox_readers(ws: Harness, email: str) -> list[str]:
+    return [p.email for p in ws.records.record_group_permissions[f"mailbox:{email}"]]
+
+
 @pytest.mark.parametrize("full", [False, True])
 @pytest.mark.parametrize("listing", ["stops_early", "delegated_admin", "row_without_address"])
-async def test_a_listing_that_may_leave_people_out_takes_no_mailbox_grant_off(ws: Harness, listing: str, *, full: bool) -> None:
-    """Bob is remembered until a whole listing leaves him out. So is Alice, who left and whose grant could not be taken
-    off; whoever such a listing does show is remembered too."""
-    alices, bobs, carol = f"mailbox:{ALICE}", f"mailbox:{BOB}", "carol@example.com"
+async def test_a_listing_that_may_leave_people_out_takes_no_grant_off_who_is_still_there(
+    ws: Harness, listing: str, *, full: bool,
+) -> None:
+    """Bob is remembered until a whole listing leaves him out, and whoever such a listing does show is remembered too."""
+    carol = "carol@example.com"
     await ws.sync()
-    del ws.directory.users[ALICE]
-    write = ws.records.on_new_record_groups
-
-    async def fails_for_alice(groups: list[Any], **kw: object) -> None:
-        if any(ALICE in group.external_group_id for group, _ in groups):
-            raise RuntimeError("store down")
-        await write(groups, **kw)
-    ws.records.on_new_record_groups = fails_for_alice
-    with pytest.raises(GmailSyncIncomplete):
-        await ws.sync()
-    ws.records.on_new_record_groups = write
-
-    bob = ws.directory.users[BOB]
     if listing == "stops_early":
-        ws.directory.cut_user_listing, ws.directory.user_listing_stops_early = {BOB}, True
+        _leave_out(ws, BOB)
     elif listing == "delegated_admin":
-        ws.directory.delegated_admin = True
-        del ws.directory.users[BOB]
+        ws.directory.delegated_admin, ws.directory.outside_admin_units = True, {BOB}
     else:
         ws.directory.directory_rows[BOB] = {"primaryEmail": ""}
     ws.directory.add_user(carol)
@@ -501,16 +497,56 @@ async def test_a_listing_that_may_leave_people_out_takes_no_mailbox_grant_off(ws
     if full:
         ws.sync_points.prepare_full_sync()
     await ws.sync()
-    assert [p.email for p in ws.records.record_group_permissions[bobs]] == [BOB]
-    assert [p.email for p in ws.records.record_group_permissions[alices]] == [ALICE]
+    assert _mailbox_readers(ws, BOB) == [BOB]
     assert ws.sync_points.value("mailboxes")["emails"] == sorted([ADMIN, ALICE, BOB, carol])
 
-    ws.directory.cut_user_listing, ws.directory.delegated_admin = None, False
+    ws.directory.cut_user_listing, ws.directory.delegated_admin, ws.directory.outside_admin_units = None, False, set()
     ws.directory.directory_rows.pop(BOB, None)
-    ws.directory.users.pop(bob.email, None)
+    del ws.directory.users[BOB]
     await ws.sync()
-    assert ws.records.record_group_permissions[bobs] == ws.records.record_group_permissions[alices] == []
-    assert ws.sync_points.value("mailboxes")["emails"] == sorted([ADMIN, carol])
+    assert _mailbox_readers(ws, BOB) == []
+    assert ws.sync_points.value("mailboxes")["emails"] == sorted([ADMIN, ALICE, carol])
+
+
+@pytest.mark.parametrize("answer", ["not_found", "not_found_address_taken", "refused", "failed", "no_stored_id"])
+async def test_who_a_cut_listing_leaves_out_is_looked_up_by_account(
+    ws: Harness, backoff_sleeps: list[float], answer: str,
+) -> None:
+    """Only "not found" for the account itself takes the grant off: the address may belong to another account by now."""
+    await ws.sync()
+    account = ws.directory.users[BOB].user_id
+    _leave_out(ws, BOB)
+    del ws.directory.users[BOB]
+    if answer == "not_found_address_taken":
+        ws.directory.add_user(BOB)
+        assert ws.directory.users[BOB].user_id != account
+    elif answer == "refused":
+        ws.http.fail("GET", f"/admin/directory/v1/users/{account}", 403, "forbidden")
+    elif answer == "failed":
+        ws.http.fail("GET", f"/admin/directory/v1/users/{account}", 500, "backendError")
+    elif answer == "no_stored_id":
+        ws.sync_points.value("mailboxes")["accounts"] = []
+
+    await ws.sync()
+
+    gone = answer.startswith("not_found")
+    assert _mailbox_readers(ws, BOB) == ([] if gone else [BOB])
+    assert (BOB in ws.sync_points.value("mailboxes")["emails"]) is not gone
+
+
+async def test_a_cut_listing_looks_up_a_few_accounts_a_run_and_the_rest_in_later_ones(
+    ws: Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.connectors.sources.google.gmail.team.connector._MAX_ACCOUNTS_LOOKED_UP", 1)
+    await ws.sync()
+    _leave_out(ws, ALICE, BOB)
+    del ws.directory.users[BOB]
+
+    await ws.sync()
+    assert (_mailbox_readers(ws, ALICE), _mailbox_readers(ws, BOB)) == ([ALICE], [BOB])     # Alice was looked up: still there
+
+    await ws.sync()
+    assert (_mailbox_readers(ws, ALICE), _mailbox_readers(ws, BOB)) == ([ALICE], [])
 
 
 async def test_an_address_whose_holder_cannot_be_read_does_not_stop_the_others(ws: Harness) -> None:
