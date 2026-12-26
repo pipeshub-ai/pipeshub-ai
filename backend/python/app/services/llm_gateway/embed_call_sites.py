@@ -87,6 +87,11 @@ CALL_SITES: Final[dict[str, Site]] = {
         "so the client's own per-text sends are not charged again"
     ),
     "services/llm_gateway/embedding_gateway.py::EmbeddingGateway._query": debit("query", "the vector-size probe"),
+    # a collection whose manifest entry lost its model: its stored chunks re-embedded to tell which model built them
+    "services/vector_db/embed_probe.py::probe_collection": debit(
+        "index", "up to 128 stored chunks, once per query-service start or admin repair run, for an entry that names no model"
+    ),
+    "services/vector_db/manifest_repair.py::_apply": debit("index", "one text, to learn the vector size an admin's repair writes"),
 }
 
 def _build_extra() -> dict[str, Site]:
