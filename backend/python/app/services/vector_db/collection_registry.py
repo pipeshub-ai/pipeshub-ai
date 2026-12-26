@@ -668,7 +668,8 @@ class CollectionRegistry:
         # No entry is an index the manifest never named: judged like an entry that names no model. Recording the new
         # model would relabel vectors of the old one: the write is refused instead.
         # An entry that cannot be read but names its model counts as that model's.
-        stored = existing.embedding_model if existing else self._manifest_store.kept_models().get(name)
+        known = existing or self._manifest_store.kept().get(name)
+        stored = known.embedding_model if known else None
         if not same_embedder(stored, ctx.embedding_model) and await self._holds_points(name):
             raise (EmbedderLabelMissingError if existing is not None and not stored else EmbedderMismatchError)(name)
         epochs = self._pins().epochs
@@ -684,7 +685,14 @@ class CollectionRegistry:
         # another (check_writer_model); a token never changes its model, so a batch whose epoch is still current when
         # it is confirmed was written for the model recorded here.
         ticket = await epochs.begin_reset(name, ctx.embedding_model) if relabel or rebind else None
-        await self._manifest_store.record(self._manifest_entry(name, ctx, embedding_size, ctx.embedding_model))
+        entry = self._manifest_entry(name, ctx, embedding_size, ctx.embedding_model)
+        if ticket is None and known is not None:
+            # No epoch orders this write against a relabel, so it replaces only the entry judged above. One recorded
+            # since, maybe for another model, is judged like any other.
+            if known != entry and not await self._manifest_store.record(entry, only_if_still=known):
+                await self._record_in_manifest(name, ctx, embedding_size)
+            return
+        await self._manifest_store.record(entry)
         if ticket is None:
             return
         if relabel:
@@ -720,7 +728,8 @@ class CollectionRegistry:
         if fence is not None and fence.model is not None and not same_embedder(fence.model, model):
             raise EmbedderMismatchError(name)
         existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
-        stored = existing.embedding_model if existing else self._manifest_store.kept_models().get(name)
+        existing = existing or self._manifest_store.kept().get(name)
+        stored = existing.embedding_model if existing else None
         if stored and not same_embedder(stored, model):
             raise EmbedderMismatchError(name)
 
@@ -1078,6 +1087,8 @@ class CollectionRegistry:
         """
         # Strict: a failed read is not a manifest that names no model, which a Private floor reads as the default model.
         managed = await self._manifest_store.list(raise_if_unreadable=True)
+        # An unreadable entry that names its model is still a collection to search, and to compare models with.
+        managed += self._manifest_store.kept().values()
         if ctx.collection_type in FIXED_NAME_TYPES:
             candidates = [sanitize_collection_name(self._strategy.fixed_collection_name(ctx.collection_type))]
         else:
@@ -1085,7 +1096,7 @@ class CollectionRegistry:
                 sanitize_collection_name(name)
                 for name in self._strategy.resolve_read_collections(ctx, managed)
             ]
-        models = {**self._manifest_store.kept_models(), **{entry.name: entry.embedding_model for entry in managed}}
+        models = {entry.name: entry.embedding_model for entry in managed}
         for name in candidates:
             stored = models.get(name)
             # An index that names no model is judged only once it holds vectors: before the first write there is

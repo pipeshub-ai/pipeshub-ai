@@ -40,6 +40,7 @@ from app.config.configuration_service import (
     delete_config_or_raise,
 )
 from app.core.org_context import spawn_in_request
+from app.services.vector_db.collections import CollectionType
 
 # The whole-map value of earlier releases: read, never written.
 MANIFEST_CONFIG_KEY = "/services/vectordb/collection_manifest"
@@ -74,7 +75,7 @@ class _Seen:
     legacy_names: set[str]
     legacy_unusable: bool
     malformed: dict[str, object]
-    kept: frozenset[str] = frozenset()
+    kept: dict[str, "ManagedCollection"]
 
 
 @dataclass(frozen=True)
@@ -96,12 +97,21 @@ def _entry_from(payload: object) -> ManagedCollection:
     after a rollback) is ignored, so the entry, and the model it names, is still read; raises when it cannot be."""
     if not isinstance(payload, dict):
         raise TypeError(f"a {type(payload).__name__}, not a mapping")
+    if not isinstance(payload.get("embedding_model"), str | None):
+        raise TypeError("an embedding model that is not a name")
     return ManagedCollection(**{key: value for key, value in payload.items() if key in _ENTRY_FIELDS})
 
 
-def _named_model(payload: object) -> str | None:
+def _kept_entry(name: str, payload: object) -> ManagedCollection | None:
+    """What an unreadable entry still says, when it names its model: the model and the collection type, which the name
+    ends with when the entry does not say it. It has no dimension or strategy, so it never equals a stored entry."""
     model = payload.get("embedding_model") if isinstance(payload, dict) else None
-    return model if isinstance(model, str) and model else None
+    if not isinstance(model, str) or not model:
+        return None
+    types = [t.value for t in CollectionType]
+    stored = payload.get("collection_type")
+    collection_type = stored if stored in types else next((t for t in types if f"_{name}".endswith(f"_{t}")), "")
+    return ManagedCollection(name, collection_type, 0, "", model)
 
 
 class CollectionManifestStore:
@@ -120,7 +130,7 @@ class CollectionManifestStore:
         self._own_raw: dict[str, object] = {}
         self._legacy_unusable = False
         self._malformed: dict[str, object] = {}
-        self._kept: dict[str, str] = {}
+        self._kept: dict[str, ManagedCollection] = {}
 
     @property
     def config_service(self):  # noqa: ANN201
@@ -147,10 +157,10 @@ class CollectionManifestStore:
         """One entry. ``raise_if_unreadable`` raises when the store cannot be read: a caller that acts on absence needs it."""
         return (await self._read(fresh=fresh, raise_if_unreadable=raise_if_unreadable)).get(name)
 
-    def kept_models(self) -> dict[str, str]:
-        """The model each entry names that the last read could not read otherwise. ``get`` and ``list`` leave such an
-        entry out, so whoever compares models asks here too, right after them (no await between): the model is known,
-        and a write of the same one replaces the entry."""
+    def kept(self) -> dict[str, ManagedCollection]:
+        """The entries the last read could not read but that name their model (``_kept_entry``). ``get`` and ``list``
+        leave them out, so whoever compares models or searches asks here too, right after them (no await between):
+        the model is known, and a write of the same one replaces the entry."""
         return dict(self._kept)
 
     async def record(
@@ -170,6 +180,7 @@ class CollectionManifestStore:
         ``only_if_still`` writes only while the stored entry is exactly that one, checked in the write itself (a
         compare-and-set on the collection's key, or its create-if-absent), so another process's write since the
         caller looked is never replaced: restoring a lost model must not overwrite a model a writer just recorded.
+        It may be an unreadable entry as ``kept`` gives it.
         """
         async with self._lock:
             for _ in range(_CREATE_ATTEMPTS):
@@ -177,17 +188,17 @@ class CollectionManifestStore:
                 entries = await self._read(fresh=True, raise_if_unreadable=True)
                 # Taken before any await: a concurrent fresh read on this store replaces the shared copy.
                 seen = self._seen()
-                existing = entries.get(entry.name)
+                stored = entries.get(entry.name) or seen.kept.get(entry.name)
                 if (
-                    existing == entry
-                    or (only_if_still is not None and existing != only_if_still)
-                    or (only_if_absent and (existing is not None or entry.name in seen.malformed or entry.name in seen.kept))
+                    stored == entry
+                    or (only_if_still is not None and stored != only_if_still)
+                    or (only_if_absent and (stored is not None or entry.name in seen.malformed))
                 ):
                     return False
-                if existing is not None and existing.collection_type != entry.collection_type:
+                if stored is not None and stored.collection_type not in ("", entry.collection_type):
                     raise ManifestConflictError(
                         f"Collection '{entry.name}' is already managed as "
-                        f"'{existing.collection_type}' and cannot also be "
+                        f"'{stored.collection_type}' and cannot also be "
                         f"'{entry.collection_type}'."
                     )
                 await self._repair(seen)
@@ -220,7 +231,7 @@ class CollectionManifestStore:
             # A read that failed raises rather than report a forget that did not happen.
             entries = await self._read(fresh=True, raise_if_unreadable=True)
             seen = self._seen()
-            if name not in entries:
+            if name not in entries and name not in seen.kept:
                 return
             await self._repair(seen)
             key = MANIFEST_ENTRY_PREFIX + name
@@ -254,7 +265,7 @@ class CollectionManifestStore:
 
     def _seen(self) -> "_Seen":
         return _Seen(
-            dict(self._own_raw), set(self._legacy_names), self._legacy_unusable, dict(self._malformed), frozenset(self._kept)
+            dict(self._own_raw), set(self._legacy_names), self._legacy_unusable, dict(self._malformed), dict(self._kept)
         )
 
     async def _repair(self, seen: "_Seen") -> None:
@@ -374,7 +385,7 @@ class CollectionManifestStore:
             legacy_unusable = True
         legacy_names = set(raw)
         malformed: dict[str, object] = {}
-        kept: dict[str, str] = {}
+        kept: dict[str, ManagedCollection] = {}
         # A collection's own key replaces what the whole-map value says of it; a tombstone removes it.
         merged = {**raw, **{name: payload for name, payload in own.items() if payload is not None}}
         entries: dict[str, ManagedCollection] = {}
@@ -395,13 +406,13 @@ class CollectionManifestStore:
                         f"Collection manifest entry {name!r} is not in the "
                         f"current shape: {e}"
                     ) from e
-                if model := _named_model(payload):
+                if unreadable := _kept_entry(name, payload):
                     # It may be the only statement of which model built the collection: never removed by a write
                     # that does not know the model, and a strict reader (a model change, a delete) keeps refusing.
                     self._logger.warning(
                         "Leaving unreadable collection manifest entry for %s: it names an embedding model", name
                     )
-                    kept[name] = model
+                    kept[name] = unreadable
                     continue
                 self._logger.warning(
                     "Dropping malformed collection manifest entry for %s", name

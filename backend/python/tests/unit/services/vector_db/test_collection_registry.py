@@ -11,6 +11,7 @@ from app.services.vector_db.collection_manifest import (
     MANIFEST_ENTRY_PREFIX,
     CollectionManifestStore,
     ManagedCollection,
+    ManifestConflictError,
 )
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.const.const import CONTENT_REV_FIELD, EMBED_KEY_FIELD
@@ -738,7 +739,7 @@ class TestAnUnreadableEntryThatNamesItsModel:
 
         entries = await registry._manifest_store.list(fresh=True, strict=True)  # raises while the damaged value counts
         assert entries == [ManagedCollection("records", "records", 1024, "single", self.MODEL)]
-        assert registry._manifest_store.kept_models() == {}
+        assert registry._manifest_store.kept() == {}
         assert await registry.resolve_for_query(query) == ["records"]
 
     @pytest.mark.asyncio
@@ -758,7 +759,7 @@ class TestAnUnreadableEntryThatNamesItsModel:
                 await refused()
             assert not isinstance(raised.value, EmbedderLabelMissingError)  # the model is known, so its label is not missing
         await registry._manifest_store.get("records", fresh=True)
-        assert registry._manifest_store.kept_models() == {"records": self.MODEL}
+        assert registry._manifest_store.kept()["records"].embedding_model == self.MODEL
 
     @pytest.mark.asyncio
     async def test_an_empty_collection_is_relabelled_for_another_model(self, legacy, monkeypatch) -> None:
@@ -767,6 +768,96 @@ class TestAnUnreadableEntryThatNamesItsModel:
         await registry.ensure_collection(self._ctx(self.OTHER), 1024)
         entry = await registry._manifest_store.get("records", fresh=True)
         assert entry.embedding_model == self.OTHER
+
+    @pytest.mark.asyncio
+    async def test_deleting_the_collection_removes_the_entry(self, legacy) -> None:
+        registry = await self._world(legacy)
+        await registry._manifest_store.forget("records")
+        assert await registry._manifest_store.list(fresh=True, strict=True) == []
+        assert registry._manifest_store.kept() == {}
+
+    @pytest.mark.asyncio
+    async def test_a_write_for_another_collection_type_is_refused(self, legacy) -> None:
+        store = (await self._world(legacy))._manifest_store
+        with pytest.raises(ManifestConflictError):
+            await store.record(ManagedCollection("records", "memory", 1024, "single", self.MODEL))
+        assert store.kept()["records"].embedding_model == self.MODEL
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("readable", [False, True], ids=["unreadable", "readable"])
+    async def test_a_model_recorded_after_the_check_is_not_overwritten(self, legacy, readable, monkeypatch) -> None:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+        registry = await self._world(legacy)
+        if readable:
+            await registry._manifest_store.record(ManagedCollection("records", "records", 1024, "single", self.MODEL))
+        theirs = ManagedCollection("records", "records", 1024, "single", self.OTHER)
+        epochs = registry._pins().epochs
+        read = epochs.bound_model
+        raced = []
+
+        async def recorded_meanwhile(name: str) -> str | None:
+            bound = await read(name)
+            if not raced:
+                raced.append(name)
+                other = CollectionManifestStore(registry._manifest_store.config_service, MagicMock())
+                await other.record(theirs)
+            return bound
+
+        monkeypatch.setattr(epochs, "bound_model", recorded_meanwhile)
+        monkeypatch.setattr(registry, "_pins", lambda: MagicMock(epochs=epochs))
+        with pytest.raises(EmbedderMismatchError):
+            await registry._record_in_manifest("records", self._ctx(self.MODEL), 1024)
+        assert raced and await registry._manifest_store.list(fresh=True, strict=True) == [theirs]
+
+
+@pytest.mark.asyncio
+async def test_an_entry_whose_model_is_not_a_name_is_refused_without_an_error_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+    config = _make_config_service()
+    entry = asdict(ManagedCollection("records", "records", 1024, "single"))
+    await config.set_config(MANIFEST_ENTRY_PREFIX + "records", {**entry, "embedding_model": {"name": "BAAI/bge-m3"}})
+    vdb = _make_vdb(exists=True, dimension=1024)
+    vdb.get_collection_info.side_effect = None
+    vdb.get_collection_info.return_value = VectorCollectionInfo("records", exists=True, dense_dimension=1024, points_count=5)
+    registry = _make_registry(vector_db_service=vdb, config_service=config)
+    with pytest.raises(EmbedderMismatchError):
+        await registry.resolve_for_query(QueryContext(org_id="org-1", embedding_model="BAAI/bge-m3"))
+
+
+class TestSearchingEveryCollectionOfAType:
+    """One collection per connector type, with no connector types given: the manifest alone says what to search."""
+
+    MODEL = "BAAI/bge-m3"
+
+    async def _registry(self, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN202
+        from app.services.vector_db.strategies.per_connector_type import (
+            PerConnectorTypeStrategy,
+        )
+
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+        config = _make_config_service()
+        for name, payload in {
+            "slack_records": {"name": "slack_records", "embedding_model": self.MODEL},
+            "drive_records": {"collection_type": "records", "embedding_model": self.MODEL},
+            "slack_entities": {"name": "slack_entities", "embedding_model": "BAAI/bge-large-en-v1.5"},
+        }.items():
+            await config.set_config(MANIFEST_ENTRY_PREFIX + name, payload)
+        registry = _make_registry(vector_db_service=_make_vdb(exists=True, dimension=1024), config_service=config)
+        registry._strategy = PerConnectorTypeStrategy()
+        return registry
+
+    @pytest.mark.asyncio
+    async def test_unreadable_entries_that_name_their_model_are_searched(self, monkeypatch) -> None:
+        registry = await self._registry(monkeypatch)
+        # slack_entities is another type, of another model: it is neither searched nor compared.
+        found = await registry.resolve_for_query(QueryContext(org_id="org-1", embedding_model=self.MODEL))
+        assert sorted(found) == ["drive_records", "slack_records"]
+
+    @pytest.mark.asyncio
+    async def test_a_search_with_another_model_is_refused(self, monkeypatch) -> None:
+        registry = await self._registry(monkeypatch)
+        with pytest.raises(EmbedderMismatchError):
+            await registry.resolve_for_query(QueryContext(org_id="org-1", embedding_model="BAAI/bge-large-en-v1.5"))
 
 
 # ---------------------------------------------------------------------------
