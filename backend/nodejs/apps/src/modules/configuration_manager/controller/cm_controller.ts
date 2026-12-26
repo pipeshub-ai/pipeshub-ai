@@ -35,6 +35,7 @@ import {
 import {
   AZURE_CHECK_FAILED_MESSAGE,
   AZURE_CHECK_UNAVAILABLE_MESSAGE,
+  AZURE_SIGN_IN_BLOCKED_MESSAGE,
   checkAzureBlobAccess,
   AZURE_IDENTITY_CHECK_FAILED_MESSAGE,
   AZURE_IDENTITY_UNAVAILABLE_MESSAGE,
@@ -533,9 +534,11 @@ export const createStorageConfig =
             const refusedMessage =
               azureCheck === 'noIdentity'
                 ? AZURE_IDENTITY_UNAVAILABLE_MESSAGE
-                : usesIdentity
-                  ? AZURE_IDENTITY_CHECK_FAILED_MESSAGE
-                  : AZURE_CHECK_FAILED_MESSAGE;
+                : azureCheck === 'signInBlocked'
+                  ? AZURE_SIGN_IN_BLOCKED_MESSAGE
+                  : usesIdentity
+                    ? AZURE_IDENTITY_CHECK_FAILED_MESSAGE
+                    : AZURE_CHECK_FAILED_MESSAGE;
             markRequestError(res, refused ? 'bad_request' : 'unavailable');
             res.status(refused ? 400 : 503).json({
               error: {
@@ -632,7 +635,8 @@ export const createStorageConfig =
           };
           const gcsCheck = await checkGcsAccess(gcsConfig);
           if (gcsCheck !== 'accepted') {
-            const unavailable = gcsCheck === 'unavailable';
+            const unavailable =
+              gcsCheck === 'unavailable' || gcsCheck === 'metadataUnanswered';
             markRequestError(res, unavailable ? 'unavailable' : 'bad_request');
             res.status(unavailable ? 503 : 400).json({
               error: {
