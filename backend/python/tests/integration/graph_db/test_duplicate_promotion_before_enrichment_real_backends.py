@@ -103,7 +103,7 @@ async def world(
                 await provider.http_client.execute_aql(
                     f"FOR e IN {BELONGS_TO_TOPIC} FILTER CONTAINS(e._from, @run) REMOVE e IN {BELONGS_TO_TOPIC}", {"run": run},
                 )
-            for collection in (RECORDS, STAGES, TOPICS):
+            for collection in (RECORDS, STAGES, TOPICS, CollectionNames.APPS.value):
                 with contextlib.suppress(Exception):
                     await provider.http_client.execute_aql(
                         "FOR d IN @@c FILTER CONTAINS(d._key, @run) OR (d.orgId != null AND CONTAINS(d.orgId, @run)) "
