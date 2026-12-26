@@ -8,6 +8,7 @@ from app.models.blocks import (
     BlockGroup,
     BlockGroupChildren,
     BlocksContainer,
+    BlockSubType,
     BlockType,
     CitationMetadata,
     DataFormat,
@@ -154,6 +155,17 @@ def table_row_citation(
             return table_citation
     return table_citation.model_copy(update={"bounding_boxes": [Point(x=c[0], y=c[1]) for c in corners]})
 
+def heading_level_of(item: dict[str, Any]) -> int | None:
+    """A Docling text item's heading level: a section header's own (1 when it has none), 0 for the title, else None."""
+    label = item.get("label")
+    if label == "title":
+        return 0
+    if label == "section_header":
+        level = item.get("level")
+        return level if isinstance(level, int) and not isinstance(level, bool) and level > 0 else 1
+    return None
+
+
 class DoclingDocToBlocksConverter():
     def __init__(self, logger: Any, config: Any) -> None:  # noqa: ANN401
         self.logger = logger
@@ -274,10 +286,13 @@ class DoclingDocToBlocksConverter():
             if text and _is_speaker_notes(item, doc_dict):
                 text = f"{SPEAKER_NOTES_PREFIX}{text}"
             if item.get("text") != "":
+                heading_level = heading_level_of(item)
                 block = Block(
                         id=str(uuid.uuid4()),
                         index=len(blocks),
                         type=BlockType.TEXT,
+                        # Marked as every other parser marks a heading, so readers need not know Docling's labels.
+                        sub_type=BlockSubType.HEADING if heading_level is not None else None,
                         format=DataFormat.TXT,
                         data=text,
                         comments=[],
@@ -287,6 +302,7 @@ class DoclingDocToBlocksConverter():
                         source_name=None,
                         source_type=None,
                         parent_index=parent_index,
+                        heading_level=heading_level,
                     )
                 _enrich_metadata(block, item, doc_dict, default_page_number=page_number)
                 blocks.append(block)

@@ -1,0 +1,340 @@
+[
+  {
+    "description": "another version",
+    "instance": {
+      "schemaVersion": 2,
+      "title": "My overdue tickets",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 300,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    }
+  },
+  {
+    "description": "no version",
+    "instance": {
+      "title": "My overdue tickets",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 300,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    }
+  },
+  {
+    "description": "an unknown part",
+    "instance": {
+      "schemaVersion": 1,
+      "title": "My overdue tickets",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 300,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ],
+      "theme": "dark"
+    }
+  },
+  {
+    "description": "no title",
+    "instance": {
+      "schemaVersion": 1,
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 300,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    }
+  },
+  {
+    "description": "an empty title",
+    "instance": {
+      "schemaVersion": 1,
+      "title": "",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 300,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    }
+  },
+  {
+    "description": "201 characters",
+    "instance": {
+      "schemaVersion": 1,
+      "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 300,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    }
+  },
+  {
+    "description": "another layout",
+    "instance": {
+      "schemaVersion": 1,
+      "title": "My overdue tickets",
+      "layout": "page",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 300,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    }
+  },
+  {
+    "description": "no refresh",
+    "instance": {
+      "schemaVersion": 1,
+      "title": "My overdue tickets",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    }
+  },
+  {
+    "description": "59 seconds",
+    "instance": {
+      "schemaVersion": 1,
+      "title": "My overdue tickets",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 59,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    }
+  },
+  {
+    "description": "3,601 seconds",
+    "instance": {
+      "schemaVersion": 1,
+      "title": "My overdue tickets",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 3601,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    }
+  },
+  {
+    "description": "a refresh written as text",
+    "instance": {
+      "schemaVersion": 1,
+      "title": "My overdue tickets",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": "300",
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    }
+  },
+  {
+    "description": "an unknown zone",
+    "instance": {
+      "schemaVersion": 1,
+      "title": "My overdue tickets",
+      "layout": "grid",
+      "timezone": "Mars/Olympus",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 300,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    }
+  },
+  {
+    "description": "another first day",
+    "instance": {
+      "schemaVersion": 1,
+      "title": "My overdue tickets",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "tuesday",
+      "refreshSeconds": 300,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    }
+  },
+  {
+    "description": "no tiles",
+    "instance": {
+      "schemaVersion": 1,
+      "title": "My overdue tickets",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 300,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": []
+    }
+  },
+  {
+    "description": "13 tiles",
+    "instance": {
+      "schemaVersion": 1,
+      "title": "My overdue tickets",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 300,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {}
+      ]
+    }
+  },
+  {
+    "description": "a query that is not an object",
+    "instance": {
+      "schemaVersion": 1,
+      "title": "My overdue tickets",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 300,
+      "queries": {
+        "a": []
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    }
+  }
+]
