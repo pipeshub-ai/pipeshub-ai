@@ -20,7 +20,7 @@ your own values file layered on top).
 | Preset | File | Use for | Footprint |
 |--------|------|---------|-----------|
 | Local  | `values-local.yaml` | kind, minikube, k3d, k3s, Docker Desktop | 1× app (slim image), single-node Mongo replica set, 1× Redis (also the message broker, Redis Streams)/Qdrant/Neo4j, RWO storage. No Kafka or ZooKeeper unless `--set messageBroker.type=kafka` |
-| AWS EKS | `values-eks.yaml` | Amazon EKS. No NFS. One command: `deployment/helm/aws/deploy.sh --domain HOST --region REGION`. Guide: [docs/deployment/aws-eks.md](../../../docs/deployment/aws-eks.md) | gp3 per database, MongoDB ×3, Redis master+replica, Qdrant ×3, Neo4j ×1 |
+| AWS EKS | `values-eks.yaml` | Amazon EKS. No NFS. One command: `deployment/helm/aws/deploy.sh --domain HOST --region REGION --inbound-cidrs RANGES`. Guide: [docs/deployment/aws-eks.md](../../../docs/deployment/aws-eks.md) | gp3 per database, MongoDB ×3, Redis master+replica, Qdrant ×3, Neo4j ×1 |
 | Google GKE | `values-gke.yaml` | GKE Standard, routed by a GKE Gateway. Guide: [docs/deployment/gke.md](../../../docs/deployment/gke.md) | persistent disk per database, MongoDB ×3, Redis primary+replica, Qdrant ×3, Neo4j ×1, Filestore for the app |
 | Azure AKS | `values-aks.yaml` | AKS Standard, routed by the application routing Gateway API. Guide: [docs/deployment/aks.md](../../../docs/deployment/aks.md) | managed disk per database, MongoDB ×3, Redis primary+replica, Qdrant ×3, Neo4j ×1, Azure Files for the app |
 | Cloud HA | `values-cloud.yaml` | Any other cluster that already has RWX storage | 2× app, Bitnami Mongo ×3 data members (no arbiter), Redis master + replica as the message broker. Not for EKS |

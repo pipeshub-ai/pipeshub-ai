@@ -214,7 +214,7 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
       res.status(401).json({ error: { message: 'unauthenticated' } });
       return;
     }
-    (req as Request & { user: unknown }).user = { ...identity };
+    (req as Request & { user: unknown }).user = { ...identity, tokenClass: 'session' };
     continueAs(identity, next);
   };
 

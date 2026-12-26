@@ -137,6 +137,8 @@ export interface SlackFile {
   size?: number;
   url_private_download?: string;
   url_private?: string;
+  is_external?: boolean;
+  mode?: string;
 }
 
 export interface AttachmentRef {
@@ -372,6 +374,31 @@ export function isSlackOversizedAttachment(file: SlackFile): boolean {
   return typeof file.size === "number" && file.size > MAX_ATTACHMENT_BYTES;
 }
 
+// Slack's file hosts, commercial and government. Compared whole, never as a prefix or suffix.
+const SLACK_FILE_HOSTS = new Set(['files.slack.com', 'files.slack-gov.com']);
+
+/**
+ * The address to download a file from with the bot token, or null when Slack does not store the
+ * file: for a remote file, `url_private` is the address the adding app registered.
+ */
+export function slackHostedFileUrl(file: SlackFile): string | null {
+  if (file.is_external || file.mode === 'external') return null;
+  const url = file.url_private_download || file.url_private;
+  if (!url) return null;
+  try {
+    const { protocol, host, username, password } = new URL(url);
+    // `host` keeps a port other than 443, so such an address is refused too.
+    const hosted =
+      protocol === 'https:' &&
+      !username &&
+      !password &&
+      SLACK_FILE_HOSTS.has(host);
+    return hosted ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 export function classifySlackFiles(files: unknown[] | undefined): SlackFileClassification {
   if (!files || !Array.isArray(files)) return { supported: [], unsupported: [], oversized: [] };
   const supported: SlackFile[] = [];
@@ -380,7 +407,7 @@ export function classifySlackFiles(files: unknown[] | undefined): SlackFileClass
   for (const f of files) {
     if (typeof f !== "object" || f === null) continue;
     const file = f as SlackFile;
-    const downloadable = Boolean(file.url_private_download || file.url_private);
+    const downloadable = slackHostedFileUrl(file) !== null;
     if (isSlackOversizedAttachment(file)) {
       oversized.push(file);
     } else if (isSlackSupportedAttachment(file) && downloadable) {
@@ -468,7 +495,7 @@ export async function downloadSlackFile(
   file: SlackFile,
   botToken: string,
 ): Promise<Buffer> {
-  const url = file.url_private_download || file.url_private;
+  const url = slackHostedFileUrl(file);
   if (!url) throw new Error(`No download URL for file ${file.id}`);
   try {
     const response = await axios.get(url, {
@@ -1018,16 +1045,29 @@ export function buildSkippedAttachmentsNotice(
   skipped: SkippedAttachments,
   followUp: SkippedAttachmentsFollowUp,
 ): string {
-  const unsupported = skipped.unsupported ?? [];
+  const refused = skipped.unsupported ?? [];
+  // A type the bot reads, but Slack does not store the file, so there is nothing to download.
+  const elsewhere = refused.filter(
+    (file) =>
+      isSlackSupportedAttachment(file) && slackHostedFileUrl(file) === null,
+  );
+  const unsupported = refused.filter((file) => !elsewhere.includes(file));
   const unreadable = skipped.unreadable ?? [];
   const oversized = skipped.oversized ?? [];
-  if (unsupported.length + unreadable.length + oversized.length === 0) return "";
+  if (refused.length + unreadable.length + oversized.length === 0) return '';
 
   const describe = (files: SlackFile[]): string => files.map(describeSlackFile).join(", ");
   const parts: string[] = [];
   if (unsupported.length > 0) {
     const lead = unsupported.length === 1 ? "I can't read this type of file" : "I can't read these types of file";
     parts.push(`${lead}: ${describe(unsupported)}.`);
+  }
+  if (elsewhere.length > 0) {
+    const one = elsewhere.length === 1;
+    parts.push(
+      `${one ? 'This file is' : 'These files are'} not stored in Slack, so I can't open ${one ? 'it' : 'them'}: ` +
+        `${describe(elsewhere)}. Upload ${one ? 'it' : 'them'} to Slack and send ${one ? 'it' : 'them'} again.`,
+    );
   }
   // Only the plain-text and Markdown parsers need UTF-8; CSV and TSV fail here only when binary.
   const unreadableDelimited = unreadable.filter(isDelimitedTextAttachment);

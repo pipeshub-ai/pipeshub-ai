@@ -1,5 +1,6 @@
 import { apiClient, sharedGet, streamSSERequest, type SSEEvent } from '@/lib/api';
 import { onSessionEnd } from '@/lib/api/session-cache';
+import { refreshAccessToken } from '@/lib/api/token-refresh';
 import { OrgApi, type OrgResponse } from '@/app/(main)/workspace/general/api';
 import { blobToDataUrl } from '@/lib/utils/blob-to-data-url';
 import { CHAT_STREAM_ERROR_MESSAGES, readableServerMessage, StreamDroppedError, StreamError } from '@/lib/api/stream-errors';
@@ -387,16 +388,27 @@ export interface DecisionRefusal {
 /**
  * Posts a decision once. The card's send (`sendCard`) retries a transient failure; the idempotency key makes a
  * retry replay the first decision rather than decide twice. Resolves to the refusal, or the server's answer.
+ *
+ * Only the app's own sign-in may decide. A sign-in from before the server marked them is refused until it is renewed,
+ * so it is renewed once and the decision posted again.
  */
 async function postDecision(
   url: string,
   body: Record<string, unknown>,
   log: Record<string, unknown>,
 ): Promise<DecisionRefusal | { data: DecisionResponse }> {
-  try {
+  const post = async () => {
     // The card says why a decision was refused; no second, generic toast.
     const { data } = await apiClient.post<DecisionResponse>(url, body, { suppressErrorToast: true });
     return { data: data ?? {} };
+  };
+  try {
+    try {
+      return await post();
+    } catch (error) {
+      if (errorCode(error) !== 'APP_SESSION_REQUIRED' || (await refreshAccessToken()) !== 'refreshed') throw error;
+      return await post();
+    }
   } catch (error) {
     const code = errorCode(error);
     const message = serverMessageOf(error);

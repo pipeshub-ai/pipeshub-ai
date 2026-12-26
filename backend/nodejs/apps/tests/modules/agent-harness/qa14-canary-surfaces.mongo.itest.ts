@@ -155,7 +155,7 @@ async function startRig(): Promise<Rig> {
       res.status(401).json({ error: { message: 'unauthenticated' } });
       return;
     }
-    (req as Request & { user: unknown }).user = { orgId: ORG, userId };
+    (req as Request & { user: unknown }).user = { orgId: ORG, userId, tokenClass: 'session' };
     next();
   };
   const liveBus = new InMemoryLiveBus();

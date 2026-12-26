@@ -31,6 +31,8 @@ ENV_TEMPLATE = COMPOSE_DIR / "env.template"
 PRODUCT_FILES = (MAIN, COMPOSE_DIR / "docker-compose.prod-legacy.yml", COMPOSE_DIR / "docker-compose.build.neo4j.yml")
 # The two that still refuse to render without a store credential (MAIN falls back, R51-COMPAT).
 REQUIRING_FILES = PRODUCT_FILES[1:]
+# The beta from-source presets: their MongoDB and Neo4j passwords are required and their ports are local by default.
+BETA_FILES = (COMPOSE_DIR / "beta" / "docker-compose.build.neo4j.slim.yml", COMPOSE_DIR / "beta" / "docker-compose.build.opensearch.neo4j.yml")
 # A store's credential the stores read from the environment on every start (none kept on a volume).
 REQUIRED = ("REDIS_PASSWORD", "QDRANT_API_KEY", "MONGO_PASSWORD", "KAFKA_PASSWORD")
 # The ones that live on the store's volume: never regenerated over data.
@@ -113,7 +115,17 @@ def test_r51compat_each_store_says_when_it_runs_without_its_credential() -> None
     assert _env(services["qdrant"])["QDRANT__SERVICE__API_KEY"] == "${QDRANT_API_KEY:-}"
 
 
-@pytest.mark.parametrize("path", PRODUCT_FILES, ids=lambda p: p.name)
+@pytest.mark.parametrize("path", BETA_FILES, ids=lambda p: p.name)
+def test_a_beta_preset_requires_its_database_passwords_in_the_store_and_the_app(path: Path) -> None:
+    services = _services(path)
+    app = _env(services["pipeshub-ai"])
+    assert _env(services["mongodb"])["MONGO_INITDB_ROOT_PASSWORD"].startswith("${MONGO_PASSWORD:?")
+    assert ":${MONGO_PASSWORD:?" in app["MONGO_URI"]
+    assert _env(services["neo4j"])["NEO4J_AUTH"].startswith("neo4j/${NEO4J_PASSWORD:?")
+    assert app["NEO4J_PASSWORD"].startswith("${NEO4J_PASSWORD:?")
+
+
+@pytest.mark.parametrize("path", (*PRODUCT_FILES, *BETA_FILES), ids=lambda p: p.name)
 def test_no_product_file_ships_a_published_placeholder_credential(path: Path) -> None:
     placeholders = re.findall(r"\$\{[A-Z0-9_]*(?:PASSWORD|API_KEY|SECRET)[A-Z0-9_]*:-(?:password|your_[a-z_]*|changeme|secret|admin)\}", path.read_text(encoding="utf-8"))
     assert placeholders == []
@@ -288,7 +300,7 @@ def test_heal_generates_only_what_is_missing_and_never_prints_a_value(tmp_path: 
 # --- SEC-D-08: the app port is local unless the operator opens it ------------------------------------------------
 
 
-@pytest.mark.parametrize("path", PRODUCT_FILES, ids=lambda p: p.name)
+@pytest.mark.parametrize("path", (*PRODUCT_FILES, *BETA_FILES), ids=lambda p: p.name)
 def test_no_product_file_publishes_a_port_on_every_interface(path: Path) -> None:
     for name, svc in _services(path).items():
         for port in svc.get("ports") or []:
@@ -307,6 +319,12 @@ def test_the_app_port_takes_the_bind_address() -> None:
     # 127.0.0.1 on a hardened install without a public URL.
     (port,) = _services()["pipeshub-ai"]["ports"]
     assert port == "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-3000}:3000"
+
+
+@pytest.mark.parametrize("path", BETA_FILES, ids=lambda p: p.name)
+def test_a_beta_preset_publishes_the_app_on_loopback_by_default(path: Path) -> None:
+    (port,) = _services(path)["pipeshub-ai"]["ports"]
+    assert port == "${APP_BIND_ADDRESS:-127.0.0.1}:3000:3000"
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not on PATH")

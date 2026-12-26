@@ -21,8 +21,13 @@ Existing installs that already use the Bitnami MongoDB and Redis charts should s
 You need AWS credentials (`aws sts get-caller-identity` works) and a hostname. If `aws` (v2), `eksctl`, `kubectl`, or `helm` is missing or too old, the script offers to install it; see step 1. If the hostname's domain is a public Route 53 zone in the same account, the script also creates the certificate validation record and the DNS record. Otherwise it prints each record for you to add at your DNS provider and waits.
 
 ```bash
-./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1
+./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 \
+  --inbound-cidrs 203.0.113.0/24,198.51.100.7/32
 ```
+
+`--inbound-cidrs` lists the address ranges that may reach the load balancer, for example your office and VPN. A new install with an internet-facing load balancer stops without it, before anything is created: with a release that does not ask for a [setup token](#setup-token), the default image included, anyone who reaches the load balancer before the first administrator exists can create it. Include the public address of the machine you run this from, or the last health check cannot pass. Ranges that cover the internet, such as `0.0.0.0/0`, are refused unless you add `--allow-public-access`; that flag alone also opens the load balancer to everyone. To open the site later, create the administrator first, then run the command again with `--allow-public-access --inbound-cidrs 0.0.0.0/0`.
+
+A later run without `--inbound-cidrs` keeps the ranges in use. An install made before this option existed keeps its open load balancer and gets a warning; pass `--inbound-cidrs` once to limit it.
 
 The app image is `pipeshubai/pipeshub-ai:0.10.0-slim`. Pass `--image` to use another public tag, such as `pipeshubai/pipeshub-ai:1.3.0-slim`. A private image also needs a registry token. The token is stored only as a Kubernetes pull secret. It is not written into the chart and it is not printed.
 
@@ -30,6 +35,7 @@ The app image is `pipeshubai/pipeshub-ai:0.10.0-slim`. Pass `--image` to use ano
 PIPESHUB_DOCKER_TOKEN='...' ./deployment/helm/aws/deploy.sh \
   --domain pipeshub.example.com \
   --region us-east-1 \
+  --inbound-cidrs 203.0.113.0/24 \
   --image myorg/pipeshub-ai:1.2.0
 ```
 
@@ -440,8 +446,11 @@ Do not commit it or paste it into a ticket.
 export FRONTEND_PUBLIC_URL="https://${PIPESHUB_HOST}"
 export ALLOWED_ORIGINS="$FRONTEND_PUBLIC_URL"
 export ALB_CERT_ARN=arn:aws:acm:us-east-1:111122223333:certificate/your-cert-id
+export PIPESHUB_INBOUND_CIDRS=203.0.113.0/24   # the address ranges that may reach the load balancer, comma separated
 ./deployment/helm/aws/install.sh
 ```
+
+A new release with an internet-facing load balancer is refused without `PIPESHUB_INBOUND_CIDRS`. Ranges that cover the internet also need `PIPESHUB_ALLOW_PUBLIC_ACCESS=true`. A values file in `PIPESHUB_EXTRA_VALUES` that sets `alb.ingress.kubernetes.io/inbound-cidrs` or `alb.ingress.kubernetes.io/security-groups` counts too. If you run `helm install` with `values-eks.yaml` yourself, set the `inbound-cidrs` annotation: the chart refuses a first install without it. `helm upgrade` of a release you already have is not refused, and a renderer that does not ask the cluster (`helm template`, most GitOps tools) is not checked, so set the annotation there as well.
 
 The script checks the storage class, the EBS driver, the load balancer controller, and the node labels. It labels the namespace so the privileged sandbox can run, creates the Secret, then installs the chart and waits up to 30 minutes. The first install pulls large images; 10 to 15 minutes is normal.
 
@@ -620,7 +629,7 @@ helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
   --wait --timeout 30m
 ```
 
-The ACM certificate must cover `connect.example.com` too. Request one for both names, or add a second certificate ARN, comma-separated, in `alb.ingress.kubernetes.io/certificate-arn`.
+The allowed address ranges apply to this host too: a provider that sends webhooks must be in `alb.ingress.kubernetes.io/inbound-cidrs`. The ACM certificate must cover `connect.example.com` too. Request one for both names, or add a second certificate ARN, comma-separated, in `alb.ingress.kubernetes.io/certificate-arn`.
 
 ## 10. Backups and restore
 
@@ -775,6 +784,7 @@ The KMS key `alias/<cluster>-eks` is kept. Disks that are still attached are lef
 ## Security checklist
 
 - HTTP redirects to HTTPS. The ALB terminates TLS with an ACM certificate under the TLS policy `ELBSecurityPolicy-TLS13-1-2-Res-2021-06` (`values-eks.yaml`): TLS 1.3 preferred, TLS 1.2 only with ECDHE + AES-GCM ciphers. Without a policy AWS would accept TLS 1.0 and 1.1. For TLS 1.3 only, set `ALB_SSL_POLICY=ELBSecurityPolicy-TLS13-1-3-2021-06` before `install.sh`, which refuses a policy below TLS 1.2. Clients that cannot do TLS 1.2 with those ciphers can no longer connect. Add a WAFv2 web ACL with the `alb.ingress.kubernetes.io/wafv2-acl-arn` annotation if you want managed rules.
+- The load balancer admits only the ranges in `--inbound-cidrs` (`PIPESHUB_INBOUND_CIDRS`). An install made before that option existed stays open until you pass them once.
 - Create the first admin account right after install, and keep the setup token to yourself until then.
 - Node groups are in private subnets. IMDSv1 is off and pods cannot reach instance metadata. AWS access is only through the Pod Identity and IRSA roles in this guide.
 - Node IAM roles have no extra policies. The EBS driver, the load balancer controller, and S3 each use their own role.

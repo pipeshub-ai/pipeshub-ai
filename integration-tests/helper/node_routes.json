@@ -999,8 +999,9 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
-    "requireScopes",
     "requireIdentifiedCaller",
+    "requireAppSession",
+    "requireScopes",
     "validateRequest"
    ]
   },
@@ -1022,8 +1023,9 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
-    "requireScopes",
     "requireIdentifiedCaller",
+    "requireAppSession",
+    "requireScopes",
     "validateRequest"
    ]
   },
@@ -3913,8 +3915,9 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
-    "requireScopes",
     "requireIdentifiedCaller",
+    "requireAppSession",
+    "requireScopes",
     "validateRequest"
    ]
   },
@@ -3936,8 +3939,9 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
-    "requireScopes",
     "requireIdentifiedCaller",
+    "requireAppSession",
+    "requireScopes",
     "validateRequest"
    ]
   },
