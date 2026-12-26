@@ -16,10 +16,11 @@ retried, down to ``MIN_SPLIT_ROWS`` rows, within a per-table budget of retry cal
 call whose rows fail still keeps its summary and headers (or asks for them on their own), so
 only a table whose summary and headers also fail falls back as a whole.
 
-Enrichment is best-effort. Any failure degrades rows or a table to ``generate_simple_row_text``
+Enrichment is best-effort. A failure degrades rows or a table to ``generate_simple_row_text``
 rather than failing the record, because the blocks themselves are already correct - only
 the natural-language text quality is lost. With no model set up at all, every table gets
-that plain text, so the record still indexes and is searchable.
+that plain text, so the record still indexes and is searchable. A provider that cannot serve
+now is not such a failure: ``RecordMustWait`` passes through and the record is retried.
 """
 
 import asyncio
@@ -56,7 +57,7 @@ from app.services.paid_cache.access import cached_model_call, remember_cache
 from app.services.paid_cache.keys import KIND_TABLE_ROWS, KIND_TABLE_SUMMARY
 from app.services.paid_calls.accessors import indexing_table_model, tables_allowed
 from app.services.paid_calls.interface import TableCeilingReached, TablePurpose
-from app.services.paid_calls.table_sites import table_call
+from app.services.paid_calls.table_sites import RecordMustWait, table_call
 
 # Imported as a module, not by name: ~30 tests patch
 # module-level `from ... import name` here would bind its own reference and silently
@@ -131,6 +132,10 @@ class _ReplyCutOff(Exception):
 
 class _ReplyRanAway(Exception):
     """A row batch's reply held a number too long to read: asked again, it would run away again."""
+
+
+#: A deliberate stop: raised unchanged through every table and batch, never turned into plain text.
+STOPS_THE_RECORD = (NonRetryableError, RecordMustWait)
 
 
 class _ModelCallFailed(Exception):
@@ -392,7 +397,7 @@ class _Run:
         self.budget = budget
         self.config_service = config_service
         self.prompt_guard = prompt_guard
-        self.propagate = (NonRetryableError, *propagate)
+        self.propagate = (*STOPS_THE_RECORD, *propagate)
         self.rows_by_reason: Counter = Counter()
         self.record_id = _record_id()
 
@@ -424,7 +429,7 @@ async def _call_row_batch(
         }
         try:
             parsed = await table_call(run.llm, TablePurpose.TABLE_ROWS, variables, config_service=run.config_service)
-        except NonRetryableError:
+        except STOPS_THE_RECORD:
             _publish_stop()
             raise
         except run.propagate:
@@ -442,7 +447,7 @@ async def _call_row_batch(
 
 
 class _Stop:
-    """Set once a job of one ``_gather_limited`` run raised a ``NonRetryableError``."""
+    """Set once a job of one ``_gather_limited`` run raised one of ``STOPS_THE_RECORD``."""
 
     __slots__ = ("stopped",)
 
@@ -473,7 +478,7 @@ async def gather_or_cancel(*coros: Any) -> list[Any]:  # noqa: ANN401
     try:
         return list(await asyncio.gather(*tasks))
     except BaseException as exc:
-        if isinstance(exc, NonRetryableError):
+        if isinstance(exc, STOPS_THE_RECORD):
             _publish_stop()
         for task in tasks:
             task.cancel()
@@ -485,8 +490,8 @@ async def _gather_limited(limit: int, jobs: Sequence[Callable[[], Any]]) -> list
     """Run *jobs* (functions that return a coroutine), at most *limit* at once, results in order.
 
     An exception that is an ordinary failure becomes that job's result, for the caller to turn
-    into a fallback. A ``NonRetryableError`` is a deliberate stop: the request can never succeed,
-    so it is raised unchanged after the jobs still running are cancelled and awaited. The stop
+    into a fallback. One of ``STOPS_THE_RECORD`` is a deliberate stop: the request can never succeed,
+    or not now, so it is raised unchanged after the jobs still running are cancelled and awaited. The stop
     holds for every enclosing run too (a row batch's stop ends the record's queued tables).
     """
     semaphore = asyncio.Semaphore(max(1, limit))
@@ -499,7 +504,7 @@ async def _gather_limited(limit: int, jobs: Sequence[Callable[[], Any]]) -> list
                 return None
             try:
                 return await job()
-            except NonRetryableError:
+            except STOPS_THE_RECORD:
                 _publish_stop()
                 raise
             except Exception as e:
@@ -607,7 +612,7 @@ async def describe_row_dicts(
     The same rules as ``enrich_table_grid``: a row the model leaves out gets plain ``column:
     value`` text alone, a short or unparsable batch is split and retried within *budget* (share
     one across a table's batches; the default allows one split or two), and degraded rows are
-    counted by reason. Exceptions in *propagate* (and ``NonRetryableError``) are raised.
+    counted by reason. Exceptions in *propagate* (and ``STOPS_THE_RECORD``) are raised.
     """
     run = _Run(
         llm, table_summary, logger, budget or RetryBudget(MIN_RETRY_CALLS),
@@ -925,7 +930,7 @@ async def enrich_table_grid(
         # A table the stored version had asks only for its summary and headers: its rows are matched to the stored ones below.
         if stored is None:
             parsed = await _first_call(llm, first_batch, first_keys, known_headers)
-    except NonRetryableError:
+    except STOPS_THE_RECORD:
         raise
     except _streaming.OversizedNumberError:
         # The summary follow-up would ask for the same header decision that just ran away.
@@ -945,7 +950,7 @@ async def enrich_table_grid(
         followup_error: BaseException | None = None
         try:
             extra = await _summary_and_headers_call(llm, first_batch, known_headers)
-        except NonRetryableError:
+        except STOPS_THE_RECORD:
             raise
         except _streaming.OversizedNumberError:
             extra = None  # an unusable reply, already reported, not a failed call
@@ -1125,7 +1130,7 @@ async def enrich_tables(
     """Enrich several tables concurrently. Results are in input order.
 
     ``describe_rows`` defaults to the record's row budget over *grids*, in order. A table that
-    fails for an ordinary reason gets plain text; a ``NonRetryableError`` from any table is
+    fails for an ordinary reason gets plain text; one of ``STOPS_THE_RECORD`` from any table is
     raised unchanged and the other tables are cancelled.
     """
     if not grids:
@@ -1294,7 +1299,7 @@ async def _enhance_one_table(
             known_header_row_count=known_header_row_count,
             describe_rows=describe_rows,
         )
-    except NonRetryableError:
+    except STOPS_THE_RECORD:
         raise
     except Exception as e:
         logger.warning(f"Table {table_group.index} enrichment failed: {error_text(e)}")
@@ -1403,7 +1408,8 @@ async def enhance_tables_with_llm(
     with no table content at all. With no model set up, every table gets plain text and
     nothing raises: there is no model to retry against. A ``NonRetryableError`` (the request
     can never succeed as sent) is not a failed table: it passes through unchanged, the other
-    tables are cancelled, and the record ends as non-retryable.
+    tables are cancelled, and the record ends as non-retryable. A ``RecordMustWait``
+    passes through the same way, and the record waits for the provider and is retried.
     """
     from app.models.blocks import GroupType
 
