@@ -49,7 +49,7 @@ const row = (over: Record<string, unknown> = {}): Row => ({
   sourcesRead: { recordIds: ['r-1', 'r-2'], complete: true },
   parts: [
     { type: 'text', content: 'Carol earns 185k.', keptAnswer: true },
-    { type: 'user_input', content: 'And Bob?', messageSeq: 1 },
+    { type: 'user_input', content: 'And Bob?', messageSeq: 1 } as never,
     { type: 'text', content: FAILED, isFinal: true },
   ],
   ...over,

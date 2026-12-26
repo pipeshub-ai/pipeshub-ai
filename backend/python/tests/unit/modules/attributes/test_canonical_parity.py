@@ -67,6 +67,11 @@ def test_canonical_forms() -> None:
     assert canonical_bool(" TRUE ") is True and canonical_bool("no") is None and canonical_bool(0) is None
 
 
+def test_an_integer_too_large_for_a_float_is_not_a_number_or_a_date() -> None:
+    assert canonical_epoch_ms(10**400) is None and canonical_epoch_ms(-(10**400)) is None
+    assert canonical_number(10**400) is None
+
+
 def test_whitespace_and_accent_spellings_match_on_both_paths() -> None:
     for field in ("source_status", "labels"):
         assert _graph_matches(field, " In Review ", "in review") and _index_matches(field, " In Review ", "in review")

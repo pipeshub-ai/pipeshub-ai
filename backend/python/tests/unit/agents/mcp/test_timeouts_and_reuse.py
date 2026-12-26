@@ -272,10 +272,8 @@ class TestAListingDiscoversABoundedNumberOfServers:
             )
 
         assert sum(bool(entry["tools"]) for entry in listed["instances"]) == 1
-        late = [entry for entry in listed["instances"] if entry["toolsTimedOut"]]
-        assert len(late) == 2
-        # The caller's own limit ended them, not the listing's.
-        assert all("limited to 0.2 seconds" in entry["toolsError"] for entry in late)
+        late = [entry["toolsError"] for entry in listed["instances"] if entry["toolsTimedOut"]]
+        assert len(late) == 2 and all("limited to 0.2 seconds" in error for error in late)
 
     async def test_a_caller_that_waits_one_second_gets_the_servers_that_answer_at_once(self) -> None:
         from app.agents.mcp.models import MCPToolInfo

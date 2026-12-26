@@ -1224,6 +1224,8 @@
     "temporaryChatTooltip": "Temporären Chat starten. Er wird nicht in Verlauf oder Suche gespeichert.",
     "temporaryChatClose": "Temporären Chat schließen",
     "temporaryChatDeleted": "Temporärer Chat gelöscht",
+    "temporaryChatDeleteFailed": "Temporärer Chat konnte nicht gelöscht werden",
+    "temporaryChatDeleteFailedDescription": "Wir versuchen es erneut, wenn Sie die App das nächste Mal öffnen, und nach 24 Stunden.",
     "temporaryChatNoticeSaved": "Er erscheint weder im Verlauf noch in der Suche und kann nicht geteilt, angeheftet oder abgezweigt werden.",
     "temporaryChatNoticeDeleted": "Er wird beim Schließen gelöscht, spätestens nach 24 Stunden. Beim Neuladen bleibt er erhalten.",
     "temporaryChatPlaceholder": "Frag etwas. Dieser Chat wird nicht gespeichert",
@@ -2006,6 +2008,11 @@
     "mentionYourApps": "Ihre Apps",
     "mentionCollections": "Sammlungen",
     "sourceUnavailable": "Eine Quelle, die du nicht öffnen kannst",
+    "notSentChatChanged": "Deine Frage wurde nicht gesendet, weil sich der Chat inzwischen geändert hat. Stell sie noch einmal in dem Chat, zu dem sie gehört.",
+    "nothingOpen": {
+      "picked": "Du kannst keine der Quellen öffnen, auf die dieser Chat beschränkt ist. Wähle andere Quellen aus oder entferne diese, um in allem zu fragen, was du öffnen kannst.",
+      "question": "Du kannst keine der Quellen öffnen, in denen diese Frage gestellt wurde. Wähle andere Quellen aus und frag dann noch einmal."
+    },
     "sourceLoading": "Wird geladen…",
     "mentionBack": "Zurück",
     "mentionRemove": "{{name}} entfernen",
@@ -2461,6 +2468,7 @@
         "removeUserThisOrg": "dieser Organisation",
         "removeUserErases": "Private Chats, hochgeladene Dateien, Arbeitsbereiche, Code-Sandboxes und Engine-Anmeldungen dieser Person werden gelöscht. Das lässt sich nicht rückgängig machen.",
         "removeUserSharedChats": "Chats, die die Person mit anderen geteilt hat, werden nicht gelöscht. Sie gehen an einen Admin über, damit die anderen sie behalten.",
+        "removeUserTeams": "Ist die Person die einzige aktive Eigentümerin eines Teams, wird ein Admin Eigentümer.",
         "removeUserDeleteData": "Auch ihre Daten löschen",
         "removeUserDeleteDataHint": "Wissensdatenbanken, Agenten, Vorlagen, Skills und Projekte, auf die nur diese Person zugreifen konnte, werden beim endgültigen Entfernen des Kontos gelöscht, statt an Sie überzugehen. Alles, was mit anderen geteilt wurde, geht weiterhin an einen Admin.",
         "removeButton": "Entfernen",
@@ -2599,7 +2607,10 @@
         "invalidBlocksSend_other": "{{count}} ungültige Adressen sind rot markiert. Korrigieren oder entfernen Sie sie, um Einladungen zu senden.",
         "warnMember": "{{email}} ist bereits Mitglied, daher wird an diese Adresse keine Einladung gesendet.",
         "warnInvited": "{{email}} wurde bereits eingeladen. Beim erneuten Senden wird die Einladung noch einmal verschickt.",
-        "warnMany": "Einige Adressen sind bereits Mitglieder oder wurden schon eingeladen. Mitglieder werden übersprungen, ausstehende Einladungen erneut gesendet."
+        "warnMany": "Einige Adressen sind bereits Mitglieder oder wurden schon eingeladen. Mitglieder werden übersprungen, ausstehende Einladungen erneut gesendet.",
+        "warnRemoved": "{{email}} wurde aus diesem Workspace entfernt. Eine Einladung stellt das alte Konto und alle dafür noch aufbewahrten Daten wieder her.",
+        "warnErasing": "{{email}} wird gerade endgültig gelöscht und kann im Moment nicht eingeladen werden. Entfernen Sie diese Adresse aus der Liste oder versuchen Sie es später erneut.",
+        "warnManyRemoved": "Einige Adressen gehören zu entfernten Personen. Einladungen stellen deren alte Konten und alle dafür noch aufbewahrten Daten wieder her. Mitglieder werden übersprungen, ausstehende Einladungen erneut gesendet."
       },
       "bulk": {
         "resendInvite": "Einladung erneut senden",
@@ -8158,6 +8169,9 @@
     "signUp": {
       "title": "Loslegen",
       "subtitle": "Willkommen bei Pipeshub – legen wir los!",
+      "setupTokenLabel": "Einrichtungstoken*",
+      "setupTokenPlaceholder": "Einrichtungstoken einfügen",
+      "setupTokenHint": "Weist nach, dass Sie diesen Server betreiben. Das Installationsprogramm zeigt es am Ende an; unter Kubernetes ist es der Schlüssel setup-token im Secret der App. Wenn Sie PIPESHUB_SETUP_TOKEN gesetzt haben, ist es dieser Wert; andernfalls schreibt die App es bei jedem Start in ihr Protokoll, bis das erste Konto existiert (suchen Sie nach \"Setup token\").",
       "firstNameLabel": "Vorname*",
       "lastNameLabel": "Nachname*",
       "orgNameLabel": "Organisationsname*",
@@ -8191,6 +8205,8 @@
       "emailFailedToast": "Organisation erstellt",
       "emailFailedDescription": "Wir konnten die Verifizierungs-E-Mail nicht senden. Bitte wenden Sie sich an den Support.",
       "errors": {
+        "setupTokenRequired": "Das Einrichtungstoken ist erforderlich.",
+        "setupTokenInvalid": "Dieses Einrichtungstoken ist nicht korrekt.",
         "firstNameRequired": "Vorname ist erforderlich.",
         "lastNameRequired": "Nachname ist erforderlich.",
         "orgNameRequired": "Organisationsname ist erforderlich.",
@@ -8540,7 +8556,7 @@
       "about": "Eine Erinnerung über dich",
       "here": "Eine Erinnerung aus dieser Unterhaltung",
       "unknown": "Eine deiner Erinnerungen",
-      "note": "Sie wird nicht mehr verwendet und auch nicht durch eine Erwähnung erneut gespeichert, es sei denn, du behältst sie."
+      "note": "Die Erinnerung wird dadurch gelöscht. Wenn das Thema in einem Chat wieder vorkommt, kann sie erneut gespeichert werden."
     }
   },
   "codeTaskCard": {
@@ -9691,7 +9707,7 @@
     },
     "confirmDelete": {
       "title": "Diese Erinnerung löschen?",
-      "message": "Sie wird jetzt gelöscht und von keinem späteren Lauf mehr verwendet."
+      "message": "Sie wird jetzt gelöscht. Wenn das Thema in einem Chat wieder vorkommt, kann sie erneut gespeichert werden."
     },
     "refusal": {
       "notFound": "Diese Erinnerung existiert nicht mehr.",

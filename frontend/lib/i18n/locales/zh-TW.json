@@ -1243,6 +1243,8 @@
     "temporaryChatTooltip": "開始臨時聊天。不會儲存到歷史紀錄或搜尋中。",
     "temporaryChatClose": "關閉臨時聊天",
     "temporaryChatDeleted": "臨時聊天已刪除",
+    "temporaryChatDeleteFailed": "無法刪除臨時聊天",
+    "temporaryChatDeleteFailedDescription": "下次開啟應用程式時以及 24 小時後，我們會再次嘗試刪除。",
     "temporaryChatNoticeSaved": "它不會出現在聊天歷史或搜尋中，也無法分享、置頂或分叉。",
     "temporaryChatNoticeDeleted": "關閉後即刪除，最遲 24 小時後刪除。重新整理頁面會保留它。",
     "temporaryChatPlaceholder": "隨便問點什麼。此聊天不會被儲存",
@@ -2022,6 +2024,11 @@
     "mentionYourApps": "你的應用程式",
     "mentionCollections": "集合",
     "sourceUnavailable": "你無法開啟的來源",
+    "notSentChatChanged": "你的問題未傳送，因為聊天在此期間有所變動。請在該問題所屬的聊天中重新提問。",
+    "nothingOpen": {
+      "picked": "此聊天所限定的來源你都無法開啟。請選擇其他來源，或移除這些來源，以便在你可以開啟的所有內容中提問。",
+      "question": "提出此問題時所用的來源你都無法開啟。請選擇其他來源，然後重新提問。"
+    },
     "sourceLoading": "載入中…",
     "mentionBack": "返回",
     "mentionRemove": "移除 {{name}}",
@@ -2465,6 +2472,7 @@
         "removeUserThisOrg": "此組織",
         "removeUserErases": "此人的私人聊天、上傳的檔案、工作區、程式碼沙箱和引擎登入將被清除，且無法復原。",
         "removeUserSharedChats": "此人與他人共享的聊天不會被清除，而是轉給一位管理員，共享對象仍可保留。",
+        "removeUserTeams": "如果此人是某個團隊唯一的有效擁有者，將由一位管理員成為該團隊的擁有者。",
         "removeUserDeleteData": "同時刪除其資料",
         "removeUserDeleteDataHint": "僅該使用者可存取的知識庫、代理、範本、技能和專案將在帳戶被徹底清除時刪除，而不是轉給你。與他人共用的內容仍會轉給管理員。",
         "removeButton": "移除",
@@ -2595,7 +2603,10 @@
         "invalidBlocksSend_other": "{{count}} 個無效地址已標紅。請修正或刪除後再傳送邀請。",
         "warnMember": "{{email}} 已是成員，因此不會向此地址傳送邀請。",
         "warnInvited": "{{email}} 已被邀請。再次傳送將重新傳送其邀請。",
-        "warnMany": "部分地址已是成員或已被邀請。成員將被略過，待處理的邀請會重新傳送。"
+        "warnMany": "部分地址已是成員或已被邀請。成員將被略過，待處理的邀請會重新傳送。",
+        "warnRemoved": "{{email}} 已從此工作區移除。邀請此人會恢復其舊帳戶以及仍為其保留的資料。",
+        "warnErasing": "{{email}} 正在被永久刪除，目前無法邀請。請從清單中移除此地址，或稍後再試。",
+        "warnManyRemoved": "部分地址屬於已被移除的人員。邀請會恢復其舊帳戶以及仍為其保留的資料。成員將被略過，待處理的邀請會重新傳送。"
       },
       "bulk": {
         "resendInvite": "重新傳送邀請",
@@ -8126,6 +8137,9 @@
     "signUp": {
       "title": "開始使用",
       "subtitle": "歡迎使用 Pipeshub — 讓我們開始吧！",
+      "setupTokenLabel": "設定權杖*",
+      "setupTokenPlaceholder": "貼上設定權杖",
+      "setupTokenHint": "用於證明此伺服器由您執行。安裝程式完成時會顯示它；在 Kubernetes 上，它是應用程式 Secret 的 setup-token 鍵。如果您設定了 PIPESHUB_SETUP_TOKEN，它就是該值；否則，在第一個帳戶建立之前，應用程式每次啟動時都會將它寫入日誌（搜尋 \"Setup token\"）。",
       "firstNameLabel": "名字*",
       "lastNameLabel": "姓氏*",
       "orgNameLabel": "組織名稱*",
@@ -8159,6 +8173,8 @@
       "emailFailedToast": "組織已建立",
       "emailFailedDescription": "我們無法傳送驗證電子郵件。請聯絡支援團隊。",
       "errors": {
+        "setupTokenRequired": "設定權杖為必填。",
+        "setupTokenInvalid": "設定權杖不正確。",
         "firstNameRequired": "名字為必填。",
         "lastNameRequired": "姓氏為必填。",
         "orgNameRequired": "組織名稱為必填。",
@@ -8508,7 +8524,7 @@
       "about": "關於你的一則記憶",
       "here": "此對話中的一則記憶",
       "unknown": "你的一則記憶",
-      "note": "除非你保留它，否則它不會再被使用，也不會因再次提及而被重新儲存。"
+      "note": "這會刪除該記憶。如果在對話中再次提到，它可能會被重新儲存。"
     }
   },
   "codeTaskCard": {
@@ -9626,7 +9642,7 @@
     },
     "confirmDelete": {
       "title": "要刪除這則記憶嗎？",
-      "message": "它會立即被刪除，之後的工作不會再使用它。"
+      "message": "它會立即被刪除。如果在對話中再次提到，它可能會被重新儲存。"
     },
     "refusal": {
       "notFound": "這則記憶已不存在。",
