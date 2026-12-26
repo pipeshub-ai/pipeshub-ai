@@ -244,16 +244,24 @@ async def check_the_later_save_waits_and_reads_what_the_earlier_one_left(agent: 
     await agent.seed(service=True)
     service = agent.service()
     first = await service._lock_agent(agent.key)
-    waiting = asyncio.create_task(service._lock_agent(agent.key))
-    try:
-        await asyncio.sleep(0.3)
-        assert not waiting.done()
-        await agent.store_source(LIMITED, transaction=first)
-        await agent.graph.commit_transaction(first)
-    except BaseException:
-        waiting.cancel()
-        await agent.graph.rollback_transaction(first)
-        raise
+    real, asked = agent.graph.update_node, asyncio.Event()
+
+    async def update_node(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 - the provider's arguments
+        asked.set()
+        return await real(*args, **kwargs)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(agent.graph, "update_node", update_node)
+        waiting = asyncio.create_task(service._lock_agent(agent.key))
+        try:
+            await asyncio.wait_for(asked.wait(), timeout=30)      # the later save asks for the lock
+            await asyncio.sleep(0.3)      # and would have it by now, were it free
+            assert not waiting.done()
+            await agent.store_source(LIMITED, transaction=first)
+            await agent.graph.commit_transaction(first)
+        except BaseException:
+            waiting.cancel()
+            await agent.graph.rollback_transaction(first)
+            raise
     second = await asyncio.wait_for(waiting, timeout=30)
     try:
         assert await agent.limits(transaction=second) == [LIMITED]
