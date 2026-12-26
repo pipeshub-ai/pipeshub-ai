@@ -19,6 +19,7 @@ from tests.integration.graph_db.fresh_org_support import (
     a_readded_user_keeps_one_node,
     a_removed_default_is_not_made_again_under_its_key,
     a_removed_owners_team_gets_the_heir_until_a_restore,
+    a_service_account_of_a_used_name_gets_nothing,
     an_address_changed_after_the_read_is_not_overwritten,
     first_calls_after_signup,
 )
@@ -90,3 +91,8 @@ async def test_a_collection_given_back_leaves_the_heir_what_they_had(
 async def test_a_collection_that_does_not_come_back_is_closed_to_the_restored_person(pg_provider, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
     await a_collection_that_does_not_come_back_is_closed_to_the_restored_person(pg_provider, new_org())
+
+
+async def test_a_service_account_of_a_used_name_gets_nothing_of_the_earlier_one(pg_provider, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+    await a_service_account_of_a_used_name_gets_nothing(pg_provider, new_org(), new_org())

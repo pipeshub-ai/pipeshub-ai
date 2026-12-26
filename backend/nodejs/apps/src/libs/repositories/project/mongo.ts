@@ -420,7 +420,9 @@ export class MongoProjectRepository implements ProjectRepository {
     orgId: string,
     userId: string,
     onRemoved?: (projectId: string) => void,
+    tx?: Tx,
   ): Promise<string[]> {
+    const session = sessionOf(tx);
     const member = {
       principalType: 'user',
       principalId: new Types.ObjectId(userId),
@@ -433,7 +435,7 @@ export class MongoProjectRepository implements ProjectRepository {
         { orgId: new Types.ObjectId(orgId), members: { $elemMatch: member } },
         // The version moves, so a save that read the older members is refused and can't bring the person back.
         { $pull: { members: member }, $inc: { __v: 1 } },
-        { projection: { _id: 1 } },
+        { projection: { _id: 1 }, ...(session ? { session } : {}) },
       ).lean();
       if (!row) return ids;
       ids.push(String(row._id));
@@ -459,8 +461,10 @@ export class MongoProjectRepository implements ProjectRepository {
     toUserId: string,
     onlyIds?: string[],
     signal?: AbortSignal,
+    tx?: Tx,
     onMemberDropped?: (projectId: string, role: ProjectMemberRole) => void,
   ): Promise<string[]> {
+    const session = sessionOf(tx);
     const filter = {
       orgId: new Types.ObjectId(orgId),
       userId: new Types.ObjectId(fromUserId),
@@ -475,7 +479,9 @@ export class MongoProjectRepository implements ProjectRepository {
           }
         : {}),
     };
-    const owned = await Project.find(filter).select('_id').lean();
+    const owned = await Project.find(filter, null, { session })
+      .select('_id')
+      .lean();
     if (owned.length === 0) return [];
     const to = new Types.ObjectId(toUserId);
     const moved: string[] = [];
@@ -490,7 +496,7 @@ export class MongoProjectRepository implements ProjectRepository {
           $pull: { members: { principalType: 'user', principalId: to } },
           $inc: { __v: 1 },
         },
-        { returnDocument: 'before' },
+        { returnDocument: 'before', session },
       ).lean();
       if (!before) continue;
       moved.push(String(_id));
