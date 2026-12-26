@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import email
 from email import policy
+from email.parser import BytesHeaderParser
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING
 
@@ -22,7 +23,7 @@ from app.modules.parsers.email.msg_to_html import (
 )
 from app.modules.parsers.text.capped_text import decode_whole_text
 from app.services.parsing.interface import (
-    OversizedFileError,
+    NeverTextFileError,
     UnreadableFileError,
     damaged_file_reason,
 )
@@ -71,12 +72,14 @@ def _date(value: str) -> str:
 
 
 def _parts(root: Message, *, one_version: bool = True) -> Iterator[Message]:
-    """The parts of *root* that hold no others, in order."""
+    """The parts of *root* that hold no others, or are attached, in order."""
     stack = [(root, 0)]
     while stack:
         part, depth = stack.pop()
         kind = part.get_content_type()
-        children = part.get_payload() if kind.startswith("multipart/") else None
+        # An attached multipart is one attachment: what it holds is not the mail's own text. The mail itself is always opened.
+        attached = part.get_content_disposition() == "attachment" and not (one_version and part is root)
+        children = part.get_payload() if kind.startswith("multipart/") and not attached else None
         if not isinstance(children, list):
             yield part
             continue
@@ -91,7 +94,7 @@ def _best_version(versions: list[Message]) -> list[Message]:
     for wanted in ("text/html", "text/plain"):
         for version in reversed(versions):
             if any(
-                p.get_content_type() == wanted and str(p.get_payload()).strip()
+                p.get_content_type() == wanted and _text(p).strip()
                 for p in _parts(version, one_version=False)
             ):
                 return [version]
@@ -120,8 +123,6 @@ def _attachment(part: Message) -> str:
 
 def _page(message: Message) -> str:
     headers = _headers(message)
-    if headers.keys().isdisjoint(_MAIL_HEADERS):
-        raise ValueError("no mail headers")
     body: list[str] = []
     attachments: list[str] = []
     for part in _parts(message):
@@ -141,12 +142,31 @@ def _page(message: Message) -> str:
     )
 
 
-def eml_to_html(content: bytes) -> str:
-    """*content*, an .eml file, as an HTML page. Raises only ``UnreadableFileError`` for a problem with the file."""
-    if len(content) > MSG_MAX_BYTES:
-        raise OversizedFileError("eml", too_large_reason("eml"))
+def _is_mail(source: bytes) -> bool:
+    headers = BytesHeaderParser(policy=policy.compat32).parsebytes(source).keys()
+    return not _MAIL_HEADERS.isdisjoint(name.lower() for name in headers)
+
+
+def _source(content: bytes) -> bytes | None:
+    """The mail in *content*, from its first header on, or None when it is no mail."""
     # A byte-order mark or a blank line ahead of the headers would end them before they start.
     source = bytes(content).removeprefix(b"\xef\xbb\xbf").lstrip()
+    if _is_mail(source):
+        return source
+    # A mail saved in another encoding (UTF-16), read as the text fallback would read it.
+    # shortcut: unencoded accents under a declared charset other than UTF-8 read wrong, until a real export shows up with them.
+    source = (decode_whole_text(bytes(content)) or "").lstrip().encode("utf-8", "replace")
+    return source if _is_mail(source) else None
+
+
+def eml_to_html(content: bytes) -> str:
+    """*content*, an .eml file, as an HTML page. Raises only ``UnreadableFileError`` for a problem with the file, and its
+    ``NeverTextFileError`` for a mail: only a file that is no mail may be indexed as the text it is."""
+    if len(content) > MSG_MAX_BYTES:
+        raise NeverTextFileError("eml", too_large_reason("eml"))
+    source = _source(content)
+    if source is None:
+        raise UnreadableFileError("eml", damaged_file_reason("eml"))
     failure: Exception | None = None
     # The older policy reads the malformed headers the current one trips on (an IndexError for `filename*0*`).
     for rules in (policy.default, policy.compat32):
@@ -156,4 +176,4 @@ def eml_to_html(content: bytes) -> str:
             raise
         except Exception as exc:  # any other error means this reading failed
             failure = exc
-    raise UnreadableFileError("eml", damaged_file_reason("eml")) from failure
+    raise NeverTextFileError("eml", damaged_file_reason("eml")) from failure

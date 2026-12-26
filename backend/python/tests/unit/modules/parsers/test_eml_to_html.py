@@ -10,7 +10,7 @@ from app.modules.parsers.email import eml_to_html as eml_module
 from app.modules.parsers.email import msg_to_html as msg_module
 from app.modules.parsers.email.eml_to_html import eml_to_html
 from app.services.parsing.interface import (
-    OversizedFileError,
+    NeverTextFileError,
     UnreadableFileError,
     damaged_file_reason,
 )
@@ -55,9 +55,11 @@ def test_a_plain_text_mail_reads_with_its_body_escaped() -> None:
     assert "Attachments" not in page and "Date:" not in page
 
 
-@pytest.mark.parametrize("html", ["", "  \r\n"])
-def test_an_empty_html_version_leaves_the_plain_one(html: str) -> None:
-    page = eml_to_html(_HEADERS + _multipart("alternative", _part("text/plain", b"plain kept"), _part("text/html", html.encode())))
+@pytest.mark.parametrize("html", [
+    _part("text/html", b""), _part("text/html", b"  \r\n"), _part("text/html", b"IA==", "Content-Transfer-Encoding: base64"),
+])
+def test_an_empty_html_version_leaves_the_plain_one(html: bytes) -> None:
+    page = eml_to_html(_HEADERS + _multipart("alternative", _part("text/plain", b"plain kept"), html))
     assert "plain kept" in page
 
 
@@ -113,6 +115,29 @@ def test_an_attached_mail_is_listed_by_its_subject_and_not_read() -> None:
     assert "INNER BODY" not in page and "i@x.test" not in page
 
 
+def test_an_attached_multipart_is_one_attachment_and_not_read() -> None:
+    bundle = b'Content-Disposition: attachment; filename="bundle.mime"\r\n' + _multipart(
+        "mixed", _part("text/plain", b"INSIDE THE BUNDLE"), boundary="inner")
+    page = eml_to_html(_HEADERS + _multipart("mixed", _part("text/plain", b"see attached"), bundle))
+    assert "see attached" in page and "<li>bundle.mime (multipart/mixed)</li>" in page
+    assert "INSIDE THE BUNDLE" not in page
+
+
+def test_a_mail_that_calls_itself_an_attachment_is_still_opened() -> None:
+    page = eml_to_html(_HEADERS + b"Content-Disposition: attachment\r\n" + _multipart("mixed", _part("text/plain", b"the body")))
+    assert "the body" in _body(page)
+
+
+@pytest.mark.parametrize("codec", ["utf-16", "utf-16-le"])
+def test_a_mail_saved_as_utf_16_is_read_as_the_mail_it_is(codec: str) -> None:
+    mail = _HEADERS + _multipart(
+        "mixed", _part("text/plain", b"the body"),
+        _part("text/plain", b"U0VDUkVU", "Content-Transfer-Encoding: base64", 'Content-Disposition: attachment; filename="a.txt"'),
+    )
+    page = eml_to_html(mail.decode().encode(codec))
+    assert "the body" in page and "a.txt" in page and "U0VDUkVU" not in page
+
+
 def test_an_attachment_without_a_name_is_still_listed() -> None:
     page = eml_to_html(_HEADERS + _part("application/octet-stream", b"abc"))
     assert "<li>attachment (application/octet-stream, 3 bytes)</li>" in page
@@ -149,10 +174,10 @@ def test_a_file_that_is_not_a_mail_is_damaged(content: bytes) -> None:
 def test_a_mail_over_the_limit_is_refused_and_never_read_as_text(monkeypatch: pytest.MonkeyPatch) -> None:
     """An .eml is text, so the text fallback would index every byte of its encoded attachments."""
     monkeypatch.setattr(eml_module, "MSG_MAX_BYTES", 10)
-    with pytest.raises(OversizedFileError, match=r"This \.eml file is larger than") as caught:
+    with pytest.raises(NeverTextFileError, match=r"This \.eml file is larger than") as caught:
         eml_to_html(_HEADERS)
     back = pickle.loads(pickle.dumps(caught.value))  # the trip back from a parse worker
-    assert type(back) is OversizedFileError and back.details == caught.value.details
+    assert type(back) is NeverTextFileError and back.details == caught.value.details
     assert not is_content_rejection(back)
 
 
@@ -164,8 +189,9 @@ def test_nesting_is_followed_to_a_limit_and_never_by_recursion(kind: str) -> Non
 
     assert "deep text" in eml_to_html(nested(60))
     for levels in (300, 5000):
-        with pytest.raises(UnreadableFileError):
+        with pytest.raises(NeverTextFileError) as caught:
             eml_to_html(nested(levels))
+        assert not is_content_rejection(caught.value)
     assert "Attachments" in eml_to_html(_HEADERS + b"Content-Type: message/rfc822\r\n\r\n" * 300 + b"\r\nx")
 
 

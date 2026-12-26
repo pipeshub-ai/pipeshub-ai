@@ -184,8 +184,9 @@ class UnreadableFileError(ParseError, NonRetryableError):
         return (type(self), (self.details["extension"], self.message))
 
 
-class OversizedFileError(UnreadableFileError):
-    """A file over its type's size limit. It says nothing about the content, so it is never read as text instead."""
+class NeverTextFileError(UnreadableFileError):
+    """A file that is of its type but is not read: over the size limit, or a mail that cannot be parsed. Its bytes are never
+    indexed as text instead: a mail's source is text and holds its encoded attachments."""
 
 
 def damaged_file_reason(extension: str) -> str:

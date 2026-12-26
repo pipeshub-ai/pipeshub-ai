@@ -33,7 +33,7 @@ from app.modules.parsers.text.plain_text_parser import (
 )
 from app.modules.transformers.block_container_validator import strip_base64_images
 from app.services.parsing.interface import (
-    OversizedFileError,
+    NeverTextFileError,
     ParseError,
     ParseErrorCode,
     ParseResult,
@@ -87,7 +87,7 @@ def is_clearable_parse_note(value: object) -> bool:
 # What stops a parse without saying anything about the file's content.
 _NOT_ABOUT_THE_FILE = (
     ParseWorkerError, ParseAbandonedError, IndexingError, MemoryError, TimeoutError, ConnectionError, OSError,
-    KeyboardInterrupt, SystemExit, OversizedFileError,
+    KeyboardInterrupt, SystemExit, NeverTextFileError,
 )
 
 

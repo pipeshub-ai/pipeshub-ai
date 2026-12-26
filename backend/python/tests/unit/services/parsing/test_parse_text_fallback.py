@@ -10,7 +10,7 @@ from app.exceptions.indexing_exceptions import PasswordProtectedError
 from app.modules.parsers.json.json_parser import JSONParser
 from app.modules.parsers.text.plain_text_parser import PlainTextParser
 from app.services.parsing.interface import (
-    OversizedFileError,
+    NeverTextFileError,
     ParseError,
     ParseErrorCode,
     ParserProvider,
@@ -100,7 +100,7 @@ def test_bytes_that_are_not_text_keep_the_typed_error() -> None:
 
 
 def test_an_oversized_mail_is_never_turned_into_text() -> None:
-    eml = _Raises(OversizedFileError("eml", "too large"))
+    eml = _Raises(NeverTextFileError("eml", "too large"))
     response = _post(_registry(eml=eml), "big.eml", b"From: a@x.test\n\nbody\n", "eml")
     assert response.status_code == 422  # type: ignore[attr-defined]
     assert response.json()["error"]["message"] == "too large"  # type: ignore[attr-defined]

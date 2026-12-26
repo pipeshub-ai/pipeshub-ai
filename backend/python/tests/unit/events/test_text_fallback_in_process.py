@@ -101,11 +101,11 @@ async def test_a_binary_file_named_msg_keeps_its_reason() -> None:
 
 @pytest.mark.asyncio
 async def test_a_mail_file_is_read_as_text_only_when_it_is_no_mail(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Over the size limit an .eml keeps its reason: it is text, so the fallback would index its encoded attachments."""
+    """A mail that cannot be read keeps its reason: it is text, so the fallback would index its encoded attachments."""
     from unittest.mock import patch
 
     from app.modules.parsers.email import eml_to_html as eml_module
-    from app.services.parsing.interface import OversizedFileError
+    from app.services.parsing.interface import NeverTextFileError
 
     async def run(content: bytes) -> str:
         proc = _processor(_graph("a.eml", "eml", "message/rfc822"))
@@ -116,8 +116,11 @@ async def test_a_mail_file_is_read_as_text_only_when_it_is_no_mail(monkeypatch: 
         return str(proc._pipeline.return_value.apply.await_args.args[0].record.block_containers.blocks)
 
     assert "only prose" in await run(b"only prose, no headers\n")
+    deep = b"".join(b'Content-Type: multipart/mixed; boundary="b%d"\n\n--b%d\n' % (i, i) for i in range(300))
+    with pytest.raises(NeverTextFileError):
+        await run(b"From: a@x.test\n" + deep + b"Content-Type: text/plain\n\nU0VDUkVU\n")
     monkeypatch.setattr(eml_module, "MSG_MAX_BYTES", 10)
-    with pytest.raises(OversizedFileError):
+    with pytest.raises(NeverTextFileError):
         await run(b"From: a@x.test\n\nbody\n")
 
 
