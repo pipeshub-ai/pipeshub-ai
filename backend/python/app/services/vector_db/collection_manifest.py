@@ -31,6 +31,8 @@ a tombstone there.
 
 import asyncio
 import contextlib
+import json
+import logging
 import time
 from dataclasses import asdict, dataclass, fields
 
@@ -41,6 +43,7 @@ from app.config.configuration_service import (
 )
 from app.core.org_context import spawn_in_request
 from app.services.vector_db.collections import CollectionType
+from app.utils.logging_fields import log_event
 
 # The whole-map value of earlier releases: read, never written.
 MANIFEST_CONFIG_KEY = "/services/vectordb/collection_manifest"
@@ -131,6 +134,8 @@ class CollectionManifestStore:
         self._legacy_unusable = False
         self._malformed: dict[str, object] = {}
         self._kept: dict[str, ManagedCollection] = {}
+        # The unreadable values already warned about: the manifest is read every few seconds, one line per value is enough.
+        self._warned: set[str] = set()
 
     @property
     def config_service(self):  # noqa: ANN201
@@ -411,9 +416,10 @@ class CollectionManifestStore:
                 if unreadable := _kept_entry(name, payload):
                     # It may be the only statement of which model built the collection: never removed by a write
                     # that does not know the model, and a strict reader (a model change, a delete) keeps refusing.
-                    self._logger.warning(
-                        "Leaving unreadable collection manifest entry for %s: it names an embedding model", name
-                    )
+                    warned = f"{name}\0{json.dumps(payload, sort_keys=True, default=str)}"
+                    if warned not in self._warned:
+                        self._warned.add(warned)
+                        log_event(self._logger, "vector.manifest.entry_kept", level=logging.WARNING, collection=name)
                     kept[name] = unreadable
                     continue
                 self._logger.warning(

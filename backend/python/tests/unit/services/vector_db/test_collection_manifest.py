@@ -816,3 +816,21 @@ class TestAnEntryThatNamesItsModelIsNeverLost:
 
         assert await _store(kv).record(right) is True
         assert await _store(kv).list(fresh=True, strict=True) == [right]
+
+
+class TestAKeptEntryIsWarnedAboutOnce:
+    @pytest.mark.asyncio
+    async def test_one_warning_per_value_not_per_read(self) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_ENTRY_PREFIX + "a"] = {"name": "a", "embedding_model": "BAAI/bge-m3"}
+        logger = MagicMock()
+        logger.isEnabledFor.return_value = True
+        store = CollectionManifestStore(kv.as_config_service(), logger)
+        for _ in range(3):
+            await store.list(fresh=True)
+        lines = [c for c in logger.log.call_args_list if c.args[1:2] == ("vector.manifest.entry_kept",)]
+        assert len(lines) == 1
+        kv.data[MANIFEST_ENTRY_PREFIX + "a"] = {"name": "a", "embedding_model": "BAAI/bge-large-en-v1.5"}
+        await store.list(fresh=True)  # another value is warned about again
+        lines = [c for c in logger.log.call_args_list if c.args[1:2] == ("vector.manifest.entry_kept",)]
+        assert len(lines) == 2

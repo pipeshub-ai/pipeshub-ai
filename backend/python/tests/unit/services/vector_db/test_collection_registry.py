@@ -1266,3 +1266,55 @@ class TestDropMovesTheEpochTwice:
         assert state["n"] == 4  # the first, then three attempts at the second
         assert len(confirmed) == 1  # the drop did happen: its reset is confirmed, so its old token is retired
         vdb.create_collection.assert_not_awaited()  # not created over a cleanup that is reported failed; the next writer creates it
+
+
+class TestAKeptEntryIsRebuiltWithItsModel:
+    """An entry the manifest cannot read but that names its model is kept, and strict readers refuse while it is there.
+    The registry rebuilds it, with that model and the collection's width, on its next listing (a strict caller's
+    included), so it never blocks deletes, rebuilds and model changes for good, and nobody has to edit the store."""
+
+    MODEL = "BAAI/bge-m3"
+    DAMAGED = {"name": "records", "embedding_model": "BAAI/bge-m3"}  # no dimension: this release cannot read it
+
+    async def _world(self, *, exists: bool = True):  # noqa: ANN202
+        config = _make_config_service()
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", dict(self.DAMAGED))
+        vdb = _make_vdb(exists=exists, dimension=1024)
+        return _make_registry(vector_db_service=vdb, config_service=config), config
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("strict", [False, True], ids=["periodic-listing", "strict-reader"])
+    async def test_a_listing_rebuilds_it(self, strict) -> None:
+        registry, _config = await self._world()
+
+        managed = await registry.list_managed_collections(fresh=True, strict=strict)
+
+        assert [(m.name, m.collection_type, m.embedding_model, m.embedding_dimension) for m in managed] == [
+            ("records", "records", self.MODEL, 1024)
+        ]
+        assert await registry._manifest_store.list(fresh=True, strict=True) == managed
+        assert registry._manifest_store.kept() == {}
+
+    @pytest.mark.asyncio
+    async def test_without_its_collection_a_strict_reader_still_refuses(self) -> None:
+        registry, config = await self._world(exists=False)
+
+        with pytest.raises(ValueError):
+            await registry.list_managed_collections(fresh=True, strict=True)
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "records") == self.DAMAGED
+
+    @pytest.mark.asyncio
+    async def test_a_value_written_since_the_read_is_not_replaced(self) -> None:
+        registry, config = await self._world()
+        writer = {"name": "records", "collection_type": "records", "embedding_dimension": 768,
+                  "strategy_name": "single", "embedding_model": self.MODEL}
+        width = registry._existing_dimension
+
+        async def writer_lands_first(name):  # noqa: ANN202
+            await config.set_config(MANIFEST_ENTRY_PREFIX + "records", dict(writer))  # after the listing read the value
+            return await width(name)
+
+        registry._existing_dimension = writer_lands_first
+        await registry.list_managed_collections(fresh=True)
+
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "records") == writer

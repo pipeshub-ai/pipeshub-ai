@@ -403,7 +403,18 @@ class CollectionRegistry:
         # the manifest lives in the KV store, whose reads answer a failure as
         # "empty", so an unreadable store would otherwise reach callers as a
         # deployment with nothing in it.
-        managed = await self._manifest_store.list(fresh=fresh, strict=strict)
+        try:
+            managed = await self._manifest_store.list(fresh=fresh, strict=strict)
+        except ValueError:
+            # A strict read refuses an entry it cannot read. One that names its model is rebuilt first (with that model),
+            # and only then is the refusal final: otherwise it would block deletes, rebuilds and model changes for good.
+            await self._manifest_store.list(fresh=True)  # what the store holds, read leniently
+            if not await self._restore_kept_entries(strict=True):
+                raise
+            managed = await self._manifest_store.list(fresh=True, strict=True)
+        else:
+            if self._manifest_store.kept() and await self._restore_kept_entries(strict=strict):
+                managed = await self._manifest_store.list(fresh=True, strict=strict)
         if managed:
             return managed
         try:
@@ -415,6 +426,43 @@ class CollectionRegistry:
             # reachability; callers degrade to "nothing managed".
             self._logger.warning("Could not probe for untracked collections: %s", error_text(e))
         return await self._manifest_store.list(fresh=True, strict=strict)
+
+    async def _restore_kept_entries(self, *, strict: bool) -> bool:
+        """Rebuild each entry the manifest cannot read but that names its model, with that model, its collection type,
+        the collection's width as the vector store reports it and this registry's strategy. Answers whether it wrote.
+
+        Until then a strict reader refuses (it acts on what is missing), and the entry is the only statement of which
+        model built the collection: it is neither dropped nor left to block deletes and rebuilds for good. The write goes
+        through only while the stored value is still the one read. An entry whose type is unknown, or whose collection
+        is gone, is left as it is: ``forget`` removes it with its collection.
+        """
+        restored = False
+        for name, kept in self._manifest_store.kept().items():
+            if not kept.collection_type:
+                continue
+            try:
+                dimension = await self._existing_dimension(name)
+                if dimension is None:
+                    continue
+                written = await self._manifest_store.record(
+                    ManagedCollection(
+                        name=name,
+                        collection_type=kept.collection_type,
+                        embedding_dimension=dimension,
+                        strategy_name=self.strategy_name,
+                        embedding_model=kept.embedding_model,
+                    ),
+                    only_if_still=kept,
+                )
+            except Exception as e:
+                if strict:
+                    raise
+                self._logger.warning("Could not rebuild an unreadable manifest entry: %s", error_text(e))
+                continue
+            if written:
+                restored = True
+                log_event(self._logger, "vector.manifest.entry_rebuilt", collection=name, embedding_model=kept.embedding_model)
+        return restored
 
     async def _adopt_untracked_collections(self) -> None:
         """Bring pre-manifest collections under management, once.
