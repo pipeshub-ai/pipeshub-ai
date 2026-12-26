@@ -398,26 +398,46 @@ export async function listConversations(
   return { rows: toPlain<ChatSessionDto[]>(rows).map(withoutHandOvers), total };
 }
 
-/** The newest answers `filter` matches, newest first: at most `answersPerSession` of a session and `answers` in all. */
+/**
+ * The newest answers `filter` matches, newest first: at most `answersPerSession` of a session and `answers` in all.
+ * Read in batches of what is still wanted, each without the sessions that gave theirs, so one chat full of matches is
+ * not read to its end: a batch that finds less than it asked for has filled another session, or is the last.
+ */
 export async function newestMatchingAnswers(
   filter: QueryFilter<IChatSessionMessageDocument>,
   limits: Pick<ContentSearchLimits, 'answers' | 'answersPerSession'>,
 ): Promise<MatchingAnswer[]> {
   const out: MatchingAnswer[] = [];
-  if (limits.answers <= 0) return out;
+  if (limits.answersPerSession <= 0) return out;
   const taken = new Map<string, number>();
-  const rows = ChatSessionMessage.find(filter)
-    .sort({ _id: -1 })
-    .select('_id sessionId seq')
-    .lean()
-    .cursor();
-  for await (const row of rows) {
-    const sessionId = String(row.sessionId);
-    const n = taken.get(sessionId) ?? 0;
-    if (n >= limits.answersPerSession) continue;
-    taken.set(sessionId, n + 1);
-    out.push({ _id: String(row._id), sessionId, seq: row.seq });
-    if (out.length >= limits.answers) break;
+  const full: unknown[] = [];
+  let before: unknown;
+  while (out.length < limits.answers) {
+    const wanted = limits.answers - out.length;
+    const rows = await ChatSessionMessage.find(
+      asQueryFilter<IChatSessionMessageDocument>({
+        $and: [
+          filter,
+          ...(full.length > 0 ? [{ sessionId: { $nin: full } }] : []),
+          ...(before !== undefined ? [{ _id: { $lt: before } }] : []),
+        ],
+      }),
+    )
+      .sort({ _id: -1 })
+      .limit(wanted)
+      .select('_id sessionId seq')
+      .lean()
+      .exec();
+    for (const row of rows) {
+      const sessionId = String(row.sessionId);
+      const n = (taken.get(sessionId) ?? 0) + 1;
+      if (n > limits.answersPerSession) continue;
+      taken.set(sessionId, n);
+      if (n === limits.answersPerSession) full.push(row.sessionId);
+      out.push({ _id: String(row._id), sessionId, seq: row.seq });
+    }
+    if (rows.length < wanted) break;
+    before = rows[rows.length - 1]?._id;
   }
   return out;
 }

@@ -348,7 +348,9 @@ describe('WP-26 GIT-FLOW: GET/PUT/DELETE …/repository', () => {
     opened.set(`s-10/${USER}`, pr);
     opened.set('s-10/user-2', { number: 5, url: `${URL}/pull/5`, state: 'open' });
     expect((await call('GET', '/conversations/s-10/repository')).status).to.equal(204);
-    // Their workspace still holds the clone: another repository would run on top of it.
+    // Their workspace still holds the clone: another repository would run on top of it. Which one it is, no run says yet.
+    for (const url of [URL, 'https://github.com/acme/other'])
+      expect(await code(await call('PUT', '/conversations/s-10/repository', { ...REPO, url }))).to.equal('HTTP_AGENT_HARNESS_REPOSITORY_LOCKED');
     held.set(`s-10/${USER}`, 'acme/widgets');
     expect(await code(await call('PUT', '/conversations/s-10/repository', { ...REPO, url: 'https://github.com/acme/other' }))).to.equal('HTTP_AGENT_HARNESS_REPOSITORY_LOCKED');
     expect((await call('GET', '/conversations/s-10/repository')).status).to.equal(204);

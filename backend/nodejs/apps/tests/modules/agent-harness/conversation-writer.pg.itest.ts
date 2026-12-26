@@ -1300,6 +1300,32 @@ for (const bin of pgBins()) {
           expect(hostFieldsOf(failure)).to.deep.equal({ requestedBy: host, inReplyTo: question, runId: failing.runId });
         });
 
+        it("the chat says whose run failed; why, only for its owner's own, which names them", async () => {
+          const [org, owner, collaborator] = [hexOrg(), hexOrg(), hexOrg()];
+          const failures: RunTranscript[] = [
+            { kind: 'failure', code: 'quarantined', message: 'It kept failing.' },
+            {
+              kind: 'answer',
+              completion: { answer: 'It kept failing.', answerMatchType: 'Error', errorCode: 'model_failed', citations: [] },
+              questions: [],
+            } as unknown as RunTranscript,
+          ];
+          for (const failure of failures) {
+            for (const actor of [owner, collaborator]) {
+              const sessionId = await newSession(org, owner);
+              const run = runOf(org, sessionId, actor, actor === collaborator);
+              await transactAs((tx) => lean.saveRunTranscript(run, failure, tx), org);
+              const { rows } = await stack!.admin((c) =>
+                c.query('SELECT status, failed_run_by, fail_reason, conversation_errors FROM conversation.chat_sessions WHERE id = $1', [sessionId]),
+              );
+              const [chat] = rows;
+              expect([chat.status, chat.failed_run_by]).to.deep.equal(['Failed', actor]);
+              expect(chat.fail_reason).to.equal(actor === owner ? 'It kept failing.' : null);
+              expect(chat.conversation_errors.map((e: { requestedBy?: string }) => e.requestedBy)).to.deep.equal(actor === owner ? [owner] : []);
+            }
+          }
+        });
+
         it("a run without them writes no host's fields; only its answer gets the maker's", async () => {
           const org = hexOrg();
           const owner = hexOrg();

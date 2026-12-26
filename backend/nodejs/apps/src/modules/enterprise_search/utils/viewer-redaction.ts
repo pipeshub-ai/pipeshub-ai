@@ -1016,7 +1016,9 @@ const withCitationProvenance = <C extends CitationEntry | null>(
       : undefined;
   // A stored citation of a source whose link spells folders is answered with the record's own page. A public page
   // has no record: its recordId is its address, so it keeps the address it was cited with.
-  const link = isPage(meta as CitedMeta) ? null : ownPageLink(meta.recordId, meta.connector);
+  const link = isPage(meta as CitedMeta)
+    ? null
+    : ownPageLink(meta.recordId, meta.connector);
   if (
     entry === undefined &&
     link === null &&
@@ -1592,7 +1594,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
     const askerDeps = judgedWhole(m) ? turnDeps : ownDeps;
     const strict = judgedBy(m, own, (named ? namedDeps : askerDeps)[t]);
-    const read = strict === ANSWER_LOST ? readAgain(m) : undefined;
+    // Also when a source it was not given could not be checked: all that its run did read is checked on its own.
+    const read = strict !== null ? readAgain(m) : undefined;
     const again = againDeps[t];
     return read === undefined || again === undefined
       ? strict
@@ -2383,7 +2386,10 @@ const hitRecord = (h: unknown): string | undefined =>
 const savedHit = (h: unknown): unknown => {
   const meta = (h as CitedDoc | null)?.metadata as
     Record<string, unknown> | undefined;
-  const link = meta && !isPage(meta as CitedMeta) ? ownPageLink(meta.recordId, meta.connector) : null;
+  const link =
+    meta && !isPage(meta as CitedMeta)
+      ? ownPageLink(meta.recordId, meta.connector)
+      : null;
   return link ? { ...(h as object), metadata: { ...meta, ...link } } : h;
 };
 const recordEntries = (s: ViewerSearch): Array<[string, string]> =>

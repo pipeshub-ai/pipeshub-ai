@@ -157,6 +157,23 @@ class ArtifactListPage(BaseModel):
     counts: dict[str, int] = Field(default_factory=dict)
 
 
+def _place(order: list[str], batch: list[str]) -> None:
+    """Add the new ids of `batch` to `order` where the batch has them: before the next id already there, else after the
+    last one, else at the end. A scan that stepped back can meet a new file before those it read."""
+    known = set(order)
+    new: list[str] = []
+    end = len(order)
+    for key in dict.fromkeys(batch):
+        if key not in known:
+            new.append(key)
+            continue
+        at = order.index(key)
+        order[at:at] = new
+        end = at + len(new) + 1
+        new = []
+    order[end:end] = new
+
+
 class ArtifactGalleryService:
     def __init__(self, graph: Any, chat_access: ChatContentAccess | None = None) -> None:
         self._graph = graph
@@ -175,6 +192,7 @@ class ArtifactGalleryService:
         # thousands.
         opened: dict[str, ArtifactListItem] = {}
         met: set[str] = set()
+        order: list[str] = []
         skip = 0
         while True:
             rows, _ = await self._graph.list_accessible_artifacts(
@@ -201,13 +219,15 @@ class ArtifactGalleryService:
             for item in await self._opened(user_key, actor, [row for row in rows if str(row["id"]) not in met]):
                 opened[item.artifact_id] = item
             met.update(ids)
+            _place(order, ids)
             if len(rows) < _LIST_BATCH:
                 break
             skip += len(rows) - 1
+        listed = [opened[key] for key in order if key in opened]
         tabs = {
-            "all": list(opened.values()),
-            "mine": [item for item in opened.values() if item.role == "OWNER"],
-            "shared": [item for item in opened.values() if item.role != "OWNER"],
+            "all": listed,
+            "mine": [item for item in listed if item.role == "OWNER"],
+            "shared": [item for item in listed if item.role != "OWNER"],
         }
         total = len(tabs[ownership])
         return ArtifactListPage(

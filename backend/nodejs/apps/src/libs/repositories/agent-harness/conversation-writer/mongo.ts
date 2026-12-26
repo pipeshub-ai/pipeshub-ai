@@ -400,7 +400,7 @@ const answerOf = (
  * which names who asked it and is kept with the session's newest. Why a run failed can quote what it read, so a
  * collaborator's reason stays on its error message, whose reader check decides who sees it.
  */
-const runFailedOn = (
+export const runFailedOn = (
   run: HarnessRun,
   reason: string | null | undefined,
   error: NewSessionError | undefined,
@@ -418,7 +418,7 @@ const runFailedOn = (
 };
 
 /** What marking a conversation failed sets on it (markConversationFailed). */
-const failed = (
+export const failed = (
   run: HarnessRun,
   reason: string,
   code: string,
