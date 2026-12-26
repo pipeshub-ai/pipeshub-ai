@@ -341,6 +341,43 @@ class TestConvertToPermissions:
         assert permissions[0].entity_type == EntityType.GROUP
         assert permissions[0].type == PermissionType.WRITE
 
+    @staticmethod
+    def _shared_with_owners(through: str) -> MagicMock:
+        group = MagicMock(id="g-1", display_name="Finance Owners", additional_data={"email": "finance@example.com"})
+        site_user = MagicMock(login_name="c:0o.c|federateddirectoryclaimprovider|g-1_o")
+        identity = MagicMock(user=None, group=group, site_user=site_user)
+        perm = MagicMock(roles=["read"], granted_to_v2=None, granted_to_identities_v2=None, link=None)
+        setattr(perm, through, identity if through == "granted_to_v2" else [identity])
+        return perm
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("through", ["granted_to_v2", "granted_to_identities_v2"])
+    async def test_a_share_with_a_microsoft_365_groups_owners_reaches_the_owners_only(self, through: str) -> None:
+        connector = _make_connector()
+        owner = MagicMock(id="u-1", mail="owner@example.com", display_name="Owner", created_date_time=None, odata_type="#microsoft.graph.user")
+        app = MagicMock(id="sp-1", odata_type="#microsoft.graph.servicePrincipal")
+        connector.client = MagicMock()
+        read = connector.client.groups.by_group_id.return_value.owners
+        read.get = AsyncMock(return_value=MagicMock(value=[owner, app], odata_next_link=None))
+
+        permissions = await connector._convert_to_permissions([self._shared_with_owners(through)] * 2)
+
+        assert {(p.entity_type, p.external_id, p.email) for p in permissions} == {
+            (EntityType.USER, "u-1", "owner@example.com")}
+        read.get.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_owners_that_cannot_be_read_are_never_the_whole_group(self) -> None:
+        connector = _make_connector()
+        connector.client = MagicMock()
+        read = connector.client.groups.by_group_id.return_value.owners
+        read.get = AsyncMock(side_effect=TimeoutError())
+        with pytest.raises(GraphReadFailedError):  # for now: the item is read again
+            await connector._convert_to_permissions([self._shared_with_owners("granted_to_v2")])
+
+        read.get = AsyncMock(side_effect=ODataError(response_status_code=403))
+        assert await connector._convert_to_permissions([self._shared_with_owners("granted_to_v2")]) == []
+
     @pytest.mark.asyncio
     async def test_anonymous_link_permission(self):
         connector = _make_connector()

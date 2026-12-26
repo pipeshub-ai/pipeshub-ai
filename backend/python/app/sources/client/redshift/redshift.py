@@ -25,6 +25,7 @@ from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.send_ambiguity import note_dbapi_failure
 from app.sources.client.iclient import IClient
 from app.utils.error_class import error_text
+from app.utils.url_fetcher import HostCheckError, check_addresses, resolved_addresses
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +148,12 @@ class RedshiftClient:
                 f"[RedshiftClient] Connecting to {self.host}:{self.port}/{self.database}"
             )
 
+            # Every connection asks again. The driver looks the name up itself, so a name that changes its answer in
+            # between is not caught; dialling the address would break the certificate check and Serverless routing.
+            if self.host.startswith("/"):
+                raise HostCheckError("The host must be a server name or address.")
+            check_addresses(self.host, resolved_addresses(self.host))
+
             self._connection = redshift_connector.connect(
                 host=self.host,
                 port=self.port,
@@ -160,6 +167,9 @@ class RedshiftClient:
             logger.info("[RedshiftClient] Successfully connected to Redshift")
             return self
 
+        except HostCheckError as e:
+            # As the MariaDB client reports it: a connection error, the address check as its cause.
+            raise ConnectionError(str(e)) from e
         except Exception as e:
             logger.error(f"[RedshiftClient] Connection failed: {error_text(e)}")
             raise ConnectionError(f"Failed to connect to Redshift: {e}") from e
