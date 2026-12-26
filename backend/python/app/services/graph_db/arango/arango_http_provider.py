@@ -11270,7 +11270,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             try:
                 await self.rollback_transaction(txn)
             except Exception as rollback_error:  # a failed commit may have closed it already; what went wrong first counts
-                self.logger.warning("Rollback of an address change failed: %s", type(rollback_error).__name__)
+                error_class.log_failure(
+                    self.logger, "graph.provider.step_failed", rollback_error, include_error_text=False,
+                    op="apply_verified_user_email", step="rollback",
+                )
             raise
         return {"email": email, "mergedStubKeys": stub_keys, "connectorIds": connector_ids}
 
