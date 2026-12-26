@@ -661,6 +661,10 @@ def test_the_parent_read_takes_the_proof(dialect: str) -> None:
     assert "PARENT_CHILD" in text and str(fragments.PARENTS_PER_ROW) in text
     with pytest.raises(TypeError, match="AdmittedIds"):
         builder.parent_ids("rec", "families", admitted=("r1",))  # type: ignore[arg-type]
+    proof = AdmittedIds.for_system_job("o", ["r1"])
+    for alias, param in (("rec) RETURN rec //", "families"), ("rec", "families) RETURN 1 //")):
+        with pytest.raises(ValueError, match="plain identifier"):
+            builder.parent_ids(alias, param, admitted=proof)
 
 
 def test_postgresql_builds_the_family_predicate_but_serves_no_walk_yet() -> None:

@@ -90,6 +90,14 @@ describe('LAT1: one request on the existing chat routes', () => {
       expect(logged(http.lines, 'admission.legacy')[0]).to.include({ reason: 'project_scope', sessionId });
     });
 
+    it('OR-3: also when the body asks for the harness', async () => {
+      const sessionId = new Types.ObjectId().toHexString();
+      http = await start({ placement: { inProject: true, projectId: 'p-1', durable: false } });
+      const reply = await http.post(`/conversations/${sessionId}/messages/stream`, 'session', { query: 'q', chatMode: 'internal_search', harness: 'durable' });
+      expect(await reply.text()).to.equal('legacy');
+      expect(logged(http.lines, 'admission.legacy')[0]).to.include({ reason: 'project_scope', sessionId });
+    });
+
     it('OR-3: a new conversation the body creates in a project: the legacy handler', async () => {
       http = await start();
       const reply = await http.post('/conversations/stream', 'session', { query: 'q', chatMode: 'internal_search', projectId: new Types.ObjectId().toHexString() });

@@ -458,6 +458,7 @@ NO_ORG_CALLS = {
     "delete_connector_sync_edges": ("c",), "reap_stale_external_app_relations": ("c",),
     "find_next_queued_duplicate": ("a",), "get_app_needing_vector_membership_backfill": (), "page_records_for_vector_membership_backfill": ("c", None, 1),
     "_fetch_existing_file_names_in_parent": ("kb", None), "get_connector_instances_with_filters": ("apps",), "get_connector_stats": ("o", "c"),
+    "page_records_for_version_time": ("c", None, 1), "get_version_time_pending_page": ("c", 1), "count_version_time_pending": ("c",),
     "_ref_link_rows": (["d"],),
     "sample_record_ids_in_group": ("g", "c", "o", "CODE_FILE", 5),
 }
