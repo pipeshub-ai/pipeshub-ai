@@ -73,3 +73,24 @@ async def test_the_folder_goes_once_the_pdf_is_streamed(temp_root: Path) -> None
 
     assert body == b"%PDF-1.4"
     assert list(temp_root.iterdir()) == []
+
+
+async def test_a_file_over_the_limit_is_refused_and_removed(temp_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(f"{_ROUTER}.CONVERT_MAX_UPLOAD_BYTES", 8)
+    convert = AsyncMock()
+    with patch(f"{_ROUTER}.libreoffice_to_pdf", convert), pytest.raises(HTTPException) as refused:
+        await get_record_stream(_request(), _upload())  # 10 bytes
+
+    assert refused.value.status_code == 413
+    convert.assert_not_awaited()
+    assert list(temp_root.iterdir()) == []
+
+
+def test_the_service_refuses_an_oversized_request_before_it_reads_it() -> None:
+    from app.api.middlewares.body_limit import BodyLimitMiddleware
+    from app.connectors.api.router import CONVERT_BUFFER_PATH, CONVERT_MAX_UPLOAD_BYTES
+    from app.connectors_main import app
+
+    limits = [m.kwargs["limits"] for m in app.user_middleware if m.cls is BodyLimitMiddleware]
+    assert limits and limits[0][CONVERT_BUFFER_PATH] > CONVERT_MAX_UPLOAD_BYTES
+    assert CONVERT_BUFFER_PATH in {getattr(r, "path", None) for r in app.routes}

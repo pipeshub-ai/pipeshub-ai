@@ -161,3 +161,14 @@ class TestEditionServiceScopes:
 
         monkeypatch.setattr(chat_extension, "get_chat_extension", chat_extension.default_chat_extension)
         assert accepted_service_scopes() == ACCEPTED_SERVICE_SCOPES
+
+    def test_a_loaded_plug_in_adds_the_scopes_of_its_own_routes(self, monkeypatch) -> None:
+        from app import plugins
+        from app.api.middlewares.token_policy import (
+            PLUGIN_SERVICE_SCOPES,
+            accepted_service_scopes,
+        )
+
+        provided = {PLUGIN_SERVICE_SCOPES: frozenset({"a-plugin:scope"})}
+        monkeypatch.setattr(plugins, "get_capability", provided.get)
+        assert accepted_service_scopes() >= ACCEPTED_SERVICE_SCOPES | {"a-plugin:scope"}

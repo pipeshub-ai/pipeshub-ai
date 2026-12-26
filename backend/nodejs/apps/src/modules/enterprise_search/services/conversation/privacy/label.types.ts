@@ -114,7 +114,7 @@ export interface LabelHistoryEntry {
   /**
    * Which tools that version's steps called, and what its list of reads said of them, without what either named: its
    * label is held against them as a current one is against its row's (`labelMayLack`). Absent on one archived before
-   * they were kept, whose label then speaks for itself alone where it can.
+   * they were kept: its steps are then not known, so its label alone doesn't show it to a reader who didn't ask for it.
    */
   steps?: object[];
   sourcesRead?: unknown;
