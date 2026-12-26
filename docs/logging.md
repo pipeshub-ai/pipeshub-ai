@@ -1381,7 +1381,7 @@ run. Each says why it failed on the request's lines:
   `openai_compat.request.failed` with the stack. A failure no HTTP answer stands behind, whatever its status (a `RUN_ERROR` frame, a stream
   that ended without an answer, a 204 with no body, an upload with no result), is one WARNING `openai_compat.request.failed` with `code` (a snake_case code, else
   `unknown_error`). So is our API unreachable, slow, or dropping the connection midway: `code` is `upstream_disconnected` for a
-  connection dropped after the answer started, else the class, with `network_code` (`UND_ERR_SOCKET`, `ECONNREFUSED`). A failure our own API
+  connection dropped after the answer started, else the class, with `network_code` (`UND_ERR_SOCKET`, `ECONNREFUSED`; absent when the error has no code, as for an answer cut before its last chunk). A failure our own API
   answered (a 404, a 500) adds no line: that request logged it, and it carries this request's id, because these calls go
   through `upstreamFetch` with `injectRequestHeaders` and so also write `upstream.call.end`.
 - **The skills export** (`GET /skills/:name/export`) passes the skills service's text answer through as it came. A 5xx there

@@ -23,6 +23,7 @@ import {
   createResponse,
   createChatCompletion,
   listModels,
+  noteRunFailure,
 } from '../../../src/modules/openai_compat/controller/openai_compat.controller';
 import { listSkills } from '../../../src/modules/skills/controller/skills.controller';
 import { getArtifact } from '../../../src/modules/artifacts/controllers/artifacts.controller';
@@ -253,6 +254,18 @@ describe('self-answered failures: one reason on the request’s lines', function
       // the answer had started: the call's own line saw the 200, so this is not a refused or pre-response failure
       expect(named('upstream.call.end').map((r) => r.status)).to.deep.equal([200]);
       expect(records.map(render).join('\n')).to.not.include('terminated');
+    });
+
+    it('an answer cut before its last chunk (a parser error with no code): one WARNING, upstream_disconnected', () => {
+      const cause = Object.assign(new Error('Response does not match the HTTP/1.1 protocol (Invalid EOF state)'), {
+        name: 'HTTPParserError',
+      });
+      runWithRequestContext({ rootId: requestId } as any, () =>
+        noteRunFailure({} as any, Object.assign(new TypeError('terminated'), { cause })),
+      );
+      const failed = named('openai_compat.request.failed');
+      expect(failed.map(level)).to.deep.equal(['warn']);
+      expect(failed[0]).to.include({ error_class: 'unavailable', code: 'upstream_disconnected' });
     });
 
     it('our API answers 204 with no body: one WARNING, though the status is not a 5xx', async () => {

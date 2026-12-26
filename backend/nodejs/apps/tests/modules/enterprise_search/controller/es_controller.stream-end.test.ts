@@ -132,6 +132,23 @@ describe('N3: chat stream end line', () => {
         expect(atLeastWarn().map((r) => r.message), 'one report: N2 call line').to.deep.equal(['upstream.call.end'])
       })
 
+      it('a cut before the last chunk (a parser error with no code) is a WARN call line and an INFO end line, both unavailable', async () => {
+        const run = await startStream(flow)
+        run.ai.send('TEXT_MESSAGE_CONTENT', delta('Half'))
+        await settle()
+        const cause = Object.assign(new Error('Response does not match the HTTP/1.1 protocol (Invalid EOF state)'), { name: 'HTTPParserError' })
+        run.ai.breakConnection(Object.assign(new TypeError('terminated'), { cause }))
+        await Promise.race([run.res.ended, settle(40)])
+        await settle(10)
+
+        const end = onlyEnd()
+        expect(end.level).to.equal('info')
+        expect(end.meta).to.include({ outcome: 'failure', reason: 'upstream_error', error_class: 'unavailable' })
+        expect(atLeastWarn().map((r) => [r.level, r.message, r.meta.error_class])).to.deep.equal([
+          ['warn', 'upstream.call.end', 'unavailable'],
+        ])
+      })
+
       it('a refusal before the first byte (500) has one report (the call line) and an end line with no frames', async () => {
         await startStream(flow, undefined, (ai) => ai.refuseStream(500, { detail: ERROR_TEXT }))
         await settle(10)
