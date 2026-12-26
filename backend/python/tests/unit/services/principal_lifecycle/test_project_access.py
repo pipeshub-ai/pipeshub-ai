@@ -277,6 +277,50 @@ async def test_a_restore_that_names_no_collections_gives_back_what_was_recorded(
     assert handover_key(ORG, "u1") not in kv.keys
 
 
+async def test_a_record_that_is_deleted_while_items_are_given_back_is_not_written_again() -> None:
+    g, kv = _with_heir(), FakeKv({})
+    await end_project_file_access(g, kv, ORG, "u1", keep=["owned"], restore=True)
+    await _hand_over(g, kv)
+    update_node = g.update_node
+
+    async def deleted_meanwhile(*a: Any, **k: Any) -> Any:  # noqa: ANN401
+        kv.keys.pop(handover_key(ORG, "u1"), None)
+        return await update_node(*a, **k)
+
+    g.update_node = deleted_meanwhile
+    assert await give_back_handover(g, kv, ORG, "u1", "uk") == 2
+    assert handover_key(ORG, "u1") not in kv.keys
+
+
+async def test_what_a_removal_records_while_items_are_given_back_comes_back_with_the_next_restore() -> None:
+    """Only that: an item given back is not given a second time, and what it held of the heir's role is not kept."""
+    g, kv = _with_heir(), FakeKv({})
+    key = handover_key(ORG, "u1")
+    await end_project_file_access(g, kv, ORG, "u1", keep=["owned"], restore=True)
+    kv.keys[key] = {**kv.keys[key], "heirUserId": "heir", "heirKey": "hk", "items": [
+        {"c": "apps", "id": "owned", "at": 5, "name": "owned", "set": {"createdBy": "u1"}, "heirRole": "READER"},
+    ]}
+    g.docs["apps"]["owned"]["createdBy"] = g.docs["apps"]["shared"]["createdBy"] = "heir"
+    update_node = g.update_node
+
+    async def removed_meanwhile(*a: Any, **k: Any) -> Any:  # noqa: ANN401
+        g.update_node = update_node
+        await record_handover(g, kv, ORG, "u1", heir_user_id="heir", heir_key="hk", items=[
+            {"c": "apps", "id": "shared", "at": 5, "name": "shared", "set": {"createdBy": "u1"}},
+        ])
+        return await update_node(*a, **k)
+
+    g.update_node = removed_meanwhile
+    assert await give_back_handover(g, kv, ORG, "u1", "uk") == 1
+    assert [i["id"] for i in kv.keys[key]["items"]] == ["shared"]
+    assert g.docs["apps"]["shared"]["createdBy"] == "heir"
+
+    assert await give_back_handover(g, kv, ORG, "u1", "uk") == 1
+    assert g.docs["apps"]["shared"]["createdBy"] == "u1"
+    assert kv.keys[key] == {"projectCollections": ["owned"]}
+    assert await give_back_handover(g, kv, ORG, "u1", "uk") == 0
+
+
 class TestTheRoute:
     @staticmethod
     def _request(graph: Graph, org: str | None = ORG) -> MagicMock:
