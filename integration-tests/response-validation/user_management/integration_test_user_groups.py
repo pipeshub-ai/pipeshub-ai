@@ -763,8 +763,8 @@ class TestUpdateUserGroup(UserGroupsTestBase):
             assert body["error"]["code"] == "HTTP_FORBIDDEN", (
                 f"[everyone group] Expected 'HTTP_FORBIDDEN', got {body['error']['code']!r}"
             )
-            assert body["error"]["message"] == "Not Allowed", (
-                f"[everyone group] Expected 'Not Allowed', got {body['error']['message']!r}"
+            assert body["error"]["message"] == "The admin and everyone groups can't be renamed", (
+                f"[everyone group] Unexpected message, got {body['error']['message']!r}"
             )
 
 

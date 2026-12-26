@@ -1,6 +1,6 @@
 name: Memory Parts Performance
 
-# MEM-V2 V1.1 (QA-P3-3): the parts registry's latency budget, conversation write → registered p95 ≤ 2 s at 100
+# MEM-V2 V1.1: the parts registry's latency budget, conversation write → registered p95 ≤ 2 s at 100
 # writes/s with a real Redis broker, the production outbox lanes and consumers. A shared runner's load moves latency,
 # so the budget is decided here, nightly and by hand; test:itest runs the same flow for correctness only
 # (memory-parts-e2e.redis.itest.ts). It never blocks a pull request.

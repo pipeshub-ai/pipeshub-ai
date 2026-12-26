@@ -35,7 +35,7 @@ from app.agents.actions.knowledge_graph.views import (
     _trunc,
 )
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
-from app.models.entities import resolve_weburl
+from app.models.entities import shown_web_url
 from app.models.source_dates import RecordDates
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
@@ -53,6 +53,7 @@ from app.modules.retrieval.entity_permissions import (
     count_accessible_entity_records,
     first_readable_offsets,
     list_accessible_entity_records,
+    readable_names,
 )
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.utils.chat_helpers import (
@@ -156,7 +157,12 @@ async def execute_find_records_by_entity(
         state, record_ids, names={r["_key"]: r.get("recordName") or "" for r in page.records if r.get("_key")},
     )
     note_retrieved_by(state, "entity", graph_record_refs(page.records))
-    name = indexed.get("name") if indexed.get("type") == resolved_type else None
+    name = None
+    if indexed.get("name") and indexed.get("type") == resolved_type:
+        # Remembered from an earlier call: shown only as a record of this page spells it.
+        name = (await readable_names(
+            state["graph_provider"], context.org_id, {resolved_id: indexed["name"]}, {resolved_id: resolved_type}, record_ids,
+        )).get(resolved_id)
     # Quoted outside the chat too, where "this topic" would point at nothing.
     said = f"{_preposition(resolved_type)} " + (f'{resolved_type} "{_trunc(name)}"' if name else f"a {resolved_type}")
     cite_refs = await cite_listed_records(
@@ -342,6 +348,24 @@ async def _first_readable_page(
     )
 
 
+async def current_entity_name(
+    state: "ChatState", context: EntityAccessContext, entity_id: str, entity_type: str, name: str,
+    *, allowed_types: frozenset[str],
+) -> str | None:
+    """``name``, remembered from an earlier call, as it may be used now: ``readable_names`` over the newest records linking
+    the entity that the user can open, so a topic or named entity takes their spelling and other types keep ``name``.
+    None when the user can open no such record, or none spells it."""
+    page = await _first_readable_page(
+        state, context, entity_id, entity_type, None, _DEFAULT_LIMIT, None, allowed_types=allowed_types,
+    )
+    record_ids = [r["_key"] for r in page.records if r.get("_key")]
+    if not record_ids:
+        return None
+    return (await readable_names(
+        state["graph_provider"], context.org_id, {entity_id: name}, {entity_id: entity_type}, record_ids,
+    )).get(entity_id)
+
+
 def _render_page(
     records: list[dict[str, Any]],
     context: EntityAccessContext,
@@ -432,7 +456,8 @@ def record_line(
     dated = _listing_date(record)
     if dated:
         parts.append(f"{dated[0]}: {_compact_date(dated[1])}")
-    url = None if record.get("hideWeburl") else resolve_weburl(record.get("webUrl"), frontend_url)
+    url = shown_web_url(record.get("webUrl"), record.get("hideWeburl"), record.get("connectorName"),
+                        record.get("_key") or record.get("id"), frontend_url, connector_id=record.get("connectorId"))
     if url:
         parts.append(f"url={url}")
     return " | ".join(parts)

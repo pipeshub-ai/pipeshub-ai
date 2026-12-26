@@ -22,6 +22,7 @@ const ADDED_SINCE_MAIN: Record<string, string> = {
   markdown: 'text/markdown',
   docm: 'application/vnd.ms-word.document.macroEnabled.12',
   dotx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
+  eml: 'message/rfc822',
   potx: 'application/vnd.openxmlformats-officedocument.presentationml.template',
   pptm: 'application/vnd.ms-powerpoint.presentation.macroEnabled.12',
   xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12',
@@ -30,6 +31,8 @@ const ADDED_SINCE_MAIN: Record<string, string> = {
   patch: 'text/plain',
   // A signed envelope: uploaded as it is, indexed as the file it holds.
   p7m: 'application/pkcs7-mime',
+  // TIFF's second extension, indexed with the raster image types (gif, bmp and tiff were stored before).
+  tif: 'image/tiff',
 }
 
 // Extensions stored under another mime since the fixture: a new .log upload is read as capped

@@ -14,6 +14,7 @@ from db import bootstrap_roles, lint, surface
 
 from .conftest import (
     EXTENSIONS,
+    MANAGED_EXTENSIONS,
     VETTED,
     _drop_roles,
     fresh_database,
@@ -333,3 +334,221 @@ def test_a_revision_that_needs_a_superuser_fails_the_lint_and_the_migration(mana
     edition.write_text(f"EXTRA_MIGRATION_LOCATIONS = {[str(d)]!r}\n")
     r = run_migrate(cluster.url(name, "pipeshub_migrate"), PIPESHUB_EDITION_FILE=str(edition), PG_MIGRATE_SURFACE_CHECK="skip")
     assert r.returncode == 1, r.stdout + r.stderr
+
+
+def test_known_gap_an_administrator_that_holds_bypassrls_fails_the_catalog_check(cluster):
+    """Azure Database for PostgreSQL 16 and later hands out an administrator that holds BYPASSRLS (only the platform's superuser can
+    remove it) and is a member of the platform's NOLOGIN azure_pg_admin. The catalog check does not accept such an administrator
+    yet: it is not kernel.bootstrap_admin(), so the migration's check reports it. When the check learns to accept it, this test fails
+    and is replaced by the regression test of that change."""
+    with cluster.admin() as su:
+        made = su.execute("SELECT 1 FROM pg_roles WHERE rolname = 'azure_pg_admin'").fetchone() is None
+        if made:
+            su.execute("CREATE ROLE azure_pg_admin NOLOGIN")
+    try:
+        with _managed(cluster, ADMIN, "LOGIN CREATEROLE CREATEDB NOSUPERUSER BYPASSRLS IN ROLE azure_pg_admin") as (c, name):
+            r = _migrate(c, name)
+            assert r.returncode != 0, r.stdout
+            for v in (("22 role can bypass RLS", ADMIN), ("41 role holds CREATEROLE", ADMIN),
+                      (f"37 unexpected membership {ADMIN} -> azure_pg_admin", ADMIN)):
+                assert f"VIOLATION {v!r}" in r.stdout, r.stdout
+    finally:
+        if made:
+            with cluster.admin() as su:
+                su.execute("DROP ROLE azure_pg_admin")
+
+
+@pytest.mark.parametrize("held", [(False, True), (True, False), (False, False)], ids=["set only", "inherit only", "neither"])
+def test_the_bootstrap_leaves_a_membership_the_administrator_already_had_as_it_was(cluster, held):
+    """Creating in ``ext`` takes INHERIT as well as SET, and what the administrator granted itself before is not ours to remove."""
+    row = ("SELECT inherit_option, set_option, admin_option FROM pg_auth_members WHERE roleid = 'pipeshub_owner'::regrole"
+           " AND member = current_user::regrole AND grantor = current_user::regrole")
+    with cluster.admin() as su:
+        su.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
+        _drop_roles(su)
+        su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(ADMIN)))
+        su.execute(sql.SQL("CREATE ROLE {} " + ADMIN_ATTRS).format(_ident(ADMIN)))
+        su.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(_ident(DB), _ident(ADMIN)))
+    try:
+        with psycopg.connect(host="127.0.0.1", port=cluster.port, user=ADMIN, dbname=DB, autocommit=True) as c:
+            bootstrap_roles.bootstrap(c, VETTED)
+            c.execute("GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT {}, SET {}".format(*(str(o).upper() for o in held)))
+            before = c.execute(row).fetchall()
+            assert before == [(*held, False)]
+            bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+            assert c.execute(row).fetchall() == before
+            assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 1
+    finally:
+        with cluster.admin() as su:
+            su.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
+            _drop_roles(su)
+            su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(ADMIN)))
+
+
+@pytest.fixture
+def bare_admin(cluster):
+    """A database owned by an administrator that is not a superuser; nothing bootstrapped yet."""
+    def clean(su) -> None:
+        su.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
+        _drop_roles(su)
+        for role in (ADMIN, "admins group"):
+            su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(role)))
+    with cluster.admin() as su:
+        clean(su)
+        su.execute(sql.SQL("CREATE ROLE {} " + ADMIN_ATTRS).format(_ident(ADMIN)))
+        su.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(_ident(DB), _ident(ADMIN)))
+    yield {"host": "127.0.0.1", "port": cluster.port, "user": ADMIN, "dbname": DB, "autocommit": True}
+    with cluster.admin() as su:
+        clean(su)
+
+
+MEMBERSHIPS = ("SELECT grantor::regrole::text, inherit_option, set_option, admin_option FROM pg_auth_members"
+               " WHERE roleid = 'pipeshub_owner'::regrole AND member = current_user::regrole ORDER BY 1")
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["set only", "no membership of its own"])
+def test_the_bootstrap_installs_extensions_with_an_inherited_admin_option(cluster, bare_admin, own):
+    """The ADMIN option may come through a group: then the group is the grantor, and the administrator cannot name itself."""
+    group = _ident("admins group")
+    with psycopg.connect(**bare_admin) as c:
+        bootstrap_roles.bootstrap(c, VETTED)
+        with cluster.admin() as su:
+            su.execute(sql.SQL("CREATE ROLE {}").format(group))
+            su.execute(sql.SQL("GRANT pipeshub_owner TO {} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE").format(group))
+            su.execute(sql.SQL("GRANT {} TO {} WITH INHERIT TRUE").format(group, _ident(ADMIN)))
+            su.execute(sql.SQL("REVOKE pipeshub_owner FROM {} CASCADE").format(_ident(ADMIN)))
+            if own:
+                su.execute(sql.SQL("GRANT pipeshub_owner TO {} WITH INHERIT FALSE, SET TRUE GRANTED BY {}").format(_ident(ADMIN), group))
+        before = c.execute(MEMBERSHIPS).fetchall()
+        assert before == ([('"admins group"', False, True, False)] if own else [])
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+        assert c.execute(MEMBERSHIPS).fetchall() == before
+        assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("admin", ADVERSARIAL)
+def test_an_administrator_of_any_name_installs_extensions(cluster, admin):
+    # hstore: trusted, and not one that _managed installs, or there would be nothing left to do
+    with _managed(cluster, admin) as (_, name), \
+            psycopg.connect(host="127.0.0.1", port=cluster.port, user=admin, dbname=name, autocommit=True) as c:
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["hstore"])
+        assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'hstore'").fetchone()[0] == 1
+        assert not c.execute("SELECT pg_has_role('pipeshub_owner', 'USAGE')").fetchone()[0]
+
+
+def test_the_extension_step_leaves_the_migrators_membership_as_it_finds_it(cluster, bare_admin):
+    """An operator may take it away after the grants of this run and before the extensions; the lock must not bring it back."""
+    class Interrupted(psycopg.Connection):
+        def transaction(self, *args, **kwargs):
+            with cluster.admin() as su:
+                su.execute(sql.SQL("REVOKE pipeshub_owner FROM pipeshub_migrate GRANTED BY {}").format(_ident(ADMIN)))
+            return super().transaction(*args, **kwargs)
+
+    with Interrupted.connect(**bare_admin) as c:
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+        assert not c.execute("SELECT pg_has_role('pipeshub_migrate', 'pipeshub_owner', 'MEMBER')").fetchone()[0]
+
+
+@pytest.mark.parametrize("held", [None, "INHERIT TRUE, SET FALSE", "INHERIT FALSE, SET TRUE", "INHERIT TRUE, SET TRUE"])
+def test_extensions_do_not_go_into_a_schema_of_another_owner(cluster, bare_admin, held):
+    """Refused, and the commands of the message are enough for this administrator, and leave its memberships as they were."""
+    rows = "SELECT grantor, admin_option, inherit_option, set_option FROM pg_auth_members" \
+           " WHERE roleid = 'pipeshub_owner'::regrole AND member = 'platform_admin'::regrole ORDER BY grantor"
+    with psycopg.connect(**bare_admin) as c:
+        bootstrap_roles.bootstrap(c, VETTED)
+        if held:
+            c.execute(f"GRANT pipeshub_owner TO CURRENT_USER WITH {held}")
+        before = c.execute(rows).fetchall()
+        c.execute("CREATE SCHEMA ext")
+        with pytest.raises(ValueError, match="schema ext belongs to platform_admin") as refused:
+            bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+        assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 0
+        for command in str(refused.value).split("Run: ")[1].rstrip(";").split("; "):
+            c.execute(command)
+        assert c.execute(rows).fetchall() == before
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+        assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 1
+        assert c.execute(rows).fetchall() == before
+
+
+def test_a_schema_of_a_third_role_needs_a_superuser(cluster, bare_admin):
+    with cluster.admin(DB) as su:
+        su.execute("CREATE SCHEMA ext AUTHORIZATION pg_monitor")
+    with psycopg.connect(**bare_admin) as c, \
+            pytest.raises(ValueError, match="belongs to pg_monitor.*As a superuser: ALTER SCHEMA ext OWNER TO pipeshub_owner;$"):
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+
+
+def test_a_superuser_does_not_install_into_a_schema_of_another_owner_either(cluster, bare_admin):
+    with psycopg.connect(**bare_admin) as c:
+        c.execute("CREATE SCHEMA ext")
+    with cluster.admin(DB) as su:
+        with pytest.raises(ValueError, match="schema ext belongs to platform_admin"):
+            bootstrap_roles.bootstrap(su, VETTED, extensions=["pg_trgm"])
+        assert su.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 0
+
+
+def test_a_superuser_installs_without_locking_the_memberships(cluster, bare_admin):
+    """Only borrowing needs the lock; without it a revocation does not wait for the extensions."""
+    asked: list[str] = []
+
+    class Recording(psycopg.Connection):
+        def execute(self, query, *args, **kwargs):
+            asked.append(str(query))
+            return super().execute(query, *args, **kwargs)
+
+    with cluster.admin(DB) as su, Recording.connect(su.info.dsn, autocommit=True) as c:
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+        assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 1
+    assert not [q for q in asked if q.startswith("REVOKE pipeshub_owner")]
+
+
+def test_nobody_revokes_the_membership_while_the_bootstrap_borrows_it(cluster, bare_admin):
+    """A revocation that landed between the reading and the grant would be undone by the restoring."""
+    tried = []
+
+    class Interrupted(psycopg.Connection):
+        def execute(self, query, *args, **kwargs):
+            if isinstance(query, str) and query.startswith("GRANT pipeshub_owner TO CURRENT_USER"):
+                with cluster.admin() as su:
+                    su.execute("SET lock_timeout = '300ms'")
+                    with pytest.raises(psycopg.errors.LockNotAvailable):
+                        su.execute(sql.SQL("REVOKE pipeshub_owner FROM {0} GRANTED BY {0}").format(_ident(ADMIN)))
+                tried.append(True)
+            return super().execute(query, *args, **kwargs)
+
+    with psycopg.connect(**bare_admin) as c:
+        bootstrap_roles.bootstrap(c, VETTED)
+        c.execute("GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT FALSE, SET TRUE")
+    with Interrupted.connect(**bare_admin) as c:
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+    assert tried == [True]
+
+
+def test_the_bootstrap_installs_extensions_as_an_administrator_that_is_not_a_superuser(cluster):
+    """``PG_BOOTSTRAP_EXTENSIONS`` on a managed service: the administrator may create the extension but holds no SET on the
+    schema's owner. The trusted extensions stand for every extension the service lets its administrator create."""
+    with cluster.admin() as su:
+        su.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
+        _drop_roles(su)
+        su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(ADMIN)))
+        su.execute(sql.SQL("CREATE ROLE {} " + ADMIN_ATTRS).format(_ident(ADMIN)))
+        su.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(_ident(DB), _ident(ADMIN)))
+    try:
+        trusted = ["pg_trgm", "btree_gin"]
+        with psycopg.connect(host="127.0.0.1", port=cluster.port, user=ADMIN, dbname=DB, autocommit=True) as c:
+            bootstrap_roles.bootstrap(c, VETTED, extensions=trusted)
+            with cluster.admin(DB) as su:          # vector is untrusted on a stock server: here the superuser stands for the service
+                su.execute("CREATE EXTENSION vector WITH SCHEMA ext")
+            bootstrap_roles.bootstrap(c, VETTED, extensions=MANAGED_EXTENSIONS)     # the next upgrade's run, everything in place
+            assert c.execute("SELECT pg_has_role('pipeshub_owner', 'SET') OR pg_has_role('pipeshub_owner', 'USAGE')").fetchone()[0] is False
+        with cluster.admin(DB) as su:
+            assert su.execute("SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname = 'ext'").fetchone()[0] == "pipeshub_owner"
+        r = _migrate(cluster, DB)
+        assert r.returncode == 0, r.stdout
+        assert _violations(cluster, DB) == []
+    finally:
+        with cluster.admin() as su:
+            su.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
+            _drop_roles(su)
+            su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(ADMIN)))

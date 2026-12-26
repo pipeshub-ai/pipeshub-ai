@@ -39,7 +39,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 @pytest.fixture(autouse=True)
 def _scope_fields_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The structure bookkeeping exists only while the scope fields are on."""
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 @pytest.fixture(params=["neo4j", "arango"])
@@ -122,7 +122,7 @@ async def test_with_the_setting_off_a_sync_bumps_nothing_and_reads_nothing_extra
     """Stamps written before the setting was last switched on are not trusted anyway (the scope generation), so a change made while it
     is off needs no bump; and the store makes no query it did not make before."""
     processor, conn, space, page, *_ = await _world(backend)
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     g0 = await _gen(backend.provider, conn)
     restricted = _record(page.external_record_id, connector_id=conn, group_external=space, rule=AccessRule.RESTRICTED)
     restricted.virtual_record_id = page.virtual_record_id
@@ -601,7 +601,7 @@ async def test_a_full_sync_that_misses_a_node_moves_the_generation(backend, monk
     async def run() -> bool:
         return await _unlink_what_full_sync_missed(connector, conn, backend.provider, logging.getLogger("t"), seen)
 
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     g0 = await _gen(backend.provider, conn)
     assert await run()
     assert await _gen(backend.provider, conn) == g0  # the setting is off: nothing is recorded
@@ -611,7 +611,7 @@ async def test_a_full_sync_that_misses_a_node_moves_the_generation(backend, monk
     for rid in (page.id, lone.id):
         seen.add(R_, rid)
     seen.add(G_, group)
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     g1 = await _gen(backend.provider, conn)
     assert await run()
     assert await _gen(backend.provider, conn) > g1

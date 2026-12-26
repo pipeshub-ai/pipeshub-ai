@@ -99,6 +99,8 @@ DETACH_REFUSED = (
     "Call spawn_agent again without detach."
 )
 _REF = re.compile(r"\bref(\d+)\b")
+# A link's label that is the number of its own ref: "[124](ref124)".
+_OWN_NUMBER = re.compile(r"\[\s*(\d+)\s*\](?=\((?:https?://)?(ref\1)\b)")
 
 PhaseName = Literal["plan", "finalize", "programmatic", "dispatch", "verify"]
 
@@ -820,6 +822,8 @@ class DeepCitations:
                     renumbered[str(entry.get("ref"))] = mapper.get_or_create_ref(str(entry["url"]))
         _merge(state, sources)
         if isinstance(output, str) and renumbered:
+            # Beside another ref the old number would read as a figure of the sentence (``is_citation_label``).
+            output = _OWN_NUMBER.sub(lambda m: "[source]" if renumbered.get(m[2], m[2]) != m[2] else m[0], output)
             output = _REF.sub(lambda m: renumbered.get(m.group(0), m.group(0)), output)
         delta = self._journal.delta(call_id)
         self._log.info(
@@ -838,6 +842,7 @@ def _merge(state: dict[str, Any], sources: Mapping[str, Any]) -> None:
     restore applies a delta (refs aside: they are re-numbered)."""
     from app.agents.actions.knowledge_graph.ops.results import (
         dedupe_append_final_results,
+        dedupe_append_tool_records,
     )
     from app.harness.citations import keep_stubs, untrimmed
 
@@ -853,11 +858,13 @@ def _merge(state: dict[str, Any], sources: Mapping[str, Any]) -> None:
     blocks = sources.get("finalResults")
     if isinstance(blocks, list) and blocks:
         state["final_results"] = dedupe_append_final_results(state.get("final_results") or [], cast("list[Any]", blocks))
-    for key, field in (("tool_records", "toolRecords"), ("web_records", "webRecords")):
-        items = sources.get(field)
-        if isinstance(items, list) and items:
-            existing_items = state.get(key)
-            state[key] = [*(existing_items if isinstance(existing_items, list) else []), *cast("list[Any]", items)]
+    shown = sources.get("toolRecords")
+    if isinstance(shown, list) and shown:
+        state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), cast("list[Any]", shown))
+    web = sources.get("webRecords")
+    if isinstance(web, list) and web:
+        existing_web = state.get("web_records")
+        state["web_records"] = [*(existing_web if isinstance(existing_web, list) else []), *cast("list[Any]", web)]
     known = sources.get("knownRecordIds")
     if isinstance(known, list) and known:
         current = state.get("known_record_ids")

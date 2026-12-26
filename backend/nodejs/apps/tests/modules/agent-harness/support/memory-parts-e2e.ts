@@ -1,5 +1,5 @@
 /**
- * MEM-V2 V1.1 PR 3 end to end on a real Redis Streams broker (QA-P3-3; QA's probe `qa-p3-e2e.itest.ts`): the
+ * MEM-V2 V1.1 PR 3 end to end on a real Redis Streams broker: the
  * production outbox lanes (`startOutboxDispatchers`), the real Redis producer, `PartChangeConsumer` with the production
  * consumer count in group `memory-part-registry`, a second unrelated group on the same stream, and injected outages
  * (each fails once and is retried). Shared by the correctness itest (`memory-parts-e2e.redis.itest.ts`, test:itest)
@@ -124,7 +124,13 @@ export function describePartsE2e(
         logger,
       );
     });
+    // What a test started, stopped here too when it fails part-way: before the producer and stores below go.
+    const started: Array<() => Promise<unknown>> = [];
+    const stopStarted = async (): Promise<void> => {
+      for (const stop of started.splice(0)) await stop();
+    };
     after(async () => {
+      await stopStarted().catch(() => undefined);
       await producer?.disconnect();
       redis?.disconnect();
       if (mongo?.isConnected()) {
@@ -142,7 +148,7 @@ export function describePartsE2e(
         new OrgLedger(),
         CONVERSATION_ORG_ARGS,
       );
-      const stored = createPartRegistry();
+      const stored = createPartRegistry(null);
       // When each message's holder write committed (after the write, not the `registeredAt` the store set before it).
       const committedAt = new Map<string, number>();
       const registry = new Proxy(stored, {
@@ -200,12 +206,15 @@ export function describePartsE2e(
         silent,
         partConsumerCount(),
       );
+      started.push(() => consumer.stop());
       // an unrelated group on the same stream
       let otherSeen = 0;
       const other = new E2eRedisConsumer(
         redisCfg('e2e-other', 'e2e-other-group'),
         logger,
       );
+      // Not gated on isConnected(): that is false while the connection is down, and disconnect also stops the loop.
+      started.push(() => other.disconnect());
       const oid = (): string =>
         STORE === 'mongo'
           ? new mongoose.Types.ObjectId().toHexString()
@@ -251,6 +260,7 @@ export function describePartsE2e(
         );
 
       const [all, lane] = startOutboxDispatchers(producer, logger);
+      started.push(() => Promise.all([all.stop(), lane.stop()]));
       await consumer.start();
       await other.connect();
       await other.subscribe(['conversation-changes' as never], true);
@@ -537,9 +547,7 @@ export function describePartsE2e(
         200,
       );
       const xlen = await redis.xlen('conversation-changes');
-      await consumer.stop();
-      await other.disconnect();
-      await Promise.all([all.stop(), lane.stop()]);
+      await stopStarted();
       const report = {
         store: STORE,
         rate: RATE,

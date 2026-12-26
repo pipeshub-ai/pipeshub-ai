@@ -21,7 +21,9 @@ __all__ = [
     "assign_namespaces",
     "build_namespaced_tool_name",
     "instance_tag",
+    "may_name_tool_of",
     "namespace_key",
+    "name_part",
     "unique_keys",
 ]
 
@@ -82,9 +84,21 @@ def assign_namespaces(instances: Iterable[dict[str, Any]]) -> dict[str, str]:
     )
 
 
+def name_part(namespace: str) -> str:
+    """`namespace` as it is written in a tool's full name."""
+    return _INVALID_KEY_CHARS.sub("_", _legacy_key(namespace)) or "server"
+
+
+def may_name_tool_of(full_name: str, namespace: str) -> bool:
+    """Whether `full_name` starts with the server part `build_namespaced_tool_name` gives a tool of `namespace`. It may
+    be true of two servers whose names start alike: it says whom to ask for the tool, never whose it is."""
+    key = name_part(namespace)
+    return full_name.startswith((f"{_PREFIX}{key}_", f"{_PREFIX}{key[:_MAX_KEY_LENGTH]}_"))
+
+
 def build_namespaced_tool_name(namespace: str, tool_name: str, *, prefix: str = _PREFIX) -> str:
     """`{prefix}{namespace}_{tool}`, valid for every provider. API Toolsets pass `api_`."""
-    key = _INVALID_KEY_CHARS.sub("_", _legacy_key(namespace)) or "server"
+    key = name_part(namespace)
     tool = _INVALID_TOOL_CHARS.sub("_", tool_name) or "tool"
     name = f"{prefix}{key}_{tool}"
     # Only " " and "-" were ever rewritten in the key; any other change means the old

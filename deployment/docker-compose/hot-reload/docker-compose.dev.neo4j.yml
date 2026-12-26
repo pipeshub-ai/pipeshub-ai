@@ -74,6 +74,8 @@ services:
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # Security settings - allow override with custom secret
+      # What creating the first organisation asks for. Blank: the app generates one and logs it once.
+      - PIPESHUB_SETUP_TOKEN=${PIPESHUB_SETUP_TOKEN:-}
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key, e.g. the output of openssl rand -base64 32 (install.sh generates one)}
 
       # Public endpoints
@@ -93,6 +95,11 @@ services:
 
       # Key-Value Store Configuration
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}
+      # the code a refused change of stores prints (backend/nodejs/apps/src/libs/config/store-record.ts)
+      - PIPESHUB_STORES_CHANGE=${PIPESHUB_STORES_CHANGE:-}
+      # Stores are named so that a new default in the application never moves this stack.
+      - DOC_STORE=mongo
+      - VECTOR_DB_TYPE=qdrant
 
       # Graph Database config
       - DATA_STORE=neo4j
@@ -149,6 +156,8 @@ services:
 
       # Set to true to replace secrets in config API responses with **** markers
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
+      # true hides members' emails from other users, in the API (Node) and in agent answers (Python).
+      - HIDE_EMAIL=${HIDE_EMAIL:-}
 
       # MCP OAuth scopes
       - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
@@ -181,6 +190,8 @@ services:
       - PIPESHUB_RECORD_CACHE_BYTES=${PIPESHUB_RECORD_CACHE_BYTES:-}
       # ripgrep threads per search; blank = half the container's CPUs (also the cap).
       - GREP_THREADS=${GREP_THREADS:-}
+      # on: filter searches by connector and collection; blank keeps the record-scoped path.
+      - SEARCH_CONTAINER_FILTER=${SEARCH_CONTAINER_FILTER:-}
       # Most characters one agent turn may stream before it is stopped as a
       # runaway. Blank keeps the built-in 1000000; 0 removes the limit.
       - PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=${PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS:-}
@@ -530,9 +541,16 @@ services:
         record_opened() {
           release="$${1:-$$(qdrant_release)}"
           is_release "$$release" || return 1
-          command -v bash >/dev/null 2>&1 || return 1
-          bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
-            _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep ' 200' >/dev/null || return 1
+          if [ "$${QDRANT__SERVICE__ENABLE_TLS:-false}" = true ]; then
+            command -v openssl >/dev/null 2>&1 || return 1
+            printf 'GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n' \
+              | openssl s_client -quiet -connect "127.0.0.1:$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | sed -n 1p \
+              | grep ' 200' >/dev/null || return 1
+          else
+            command -v bash >/dev/null 2>&1 || return 1
+            bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
+              _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep ' 200' >/dev/null || return 1
+          fi
           [ -z "$${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "$${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
           [ "$$(first_line "$$marker")" = "$$release" ] || return 0
           if [ "$$(major "$$release")" -eq 1 ] && [ "$$(minor "$$release")" -eq 16 ] && [ "$$(first_line "$$drained")" != "$$release" ]; then

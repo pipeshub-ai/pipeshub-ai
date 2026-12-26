@@ -12,7 +12,11 @@ from app.services.principal_lifecycle.user_handover import (
 )
 from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
 from tests.unit.services.principal_lifecycle.support import FakeGraph, FakeKv
-from tests.unit.services.principal_lifecycle.test_user_transfer import ORG, _world
+from tests.unit.services.principal_lifecycle.test_user_transfer import (
+    ORG,
+    _with_teams,
+    _world,
+)
 
 KEY = handover_key(ORG, "u1")
 
@@ -54,7 +58,7 @@ async def test_restore_gives_back_everything_the_heir_left_alone() -> None:
     assert g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "uk"
     assert g.docs["agentSkills"]["org-1_mine"]["updatedAtTimestamp"] > held  # and so is giving it back
     assert g.edge("permission", "users", "uk", "agentSkills", "org-1_mine")["role"] == "OWNER"
-    assert KEY not in kv.keys
+    assert kv.keys[KEY] == {}
 
 
 async def test_the_heir_keeps_only_the_access_they_had_before() -> None:
@@ -113,3 +117,75 @@ async def test_no_record_gives_back_nothing() -> None:
     g = _world()
     assert await give_back_handover(g, FakeKv({}), ORG, "u1", "uk") == 0
     assert g.docs["apps"]["kb-1"]["createdBy"] == "u1"
+
+
+async def test_a_restore_takes_the_teams_back_from_the_heir() -> None:
+    g, kv = _with_teams(), FakeKv({})
+    await _delete(g, kv)
+    await _delete(g, kv)  # delivered again: the role the heir had before is still the recorded one
+    g.edges[("permission", "users", "uk", "teams", "with-removed")]["role"] = "READER"  # changed since: the heir stays its owner
+
+    await give_back_handover(g, kv, ORG, "u1", "uk")
+
+    assert g.edge("permission", "users", "hk", "teams", "alone") is None
+    assert g.edge("permission", "users", "hk", "teams", "joined")["role"] == "READER"
+    assert g.edge("permission", "users", "hk", "teams", "with-removed")["role"] == "OWNER"
+    assert g.edge("permission", "users", "uk", "teams", "alone")["role"] == "OWNER"
+
+
+async def test_a_team_role_given_to_the_heir_since_stays() -> None:
+    g, kv = _with_teams(), FakeKv({})
+    await _delete(g, kv)
+    g.edges[("permission", "users", "hk", "teams", "alone")]["updatedAtTimestamp"] += 1
+    await give_back_handover(g, kv, ORG, "u1", "uk")
+    assert g.edge("permission", "users", "hk", "teams", "alone")["role"] == "OWNER"
+
+
+async def test_a_team_passed_on_twice_comes_back_whoever_is_restored_first() -> None:
+    g, kv = _with_teams(), FakeKv({})
+    g.put("users", "jk", userId="admin2", email="a2@test.local")
+    await _delete(g, kv)
+    g.docs["users"]["uk"]["isActive"] = False
+
+    async def record(items: list[dict]) -> None:
+        await record_handover(g, kv, ORG, "admin1", heir_user_id="admin2", heir_key="jk", items=items)
+
+    await transfer_user_ownership(g, ORG, user_key="hk", user_id="admin1", heir_user_id="admin2", record=record)
+    g.docs["users"]["hk"]["isActive"] = False
+    assert g.edge("permission", "users", "jk", "teams", "alone")["role"] == "OWNER"
+
+    g.docs["users"]["uk"]["isActive"] = True
+    await give_back_handover(g, kv, ORG, "u1", "uk")
+    assert g.edge("permission", "users", "jk", "teams", "alone")["role"] == "OWNER"
+    g.docs["users"]["hk"]["isActive"] = True
+    await give_back_handover(g, kv, ORG, "admin1", "hk")
+
+    owners = {k[2] for k, e in g.edges.items() if k[3:] == ("teams", "alone") and e["role"] == "OWNER"}
+    assert owners == {"uk"}
+
+
+async def test_the_heir_keeps_a_team_nobody_else_active_owns() -> None:
+    g, kv = _with_teams(), FakeKv({})
+    await _delete(g, kv)
+    g.docs["users"]["uk"]["isDisabled"] = True  # restored, and switched off
+    await give_back_handover(g, kv, ORG, "u1", "uk")
+    assert g.edge("permission", "users", "hk", "teams", "alone")["role"] == "OWNER"
+
+
+async def test_an_edit_of_the_team_just_before_the_give_back_stays() -> None:
+    g, kv = _with_teams(), FakeKv({})
+    await _delete(g, kv)
+    g.in_transaction = lambda: g.link("permission", "users", "hk", "teams", "alone", role="WRITER", updatedAtTimestamp=7)
+    await give_back_handover(g, kv, ORG, "u1", "uk")
+    assert g.edge("permission", "users", "hk", "teams", "alone") == {"role": "WRITER", "updatedAtTimestamp": 7}
+
+
+async def test_a_record_naming_another_orgs_team_changes_nothing_there() -> None:
+    g, kv = _with_teams(), FakeKv({})
+    g.link("permission", "users", "hk", "teams", "elsewhere", role="OWNER", updatedAtTimestamp=3)
+    await record_handover(
+        g, kv, ORG, "u1", heir_user_id="admin1", heir_key="hk", items=[{"c": "teams", "id": "elsewhere", "at": 3, "set": {"role": None}}],
+    )
+    assert await give_back_handover(g, kv, ORG, "u1", "uk") == 0
+    assert g.edge("permission", "users", "hk", "teams", "elsewhere")["role"] == "OWNER"
+    assert "updatedAtTimestamp" not in g.docs["teams"]["elsewhere"]

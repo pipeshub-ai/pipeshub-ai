@@ -1,3 +1,4 @@
+import type { AskedAgainFor } from './ports/asked-again';
 import { envFlag } from '../../libs/utils/env-flags';
 import type {
   InboxCountPublisher,
@@ -12,6 +13,7 @@ import {
   createAuditChainStore,
   type HarnessAuditChain,
 } from '../../libs/repositories/agent-harness/audit';
+import type { ChatNodes } from './ports/chat-nodes';
 import type { OperatorStops, OrgStopReader } from './ports/operator-stops';
 import { bindOperatorControls } from './binders/operator-controls';
 import { bindRunLists } from './binders/run-lists';
@@ -40,6 +42,7 @@ import { AuditChainStore } from './ports/audit';
 import {
   MemoryEraser,
   MemoryStore,
+  PersonalAgentMemoryOptIns,
   PersonalMemoryChoice,
 } from './ports/memory-store';
 import type { RunFeedbackService } from './application/run-feedback';
@@ -61,6 +64,7 @@ import { InteractionService } from './application/interaction-service';
 import { SessionRunService } from './application/session-run-service';
 import { ActivityPanelSetting } from './ports/activity-panel';
 import { ActivityFrame } from './projection/activity';
+import type { LiveFrameIngest } from './application/live-frame-ingest';
 import { ApproverDirectory } from './ports/approver-directory';
 import { RunWakeup } from './ports/run-wakeup';
 import { noRunReady, RunReadyNotifier } from './ports/run-ready';
@@ -236,7 +240,12 @@ import {
 } from './ports/session-erasure';
 import { SessionErasureWorker } from './application/session-erasure';
 import { SessionForkService } from './application/session-fork-service';
-import { ArtifactCopier, SessionForkStore } from './ports/session-forks';
+import {
+  ArtifactCopier,
+  SessionForkStore,
+  ShownAnswers,
+  SourcesForCopier,
+} from './ports/session-forks';
 import { WorkspaceObjectBytes } from './ports/workspace-objects';
 import { DURABLE_TRANSACTION_OPTIONS } from '../../libs/repositories/agent-harness/durable-transaction/mongo';
 import { ConfigDocumentStore } from './ports/config-document-store';
@@ -522,6 +531,8 @@ export interface AgentHarnessDependencies {
     setting: ActivityPanelSetting;
     bus: LiveBus<ActivityFrame> | null;
   };
+  /** Fills `liveBus` and `activity.bus` from the workers' posts, on an install without a Redis server. */
+  liveFrames?: LiveFrameIngest | null;
   /** Wakes a worker holding a call for approval (P2.6c); absent: it sees the decision at its next poll. */
   wakeup?: RunWakeup | null;
   /** Tells idle claimers a run became claimable, after its commit (LAT1); absent: they find it at their next poll. */
@@ -639,7 +650,11 @@ export interface AgentHarnessDependencies {
     store: SessionForkStore<StoreSession>;
     artifacts: ArtifactCopier;
     objects: WorkspaceObjectBytes;
+    sources: SourcesForCopier;
+    shown?: ShownAnswers;
   };
+  /** A regenerated answer's question as its actor may ask it again. Absent: an actor regenerates only their own. */
+  askedAgain?: AskedAgainFor;
   /**
    * Scheduled and triggered runs (P8a): who a schedule acts as (read at each
    * firing), its Labs switch, how its actor is told about an approval, and
@@ -685,6 +700,8 @@ export interface AgentHarnessDependencies {
     consumer: (index: number) => IMessageConsumer;
     /** Consumers per process; absent: 32. */
     concurrency?: number;
+    /** Memory's chat nodes in the graph (CHAT-3), kept by the reconciler; absent: none are kept. */
+    chatNodes?: ChatNodes;
   };
   directory?: {
     events: () => IMessageConsumer;
@@ -708,6 +725,8 @@ export interface AgentHarnessDependencies {
     store?: MemoryStore & MemoryEraser;
     /** Each person's own memory switch; absent: nobody can turn their memory off. */
     choices?: PersonalMemoryChoice;
+    /** The agents each person let read their memory; absent: no serve gate is bound. */
+    optIns?: PersonalAgentMemoryOptIns;
   };
   erasure?: {
     /** Also read before every erasure step: a live conversation is never erased (E7B). */
@@ -1736,8 +1755,7 @@ async function stopBackgroundServicesOnce(container: Container): Promise<void> {
   }
   if (container.isBound(AGENT_HARNESS_MEMORY_PARTS)) {
     const parts = container.get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS);
-    await parts.consumer.stop();
-    await parts.reconciler.stop();
+    await Promise.all([parts.consumer.stop(), parts.reconciler.stop()]);
   }
   if (container.isBound(AGENT_HARNESS_ERASURE_WORKER)) {
     await container

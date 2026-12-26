@@ -328,7 +328,12 @@ export class CodingEngineService {
     return deriveSetup(
       {
         sandboxMissing: broker?.sandboxMissing ?? null,
-        sandboxGap,
+        // No broker address here, unless a worker runs engines all the same: then a broker is there and this service was not told.
+        sandboxGap:
+          sandboxGap ??
+          (!read.configured && engineRuns !== 'live'
+            ? 'no_sandbox_broker'
+            : null),
         brokerUnreachable: read.unreachable,
         engineRuns,
         labs,
@@ -339,25 +344,27 @@ export class CodingEngineService {
   }
 
   /**
-   * One read of the broker for the setup checks; `broker` null when it is not configured or could not be asked,
-   * and `unreachable` when the question got no answer at all (the broker client logs the outage).
+   * One read of the broker for the setup checks; `broker` null when it could not be asked, `configured` false when no
+   * address is set for it, and `unreachable` when the question got no answer at all (the broker client logs the outage).
    */
   private async brokerReadings(): Promise<{
     broker: BrokerReadings | null;
+    configured: boolean;
     unreachable: boolean;
   }> {
     const availability = this.broker;
-    if (availability === undefined) return { broker: null, unreachable: false };
+    if (availability === undefined)
+      return { broker: null, configured: true, unreachable: false };
     try {
-      const [sandboxMissing, unavailable, untrusted, modes] = await Promise.all(
-        [
+      const [sandboxMissing, unavailable, untrusted, modes, configured] =
+        await Promise.all([
           availability.sandboxMissing?.() ?? Promise.resolve(null),
           availability.unavailable(),
           availability.untrusted?.() ?? Promise.resolve(null),
           availability.modes?.() ?? Promise.resolve(null),
-        ],
-      );
-      // A broker that said nothing about engines (no endpoint configured) has not shown an engine sandbox either.
+          availability.configured?.() ?? Promise.resolve(true),
+        ]);
+      // A broker that said nothing about engines has not shown an engine sandbox either.
       const said = unavailable !== null || modes !== null;
       return {
         broker: {
@@ -367,12 +374,14 @@ export class CodingEngineService {
           untrusted: untrusted ?? new Set(),
           modes,
         },
+        configured,
         unreachable: false,
       };
     } catch (error) {
       // The client logs the outage once, whoever asked; here it only marks the checks it leaves unknown.
       return {
         broker: null,
+        configured: true,
         unreachable: error instanceof BrokerHealthError && error.unreachable,
       };
     }

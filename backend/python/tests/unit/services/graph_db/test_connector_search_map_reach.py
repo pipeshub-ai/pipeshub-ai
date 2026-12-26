@@ -120,7 +120,7 @@ async def test_every_grant_seeds_the_walk_whether_on_a_record_or_a_record_group(
         grants = [g for g in grants if g[0] != "gatedApp"]  # the connector gate's reads of App grants seed nothing
         assert grants == [("granted", "")] * 4, grants
         assert "(granted:Record OR granted:RecordGroup) AND granted.connectorId = $connectorId" in query
-        assert "RETURN collect(DISTINCT elementId(seed)) AS seeds" in query  # the walk below the seeds is read a level at a time
+        assert "collect(DISTINCT elementId(seed)) AS seeds" in query  # the walk below the seeds is read a level at a time
     else:
         grants = re.findall(rf"FOR (\w+)(?:, \w+)? IN 1\.\.1 ANY \w+(?:\._id)? {_PERMISSION}\s+(?:FILTER|RETURN)", query)
         assert grants.count("granted") == 4, grants
@@ -129,7 +129,9 @@ async def test_every_grant_seeds_the_walk_whether_on_a_record_or_a_record_group(
             " AND granted.connectorId == @connectorId"
         )
         assert query.count(seed_filter) == 4
-        assert re.search(rf"FOR record IN 0\.\.\d+ INBOUND seed {_INHERIT}\b", query)
+        assert re.search(rf"FOR record, kh_we IN 0\.\.\d+ INBOUND seed {_INHERIT}\b", query)
+        # the walk stops where the check could not climb back up, and returns only nodes under a hierarchy parent
+        assert "PRUNE " in query and "kh_we != null AND (" in query and "FILTER kh_we == null OR" in query
 
 
 @pytest.mark.asyncio
@@ -160,3 +162,40 @@ async def test_the_app_seeds_the_walk_only_for_a_user_who_passes_its_gate(backen
         assert provider._kh_gate_aql(org="@orgId") in query
         apps = CollectionNames.APPS.value
         assert f'@connectorId IN kh_gated_apps ? [CONCAT("{apps}/", @connectorId)] : []' in query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["neo4j", "arango"])
+async def test_a_pinned_read_climbs_by_the_hops_the_walk_takes_down(backend: str) -> None:
+    """A read pinned to some records climbs from them to a seed. A hop the walk would not take down (a restricted or deleted child, or an
+    inheritance edge without the hierarchy) is not taken up either; a record that is a seed itself is kept whatever its rule."""
+    if backend == "neo4j":
+        from app.services.graph_db.neo4j.neo4j_provider import (
+            _CYPHER_WALK_UP_HOP,
+            _VRID_COPIES_HINT,
+        )
+
+        class Seeded(_Recorder):
+            async def __call__(self, query: str, *args: object, **kwargs: object) -> list:
+                await super().__call__(query)
+                return [{"seeds": ["s"], "appWide": False, "userKey": "u", "declaredHere": False}] if len(self.queries) == 1 else []
+        recorder = Seeded()
+    else:
+        from app.services.graph_db.arango.arango_http_provider import (
+            _AQL_CLIMB_STOP,
+            _AQL_WALK_HOP,
+        )
+        recorder = _Recorder()
+    await _MAKE[backend](recorder)._get_virtual_ids_for_connector(
+        "user-1", "org-1", "conn-1", raise_on_error=True, virtual_record_ids=["v-1"],
+    )
+    query = next(q for q in recorder.queries if "$vrids" in q or "@vrids" in q)
+
+    if backend == "neo4j":
+        assert "INHERIT_PERMISSIONS*" not in query
+        assert query.count(f"MATCH (r) {_CYPHER_WALK_UP_HOP}{{0,{ACCESS_WALK_MAX_DEPTH}}} (a)") == 1
+        assert _VRID_COPIES_HINT in query
+    else:
+        climb = re.search(rf"IN 0\.\.{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {_INHERIT}\s+PRUNE (.+)", query)
+        assert climb and climb[1] == f"kh_pe != null AND ({_AQL_CLIMB_STOP})"
+        assert f"FILTER kh_pe == null OR ({_AQL_WALK_HOP})" in query

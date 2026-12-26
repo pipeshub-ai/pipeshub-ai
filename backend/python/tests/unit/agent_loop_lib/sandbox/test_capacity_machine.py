@@ -174,6 +174,11 @@ class TestProcessCapacity:
         self, monkeypatch: pytest.MonkeyPatch, caplog,
     ) -> None:
         self._backend(monkeypatch, "broker")
+
+        async def older_broker() -> dict[str, str]:
+            return {"engineVersion": "28.0.4"}       # a broker that does not report its host
+
+        monkeypatch.setattr(capacity_module, "_broker_health_detail", older_broker)
         cap = capacity_module.get_sandbox_capacity()
         with caplog.at_level(logging.WARNING):
             await cap.ensure_sized(timeout=2)

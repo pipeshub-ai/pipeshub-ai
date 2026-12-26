@@ -55,6 +55,7 @@ def create_org(base_url: str, email: str, password: str, org_name: str, admin_na
             # No SMTP is configured on a load-test box; asking for mail would
             # only produce a failure the operator has to interpret.
             "sendEmail": False,
+            "setupToken": os.environ.get("PIPESHUB_SETUP_TOKEN", ""),
         },
     )
     if resp.status_code < 400:

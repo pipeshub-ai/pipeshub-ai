@@ -781,6 +781,32 @@ class TestFetchMultipleRecordsImpl:
         assert mock_upgrade.call_args[0][0]["id"] == "r1"
 
     @pytest.mark.asyncio
+    async def test_an_unindexed_record_whose_typed_record_cannot_load_gives_its_page_not_a_folder_link(self) -> None:
+        """The bare-document header of a not-indexed OneDrive file answers the record's page: its stored link spells
+        the folders above it, which the reader may not open."""
+        from app.config.constants.arangodb import ProgressStatus
+        from app.utils.fetch_full_record import _fetch_multiple_records_impl
+
+        graph_provider = AsyncMock()
+        _r1_owned(graph_provider)
+        graph_provider.get_document = AsyncMock(return_value={
+            "indexingStatus": ProgressStatus.NOT_STARTED.value, "recordName": "a.docx", "recordType": "FILE",
+            "connectorName": "ONEDRIVE", "webUrl": "https://contoso-my.sharepoint.com/Secret%20Folder/a.docx",
+        })
+        graph_provider.get_record_by_id = AsyncMock(return_value=None)
+        blob = MagicMock()
+        blob.config_service.get_config = AsyncMock(return_value={})
+
+        with patch("app.utils.fetch_full_record.BlobStorage", return_value=blob):
+            result = await _fetch_multiple_records_impl(
+                ["r1"], {}, graph_provider=graph_provider, org_id="org-1", user_id="u1",
+            )
+
+        context = result["not_indexed_records"]["r1"]["context"]
+        assert "Web URL: /record/r1" in context
+        assert "Secret" not in context and "sharepoint.com" not in context
+
+    @pytest.mark.asyncio
     async def test_partial_found(self):
         from app.utils.fetch_full_record import _fetch_multiple_records_impl
 

@@ -31,7 +31,7 @@ Audited at `959c3bda72`. Decision rows: [ARCHITECTURE.md](../ARCHITECTURE.md) §
 
 ## Owner amendments
 
-None. Collaborator turns are behind the Labs flag `ENABLE_COLLABORATOR_TURNS` (default off); approvals follow the approvals rule (toolset writes run, deletes and sends ask).
+None. Collaborator turns come with the Labs flag "Agent harness" (`ENABLE_AGENT_HARNESS`, default off; [FLAGS.md](../FLAGS.md) CTL-5); their own flag, `ENABLE_COLLABORATOR_TURNS`, is retired. Approvals follow the approvals rule (toolset writes run, deletes and sends ask).
 
 ## Status
 
