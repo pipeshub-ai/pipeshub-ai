@@ -1,4 +1,4 @@
-"""An org's erasure removes its memory points and its projection watermarks (QA-V13-9), under any records strategy."""
+"""An org's erasure removes its memory points and its projection watermarks, under any records strategy."""
 from __future__ import annotations
 
 import logging

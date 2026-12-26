@@ -563,6 +563,7 @@ async def parse_file(
     refresh_paid_outputs: Annotated[bool, Form(description="Bypass the stored model outputs for this run")] = False,  # noqa: FBT002
     record_budget_s: Annotated[float | None, Form(description="The caller's processing budget for the record, seconds")] = None,
     refresh_token: Annotated[str | None, Form(description="Names the refresh this request belongs to, so a retry reuses")] = None,
+    record_id: Annotated[str | None, Form(description="The record being parsed, for log lines; optional")] = None,
     request_key: Annotated[str | None, Form(description="Names the request so its retries keep their place in line")] = None,
     orphan_guard: Annotated[bool, Form(description="The caller sent the delete markers its run started under")] = False,  # noqa: FBT002
     record_marker: Annotated[str, Form(description="The record's delete marker as the run saw it at its start")] = "",
@@ -583,8 +584,8 @@ async def parse_file(
             _parse_file(
                 request, file, claims, record_name, mime_type, extension, org_id,
                 provider, skip_table_enrichment, file_path, refresh_paid_outputs, record_budget_s, refresh_token,
-                OrphanFields(orphan_guard, record_marker[:64], org_marker[:64], stop_disabled),
-                request_key,
+                record_id=record_id, orphan_fields=OrphanFields(orphan_guard, record_marker[:64], org_marker[:64], stop_disabled),
+                request_key=request_key,
             )
         )
     finally:
@@ -627,6 +628,7 @@ async def _parse_file(
     refresh_paid_outputs: Annotated[bool, Form(description="Bypass the stored model outputs for this run")] = False,  # noqa: FBT002
     record_budget_s: Annotated[float | None, Form(description="The caller's processing budget for the record, seconds")] = None,
     refresh_token: Annotated[str | None, Form(description="Names the refresh this request belongs to, so a retry reuses")] = None,
+    record_id: Annotated[str | None, Form(description="The record being parsed, for log lines; optional")] = None,
     orphan_fields: OrphanFields | None = None,
     request_key: str | None = None,
 ) -> JSONResponse:
@@ -680,6 +682,8 @@ async def _parse_file(
         config["skip_table_enrichment"] = True
     if file_path:
         config["file_path"] = file_path
+    if record_id:
+        config["record_id"] = record_id[:128]
 
     if provider_enum is None:
         return JSONResponse(
@@ -1031,7 +1035,7 @@ async def _parse_file(
                 },
             )
         except LLMUnavailableError as exc:
-            # The model provider could not serve a call (VLM OCR): not a fault of the parsing service. As a 500 the client
+            # The model provider could not serve a call (VLM OCR, a table): not a fault of the parsing service. As a 500 the client
             # re-sent the whole parse and charged its breaker for it; a 424 is neither, and the indexer retries the record.
             logger.warning(
                 "Parse deferred: provider=%s, the model provider could not serve (%s)",
@@ -1045,10 +1049,12 @@ async def _parse_file(
                         "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
                         "message": "The model provider could not serve; retry later",
                         # ``sent`` as the extraction service's 424 carries it: a refusal before any request left (an open
-                        # circuit) is waited for by the indexer without counting a delivery, as in process.
+                        # circuit), and a throttle that named a wait (``rate_limited``), are waited for by the indexer
+                        # without counting a delivery, as in process.
                         "details": {
                             "requestId": message_id, "error_type": type(exc).__name__,
                             "sent": exc.sent, "retry_after": exc.retry_after,
+                            "rate_limited": getattr(exc, "rate_limited", False) is True,
                         },
                     },
                 },

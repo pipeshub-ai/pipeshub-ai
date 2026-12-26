@@ -190,3 +190,12 @@ describe('provider wraps keep the vendor status and code', () => {
     }
   })
 })
+
+describe('vendor failure from the Google SDK', () => {
+  it('keeps the HTTP status it puts in `code`', () => {
+    const error = Object.assign(new Error('denied for bucket x'), { code: 403, status: 403 })
+
+    expect(vendorFailure(error)).to.deep.equal({ originalError: 'denied for bucket x', statusCode: 403, code: 'Error' })
+    expect(storageCause(error)).to.deep.equal({ status: 403, code: 'Error' })
+  })
+})

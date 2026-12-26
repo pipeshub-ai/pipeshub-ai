@@ -21,6 +21,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 from tests.support.skill_stores import skill_store
 
@@ -48,8 +49,14 @@ async def provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
         yield p
 
 
-async def test_an_approved_skill_is_stored_with_its_stamp_then_updated_and_deleted(provider) -> None:
+@pytest.fixture
+async def org(provider) -> AsyncIterator[str]:
     org = f"it-appr-{uuid.uuid4().hex[:10]}"
+    async with org_document(provider, org):
+        yield org
+
+
+async def test_an_approved_skill_is_stored_with_its_stamp_then_updated_and_deleted(provider, org: str) -> None:
     store = skill_store(provider, org, "learner-1", visibility_scope="learner-1")
 
     await store.create_skill("approved-one", _md("v1"), approved_by="reviewer-1")
