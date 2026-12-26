@@ -13,6 +13,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator, Callable
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import AsyncMock
 
@@ -7135,8 +7136,39 @@ async def test_one_holders_not_found_speaks_for_that_holder_alone(ws: Workspace,
 
     record = ws.records.records["g1"]
     assert record.id not in unlinked
-    assert ws.grants("g1") == ({g for g in before if g[0] != BOB} if other == "opens" else before)
+    assert ws.grants("g1") == {g for g in before if g[0] != BOB}, "whatever Drive says of anyone else"
     assert (record.id in ws.records.settled_records) is (limited and other == "opens")
+
+
+async def test_a_holder_who_cannot_open_a_file_loses_it_while_a_groups_people_are_unknown(ws: Workspace) -> None:
+    _file_shared_with_sales(ws, [TEN[0]])
+    record = await _stored_with_only(ws, BOB)
+    ws.connector._synced_group_members = AsyncMock(return_value=None)
+    ws.connector._group_people = {SALES: None}
+    ws.http.fail("GET", "/drive/v3/files/g1", 404, "notFound")
+
+    assert await ws.connector._still_open_by_asking(record) is None, "the file stays, not confirmed"
+
+    assert ws.grants("g1") == {(SALES, "GROUP", "READ")}
+
+
+async def test_a_settled_file_is_kept_unasked_without_a_licence_and_settled_with_one(ws: Workspace) -> None:
+    await _audience_file_settled(ws)
+    before, record = ws.grants("g1"), ws.records.records["g1"]
+    ws.http.fail("GET", "/drive/v3/files/g1", 404, "notFound", when=lambda r: r.identity == BOB)
+    licensed = ws.records.skips_permission_writes
+    ws.records.skips_permission_writes = AsyncMock(return_value=True)
+    ws.records.settled_records.clear()
+    ws.http.requests.clear()
+    for _ in range(2):
+        unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+        assert "g1" in ws.records.records and record.id not in unlinked
+        assert ws.grants("g1") == before and record.id not in ws.records.settled_records
+    assert not [r for r in ws.http.requests if r.path == "/drive/v3/files/g1"]
+
+    ws.records.skips_permission_writes = licensed
+    await _runner_full_sync(ws, delete_sync_points=True)
+    assert ws.grants("g1") == {g for g in before if g[0] != BOB} and record.id in ws.records.settled_records
 
 
 @pytest.mark.parametrize("listed", [True, False])
@@ -7151,7 +7183,7 @@ async def test_only_an_owners_listing_read_to_its_end_answers_for_their_file(ws:
 
 @pytest.mark.parametrize(("status", "reason"), [(429, "rateLimitExceeded"), (403, "userRateLimitExceeded")])
 async def test_a_rate_limit_ends_the_asking_for_the_run(ws: Workspace, status: int, reason: str) -> None:
-    """The files left are neither asked about nor removed, the sync goes on, and the next full sync asks again."""
+    """The files left are neither asked about nor removed, the sync goes on, and a later full sync asks about them."""
     _audience_file_bob_loses(ws)
     many = [f"g{i}" for i in range(2, 30)]
     for name in many:
@@ -7180,6 +7212,63 @@ async def test_a_rate_limit_ends_the_asking_for_the_run(ws: Workspace, status: i
     await _runner_full_sync(ws, delete_sync_points=True)
     assert "g2" not in ws.records.records and set(before) - {"g2"} <= set(ws.records.records)
     assert ws.records.records["g3"].id in ws.records.settled_records
+
+
+@pytest.mark.parametrize("page_size", [3, 500])
+async def test_each_full_sync_starts_asking_at_another_file(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch, page_size: int
+) -> None:
+    """With three files answered before the rate limit, all eight are asked over a few syncs, not the same three."""
+    from app.connectors.sources.google.drive.team import connector as connector_module
+
+    monkeypatch.setattr(connector_module.drive_full_sync_reconciler, "RECONCILE_PAGE_SIZE", page_size)
+    _audience_file_bob_loses(ws)
+    files = [f"g{i}" for i in range(1, 9)]
+    for name in files[1:]:
+        ws.world.add_item(name, f"{name}.txt", parent="sd-3", perms=[{"type": "user", "role": "writer", "emailAddress": BOB}, discoverable("anyone")])
+        ws.world.files[name].perm_access = "all"
+    await ws.sync()
+    for name in files:
+        ws.world.unshare(name, BOB)
+    await ws.sync()
+    await _limited_full_sync_drops_the_audience(ws)
+    ids = {ws.records.records[name].id for name in files}
+    ws.records.settled_records.clear()
+
+    answered: set[str] = set()
+
+    def past_the_quota(request: Any) -> bool:  # noqa: ANN401
+        if len(answered) < 3:
+            answered.add(request.path)
+        return request.path not in answered
+
+    ws.http.fail("GET", r"/drive/v3/files/g\d+", 429, "rateLimitExceeded", when=past_the_quota)
+    for start in (sorted(ids)[1], sorted(ids)[4], sorted(ids)[7]):
+        monkeypatch.setattr(connector_module, "_random_record_id", lambda start=start: start, raising=False)
+        answered.clear()
+        unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+        assert len(answered) == 3 and not unlinked & ids
+    assert ids <= ws.records.settled_records
+
+
+@pytest.mark.parametrize("start", ["", "0", "r3", "r4", "zzzz"])
+@pytest.mark.parametrize("page_size", [1, 2, 7, 8])
+async def test_every_stored_record_is_paged_once_wherever_a_run_starts(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch, start: str, page_size: int
+) -> None:
+    from app.connectors.sources.google.drive.team import connector as connector_module
+
+    monkeypatch.setattr(connector_module.drive_full_sync_reconciler, "RECONCILE_PAGE_SIZE", page_size)
+    monkeypatch.setattr(connector_module, "_random_record_id", lambda: start)
+    stored = [SimpleNamespace(id=f"r{i}") for i in range(7)]
+
+    async def page(*_: object, limit: int, after_key: str | None, **__: object) -> list[Any]:
+        return [r for r in stored if not after_key or r.id > after_key][:limit]
+
+    connector = await ws.connector_()
+    connector.data_entities_processor.get_records_by_status = page
+    seen = [r.id async for p in connector._stored_pages_from_anywhere() for r in p]
+    assert sorted(seen) == [r.id for r in stored]
 
 
 async def test_a_run_whose_listing_stopped_removes_and_unlinks_nothing(ws: Workspace) -> None:

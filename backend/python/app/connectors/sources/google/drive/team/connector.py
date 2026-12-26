@@ -318,6 +318,11 @@ class _SyncWithdrawals:
 _withdrawals: ContextVar[_SyncWithdrawals | None] = ContextVar("drive_sync_withdrawals", default=None)
 
 
+def _random_record_id() -> str:
+    """Where a full sync starts asking about the stored files: record ids are random UUIDs."""
+    return str(uuid.uuid4())
+
+
 def _record_withdrawal(file_id: str | None, outcome: "_Withdrawal | None", *, folder: bool = False) -> None:
     """Record what a deletion or removal of the item did, for the flush of this user's sync."""
     w = _withdrawals.get()
@@ -3226,16 +3231,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
         While a licence access limit is on, the people each is granted to are asked too: no listing will ever read its
         sharing again, so nothing else could confirm its grants and the limit would stay for good."""
-        page_size = drive_full_sync_reconciler.RECONCILE_PAGE_SIZE
         processor = self.data_entities_processor
         ask = await self._settles_stored_grants()
-        kept, after_key = 0, None
-        while True:
-            page = await self.data_entities_processor.get_records_by_status(
-                self.connector_id, None, limit=page_size, is_placeholder=False, after_key=after_key
-            )
-            if not isinstance(page, list):
-                raise TypeError("the stored record listing was not readable")
+        kept = 0
+        async for page in self._stored_pages_from_anywhere():
             batch: list[str] = []
             read: list[str] = []
             for record in page:
@@ -3254,9 +3253,31 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             processor.note_kept_records(self.connector_id, read, access_read=True)
             processor.note_records_grants_read(self.connector_id, read)
             kept += len(batch) + len(read)
-            if len(page) < page_size or not getattr(page[-1], "id", None):
-                return kept
-            after_key = page[-1].id
+        return kept
+
+    async def _stored_pages_from_anywhere(self) -> AsyncGenerator[list[Record], None]:
+        """The stored records in id order, a page at a time, from a random id to the end and then from the start round
+        to it. A rate limit ends a run's asking (`_still_open_by_asking`): started at the same end every time, the
+        same files would be asked each run and the rest never."""
+        page_size = drive_full_sync_reconciler.RECONCILE_PAGE_SIZE
+        first: str | None = None
+        for after_key in (_random_record_id(), None):
+            rounding = after_key is None
+            while True:
+                page = await self.data_entities_processor.get_records_by_status(
+                    self.connector_id, None, limit=page_size, is_placeholder=False, after_key=after_key
+                )
+                if not isinstance(page, list):
+                    raise TypeError("the stored record listing was not readable")
+                ids = [record.id for record in page]
+                if rounding and first in ids:
+                    yield page[:ids.index(first)]
+                    return
+                first = first or next(iter(ids), None)
+                yield page
+                if len(page) < page_size or not ids[-1]:
+                    break
+                after_key = ids[-1]
 
     async def _unseen_grants_confirmed(self, record: Record) -> bool:
         """Settle this unseen file's stored grants with Drive (`_settle_stored_grants`), and say whether that was done:
@@ -3276,14 +3297,19 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         Settling a file an audience opened (`_settle_stored_grants`) leaves it such grants, and no listing names it.
 
         No when a listing this run read to its end is the answer: its shared drive's, or its owner's own. No either in
-        a run with a part unread, which removes nothing, for a file the sync filters leave out, and where no access is
-        copied from Google."""
+        a run with a part unread, which removes nothing, and for a file the sync filters leave out.
+
+        Without a licence key nobody is asked (`_still_open_by_asking`), so such a file is kept as stored: the
+        connector is then limited to its creator (`skips_permission_writes`).
+
+        shortcut: any member's listing answers for their shared drive, though a member who cannot see a limited folder
+        does not list what is in it; note who listed the drive if such a file is ever missed."""
         if not self._sync_ledger.unlink_safe or record.external_record_id in self._sync_ledger.failed_ids:
             return False
         if not self._record_passes_sync_filters(record):
             return False
         drive_id = record.external_record_group_id
-        if drive_id in self._listed_to_end or await self._copies_no_source_access():
+        if drive_id in self._listed_to_end:
             return False
         persons, groups = await self.data_entities_processor.get_roles_on_record(record.id)
         if not (persons or groups):
@@ -3297,11 +3323,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """Settle an unseen file's stored grants with everyone they name or reach, and say whether someone opens it:
         False only when all who could be asked said it is not there or in the trash. None when that is not known; the
         grants then stay as stored. Asked once a run, for the unlink and the stale-record cleanup alike. A rate limit
-        ends the asking for the run: the files left are not known either, and the next full sync asks about them.
+        ends the asking for the run: the files left are not known either, and a later full sync, which starts at
+        another file, asks about them. Nor is any known without a licence key: nobody is asked.
 
         A full sync that keeps such a file takes the grants of those who no longer open it, as no listing would."""
         if record.id not in self._asked_files:
-            if self._asking_ended:
+            if self._asking_ended or await self._copies_no_source_access():
                 return None
             try:
                 self._asked_files[record.id] = await self._settle_stored_grants(record)

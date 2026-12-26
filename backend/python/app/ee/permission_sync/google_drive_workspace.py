@@ -1391,8 +1391,10 @@ class GoogleDriveWorkspacePermissionsMixin:
         asked and opens the item. Otherwise it goes, and each of its people who opens the item gets a read grant of
         their own. A person's own grant stays, with its role, only when they open the item. Someone who cannot be asked
         (outside the synced users, or refused by Google) confirms nothing. ``reader`` just read the
-        item. A check that fails for another reason raises before anything is changed, so the item is checked again. So
-        does an item nobody opens while someone was refused or a group's people are unknown: that is no "it is gone".
+        item. A check that fails for another reason raises, so the item is checked again. So does an item nobody opens
+        while someone was refused or a group's people are unknown: that is no "it is gone". Before it raises, only the
+        own grants of the people Drive clearly said cannot open it go: their answer needs nobody else's. Everything
+        else stays as stored, groups included.
 
         shortcut: one files.get per person and item, HOLDER_CHECKS at a time, and a client kept per person for the run;
         batch them per person if a large group on many such items makes this full sync too slow."""
@@ -1430,18 +1432,34 @@ class GoogleDriveWorkspacePermissionsMixin:
                 raise
 
         states: dict[str, str] = {}
+
+        async def drop_not_found() -> None:
+            for holder in holders:
+                if states.get((holder.email or "").lower()) == "not_found":
+                    await processor.delete_permission_from_record(
+                        record_id=record.id, user_email=holder.email, connector_id=record.connector_id
+                    )
+
         for start in range(0, len(ask), HOLDER_CHECKS):
             batch = ask[start:start + HOLDER_CHECKS]
-            states.update(zip(batch, await asyncio.gather(*(state_of(e) for e in batch)), strict=True))
+            answers = await asyncio.gather(*(state_of(e) for e in batch), return_exceptions=True)
+            states.update((e, a) for e, a in zip(batch, answers, strict=True) if isinstance(a, str))
+            if failure := next((a for a in answers if isinstance(a, BaseException)), None):
+                await drop_not_found()
+                raise failure
         opened |= {e for e, state in states.items() if state in ("open", "trashed")}
         if not opened and not reader:
             unknown = [
                 g for g, members in people.items()
                 if members is None or (_is_audience_group(g) and g not in self._audience_members)
             ]
-            if unknown or "refused" in states.values():
-                raise _RemovalUndecided(f"Nobody asked said whether {record.record_name} is still there")
-            self._raise_if_cut_listing_left_out(record, everyone, None)
+            try:
+                if unknown or "refused" in states.values():
+                    raise _RemovalUndecided(f"Nobody asked said whether {record.record_name} is still there")
+                self._raise_if_cut_listing_left_out(record, everyone, None)
+            except _RemovalUndecided:
+                await drop_not_found()
+                raise
 
         kept_groups = {g for g, members in people.items() if members and members <= opened}
         through_groups = set().union(*(people[g] for g in kept_groups))
