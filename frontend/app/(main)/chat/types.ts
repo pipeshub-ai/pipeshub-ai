@@ -2479,6 +2479,8 @@ export interface ChatSlot {
   queue?: QueuedSend[];
   /** Text to give back to the composer (an edited queued question, a refused send); the composer takes it and clears it. */
   composerRestore?: string | null;
+  /** The texts `composerRestore` was joined from, oldest first, so that each is compared with the box on its own. */
+  composerRestoreTexts?: string[];
   /** The composer holds text: a queued question is edited only into an empty box. */
   composerHasText?: boolean;
 }

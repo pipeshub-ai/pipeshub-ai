@@ -1808,21 +1808,21 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       }
     });
 
-    it('has each question once that came back during an edit and after the chat was left', () => {
+    it.each([['none', ''], ['the first', 'First\n']])('has each question once that came back during an edit and after the chat was left, with %s in the draft already', (_label, saved) => {
       const key = 'pipeshub-chat-draft:u1:-:conv-1';
       window.localStorage.clear();
       allowChatDraftWrites();
       useAuthStore.setState({ user: { id: 'u1' } });
       try {
         const slotId = openActiveConversation();
-        saveDraft(key, 'Typed before');
+        saveDraft(key, `${saved}Typed before`);
         renderInput({ persistDraft: true });
         act(() => {
           useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
         });
         act(() => giveBackText(slotId, 'First'));
-        act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
         act(() => giveBackText(slotId, 'Second'));
+        act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
         act(() => giveBackText(slotId, 'Third'));
         expect(loadDraft(key)).toBe('Third\nSecond\nFirst\nTyped before');
         act(() => useChatStore.setState({ activeSlotId: slotId }));

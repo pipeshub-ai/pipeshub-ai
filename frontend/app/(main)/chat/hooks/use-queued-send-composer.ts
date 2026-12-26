@@ -1,8 +1,7 @@
 import { useEffect, type Dispatch, type SetStateAction } from 'react';
 import { chatExtension } from '@/config';
 import { useChatStore } from '@/app/(main)/chat/store';
-import { withGivenBack } from '../utils/composer-draft';
-import { showsBox } from '../utils/queued-send';
+import { showsBox, withTextsForBox } from '../utils/queued-send';
 
 /**
  * Ties the composer's box to the slot: a text given back (an edited queued question, a refused send) goes into the box,
@@ -40,7 +39,8 @@ function useRestoredText(
   useEffect(() => {
     if (!slotId || restore === null || paused) return;
     // On the box as it is by then: a draft restored in the same commit (`useComposerDraft`) counts.
-    if (restore) setText((current) => withGivenBack(restore, current));
-    useChatStore.getState().updateSlot(slotId, { composerRestore: null });
+    const slot = useChatStore.getState().slots[slotId];
+    if (restore) setText((current) => withTextsForBox(slot, current));
+    useChatStore.getState().updateSlot(slotId, { composerRestore: null, composerRestoreTexts: undefined });
   }, [slotId, restore, setText, paused]);
 }
