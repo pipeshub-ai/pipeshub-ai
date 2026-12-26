@@ -186,10 +186,13 @@ async function postRefresh(
 ): Promise<AccessTokenAnswer> {
   // In the desktop app's local mode the server's port is new at each launch: wait for this launch's, so the refresh token
   // never goes to a port an earlier launch used.
-  const changes = sessionChanges;
-  await whenApiBaseUrlReady();
-  // Signed out, or signed in again, during that wait: these credentials are not for the server that is current now.
-  if (changes !== sessionChanges) return { outcome: 'unreachable' };
+  const ready = whenApiBaseUrlReady();
+  if (ready) {
+    const changes = sessionChanges;
+    await ready;
+    // Signed out, or signed in again, during that wait: these credentials are not for the server that is current now.
+    if (changes !== sessionChanges) return { outcome: 'unreachable' };
+  }
   const generation = ++refreshGeneration;
   // One attempt may not hang the refresh: no answer within the limit counts as no answer.
   const controller = new AbortController();

@@ -172,7 +172,7 @@ test.describe('First run', () => {
     const storageResponse = await storageSaved;
     expect(storageResponse.status(), `saving storage failed: ${await storageResponse.text()}`).toBe(200);
 
-    await page.getByRole('button', { name: /^Enter Pipeshub/ }).click();
+    await page.getByRole('button', { name: /^Enter PipesHub/ }).click();
 
     // ── Home, signed in ────────────────────────────────────────────────────
     await page.waitForURL('**/chat/**', { timeout: 30_000 });

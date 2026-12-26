@@ -17,6 +17,8 @@ on:
       - 'frontend/playwright.electron.config.ts'
       - 'frontend/scripts/electron/**'
       - '.github/workflows/electron-desktop-local.yml'
+  schedule:
+    - cron: '20 6 * * *'
   workflow_dispatch:
     inputs:
       native_bundle_url_linux_x64:

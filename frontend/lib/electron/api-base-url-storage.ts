@@ -100,9 +100,9 @@ export function markServerMode(): void {
   settle();
 }
 
-/** Resolves once the base URL points at a server of this launch: at once outside Electron or in server mode. */
-export function whenApiBaseUrlReady(): Promise<void> {
-  if (!isElectron() || mode.kind === 'server' || (mode.kind === 'local' && mode.url)) return Promise.resolve();
+/** Null when requests can be sent now (always outside Electron and in server mode), else resolves once the base URL points at a server of this launch. */
+export function whenApiBaseUrlReady(): Promise<void> | null {
+  if (!isElectron() || mode.kind === 'server' || (mode.kind === 'local' && mode.url)) return null;
   return new Promise((resolve) => waiters.push(resolve));
 }
 
