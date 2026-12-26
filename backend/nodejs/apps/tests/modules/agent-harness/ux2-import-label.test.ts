@@ -44,6 +44,21 @@ describe('the label of imported history (UX2 VC-5)', () => {
     expect(messageProvenance({ messageType: 'system', content: 's' } as IMessage)).to.equal(null);
   });
 
+  it("an answer whose steps used what its label does not name is unknown; so is a copy, unless its list was counted with them", () => {
+    const step = (toolName: string) => ({ type: 'tool_call', toolCallId: 'c', toolName, status: 'completed' });
+    const answer = (over: object) =>
+      messageProvenance({ messageType: 'bot_response', content: 'a', label: PRIVATE, ...over } as unknown as IMessage);
+    const list = (over: object = {}) => ({ sourcesRead: { recordIds: ['r'], complete: true, callsCounted: true, ...over } });
+    expect(answer({ parts: [step('jira__search_issues')] })).to.equal(null);
+    expect(answer({ parts: [step('knowledgegraph__search')] })).to.deep.equal(PRIVATE);
+    for (const copy of [{ copied: true }, { foreignTurn: true }]) {
+      expect(answer({ ...copy }), 'no list').to.equal(null);
+      expect(answer({ ...copy, ...list({ callsCounted: undefined }) }), 'not counted').to.equal(null);
+      expect(answer({ ...copy, ...list({ complete: false }) }), 'not whole').to.equal(null);
+      expect(answer({ ...copy, ...list() })).to.deep.equal(PRIVATE);
+    }
+  });
+
   it('the import joins what the model will read of it; a message it reads nothing of adds nothing', () => {
     const durable = [message(1, 'user_query', PUBLIC), message(2, 'bot_response', PRIVATE)];
     expect(importLabel(durable, 0)).to.deep.equal(PRIVATE);

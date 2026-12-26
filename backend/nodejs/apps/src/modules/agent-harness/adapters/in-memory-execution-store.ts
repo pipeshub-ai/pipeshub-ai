@@ -1801,8 +1801,32 @@ export class InMemoryExecutionStore
     orgId: string,
     sessionId: string,
     actorId: string,
-    limit = MAX_VISIBLE_RUNS,
   ): Promise<LabelledTurn[]> {
+    return this.othersLabelled(orgId, sessionId, actorId)
+      .slice(0, MAX_VISIBLE_RUNS)
+      .map((run) => ({
+        id: run.runId,
+        label: copy(this.labels.get(scope(orgId, run.runId)) ?? null),
+      }));
+  }
+
+  async labelledRunIds(
+    orgId: string,
+    sessionId: string,
+    actorId: string,
+    limit: number,
+  ): Promise<string[]> {
+    return this.othersLabelled(orgId, sessionId, actorId)
+      .slice(0, limit)
+      .map((run) => run.runId);
+  }
+
+  /** What `labelledTurns` lists, newest first. */
+  private othersLabelled(
+    orgId: string,
+    sessionId: string,
+    actorId: string,
+  ): HarnessRun[] {
     return this.rootRuns(orgId, sessionId)
       .filter(
         (run) =>
@@ -1811,12 +1835,7 @@ export class InMemoryExecutionStore
           !pinsHistory(run) &&
           this.labels.get(scope(orgId, run.runId))?.complete === true,
       )
-      .reverse()
-      .slice(0, limit)
-      .map((run) => ({
-        id: run.runId,
-        label: copy(this.labels.get(scope(orgId, run.runId)) ?? null),
-      }));
+      .reverse();
   }
 
   async storeFollowups(

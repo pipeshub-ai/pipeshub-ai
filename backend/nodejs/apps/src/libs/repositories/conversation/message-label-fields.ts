@@ -46,3 +46,6 @@ export type MessageLabelFieldsCoverTheRow = Holds<
     ? true
     : false
 >;
+
+/** What the rule on an answer's own steps reads of a step (`turnLabelMayLack`), beside its sub-steps. */
+export const STEP_KEYS = ['type', 'toolName', 'status', 'dryRun'] as const;

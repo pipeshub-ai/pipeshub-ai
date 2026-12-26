@@ -18,6 +18,7 @@ import {
   type NewMessage,
 } from '../../../src/libs/repositories/conversation';
 import { PgHarnessSessionForkStore } from '../../../src/libs/repositories/agent-harness/session-forks/pg';
+import { PgHarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/pg';
 import { PgAbandonedForks } from '../../../src/libs/repositories/agent-harness/abandoned-forks/pg';
 import type { AbandonedFork } from '../../../src/modules/agent-harness/ports/session-forks';
 import {
@@ -196,6 +197,10 @@ for (const bin of pgBins()) {
               if (last >= 0) await repo().transferOwners(orgId, [session._id], owners[last]!.from, owners[last + 1]?.from ?? ownerId);
               return session._id;
             }),
+          history: (orgId, sessionId) =>
+            inOrg(orgId, async () =>
+              (await inPgDurableTransaction((tx) => new PgHarnessHistorySource().read({ orgId, sessionId }, tx))).messages,
+            ),
           memoryOff: async (sessionId) => {
             const orgId = await orgOf(sessionId);
             if (orgId === null) return false;

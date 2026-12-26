@@ -1208,29 +1208,32 @@ export class PgRunAdmissionStore
     orgId: string,
     sessionId: string,
     actorId: string,
-    limit = MAX_VISIBLE_RUNS,
   ): Promise<LabelledTurn[]> {
     return inOrgRead(orgId, async (k) => {
       const runs = await runDocs(
         k,
-        `/* pipeshub:harness.runs_labelled_turns */ SELECT jsonb_build_object('runId', doc->'runId', 'label', doc->'label') AS doc FROM harness.runs
-          WHERE org_id = $1 AND session_id = $2 AND parent_run_id IS NULL AND actor_id <> $3
-            AND doc->'label'->'complete' = 'true'::jsonb
-            AND NOT COALESCE(doc->'requires'->'features' @> $5::jsonb, false)
-          ORDER BY created_at DESC, admission_order DESC LIMIT $4`,
-        // A pinned run's label counts its own work only, never the turns its host pinned: never passed whole.
-        [
-          orgId,
-          sessionId,
-          actorId,
-          limit,
-          JSON.stringify([PINNED_HISTORY_FEATURE]),
-        ],
+        `/* pipeshub:harness.runs_labelled_turns */ SELECT doc ${OTHERS_LABELLED}`,
+        othersLabelled(orgId, sessionId, actorId, MAX_VISIBLE_RUNS),
       );
       return runs.map((run) => ({
         id: run['runId'] as string,
         label: parseTurnLabel(run['label']),
       }));
+    });
+  }
+
+  async labelledRunIds(
+    orgId: string,
+    sessionId: string,
+    actorId: string,
+    limit: number,
+  ): Promise<string[]> {
+    return inOrgRead(orgId, async (k) => {
+      const { rows } = await k.query<{ run_id: string }>(
+        `/* pipeshub:harness.runs_labelled_ids */ SELECT run_id ${OTHERS_LABELLED}`,
+        othersLabelled(orgId, sessionId, actorId, limit),
+      );
+      return rows.map((row) => row.run_id);
     });
   }
 
@@ -1271,6 +1274,29 @@ export class PgRunAdmissionStore
     };
   }
 }
+
+/**
+ * What `labelledTurns` lists, newest first. A pinned run's label counts its own work only, never the turns its host
+ * pinned: never passed whole.
+ */
+const OTHERS_LABELLED = `FROM harness.runs
+  WHERE org_id = $1 AND session_id = $2 AND parent_run_id IS NULL AND actor_id <> $3
+    AND doc->'label'->'complete' = 'true'::jsonb
+    AND NOT COALESCE(doc->'requires'->'features' @> $5::jsonb, false)
+  ORDER BY created_at DESC, admission_order DESC LIMIT $4`;
+
+const othersLabelled = (
+  orgId: string,
+  sessionId: string,
+  actorId: string,
+  limit: number,
+): unknown[] => [
+  orgId,
+  sessionId,
+  actorId,
+  limit,
+  JSON.stringify([PINNED_HISTORY_FEATURE]),
+];
 
 /** `withFeatureExpr(...steeringFeatures(input))`: what the run needs once it folds queued input. */
 function withSteering(

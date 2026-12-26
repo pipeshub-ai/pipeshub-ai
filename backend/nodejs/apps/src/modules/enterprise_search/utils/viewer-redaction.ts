@@ -3552,6 +3552,10 @@ export const labelMayLack = (
   );
 };
 
+/** `labelMayLack` for the label of an answer's own run (`label`), which says nothing of an agent's own sign-in. */
+export const turnLabelMayLack = (row: object): boolean =>
+  labelMayLack(row, { tagset: 0, direct: { agents: [] } });
+
 /**
  * Whether an answer's run used something nothing names, by its steps: `sourcesRead` says so too where the build that
  * stored it counted them (`SourcesRead.callsCounted`). An answer that kept no steps, and whose copy lost them, is judged
