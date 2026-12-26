@@ -3777,7 +3777,13 @@ export class MongoConversationRepository implements ConversationRepository {
     );
     const result = await ChatSession.updateOne(
       { _id: id, orgId },
-      Object.keys($set).length > 0 ? { $set } : {},
+      {
+        ...(Object.keys($set).length > 0 && { $set }),
+        // Pinned to the harness, the chat is its turn's: no run that took it before is its last any more.
+        ...(patch.harnessVersion !== undefined && {
+          $unset: { activeRunId: 1 },
+        }),
+      },
       opts(tx),
     );
     return result.matchedCount === 1;

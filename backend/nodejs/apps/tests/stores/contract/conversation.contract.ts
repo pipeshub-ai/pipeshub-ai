@@ -3461,6 +3461,16 @@ export function describeConversationContract(fx: ConversationFixture): void {
           expect((await w.edit(w.bob, 'crane question', { sinceRun: second }))!.content).to.equal('crane question');
         });
 
+        it('a harness turn that pins the chat takes it; another write of its fields leaves whose it was', async () => {
+          const w = await setup();
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          const run = (await repo.reserveRun(CHAT, w.chat._id, actor(w.org, w.bob), 0))!;
+          await repo.setHarnessFields(w.chat._id, w.org, { lastActivityAt: Date.now() });
+          expect((await w.edit(w.bob, 'osprey question', { sinceRun: run.runId }))!.content).to.equal('osprey question');
+          await repo.setHarnessFields(w.chat._id, w.org, { harnessVersion: 'durable-v1', status: 'Inprogress', lastActivityAt: Date.now() });
+          expect(await w.edit(w.bob, 'heron question', { sinceRun: run.runId })).to.equal(null);
+        });
+
         it('its own writer edits it, or the chat was never handed over: it stays as it is but for its words', async () => {
           const never = await setup();
           await never.edit(never.ann, 'osprey question');

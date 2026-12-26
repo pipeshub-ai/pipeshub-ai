@@ -2908,13 +2908,15 @@ async function regenerateAnswersInternal(
         const { text, parts } =
           live.answer?.redactStopped?.(streamed.text, streamed.parts) ??
           streamed;
-        // A partial answer was shown for the edited question, so the question is saved with it.
+        // A partial answer was shown for the edited question, so the question is saved with it, or neither is: beside
+        // the old words it would answer a question, and use a file, that the chat does not show.
         if (text) {
           await live.saveEditedQuestion?.().catch((err: unknown) => {
             logger.error('Failed to save the edited question on disconnect', {
               requestId,
               error: err instanceof Error ? err.message : String(err),
             });
+            throw err;
           });
         }
         await savePartialConversation(existingConversation, text, null, {
@@ -3514,9 +3516,8 @@ async function regenerateAnswersInternal(
           asksNow,
         ),
       );
-      if (!editedRow) {
-        throw new InternalServerError('Failed to save the edited question');
-      }
+      // Another run took the chat since, or the question is gone: this run has nothing to write any more.
+      if (!editedRow) throw new LeaseLostError(sinceRun);
       // Only now: a failed save keeps the old card rows, as the question kept its old text.
       turnAnswered = true;
       if (editedTitle !== undefined) {
@@ -3868,11 +3869,7 @@ async function regenerateAnswersInternal(
                 asksNow,
               ),
             );
-            if (!answersRow) {
-              throw new InternalServerError(
-                'Failed to save the replacement answers',
-              );
-            }
+            if (!answersRow) throw new LeaseLostError(sinceRun);
           }
           const { conversation: responseConversation, savedCitations } =
             await handleRegenerationSuccess(

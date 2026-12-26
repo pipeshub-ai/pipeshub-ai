@@ -930,6 +930,8 @@ describe('es_controller editing the last question', () => {
       const after = rowsOf(run)
       for (const row of before.slice(0, 4)) expect(after, `${row} is still there`).to.include(row)
       expect(after.filter((row) => row.startsWith('tool_call'))).to.have.length(1)
+      // The answer was one to the edited question, and may use a file sent with it.
+      expect(after.join('\n')).to.not.contain('Two ')
     })
 
     it('keeps the whole card turn when the user leaves before any answer text', async () => {
@@ -1224,6 +1226,25 @@ describe('es_controller editing the last question', () => {
             expect(save.calledOnce).to.equal(true)
             expect(lastQuestion(run)).to.equal(taken ? changed : stored)
           })
+
+    for (const [what, options, stored] of [
+      ['question', { edit: 'What changed in v2?', files: [FILE_B] }, FIRST_QUESTION],
+      ["card's answers", { turn: 'card', answers: CARD_ANSWERS.replace('Pop', 'Jazz') }, CARD_ANSWERS],
+    ] as Array<[string, Parameters<typeof editFlow>[0], string]>)
+      for (const known of [true, false])
+        it(`writes neither the changed ${what} nor its answer once ${known ? 'another run took the chat' : 'no run is known'}, and says so`, async () => {
+          if (!known) sinon.stub(searchUtils, 'reserveRun').resolves(null)
+          const run = await start(options)
+          if (known) await ChatSession.updateOne({ _id: run.conversation()._id, orgId: ORG }, { $set: { activeRunId: 'run-2' } })
+          const [rows, status] = [rowsOf(run), run.conversation().status]
+          run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+          await end(run)
+
+          expect([lastQuestion(run), lastQuestionFiles(run)]).to.deep.equal([stored, []])
+          expect(rowsOf(run)).to.deep.equal(rows)
+          expect(run.conversation().status, 'the chat is as the other run has it').to.equal(status)
+          expect(run.res.eventsOf('RUN_ERROR')[0]?.data.message).to.equal('This answer was stopped. Ask again.')
+        })
 
     for (const turn of ['plain', 'card'] as const)
       it(`keeps the edited question with its answer when the saved answer of a ${turn} turn cannot be shown`, async () => {
