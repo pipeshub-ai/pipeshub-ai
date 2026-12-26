@@ -468,6 +468,20 @@ class TestRemovalsDropTheConnector:
         assert [c[0] for c in tx.mock_calls] == ["get_record_by_external_id"]
         notify.assert_not_called()
 
+    async def test_whether_a_record_inherits_is_not_answered_by_a_failed_read_when_told_to_raise(self, notify, events) -> None:
+        async def edges(*_: object, raise_on_error: bool = False) -> list:
+            if raise_on_error:
+                raise ConnectionError("the store did not answer")
+            return []  # what the stores answer for a failed read otherwise
+
+        tx = AsyncMock()
+        tx.get_edges_from_node = AsyncMock(side_effect=edges)
+        proc = _processor(tx, events)
+
+        assert await proc.inheritance_when_unreadable("records", "rec-1") is False
+        with pytest.raises(ConnectionError):
+            await proc.inheritance_when_unreadable("records", "rec-1", raise_on_error=True)
+
     async def test_record_that_inherits_nothing_has_nothing_to_stop(self, notify, events) -> None:
         tx = AsyncMock()
         tx.get_edges_from_node = AsyncMock(return_value=[])

@@ -1260,24 +1260,60 @@ class GoogleDriveWorkspacePermissionsMixin:
             or any(reached == drive_id for reached, _ in self._foreign_drives_reached)
         ):
             return
-        stored = await self.data_entities_processor.get_record_by_external_id(
-            connector_id=self.connector_id, external_record_id=record.external_record_id
-        )
-        if stored is None or stored.external_record_group_id != drive_id:
-            return
-        # Also what a second report of a proven item finds, so it asks Google nothing.
-        if not await self.data_entities_processor.inheritance_when_unreadable(CollectionNames.RECORDS.value, stored.id):
-            if not stored.parent_external_record_id:  # out of its place already: the cached lists may not be dropped yet
-                await self.data_entities_processor.forget_record_place(stored)
-            return
         try:
+            stored = await self._stored_in_its_place(record, drive_id)
+            if stored is None:  # also what a second report of a proven item finds, so it asks Google nothing
+                return
             contradicted = await self._opens_the_place_but_not_the_item(stored, user, sources, drive_id)
         except Exception as e:
             raise _RemovalUndecided(
-                f"Whether {stored.record_name} is still where it is stored is not known ({_failure_summary(e)})"
+                f"Whether {record.record_name} is still where it is stored is not known ({_failure_summary(e)})"
             ) from e
         if contradicted:
             await self.data_entities_processor.forget_record_place(stored)
+
+    async def _stored_in_its_place(self, record: Record, drive_id: str) -> Record | None:
+        """The record as stored in this drive while it inherits from where it is stored; None when it does not. A
+        failed read raises: read as "does not inherit", it would settle a place nobody checked."""
+        stored = await self.data_entities_processor.get_record_by_external_id(
+            connector_id=self.connector_id, external_record_id=record.external_record_id, raise_on_error=True
+        )
+        if stored is None or stored.external_record_group_id != drive_id:
+            return None
+        if await self.data_entities_processor.inheritance_when_unreadable(
+            CollectionNames.RECORDS.value, stored.id, raise_on_error=True
+        ):
+            return stored
+        if not stored.parent_external_record_id:  # out of its place already: the cached lists may not be dropped yet
+            await self.data_entities_processor._access_changed([self.connector_id])
+        return None
+
+    async def _place_is_settled_without_the_reporter(
+        self, record: Record, source: GoogleDriveDataSource | None, drive_id: str
+    ) -> bool:
+        """For a removal on the undecided list whose reporter is no longer synced, so cannot be asked about the place
+        any more: the item's folder as the member who opens it is shown it (``source``), or as a synced Manager is.
+        Where that is not the stored one, the item leaves its place. False when neither is shown a folder: the item
+        stays listed. A failed read raises."""
+        if await self._copies_no_source_access():
+            return True
+        stored = await self._stored_in_its_place(record, drive_id)
+        if stored is None:
+            return True
+        parents: list[str] | None = None
+        if source is not None:
+            seen = await source.files_get(
+                fileId=stored.external_record_id, supportsAllDrives=True, fields="driveId,parents"
+            )
+            parents = seen.get("parents")
+            if seen.get("driveId") != drive_id:
+                parents = [""]  # in another drive: no folder of this one
+        parents = parents or await self._ask_managers_for_parents(stored.external_record_id, drive_id)
+        if not parents:
+            return False
+        if (stored.parent_external_record_id or drive_id) not in parents:
+            await self.data_entities_processor.forget_record_place(stored)
+        return True
 
     async def _opens_the_place_but_not_the_item(
         self, stored: Record, user: AppUser, sources: dict[str, GoogleDriveDataSource], drive_id: str
@@ -1672,6 +1708,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                 misplaced, manager, source = await self._stored_root_items_not_at_the_root(drive_id, managers)
                 for record in misplaced:
                     await self.data_entities_processor.stop_inheriting_permissions(record.id, self.connector_id)
+                if misplaced:  # an earlier run may have stopped between such a write and its drop of the cached lists
+                    await self.data_entities_processor._access_changed([self.connector_id])
                 left = [r for r in misplaced if r.id > after.get(drive_id, "")]
                 batch = left[:budget]
                 budget -= len(batch)

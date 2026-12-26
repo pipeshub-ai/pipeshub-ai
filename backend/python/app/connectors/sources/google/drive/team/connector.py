@@ -3542,6 +3542,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     # The drive's feed reported it removed for this user, and their own check did not open it.
                     await self._drop_reporters_grant(record, user, sources, drive_id)
                     return _Settled.LOST
+                if user is None and ask_audience:
+                    opener = opened_by.get(record.external_record_id)
+                    source = next((s for email, s in sources.items() if email.lower() == opener), None)
+                    if not await self._place_is_settled_without_the_reporter(record, source, drive_id):
+                        return _Settled.UNDECIDED
                 return _Settled.KEPT
             if record.mime_type in FOLDER_MIME_TYPES:
                 kept = await remove_folder_confirming_contents(

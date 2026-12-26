@@ -403,7 +403,12 @@ class FakeEntitiesProcessor:
     def by_id(self, record_id: str) -> Record | None:
         return next((r for r in self.records.values() if r.id == record_id), None)
 
-    async def inheritance_when_unreadable(self, collection: str, stored_id: str | None) -> bool:
+    async def _access_changed(self, connector_ids: list[str], org_id: str | None = None) -> None:
+        """The fake caches no access lists."""
+
+    async def inheritance_when_unreadable(
+        self, collection: str, stored_id: str | None, *, raise_on_error: bool = False
+    ) -> bool:
         """Whether the stored record inherits. The fake keeps that as the flag it was saved with."""
         stored = self.by_id(stored_id) if stored_id else None
         return bool(stored is not None and stored.inherit_permissions)

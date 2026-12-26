@@ -6,6 +6,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
@@ -2399,6 +2400,7 @@ class TestForeignSharedDrive:
         dep.get_record_group_by_external_id = AsyncMock(return_value=MagicMock(id="group-1"))
         dep.get_records_by_status = AsyncMock(return_value=records)
         dep.stop_inheriting_permissions = AsyncMock()
+        dep._access_changed = AsyncMock()
         source = MagicMock(
             files_list=AsyncMock(side_effect=listed),
             files_get=AsyncMock(side_effect=get or (
@@ -2472,6 +2474,19 @@ class TestForeignSharedDrive:
         assert self._written(connector) == ["a"]
         assert json.loads(state[self.ROOT_MARKER]["drives"]) == ["own-drive"]
 
+    @pytest.mark.parametrize("ids", [["a", "b"], []], ids=["misplaced", "none"])
+    async def test_the_cached_lists_are_dropped_once_per_drive_with_misplaced_items(self, connector, ids) -> None:
+        """An earlier run may have stopped between a stored write and its drop; the write itself finds nothing then."""
+        self._root_check(connector, ids, listed=lambda **_: {"files": []})
+        order = MagicMock()
+        order.attach_mock(connector.data_entities_processor.stop_inheriting_permissions, "stop")
+        order.attach_mock(connector.data_entities_processor._access_changed, "drop")
+        order.attach_mock(connector._handle_record_updates, "write")
+
+        await connector._check_stored_root_items_once()
+
+        assert [c[0] for c in order.mock_calls] == (["stop", "stop", "drop", "write", "write"] if ids else [])
+
     async def test_the_next_manager_lists_the_root_when_the_first_cannot(self, connector) -> None:
         state, second = self._root_check(connector, ["a", "kept"], listed=lambda **_: {"files": [{"id": "kept"}]})
         first = MagicMock(files_list=AsyncMock(side_effect=self._google_says(500)), files_get=AsyncMock())
@@ -2514,7 +2529,8 @@ class TestForeignSharedDrive:
         dep = connector.data_entities_processor
         dep.get_record_by_external_id = AsyncMock(return_value=stored)
         inherits = {"rec-1"}
-        dep.inheritance_when_unreadable = AsyncMock(side_effect=lambda _c, record_id: record_id in inherits)
+        dep.inheritance_when_unreadable = AsyncMock(side_effect=lambda _c, record_id, **_: record_id in inherits)
+        dep._access_changed = AsyncMock()
 
         def forget(record: MagicMock) -> bool:
             record.parent_external_record_id = None
@@ -2546,9 +2562,10 @@ class TestForeignSharedDrive:
         connector._foreign_drives_reached = {("0APG", "bob@example.com")}
 
         # A second report asks Google nothing; it only has the cached access lists dropped again.
-        for reports in (1, 2):
+        for drops in ([], [call([connector.connector_id])]):
             await connector._drop_reporters_grant(stored, user, {user.email: source}, drive)
-            assert connector.data_entities_processor.forget_record_place.await_args_list == [call(stored)] * reports
+            assert connector.data_entities_processor.forget_record_place.await_args_list == [call(stored)]
+            assert connector.data_entities_processor._access_changed.await_args_list == drops
 
         assert source.files_get.await_count + source.drives_get.await_count == 2
         # Only the reporter's own grant goes.
@@ -2566,6 +2583,63 @@ class TestForeignSharedDrive:
 
         connector.data_entities_processor.forget_record_place.assert_not_awaited()
         source.files_get.assert_not_awaited()
+
+    @pytest.mark.parametrize("read", ["get_record_by_external_id", "inheritance_when_unreadable"])
+    @pytest.mark.parametrize("parent", ["folder-F", None], ids=["in-a-folder", "at-the-root"])
+    async def test_a_store_read_that_fails_once_settles_nothing_and_the_next_report_checks_the_place(
+        self, connector, parent, read
+    ) -> None:
+        """As the stores do, the read answers "nothing there" unless it is told to raise."""
+        place = {"id": parent, "driveId": "own-drive"} if parent else {"id": "own-drive"}
+        stored, source = self._reported_removed(connector, parent=parent, file=self._google_says(404), place=place)
+        dep, user = connector.data_entities_processor, self._user("bob@example.com")
+        works = getattr(dep, read)
+
+        def fails(*_: object, raise_on_error: bool = False, **__: object) -> None:
+            if raise_on_error:
+                raise ConnectionError("the store did not answer")
+
+        setattr(dep, read, AsyncMock(side_effect=fails))
+        with pytest.raises(_RemovalUndecided):  # the change is held and read again
+            await connector._drop_reporters_grant(stored, user, {user.email: source}, "own-drive")
+        dep.forget_record_place.assert_not_awaited()
+        dep._access_changed.assert_not_awaited()
+        source.files_get.assert_not_awaited()
+
+        setattr(dep, read, works)
+        await connector._drop_reporters_grant(stored, user, {user.email: source}, "own-drive")
+        dep.forget_record_place.assert_awaited_once_with(stored)
+
+    OTHER_PLACE: ClassVar[dict] = {"driveId": "own-drive", "parents": ["folder-L"]}
+    NO_PLACE: ClassVar[dict] = {"driveId": "own-drive"}
+
+    @pytest.mark.parametrize(("opener", "manager", "settled", "leaves"), [
+        ({"driveId": "own-drive", "parents": ["folder-F"]}, None, True, False),
+        (OTHER_PLACE, None, True, True),
+        ({"driveId": "elsewhere", "parents": ["folder-F"]}, None, True, True),
+        (NO_PLACE, {"driveId": "own-drive", "parents": ["folder-F"]}, True, False),
+        (NO_PLACE, OTHER_PLACE, True, True),
+        (NO_PLACE, NO_PLACE, False, False),
+        (NO_PLACE, None, False, False),
+    ], ids=["same-folder", "other-folder", "other-drive", "manager-same", "manager-other", "manager-not-shown", "no-manager"])
+    async def test_a_listed_item_whose_reporter_is_no_longer_synced_is_checked_as_another_member(
+        self, connector, opener, manager, settled, leaves
+    ) -> None:
+        from app.connectors.sources.google.drive.team.connector import _Settled
+
+        stored, _ = self._reported_removed(connector, parent="folder-F", file={}, place={})
+        opens = MagicMock(files_get=AsyncMock(return_value=dict(opener, id="file-1")))
+        manages = MagicMock(files_get=AsyncMock(return_value=manager))
+        amy, max_ = self._user("Amy@example.com"), self._user("max@example.com")
+        connector.synced_users = [amy, max_]
+        connector._removal_candidates = AsyncMock(return_value=[amy])
+        connector._drive_sharing_readers = AsyncMock(return_value=["max@example.com"] if manager else [])
+        connector._build_user_drive_data_source = AsyncMock(side_effect=lambda u: opens if u is amy else manages)
+
+        got = await connector._apply_shared_drive_removal("file-1", None, "own-drive", None, ask_audience=True)
+
+        assert got is (_Settled.KEPT if settled else _Settled.UNDECIDED)  # an undecided one stays on the list
+        assert connector.data_entities_processor.forget_record_place.await_args_list == ([call(stored)] if leaves else [])
 
     @pytest.mark.parametrize("parent", ["folder-F", None], ids=["lost-the-folder", "left-the-drive"])
     @pytest.mark.parametrize("answer", [(404, "notFound"), (403, "insufficientFilePermissions")], ids=["404", "403"])
