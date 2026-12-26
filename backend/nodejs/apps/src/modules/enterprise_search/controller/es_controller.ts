@@ -3368,6 +3368,7 @@ async function regenerateAnswersInternal(
           viewerOf(userId, orgId),
           regenHistory,
           accessMemo,
+          String(existingConversation.userId),
         ),
         {
           appConfig,

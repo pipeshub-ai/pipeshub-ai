@@ -63,7 +63,10 @@ import {
 } from '../../../libs/context/request-context';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
-import { writerOf } from '../../../libs/repositories/conversation/chat-files';
+import {
+  writerOf,
+  type RowAuthorship,
+} from '../../../libs/repositories/conversation/chat-files';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
   cardStubsOf,
@@ -986,6 +989,11 @@ export interface RedactOptions<M> {
    * nothing they can't open now. What the answer names itself, a source named with @, and a file still count.
    */
   agentChat?: boolean;
+  /**
+   * Who asked for a row, where `ownerOf` takes it for the viewer's all the same: another person's answer is judged by
+   * all its run read, as theirs is.
+   */
+  askedBy?: (message: M) => string;
 }
 
 /**
@@ -1266,7 +1274,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         limit,
       ));
   // Judged by all its run read, cited or not.
-  const judgedWhole = (m: M): boolean => isOthers(m) || beyondLimit(m);
+  const judgedWhole = (m: M): boolean =>
+    isOthers(m) ||
+    (opts.askedBy?.(m) ?? viewer.userId) !== viewer.userId ||
+    beyondLimit(m);
   // The harness decided this message's citations for this viewer: the ones it showed are readable.
   const decided = (m: M): boolean =>
     isOthers(m) && opts.citationsDecided?.(m) === true;
@@ -2289,18 +2300,22 @@ const HISTORY_CHECK_TIMEOUT_MS = 5000;
  * The stored history of a chat as the model may be told it: an answer that used
  * a record `viewer` can no longer read (or cannot be confirmed readable) goes
  * with no text, so a follow-up cannot make the model repeat it.
+ * An answer another person asked for is judged by all its run read. `ownerId` has
+ * the chat: a row that names nobody is theirs.
  */
 export const historyForModel = async <M extends ViewerMessage>(
   appConfig: AppConfig,
   viewer: Viewer,
   messages: M[],
   known?: Readable,
+  ownerId: string = viewer.userId,
 ): Promise<M[]> =>
   (
     await redactMessagesFor(appConfig, viewer, messages, () => viewer.userId, {
       known,
       timeoutMs: HISTORY_CHECK_TIMEOUT_MS,
       agentReadsCount: true,
+      askedBy: (m) => writerOf(m as RowAuthorship) ?? ownerId,
     })
   ).map((m) =>
     (m as { answerHidden?: unknown }).answerHidden !== undefined

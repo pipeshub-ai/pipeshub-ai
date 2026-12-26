@@ -237,6 +237,7 @@ export const historyForSender = async <M extends IMessage>(
     viewerOf(senderId, orgId),
     rows,
     known,
+    String(turn.conversation.userId),
   );
   return includableRows(
     {

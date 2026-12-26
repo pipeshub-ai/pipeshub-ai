@@ -213,6 +213,36 @@ describe("the per-record view of a service agent's answer, read by its asker", (
   })
 })
 
+describe("the history sent to a person's model, each answer by its own asker", () => {
+  const read = { recordIds: [AGENT_READ], complete: true, asAgent: true }
+  const plain = question({ appliedFilters: undefined })
+  const given = async (over: Record<string, unknown>, opens: string[] = [], owner?: string) =>
+    (await historyForModel(appConfig, viewerOf(ASKER, ORG), [plain, answer({ provenance: undefined, sourcesRead: read, ...over })], knownFor(opens), owner))[1]!
+
+  for (const [how, citations] of [['cites', citing(AGENT_READ)], ['read and does not cite', []]] as const)
+    for (const by of ['requestedBy', 'senderId'])
+      it(`leaves out another person's answer (${by}) for a record it ${how} that this person cannot open`, async () => {
+        const out = await given({ citations, requestedBy: undefined, [by]: OTHER })
+        expect(out.content).to.equal('')
+        expect(hiddenOf(out)).to.deep.equal(LOST)
+      })
+
+  it("takes a row that names nobody, or was copied, for the chat owner's, whoever asks now", async () => {
+    for (const over of [{ requestedBy: undefined }, { copied: true, requestedBy: ASKER }])
+      expect((await given(over, [], OTHER)).content, JSON.stringify(over)).to.equal('')
+    expect((await given({}, [], OTHER)).content, 'their own answer in it').to.not.equal('')
+  })
+
+  it("keeps another person's answer whose every record this person can open", async () => {
+    expect((await given({ requestedBy: OTHER, citations: citing(AGENT_READ) }, [AGENT_READ])).content).to.not.equal('')
+  })
+
+  it("keeps the person's own answer for what the agent read, cited or not, and one that names nobody", async () => {
+    for (const over of [{ citations: citing(AGENT_READ) }, {}, { requestedBy: undefined }, { copied: true, requestedBy: OTHER }])
+      expect((await given(over)).content, JSON.stringify(over)).to.not.equal('')
+  })
+})
+
 describe("a service agent's answer in its asker's conversation (redactConversationFor)", () => {
   const ai = { appConfig: { aiBackend: 'http://ai.test', iamBackend: 'http://iam.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never }
   const ASKER_ID = new Types.ObjectId().toHexString()
