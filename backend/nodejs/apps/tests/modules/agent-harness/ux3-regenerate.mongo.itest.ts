@@ -21,6 +21,7 @@ import { admittedHistory, contractClock, ContractHarness, createContractHarness 
 import { connectHarnessMongo, disconnectHarnessMongo, mongoBackend, resetHarnessMongo } from './support/harness-mongo';
 import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
+import { describeRegeneratedHistoryContract } from './support/regenerated-history-contract';
 
 const V2 = { ...HARNESS_ENABLED, harnessMajor: 2 as const };
 
@@ -145,6 +146,8 @@ describe('UX3 durable regenerate on a MongoDB replica set', function () {
     expect((refused as HarnessConflictError).code).to.equal('REGENERATE_NOT_LAST');
     expect(await messages(sessionId)).to.deep.equal(before);
   });
+
+  describeRegeneratedHistoryContract('mongodb', async () => harness());
 
   describe('turnAskedAgain', () => {
     const [OWNER, OTHER] = ['1'.repeat(24), 'e'.repeat(24)];
