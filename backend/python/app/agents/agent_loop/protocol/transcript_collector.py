@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from itertools import count, takewhile
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from app.agent_loop_lib.agent.tool_loop import RESULT_PREVIEW_CHARS
@@ -61,6 +62,8 @@ _NON_NUMBERED_CITATION_LINK_RE = re.compile(
     r'|[^)]*\/record\/(?P<record>[a-f0-9-]+)[^)]*'
     r')\)'
 )
+
+_NUMBERED_LINK_RE = re.compile(r'\[(\d+)\]\(')
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -342,15 +345,17 @@ class TranscriptCollector(EventEmitter):
         the persisted data always uses the final numbering.
         """
         seen: dict[str, int] = {}
+        # Badges count from 1 without a gap, so badge 100 stands beside 1 to 99; a figure does not.
+        numbers = set(_NUMBERED_LINK_RE.findall(text))
+        badges = set(takewhile(numbers.__contains__, map(str, count(1))))
 
         def _badge(m: re.Match[str], written: str, num: int, url: str) -> str:
             kept = kept_citation_link_text(m.group(1), written, (m.group('ref') or '',))
             return f"{kept} [{num}]({url})" if kept else f"[{num}]({url})"
 
         def _replacer(m: re.Match[str], written: str) -> str:
-            label = m.group(1)
-            if label.isdecimal() and f"[{int(label) - 1}](" in text:
-                return m.group(0)  # badge 100 follows badge 99; a figure follows on nothing
+            if m.group(1) in badges:
+                return m.group(0)
             key = f"ref{m.group('ref')}" if m.group('ref') is not None else m.group('record')
             if key not in seen:
                 seen[key] = len(seen) + 1

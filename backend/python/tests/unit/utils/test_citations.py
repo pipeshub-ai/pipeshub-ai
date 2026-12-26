@@ -2600,6 +2600,9 @@ class TestDescriptiveLinkTextIsKept:
         text, _ = normalizer("The cap is 15% [124](ref124).", self.DOCS, records=[], ref_to_url={"ref124": self.U1})
         assert text == f"The cap is 15% [1]({self.U1})."
         assert self._normalize(normalizer, "The cap is 15% [124](ref124).") == "The cap is 15% ."
+        # An id that only begins with those digits is another source's.
+        invented = "Revenue in [2024](ref2024abcd-0bf9-4daa-8c29-cc133ca4a3a6) grew."
+        assert self._normalize(normalizer, invented) == "Revenue in 2024 grew."
 
     @pytest.mark.parametrize("normalizer", NORMALIZERS)
     def test_several_links_in_one_sentence(self, normalizer) -> None:

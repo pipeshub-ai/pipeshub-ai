@@ -669,7 +669,7 @@ _CLOSING_BRACKET_RE = re.compile(r'[ \t]*\)')
 
 def ref_number(target: str) -> str:
     """The number a ref token carries: "7" for "ref7" and "https://ref7.xyz", else ""."""
-    match = re.match(r'(?:https?://)?ref(\d+)', target)
+    match = re.match(r'(?:https?://)?ref(\d+)(?![\w-])', target)
     return match.group(1) if match else ''
 
 
