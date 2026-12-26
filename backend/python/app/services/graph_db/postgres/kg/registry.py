@@ -152,6 +152,10 @@ WRITERS: dict[str, tuple[str, str]] = {
     "delete_record_entity_relations": (NO_PROJECTION, _NAMED),
     "replace_record_entity_relations": (NO_PROJECTION, _NAMED),
     "replace_records_entity_relations": (NO_PROJECTION, _NAMED),
+    # the people merge: a folded person's key and the survivor's key, and the delete of a folded person with no edge left
+    "mark_people_merged": (PROJECTED, ""),
+    "move_merged_person_relations": (NO_PROJECTION, _NAMED),
+    "delete_merged_person": (PROJECTED, ""),
     "stamp_external_org_parents": (NO_PROJECTION, "parentOrgId of an external organization: kg holds that an organization exists, no field of its document"),
 }
 

@@ -64,6 +64,12 @@ from app.services.graph_db.common.inheritance_walk import (
     read_pages,
     walk_inheritance,
 )
+from app.services.graph_db.common.people_merge import (
+    MERGED_KEY_PREFIX,
+    merged_key,
+    merged_prefix,
+    plan_mark,
+)
 from app.services.graph_db.common.query_shape import (
     check_max_generation_text_inputs,
     clamp_hops,
@@ -22692,66 +22698,158 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                                     op="upsert_person_by_source_key")
             return None
 
-    async def get_people_by_source_key_prefixes(
-        self, org_id: str, prefixes: list[str], *, after_id: str = "", limit: int = 500,
+    _PERSON_ROW = (
+        "p.id AS id, p.sourceKey AS sourceKey, p.email AS email, p.createdAtTimestamp AS createdAtTimestamp, "
+        "p.updatedAtTimestamp AS updatedAtTimestamp"
+    )
+
+    async def get_people_by_source_key_range(
+        self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
     ) -> list[dict[str, Any]]:
-        """See :meth:`IGraphDBProvider.get_people_by_source_key_prefixes`."""
-        if not prefixes:
-            return []
+        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`: a prefix seek on the (orgId, sourceKey) index."""
+        if not prefix:
+            raise ValueError("a source key range needs a prefix")
         label = collection_to_label(CollectionNames.PEOPLE.value)
         rows = await self.client.execute_query(
             f"""
-            MATCH (p:{label}) WHERE p.orgId = $org_id AND p.id > $after_id AND p.sourceKey IS NOT NULL
-              AND any(pre IN $prefixes WHERE p.sourceKey STARTS WITH pre)
-            RETURN p.id AS id, p.sourceKey AS sourceKey, p.createdAtTimestamp AS createdAtTimestamp
-            ORDER BY p.id LIMIT $limit
+            MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $prefix AND p.sourceKey > $after
+            RETURN {self._PERSON_ROW}
+            ORDER BY p.sourceKey LIMIT $limit
             """,
-            parameters={"org_id": org_id, "prefixes": list(prefixes), "after_id": after_id or "", "limit": max(1, limit)},
+            parameters={"org_id": org_id, "prefix": prefix, "after": max(after_key or "", prefix), "limit": max(1, limit)},
         )
         return [dict(r) for r in rows or []]
 
-    async def merge_people(
-        self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str,
-    ) -> list[str]:
-        """See :meth:`IGraphDBProvider.merge_people`. One statement, so one transaction."""
+    async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_people_by_source_keys`."""
+        keys = sorted({k for k in source_keys if k})
+        if not keys:
+            return []
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        rows = await self.client.execute_query(
+            f"MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey IN $keys RETURN {self._PERSON_ROW} ORDER BY p.id",
+            parameters={"org_id": org_id, "keys": keys},
+        )
+        return [dict(r) for r in rows or []]
+
+    async def mark_people_merged(
+        self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None,
+    ) -> dict[str, Any] | None:
+        """See :meth:`IGraphDBProvider.mark_people_merged`. The persons are write-locked first, so two merges of one
+        group serialise; a holder written meanwhile fails the key constraint, which answers None."""
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        entity_rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
+        ids = sorted({into_id, *(f for f in from_ids if f)})
+        txn = await self.begin_transaction([], [CollectionNames.PEOPLE.value])
+        try:
+            rows = await self.client.execute_query(
+                f"""
+                CALL {{
+                    MATCH (p:{label}) WHERE p.id IN $ids RETURN p
+                    UNION
+                    MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey = $source_key RETURN p
+                }}
+                WITH p WHERE p.orgId = $org_id
+                SET p.orgId = p.orgId
+                RETURN p.id AS id, p.email AS email, p.sourceKey AS sourceKey,
+                       EXISTS {{ (p)-[x]-() WHERE type(x) <> '{entity_rel}' }} AS other_edges
+                """,
+                parameters={"ids": ids, "org_id": org_id, "source_key": source_key}, txn_id=txn,
+            )
+            plan = plan_mark(into_id, from_ids, source_key=source_key, holder_id=holder_id,
+                             persons={str(r["id"]): dict(r) for r in rows or []})
+            if plan is None or not plan.writes:
+                await self.rollback_transaction(txn)
+                return None if plan is None else plan.result()
+            now = get_epoch_timestamp_in_ms()
+            if plan.marked:
+                await self.client.execute_query(
+                    f"""
+                    UNWIND $marks AS m
+                    MATCH (p:{label} {{id: m.id}}) WHERE p.orgId = $org_id
+                    SET p.sourceKey = m.key, p.updatedAtTimestamp = $now
+                    """,
+                    parameters={"marks": [{"id": f, "key": merged_key(into_id, f)} for f in plan.marked],
+                                "org_id": org_id, "now": now}, txn_id=txn,
+                )
+                # Folded earlier into one now folded: their survivor is ours.
+                await self.client.execute_query(
+                    f"""
+                    UNWIND $prefixes AS pre
+                    MATCH (q:{label}) WHERE q.orgId = $org_id AND q.sourceKey STARTS WITH pre
+                    SET q.sourceKey = $merged + $into_id + ':' + q.id
+                    """,
+                    parameters={"prefixes": [merged_prefix(f) for f in plan.marked], "org_id": org_id,
+                                "into_id": into_id, "merged": MERGED_KEY_PREFIX}, txn_id=txn,
+                )
+            if plan.rekey:
+                await self.client.execute_query(
+                    f"MATCH (p:{label} {{id: $into_id}}) WHERE p.orgId = $org_id "
+                    "SET p.sourceKey = $source_key, p.updatedAtTimestamp = $now",
+                    parameters={"into_id": into_id, "org_id": org_id, "source_key": source_key, "now": now}, txn_id=txn,
+                )
+            await self.commit_transaction(txn)
+            return plan.result()
+        except BaseException as exc:
+            with contextlib.suppress(Exception):
+                await self.rollback_transaction(txn)
+            if "ConstraintValidation" in str(exc):
+                return None
+            raise
+
+    async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
+        """See :meth:`IGraphDBProvider.move_merged_person_relations`. One statement, so one transaction."""
         label = collection_to_label(CollectionNames.PEOPLE.value)
         entity_rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         rows = await self.client.execute_query(
             f"""
-            MATCH (into:{label} {{id: $into_id}}) WHERE into.orgId = $org_id
+            OPTIONAL MATCH (p:{label} {{id: $from_id}}) WHERE p.orgId = $org_id AND p.sourceKey = $marked
+            OPTIONAL MATCH (into:{label} {{id: $into_id}})
+                WHERE into.orgId = $org_id AND NOT coalesce(into.sourceKey, '') STARTS WITH $merged
+            WITH p, into, p IS NOT NULL AND into IS NOT NULL AS ok
             CALL {{
-                WITH into
-                UNWIND $from_ids AS fid
-                MATCH (p:{label} {{id: fid}})
-                WHERE p.orgId = $org_id AND p.id <> into.id
-                  AND NOT EXISTS {{ (p)-[x]-() WHERE type(x) <> '{entity_rel}' }}
+                WITH p, into, ok
+                WITH p, into WHERE ok
+                MATCH (p)-[r:{entity_rel}]-()
+                WITH DISTINCT p, into, r LIMIT $limit
+                WITH r, CASE WHEN startNode(r) = p THEN into ELSE startNode(r) END AS a,
+                        CASE WHEN endNode(r) = p THEN into ELSE endNode(r) END AS b
                 CALL {{
-                    WITH p, into
-                    MATCH (rec)-[r:{entity_rel}]->(p)
-                    MERGE (rec)-[m:{entity_rel} {{edgeType: r.edgeType}}]->(into)
-                    ON CREATE SET m = properties(r)
+                    WITH r, a, b
+                    OPTIONAL MATCH (a)-[d:{entity_rel}]->(b)
+                        WHERE d <> r AND (d.edgeType = r.edgeType OR (d.edgeType IS NULL AND r.edgeType IS NULL))
+                    WITH r, a, b, count(d) AS same
+                    // A person-to-person edge between the two would join the survivor to itself: dropped.
+                    FOREACH (_ IN CASE WHEN same = 0 AND a <> b THEN [1] ELSE [] END |
+                        CREATE (a)-[m:{entity_rel}]->(b) SET m = properties(r))
                     DELETE r
-                    RETURN count(*) AS moved_in
+                    RETURN 1 AS one
                 }}
-                CALL {{
-                    WITH p, into
-                    MATCH (p)-[r:{entity_rel}]->(rec)
-                    MERGE (into)-[m:{entity_rel} {{edgeType: r.edgeType}}]->(rec)
-                    ON CREATE SET m = properties(r)
-                    DELETE r
-                    RETURN count(*) AS moved_out
-                }}
-                WITH p, p.id AS pid
-                DETACH DELETE p
-                RETURN collect(pid) AS folded
+                RETURN count(one) AS moved
             }}
-            SET into.sourceKey = $source_key, into.updatedAtTimestamp = $now
-            RETURN folded
+            RETURN ok, moved
             """,
-            parameters={"org_id": org_id, "into_id": into_id, "from_ids": sorted({f for f in from_ids if f}),
-                        "source_key": source_key, "now": get_epoch_timestamp_in_ms()},
+            parameters={"from_id": from_id, "into_id": into_id, "org_id": org_id, "marked": merged_key(into_id, from_id),
+                        "merged": MERGED_KEY_PREFIX, "limit": max(1, limit)},
         )
-        return [str(f) for f in (rows[0]["folded"] if rows else [])]
+        if not rows or not rows[0]["ok"]:
+            return None
+        return int(rows[0]["moved"] or 0)
+
+    async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.delete_merged_person`."""
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (p:{label} {{id: $id}})
+            WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $merged AND NOT EXISTS {{ (p)--() }}
+            DELETE p
+            RETURN count(*) AS deleted
+            """,
+            parameters={"id": person_id, "org_id": org_id, "merged": MERGED_KEY_PREFIX},
+        )
+        return bool(rows and rows[0]["deleted"])
+
     async def ensure_app_membership(
         self,
         principal_id: str,

@@ -115,7 +115,9 @@ UNTOUCHED = {
     "upsert_authenticated_as": "AUTHENTICATED_AS edges",
     "upsert_person_by_email": "Person nodes",
     "upsert_person_by_source_key": "Person nodes",
-    "merge_people": "Person nodes and their entity relationships",
+    "mark_people_merged": "Person nodes",
+    "move_merged_person_relations": "entity relationships of Person nodes",
+    "delete_merged_person": "Person nodes",
     "upsert_sync_point": "SyncPoint nodes",
     **edition_defaults.neo4j_untouched_writers_extra(),
 }
@@ -277,7 +279,7 @@ NO_DOCUMENT_HANDED_OUT = {
     "delete_all_edges_for_node": "returns counts",
     "hard_delete_agent": "agent nodes and edges: returns counts",
     "get_person_nodes": "returns rows of named fields of User and Person nodes",
-    "merge_people": "copies a moved relationship's own properties onto its replacement; returns the folded people's ids",
+    "move_merged_person_relations": "copies a moved relationship's own properties onto its replacement; returns a count",
 }
 
 

@@ -5579,27 +5579,53 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def get_people_by_source_key_prefixes(
-        self, org_id: str, prefixes: list[str], *, after_id: str = "", limit: int = 500,
+    async def get_people_by_source_key_range(
+        self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
     ) -> list[dict[str, Any]]:
-        """A page of the persons of ``org_id`` whose source key starts with one of ``prefixes``, in id order after
-        ``after_id``: ``{"id", "sourceKey", "createdAtTimestamp"}`` each, at most ``limit``. For the people merge
-        job (``people_merge_job``), which reads an identity namespace's people in pages. A failed read raises."""
+        """A page of the persons of ``org_id`` whose source key starts with ``prefix``, in source key order after
+        ``after_key``, at most ``limit``: ``{"id", "sourceKey", "email", "createdAtTimestamp",
+        "updatedAtTimestamp"}`` each. A range read on the ``(orgId, sourceKey)`` index where the store has one, so a
+        prefix that names nobody costs one index seek. For the people merge job. A failed read raises."""
         pass
 
     @abstractmethod
-    async def merge_people(
-        self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str,
-    ) -> list[str]:
-        """Fold the persons ``from_ids`` of ``org_id`` into the person ``into_id``, in one transaction: every
-        ``entityRelations`` edge of one of them, in either direction, is moved to ``into_id`` (one edge per record,
-        direction and edge type), they are deleted, and ``into_id`` is stored under ``source_key``. Returns the ids folded.
-
-        Only a person whose sole edges are ``entityRelations`` is folded: one that holds a grant, an app
-        membership or a CRM edge is left as it is, so a merge never moves access. An id that is not a person of the
-        org, or is ``into_id``, is skipped, so a second run is a no-op. A failure raises and leaves every node and
-        edge as it was."""
+    async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
+        """The persons of ``org_id`` stored under one of ``source_keys`` (exact keys), in the row shape of
+        :meth:`get_people_by_source_key_range`. A failed read raises."""
         pass
+
+    @abstractmethod
+    async def mark_people_merged(
+        self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None,
+    ) -> dict[str, Any] | None:
+        """Phase 1 of a people merge, in one transaction: each person of ``from_ids`` that has no email, is not
+        marked already and holds no edge other than ``entityRelations`` is taken off its lookup key (stored under
+        ``"~merged:<into_id>:<its id>"``, its ``updatedAtTimestamp`` the time it was marked), so no reader finds it
+        again; persons already marked into one of them are re-pointed at ``into_id``; and ``into_id`` is stored
+        under ``source_key``. Its edges stay where they are: :meth:`move_merged_person_relations` moves them.
+
+        ``holder_id`` is the person the caller read under ``source_key`` (None for nobody). When another person
+        holds it now, or the holder can be neither the survivor nor marked, nothing is written and None is
+        returned: the job reads the group again on its next run. Nothing is written either when nothing would
+        change. Returns ``{"marked": [ids], "rekeyed": bool}``. A failure raises and writes nothing."""
+        pass
+
+    @abstractmethod
+    async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
+        """Phase 2 of a people merge, one bounded batch in one transaction: up to ``limit`` ``entityRelations``
+        edges of the person ``from_id`` (marked into ``into_id`` by :meth:`mark_people_merged`), in either
+        direction, are moved to ``into_id``: an edge ``into_id`` already has (same other end, direction and edge
+        type, a missing edge type included) or one that would join ``into_id`` to itself is dropped instead.
+        Returns how many edges left ``from_id`` (0: none left), or None when ``from_id`` is not marked into
+        ``into_id`` or ``into_id`` is no live person of the org, and then writes nothing."""
+        pass
+
+    @abstractmethod
+    async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
+        """Delete the person ``person_id`` only if it is marked merged and has no edge of any kind, in one
+        transaction. Returns whether it was deleted."""
+        pass
+
     @abstractmethod
     async def ensure_app_membership(
         self,

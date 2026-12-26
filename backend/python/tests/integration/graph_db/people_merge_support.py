@@ -1,34 +1,59 @@
 """The people merge cases, store-agnostic: ``test_merge_people_real_backends.py`` runs them on Neo4j and ArangoDB,
-``postgres/test_merge_people.py`` on PostgreSQL.
+``postgres/test_merge_people.py`` on PostgreSQL. Each store passes a ``Store``: the provider plus raw reads of its
+persons, of the entity relations between records and persons, of edges whose person end is missing and of
+person self-loops.
 
 One org with two Atlassian Cloud connectors (Jira and Confluence) and a Jira Data Center one. Before the merge the
 same account has a person node under each Cloud connector's own key; after it, one node under the namespace key.
 """
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames as C
-from app.config.constants.arangodb import Connectors
+from app.connectors.core.base.data_processor import people_merge_job as job
 from app.connectors.core.base.data_processor.people_merge_job import (
     merge_namespace_people,
 )
 from app.connectors.core.interfaces.connector.identity import ATLASSIAN_CLOUD
+from app.models.entities import Person
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    import pytest
 
 NS = ATLASSIAN_CLOUD
+Named = dict[str, set[tuple[str, str]]]
+
+
+@dataclass
+class Store:
+    graph: Any
+    org: str
+    # record id -> {(edge type, person id)}: every entity relation between a record and a person of the org, either way
+    named: Callable[[Any, str], Awaitable[Named]]
+    # person id -> {"sourceKey", "email", "updatedAtTimestamp"}: every person of the org
+    persons: Callable[[Any, str], Awaitable[dict[str, dict[str, Any]]]]
+    # entity relations of the org with a person end that names no node
+    dangling: Callable[[Any, str], Awaitable[int]]
+    # entity relations from a person of the org to itself
+    self_loops: Callable[[Any, str], Awaitable[int]]
 
 
 def ids(org: str) -> dict[str, str]:
     return {name: f"{org}-{name}" for name in (
-        "jira", "conf", "dc", "pJ", "pC", "pN", "pL", "pD", "pG", "pG2", "pOld", "r1", "r2", "r3", "r4", "r5", "r6")}
+        "jira", "conf", "dc", "pJ", "pC", "pN", "pL", "pD", "pG", "pG2", "pOld", "pH",
+        *(f"r{i}" for i in range(1, 13)), *(f"s{i}" for i in range(1, 9)))}
 
 
-async def seed(graph: Any, org: str) -> dict[str, str]:  # noqa: ANN401
+async def seed_apps(graph: Any, org: str) -> dict[str, str]:  # noqa: ANN401
     k = ids(org)
     await graph.batch_upsert_nodes([{"id": org, "_key": org, "name": "Org", "accountType": "enterprise", "isActive": True}],
                                    C.ORGS.value)
-    apps = [(k["jira"], Connectors.JIRA.value), (k["conf"], Connectors.CONFLUENCE.value),
-            (k["dc"], Connectors.JIRA_DATA_CENTER.value)]
+    # The types as the connector factory stores them (``ConnectorBuilder("Jira")``), not the enum values.
+    apps = [(k["jira"], "Jira"), (k["conf"], "Confluence"), (k["dc"], "Jira Data Center")]
     await graph.batch_upsert_nodes([
         {"id": a, "_key": a, "orgId": org, "name": t, "type": t, "appGroup": "Atlassian", "scope": "team",
          "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for a, t in apps
@@ -37,22 +62,32 @@ async def seed(graph: Any, org: str) -> dict[str, str]:  # noqa: ANN401
         {"from_id": org, "from_collection": C.ORGS.value, "to_id": a, "to_collection": C.APPS.value,
          "createdAtTimestamp": 1} for a, _ in apps
     ], C.ORG_APP_RELATION.value)
-    people = {
-        "pJ": (f"{k['jira']}:acc-1", 10), "pC": (f"{k['conf']}:acc-1", 5),       # one account, a node per connector
-        "pN": (f"{NS}:acc-2", 7),                                               # already under the namespace
-        "pL": (f"{k['jira']}:557058:abc", 3),                                   # an account id holding a colon
-        "pD": (f"{k['dc']}:acc-1", 1),                                          # Data Center: its own key, untouched
-        "pG": (f"{k['jira']}:acc-3", 3), "pG2": (f"{k['conf']}:acc-3", 2),      # pG holds a grant
-    }
-    await graph.batch_upsert_nodes([
-        {"id": k[n], "_key": k[n], "orgId": org, "sourceKey": key, "fullName": "Ann", "createdAtTimestamp": created,
-         "updatedAtTimestamp": created} for n, (key, created) in people.items()
-    ], C.PEOPLE.value)
     await graph.batch_upsert_nodes([
         {"id": k[r], "_key": k[r], "orgId": org, "recordName": r, "recordType": "TICKET", "connectorId": k["jira"],
          "externalRecordId": k[r], "origin": "CONNECTOR", "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
-         "version": 1, "isDeleted": False} for r in ("r1", "r2", "r3", "r4", "r5", "r6")
+         "version": 1, "isDeleted": False} for r in ids(org) if r.startswith("r")
     ], C.RECORDS.value)
+    return k
+
+
+async def add_people(graph: Any, k: dict[str, str], people: dict[str, tuple[str, int, str | None]], org: str) -> None:  # noqa: ANN401
+    """``people``: name -> (source key, created, email or None)."""
+    await graph.batch_upsert_nodes([
+        {"id": k[n], "_key": k[n], "orgId": org, "sourceKey": key, "fullName": "Ann", "createdAtTimestamp": created,
+         "updatedAtTimestamp": created, **({"email": email} if email else {})}
+        for n, (key, created, email) in people.items()
+    ], C.PEOPLE.value)
+
+
+async def seed(graph: Any, org: str) -> dict[str, str]:  # noqa: ANN401
+    k = await seed_apps(graph, org)
+    await add_people(graph, k, {
+        "pJ": (f"{k['jira']}:acc-1", 10, None), "pC": (f"{k['conf']}:acc-1", 5, None),   # one account, a node per connector
+        "pN": (f"{NS}:acc-2", 7, None),                                                   # already under the namespace
+        "pL": (f"{k['jira']}:557058:abc", 3, None),                                       # an account id holding a colon
+        "pD": (f"{k['dc']}:acc-1", 1, None),                                              # Data Center: its own key, untouched
+        "pG": (f"{k['jira']}:acc-3", 3, None), "pG2": (f"{k['conf']}:acc-3", 2, None),    # pG holds a grant
+    }, org)
     await name(graph, [("r1", "pJ", "ASSIGNED_TO"), ("r2", "pC", "AUTHORED_BY"), ("r3", "pJ", "REPORTED_BY"),
                        ("r3", "pC", "REPORTED_BY"), ("r4", "pD", "ASSIGNED_TO"), ("r5", "pL", "ASSIGNED_TO"),
                        ("r6", "pG", "ASSIGNED_TO"), ("r6", "pG2", "REPORTED_BY")], k)
@@ -75,19 +110,17 @@ async def name(graph: Any, triples: list[tuple[str, str, str]], k: dict[str, str
     ])
 
 
-async def people(graph: Any, org: str) -> dict[str, str]:  # noqa: ANN401
-    """Person id -> source key, every person of the org with one."""
-    out, after = {}, ""
-    while True:
-        page = await graph.get_people_by_source_key_prefixes(org, [""], after_id=after, limit=2)
-        out.update({str(r["id"]): str(r["sourceKey"]) for r in page})
-        if len(page) < 2:
-            return out
-        after = str(page[-1]["id"])
+def no_grace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A folded node may be deleted in the run that empties it."""
+    monkeypatch.setattr(job, "MERGE_DELETE_GRACE_S", 0, raising=False)
 
 
-async def merge(graph: Any, org: str) -> Any:  # noqa: ANN401
-    return await merge_namespace_people(graph, org, NS)
+async def merge(store: Store) -> Any:  # noqa: ANN401
+    return await merge_namespace_people(store.graph, store.org, NS)
+
+
+async def keys(store: Store) -> dict[str, str]:
+    return {p: str(d.get("sourceKey")) for p, d in (await store.persons(store.graph, store.org)).items()}
 
 
 def _account(key: str, k: dict[str, str]) -> str:
@@ -98,24 +131,34 @@ def _account(key: str, k: dict[str, str]) -> str:
     raise AssertionError(key)
 
 
-async def _accounts_named(graph: Any, org: str, named: Any, k: dict[str, str]) -> dict[str, set[tuple[str, str]]]:  # noqa: ANN401
-    keys = await people(graph, org)
-    return {r: {(t, _account(keys[p], k)) for t, p in pairs} for r, pairs in (await named(graph, org)).items()}
+async def _accounts_named(store: Store, k: dict[str, str]) -> dict[str, set[tuple[str, str]]]:
+    person_keys = await keys(store)
+    return {r: {(t, _account(person_keys[p], k)) for t, p in pairs} for r, pairs in (await store.named(store.graph, store.org)).items()}
 
 
-async def check_one_node_per_account(graph: Any, org: str, named: Any) -> None:  # noqa: ANN401
-    """``named(graph, org)``: record -> {(edge type, person id)}, every entity relation between a record and a person
-    of the org, in either direction."""
-    k = await seed(graph, org)
-    before = await _accounts_named(graph, org, named, k)
-    run = await merge(graph, org)
-    after_keys = await people(graph, org)
-    assert after_keys == {
+async def check_apps_typed_as_the_factory_writes_them(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    no_grace(monkeypatch)
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pJ": (f"{k['jira']}:acc-13", 1, None), "pC": (f"{k['conf']}:acc-13", 5, None)}, org)
+    run = await merge(store)
+    assert (run.folded, await keys(store)) == (1, {k["pJ"]: f"{NS}:acc-13"})
+
+
+# ---- the merge, end to end ---------------------------------------------------------------------------------------------
+
+
+async def check_one_node_per_account(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    no_grace(monkeypatch)
+    k = await seed(store.graph, store.org)
+    before = await _accounts_named(store, k)
+    run = await merge(store)
+    assert await keys(store) == {
         k["pC"]: f"{NS}:acc-1", k["pN"]: f"{NS}:acc-2", k["pL"]: f"{NS}:557058:abc", k["pD"]: f"{k['dc']}:acc-1",
         k["pG"]: f"{k['jira']}:acc-3", k["pG2"]: f"{NS}:acc-3",
-    }, after_keys
+    }
     assert (run.folded, run.complete) == (1, True)
-    edges = await named(graph, org)
+    edges = await store.named(store.graph, store.org)
     assert edges[k["r1"]] == {("ASSIGNED_TO", k["pC"])}
     assert edges[k["r2"]] == {("AUTHORED_BY", k["pC"]), ("MENTIONED_IN", k["pC"])}
     assert edges[k["r3"]] == {("REPORTED_BY", k["pC"])}            # two edges of one role, now one
@@ -123,33 +166,312 @@ async def check_one_node_per_account(graph: Any, org: str, named: Any) -> None: 
     assert edges[k["r6"]] == {("ASSIGNED_TO", k["pG"]), ("REPORTED_BY", k["pG2"])}
     # Twin: every record names the same accounts in the same roles as before, so no record names a person it did not.
     # A person reaches an asker only through a record that names them, so a merge adds no one to any asker's people.
-    assert await _accounts_named(graph, org, named, k) == before
+    assert await _accounts_named(store, k) == before
+    assert await store.dangling(store.graph, store.org) == 0
 
 
-async def check_rerun_and_old_pod(graph: Any, org: str, named: Any) -> None:  # noqa: ANN401
-    k = await seed(graph, org)
-    await merge(graph, org)
-    settled = await people(graph, org)
-    again = await merge(graph, org)
-    assert (again.groups, again.folded, await people(graph, org)) == (0, 0, settled)
+async def check_rerun_and_old_pod(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    no_grace(monkeypatch)
+    k = await seed(store.graph, store.org)
+    await merge(store)
+    settled = await keys(store)
+    again = await merge(store)
+    assert (again.groups, again.folded, await keys(store)) == (0, 0, settled)
     # A pod of an older build writes the account under the Jira connector's own key again.
-    await graph.batch_upsert_nodes([{"id": k["pOld"], "_key": k["pOld"], "orgId": org, "sourceKey": f"{k['jira']}:acc-1",
-                                     "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], C.PEOPLE.value)
-    await name(graph, [("r4", "pOld", "REPORTED_BY")], k)
-    await merge(graph, org)
-    assert await people(graph, org) == settled
-    assert ("REPORTED_BY", k["pC"]) in (await named(graph, org))[k["r4"]]
+    await add_people(store.graph, k, {"pOld": (f"{k['jira']}:acc-1", 1, None)}, store.org)
+    await name(store.graph, [("r4", "pOld", "REPORTED_BY")], k)
+    await merge(store)
+    assert await keys(store) == settled
+    assert ("REPORTED_BY", k["pC"]) in (await store.named(store.graph, store.org))[k["r4"]]
 
 
-async def check_merge_people_contract(graph: Any, org: str, named: Any) -> None:  # noqa: ANN401
-    k = await seed(graph, org)
-    # Folding a person that holds a grant, one of another org, a missing id or the survivor itself does nothing.
-    folded = await graph.merge_people(org, k["pC"], [k["pG"], k["pC"], "nobody", ""], source_key=f"{NS}:acc-1")
-    assert folded == []
-    assert k["pG"] in await people(graph, org)
-    folded = await graph.merge_people(org, k["pC"], [k["pJ"]], source_key=f"{NS}:acc-1")
-    assert folded == [k["pJ"]]
-    assert await graph.merge_people(org, k["pC"], [k["pJ"]], source_key=f"{NS}:acc-1") == []
-    # A survivor that is not a person of the org folds nothing.
-    assert await graph.merge_people(org, "nobody", [k["pN"]], source_key=f"{NS}:acc-2") == []
-    assert k["pN"] in await people(graph, org)
+async def check_a_folded_node_waits_for_the_grace(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Within the grace the folded node stays, off its key and with no edge; past it, it goes."""
+    k = await seed(store.graph, store.org)
+    await merge(store)
+    persons = await store.persons(store.graph, store.org)
+    assert persons[k["pJ"]]["sourceKey"].startswith("~merged:")
+    assert all(p != k["pJ"] for pairs in (await store.named(store.graph, store.org)).values() for _, p in pairs)
+    no_grace(monkeypatch)
+    assert (await merge(store)).deleted == 1
+    assert k["pJ"] not in await store.persons(store.graph, store.org)
+
+
+# ---- a resolver's read, the merge, then the record's edge write --------------------------------------------------------
+
+
+async def check_read_then_link_race(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connector reads the legacy node's id, the job folds it, the record's edge is written to that id, the job runs
+    again past the grace: one edge to the survivor, no folded node, no dangling edge."""
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pJ": (f"{k['jira']}:acc-9", 1, None), "pC": (f"{k['conf']}:acc-9", 5, None)}, org)
+    read = await g.get_person_by_source_key(f"{k['conf']}:acc-9", org)
+    assert read is not None and read.id == k["pC"]
+    await merge(store)
+    await g.replace_record_entity_relations(
+        k["r7"], [C.USERS.value, C.PEOPLE.value], "INFERRED",
+        [{"_from": f"{C.RECORDS.value}/{k['r7']}", "_to": f"{C.PEOPLE.value}/{read.id}", "edgeType": "ASSIGNED_TO",
+          "origin": "INFERRED", "source": k["conf"], "createdAtTimestamp": 1, "updatedAtTimestamp": 1}],
+    )
+    no_grace(monkeypatch)
+    await merge(store)
+    assert (await store.named(g, org)).get(k["r7"]) == {("ASSIGNED_TO", k["pJ"])}
+    assert await keys(store) == {k["pJ"]: f"{NS}:acc-9"}
+    assert await store.dangling(g, org) == 0
+
+
+# ---- a person with an email is never deleted ---------------------------------------------------------------------------
+
+
+async def check_emailed_survives_older_no_email(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    no_grace(monkeypatch)
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pJ": (f"{k['jira']}:acc-5", 1, None), "pC": (f"{k['conf']}:acc-5", 5, "ann@example.com")}, org)
+    await name(g, [("r1", "pJ", "ASSIGNED_TO"), ("r2", "pC", "AUTHORED_BY")], k)
+    await merge(store)
+    persons = await store.persons(g, org)
+    assert set(persons) == {k["pC"]}
+    assert (persons[k["pC"]]["email"], persons[k["pC"]]["sourceKey"]) == ("ann@example.com", f"{NS}:acc-5")
+    named = await store.named(g, org)
+    assert (named[k["r1"]], named[k["r2"]]) == ({("ASSIGNED_TO", k["pC"])}, {("AUTHORED_BY", k["pC"])})
+
+
+async def check_emailed_takes_the_key_from_the_holder(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    no_grace(monkeypatch)
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pH": (f"{NS}:acc-6", 1, None), "pC": (f"{k['conf']}:acc-6", 5, "bo@example.com")}, org)
+    await name(g, [("r1", "pH", "ASSIGNED_TO")], k)
+    await merge(store)
+    persons = await store.persons(g, org)
+    assert set(persons) == {k["pC"]}
+    assert (persons[k["pC"]]["email"], persons[k["pC"]]["sourceKey"]) == ("bo@example.com", f"{NS}:acc-6")
+    assert (await store.named(g, org))[k["r1"]] == {("ASSIGNED_TO", k["pC"])}
+
+
+async def check_two_emails_both_stay(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    no_grace(monkeypatch)
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pJ": (f"{k['jira']}:acc-7", 1, "cy@example.com"),
+                            "pC": (f"{k['conf']}:acc-7", 5, "cy@other.example.com")}, org)
+    await name(g, [("r1", "pJ", "ASSIGNED_TO"), ("r2", "pC", "AUTHORED_BY")], k)
+    await merge(store)
+    persons = await store.persons(g, org)
+    assert {p: (d["email"], d["sourceKey"]) for p, d in persons.items()} == {
+        k["pJ"]: ("cy@example.com", f"{NS}:acc-7"), k["pC"]: ("cy@other.example.com", f"{k['conf']}:acc-7")}
+    named = await store.named(g, org)
+    assert (named[k["r1"]], named[k["r2"]]) == ({("ASSIGNED_TO", k["pJ"])}, {("AUTHORED_BY", k["pC"])})
+
+
+# ---- bounded moves, a missing edge type, a crash between any two steps -------------------------------------------------
+
+
+async def check_moves_in_batches(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    no_grace(monkeypatch)
+    monkeypatch.setattr(job, "MOVE_BATCH", 2, raising=False)
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pJ": (f"{k['jira']}:acc-8", 1, None), "pC": (f"{k['conf']}:acc-8", 5, None)}, org)
+    await name(g, [(f"r{i}", "pC", "ASSIGNED_TO") for i in range(1, 6)], k)
+    counting = Counting(g)
+    await merge_namespace_people(counting, org, NS)
+    assert counting.calls.count("move_merged_person_relations") == 3, counting.calls
+    named = await store.named(g, org)
+    assert all(named[k[f"r{i}"]] == {("ASSIGNED_TO", k["pJ"])} for i in range(1, 6))
+    assert set(await store.persons(g, org)) == {k["pJ"]}
+
+
+async def check_null_edge_type(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    no_grace(monkeypatch)
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pJ": (f"{k['jira']}:acc-4", 1, None), "pC": (f"{k['conf']}:acc-4", 5, None)}, org)
+    await g.batch_create_entity_relations([
+        {"_from": f"{C.RECORDS.value}/{k['r1']}", "_to": f"{C.PEOPLE.value}/{k['pC']}", "createdAtTimestamp": 1,
+         "updatedAtTimestamp": 1},
+    ])
+    run = await merge(store)
+    assert getattr(run, "failed", 0) == 0
+    assert set(await store.persons(g, org)) == {k["pJ"]}
+    assert {p for _, p in (await store.named(g, org))[k["r1"]]} == {k["pJ"]}
+
+
+async def check_no_self_loop(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A person-to-person edge between the folded node and the survivor is dropped, not turned into a self-loop."""
+    no_grace(monkeypatch)
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pJ": (f"{k['jira']}:acc-10", 1, None), "pC": (f"{k['conf']}:acc-10", 5, None)}, org)
+    await g.batch_create_entity_relations([
+        {"_from": f"{C.PEOPLE.value}/{k['pC']}", "_to": f"{C.PEOPLE.value}/{k['pJ']}", "edgeType": "MENTIONED_IN",
+         "createdAtTimestamp": 1, "updatedAtTimestamp": 1},
+    ])
+    await merge(store)
+    assert set(await store.persons(g, org)) == {k["pJ"]}
+    assert await store.self_loops(g, org) == 0
+
+
+async def each_account_once(store: Store, k: dict[str, str], expect: dict[str, set[tuple[str, str]]]) -> None:
+    """Every record names each account exactly once per role, a folded node counting as its survivor's account."""
+    persons = await store.persons(store.graph, store.org)
+    person_keys = {p: str(d.get("sourceKey")) for p, d in persons.items()}
+    per_role: dict[tuple[str, str, str], int] = {}
+    for r, pairs in (await store.named(store.graph, store.org)).items():
+        for t, p in pairs:
+            acc = "acc-11" if person_keys[p].startswith("~merged:") else _account(person_keys[p], k)
+            per_role[(r, t, acc)] = per_role.get((r, t, acc), 0) + 1
+    assert {key: n for key, n in per_role.items() if n != 1} == {}
+    assert set(per_role) == {(k[r], t, a) for r, pairs in expect.items() for t, a in pairs}
+    assert await store.dangling(store.graph, store.org) == 0
+
+
+async def seed_crash_world(store: Store) -> tuple[dict[str, str], dict[str, set[tuple[str, str]]]]:
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pJ": (f"{k['jira']}:acc-11", 1, None), "pC": (f"{k['conf']}:acc-11", 5, None)}, org)
+    await name(g, [("r1", "pC", "ASSIGNED_TO"), ("r2", "pC", "AUTHORED_BY"), ("r3", "pC", "REPORTED_BY"),
+                   ("r3", "pJ", "REPORTED_BY"), ("r4", "pJ", "ASSIGNED_TO")], k)
+    expect = {"r1": {("ASSIGNED_TO", "acc-11")}, "r2": {("AUTHORED_BY", "acc-11")}, "r3": {("REPORTED_BY", "acc-11")},
+              "r4": {("ASSIGNED_TO", "acc-11")}}
+    return k, expect
+
+
+async def check_crash_between_batches(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each run stops after a few store calls: every record names each account once at every stop, and the merge
+    still finishes."""
+    no_grace(monkeypatch)
+    monkeypatch.setattr(job, "MOVE_BATCH", 1, raising=False)
+    k, expect = await seed_crash_world(store)
+    counting = Counting(store.graph)
+    for _ in range(20):
+        start = len(counting.calls)
+        run = await merge_namespace_people(counting, store.org, NS, should_stop=lambda s=start: len(counting.calls) - s > 3)
+        await each_account_once(store, k, expect)
+        if run.complete:
+            break
+    assert set(await store.persons(store.graph, store.org)) == {k["pJ"]}
+    assert counting.calls.count("move_merged_person_relations") >= 4, counting.calls
+
+
+async def check_crash_inside_a_transaction(store: Store, monkeypatch: pytest.MonkeyPatch, fail_at: Callable[[int], Callable[[], None]]) -> None:
+    """``fail_at(n)`` makes the n-th write statement of the store's merge transactions fail, and returns the undo.
+    After every failure every record names each account once; the merge finishes once nothing fails."""
+    no_grace(monkeypatch)
+    monkeypatch.setattr(job, "MOVE_BATCH", 2, raising=False)
+    k, expect = await seed_crash_world(store)
+    failures = 0
+    for n in range(1, 40):
+        undo = fail_at(n)
+        try:
+            run = await merge(store)
+        finally:
+            undo()
+        await each_account_once(store, k, expect)
+        failures += bool(run.failed)
+        if not run.failed and set(await store.persons(store.graph, store.org)) == {k["pJ"]}:
+            assert failures >= 3, failures
+            return
+    raise AssertionError("the merge never finished")
+
+
+# ---- a settled org costs index reads, not a scan -----------------------------------------------------------------------
+
+
+class Counting:
+    """The provider, counting the calls made through it."""
+
+    def __init__(self, graph: Any) -> None:  # noqa: ANN401
+        self._g, self.calls = graph, []
+
+    def __getattr__(self, attr: str) -> Any:  # noqa: ANN401
+        target = getattr(self._g, attr)
+        if not callable(target):
+            return target
+
+        async def call(*a: Any, **kw: Any) -> Any:  # noqa: ANN401
+            self.calls.append(attr)
+            return await target(*a, **kw)
+        return call
+
+
+async def check_a_settled_namespace_is_cheap(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(job, "MERGE_PAGE", 2)
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {f"s{i}": (f"{NS}:settled-{i}", i, None) for i in range(1, 9)}, org)
+    counting = Counting(g)
+    run = await merge_namespace_people(counting, org, NS)
+    assert (run.groups, run.folded, run.complete) == (0, 0, True)
+    # The org's connectors, one range read per Cloud connector, one for the folded nodes: however many people.
+    assert counting.calls == ["get_org_apps", *["get_people_by_source_key_range"] * 3], counting.calls
+
+
+# ---- a key taken meanwhile ---------------------------------------------------------------------------------------------
+
+
+async def check_upsert_races_a_rekey(store: Store, monkeypatch: pytest.MonkeyPatch, writer: str) -> None:
+    """Between the job's read of a group and its write (``writer``), a connector creates the namespace node: the run
+    does not raise and leaves one holder; the next run folds the legacy node into it."""
+    no_grace(monkeypatch)
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pJ": (f"{k['jira']}:acc-12", 1, None)}, org)
+    await name(g, [("r1", "pJ", "ASSIGNED_TO")], k)
+    real = getattr(g, writer)
+    raced = {"done": False}
+
+    async def racing(*a: Any, **kw: Any) -> Any:  # noqa: ANN401
+        if not raced["done"]:
+            raced["done"] = True
+            await g.upsert_person_by_source_key(Person(source_key=f"{NS}:acc-12", org_id=org), raise_on_error=True)
+        return await real(*a, **kw)
+    monkeypatch.setattr(g, writer, racing)
+    await merge(store)
+    assert raced["done"]
+    persons = await store.persons(g, org)
+    assert sum(1 for d in persons.values() if d["sourceKey"] == f"{NS}:acc-12") == 1
+    await merge(store)
+    persons = await store.persons(g, org)
+    assert [d["sourceKey"] for d in persons.values()] == [f"{NS}:acc-12"]
+    assert {p for _, p in (await store.named(g, org))[k["r1"]]} == set(persons)
+
+
+# ---- no write when nothing changes -------------------------------------------------------------------------------------
+
+
+async def check_a_blocked_group_is_not_rewritten(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pG holds a grant, so its group cannot fold: reruns leave every person as it was, update times included."""
+    no_grace(monkeypatch)
+    await seed(store.graph, store.org)
+    await merge(store)
+    first = await store.persons(store.graph, store.org)
+    await merge(store)
+    assert await store.persons(store.graph, store.org) == first
+
+
+async def check_provider_contract(store: Store) -> None:
+    g, org = store.graph, store.org
+    k = await seed(g, org)
+    ns = f"{NS}:acc-1"
+    # A grant holder, a missing id or the survivor itself is not marked; the key still moves to the survivor.
+    done = await g.mark_people_merged(org, k["pC"], [k["pG"], k["pC"], "nobody", ""], source_key=ns, holder_id=None)
+    assert done == {"marked": [], "rekeyed": True}
+    # Nothing to change: no write, the same answer.
+    assert await g.mark_people_merged(org, k["pC"], [], source_key=ns, holder_id=k["pC"]) == {"marked": [], "rekeyed": False}
+    # The caller read no holder, but there is one: wait.
+    assert await g.mark_people_merged(org, k["pJ"], [k["pC"]], source_key=ns, holder_id=None) is None
+    assert await g.mark_people_merged(org, k["pC"], [k["pJ"]], source_key=ns, holder_id=k["pC"]) == {
+        "marked": [k["pJ"]], "rekeyed": False}
+    # Not marked into that survivor, or a survivor that is not a live person: nothing moves.
+    assert await g.move_merged_person_relations(org, k["pN"], k["pC"], limit=10) is None
+    assert await g.move_merged_person_relations(org, k["pJ"], "nobody", limit=10) is None
+    # A folded node with edges left is not deleted; one with none is; an unmarked node never is.
+    assert await g.delete_merged_person(org, k["pJ"]) is False
+    assert await g.move_merged_person_relations(org, k["pJ"], k["pC"], limit=10) == 3
+    assert await g.move_merged_person_relations(org, k["pJ"], k["pC"], limit=10) == 0
+    assert await g.delete_merged_person(org, k["pN"]) is False
+    assert await g.delete_merged_person(org, k["pJ"]) is True
+    assert k["pJ"] not in await store.persons(g, org)

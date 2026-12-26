@@ -205,7 +205,9 @@ products (an identity namespace, `connectors/core/interfaces/connector/identity.
 only Atlassian Cloud today): there Jira and Confluence key an account alike,
 so it is one node, and the people merge job (`people_merge_job.py`, after
 every sync of such a connector) folds the nodes written under the older
-per-connector keys into it with `merge_people`. Never by name. The engine expands every person condition's ids to all
+per-connector keys into it: it takes a folded node off its key, moves its
+edges in bounded batches, and deletes it only after a grace period, once it
+has no edge left. A node with an email is never folded. Never by name. The engine expands every person condition's ids to all
 nodes of those people before pushdown, inside the user's org only (an id of
 another org stays as given and matches nothing); the id `me` is the user
 asking. `group_by` person groups by person, keyed by one of their ids and
