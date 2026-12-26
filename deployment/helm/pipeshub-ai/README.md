@@ -1511,6 +1511,7 @@ These values are empty by default, which leaves the variable unset. An `extraEnv
 | `config.searchContainerFilter` | `SEARCH_CONTAINER_FILTER` |
 | `config.reranker.url`, `.model`, `.wireFormat` | `RERANKER_URL`, `RERANKER_MODEL`, `RERANKER_WIRE_FORMAT` |
 | `config.reranker.apiKeySecret.name`, `.key` | `RERANKER_API_KEY`, from your own Secret |
+| `config.pdfTables.extraction`, `.hybridShadow`, `.maxTablesPerDoc`, `.timeoutS`, `.docSeconds`, `.spoolDir` | `PDF_TABLE_EXTRACTION`, `PDF_TABLE_HYBRID_SHADOW`, `PDF_TABLE_MODEL_MAX_TABLES_PER_DOC`, `PDF_TABLE_MODEL_TIMEOUT_S`, `PDF_TABLE_MODEL_DOC_SECONDS`, `PIPESHUB_TABLE_SPOOL_DIR` (in the app and the parsing pods) |
 
 ```bash
 kubectl -n <namespace> create secret generic pipeshub-reranker --from-literal=api-key=<key>

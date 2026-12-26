@@ -608,6 +608,15 @@ config:
   # "on" lets a search filter by whole connectors and knowledge bases instead of listing every record
   # (SEARCH_CONTAINER_FILTER). Read the notes in backend/env.template before turning it on.
   searchContainerFilter: ""
+  # How the PDF parser reads tables (docs/indexing-service.md, PDF_TABLE_* rows). Empty leaves each variable unset, which
+  # keeps the app's default: the existing table extraction, no table-structure model.
+  pdfTables:
+    extraction: ""       # PDF_TABLE_EXTRACTION: legacy | shadow | evidence | hybrid
+    hybridShadow: ""     # PDF_TABLE_HYBRID_SHADOW: "true" starts the shadow run of the table-structure model
+    maxTablesPerDoc: ""  # PDF_TABLE_MODEL_MAX_TABLES_PER_DOC (app default 300)
+    timeoutS: ""         # PDF_TABLE_MODEL_TIMEOUT_S: one table (app default 120)
+    docSeconds: ""       # PDF_TABLE_MODEL_DOC_SECONDS: one document (app default 300 for shadow, 600 for hybrid)
+    spoolDir: ""         # PIPESHUB_TABLE_SPOOL_DIR: the shadow run's table crops; keep it on the pod's own disk
   # A hosted reranking service for search, unused until an admin turns on "Rerank Search Results" in Labs
   # (docs/ai-models.md). It receives questions and passages. Both url and model are needed.
   reranker:
