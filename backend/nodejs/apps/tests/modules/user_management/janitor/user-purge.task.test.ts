@@ -88,9 +88,10 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
       if (!row || row.deletedAt?.getTime() !== at.getTime()) return false;
       if (opts?.whileRequestedAt !== undefined && row.purge?.requestedAt !== opts.whileRequestedAt) return false;
       row = { ...row, purge: purge ?? undefined };
-      calls.push(purge ? 'request' : 'clear');
-      txOf[purge ? 'request' : 'clear'] = tx;
-      on.request?.();
+      const what = purge ? (purge.requestedAt === 0 ? 'start' : 'request') : 'clear';
+      calls.push(what);
+      txOf[what] = tx;
+      if (what === 'request') on.request?.();
       return true;
     },
     async hardDeleteIfStillDeleted() {
@@ -210,12 +211,12 @@ describe('userPurge janitor task', () => {
   it('first run requests the purge, then a done result runs finish in order and deletes the result key', async () => {
     const w = world();
     await w.task.runBatch(ctx());
-    expect(w.calls).to.deep.equal(['stamp', 'request']);
+    expect(w.calls).to.deep.equal(['stamp', 'start', 'request']);
     expect(w.published[0]!.payload).to.include({ dryRun: false, deletedAt: DELETED.getTime() });
     expect(w.row?.purge?.requestedAt).to.equal(NOW.getTime());
     w.kv.set(key, JSON.stringify({ state: 'done', counts: {} }));
     const r = await w.task.runBatch(ctx());
-    expect(w.calls.slice(2)).to.deep.equal(['stamp', 'docs', 'credential', 'hardDelete', 'after']);
+    expect(w.calls.slice(3)).to.deep.equal(['stamp', 'docs', 'credential', 'hardDelete', 'after']);
     expect(r.deleted).to.equal(1);
     expect(w.kv.has(key)).to.equal(false);
   });
@@ -274,17 +275,48 @@ describe('userPurge janitor task', () => {
     }
   });
 
+  it('from before the first chat changes hands a restore is refused, also when the request is not stored', async () => {
+    const w = world({}, { atomic: false });
+    // A restore takes only an account whose erasure has not started (`restoreByEmails`).
+    const restorable: boolean[] = [];
+    const look = () => void restorable.push(w.row?.purge?.requestedAt === undefined);
+    w.on.settle = look;
+    w.on.publish = () => {
+      look();
+      throw new Error('store down');
+    };
+    await w.task.runBatch(ctx());
+    look();
+    expect(restorable).to.deep.equal([false, false, false]);
+
+    delete w.on.publish;
+    await w.task.runBatch(ctx());
+    expect(w.published).to.have.length(1);
+  });
+
+  it('someone restored before that keeps their chats: nothing is written', async () => {
+    const w = world();
+    w.on.heirOf = () => void Object.assign(w.row!, { isDeleted: false, deletedAt: undefined });
+    w.on.settle = () => { throw new Error('their chats are theirs'); };
+    const r = await w.task.runBatch(ctx());
+    expect([r.skipped, r.failed, w.published.length]).to.deep.equal([1, 0, 0]);
+    expect(w.calls).to.deep.equal(['stamp']);
+  });
+
   it('chats that cannot be handed over stop the request: nothing is asked for or erased, and the next run tries again', async () => {
     const w = world();
     w.on.settle = () => { throw new Error('no answer'); };
     const failed = await w.task.runBatch(ctx());
     expect(failed.failed).to.equal(1);
     expect(w.published).to.deep.equal([]);
-    expect(w.calls).to.deep.equal(['stamp']);
-    expect(w.row?.purge?.requestedAt).to.equal(undefined);
+    expect(w.calls).to.deep.equal(['stamp', 'start']);
     delete w.on.settle;
+    // An answer to an earlier erasure is no answer to one that was never asked for.
+    w.kv.set(key, JSON.stringify({ state: 'done', counts: {} }));
     await w.task.runBatch(ctx());
     expect(w.published).to.have.length(1);
+    expect(w.calls).to.not.include('docs');
+    expect(w.row?.purge).to.include({ requestedAt: NOW.getTime(), attempts: 1 });
   });
 
   it('a busy answer hands its deleting connectors back, and a failed connector delete is recorded and asked again at once', async () => {

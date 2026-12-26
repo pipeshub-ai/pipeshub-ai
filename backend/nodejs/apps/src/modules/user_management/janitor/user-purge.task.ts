@@ -48,6 +48,9 @@ const DAY_MS = 24 * 3600_000;
 /** After this many requests a failing purge is asked again only once a day. */
 const MAX_FAST_ATTEMPTS = 10;
 
+/** An erasure that started and whose first request is not stored yet: it is due at once, and has no answer. */
+const NOT_SENT = { requestedAt: 0 } as const;
+
 /** Where the connectors service writes its answer to a `userPurged` event. */
 export const purgeResultKey = (orgId: string, userId: string): string =>
   `/services/janitor/${NAME}/results/${orgId}/${userId}`;
@@ -444,8 +447,18 @@ export function createUserPurgeTask(
         return 'skipped';
       }
       stillOurs();
+      // Stored before a chat of theirs changes hands: from here on a restore is refused, as one that found their chats
+      // with someone else could not give them back. When this stops before the request, the next run goes on from here.
+      const started = { ...user, purge: { ...purge, ...NOT_SENT } };
+      if (
+        !ctx.task.dryRun &&
+        !(await deps
+          .users()
+          .setPurgeState(orgId, userId, deletedAt, started.purge))
+      )
+        return 'skipped';
       const event = await purgeEvent(
-        user,
+        started,
         deletedAt,
         heir,
         ctx.task.dryRun,
@@ -458,7 +471,7 @@ export function createUserPurgeTask(
       }
       const requested = await request(
         ctx,
-        user,
+        started,
         deletedAt,
         {
           ...purge,
@@ -475,6 +488,7 @@ export function createUserPurgeTask(
     // An answer that does not name its request counts until a request is sent after it.
     const answer =
       result &&
+      purge.requestedAt !== NOT_SENT.requestedAt &&
       (result.requestedAt === undefined
         ? (result.at ?? 0) !== purge.retriedAnswerAt
         : result.requestedAt === purge.requestedAt)
