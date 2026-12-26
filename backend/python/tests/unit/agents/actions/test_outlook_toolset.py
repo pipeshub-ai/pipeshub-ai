@@ -621,8 +621,17 @@ class TestReplyTools:
             return_value=_mock_graph_response(success=False, error="throttled"),
         ))
         err = _err_tuple(await ol.reply_to_message("MSG1", "Thanks", [ANA]))
-        assert "throttled" in err["error"]
+        assert err["error"] == "throttled"
         ol.client.me_delete_messages.assert_awaited_once_with(message_id="DRAFT")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stated", [[ANA], [CY]])
+    async def test_a_draft_that_cannot_be_deleted_is_reported(self, stated, caplog) -> None:
+        failed = AsyncMock(return_value=_mock_graph_response(success=False, error="text from Graph"))
+        ol = _replying(to=[ANA], me_messages_message_send=failed, me_delete_messages=failed)
+        err = _err_tuple(await ol.reply_to_message("MSG1", "Thanks", stated))
+        assert "still in the mailbox (message id DRAFT)" in err["error"]
+        assert "text from Graph" not in caplog.text
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("tool", "action", "body_type"), [

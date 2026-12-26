@@ -896,9 +896,10 @@ class Outlook:
 
                 if failed:
                     # Delete the draft so no half-attached email exists.
-                    await self._delete_draft(message_id)
+                    left_over = await self._delete_draft(message_id)
                     return False, json.dumps({
-                        "error": "Attachment upload failed; email draft deleted to maintain atomicity.",
+                        "error": "Attachment upload failed; "
+                                 + (f"nothing was sent.{left_over}" if left_over else "email draft deleted to maintain atomicity."),
                         "failed_attachments": [r.to_dict() for r in failed],
                         "succeeded_attachments": [r.to_dict() for r in upload_results if r.success],
                     })
@@ -929,10 +930,13 @@ class Outlook:
         except Exception as e:
             return self._handle_error(e, "send email")
 
-    async def _delete_draft(self, draft_id: str) -> None:
+    async def _delete_draft(self, draft_id: str) -> str:
+        """Delete an unsent draft. What to add to the answer when it is still there, else nothing."""
         deleted = await self.client.me_delete_messages(message_id=draft_id)
-        if not deleted.success:
-            logger.warning("Failed to delete the unsent Outlook draft %s: %s", draft_id, deleted.error)
+        if deleted.success:
+            return ""
+        logger.warning("Failed to delete the unsent Outlook draft %s", draft_id)
+        return f" Its unsent draft could not be deleted and is still in the mailbox (message id {draft_id})."
 
     async def _send_reply(
         self, draft_response: OutlookCalendarContactsResponse, to_recipients: list[str] | None, what: str,
@@ -963,13 +967,12 @@ class Outlook:
                 "Call again with exactly these addresses if they are who the user means."
             )
         if problem:
-            await self._delete_draft(draft["id"])
-            return False, json.dumps({"error": problem})
+            return False, json.dumps({"error": problem + await self._delete_draft(draft["id"])})
 
         sent = await self.client.me_messages_message_send(message_id=draft["id"])
         if not sent.success:
-            await self._delete_draft(draft["id"])
-            return False, json.dumps({"error": sent.error or f"Failed to send {what}"})
+            left_over = await self._delete_draft(draft["id"])
+            return False, json.dumps({"error": (sent.error or f"Failed to send {what}") + left_over})
         return True, json.dumps({
             "message": f"{what.capitalize()} sent successfully", "from": sender, "recipients": {"to": to, "cc": cc},
         })
