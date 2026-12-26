@@ -41,6 +41,12 @@
  "graph.copy_named_entity_mentions_values": {
   "graph.nodes": 1
  },
+ "graph.count_connector_records_by_status_long": {
+  "graph.nodes": 1
+ },
+ "graph.count_records_indexed_since_long": {
+  "graph.nodes": 1
+ },
  "graph.directory_link_accounts": {
   "graph.nodes": 1
  },
@@ -116,6 +122,9 @@
  "graph.get_record_group_virtual_record_ids": {
   "graph.nodes": 1
  },
+ "graph.get_records_by_connector_external_ids": {
+  "graph.nodes": 1
+ },
  "graph.get_records_by_file_path": {
   "graph.nodes": 1
  },
@@ -179,6 +188,9 @@
  "graph.key_by_external_id": {
   "graph.nodes": 1
  },
+ "graph.link_catchup_page_long": {
+  "graph.nodes": 1
+ },
  "graph.list_unsupported_page": {
   "graph.nodes": 1
  },
@@ -213,6 +225,9 @@
   "graph.nodes": 1
  },
  "graph.stage_states_followers_due": {
+  "graph.nodes": 1
+ },
+ "graph.stamp_declared_long": {
   "graph.nodes": 1
  },
  "graph.upsert_person_source_find": {
