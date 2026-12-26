@@ -17,7 +17,7 @@ MIN_SECRET_KEY_LENGTH = 32
 # Shannon entropy of the characters themselves: random hex is about 3.8, random base64 about 5.
 _MIN_BITS_PER_CHAR = 3.0
 _PLACEHOLDERS = frozenset(
-    {"yourrandomencryptionsecretkey", "changeme", "secret", "secretkey", "password", "pipeshub", "default",
+    {"yourrandomencryptionsecretkey", "mysecret", "yoursecretkey", "changeme", "secret", "secretkey", "password", "pipeshub", "default",
      "example", "test", "admin"}
 )
 _PLACEHOLDER_STEMS = ("yourrandomencryptionsecretkey",)
