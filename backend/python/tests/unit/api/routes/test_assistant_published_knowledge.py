@@ -11,7 +11,12 @@ import pytest
 from app.agents.chat_modes.attachments import ResolvedAttachments
 from app.agents.chat_modes.policy import resolve_chat_mode_policy
 from app.agents.chat_modes.setup import _turn_filters, refuse_unreadable_scope
-from app.api.routes import agent as agent_routes
+from app.api.routes import (
+    agent as agent_routes,
+)
+from app.api.routes import (
+    toolsets,  # noqa: F401  loaded before a test replaces KnowledgePublications, which its imports annotate with
+)
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.harness.knowledge.directory import GraphPublicationDirectory
 from app.harness.knowledge.service import Container, KnowledgePublications
