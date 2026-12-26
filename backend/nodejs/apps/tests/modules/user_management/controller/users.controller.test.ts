@@ -1138,6 +1138,8 @@ describe('UserController', () => {
       await controller.reactivateUser(req, res, next);
 
       expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      // Files that waited for their owner are checked again.
+      expect((getProjectRepository().list as sinon.SinonStub).firstCall.args.slice(0, 2)).to.deep.equal(['507f1f77bcf86cd799439012', memberId]);
       expect(published()).to.have.length(1);
       expect(published()[0].payload).to.include({ userId: memberId, isDisabled: false });
     });
@@ -4100,6 +4102,8 @@ describe('UserController', () => {
         const rows = (ids: string[]) =>
           ids.map((_id) => ({ _id, userId: owner[_id], visibility: 'private', members: [], linkedKnowledgeBaseId: `kb-${_id}` }));
         setProjectRepository({
+          accessMark: async () => '',
+          moveAccessMark: async () => true,
           list: async (_o: string, of: string) => ({ rows: rows(Object.keys(owner).filter((id) => owner[id] === of)), total: 1 }),
           listWithLinkedKb: async (_o: string, ids: string[]) => rows(ids),
           transferOwner: async (_o: string, from: string, to: string, ids: string[]) => {
@@ -5061,6 +5065,8 @@ describe('UserController', () => {
       const [docs] = record.firstCall.args as any[];
       expect(docs).to.have.lengthOf(1);
       expect(docs[0]).to.include({ userId: 'du1', activityType: 'ACCOUNT RESTORED' });
+      // Files of their projects that waited for them are checked again.
+      expect((getProjectRepository().list as sinon.SinonStub).firstCall.args[1]).to.equal('du1');
     });
 
     it('tells the connectors service which collections came back with the projects, for that person only', async () => {

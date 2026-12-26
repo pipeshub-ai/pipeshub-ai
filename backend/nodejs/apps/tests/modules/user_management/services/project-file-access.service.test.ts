@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command';
 import { setProjectRepository } from '../../../../src/libs/repositories/project';
 import { setUserRepository } from '../../../../src/libs/repositories/user';
+import { checkFileAccess } from '../../../../src/modules/projects/services/project-access-mark';
 import {
   PROJECT_FILE_ACCESS_NOT_ENDED,
   ProjectFileAccessService,
@@ -36,6 +37,8 @@ describe('ProjectFileAccessService', () => {
       listWithLinkedKb: sinon.stub().resolves([]),
       listWithLinkedKbForMember: sinon.stub().resolves([]),
       getLive: sinon.stub().resolves(null),
+      accessMark: sinon.stub().resolves(''),
+      moveAccessMark: sinon.stub().resolves(true),
     };
     setProjectRepository(store as never);
     setUserRepository({ getAny: async () => ({ isDeleted: false }) } as never);
@@ -167,6 +170,57 @@ describe('ProjectFileAccessService', () => {
       expect(sent()).to.deep.equal([['give-back', { userId: U, taken: WRITER }]]);
     });
 
+    it('is marked before it is given, so what a server that stops then left open is taken by the task', async () => {
+      const started = Date.now();
+      const clock = sinon.useFakeTimers({ now: started, toFake: ['Date'] });
+      try {
+        let mark = '';
+        store.accessMark!.callsFake(async () => mark);
+        store.moveAccessMark!.callsFake(async (_id: string, from: string, to: string) => {
+          if (from !== mark) return false;
+          mark = to;
+          return true;
+        });
+        const execute = AIServiceCommand.prototype.execute as sinon.SinonStub;
+        // The server stops: neither the answer nor its own second check comes.
+        const given = new Promise<void>((arrived) => {
+          execute.onFirstCall().callsFake(() => {
+            arrived();
+            return new Promise(() => undefined);
+          });
+        });
+        void ProjectFileAccessService.giveBack(config, ORG, U, WRITER);
+        await given;
+        expect(store.moveAccessMark!.firstCall.args[0]).to.equal('x');
+        expect(mark).to.match(new RegExp(`^${String(started)}:`));
+
+        // They have left the project since.
+        clock.tick(2 * 60_000);
+        store.getLive!.resolves({ _id: 'x', orgId: ORG, userId: 'owner', visibility: 'private', linkedKnowledgeBaseId: 'kb-x', members: [] });
+        answer = { statusCode: 200, data: { found: true, closed: 1, lowered: 0, ownersLeft: 0, owned: true } };
+        expect(await checkFileAccess(config, ORG, 'x', mark)).to.equal(1);
+        expect(sent()).to.deep.equal([['limit', { collectionId: 'kb-x', users: { owner: 'OWNER' }, teams: {} }]]);
+        expect(mark, 'and it is checked again').to.match(new RegExp(`^${String(started)}:`));
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('gives nothing, and says so, when it cannot be marked', async () => {
+      store.moveAccessMark!.rejects(new Error('store down'));
+      expect(await ProjectFileAccessService.giveBack(config, ORG, U, WRITER)).to.equal(false);
+      expect(calls).to.deep.equal([]);
+    });
+
+    it('leaves out a project deleted since it was read, and gives the rest', async () => {
+      store.accessMark!.withArgs('x').resolves(undefined);
+      const own = { id: 'kb-own', role: 'OWNER', listed: true };
+      expect(await ProjectFileAccessService.giveBack(config, ORG, U, [own, ...WRITER])).to.equal(true);
+      expect(sent()).to.deep.equal([['give-back', { userId: U, taken: [own] }]]);
+      expect(await ProjectFileAccessService.giveBack(config, ORG, U, WRITER)).to.equal(true);
+      expect(calls).to.have.length(1);
+    });
+
     it('gives an owner exactly what was taken, and a membership without a role as it was', async () => {
       const taken = [{ id: 'kb-own', role: 'OWNER', listed: true }, { id: 'kb-x', role: null, listed: true }];
       await ProjectFileAccessService.giveBack(config, ORG, U, taken);
@@ -256,9 +310,9 @@ describe('ProjectFileAccessService', () => {
 
     it('without an answer, gives what the projects they are a member of give them', async () => {
       store.listWithLinkedKbForMember!.resolves([
-        { linkedKnowledgeBaseId: 'kb-e', members: [member('other', 'viewer'), member(U, 'editor')] },
-        { linkedKnowledgeBaseId: 'kb-v', members: [member(U, 'viewer')] },
-        { linkedKnowledgeBaseId: 'kb-t', members: [member(U, 'editor', 'team')] },
+        { _id: 'e', linkedKnowledgeBaseId: 'kb-e', members: [member('other', 'viewer'), member(U, 'editor')] },
+        { _id: 'v', linkedKnowledgeBaseId: 'kb-v', members: [member(U, 'viewer')] },
+        { _id: 't', linkedKnowledgeBaseId: 'kb-t', members: [member(U, 'editor', 'team')] },
       ]);
       await ProjectFileAccessService.giveBack(config, ORG, U, undefined);
       expect(sent()).to.deep.equal([['give-back', { userId: U, taken: [

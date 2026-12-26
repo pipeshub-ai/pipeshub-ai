@@ -584,6 +584,9 @@ describe('ServiceAccountsService', () => {
       storesHold(account, ['admin-1', 'admin-2']);
       const project = { _id: 'p1', userId: id, visibility: 'private', members: [], linkedKnowledgeBaseId: 'kb-1' };
       setProjectRepository({
+        // The note each change of owner leaves on a project with files.
+        accessMark: async () => '',
+        moveAccessMark: async () => true,
         transferOwner: async (_o: string, from: string, to: string) => {
           if (project.userId !== from) return [];
           project.userId = to;

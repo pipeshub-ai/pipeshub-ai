@@ -836,7 +836,8 @@ class TestMovedWithoutAnEdit:
 
         async def save_then_stop(rows: list) -> None:
             await save(rows)
-            raise asyncio.CancelledError
+            if any(record.external_record_id == "row-1" for record, _ in rows):
+                raise asyncio.CancelledError
 
         with patch.object(conn, "_save_content_records", save_then_stop), pytest.raises(asyncio.CancelledError):
             await _next_sync(conn, store)

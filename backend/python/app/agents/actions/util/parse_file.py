@@ -361,7 +361,7 @@ class FileContentParser:
         return await self._markdown_string_to_blocks(decode_text(raw), file_name)
 
     async def handle_mdx(self, raw: bytes, file_name: str) -> BlocksContainer:
-        md_bytes = self._mdx_parser.convert_mdx_to_md(raw)
+        md_bytes = await asyncio.to_thread(self._mdx_parser.convert_mdx_to_md, raw)
         md_content = md_bytes.decode("utf-8")
         return await self._markdown_string_to_blocks(md_content, file_name)
 

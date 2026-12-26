@@ -31,6 +31,7 @@ import {
 import { Logger } from '../../../libs/services/logger.service';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { resolveOAuthTokenService } from '../../../libs/services/oauth-token-service.provider';
+import { markAccess } from '../../projects/services/project-access-mark';
 import { ProjectService } from '../../projects/services/project.service';
 import {
   EventType,
@@ -138,6 +139,25 @@ export async function handOverUserApps(
 }
 
 /**
+ * Before projects of `ownerId` get another owner: a check of their files that read them with this one ends first, as it
+ * would take what the new owner is given, and one after the change closes what this owner keeps. Outside a transaction,
+ * which would conflict with it.
+ */
+async function noteOwnerChange(
+  orgId: string,
+  ownerId: string,
+  ids: string[],
+  signal?: AbortSignal,
+): Promise<void> {
+  if (ids.length === 0) return;
+  for (const p of await getProjectRepository().listWithLinkedKb(orgId, ids)) {
+    if (p.userId !== ownerId) continue;
+    signal?.throwIfAborted();
+    await markAccess(p._id);
+  }
+}
+
+/**
  * The person's live projects become the heir's (only those of `onlyIds` when given); returns their ids. No transfer
  * starts once `signal` has aborted. A chat of theirs in a project nobody else can open is made private first: afterwards
  * the project is the heir's and no longer tells, neither to a removal that is repeated nor to the purge.
@@ -152,12 +172,20 @@ export async function transferProjects(
   onMemberDropped?: (projectId: string, role: HeirProjectRole['role']) => void,
 ): Promise<string[]> {
   if (onlyIds?.length === 0) return [];
-  const alone = (await ownedProjects(orgId, userId))
-    .filter((p) => !isSharedProject(p) && (!onlyIds || onlyIds.includes(p._id)))
-    .map((p) => p._id);
+  const moving = (await ownedProjects(orgId, userId)).filter(
+    (p) => !onlyIds || onlyIds.includes(p._id),
+  );
+  const alone = moving.filter((p) => !isSharedProject(p)).map((p) => p._id);
   signal?.throwIfAborted();
   if (alone.length > 0)
     await getConversationRepository().closeToProjects(orgId, userId, alone, tx);
+  if (!tx)
+    await noteOwnerChange(
+      orgId,
+      userId,
+      moving.map((p) => p._id),
+      signal,
+    );
   signal?.throwIfAborted();
   return getProjectRepository().transferOwner(
     orgId,
@@ -192,6 +220,10 @@ export async function handOverProjects(
   const heirUserId = purge?.heirUserId;
   if (!heirUserId || ids.length === 0) return [];
   const users = getUserRepository();
+  // Those stored by now move too: another delete may have added some since the account was read.
+  const before = (await users.getAny(orgId, userId))?.purge;
+  const noted = union(before?.handedOverProjects ?? [], ids);
+  await noteOwnerChange(orgId, userId, noted);
   const moved = await createUnitOfWork(rsAvailable).run(async (tx) => {
     if (!(await users.holdLiveAdmin(orgId, heirUserId, tx))) return 'no heir';
     const stored = await holdPurgeState(removed, tx);
@@ -200,6 +232,7 @@ export async function handOverProjects(
     if (stored.heirUserId !== heirUserId) return 'no heir';
     // Added to what is stored now, not written over it: another delete may have moved or added some since.
     const known = stored.handedOverProjects ?? [];
+    if (!known.every((id) => noted.includes(id))) return 'more to note';
     const planned = [
       ...(stored.heirProjectRoles ?? []),
       ...(purge.heirProjectRoles ?? []).filter(
@@ -232,6 +265,8 @@ export async function handOverProjects(
     return now;
   });
   if (moved === 'not removed') throw new RemovedNoLongerError();
+  // Another delete added some between the note and the lock: nothing has moved, and they are noted first.
+  if (moved === 'more to note') return handOverProjects(removed, rsAvailable);
   if (moved === 'no heir')
     throw new Error('The admin who takes the projects over is one no longer');
   return moved;
@@ -647,6 +682,7 @@ export async function giveBackProjects(
   if (!purge?.heirUserId || ids.length === 0) return [];
   const { heirUserId, heirProjectRoles, restoredAt } = purge;
   const projects = getProjectRepository();
+  await noteOwnerChange(orgId, heirUserId, ids);
   // On a standalone MongoDB, which has no transactions, a removal between the check and the move is not seen.
   const open = await createUnitOfWork(isReplicaSet()).run(async (tx) => {
     if (
