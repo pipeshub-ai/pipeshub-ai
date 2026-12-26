@@ -41,6 +41,7 @@ export function createInviteMailLimiter(
     next: NextFunction,
   ): Promise<void> => {
     let over = false;
+    let bucketEnds = 0;
     const counted: [key: string, by: number][] = [];
     const add = async (key: string, by: number): Promise<number> => {
       const total = await redis.increment(key, { ttl: 7200, by });
@@ -57,6 +58,7 @@ export function createInviteMailLimiter(
         return;
       }
       const hour = Math.floor(Date.now() / HOUR_MS);
+      bucketEnds = (hour + 1) * HOUR_MS;
       const keyOf = (name: string): string =>
         `rl:invite:${name}:${String(hour)}`;
       const sent = await add(keyOf(`by:${String(user?.userId)}`), count);
@@ -96,7 +98,7 @@ export function createInviteMailLimiter(
       logger.warn('Rate limit exceeded for invitation mail');
       res.setHeader(
         'Retry-After',
-        String(Math.ceil((HOUR_MS - (Date.now() % HOUR_MS)) / 1000)),
+        String(Math.max(0, Math.ceil((bucketEnds - Date.now()) / 1000))),
       );
       next(
         new TooManyRequestsError(

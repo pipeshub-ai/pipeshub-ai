@@ -14,7 +14,7 @@ import {
 import { currentOrgContext } from '../../../libs/context/orgContext';
 import { emitPlatformEvent } from '../../../libs/platform-events';
 import type { InviteMail } from '../../../libs/middlewares/invite-mail-limit.middleware';
-import { Request, Response, NextFunction } from 'express';
+import { Response, NextFunction } from 'express';
 import {
   SCHEDULE_ERASER,
   ScheduleEraser,
@@ -255,6 +255,7 @@ function timeRange(from: unknown, to: unknown): TimeRange | undefined {
 }
 
 export const MAX_BULK_INVITE = 1000;
+const NO_INVITE_MAIL: InviteMail = { count: 0, to: [] };
 export const USER_DEACTIVATE_NOT_FINISHED =
   'The account is deactivated, but some of its work could not be stopped just now. Deactivate it again to finish.';
 export const USER_DEACTIVATE_NOT_RECORDED =
@@ -2691,31 +2692,7 @@ export class UserController {
         );
       }
 
-      let groupIds: string[] | undefined;
-      if (typeof req.body.groupIds === 'string' && req.body.groupIds) {
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(req.body.groupIds);
-        } catch {
-          parsed = undefined;
-        }
-        if (!Array.isArray(parsed)) {
-          throw new BadRequestError(
-            'groupIds must be a JSON array of group ids, such as ["<id>"]',
-          );
-        }
-        groupIds = parsed;
-      } else if (Array.isArray(req.body.groupIds)) {
-        groupIds = req.body.groupIds;
-      }
-      // Reject invalid ids on the request thread — otherwise Mongo throws a
-      // CastError deep in the background task, surfacing only as a generic
-      // failure notification.
-      if (groupIds?.some((id) => !isValidId(id))) {
-        throw new BadRequestError(
-          'groupIds must contain valid MongoDB ObjectIds',
-        );
-      }
+      const groupIds = this.uploadedGroupIds(req.body.groupIds);
 
       await this.assertMemberInviteConstraints(
         req.user.userId as string,
@@ -2806,7 +2783,7 @@ export class UserController {
   async inviteMailOfUser(req: AuthenticatedUserRequest): Promise<InviteMail> {
     const user = await this.userToInviteAgain(req);
     // Nobody to mail: the handler says why.
-    return user?.email ? { count: 1, to: [user.email] } : { count: 0, to: [] };
+    return user?.email ? { count: 1, to: [user.email] } : NO_INVITE_MAIL;
   }
 
   protected async userToInviteAgain(
@@ -2821,21 +2798,106 @@ export class UserController {
       : null;
   }
 
+  /** What a list of addresses would mail, for the limit on invitations. A list the handler refuses mails nobody. */
+  async inviteMailOfList(req: AuthenticatedUserRequest): Promise<InviteMail> {
+    const { emails, groupIds, role } = req.body as {
+      emails: string[];
+      groupIds?: string[];
+      role?: string;
+    };
+    if (
+      emails.some(
+        (email) => !isValidEmail(email) || isServiceAccountEmail(email),
+      )
+    )
+      return NO_INVITE_MAIL;
+    return this.inviteMailTo(
+      req,
+      this.normalizeEmails(emails),
+      role === 'admin' ? 'admin' : 'member',
+      groupIds,
+    );
+  }
+
   /** What an uploaded list would mail, for the limit on invitations. An unreadable file mails nobody; the import says so. */
-  inviteMailOfFile(req: Request): InviteMail {
-    const { buffer } = ((req.body as { fileBuffer?: FileBufferInfo })
-      .fileBuffer ?? {}) as Partial<FileBufferInfo>;
+  async inviteMailOfFile(req: AuthenticatedUserRequest): Promise<InviteMail> {
+    const { fileBuffer, groupIds } = req.body as {
+      fileBuffer?: FileBufferInfo;
+      groupIds?: unknown;
+    };
+    let to: string[];
+    let groups: string[] | undefined;
     try {
-      const to = buffer
-        ? this.normalizeEmails(this.parseEmailsFromFile(buffer))
+      to = fileBuffer
+        ? this.normalizeEmails(this.parseEmailsFromFile(fileBuffer.buffer))
         : [];
-      // Longer lists are refused by the import.
-      if (to.length > MAX_BULK_INVITE) return { count: 0, to: [] };
-      const valid = to.filter((email) => isValidEmail(email));
-      return { count: valid.length, to: valid };
+      groups = this.uploadedGroupIds(groupIds);
     } catch {
-      return { count: 0, to: [] };
+      return NO_INVITE_MAIL;
     }
+    // Longer lists are refused by the import.
+    if (to.length > MAX_BULK_INVITE) return NO_INVITE_MAIL;
+    return this.inviteMailTo(
+      req,
+      to.filter((email) => isValidEmail(email)),
+      'member',
+      groups,
+    );
+  }
+
+  /** The addresses of *emails* an invitation mails: nobody when the caller may not send it, and not who signed in already. */
+  private async inviteMailTo(
+    req: AuthenticatedUserRequest,
+    emails: string[],
+    role: 'admin' | 'member',
+    groupIds: string[] | undefined,
+  ): Promise<InviteMail> {
+    const { userId, orgId } = req.user as { userId: string; orgId: string };
+    try {
+      await this.assertMemberInviteConstraints(userId, orgId, role, groupIds);
+    } catch (error) {
+      if (error instanceof ForbiddenError) return NO_INVITE_MAIL;
+      throw error;
+    }
+    const invitable = emails.filter((email) => !isServiceAccountEmail(email));
+    if (invitable.length === 0) return NO_INVITE_MAIL;
+    const signedIn = new Set(
+      (await getUserRepository().listByEmails(orgId, invitable))
+        .filter((user) => !user.isDeleted && user.hasLoggedIn)
+        .map((user) => user.email),
+    );
+    const to = invitable.filter((email) => !signedIn.has(email));
+    return { count: to.length, to };
+  }
+
+  /** The group ids of an upload's form, where they are a JSON array; throws the refusal of the import. */
+  private uploadedGroupIds(field: unknown): string[] | undefined {
+    let groupIds: string[] | undefined;
+    if (typeof field === 'string' && field) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(field);
+      } catch {
+        parsed = undefined;
+      }
+      if (!Array.isArray(parsed)) {
+        throw new BadRequestError(
+          'groupIds must be a JSON array of group ids, such as ["<id>"]',
+        );
+      }
+      groupIds = parsed as string[];
+    } else if (Array.isArray(field)) {
+      groupIds = field as string[];
+    }
+    // Reject invalid ids on the request thread — otherwise Mongo throws a
+    // CastError deep in the background task, surfacing only as a generic
+    // failure notification.
+    if (groupIds?.some((id) => !isValidId(id))) {
+      throw new BadRequestError(
+        'groupIds must contain valid MongoDB ObjectIds',
+      );
+    }
+    return groupIds;
   }
 
   protected parseEmailsFromFile(buffer: Buffer): string[] {

@@ -1,4 +1,10 @@
-import { Router, Request, RequestHandler, Response, NextFunction } from 'express';
+import {
+  Router,
+  Request,
+  RequestHandler,
+  Response,
+  NextFunction,
+} from 'express';
 import { z } from 'zod';
 import { Container } from 'inversify';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
@@ -1007,12 +1013,11 @@ export function createUserRouter(container: Container) {
     smtpConfigCheck(config.cmBackend, config.scopedJwtSecret),
     accountTypeCheck,
     ValidationMiddleware.validate(bulkInviteValidationSchema),
-    limitInvites((req) => {
-      const { emails } = req.body as { emails: string[] };
-      // Each address once, as the handler mails them.
-      const to = [...new Set(emails.map((e) => e.trim().toLowerCase()))];
-      return { count: to.length, to };
-    }),
+    limitInvites((req) =>
+      container
+        .get<UserController>('UserController')
+        .inviteMailOfList(req as AuthenticatedUserRequest),
+    ),
     async (
       req: AuthenticatedUserRequest,
       res: Response,
@@ -1072,7 +1077,9 @@ export function createUserRouter(container: Container) {
     // After the upload parser, so the form fields are in the body when the guard reads them.
     requireSessionAuthForFields({ role: isAdminRole }),
     limitInvites((req) =>
-      container.get<UserController>('UserController').inviteMailOfFile(req),
+      container
+        .get<UserController>('UserController')
+        .inviteMailOfFile(req as AuthenticatedUserRequest),
     ),
     async (
       req: AuthenticatedUserRequest,

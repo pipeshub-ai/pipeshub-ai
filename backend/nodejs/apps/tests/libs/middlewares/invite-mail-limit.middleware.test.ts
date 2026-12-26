@@ -7,7 +7,8 @@ import {
   type InviteMail,
 } from '../../../src/libs/middlewares/invite-mail-limit.middleware';
 import { UserController } from '../../../src/modules/user_management/controller/users.controller';
-import { TooManyRequestsError } from '../../../src/libs/errors/http.errors';
+import { setUserRepository } from '../../../src/libs/repositories/user';
+import { ForbiddenError, TooManyRequestsError } from '../../../src/libs/errors/http.errors';
 
 describe('createInviteMailLimiter', () => {
   const logger = { warn: sinon.stub(), error: sinon.stub() };
@@ -85,12 +86,65 @@ describe('createInviteMailLimiter', () => {
     expect(await controller.inviteMailOfUser({ params: { id: 'gone' } } as never)).to.deep.equal({ count: 0, to: [] });
   });
 
-  it('counts the addresses of an uploaded list', () => {
-    const controller = Object.create(UserController.prototype) as UserController;
-    const mailOf = (buffer?: Buffer) => controller.inviteMailOfFile({ body: buffer ? { fileBuffer: { buffer } } : {} } as never);
-    expect(mailOf(Buffer.from('email\nAda@example.com\nbob@example.com\nada@example.com\ninvalid@\n')))
-      .to.deep.equal({ count: 2, to: ['ada@example.com', 'bob@example.com'] });
-    expect(mailOf()).to.deep.equal({ count: 0, to: [] });
+  describe('what a list mails', () => {
+    const group = '6650f0f0f0f0f0f0f0f0f0f0';
+    const user = { userId: 'u1', orgId: 'o1' };
+    let controller: UserController;
+    let allowed: sinon.SinonStub;
+
+    beforeEach(() => {
+      controller = Object.create(UserController.prototype) as UserController;
+      allowed = sinon.stub(controller as never as { assertMemberInviteConstraints(): unknown }, 'assertMemberInviteConstraints').resolves();
+      setUserRepository({
+        listByEmails: async () => [
+          { email: 'old@example.com', hasLoggedIn: true, isDeleted: false },
+          { email: 'pending@example.com', hasLoggedIn: false, isDeleted: false },
+          { email: 'gone@example.com', hasLoggedIn: true, isDeleted: true },
+        ],
+      } as never);
+    });
+    afterEach(() => { setUserRepository(); });
+
+    const ofFile = (text?: string, groupIds?: string) =>
+      controller.inviteMailOfFile({ user, body: { groupIds, ...(text ? { fileBuffer: { buffer: Buffer.from(text) } } : {}) } } as never);
+    const ofList = (emails: string[], body = {}) => controller.inviteMailOfList({ user, body: { emails, ...body } } as never);
+
+    it('counts the addresses of an uploaded list', async () => {
+      expect(await ofFile('email\nAda@example.com\nbob@example.com\nada@example.com\ninvalid@\n'))
+        .to.deep.equal({ count: 2, to: ['ada@example.com', 'bob@example.com'] });
+      expect(await ofFile()).to.deep.equal({ count: 0, to: [] });
+      expect(await ofFile('email\nada@example.com\n', 'not json')).to.deep.equal({ count: 0, to: [] });
+    });
+
+    it('leaves out who signed in already, and counts pending and removed people', async () => {
+      const mailed = ['new@example.com', 'pending@example.com', 'gone@example.com'];
+      expect(await ofList(['NEW@example.com', 'old@example.com', 'pending@example.com', 'gone@example.com', 'new@example.com']))
+        .to.deep.equal({ count: 3, to: mailed });
+      expect(await ofFile('email\nold@example.com\nnew@example.com\n')).to.deep.equal({ count: 1, to: ['new@example.com'] });
+    });
+
+    it('counts nothing for a list the handler refuses', async () => {
+      expect(await ofList(['new@example.com', 'invalid@'])).to.deep.equal({ count: 0, to: [] });
+      allowed.rejects(new ForbiddenError('Members cannot assign groups when inviting'));
+      expect(await ofList(['new@example.com'], { groupIds: [group] })).to.deep.equal({ count: 0, to: [] });
+      expect(await ofFile('email\nnew@example.com\n', JSON.stringify([group]))).to.deep.equal({ count: 0, to: [] });
+    });
+  });
+
+  it('tells a refused sender to wait for the end of the hour it was counted in', async () => {
+    const clock = sinon.useFakeTimers({ now: 3_600_000 * 10 - 1_000, toFake: ['Date'] });
+    try {
+      redis.increment.callsFake(async () => {
+        clock.setSystemTime(3_600_000 * 10 + 5_000);
+        return 1_000;
+      });
+      const res = { setHeader: sinon.stub() };
+      const mail = () => ({ count: 1, to: [] });
+      await createInviteMailLimiter(redis, logger as never, mail)({ user: { userId: 'u1', orgId: 'o1' } } as never, res as never, () => undefined);
+      expect(res.setHeader.firstCall.args).to.deep.equal(['Retry-After', '0']);
+    } finally {
+      clock.restore();
+    }
   });
 
   it('keeps no address in a key, and lets the invitation go ahead when Redis is down', async () => {

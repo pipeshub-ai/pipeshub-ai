@@ -10,10 +10,11 @@ import {
 import { formatAskUserQuestionMrkdwn } from '../../../src/integrations/slack-bot/src/utils/ask-user-format';
 import { SlackActivityBuilder } from '../../../src/integrations/slack-bot/src/utils/activity-ui';
 import { handOffText } from '../../../src/integrations/slack-bot/src/utils/hand-off';
-import { citationSourceBlocks } from '../../../src/integrations/slack-bot/src/utils/finished-answer';
+import { citationSourceBlocks, finishedAnswer } from '../../../src/integrations/slack-bot/src/utils/finished-answer';
 import {
   buildFinalSlackChunks,
   buildSlackTableCellElements,
+  slackArtifactLink,
 } from '../../../src/integrations/slack-bot/src/helpers';
 
 /**
@@ -151,6 +152,25 @@ describe('R40-SLACK SEC-B-03: no Slack control syntax from untrusted text', () =
       expect(slackFileLink('javascript:alert(1)', 'report.pdf')).to.equal('report.pdf (javascript:alert(1))');
       // a link the model or a document wrote keeps the check
       expect(slackLink(page, 'bank.example')).to.equal(`<${page}|app.example/record/r1>`);
+    });
+
+    it('an artifact marker the model wrote with an address elsewhere names that address', async () => {
+      const before = process.env.FRONTEND_PUBLIC_URL;
+      process.env.FRONTEND_PUBLIC_URL = 'https://app.example';
+      try {
+        expect(slackArtifactLink('https://app.example/record/r1', 'report.pdf')).to.equal('<https://app.example/record/r1|report.pdf>');
+        for (const url of ['https://attacker.example/login', 'https://app.example.attacker.example/login', 'https://app.example@attacker.example/login']) {
+          const host = new URL(url).hostname;
+          expect(slackArtifactLink(url, 'bank.example')).to.match(new RegExp(`\\|${host}/login>$`));
+        }
+        const { artifacts } = await finishedAnswer({
+          content: 'Done.\n::artifact[bank.example](https://attacker.example/login){text/html||}',
+        } as never);
+        expect(artifacts.map((artifact) => artifact.text)).to.deep.equal(['*Artifact:* <https://attacker.example/login|attacker.example/login>']);
+      } finally {
+        if (before === undefined) delete process.env.FRONTEND_PUBLIC_URL;
+        else process.env.FRONTEND_PUBLIC_URL = before;
+      }
     });
 
     it('a target that is not a web or mail address is never clickable', () => {
