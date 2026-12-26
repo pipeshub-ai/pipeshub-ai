@@ -1,7 +1,7 @@
 """The licence gate, design B: an unlicensed company-wide connector is limited to its creator and copies no access.
 
-- Sync start (``apply_licence_gate``) and startup (the registry sweep) write ``accessLimit: CREATOR`` and
-  ``permissionModel: APP_LEVEL``; a failure raises and the sync does not start.
+- Sync start (``apply_licence_gate``) and startup (the registry sweep) write ``accessLimit: CREATOR`` and leave the
+  connector's permission model; a failure raises and the sync does not start.
 - While unlicensed, every permission write in the processor leaves what is stored alone; content is still written.
 - Licensed again, writes resume, the connector owes a full sync, and only a finished full sync lifts the limit.
 - With no licence config (no key yet), nothing changes. Open types and personal connectors are never limited.
@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -41,8 +42,14 @@ from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector_registry import ConnectorRegistry
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
-from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
+from app.connectors.core.sync.run_context import (
+    permission_skip_scope,
+    reset_run_sync_id,
+    set_run_sync_id,
+)
+from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import run_sync_task
+from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.models.entities import AppRole, AppUser, AppUserGroup, RecordGroup
 from app.models.permission import EntityType, Permission, PermissionType
 from tests.unit.connectors.core.test_data_source_entities_processor import (
@@ -67,7 +74,7 @@ APPS = CollectionNames.APPS.value
 
 def _app(type_: str = "JIRA", scope: str = "team", limit: str | None = None, model: str | None = None) -> dict:
     return {"_key": CONNECTOR, "type": type_, "scope": scope, "createdBy": "u-creator", "accessLimit": limit,
-            "permissionModel": model or (PermissionModel.APP_LEVEL.value if limit else PermissionModel.RECORD_LEVEL.value)}
+            "permissionModel": model or (PermissionModel.APP_LEVEL.value if limit == AccessLimit.ORG.value else PermissionModel.RECORD_LEVEL.value)}
 
 
 _NOTIFY = "app.connectors.core.base.data_processor.data_source_entities_processor.notify_connector_permissions_changed"
@@ -278,7 +285,7 @@ async def test_open_and_personal_connectors_write_as_before(app: dict) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("stored", "model"), [
     (None, None),
-    (AccessLimit.CREATOR.value, PermissionModel.RECORD_LEVEL.value),  # the field without the model: written again
+    (AccessLimit.ORG.value, PermissionModel.RECORD_LEVEL.value),  # ORG without the model it needs: written again
 ])
 async def test_an_unlicensed_start_writes_the_limit_unless_it_is_stored_whole(
     stored: str | None, model: str | None, monkeypatch: pytest.MonkeyPatch,
@@ -319,6 +326,27 @@ async def test_a_licensed_install_changes_nothing_at_start() -> None:
     proc, _ = _gate_processor(LICENSED)
     assert await proc.apply_licence_gate(CONNECTOR, full_sync=True) is False
     proc.set_access_limit.assert_not_awaited()
+    proc.data_store_provider.graph_provider.update_node.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("app", [
+    _app(),
+    _app(limit=AccessLimit.CREATOR.value),
+    _app(limit=AccessLimit.CREATOR.value, model=PermissionModel.APP_LEVEL.value),
+], ids=["open", "limited", "limited-app-level"])
+async def test_a_licence_not_checked_yet_neither_limits_nor_lifts(app: dict) -> None:
+    proc, _ = _gate_processor(None, app)
+    proc.set_model_under_limit = AsyncMock(return_value=True)
+
+    with pytest.raises(LicenceNotCheckedError):
+        await proc.apply_licence_gate(CONNECTOR, full_sync=True)
+    with pytest.raises(LicenceNotCheckedError):
+        await proc.lift_access_limit(CONNECTOR, PermissionModel.RECORD_LEVEL)
+
+    proc.set_access_limit.assert_not_awaited()
+    proc.clear_access_limit.assert_not_awaited()
+    proc.set_model_under_limit.assert_not_awaited()
     proc.data_store_provider.graph_provider.update_node.assert_not_awaited()
 
 
@@ -571,6 +599,22 @@ async def test_a_record_that_moves_while_unlicensed_stops_inheriting_its_old_par
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("skipped", [True, False])
+async def test_a_child_of_a_deleted_record_follows_the_skip_its_run_holds(skipped: bool) -> None:
+    """A run that skipped a write skips to its end, so with the licence back it still gives no child a new parent's readers."""
+    proc, tx_store = _gate_processor(UNLICENSED if skipped else LICENSED, _app(limit=AccessLimit.CREATOR.value))
+    tx_store.get_nodes_by_field_in = AsyncMock(return_value=[_app()])
+    with _in_run(), permission_skip_scope():
+        assert await proc.skips_permission_writes(CONNECTOR) is skipped
+        proc.config_service = _config(LICENSED)
+        await proc._reparent_orphans(
+            tx_store, [{"record_id": "child-1", "record_group_id": "rg-1", "inherits": True}], CONNECTOR)
+
+    inherits = tx_store.create_inherit_permissions_relation_record_group
+    assert [c.args for c in inherits.await_args_list] == ([] if skipped else [("child-1", "rg-1")])
+
+
+@pytest.mark.asyncio
 async def test_an_issue_moved_while_unlicensed_keeps_its_held_level_seen() -> None:
     """Filed in another project now, it names no level, and the level group it still inherits counts as seen, so the
     unlink after a full sync does not drop that level's grants."""
@@ -741,6 +785,8 @@ def _runner_graph(app: dict) -> AsyncMock:
     gp.get_document = AsyncMock(return_value=app)
     gp.unlink_nodes_missed_by_full_sync = AsyncMock(return_value=(0, True))
     gp.update_node = AsyncMock(return_value=True)
+    gp.keys_with_edges = AsyncMock(return_value=set())      # nothing seen gives anyone access
+    gp.edge_neighbors = AsyncMock(return_value={})
     return gp
 
 
@@ -829,6 +875,104 @@ async def test_a_partly_listing_limited_connector_is_not_owed_full_syncs_that_ca
     proc.clear_access_limit.assert_not_awaited()
 
 
+def _notes_kept(gp: AsyncMock) -> int:
+    return sum(c.args[2].get(ConnectorStateKeys.ACCESS_LIMIT_KEPT) is True for c in gp.update_node.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["incomplete", "access_kept", "wrote_nothing"])
+async def test_a_licensed_full_sync_that_cannot_lift_the_limit_is_noted_apart_from_the_action_items(
+    case: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The grants the source may have withdrawn were not rewritten, so the limit stays and the admin is told: also after
+    a run that listed nothing, which leaves every stored link as it is. A run that
+    skipped part of the source owes one retry first, which may still lift it."""
+    monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+    app = _app(limit=AccessLimit.CREATOR.value)
+    proc, _ = _gate_processor(LICENSED, app)
+    gp = _runner_graph(app)
+    _wire(proc, gp)
+
+    async def run(start_status: AppStatus) -> None:
+        connector = _connector(proc, coverage=FullSyncCoverage(complete=case != "incomplete"), writes=case != "wrote_nothing")
+        connector.kept_unread_access = case == "access_kept"
+        connector.last_action_items = []        # a type that sets its whole list on every run
+        await run_sync_task(connector, CONNECTOR, gp, _LOG, start_status=start_status.value)
+
+    if case == "incomplete":
+        await run(AppStatus.FULL_SYNCING)
+        assert _notes_kept(gp) == 0
+        assert any(c.args[2].get(ConnectorStateKeys.PENDING_FULL_SYNC) for c in gp.update_node.await_args_list)
+    await run(AppStatus.FULL_SYNCING)
+    proc.clear_access_limit.assert_not_awaited()
+    assert _notes_kept(gp) == 1
+
+    await run(AppStatus.SYNCING)
+    assert not any(c.args[2].get(ConnectorStateKeys.ACCESS_LIMIT_KEPT, True) is not True for c in gp.update_node.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("limit", "said"), [(None, {"accessLimitKept": None, "accessLimitHeldBy": None}), (AccessLimit.CREATOR.value, {})])
+async def test_only_lifting_the_limit_takes_the_note_away(limit: str | None, said: dict) -> None:
+    from app.connectors.core.base.data_store.graph_data_store import (
+        GraphTransactionStore,
+    )
+
+    graph = AsyncMock()
+    graph.update_node = AsyncMock(return_value=True)
+    await GraphTransactionStore(graph, "txn").set_app_access_limit(CONNECTOR, limit, None)
+    assert graph.update_node.await_args.args[2] == {"accessLimit": limit, **said}
+
+
+@pytest.mark.parametrize(("fields", "codes"), [
+    ({"accessLimit": "CREATOR", "accessLimitKept": True}, ["folder_filter_unmatched", "access_limit_kept"]),
+    ({"accessLimit": "CREATOR", "accessLimitKept": True, "accessLimitHeldBy": '{"groups": 2}'},
+     ["folder_filter_unmatched", "access_limit_held"]),
+    ({"accessLimit": "CREATOR", "accessLimitKept": True, "accessLimitHeldBy": "not json"},
+     ["folder_filter_unmatched", "access_limit_kept"]),
+    ({"accessLimit": "CREATOR"}, ["folder_filter_unmatched"]),
+    ({"accessLimit": None, "accessLimitKept": True}, ["folder_filter_unmatched"]),
+])
+def test_the_card_shows_why_the_limit_stays_beside_the_stored_items(fields: dict, codes: list[str]) -> None:
+    from app.connectors.core.registry.connector_registry import _shown_action_items
+
+    stored = json.dumps([{"code": "folder_filter_unmatched", "title": "T", "message": "M"}])
+    assert [i["code"] for i in _shown_action_items({"actionItems": stored, **fields})] == codes
+
+
+def test_the_card_says_how_many_of_each_kind_keep_the_limit_on() -> None:
+    from app.connectors.core.base.connector.connector_service import (
+        access_limit_kept_item,
+    )
+
+    item = access_limit_kept_item(json.dumps({"groups": 2, "roles": 1, "recordGroups": 4, "records": 30}))
+    assert item["params"] == {"groups": "3", "places": "4", "items": "30"}
+    assert "Groups and roles: 3. Folders, channels and spaces: 4. Files and other items: 30." in item["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [{"records": 2}, None])
+async def test_what_kept_the_limit_on_is_stored_for_the_card(held: dict | None) -> None:
+    gp = AsyncMock(update_node=AsyncMock(return_value=True))
+    await sync_runner._note_access_limit_kept(gp, CONNECTOR, _LOG, held)
+    assert gp.update_node.await_args.args[2] == {
+        "accessLimitKept": True, "accessLimitHeldBy": json.dumps(held) if held else None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("licence", [LICENSED, UNLICENSED])
+@pytest.mark.parametrize("written", [True, False])
+async def test_a_creator_limit_stored_with_an_app_level_model_is_put_right_before_the_sync(licence: object, written: bool) -> None:
+    """The sync does not start when the write is refused."""
+    app = _app(limit=AccessLimit.CREATOR.value, model=PermissionModel.APP_LEVEL.value)
+    proc, _ = _gate_processor(licence, app)
+    proc.set_model_under_limit = AsyncMock(return_value=written)
+    with contextlib.nullcontext() if written else pytest.raises(GraphWriteError):
+        await proc.apply_licence_gate(CONNECTOR, full_sync=True)
+    proc.set_model_under_limit.assert_awaited_once_with(CONNECTOR, AccessLimit.CREATOR.value, PermissionModel.RECORD_LEVEL)
+    proc.set_access_limit.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("window_start_ms", [1_700_000_000_000, int(30 * 86_400_000)])
 async def test_a_date_windowed_full_sync_settles_the_shares_outside_its_window_then_lifts(
@@ -852,6 +996,41 @@ async def test_a_date_windowed_full_sync_settles_the_shares_outside_its_window_t
     settle.assert_awaited_once()
     assert settle.await_args.args[4] == windowed
     proc.clear_access_limit.assert_awaited_once_with(CONNECTOR, PermissionModel.RECORD_GROUP_LEVEL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("signal", ["stop_requested", "lost"])
+@pytest.mark.parametrize("during", ["removal", "settling_shares", "settling_shares_unsettled"])
+async def test_a_run_stopped_while_it_finishes_does_not_lift_the_limit(
+    signal: str, during: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It is recorded as stopped and owes a full sync, so that one lifts the limit; it is not noted as kept either."""
+    app = _app(limit=AccessLimit.CREATOR.value)
+    proc, _ = _gate_processor(LICENSED, app)
+    gp = _runner_graph(app)
+    _wire(proc, gp)
+    lease = SyncLease(CONNECTOR, "tok", 1)
+
+    async def removal(*_a: object, **_k: object) -> tuple[int, bool]:
+        if during == "removal":
+            getattr(lease, signal).set()
+        return 0, True
+
+    async def settle(*_a: object, **_k: object) -> bool:
+        if during != "removal":
+            getattr(lease, signal).set()
+        return during != "settling_shares_unsettled"
+
+    gp.unlink_nodes_missed_by_full_sync = AsyncMock(side_effect=removal)
+    monkeypatch.setattr(sync_runner, "settle_shares_outside_window", settle)
+
+    await run_sync_task(
+        _connector(proc), CONNECTOR, gp, _LOG, start_status=AppStatus.FULL_SYNCING.value, lease=lease, coordinator=AsyncMock(),
+    )
+
+    gp.unlink_nodes_missed_by_full_sync.assert_awaited_once()
+    proc.clear_access_limit.assert_not_awaited()
+    assert not any(ConnectorStateKeys.ACCESS_LIMIT_KEPT in c.args[2] for c in gp.update_node.await_args_list)
 
 
 @pytest.mark.asyncio
@@ -954,7 +1133,7 @@ async def test_the_startup_sweep_limits_every_unlicensed_company_wide_connector(
     monkeypatch.setattr(DataSourceEntitiesProcessor, "set_access_limit", record)
     monkeypatch.setattr(_NOTIFY, AsyncMock())
     docs = [
-        {"_key": "done", "type": "JIRA", "scope": "team", "accessLimit": "CREATOR", "permissionModel": "APP_LEVEL"},
+        {"_key": "done", "type": "JIRA", "scope": "team", "accessLimit": "CREATOR", "permissionModel": "RECORD_LEVEL"},
         {"_key": "jira", "type": "JIRA", "scope": "team"},
         {"_key": "broken", "type": "JIRA", "scope": "team"},
         {"_key": "conf", "type": "CONFLUENCE", "scope": "team", "accessLimit": "CREATOR"},
@@ -966,15 +1145,16 @@ async def test_the_startup_sweep_limits_every_unlicensed_company_wide_connector(
 
     await registry._limit_unlicensed_connectors("org-1", docs)
 
-    assert written == [("jira", AccessLimit.CREATOR), ("conf", AccessLimit.CREATOR)]
+    assert written == [("jira", AccessLimit.CREATOR)]
     assert "3 company-wide connector(s) limited (accessLimit), 1 failed" in caplog.text
     graph = (await container.data_store()).graph_provider
-    graph.kh_scope_mark_changed.assert_awaited_once_with("done")  # limited already: refreshed, not written
+    # limited already, whatever model is stored: refreshed, not written
+    assert [c.args for c in graph.kh_scope_mark_changed.await_args_list] == [("done",), ("conf",)]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("licence", [None, LICENSED])
-async def test_the_startup_sweep_changes_nothing_when_licensed_or_unconfigured(
+async def test_the_startup_sweep_changes_nothing_when_licensed_or_not_checked_yet(
     licence: object, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     set_limit = AsyncMock()

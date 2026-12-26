@@ -34,6 +34,7 @@ TerminationReason = Literal[
     "budget_tokens",
     "timeout",
     "llm_error",
+    "too_large",
     "single_call",
     "empty",
 ]

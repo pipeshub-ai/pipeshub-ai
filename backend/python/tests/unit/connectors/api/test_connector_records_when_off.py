@@ -487,6 +487,7 @@ def _refresh_service(graph: object) -> MagicMock:
     service._notify_switched_off = AsyncMock(return_value=False)
     service._is_connector_authenticated = AsyncMock(return_value=True)  # it holds a refresh token
     service._refresh_tasks, service._scheduled_at, service._switch_off_tasks = {}, {}, set()
+    service._cancelled_timers = set()
     service._marks_to_take_back, service._told_switched_off = {}, {}
     return service
 

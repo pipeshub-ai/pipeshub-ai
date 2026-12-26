@@ -381,7 +381,8 @@ class _RecordResolver:
             self._decided = known | (await self._gate.decide_grants(rest) if rest else {})
         except Exception as exc:
             logger.warning("Access check failed for %d record(s)", len(record_ids), exc_info=True)
-            self._decided = exc
+            # The caller's own records stay decided; the others are asked again one by one, and fail as unread.
+            self._decided = known or exc
 
     async def _grant(self, record_id: str) -> ReadGrant:
         decided = self._decided
@@ -452,7 +453,7 @@ class _RecordResolver:
             return record_id, None, STORAGE_ERROR
         decision = grant.decision
         if decision == "denied":
-            return record_id, None, UNAVAILABLE
+            return record_id, None, STORAGE_ERROR if grant.undecided else UNAVAILABLE
         if decision == "published_answer_only":
             logger.warning(
                 "publications.raw_read_refused reason=%s surface=fetch_full_record publicationId=%s",
@@ -609,7 +610,7 @@ class _RecordResolver:
             log_failure(logger, "fetch_record.access_recheck_failed", exc, include_error_text=False, record_id=record_id)
             return record_id, None, STORAGE_ERROR
         if grant.decision == "denied":
-            return record_id, None, UNAVAILABLE
+            return record_id, None, STORAGE_ERROR if grant.undecided else UNAVAILABLE
         if grant.decision == "published_answer_only":
             return record_id, None, PUBLICATION_ANSWER_ONLY
         if outcome == READY:

@@ -1,5 +1,7 @@
 import { createHash } from 'crypto';
 import { newObjectId } from '../../../../../libs/repositories/ids';
+import { LIVE_RECORD_ID_PREFIX } from '../../../../agent-harness/projection/citation-source';
+import { parseSourcesRead } from '../../../../agent-harness/domain/sources-read';
 import { sanitizeAnswerMarkdown } from '../../../utils/answer-sanitizer';
 import {
   LABEL_DIRECT_KEYS,
@@ -327,11 +329,42 @@ export interface StoredLabelFields {
   labelVer?: unknown;
   runId?: unknown;
   parts?: unknown;
+  sourcesRead?: unknown;
   provenance?: unknown;
   labelHistory?: unknown;
   consent?: unknown;
   consentTo?: unknown;
 }
+
+/** An answer's steps as `LabelHistoryEntry.steps` keeps them: what ran and how it ended, never what it was asked or gave. */
+const toolsOf = (parts: unknown): object[] =>
+  (Array.isArray(parts) ? (parts as unknown[]) : []).flatMap((entry) => {
+    if (entry === null || typeof entry !== 'object') return [];
+    const part = entry as Plain;
+    return [
+      {
+        type: part.type,
+        ...(part.toolName !== undefined && { toolName: part.toolName }),
+        ...(part.status !== undefined && { status: part.status }),
+        ...(part.dryRun != null && { dryRun: true }),
+        ...(Array.isArray(part.parts) && { parts: toolsOf(part.parts) }),
+      },
+    ];
+  });
+
+/** `sourcesRead` without the records it names; one that names a live file still says that it does. */
+const listWithoutNames = (stored: unknown): unknown => {
+  const read = parseSourcesRead(stored);
+  if (read === undefined) return {};
+  return {
+    recordIds: read.recordIds.some((id) => id.startsWith(LIVE_RECORD_ID_PREFIX))
+      ? [LIVE_RECORD_ID_PREFIX]
+      : [],
+    complete: read.complete,
+    ...(read.callsCounted === true && { callsCounted: true }),
+    ...(read.allNamed === true && { allNamed: true }),
+  };
+};
 
 /**
  * The row's `labelHistory` once its current version is archived: the newest `LABEL_HISTORY_MAX` entries, oldest
@@ -360,6 +393,10 @@ export function archivedLabelHistory(
     ...(existing.provenance !== undefined &&
       existing.provenance !== null && {
         provenance: existing.provenance as AnswerProvenance,
+        steps: toolsOf(existing.parts),
+        ...(existing.sourcesRead != null && {
+          sourcesRead: listWithoutNames(existing.sourcesRead),
+        }),
       }),
     ...(retiredAt && { retiredAt }),
     ...(sharedThen && { consent }),

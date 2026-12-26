@@ -33,13 +33,6 @@ def _no_table_model(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _paid_cache_writes_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The paid-result cache stores nothing unless ``PAID_CACHE_WRITE`` is on (its default for the release that
-    first ships it is off). The cache's own tests run with writes on; the off behaviour deletes the variable."""
-    monkeypatch.setenv("PAID_CACHE_WRITE", "true")
-
-
-@pytest.fixture(autouse=True)
 def _record_and_org_deletes_do_not_reach_storage(monkeypatch: pytest.MonkeyPatch) -> None:
     """The delete handlers purge a record's (or org's) stored model outputs through the storage service; a unit
     test of them must not open a connection. Tests of the purge itself bind their own cache over the same name."""
@@ -124,6 +117,10 @@ def _toolset_registry_as_found() -> Iterator[None]:
     registry = module.ToolsetRegistry._instance if module is not None else None
     toolsets = dict(registry._toolsets) if registry is not None else None
     yield
+    # What labels kept from the registry of this test is asked again.
+    labels = sys.modules.get("app.harness.labels")
+    if labels is not None:
+        labels.derived_output.cache_clear()
     module = sys.modules.get("app.agents.registry.toolset_registry")
     if module is None:
         return

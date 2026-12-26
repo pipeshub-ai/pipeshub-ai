@@ -99,6 +99,7 @@ def _jira(cls: type) -> MagicMock:
     c._keep_sync_state = lambda *names: BaseConnector._keep_sync_state(c, *names)
     c._SYNC_STATE = cls._SYNC_STATE
     c._kept_unread_access = True
+    c.kept_unread_access = False
     c._kept_after_refusal = [("projects", "")]
     c._user_read_unfinished = True
     c._user_bulk_forbidden = True
@@ -111,6 +112,7 @@ def _jira(cls: type) -> MagicMock:
 
     async def fetch() -> list:
         c._kept_unread_access = c._user_read_unfinished = False  # what a fetch does to the flags
+        c.kept_unread_access = True
         c._kept_after_refusal.append(("x", "y"))
         return ["u"]
 
@@ -146,6 +148,7 @@ async def test_jira_cloud_pass_writes_users_groups_roles_and_keeps_the_sync_stat
     c._sync_project_lead_roles.assert_awaited_once_with([{"key": "P"}], ["u"])
     c._fetch_filtered_projects.assert_not_awaited()  # no permission scheme reads in a link pass
     assert (c._kept_unread_access, c._user_read_unfinished, c._app_roles_unread) == (True, True, True)
+    assert c.kept_unread_access is False
     assert c._kept_after_refusal == [("projects", "")]
     assert c._projects_naming_unread_roles == {"P"}
     assert c._app_roles_mapping is None  # the pass leaves the full sync's mapping as it found it
@@ -247,6 +250,7 @@ async def test_jira_data_center_pass_keeps_the_sync_state() -> None:
     c.data_entities_processor.on_new_app_users.assert_awaited_once_with(["u"])
     c._sync_user_groups.assert_awaited_once_with(["u"])
     assert (c._kept_unread_access, c._user_read_unfinished, c._app_roles_unread) == (True, True, True)
+    assert c.kept_unread_access is False
     assert c._kept_after_refusal == [("projects", "")]
     assert c._dc_name_to_source_id == {"x": "y"}
     assert c._projects_naming_unread_roles == {"P"}

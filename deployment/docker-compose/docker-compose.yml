@@ -479,6 +479,9 @@ services:
 
       # Data of deleted organizations: "false" erases it after the waiting period, blank only logs it
       - JANITOR_ORG_PURGE_DRY_RUN=${JANITOR_ORG_PURGE_DRY_RUN:-}
+      # Answers citing a record deleted before deletes cleaned conversations: "false" empties them for good, "true" makes the
+      # clean-up report only. Blank follows the switch stored in the app, so they are emptied if that one says so.
+      - JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN=${JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN:-}
 
       # Auth / tokens
       - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
@@ -547,8 +550,8 @@ services:
       - PDF_RECORD_PROCESSING_TIMEOUT=${PDF_RECORD_PROCESSING_TIMEOUT:-}
       # Hand-backs per record revision of a parse cut by the parsing service stopping. Empty keeps the default (3).
       - PARSE_DRAIN_REQUEUE_LIMIT=${PARSE_DRAIN_REQUEUE_LIMIT:-}
-      # The paid-result cache: stores nothing unless PAID_CACHE_WRITE is true (off by default for the release that
-      # ships it); the delayed re-purge hops are published only when PAID_RESULT_REPURGE_CHAIN is true. Empty keeps defaults.
+      # The paid-result cache: PAID_CACHE_WRITE=off keeps it from storing results (set it while services of 1.3.0
+      # or earlier still run); the delayed re-purge hops are published only when PAID_RESULT_REPURGE_CHAIN is true. Empty keeps defaults.
       - PAID_CACHE=${PAID_CACHE:-}
       - PAID_CACHE_WRITE=${PAID_CACHE_WRITE:-}
       - PAID_RESULT_REPURGE_CHAIN=${PAID_RESULT_REPURGE_CHAIN:-}
@@ -632,7 +635,8 @@ services:
       - PDF_TABLE_HYBRID_SHADOW=${PDF_TABLE_HYBRID_SHADOW:-false}
       - PDF_TABLE_MODEL_MAX_TABLES_PER_DOC=${PDF_TABLE_MODEL_MAX_TABLES_PER_DOC:-300}
       - PDF_TABLE_MODEL_TIMEOUT_S=${PDF_TABLE_MODEL_TIMEOUT_S:-120}
-      - PDF_TABLE_MODEL_DOC_SECONDS=${PDF_TABLE_MODEL_DOC_SECONDS:-300}
+      # Blank: 300 s for a shadow run, 600 s for a hybrid parse.
+      - PDF_TABLE_MODEL_DOC_SECONDS=${PDF_TABLE_MODEL_DOC_SECONDS:-}
       - PIPESHUB_TABLE_SPOOL_DIR=${PIPESHUB_TABLE_SPOOL_DIR:-}
       # CONNECTOR_SYNC_MAX_CONCURRENT caps how many syncs run at once.
       - CONNECTOR_SYNC_MAX_CONCURRENT=${CONNECTOR_SYNC_MAX_CONCURRENT:-8}
@@ -1332,6 +1336,7 @@ services:
           pids: 4096
         reservations:
           memory: 1G
+    logging: *log-limit
     networks:
       - pipeshub
     healthcheck:
@@ -1379,6 +1384,7 @@ services:
         condition: service_healthy
         # A recreated server may have rewritten the verifier file (an upgrade that adds the metrics login): read it again.
         restart: true
+    logging: *log-limit
     networks:
       - pipeshub
     healthcheck:
@@ -1419,6 +1425,7 @@ services:
         limits:
           memory: ${PG_MIGRATE_MEMORY_LIMIT:-1G}
           pids: 512
+    logging: *log-limit
     networks:
       - pipeshub
 
@@ -1454,6 +1461,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    logging: *log-limit
     networks:
       - pipeshub
 
@@ -1475,6 +1483,7 @@ services:
     depends_on:
       pgbouncer:
         condition: service_healthy
+    logging: *log-limit
     networks:
       - pipeshub
 
@@ -1767,6 +1776,9 @@ services:
       SANDBOX_OPEN_EGRESS_SUBNETS: ${SANDBOX_OPEN_EGRESS_SUBNETS:-10.212.0.0/16}
       # The only image the egress firewall's root helper may run: the broker's pinned sandbox image (R44STOP-FU-3).
       SANDBOX_DOCKER_IMAGE: ${PIPESHUB_SANDBOX_PINNED:-${SANDBOX_DOCKER_IMAGE:-pipeshubai/pipeshub-sandbox:${IMAGE_TAG:-latest}}}
+      # The other images the broker may run, the names it reads: the proxy lets it pull and start no others.
+      HARNESS_ENGINE_IMAGE_REGISTRY: ${HARNESS_ENGINE_IMAGE_REGISTRY:-}
+      MCP_RUNNER_IMAGE: ${MCP_RUNNER_IMAGE:-}
       # Same value as the app's, so the reaper never removes a run still in time.
       SANDBOX_MAX_RUN_TIMEOUT_S: ${SANDBOX_MAX_RUN_TIMEOUT_S:-300}
       # All interfaces of this container, which is only on the internal

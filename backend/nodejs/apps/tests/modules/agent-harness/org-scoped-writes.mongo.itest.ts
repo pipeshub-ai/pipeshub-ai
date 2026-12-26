@@ -146,6 +146,20 @@ describe('harness stores filter by org on MongoDB, as on PostgreSQL', function (
     expect(await ChatSessionMessage.countDocuments({ sessionId: new Types.ObjectId(sessionA), orgId: new Types.ObjectId(orgA) })).to.equal(2);
   });
 
+  it('a turn that binds the chat takes it: a run that took it before is not its last any more, so it ends nothing', async () => {
+    const [org, user] = [oid(), oid()];
+    const sessionId = String((await ChatSession.create({ userId: new Types.ObjectId(user), orgId: new Types.ObjectId(org), initiator: new Types.ObjectId(user), title: 't', status: 'Complete' }))._id);
+    const repo = getConversationRepository();
+    const status = async () => (await ChatSession.findOne({ _id: sessionId, orgId: org }).lean())?.status;
+    const reserve = () => repo.reserveRun({ kind: 'chat' }, sessionId, { orgId: org, userId: user }, 0);
+    await repo.releaseRun((await reserve())!);
+    expect(await status()).to.equal('Complete');
+    const earlier = (await reserve())!;
+    await inMongoTransaction((tx) => new HarnessChatSessionRepository().bindDurableSession({ orgId: org, actorId: user, sessionId }, Date.now(), tx));
+    await repo.releaseRun(earlier);
+    expect(await status()).to.equal('Inprogress');
+  });
+
   it("audit-linking: the delete of linked appends names the org; another org's appends stay", async () => {
     const [orgA, orgB] = [oid(), oid()];
     const ts = new Date(Date.UTC(2026, 0, 1)).toISOString();
