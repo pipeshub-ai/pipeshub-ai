@@ -2301,16 +2301,17 @@ const askerOnPage = (m: ViewerMessage, ownerId: string): string =>
 /**
  * Who asked for a row, as the history sent to `viewerId`'s model takes it: whom the page takes it for, but never the
  * viewer where its sender, or the note a row keeps of who said it (`PART_AUTHOR_FIELD`), is someone else. A note of
- * null says that is not known, so the row is nobody's ('').
+ * null says that is not known, so the row is nobody's (''); so is a copied row with neither a name nor a note.
  */
 const askerOf = (
   m: ViewerMessage,
   viewerId: string,
   ownerId: string,
 ): string => {
-  const { senderId, metadata } = m as {
+  const { senderId, metadata, copied } = m as {
     senderId?: unknown;
     metadata?: unknown;
+    copied?: unknown;
   };
   const noted = (
     metadata instanceof Map
@@ -2319,10 +2320,11 @@ const askerOf = (
           PART_AUTHOR_FIELD
         ]
   ) as string | null | undefined;
+  const named = idOfValue(senderId) ?? rowAuthorOf(m as ReaderRow, undefined);
   return (
     [
       idOfValue(senderId),
-      noted === null ? '' : noted,
+      noted ?? (noted === null || (copied === true && !named) ? '' : undefined),
       askerOnPage(m, ownerId),
     ].find((by) => by !== undefined && by !== viewerId) ?? viewerId
   );

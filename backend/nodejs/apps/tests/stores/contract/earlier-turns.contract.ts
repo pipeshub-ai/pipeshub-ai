@@ -91,11 +91,29 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     await copyOf([...(await turn(org, 'wigeon', CITED, true)), ...(await turn(org, 'gadwall', READ, false))], asked);
     await copyOf(await turn(org, 'pintail', CITED, true), () => ({ metadata: { partAuthorId: bob } }));
     await copyOf(await turn(org, 'smew', READ, false), () => ({ metadata: { partAuthorId: null } }));
+    // An older copy, with neither.
+    await copyOf([...(await turn(org, 'swift', CITED, true)), ...(await turn(org, 'dunlin', READ, false))], () => ({}));
     const rows = await repo.appendMessages(chat._id, org, [
       question('the last question'),
       { messageType: 'bot_response', content: 'the last answer', createdAt: new Date(), updatedAt: new Date() },
     ] as NewMessage[]);
     return { chatId: chat._id, lastAnswer: rows[1]!._id };
+  };
+
+  /** A chat of `ann`'s, shared with `bob`, who asked in it too; its last turn is hers. */
+  const writtenByTwo = async (org: string, bob: string, ann: string): Promise<{ chatId: string; lastAnswer: string }> => {
+    const [first, ...rest] = await turn(org, 'plover', OWN, true);
+    const chat = await repo.openSession(
+      { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }] } as never,
+      first!,
+    );
+    const bobs = [
+      ...(await turn(org, 'teal', CITED, true)),
+      ...(await turn(org, 'stint', READ, false)),
+      ...plainTurn('knot', { sourcesRead: { recordIds: [READ], complete: true } }),
+    ].map((row) => ({ ...row, ...(row.messageType === 'user_query' ? { authorUserId: bob } : { requestedBy: bob }) }) as NewMessage);
+    const rows = await repo.appendMessages(chat._id, org, [...rest, ...bobs, ...(await turn(org, 'curlew', OWN, false)), ...plainTurn('the last')]);
+    return { chatId: chat._id, lastAnswer: rows.at(-1)!._id };
   };
 
   /** `user`'s private copy of the whole chat, made while they can open every record. */
@@ -207,6 +225,18 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       it("leaves out a copied answer that names or notes somebody else, or is noted as nobody's", async () => {
         const all = await ask();
         expect(['wigeon', 'gadwall', 'pintail', 'smew'].flatMap((name) => answersOf(all, name))).to.deep.equal([]);
+      });
+
+      it('leaves out a copied answer with neither a name nor a note', async () => {
+        const all = await ask();
+        expect(['swift', 'dunlin'].flatMap((name) => answersOf(all, name))).to.deep.equal([]);
+      });
+
+      it("leaves out the answers of someone else who writes in the chat, which never changed owner, as the page does", async () => {
+        const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+        const all = await told(how, org, ann, await inOrg(org, () => writtenByTwo(org, bob, ann), ann));
+        expect(['teal', 'stint', 'knot'].flatMap((name) => answersOf(all, name))).to.deep.equal([]);
+        expect(all.map((t) => t.content)).to.include.members(['plover answered', 'curlew answered']);
       });
 
       it("keeps the owner's own answers, with what an agent read for them", async () => {

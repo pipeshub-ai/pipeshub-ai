@@ -249,7 +249,9 @@ describe("the history sent to a person's model, each answer by its own asker", (
               const what = JSON.stringify({ over, owner })
               const told = (await given(over, [], owner)).content !== ''
               const page = await appearance(over, owner)
-              if (noted === undefined || noted === ASKER) expect(told, what).to.equal(page)
+              // A copy that names nobody and has no note of who said it: the page takes it for the owner's, a model is not given it.
+              const nobodys = copied === true && requestedBy === undefined && noted === undefined
+              if (!nobodys && (noted === undefined || noted === ASKER)) expect(told, what).to.equal(page)
               else expect(told, what).to.equal(false)
             }
   })
@@ -258,8 +260,16 @@ describe("the history sent to a person's model, each answer by its own asker", (
     expect((await given({ requestedBy: OTHER, citations: citing(AGENT_READ) }, [AGENT_READ])).content).to.not.equal('')
   })
 
+  it("takes a copied row with neither a name nor a note for nobody's: it stays only while this person can open all it read", async () => {
+    const copy = { copied: true, requestedBy: undefined }
+    for (const citations of [[], citing(AGENT_READ)]) {
+      expect((await given({ ...copy, citations })).content).to.equal('')
+      expect((await given({ ...copy, citations }, [AGENT_READ])).content).to.not.equal('')
+    }
+  })
+
   it("keeps the person's own answer for what the agent read, cited or not, and one that names nobody", async () => {
-    for (const over of [{ citations: citing(AGENT_READ) }, {}, { requestedBy: undefined }, { copied: true, requestedBy: undefined }])
+    for (const over of [{ citations: citing(AGENT_READ) }, {}, { requestedBy: undefined }, { copied: true, requestedBy: undefined, metadata: { partAuthorId: ASKER } }])
       expect((await given(over)).content, JSON.stringify(over)).to.not.equal('')
   })
 })
