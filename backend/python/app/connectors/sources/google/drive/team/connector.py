@@ -1288,7 +1288,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         if self._run_report is not None:
             self._run_report.accounts_without_shares = len(still)
         if still != waiting:
-            await self.user_sync_point.update_sync_point(UNREAD_PERMISSION_IDS_SYNC_POINT_KEY, {"accounts": sorted(still)})
+            # Kept by a full sync's preparation: its listing may leave one of them out.
+            await self.user_sync_point.update_sync_point(
+                UNREAD_PERMISSION_IDS_SYNC_POINT_KEY, {"keepOnFullSync": True, "accounts": sorted(still)})
 
     def _is_unlisted(self, email: str) -> bool:
         """Outside the Workspace: not listed, and not in a domain of anyone listed. False until a complete listing was

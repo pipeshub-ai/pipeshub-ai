@@ -897,6 +897,11 @@ class FakeSyncPointStore:
     async def delete_sync_point(self, key: str) -> None:
         self.sync_points.pop(key, None)
 
+    def prepare_full_sync(self) -> None:
+        """What a full sync's preparation deletes (``delete_sync_points_by_connector_id``): every sync point but those stored
+        with ``keepOnFullSync``."""
+        self.sync_points = {k: v for k, v in self.sync_points.items() if v.get("keepOnFullSync") is True}
+
     def value(self, key_suffix: str) -> dict[str, Any] | None:
         matches = [v for k, v in self.sync_points.items() if k.endswith(key_suffix)]
         assert len(matches) <= 1, f"ambiguous sync point suffix {key_suffix}: {list(self.sync_points)}"

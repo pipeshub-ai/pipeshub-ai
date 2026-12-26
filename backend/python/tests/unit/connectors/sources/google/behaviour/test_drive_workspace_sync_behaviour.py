@@ -317,6 +317,27 @@ async def test_an_account_a_whole_listing_no_longer_shows_is_not_waited_for(ws: 
     assert waiting() == ([] if listing == "whole" else [alice])
 
 
+async def test_an_account_a_cut_full_sync_left_out_is_still_waited_for(ws: Workspace) -> None:
+    """A full sync starts by deleting sync points. Its listing leaves Alice out, so nothing reads her permissionId then: the
+    run that does must still know that her shares were left out."""
+    asked = _asked_for_a_full_sync(ws)
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.world.users[ALICE].user_id)
+    _drive_does_not_say_who_alice_is(ws)
+    await ws.sync()
+    ws.http.clear_faults()
+
+    ws.world.cut_user_listing = {ALICE}
+    ws.sync_points.prepare_full_sync()
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+    await ws.sync()
+    ws.records.full_sync_seen = None
+    asked.assert_not_awaited()
+
+    ws.world.cut_user_listing = None
+    await ws.sync()
+    asked.assert_awaited_once_with(CONNECTOR_ID)
+
+
 async def test_a_full_sync_that_reads_the_permission_id_asks_for_no_other(ws: Workspace) -> None:
     asked = _asked_for_a_full_sync(ws)
     ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.world.users[ALICE].user_id)
@@ -7150,7 +7171,7 @@ async def _runner_full_sync(ws: Workspace, *, delete_sync_points: bool) -> set[s
     """A full sync the runner starts: it may delete every sync point first, and once the run ends unlinks the
     records it neither wrote nor noted kept. Returns those it unlinked."""
     if delete_sync_points:
-        ws.sync_points.sync_points.clear()
+        ws.sync_points.prepare_full_sync()
     else:
         _read_everything_in_full_next_run(ws)
     ws.records.begin_full_sync_run(CONNECTOR_ID)
