@@ -73,6 +73,7 @@ from app.sources.client.microsoft.send_safe_middleware import (
     credential_graph_adapter,
 )
 from app.sources.client.resilience import ResiliencePolicy
+from app.sources.client.vendor_limits import Limit, VendorLimits, limit_request
 from app.sources.external.google.gmail.gmail import GoogleGmailDataSource
 
 if TYPE_CHECKING:
@@ -394,6 +395,21 @@ async def test_wp38_an_agents_graph_429_pauses_the_account_its_tool_call_spends(
         )
     assert recording.pauses == [(handle.account, 11.0)]
     assert recording.takes == []
+
+
+@pytest.mark.parametrize(("status", "pauses"), [(429, 0), (503, 2)])
+async def test_wp38_a_graph_429_for_one_mailboxs_limits_leaves_the_account_alone(
+    recording: RecordingBudget, status: int, pauses: int
+) -> None:
+    handle = _handle(recording, "microsoft_outlook")
+    paced = ResilienceHandler(_policy(handle))
+    paced.next = SendReportHandler()
+    request = httpx.Request("GET", "https://graph.microsoft.com/v1.0/users/u-1/messages")
+    limit_request(request, VendorLimits("mailbox", [Limit(guess=4)]))
+    with account_scope(handle):
+        _ = await paced.send(request, _Transport(httpx.Response(status, headers={"Retry-After": "11"})))
+    await asyncio.sleep(0)
+    assert recording.pauses == [(handle.account, 11.0)] * pauses
 
 
 def test_wp38_sync_graph_clients_pace_every_attempt_below_the_retry_handler(recording: RecordingBudget) -> None:

@@ -199,7 +199,8 @@ class ResiliencePolicy:
         if self.shared is not None:
             self.shared.pause_soon(min(seconds, self.max_delay))
 
-    async def _wait_for_gate(self) -> None:
+    async def wait_for_gate(self) -> None:
+        """Wait out any active backoff."""
         loop = asyncio.get_running_loop()
         waited = False
         while True:
@@ -222,7 +223,7 @@ class ResiliencePolicy:
         """Wait out any active backoff, then take one rate-limit slot, and one of the shared budget's."""
         limiter = self._limiter()
         while True:
-            await self._wait_for_gate()
+            await self.wait_for_gate()
             if limiter is not None:
                 await limiter.acquire()
             # Waiting for a token can take a long time when the queue is deep, and

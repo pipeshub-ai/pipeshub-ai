@@ -8,6 +8,7 @@ the send, a 502 or 504) to the running tool call. Reads keep kiota's retries.
 
 It also carries the vendor rate budget (G-31): a syncing connector's ``ResiliencePolicy`` takes a token per attempt
 (``ResilienceHandler``), and a throttle any caller meets (429, or 503 with Retry-After) pauses the account it spends.
+A request with limits of its own (``vendor_limits``: a mailbox's) is sent within those, and its 429 pauses only them.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from kiota_http.kiota_client_factory import (  # type: ignore
     KiotaClientFactory,
 )
 from kiota_http.middleware import BaseMiddleware, RetryHandler  # type: ignore
+from kiota_http.middleware.options import RetryHandlerOption  # type: ignore
 
 from app.services.rate_budget import is_throttle, note_throttled
 from app.sources.client.http.send_ambiguity import (
@@ -35,13 +37,20 @@ from app.sources.client.http.send_ambiguity import (
     resend_permitted,
 )
 from app.sources.client.resilience import parse_retry_after, report_source_answered
+from app.sources.client.vendor_limits import (
+    also_wait_for,
+    refused_for_own_limits,
+    refused_for_too_long,
+    send_within_limits,
+)
 
 GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default"
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from azure.core.credentials_async import AsyncTokenCredential  # type: ignore
     from kiota_abstractions.authentication import AuthenticationProvider  # type: ignore
-    from kiota_http.middleware.options import RetryHandlerOption  # type: ignore
 
     from app.sources.client.resilience import ResiliencePolicy
 
@@ -52,7 +61,20 @@ class SendSafeRetryHandler(RetryHandler):
         unsafe = is_unsafe(request.method)
         if not resend_permitted(classify_status(request.method, response.status_code), unsafe=unsafe):
             return False
+        if refused_for_too_long(request, response):
+            return False
         return cast("bool", super().should_retry(request, options, response))  # pyright: ignore[reportUnknownMemberType]
+
+    @override
+    def get_delay_time(
+        self, retry_count: int, response: httpx.Response | None = None, delay: float = RetryHandlerOption.DEFAULT_DELAY
+    ) -> float:
+        """kiota gives a request up that is to come back in 3 minutes or more. One with limits of its own waits the rest
+        for those (``send_within_limits``)."""
+        seconds = cast("float", super().get_delay_time(retry_count, response, delay))  # pyright: ignore[reportUnknownMemberType]
+        if response is not None and refused_for_own_limits(response.request, response):
+            return min(seconds, RetryHandlerOption.MAX_DELAY - 1)
+        return seconds
 
 
 class ResilienceHandler(BaseMiddleware):
@@ -65,9 +87,10 @@ class ResilienceHandler(BaseMiddleware):
     @override
     async def send(self, request: httpx.Request, transport: httpx.AsyncBaseTransport) -> httpx.Response:
         await self._policy.acquire()
+        also_wait_for(request, self._policy.wait_for_gate)
         response = cast("httpx.Response", await super().send(request, transport))  # pyright: ignore[reportUnknownMemberType]
         retry_after = parse_retry_after(response.headers)
-        if is_throttle(response.status_code, retry_after):
+        if is_throttle(response.status_code, retry_after) and not refused_for_own_limits(request, response):
             # The retry handler above waits this attempt out; the gate holds the connector's other callers back.
             self._policy.pause(self._policy.base_delay if retry_after is None else retry_after)
         return response
@@ -78,15 +101,16 @@ class SendReportHandler(BaseMiddleware):
 
     @override
     async def send(self, request: httpx.Request, transport: httpx.AsyncBaseTransport) -> httpx.Response:
+        send = cast("Callable[..., Awaitable[httpx.Response]]", super().send)  # pyright: ignore[reportUnknownMemberType]
         try:
-            response = cast("httpx.Response", await super().send(request, transport))  # pyright: ignore[reportUnknownMemberType]
+            response = await send_within_limits(request, lambda: send(request, transport))
         except Exception as exc:
             note_httpx_failure(request.method, exc)
             raise
         note_status(request.method, response.status_code)
         report_source_answered(response.status_code)
         retry_after = parse_retry_after(response.headers)
-        if is_throttle(response.status_code, retry_after):
+        if is_throttle(response.status_code, retry_after) and not refused_for_own_limits(request, response):
             # The account this call spends, a sync's or an agent tool call's, backs off as a whole (G-31).
             await note_throttled(retry_after)
         return response

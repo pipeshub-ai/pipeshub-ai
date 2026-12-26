@@ -8,6 +8,10 @@ from datetime import date
 from typing import Any, Dict, List, Literal, Mapping, Optional
 
 from app.connectors.sources.microsoft.common.constants import escape_odata_string
+from app.connectors.sources.microsoft.common.outlook_constants import (
+    graph_error_status,
+    graph_failure_level,
+)
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from kiota_abstractions.base_request_configuration import (  # type: ignore
     RequestConfiguration,
@@ -7453,7 +7457,9 @@ class OutlookCalendarContactsDataSource:
         except Exception as e:
             error_msg = str(e)
             error_type = type(e).__name__
-            logger.error(f"Error in me_get_messages ({error_type}): {error_msg}")
+            logger.log(
+                graph_failure_level(graph_error_status(error_msg)), f"Error in me_get_messages ({error_type}): {error_msg}"
+            )
             if "404" in error_msg or "not found" in error_msg.lower():
                 return OutlookCalendarContactsResponse(
                     success=False,

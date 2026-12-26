@@ -3,10 +3,14 @@
 import base64
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass
 
 from msgraph.generated.models.message import Message  # type: ignore
+
+from app.config.constants.http_status_code import HttpStatusCode
+from app.sources.client.vendor_limits import Limit
 
 
 class OutlookConnectorNames:
@@ -63,6 +67,11 @@ def graph_error_status(error: object) -> int | None:
     """The HTTP status of a failed Graph call, read from the error text the data source passes on."""
     match = _GRAPH_STATUS.search(str(error))
     return int(match.group(1) or match.group(2)) if match else None
+
+
+def graph_failure_level(status: int | None) -> int:
+    """The log level of a failed mail read: a 429 is a WARNING, as the mail is fetched again later."""
+    return logging.WARNING if status == HttpStatusCode.TOO_MANY_REQUESTS.value else logging.ERROR
 
 
 # Graph answers a delta link it no longer accepts with 410 and one of these codes; a directory (groups) link
@@ -134,12 +143,9 @@ class OutlookSyncConfig:
     USER_GROUPS_SYNC_BATCH_SIZE = 10
     # Requests per second across one connector's Graph calls (same budget as the Azure connectors).
     GRAPH_RATE_LIMIT = 50
-    # Outlook serves this many requests at once per app and mailbox, and answers the next one 429
-    # (learn.microsoft.com/graph/throttling-limits, MailboxConcurrency).
-    MAX_CALLS_PER_MAILBOX = 4
-    # A call that waited this long for its mailbox is sent anyway, so slow readers cannot stall a mailbox.
-    # Below the 120 s the indexing service waits for a stream's first byte.
-    MAILBOX_SLOT_WAIT_SECONDS = 60
+    # What Outlook serves per app and mailbox: 4 requests at once and 10,000 in 10 minutes, as published on
+    # learn.microsoft.com/graph/throttling-limits. Only where to start: vendor_limits follows what Outlook really refuses.
+    MAILBOX_LIMITS = (Limit(guess=4), Limit(10 * 60, guess=10_000))
     # An attachment above this is saved as a record but not indexed automatically.
     MAX_INDEXED_ATTACHMENT_BYTES = 25 * 1024 * 1024
     ATTACHMENT_CHUNK_SIZE = 1024 * 1024

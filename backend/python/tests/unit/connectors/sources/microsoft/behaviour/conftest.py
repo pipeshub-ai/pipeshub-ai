@@ -52,6 +52,7 @@ def no_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _refuse_async(*args: object, **kwargs: object) -> None:
         _refuse(*args, **kwargs)
 
+    monkeypatch.setenv("CONNECTOR_RATE_BUDGET_ENABLED", "false")  # it is in Redis
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _refuse_async)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _refuse)
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", _refuse)
