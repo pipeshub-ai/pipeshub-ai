@@ -696,12 +696,38 @@ for c in mv cp; do
   check_exact "killed at each $c ($cut points): files of one release, the old set whole" "$bad" ""
   (( cut > 1 )) && pass "$c: the kill was reached" || fail "$c: the kill was reached"
 done
+# A release whose installer is the real one, with one line added where the replaced installer has the lock and has started
+# nothing. $PPID alone is not the run that replaced the files: bash 3.2 puts a subshell between them and bash 5 does not.
+killing_release() { # args: dir shell-line
+  make_release "$1"
+  awk -v line="$2" '{ print } $0 == "update_release_files" { print "[[ -z \"${PIPESHUB_STARTED_MARK:-}\" ]] || { " line "; }" }' \
+    "$INSTALLER" >"$1/install.sh"
+}
 # Killed while the new installer runs, before it starts anything: the next run has the old files back.
-killer="$TMP_ROOT/release-killer"; make_release "$killer"; printf '#!/usr/bin/env bash\n# /scripts/local-ai-model.sh /scripts/pipeshub-updater.sh\necho "NEW"\nkill -9 $PPID\n' >"$killer/install.sh"
-work="$TMP_ROOT/cut-child"; standalone "$work"; with_updater "$work"; before="$(snapshot "$work")"
+both='kill -9 "$(sed -n "s/^owner=//p" "$SCRIPT_DIR/.pipeshub-swap")" $$'
+killer="$TMP_ROOT/release-killer"; killing_release "$killer" "$both"
+for had in "with the lock helper" "without the lock helper"; do
+  work="$TMP_ROOT/cut-child-${had// /-}"; standalone "$work"; [[ "$had" != with\ * ]] || with_updater "$work"; before="$(snapshot "$work")"
+  RELEASE_TREE="$killer" run_in "$work" --upgrade --version 9.9.9 --yes 2>/dev/null
+  check_exact "$had, killed before anything started: the run was cut off" "$([[ -f "$work/.pipeshub-swap" ]] && echo cut)" cut
+  HEALTHY=1 run_in "$work" --yes
+  check_exact "$had, killed before anything started: the old files are back" "$rc $(snapshot "$work")" "0 $before"
+done
+# Only the new installer is killed, and it held the lock: undoing the upgrade must leave what takes a dead lock over.
+killer="$TMP_ROOT/release-child-killer"; killing_release "$killer" 'kill -9 $$'
+work="$TMP_ROOT/dead-lock"; standalone "$work"; before="$(snapshot "$work")"
 RELEASE_TREE="$killer" run_in "$work" --upgrade --version 9.9.9 --yes 2>/dev/null
-HEALTHY=1 run_in "$work" --yes
-check_exact "killed before anything started: the old files are back" "$rc $(snapshot "$work")" "0 $before"
+check_exact "the new installer killed: the old files are back" "$rc $(snapshot "$work")" "137 $before"
+check_exact "and it left its lock" "$([[ -d "$work/.pipeshub-upgrade.lock" ]] && echo left)" left
+RELEASE_TREE="$NEW_REL" run_in "$work" --upgrade --version 9.9.9 --yes
+check_exact "and the next upgrade takes it over" "$rc $(cat "$work/.pipeshub-release")" "0 v9.9.9"
+refute "without calling the kept lock helper your edit" "$out" "You edited scripts/pipeshub-updater.sh"
+# The one-line installer restores what it copied, image digests among it, when the new installer stops before starting.
+repin="$TMP_ROOT/release-repin"; make_release "$repin"
+printf '#!/usr/bin/env bash\n# /scripts/local-ai-model.sh /scripts/pipeshub-updater.sh\nsed "s/^PIPESHUB_APP_PINNED=.*/PIPESHUB_APP_PINNED=other/" "$(dirname "$0")/.env" >"$(dirname "$0")/e" && mv "$(dirname "$0")/e" "$(dirname "$0")/.env"\nexit 1\n' >"$repin/install.sh"
+work="$TMP_ROOT/repin"; wrapper_install "$work"; echo 'PIPESHUB_APP_PINNED=mine@sha256:1' >>"$work/pipeshub/.env"
+TREE="$repin" wrapper "$work" --upgrade --version 9.9.9 --yes
+check_exact "the one-line installer puts the image digest back" "$rc $(val "$work/pipeshub" PIPESHUB_APP_PINNED)" "1 mine@sha256:1"
 for c in mv cp; do
   n=0; bad=""; cut=0
   while (( ++n < 40 )); do
@@ -740,7 +766,7 @@ sed "s|^PIPESHUB_APP_PINNED=.*|PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai:1.0.0@
 cp "$work/.env" "$work/env.before"
 HEALTHY=1 run_in "$work" --yes
 check_exact "stops" "$rc" 1
-check "saying both versions" "$out" "IMAGE_TAG in .env is 9.9.9, but this install runs 1.0.0"
+check "saying both versions" "$out" "IMAGE_TAG in .env is 9.9.9, but PIPESHUB_APP_PINNED there is the image of 1.0.0"
 check "and the command" "$out" "--upgrade --version 9.9.9"
 check_exact "changes nothing" "$(cmp -s "$work/.env" "$work/env.before" && echo same) $(grep -c ' up \| pull ' "$DOCKER_LOG")" "same 0"
 HAVE="$HAVE pipeshubai/pipeshub-ai:9.9.9 pipeshubai/pipeshub-sandbox:9.9.9" HEALTHY=1 run_in "$work" --upgrade --version 9.9.9 --yes
@@ -882,6 +908,9 @@ upgrade_of() { # args: kind(one-line|self) dir -> an install on 1.0.0-slim, then
       case "$f" in tests/*) continue ;; esac
       mkdir -p "$2/pipeshub/$(dirname "$f")"; git -C "$COMPOSE_DIR" show "v1.3.0:./$f" >"$2/pipeshub/$f"
     done < <(git -C "$COMPOSE_DIR" ls-tree -r --name-only v1.3.0 .)
+  elif [[ "$1" == clone ]]; then
+    # A git checkout records no release: its files never move, only .env.
+    new_install "$2/pipeshub" 1.0.0-slim
   else
     new_install "$2/pipeshub" 1.0.0-slim; echo v1.0.0 >"$2/pipeshub/.pipeshub-release"; echo "# files 1.0.0" >>"$2/pipeshub/docker-compose.yml"
   fi
@@ -919,6 +948,8 @@ storage_case() { # args: kind old|new name env-assignments...
     HEALTHY=1 run_in "$work/pipeshub" --print-env-only --yes
     check_exact "$kind, $name: the next run puts the old files, tag and digest back" "$(pair_of "$work")" "$was"
   else
+    HEALTHY=1 run_in "$work/pipeshub" --print-env-only --yes
+    check_exact "$kind, $name: a plain run is not refused" "$rc $(pair_of "$work")" "0 $was"
     QVOL="$work/qvol" upgrade "$kind" "$work"
     check_exact "$kind, $name: the upgrade then succeeds" "$rc $(pair_of "$work" | cut -d' ' -f1-2)" "0 new 9.9.9-slim"
   fi
@@ -930,6 +961,7 @@ if [[ -z "$MISSING_TAGS" ]]; then
   for step in open:1.16.3 open:1.17.1 open:1.18.3 open:1.19.2 open:1.20.2 clear; do storage_case self new "$step" "Q_FAIL=$step"; done
   storage_case self new up UP_FAILS=1
   storage_case one-line old copy Q_FAIL=copy
+  for step in stop copy baseline; do storage_case clone old "$step" "Q_FAIL=$step"; done
   storage_case one-line new open:1.18.3 Q_FAIL=open:1.18.3
   for kind in one-line self; do
     storage_case "$kind" old "killed at baseline" Q_CUT=baseline
@@ -948,7 +980,7 @@ cut_swap() { # args: dir key=value... -> a replacement cut off: new compose file
     owner=999999 owner_since= file=docker-compose.yml "$@" >"$dir/.pipeshub-swap"
 }
 for script in inner one-line rollback; do
-  work="$TMP_ROOT/branch-$script"; cut_swap "$work"
+  work="$TMP_ROOT/branch-$script"; cut_swap "$work" file=scripts/pipeshub-updater.sh; with_updater "$work"
   case "$script" in
     inner) HEALTHY=1 run_in "$work" --print-env-only --yes ;;
     one-line) cp "$ROOT_INSTALLER" "$TMP_ROOT/one-line.sh"; rc=0; out="$(PIPESHUB_DIR="$work" LATEST="" bash "$TMP_ROOT/one-line.sh" --yes </dev/null 2>&1)" || rc=$? ;;
@@ -956,6 +988,8 @@ for script in inner one-line rollback; do
   esac
   check_exact "$script: a cut-off replacement of a branch install is undone" \
     "$(cat "$work/docker-compose.yml") $(cat "$work/.pipeshub-release" 2>/dev/null)" "# old compose feat/x"
+  check_exact "$script: and keeps the lock helper the old release did not ship" \
+    "$([[ -f "$work/scripts/pipeshub-updater.sh" ]] && echo kept)" kept
 done
 for bad in keep=.. keep=a/b mark=../m env=../e file=../outside file=/etc/outside file=a/../../outside; do
   work="$TMP_ROOT/bad-journal"; rm -rf "${work:?}"; cut_swap "$work" "$bad"; : >"$TMP_ROOT/outside"
@@ -964,6 +998,18 @@ for bad in keep=.. keep=a/b mark=../m env=../e file=../outside file=/etc/outside
 done
 eval "$(sed -n '/^kept_name()/,/^}/p' "$INSTALLER")"
 check_exact "a branch's files are kept in one folder" "$(kept_name feat/a/b) $(kept_name ..) $(kept_name .)" "feat_a_b previous previous"
+
+echo "== A rewrite of the image digests that fails leaves .env as it was =="
+fake="$TMP_ROOT/cut-awk"; mkdir -p "$fake"; printf '#!/bin/sh\necho "IMAGE_TAG=1.0.0"\nexit 2\n' >"$fake/awk"; chmod +x "$fake/awk"
+for f in "$INSTALLER" "$ROOT_INSTALLER" "$COMPOSE_DIR/rollback.sh"; do
+  work="$TMP_ROOT/pins-awk"; mkdir -p "$work"
+  printf '%s\n' IMAGE_TAG=1.0.0 PIPESHUB_APP_PINNED=new MONGO_PASSWORD=keepme >"$work/.env"
+  rc=0; (eval "$(sed -n '/^write_env_file()/,/^}/p;/^saved_line()/,/^}/p;/^put_pins_back()/,/^}/p' "$f")"
+    PATH="$fake:$PATH" put_pins_back "$work/.env" PIPESHUB_APP_PINNED=old "") || rc=$?
+  check_exact "${f#"$COMPOSE_DIR"/}: a half-written rewrite is not saved" \
+    "$rc $(tr '\n' ' ' <"$work/.env")" "1 IMAGE_TAG=1.0.0 PIPESHUB_APP_PINNED=new MONGO_PASSWORD=keepme "
+  check_exact "${f#"$COMPOSE_DIR"/}: and no copy of .env is left" "$(find "$work" -name '.env?*' | wc -l | tr -d ' ')" 0
+done
 
 echo "== A swap whose owner still runs is nobody else's to undo =="
 eval "$(sed -n '/^version_tag()/,/^}/p;/^saved_line()/,/^}/p' "$INSTALLER")"
