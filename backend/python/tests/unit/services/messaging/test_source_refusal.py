@@ -28,6 +28,7 @@ from app.services.messaging.error_classifier import (
 from app.services.messaging.kafka.handlers import record as record_module
 from app.utils import user_errors
 from app.utils.api_call import ApiCallError, _source_reason
+from app.utils.url_fetcher import UnresolvableHostError
 from tests.unit.attempt_start import attempt_start_via
 from tests.unit.services.messaging.test_record_handler import (
     _collect_events,
@@ -73,7 +74,7 @@ class TestMapSourceStatusMarksRefusals:
     def test_an_outage_at_the_source_is_marked_as_one_not_as_a_refusal(self, status: int) -> None:
         assert map_source_status(status, connector="Drive").headers == {SOURCE_OUTAGE_HEADER: "1"}
 
-    @pytest.mark.parametrize("failure", [TimeoutError(), ConnectionError("refused")])
+    @pytest.mark.parametrize("failure", [TimeoutError(), ConnectionError("refused"), UnresolvableHostError("no such host")])
     def test_a_source_that_never_answered_is_marked_only_when_it_is_named(self, failure: Exception) -> None:
         assert to_stream_error(failure, connector="Drive").headers == {SOURCE_OUTAGE_HEADER: "1"}
         # The route's own catch-all names no connector: a graph or config store can fail there too.

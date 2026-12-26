@@ -452,6 +452,8 @@ _UNREACHABLE_EXCEPTIONS = frozenset({
     "ConnectError",
     "ReadError",
     "RemoteProtocolError",
+    # Our own address check, asked before the connection: the name resolves to nothing.
+    "UnresolvableHostError",
 })
 
 
