@@ -200,7 +200,7 @@ class TestGuardedResolver:
         assert await resolver.resolve("x", 80) == answer
         with addresses_reached() as reached:
             await resolver.resolve("x", 80)
-        assert reached == {str(PUBLIC)}
+        assert reached.addresses == {str(PUBLIC)}
         await resolver.close()
 
 

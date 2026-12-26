@@ -25,7 +25,7 @@ from app.harness.web_reachability import ORG_ONLY_PAGE, PageReview
 from app.utils.chat_helpers import CitationRefMapper
 from app.utils.citations import build_tiny_web_ref_url
 from app.web.errors import InvalidUrl
-from app.web.models import TextBlock, WebPage
+from app.web.models import LoadedImage, TextBlock, WebImage, WebPage
 from app.web.tools.fetch_url import create_fetch_url_tool
 from harness_core.contracts import validate_contract
 from harness_core.contracts.generated.policy.policy_layer import PolicyLayer
@@ -235,14 +235,16 @@ async def test_wp83_fu3_8_the_stamp_records_the_page_unknown_so_the_flow_card_sh
 
 OWN = "https://intranet.acme.com/plan"
 OPEN = "https://docs.python.org/3/"
+PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
 
 
 class _Reader:
     """The web fetch service: ``pages`` by the address asked for, each with the address that answered."""
 
-    def __init__(self, pages: dict[str, tuple[str, str]], landed: bool = True) -> None:
+    def __init__(self, pages: dict[str, tuple[str, str]], landed: bool = True, **shown: Any) -> None:  # noqa: ANN401
         self._pages = pages
         self._landed = landed
+        self._shown = shown
 
     async def fetch(self, url: str, _caller: object) -> Any:  # noqa: ANN401
         if url not in self._pages:
@@ -250,18 +252,27 @@ class _Reader:
         final, text = self._pages[url]
         page = WebPage(
             url=final, title="A page", blocks=(TextBlock(content=text),), fetched_by="builtin", landed=self._landed,
-            addresses=_connected(url, final),
+            addresses=_connected(url, final), **self._shown,
         )
         return SimpleNamespace(value=page, served_by="builtin")
 
 
-async def _read(way: str, asked: str, pages: dict[str, tuple[str, str]], entries: list[str], refs: Any = None, landed: bool = True) -> Any:  # noqa: ANN401
+async def _read(way: str, asked: str, pages: dict[str, tuple[str, str]], entries: list[str], refs: Any = None, landed: bool = True, image: LoadedImage | None = None, **shown: Any) -> Any:  # noqa: ANN401
     """One ``fetch_url`` call through the run's port or the Tool Gateway's catalog, with the real tool, adapter,
     citation journal and review: the execution and the provenance recorded with it."""
     context = make_context()
     if refs is not None:
         context.tool_state["citation_ref_mapper"] = refs
-    adapter = WebToolAdapter(create_fetch_url_tool(cast(Any, _Reader(pages, landed)), cast(Any, None), refs), "dynamic", "fetch_url", context)
+    options: dict[str, Any] = {}
+    if image is not None:
+        async def load(urls: list[str]) -> list[LoadedImage | None]:
+            return [image for _ in urls]
+
+        context = make_context(config_service=None, is_multimodal_llm=True)
+        options = {"image_loader": load, "max_images": 1}
+        shown["images"] = (WebImage("https://img.example/a.png"),)
+    reader = cast(Any, _Reader(pages, landed, **shown))
+    adapter = WebToolAdapter(create_fetch_url_tool(reader, cast(Any, None), refs), "dynamic", "fetch_url", context, **options)
     registry = ToolRegistry()
     registry.register_tool(adapter)
     effects = {adapter.name: classify_tool_effect(adapter.name, adapter.tags)}
@@ -327,6 +338,34 @@ async def test_a_page_whose_reader_does_not_say_where_it_landed_is_public_only_w
     for entries, readers in ((ORG_ONLY, "unknown"), ([], "public")):
         done, provenance = await _read(way, OPEN, pages, entries, landed=False)
         assert done.status == "ok" and provenance["readers"] == readers
+
+
+@pytest.mark.parametrize("way", ["port", "gateway"])
+async def test_a_page_is_reviewed_by_every_host_on_the_way_to_it(way: str) -> None:
+    pages = {OPEN: (OPEN, "The tutorial.")}
+    for between, readers in (("intranet.acme.com", "unknown"), ("www.python.org", "public")):
+        done, provenance = await _read(way, OPEN, pages, ["intranet.acme.com"], hosts=("docs.python.org", between))
+        assert done.status == "ok" and provenance["readers"] == readers
+
+
+@pytest.mark.parametrize("way", ["port", "gateway"])
+@pytest.mark.parametrize(
+    ("hosts", "addresses", "readers"),
+    [
+        (("img.example",), ("151.101.0.7",), "public"),
+        (("intranet.acme.com",), ("151.101.0.7",), "unknown"),
+        (("img.example",), ("203.0.113.9",), "unknown"),
+        (("img.example",), (), "unknown"),
+        ((), ("151.101.0.7",), "unknown"),
+    ],
+    ids=["ordinary", "own-name", "own-range", "no-address", "no-host"],
+)
+async def test_a_page_is_reviewed_with_the_images_sent_with_it(
+    way: str, hosts: tuple[str, ...], addresses: tuple[str, ...], readers: str
+) -> None:
+    image = LoadedImage(PNG, hosts=hosts, addresses=addresses)
+    done, provenance = await _read(way, OPEN, {OPEN: (OPEN, "The tutorial.")}, ORG_ONLY, image=image)
+    assert done.status == "ok" and provenance["readers"] == readers
 
 
 @pytest.mark.parametrize("way", ["port", "gateway"])

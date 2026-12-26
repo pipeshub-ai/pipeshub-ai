@@ -65,7 +65,9 @@ class BuiltinFetcher:
             raise NoText(f"No readable content could be extracted from {redact_url(body.url)}", source=self.id)
         return WebPage(
             url=body.url, title=document.title, blocks=tuple(document.blocks), fetched_by=fetched_by,
-            images=tuple(document.images), addresses=body.addresses,
+            images=tuple(document.images), addresses=body.addresses, hosts=body.hosts,
+            # The browser follows a page's redirects itself and names only where it ended.
+            landed=fetched_by == self.id,
         )
 
     async def _rendered(self, url: str, deadline: Deadline) -> tuple[FetchedBody, ParsedDocument] | None:

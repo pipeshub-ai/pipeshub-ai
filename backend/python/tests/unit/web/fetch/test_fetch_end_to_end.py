@@ -40,7 +40,7 @@ async def test_reads_a_page(fake_web: FakeWeb) -> None:
     assert page.title == "Doc"
     assert page.url == f"{SITE}/doc"
     assert page.fetched_by == "builtin"
-    assert (page.landed, page.addresses) == (True, (SITE_ADDRESS,))
+    assert (page.landed, page.hosts, page.addresses) == (True, ("site.test",), (SITE_ADDRESS,))
 
 
 async def test_a_page_read_through_the_deployments_proxy_names_no_address(
@@ -73,6 +73,13 @@ async def test_follows_redirects(fake_web: FakeWeb) -> None:
     body = await fetch_public(f"{SITE}/old", _deadline())
     assert body.url == f"{SITE}/new"
     assert body.status == 200
+
+
+async def test_every_host_on_the_way_is_named(fake_web: FakeWeb) -> None:
+    fake_web.redirect(f"{SITE}/go", "http://between.test/go").redirect("http://between.test/go", "http://end.test/doc")
+    fake_web.html("http://end.test/doc", "Doc", text=TEXT)
+    page = await BuiltinFetcher().fetch(f"{SITE}/go", _deadline())
+    assert (page.url, page.hosts) == ("http://end.test/doc", ("between.test", "end.test", "site.test"))
 
 
 async def test_too_many_redirects(fake_web: FakeWeb) -> None:  # WP-0-FETCH-06

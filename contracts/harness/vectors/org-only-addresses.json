@@ -30,6 +30,8 @@
     {"name": "an address in a declared range", "entries": ["203.0.113.0/24"], "host": "git.acme.com", "addresses": ["203.0.113.9"], "orgOnly": true},
     {"name": "one address in a range is enough", "entries": ["203.0.113.0/24"], "host": "git.acme.com", "addresses": ["140.82.112.3", "203.0.113.9"], "orgOnly": true},
     {"name": "an IPv4-mapped address", "entries": ["198.51.100.7"], "host": "git.acme.com", "addresses": ["::ffff:198.51.100.7"], "orgOnly": true},
+    {"name": "an IPv4 address carried in IPv6 (NAT64)", "entries": ["198.51.100.7"], "host": "git.acme.com", "addresses": ["64:ff9b::c633:6407"], "orgOnly": true},
+    {"name": "another address carried the same way", "entries": ["198.51.100.7"], "host": "git.acme.com", "addresses": ["64:ff9b::c633:6408"], "orgOnly": false},
     {"name": "outside every range", "entries": ["203.0.113.0/24", "2001:db8::/32"], "host": "docs.python.org", "addresses": ["151.101.0.223"], "orgOnly": false},
     {"name": "ranges declared and no address known: not cleared", "entries": ["203.0.113.0/24"], "host": "docs.python.org", "addresses": [], "orgOnly": true},
     {"name": "nothing declared", "entries": [], "host": "docs.python.org", "addresses": [], "orgOnly": false}

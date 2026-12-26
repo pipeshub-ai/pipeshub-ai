@@ -76,7 +76,7 @@ if TYPE_CHECKING:
     from app.agent_loop_lib.tools.base import Tool
     from app.agents.agent_loop.context import AgentContext
     from app.agents.agent_tool_confirmation import CredentialAccount
-    from app.web.models import CallerContext
+    from app.web.models import CallerContext, LoadedImage
     from app.web.services import WebFetchService
 
 logger = logging.getLogger(__name__)
@@ -345,7 +345,7 @@ def _page_image_options(web_search_config: dict, fetch_service: "WebFetchService
     if not settings["includeImages"]:
         return {}
 
-    async def load(urls: list[str]) -> list[str | None]:
+    async def load(urls: list[str]) -> "list[LoadedImage | None]":
         return await fetch_service.fetch_images(urls, caller)
 
     return {"image_loader": load, "max_images": settings["maxImages"]}

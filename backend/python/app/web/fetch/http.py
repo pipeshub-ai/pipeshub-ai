@@ -73,6 +73,8 @@ class FetchedBody:
     content: bytes
     # The addresses the page was read from, redirects included; empty when they are not known.
     addresses: tuple[str, ...] = ()
+    # The hosts asked on the way, redirects included.
+    hosts: tuple[str, ...] = ()
 
 
 def has_credentials(url: str) -> bool:
@@ -170,7 +172,8 @@ async def fetch_public(
         content_type=_header(response.headers, "content-type"),
         content=response.content_bytes,
         # The deployment's proxy makes the connection, to an address it does not tell.
-        addresses=() if web_fetch_via_proxy_enabled() else tuple(sorted(reached)),
+        addresses=() if web_fetch_via_proxy_enabled() else tuple(sorted(reached.addresses)),
+        hosts=tuple(sorted(reached.hosts)),
     )
 
 

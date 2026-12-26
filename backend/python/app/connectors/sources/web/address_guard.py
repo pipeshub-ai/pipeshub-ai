@@ -23,6 +23,7 @@ import os
 import socket
 import ssl
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
@@ -65,14 +66,23 @@ ALLOWED_HOSTS_ENV = "WEB_CONNECTOR_ALLOWED_HOSTS"
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
-_reached: ContextVar[set[str] | None] = ContextVar("web_addresses_reached", default=None)
+@dataclass
+class Reached:
+    """Where the guarded requests made inside ``addresses_reached`` went, every redirect included."""
+
+    # As the URL named them.
+    hosts: set[str] = field(default_factory=set)
+    # Or may have gone: every address a host resolved to at the lookup its connection used.
+    addresses: set[str] = field(default_factory=set)
+
+
+_reached: ContextVar[Reached | None] = ContextVar("web_addresses_reached", default=None)
 
 
 @contextlib.contextmanager
-def addresses_reached() -> Iterator[set[str]]:
-    """The addresses the guarded requests made inside were sent to, redirects included, or may have been: every
-    address a host resolved to at the lookup its connection used."""
-    seen: set[str] = set()
+def addresses_reached() -> Iterator[Reached]:
+    """The hosts and addresses the guarded requests made inside were sent to (``Reached``)."""
+    seen = Reached()
     token = _reached.set(seen)
     try:
         yield seen
@@ -80,10 +90,12 @@ def addresses_reached() -> Iterator[set[str]]:
         _reached.reset(token)
 
 
-def _note_reached(addresses: Iterable[object]) -> None:
+def _note_reached(addresses: Iterable[object] = (), *, host: str | None = None) -> None:
     seen = _reached.get()
     if seen is not None:
-        seen.update(str(address) for address in addresses)
+        seen.addresses.update(str(address) for address in addresses)
+        if host:
+            seen.hosts.add(host)
 
 
 class UnsafeAddressError(aiohttp.ClientConnectionError):
@@ -131,8 +143,7 @@ async def resolve_target(url: str, *, operator_hosts: bool = True) -> PublicTarg
         UnsafeAddressError: if the URL can't be fetched or any address it resolves to is blocked.
     """
     target = await _checked_target(url, operator_hosts=operator_hosts)
-    if target is not None:
-        _note_reached(target.addresses)
+    _note_reached(target.addresses if target is not None else (), host=urlsplit(url).hostname)
     return target
 
 
@@ -273,6 +284,7 @@ async def _guard_request(
     if (public_https_only or https_only) and parts.scheme != "https":
         # A 307 keeps the POST body, which can carry the client secret and a code or token.
         raise UnsafeAddressError(f"Only https URLs can be fetched here, not {parts.scheme!r}")
+    _note_reached(host=parts.hostname)
     proxy = web_fetch_proxy(str(request.url)) if via_proxy else None
     try:
         ipaddress.ip_address(parts.hostname)
