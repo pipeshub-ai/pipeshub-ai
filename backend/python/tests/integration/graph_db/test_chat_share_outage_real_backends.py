@@ -27,6 +27,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 
 if TYPE_CHECKING:
@@ -85,6 +86,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
                 await graph.delete_nodes_and_edges([w["rec"]], RECORDS)
                 await graph.delete_nodes_and_edges([w["owner_key"], w["bob_key"]], USERS)
 
+        await cleanup.enter_async_context(org_document(graph, w["org"]))
         cleanup.push_async_callback(_remove)
         assert await graph.batch_upsert_nodes([
             {"_key": w[f"{who}_key"], "userId": w[who], "orgId": w["org"], "email": f"{w[who]}@example.com",
