@@ -157,6 +157,7 @@ export class MongoProjectRepository implements ProjectRepository {
     id: string,
     patch: ProjectPatch,
     expected?: ProjectPatch,
+    bumpAcl = false,
   ): Promise<ProjectDto | null> {
     for (let attempt = 1; attempt <= UPDATE_ATTEMPTS; attempt++) {
       const project = await Project.findOne({
@@ -165,6 +166,7 @@ export class MongoProjectRepository implements ProjectRepository {
         isDeleted: false,
       });
       if (!project) return null;
+      if (bumpAcl) project.$inc('aclVersion');
       if (!expected) {
         Object.assign(project, patch);
         return dto(await project.save());

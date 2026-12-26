@@ -39,3 +39,12 @@ describe('projects/schema/project.schema members', () => {
     expect(doc.toObject().members[0]).to.include.keys('principalType', 'principalId', 'role')
   })
 })
+
+describe('project schema: access version', () => {
+  it('counts the access version up in the save that changes the project', () => {
+    const project = Project.hydrate({ _id: oid(), ...base(), aclVersion: 2 })
+    project.$inc('aclVersion')
+    expect(project.isModified('aclVersion')).to.equal(true)
+    expect(project.get('aclVersion')).to.equal(3)
+  })
+})

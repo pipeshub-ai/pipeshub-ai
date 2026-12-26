@@ -346,12 +346,16 @@ class TestChangingAServiceAgentsTools:
 
     async def _update(
         self, admin_check: Any, body: dict[str, Any], config: FakeConfigurationService | None = None,  # noqa: ANN401
+        commit: AsyncMock | None = None,
     ) -> tuple[AgentService, Any]:
         graph = AsyncMock()
+        if commit is not None:
+            graph.commit_transaction = commit
         service = AgentService(
             graph=graph, config=config or FakeConfigurationService({}), logger=MagicMock(), admin_check=admin_check,
         )
         stored = {**SERVICE_AGENT, "toolsets": STORED_TOOLS}
+        graph.get_agent.return_value = stored  # read again before the write: nobody changed it meanwhile
         actor = AgentActor(user_key="k-1", user_id="u-1", org_id=ORG)
         with patch.object(service_module, "check_agent_permission_or_503", new=AsyncMock(return_value={"can_edit": True, "user_role": "WRITER"})), \
              patch.object(service_module, "get_agent_or_503", new=AsyncMock(return_value=stored)), \
@@ -397,6 +401,17 @@ class TestChangingAServiceAgentsTools:
         _, answer = await self._update(AsyncMock(), body, config)
 
         assert answer["status"] == "success" and answer["toolsConfirmed"] is False
+
+    async def test_a_save_that_does_not_commit_leaves_the_stored_confirmation(self) -> None:
+        """The agent keeps its old tools then, so what an admin confirmed for them must still hold."""
+        config = FakeConfigurationService({})
+        await _confirmations().confirm(config, ORG, AGENT, "admin-1", toolsets=STORED_TOOLS, reason="confirm")
+        before = await _confirmations().read_confirmation(config, ORG, AGENT)
+        with pytest.raises(ConnectionError):
+            await self._update(AsyncMock(), {"toolsets": []}, config, AsyncMock(side_effect=ConnectionError("graph down")))
+
+        assert before is not None
+        assert await _confirmations().read_confirmation(config, ORG, AGENT) == before
 
     async def test_a_role_that_cannot_be_read_is_a_503_never_a_change(self) -> None:
         from app.api.routes.agent import _only_an_administrator_may_bind
