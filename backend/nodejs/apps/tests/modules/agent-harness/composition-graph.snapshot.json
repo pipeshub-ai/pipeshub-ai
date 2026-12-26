@@ -17671,6 +17671,7 @@
    },
    "liveBus": "fake:liveBus",
    "logger": "fake:logger",
+   "ownBrought": "function",
    "ownRuns": {
     "class": "OwnRunViews",
     "check": "function",
