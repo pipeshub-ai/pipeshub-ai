@@ -42,7 +42,7 @@ from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.models.blocks import BlockType, ImageMetadata
 from app.utils.env_utils import env_int
 from app.utils.image_utils import is_decorative_image, read_image_dimensions
-from app.utils.llm import LLMUnavailableError
+from app.utils.llm import LLMUnavailableError, provider_cannot_serve_now
 
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
@@ -108,16 +108,6 @@ def harvest_descriptions(record: dict[str, Any] | None) -> dict[str, str]:
     return harvested
 
 
-def _provider_cannot_serve_now(exc: BaseException) -> bool:
-    """An outage or a throttle, not this image's fault: nothing was sent, or the provider named a wait.
-
-    A call that went out and failed (a timeout, a 5xx) may be about the image, so it is skipped as before.
-    """
-    return isinstance(exc, LLMUnavailableError) and (
-        exc.sent is False or getattr(exc, "rate_limited", False) is True
-    )
-
-
 class ImageDescriber:
     """Annotates a record's image blocks with `image_metadata.description`."""
 
@@ -145,7 +135,7 @@ class ImageDescriber:
         record waits instead of being stored as complete without its image text: an
         ``AISettingsUnavailableError`` (the AI settings could not be read), and an
         ``LLMUnavailableError`` met while resolving the model that reads images or when the
-        provider cannot serve now (see ``_provider_cannot_serve_now``). A model a placement
+        provider cannot serve now (see ``provider_cannot_serve_now``). A model a placement
         rule refuses reads no images; the record is indexed without their descriptions.
         With *budget_s*, descriptions not finished that many seconds after the
         first vision call starts are skipped.
@@ -253,7 +243,7 @@ class ImageDescriber:
                     async with asyncio.timeout_at(deadline):
                         description = await self._describe_one(uri, vlm)
                 except LLMUnavailableError as exc:
-                    if _provider_cannot_serve_now(exc):
+                    if provider_cannot_serve_now(exc):
                         waits.append(exc)
                     else:
                         self.logger.debug(

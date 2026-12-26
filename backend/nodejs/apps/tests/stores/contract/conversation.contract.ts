@@ -132,6 +132,15 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(row!.dto.appliedFilters).to.deep.equal({ apps: [], kb: [] });
     });
 
+    it('appliedFilters keep that the question was limited by something not stored', async () => {
+      const org = fx.newId(), user = fx.newId();
+      for (const applied of [{ limitedFurther: true }, { kb: [{ id: 'k' }], limitedFurther: true }]) {
+        const s = await open(org, user, {}, { ...userMsg('asked'), appliedFilters: applied });
+        const [row] = await repo.listMessages(s._id, { orgId: org });
+        expect(row!.dto.appliedFilters).to.deep.equal(applied);
+      }
+    });
+
     it('appliedFilters keep which sources named with @ were picked for the chat too', async () => {
       const org = fx.newId(), user = fx.newId();
       const node = { name: 'Plans', nodeType: 'app', connector: 'KB', mentioned: true };

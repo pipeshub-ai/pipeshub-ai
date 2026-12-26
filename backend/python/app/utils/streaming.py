@@ -238,6 +238,7 @@ async def stream_content(
         async with create_guarded_session(
             allow_private=not public_only and not private_addresses_blocked(),
             operator_hosts=not public_only,
+            operator_proxy=not public_only,
             timeout=timeout,
             **({} if read_only is None else {"middlewares": (read_only.aiohttp_middleware(),)}),
         ) as session:
