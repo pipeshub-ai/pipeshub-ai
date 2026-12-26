@@ -11,6 +11,7 @@ from app.agents.actions.util.live_record import (
     LiveCitations,
     live_connector_id,
     live_file_record,
+    revision_if_unchanged,
     toolset_instance_of,
 )
 from app.agents.actions.util.parse_file import FileContentParser
@@ -760,7 +761,7 @@ class GoogleDrive:
             ToolParameter(name="page_size", type=ParameterType.INTEGER, description="Maximum number of permissions to return", required=False),
             ToolParameter(name="page_token", type=ParameterType.STRING, description="Token from a previous response's nextPageToken, to fetch the next page", required=False),
         ],
-        tags=[Tag(key="category", value="file_storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="file_storage"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_file_permissions(
         self,
@@ -816,11 +817,20 @@ class GoogleDrive:
         file_id: str,
     ) -> tuple[bool, str]:
         try:
-            file_info = await self.client.files_get(
-                fileId=file_id,
-                fields="id,name,mimeType,size,fileExtension",
-                supportsAllDrives=True,
-            )
+            async def read_info() -> dict[str, Any]:
+                return await self.client.files_get(
+                    fileId=file_id,
+                    fields="id,name,mimeType,size,fileExtension,headRevisionId,version",
+                    supportsAllDrives=True,
+                )
+
+            def revision_of(info: dict[str, Any]) -> object:
+                return info.get("headRevisionId") or info.get("version")
+
+            async def revision_now() -> object:
+                return revision_of(await read_info())
+
+            file_info = await read_info()
 
             mime_type: str = file_info.get("mimeType", "")
             file_name: str = file_info.get("name", f"document_{file_id}")
@@ -895,6 +905,8 @@ class GoogleDrive:
                 record_name=file_name if file_name else f"document.{ext}",
                 mime_type=effective_mime,
                 extension=ext,
+                # What the Drive connector stores as the record's revision.
+                revision=await revision_if_unchanged(revision_of(file_info), revision_now),
             )
 
             parser = FileContentParser(logger=logger, config_service=configuration_service)

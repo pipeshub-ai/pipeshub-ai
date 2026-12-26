@@ -24,6 +24,7 @@ from app.api.middlewares.request_log import install_request_logging
 from app.api.routes import toolsets as routes
 from app.config.configuration_service import ConfigStoreUnavailable
 from app.connectors.core.base.token_service import oauth_service
+from app.core.org_context import OrgContext, bind
 from app.edition_containers import ConnectorAppContainer
 from app.utils.logger import log_record_fields
 from tests.support.in_memory_config import InMemoryConfigService
@@ -113,7 +114,9 @@ def client(store: _Store, graph: MagicMock, notifications: MagicMock, monkeypatc
     @app.middleware("http")
     async def authenticate(request: Request, call_next: Any) -> Any:  # noqa: ANN401
         request.state.user = {"userId": USER, "orgId": ORG}
-        return await call_next(request)
+        # As auth does: the callback retires an agent's tool confirmation, which reads the bound org.
+        with bind(OrgContext(ORG, USER, "user", "jwt", "req-toolset-log")):
+            return await call_next(request)
 
     install_request_logging(app)
     app.include_router(routes.router)

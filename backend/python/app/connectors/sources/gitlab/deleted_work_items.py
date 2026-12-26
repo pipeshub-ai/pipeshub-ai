@@ -42,6 +42,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
 from app.models.entities import RecordType
+from app.utils.error_class import log_skipped_part
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 from .common.utils import parse_item_id_from_url
@@ -530,7 +531,7 @@ class DeletedWorkItems:
         c = self.c
         record_id = node.get("id") or node.get("_key")
         external_id = node.get("externalRecordId")
-        self.logger.info("Removing %s %s: deleted on GitLab", self.kind.label, external_id)
+        self.logger.debug("Removing %s %s: deleted on GitLab", self.kind.label, external_id)
         if external_id:
             for child in await c.data_entities_processor.get_records_by_parent(c.connector_id, external_id):
                 if child.record_type == RecordType.FILE.value or child.record_type == RecordType.FILE:
@@ -1173,7 +1174,6 @@ class DeletionChecks:
 
                 if isinstance(e, ReconnectRequiredError):
                     raise
-                logging.getLogger(__name__).error(
-                    "Deletion check of %ss of project %s failed: %s", checker.kind.label, project_id, type(e).__name__,
-                    exc_info=True)
+                log_skipped_part(
+                    logging.getLogger(__name__), e, "Deletion check of %ss of project %s failed: %s", checker.kind.label, project_id, type(e).__name__)
                 self.c.note_sync_problem(f"{checker.kind.label}s of project {project_id}: the deletion check failed")

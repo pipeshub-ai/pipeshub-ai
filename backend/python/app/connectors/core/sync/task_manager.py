@@ -237,9 +237,12 @@ class SyncTaskManager:
         if task.cancelled():
             self.logger.debug(f"{self._label} task for {key} was cancelled")
         elif (exc := task.exception()) is not None:
-            # DEBUG when the task already logged it (a sync's sync_run.end); full level otherwise.
+            # DEBUG when the task already logged it (a sync's sync_run.end), at whatever level it chose: an incomplete
+            # sync's WARNING must not come back as an ERROR here. Full level otherwise (a cleanup error is a new one).
+            already = error_class.logged_level(exc) is not None
             error_class.log_failure(
-                self.logger, "task.failed", exc, task_label=self._label.lower(), task_key=key
+                self.logger, "task.failed", exc, level=logging.DEBUG if already else None,
+                task_label=self._label.lower(), task_key=key,
             )
         else:
             self.logger.log(self._lifecycle_level, f"{self._label} task for {key} completed successfully")

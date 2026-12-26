@@ -2,9 +2,9 @@
 
 Each test builds its own spaces on the Confluence simulator and its own connector over them, and removes both after:
 
-* Scope deselect: a space taken out of the sync filter is hard-deleted by the next full sync with
-  ``dataRetention.fullSyncDelete`` live (its records gone from the graph, not only unlinked); the space still selected
-  keeps its records.
+* Scope deselect: a space taken out of the sync filter is deleted by the next full sync with
+  ``dataRetention.fullSyncDelete`` live (its records in the trash for the purge to remove, not only unlinked); the space
+  still selected keeps its records.
 * The valve: a full sync that would delete a larger share of the records than ``fullSyncDelete.maxDeleteFraction``
   deletes nothing; once the share is allowed, the next full sync deletes them.
 * Indexing off: with ``dataRetention.indexingOffDeindex`` live, turning off the pages indexing filter takes back the
@@ -33,6 +33,7 @@ from connectors.confluence.constants import connector_base_url
 from helper.data_retention import retention_changed
 from helper.graph_provider import GraphProviderProtocol
 from helper.graph_provider_utils import apply_filter_full_sync, wait_for_sync_completion
+from helper.source_removal import assert_in_trash, stored_record
 
 logger = logging.getLogger("confluence-cleanup")
 
@@ -41,7 +42,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.confluence, pytest.mark.async
 RECORDS = "records"
 APPS = "apps"
 LIVE = {"enabled": True, "dryRun": False}
-# How long a purge or a vector removal may take after its sync has finished.
+# How long a delete or a vector removal may take after its sync has finished.
 CLEANUP_TIMEOUT = 300
 
 
@@ -115,15 +116,22 @@ async def _record_ids(graph: GraphProviderProtocol, site: Site, label: str) -> d
     return out
 
 
-async def _wait_gone(graph: GraphProviderProtocol, record_ids: list[str], why: str) -> None:
+def _is_live(record: dict[str, Any] | None) -> bool:
+    """A record in the trash still has its node, and is deleted all the same."""
+    return record is not None and record.get("isDeleted") is not True
+
+
+async def _wait_in_trash(graph: GraphProviderProtocol, record_ids: list[str], why: str) -> None:
     async def gone() -> bool:
-        return all([await graph.get_document(r, RECORDS) is None for r in record_ids])
+        return not any([_is_live(await stored_record(graph, r)) for r in record_ids])
     await sim.poll(gone, why, timeout=CLEANUP_TIMEOUT, interval=5)
+    for record_id in record_ids:
+        await assert_in_trash(graph, record_id, f"{why}, record {record_id}")
 
 
 async def _assert_kept(graph: GraphProviderProtocol, record_ids: list[str], why: str) -> None:
     for record_id in record_ids:
-        assert await graph.get_document(record_id, RECORDS) is not None, f"{why}: record {record_id} was deleted"
+        assert _is_live(await stored_record(graph, record_id)), f"{why}: record {record_id} was deleted"
 
 
 async def test_a_space_taken_out_of_the_filter_is_deleted_by_the_next_full_sync(
@@ -137,7 +145,7 @@ async def test_a_space_taken_out_of_the_filter_is_deleted_by_the_next_full_sync(
             # The save stamps the scope change and owes a full sync, which the re-enable runs.
             await apply_filter_full_sync(pipeshub_client, graph_provider, site.connector_id,
                                          _space_filter([site.keys["kept"]]), timeout=sim.SYNC_TIMEOUT_SEC)
-            await _wait_gone(graph_provider, dropped, "the records of the space taken out of the filter to be deleted")
+            await _wait_in_trash(graph_provider, dropped, "the records of the space taken out of the filter to be deleted")
 
         await _assert_kept(graph_provider, kept, "the full sync after the scope change deleted a page still in scope")
 
@@ -164,7 +172,7 @@ async def test_a_full_sync_past_the_delete_share_deletes_nothing(
             with retention_changed(pipeshub_client, fullSyncDelete={"maxDeleteFraction": 1.0,
                                                                      "maxDeleteFractionAfterScopeChange": 1.0}):
                 await sim.run_sync(pipeshub_client, graph_provider, site.connector_id, full=True)
-                await _wait_gone(graph_provider, [ids["purged"]], "the purged page's record once the share allows it")
+                await _wait_in_trash(graph_provider, [ids["purged"]], "the purged page's record once the share allows it")
 
         await _assert_kept(graph_provider, [ids["one"], ids["two"]], "the full sync deleted a page still at the source")
 
@@ -195,8 +203,8 @@ async def test_turning_off_page_indexing_removes_the_pages_vectors(
 
             async def deindexed() -> bool:
                 for record_id, vrid in vrids.items():
-                    record = await graph_provider.get_document(record_id, RECORDS)
-                    assert record is not None, f"turning indexing off deleted the record {record_id}"
+                    record = await stored_record(graph_provider, record_id)
+                    assert _is_live(record), f"turning indexing off deleted the record {record_id}"
                     if record.get("indexingStatus") != "AUTO_INDEX_OFF":
                         return False
                     if await vector_store.count_for_virtual_record(vrid) != 0:

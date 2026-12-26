@@ -16,7 +16,7 @@ import {
   oidOf,
   outsideUnit,
 } from '../pg-util';
-import { getCurrentOrgId, spawnDetached } from '../../context/orgContext';
+import { forEnumeratedOrg, getCurrentOrgId } from '../../context/orgContext';
 import {
   LAST_ACTIVE_ACTIVITIES,
   SESSION_INVALIDATING_ACTIVITIES,
@@ -163,7 +163,10 @@ export class PgActivityRepository implements ActivityRepository, Importable {
         const write = (): Promise<void> => this.writeForOrg(rows, now);
         try {
           if (org === own) await write();
-          else await outsideUnit(() => spawnDetached(() => asOrg(org, write)));
+          else
+            await outsideUnit(() =>
+              forEnumeratedOrg(org, 'activity.record', write),
+            );
         } catch (error) {
           failure ??= error instanceof Error ? error : new Error(String(error));
         }

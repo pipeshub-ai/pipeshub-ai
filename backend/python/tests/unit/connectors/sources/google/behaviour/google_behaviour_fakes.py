@@ -19,6 +19,7 @@ import base64
 import copy
 import itertools
 import json
+import logging
 import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -34,6 +35,11 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     AuthenticatorLink,
     AuthenticatorLinkResult,
 )
+from app.connectors.core.base.data_processor.source_accounts import (
+    SourceAccounts,
+    _bucket,
+    source_accounts_key,
+)
 from app.models.entities import Record
 from app.models.permission import EntityType, PermissionType
 from app.services.graph_db.common.record_visibility import (
@@ -41,6 +47,7 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
     matches_visibility,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
@@ -329,8 +336,39 @@ class FakeEntitiesProcessor:
         self.listed_authenticators: dict[str, set[str]] = {}
         self.authenticator_emails: dict[str, str] = {}
         self.deleted_groups: list[str] = []
+        self._accounts: dict[str, SourceAccounts] = {}
         # The record ids the running full sync wrote or noted kept; None when no full sync runs.
         self.full_sync_seen: set[str] | None = None
+
+    def source_accounts(self, connector_id: str) -> SourceAccounts:
+        """The real per-address account state, kept in memory: no address changed hands unless ``reuse_address``."""
+        if connector_id not in self._accounts:
+            self._accounts[connector_id] = SourceAccounts(
+                self, connector_id, InMemoryConfigService(), logging.getLogger("fake"))
+        return self._accounts[connector_id]
+
+    def reuse_address(self, connector_id: str, email: str, holder: str) -> None:
+        """Stage what the processor saves when ``email`` passed from another account to the account ``holder``."""
+        accounts = self.source_accounts(connector_id)
+        bucket = _bucket(email.lower())
+        accounts.config_service.values[source_accounts_key(connector_id, bucket)] = {
+            "linked": {email.lower(): holder}, "reused": {email.lower(): holder},
+        }
+        accounts.config_service.values[source_accounts_key(connector_id)] = {"seeded": True, "version": holder}
+        accounts._read.discard(bucket)      # as after the processor's own check on linking: read again
+        accounts.loaded = False
+        accounts.loaded_at = 0.0
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict[str, Any], return_fields: list[str] | None = None,
+                                   *, raise_on_error: bool = False) -> list[dict[str, Any]]:
+        """Stored record groups as the graph returns them, matched field by field."""
+        assert collection == "recordGroups", collection
+        docs = [group.to_arango_base_record_group() for group in self.record_groups.values()]
+        return [d for d in docs if all(d.get(k) == v for k, v in filters.items())]
+
+    async def get_app_user_links(self, connector_id: str) -> list[Any]:
+        return [SimpleNamespace(id=email, email=email, source_user_id=u.source_user_id)
+                for email, u in self.app_users.items()]
 
     def _check_write(self, external_id: str | None) -> None:
         if external_id in self.fail_writes_for:
@@ -771,7 +809,7 @@ class FakeEntitiesProcessor:
         self.deleted_groups.append(external_group_id)
         return True
 
-    async def remove_user_access_to_connector(self, connector_id: str, user_email: str) -> int:
+    async def remove_user_access_to_connector(self, connector_id: str, user_email: str, **_: object) -> int:
         """Drop the user's own grants on records and record groups, and their group memberships."""
         removed = 0
         email = user_email.lower()

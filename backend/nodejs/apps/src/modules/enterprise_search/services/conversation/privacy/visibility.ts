@@ -6755,19 +6755,22 @@ export async function readerView<M extends object>(
               ownerId,
             ),
           );
+        const anothers =
+          rowAuthorOf(row, turnOwnerOf(row, ownerId)) !== viewer.userId;
         // Someone else's answer to a card reads only as answered, as under the label rule. A row read with no id has no
         // verdict, so its own words tell whether it answers a card.
         const withheld =
           id === undefined
-            ? rowAuthorOf(row, turnOwnerOf(row, ownerId)) !== viewer.userId &&
-              answersACard(row)
+            ? anothers && answersACard(row)
             : verdicts.get(id)?.cardWithheld === true;
         return withoutAbsentReply(
           withoutSourcesRead(
             othersWithoutRunIds(
               withheld
                 ? withheldCardAnswer({ ...view, content: row.content })
-                : view,
+                : anothers
+                  ? withoutQuote(view)
+                  : view,
               rows[i] as M,
               viewer.userId,
               ownerId,
@@ -6929,7 +6932,7 @@ const withDeletedMarked = <M extends object>(
 /**
  * Another person's row names none of their runs (a reader follows no run of anyone else's) and holds none of the
  * people they filtered by: those are the asker's alone (`appliedFiltersFor`). The viewer's own row stays, with each
- * source it was asked with that is among `deleted` marked so: the composer does not put it back.
+ * source it was asked with that is among `deleted` marked so: the composer shows it as one that can't be opened, or leaves it out.
  */
 const othersWithoutRunIds = <M extends object>(
   view: M,

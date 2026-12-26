@@ -18,6 +18,7 @@ from app.modules.parsers.code_parser.path_policy import (
     PathPolicy,
 )
 from tests.support.fake_github_git import FakeGitRepo
+from tests.support.log_capture import logged_line
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -343,7 +344,8 @@ class TestIncludeRuns:
 
         sync._full_sync.assert_not_awaited()
         sync._incremental_sync.assert_not_awaited()
-        assert "Include paths" in _refusals(c)
+        assert logged_line(c._log_records.records, logging.WARNING, "Include paths")  # one skipped repository
+        assert _refusals(c) == ""
 
 
 def _tree(*paths: str) -> SimpleNamespace:
@@ -779,7 +781,8 @@ class TestAnUnreadableStoredEntry:
 
         c.data_source.get_branch.assert_not_awaited()
         sync._full_sync.assert_not_awaited()
-        assert "`:`" in _refusals(c)
+        assert logged_line(c._log_records.records, logging.WARNING, "`:`")  # one skipped repository
+        assert _refusals(c) == ""
         assert await sync.run(make_repo(repo_id=2002, name="other")) is True  # another repository is untouched
 
 

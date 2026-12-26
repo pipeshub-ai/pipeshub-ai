@@ -4,6 +4,7 @@ import {
   journalPayloadSealContext,
   journalSealContext,
 } from '../../../../modules/agent-harness/domain/journal';
+import { erasedPin } from '../../../../modules/agent-harness/domain/erased-run';
 import { parseContentRef } from '../../../../modules/agent-harness/domain/run-content';
 import {
   RUN_KEY_DIGEST_PATTERN,
@@ -15,7 +16,7 @@ import { pgPayloadId } from '../payload-store/pg';
 import { orgOrJobsUnit } from '../pg-documents/org-or-jobs';
 import { decodeDoc, type PgKernelTx } from '../pg-documents/pg';
 import type { SessionEventDocument } from '../journal/document';
-import { chunks, ERASE_BATCH } from './batches';
+import { chunks, ERASE_BATCH, PIN_BATCH } from './batches';
 
 const REASON = 'harness session erasure';
 const SCAN_BATCH = 500;
@@ -172,32 +173,91 @@ export class PgSessionStoreEraser implements SessionStoreEraser {
           WHERE org_id = $1 AND (source_session_id = $2 OR fork_session_id = $2)`,
         [orgId, sessionId],
       );
-      // A run's turn label names the records its answer drew on (P2.5a): it goes with the content. Its follow-up
-      // suggestions are emptied, not removed, because `storeFollowups` writes only where none are stored, so a
-      // suggestion call still in flight cannot put them back (CLEANUP-1).
-      const runInputs = await k.query(
-        `/* pipeshub:harness.erase_run_inputs */ UPDATE harness.runs
-            SET doc = (doc - 'label') || '{"input": null, "agentDefinition": null, "followups": []}'::jsonb
-          WHERE org_id = $1 AND session_id = $2 AND (
-            COALESCE(jsonb_typeof(doc->'input'), 'null') <> 'null'
-            OR COALESCE(jsonb_typeof(doc->'agentDefinition'), 'null') <> 'null'
-            OR doc ? 'label'
-            OR doc->'followups' IS DISTINCT FROM '[]'::jsonb)`,
-        [orgId, sessionId],
-      );
       return {
         events: count(events),
         v1Events: count(v1Events),
         receipts: count(receipts),
         admissionReceipts: count(admissionReceipts),
         forkRecords: count(forkRecords),
-        runInputs: count(runInputs),
       };
     });
     return {
       ...counts,
+      ...(await this.eraseRunText(orgId, sessionId)),
       runKeys: await this.digestLegacyRunKeys(orgId, sessionId),
     };
+  }
+
+  async eraseRunText(
+    orgId: string,
+    sessionId: string,
+  ): Promise<{ runInputs: number }> {
+    // First, so a run counted below has nothing left to erase if the step stops in between.
+    await this.erasePins(orgId, sessionId);
+    // A run's turn label names the records its answer drew on (P2.5a): it goes with the content. Its follow-up
+    // suggestions are emptied, not removed, because `storeFollowups` writes only where none are stored, so a
+    // suggestion call still in flight cannot put them back (CLEANUP-1). `trigger` stays: it marks a scheduled run.
+    const cleared = await this.unit(orgId, async (k) => {
+      await k.query(
+        `/* pipeshub:harness.erase_run_skills */ UPDATE harness.runs
+            SET doc = jsonb_set(doc, '{engineProfile,skills}', '[]')
+          WHERE org_id = $1 AND session_id = $2 AND doc #> '{engineProfile,skills,0}' IS NOT NULL`,
+        [orgId, sessionId],
+      );
+      return k.query(
+        `/* pipeshub:harness.erase_run_inputs */ UPDATE harness.runs
+            SET doc = (doc - '{label,repository,gates,turnRows,resolved}'::text[]) #- '{trigger,scheduleName}'
+                || '{"input": null, "agentDefinition": null, "followups": []}'::jsonb
+          WHERE org_id = $1 AND session_id = $2 AND (
+            COALESCE(jsonb_typeof(doc->'input'), 'null') <> 'null'
+            OR COALESCE(jsonb_typeof(doc->'agentDefinition'), 'null') <> 'null'
+            OR doc ?| '{label,repository,gates,turnRows,resolved}'::text[]
+            OR doc->'trigger' ? 'scheduleName'
+            OR doc->'followups' IS DISTINCT FROM '[]'::jsonb)`,
+        [orgId, sessionId],
+      );
+    });
+    return { runInputs: count(cleared) };
+  }
+
+  /** The pin is canonical JSON text, which SQL cannot rebuild, so it is read, reduced and written back. */
+  private async erasePins(orgId: string, sessionId: string): Promise<void> {
+    const pinned = await this.unit(orgId, async (k) => {
+      const { rows } = await k.query<{ run_id: string }>(
+        `/* pipeshub:harness.pinned_runs_of_session */ SELECT run_id FROM harness.runs
+          WHERE org_id = $1 AND session_id = $2 AND jsonb_typeof(doc->'pinned') = 'string'`,
+        [orgId, sessionId],
+      );
+      return rows.map((row) => row.run_id);
+    });
+    for (const batch of chunks(pinned, PIN_BATCH)) {
+      await this.unit(orgId, async (k) => {
+        const { rows } = await k.query<{ run_id: string; pin: string }>(
+          `/* pipeshub:harness.runs_pins */ SELECT run_id, doc->>'pinned' AS pin FROM harness.runs
+            WHERE org_id = $1 AND run_id = ANY($2::text[])`,
+          [orgId, batch],
+        );
+        const changed = rows
+          .map((run) => ({
+            runId: run.run_id,
+            pin: erasedPin(run.pin),
+            was: run.pin,
+          }))
+          .filter((run) => run.pin !== run.was);
+        if (changed.length === 0) return;
+        await k.query(
+          `/* pipeshub:harness.erase_run_pins */ UPDATE harness.runs AS r
+              SET doc = r.doc || jsonb_build_object('pinned', d.pin)
+             FROM unnest($2::text[], $3::text[]) AS d(run_id, pin)
+            WHERE r.org_id = $1 AND r.run_id = d.run_id`,
+          [
+            orgId,
+            changed.map((run) => run.runId),
+            changed.map((run) => run.pin),
+          ],
+        );
+      });
+    }
   }
 
   /**

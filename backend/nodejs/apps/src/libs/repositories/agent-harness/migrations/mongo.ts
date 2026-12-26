@@ -85,12 +85,19 @@ import {
 import {
   AgentMemoryModel,
   SUPERSEDED_MEMORIES_INDEX,
+  MEMORIES_BY_CITED_RECORD_INDEX,
+  MEMORIES_BY_CITATION_INDEX,
   MEMORIES_BY_AGENT_INDEX,
   MEMORIES_BY_OWNER_INDEX,
   MEMORIES_BY_RUN_INDEX,
   MEMORIES_BY_SESSION_INDEX,
   PENDING_MEMORIES_INDEX,
 } from '../memory/schema/memory.schema';
+import {
+  AgentMemoryPartHolderModel,
+  AgentMemoryPartModel,
+} from '../memory-parts/schema/memory-parts.schema';
+import { AgentMemoryIndexFeedModel } from '../memory-index-feed/schema/memory-index-feed.schema';
 import {
   AgentMemoryTombstoneModel,
   TOMBSTONES_BY_OWNER_INDEX,
@@ -508,6 +515,29 @@ export const MEMORY_CORRECTIONS_MIGRATION = indexMigration(
   ],
 );
 
+/** Memory's reverse index by cited record (CIT-2): a record's change reaches the memories resting on it. */
+export const MEMORY_CITATIONS_MIGRATION = indexMigration('memory-citations', [
+  {
+    collection: AgentMemoryModel.collection.collectionName,
+    name: MEMORIES_BY_CITED_RECORD_INDEX,
+    key: { orgId: 1, 'citations.recordId': 1, memoryId: 1 },
+    partialFilterExpression: { citations: { $exists: true } },
+  },
+]);
+
+/** The citation sweep's read by citation id (MEM-V2-CIT-3b): which verification rows a memory citation still holds. */
+export const MEMORY_CITATION_IDS_MIGRATION = indexMigration(
+  'memory-citation-ids',
+  [
+    {
+      collection: AgentMemoryModel.collection.collectionName,
+      name: MEMORIES_BY_CITATION_INDEX,
+      key: { orgId: 1, 'citations.citationId': 1 },
+      partialFilterExpression: { citations: { $exists: true } },
+    },
+  ],
+);
+
 const memories = AgentMemoryModel.collection.collectionName;
 
 /** D2 for P7.3: lists and recall by owner or agent, erasure by session, settlement by run. */
@@ -558,6 +588,34 @@ export const MEMORY_TOMBSTONES_MIGRATION = indexMigration('memory-tombstones', [
     name: TOMBSTONES_BY_SESSION_INDEX,
     key: { orgId: 1, sessionId: 1 },
     partialFilterExpression: { sessionId: { $type: 'string' } },
+  },
+]);
+
+/** MEM-V2 V1.1: a person's erasure takes their contents; a conversation's holders and a content's holders are read by key. */
+export const MEMORY_PARTS_MIGRATION = indexMigration('memory-parts', [
+  {
+    collection: AgentMemoryPartModel.collection.collectionName,
+    name: 'org_author',
+    key: { orgId: 1, authorId: 1 },
+  },
+  {
+    collection: AgentMemoryPartHolderModel.collection.collectionName,
+    name: 'org_session',
+    key: { orgId: 1, sessionId: 1, messageId: 1 },
+  },
+  {
+    collection: AgentMemoryPartHolderModel.collection.collectionName,
+    name: 'org_content',
+    key: { orgId: 1, contentKey: 1 },
+  },
+]);
+
+/** MEM-V2 V1.3: the memory projector reads a partition's contents changed after a sequence. */
+export const MEMORY_INDEX_FEED_MIGRATION = indexMigration('memory-index-feed', [
+  {
+    collection: AgentMemoryIndexFeedModel.collection.collectionName,
+    name: 'org_partition_seq',
+    key: { orgId: 1, partitionKey: 1, seq: 1 },
   },
 ]);
 
@@ -974,6 +1032,10 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
   RUN_LISTS_MIGRATION,
   INBOX_MIGRATION,
   JOURNAL_RECORD_INDEX_MIGRATION,
+  MEMORY_PARTS_MIGRATION,
+  MEMORY_CITATIONS_MIGRATION,
+  MEMORY_CITATION_IDS_MIGRATION,
+  MEMORY_INDEX_FEED_MIGRATION,
 ];
 
 export async function migrateHarnessIndexes(

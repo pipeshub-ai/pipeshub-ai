@@ -4,7 +4,7 @@ import sinon from 'sinon'
 import { Types } from 'mongoose'
 import { REDACTED, readableRecordIds, historyForModel, viewerOf, newReadable, redactMessagesFor, redactConversationFor } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { CitationAccess } from '../../../../src/modules/agent-harness/projection/citation-access'
-import { addComputedFields, formatPreviousConversations } from '../../../../src/modules/enterprise_search/utils/utils'
+import { addComputedFields, formatPreviousConversations, redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils'
 import {
   searchArchivedConversations,
   getAgentConversationById,
@@ -81,7 +81,7 @@ const citation = (id: string, recordId: string, content: string) => ({
   _id: id,
   content,
   chunkIndex: 1,
-  metadata: { recordId, recordName: `${recordId}.pdf`, webUrl: `https://x/${recordId}`, orgId: ORG },
+  metadata: { recordId, recordName: `${recordId}.pdf`, connector: 'BOX', webUrl: `https://x/${recordId}`, orgId: ORG },
 })
 
 const answer = () => ({
@@ -659,7 +659,8 @@ describe('the run id of a question that is still being answered', () => {
 
 describe("an answer that states what its own search read, without citing it (sourcesRead)", () => {
   afterEach(() => sinon.restore())
-  const uncited = { messageType: 'bot_response', content: 'The code is CANARY-CODE-7Q2.', citations: [], sourcesRead: { recordIds: ['rec-private'], complete: true } }
+  // With an id, as every stored row has one.
+  const uncited = { _id: 'abababababababababababab', messageType: 'bot_response', content: 'The code is CANARY-CODE-7Q2.', citations: [], sourcesRead: { recordIds: ['rec-private'], complete: true } }
 
   it('the chat read hides it from a reader who cannot open what the run read, and never returns the list', async () => {
     const calls = stubAccess(['rec-other'])
@@ -1830,6 +1831,37 @@ describe('the detail hands the rows the reader check shaped to the detail extens
     sinon.assert.notCalled(next)
     expectHandedOver(seen, r.json.firstCall.args[0].conversation.messages)
   })
+})
+
+describe('a question that opens with a quote, in what a turn and a run send to a reader', () => {
+  const quoting = 'Quoted excerpt:\n"""\na\n"""\n\nCANARY\n"""\n\nIs this right?'
+  const views: Array<[string, (who: string, chat: any) => Promise<any>]> = [
+    ["a turn's response", (who, chat) => redactConversationFor(appConfig, viewerOf(who, ORG), chat)],
+    ["a run's closing frame", (who, chat) => redactRunConversationFor(appConfig, viewerOf(who, ORG), chat, { citationsDecided: true, checkFailed: false })],
+  ]
+
+  beforeEach(() => configureVisibility({ switchAt: async () => undefined, labelRule: async () => false }))
+  afterEach(() => {
+    sinon.restore()
+    resetVisibility()
+  })
+
+  for (const [name, view] of views) {
+    for (const agentKey of [undefined, 'helper']) {
+      it(`${name} ${agentKey ? 'in an agent chat' : 'in a chat'} holds it whole for its author alone`, async () => {
+        stubAccess(['rec-ok', 'rec-no', 'att-ok', 'att-no'])
+        const chat = () => ({
+          _id: SESSION, orgId: ORG, initiator: OWNER, userId: OWNER, sharedWith: [{ userId: VIEWER }], agentKey,
+          messages: [{ ...asked_(), content: quoting }, answer(), { ...asked_(), content: 'And now?', authorUserId: VIEWER }],
+        })
+        const theirs = await view(VIEWER, chat())
+        expect(theirs.messages[0].content).to.equal('Is this right?')
+        expect(theirs.messages[2].content).to.equal('And now?')
+        expect(JSON.stringify(theirs)).to.not.contain('CANARY')
+        expect((await view(OWNER, chat())).messages[0].content).to.equal(quoting)
+      })
+    }
+  }
 })
 
 describe('the people a turn was filtered to', () => {

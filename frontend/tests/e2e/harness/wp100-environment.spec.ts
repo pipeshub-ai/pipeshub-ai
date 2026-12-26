@@ -19,6 +19,13 @@ import { expectCardsReadableInBothThemes } from './support/card-contrast';
 const commands = (page: Page) => page.getByLabel('Setup commands');
 const settings = (page: Page) => page.getByLabel('Settings (one per line, NAME=value)');
 const how = (page: Page) => page.getByRole('radiogroup', { name: 'How the environment is set up' });
+/** Environment starts closed on the agent card, on every load: opens it by its title, as a person does. */
+async function openEnvironment(page: Page): Promise<void> {
+  const title = page.getByRole('button', { name: 'Environment', exact: true });
+  await expect(title).toHaveAttribute('aria-expanded', 'false', { timeout: 60_000 });
+  await title.click();
+  await expect(how(page)).toBeVisible();
+}
 // The buttons' accessible names carry their icon's ligature first ("save Save draft"), so names match at the end.
 const saveDraft = (page: Page) => page.getByRole('button', { name: /Save draft$/ });
 
@@ -51,7 +58,7 @@ test.describe('WP-100 Environment, agent builder', () => {
 
   test('UI-ENV-1: setup steps and settings save as the agent’s environment and read back', async ({ page, apiContext }) => {
     await page.goto(`/agents/edit/?agentKey=${agentKey!}`);
-    await expect(commands(page)).toBeAttached({ timeout: 60_000 });
+    await openEnvironment(page);
     await commands(page).fill('pip install -r requirements.txt');
     await settings(page).fill('LANG=C.UTF-8');
     await expect(saveDraft(page)).toBeEnabled();
@@ -65,7 +72,8 @@ test.describe('WP-100 Environment, agent builder', () => {
     expect(stored).toContain('C.UTF-8');
 
     await page.reload();
-    await expect(commands(page)).toHaveValue('pip install -r requirements.txt', { timeout: 60_000 });
+    await openEnvironment(page);
+    await expect(commands(page)).toHaveValue('pip install -r requirements.txt');
     await expect(settings(page)).toHaveValue('LANG=C.UTF-8');
     await expectCardsFitAtEveryWidth(page, () => flowCards(page), 'UI-ENV-1 agent builder cards');
     await expectCardsReadableInBothThemes(page, () => flowCards(page), 'UI-ENV-1 agent builder cards');
@@ -74,7 +82,7 @@ test.describe('WP-100 Environment, agent builder', () => {
 
   test('UI-ENV-2: a pasted devcontainer.json names what is not used', async ({ page }) => {
     await page.goto(`/agents/edit/?agentKey=${agentKey!}`);
-    await expect(how(page)).toBeAttached({ timeout: 60_000 });
+    await openEnvironment(page);
     await how(page).getByRole('radio', { name: 'From devcontainer.json' }).click();
     await page
       .getByLabel('devcontainer.json')
@@ -88,7 +96,7 @@ test.describe('WP-100 Environment, agent builder', () => {
 
   test('UI-ENV-3: a setting that looks like a secret is named and not saved', async ({ page }) => {
     await page.goto(`/agents/edit/?agentKey=${agentKey!}`);
-    await expect(settings(page)).toBeAttached({ timeout: 60_000 });
+    await openEnvironment(page);
     await settings(page).fill('GITHUB_TOKEN=not-a-real-token');
     const problem = page.getByRole('alert').filter({ hasText: 'GITHUB_TOKEN looks like a secret' });
     await expect(problem).toContainText('Connect it as an account instead');

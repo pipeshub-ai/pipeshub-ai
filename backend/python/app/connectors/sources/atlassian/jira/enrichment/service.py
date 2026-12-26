@@ -8,6 +8,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors
 from app.connectors.sources.atlassian.jira.enrichment.field_discovery import (
     discover_custom_field_ids,
+    filled_field_ids,
 )
 from app.connectors.sources.atlassian.jira.enrichment.issue_fetcher import (
     batch_fetch_issues,
@@ -43,7 +44,7 @@ _auth_types: dict[str, str] = {}
 _unavailable_until: dict[str, float] = {}
 _RETRY_UNAVAILABLE_AFTER_S = 600.0
 
-_PARENT_ID_LINE = re.compile(r"^External Parent ID: .*$", re.MULTILINE)
+_CONNECTOR_ID_LINE = re.compile(r"^Connector ID: .*$", re.MULTILINE)
 _CONNECTOR_CONFIG_PATH = "/services/connectors/{connector_id}/config"
 
 
@@ -144,7 +145,7 @@ async def _discover_custom_fields(
     connector_name: Connectors | str | None,
     ds: JiraDataSource | None = None,
     public_only_for: Callable[[str], Awaitable[bool]] | None = None,
-) -> dict[str, str]:
+) -> dict[str, list[str]]:
     if ds is None:
         ds = await _get_data_source(config_service, connector_id, connector_name, public_only_for)
     if not ds:
@@ -154,6 +155,15 @@ async def _discover_custom_fields(
         is_cloud=_is_cloud.get(connector_id, False),
         connector_id=connector_id,
     )
+
+
+def _with_parent_line(context: str, parent_id: str) -> str:
+    """``context`` with the parent issue's id on the line after the connector's, where the record header kept it."""
+    line = f"External Parent ID: {' '.join(parent_id.split())}"
+    match = _CONNECTOR_ID_LINE.search(context)
+    if not match:
+        return f"{context}\n{line}"
+    return f"{context[:match.end()]}\n{line}{context[match.end():]}"
 
 
 async def enrich_ticket_llm_context(
@@ -173,11 +183,9 @@ async def enrich_ticket_llm_context(
     """
     if not is_jira_connector(ticket.connector_name):
         return base_context
-    # The base context names the parent by id; show it only if the viewer can read it.
+    # The record header names no parent; the parent issue is named here, only when the viewer can read it.
     parent_id = str(ticket.parent_external_record_id or "")
-    full_base = base_context
-    if parent_id:
-        base_context = _PARENT_ID_LINE.sub("External Parent ID: N/A", base_context)
+    full_base = _with_parent_line(base_context, parent_id) if parent_id else base_context
     if not ticket.connector_id or not ticket.external_record_id:
         return base_context
 
@@ -189,18 +197,19 @@ async def enrich_ticket_llm_context(
             return base_context
 
         is_cloud = _is_cloud.get(connector_id, resolve_is_cloud_api(ticket.connector_name))
-        custom_ids = await _discover_custom_fields(
+        field_ids = await _discover_custom_fields(
             config_service, connector_id, ticket.connector_name, ds=ds, public_only_for=public_only_for,
         )
         issues_map = await batch_fetch_issues(
             ds,
             is_cloud=is_cloud,
             issue_ids=[str(ticket.external_record_id)],
-            discovered_custom_ids=custom_ids,
+            discovered_custom_ids=field_ids,
         )
         issue = issues_map.get(str(ticket.external_record_id))
         if not issue:
             return base_context
+        custom_ids = filled_field_ids(issue, field_ids)
 
         readable: set[str] = set()
         # Resolve key-only references (epic link, parent link) to ids in one lookup,

@@ -36,7 +36,11 @@ from app.services.vector_db.collection_manifest import (
     ManagedCollection,
 )
 from app.services.vector_db.collection_pin import CollectionPinStore
-from app.services.vector_db.collections import CollectionType, sanitize_collection_name
+from app.services.vector_db.collections import (
+    FIXED_NAME_TYPES,
+    CollectionType,
+    sanitize_collection_name,
+)
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     CONTENT_REV_FIELD,
@@ -50,6 +54,7 @@ from app.services.vector_db.embedder_fingerprint import (
     same_embedder,
 )
 from app.services.vector_db.interface.vector_db import IVectorDBService
+from app.services.vector_db.memory_fields import MEMORY_PAYLOAD_INDEXES
 from app.services.vector_db.models import CollectionConfig, MemoryTier
 from app.services.vector_db.precision_guard import PrecisionGuard
 from app.services.vector_db.search_retry import store_unavailable
@@ -705,8 +710,12 @@ class CollectionRegistry:
                 level=logging.WARNING, include_error_text=False, collection=name,
             )
 
-    def _managed_indexes(self) -> tuple[tuple[str, dict], ...]:
-        return PAYLOAD_KEYWORD_INDEXES + ((*SCOPE_KEYWORD_INDEXES, *SCOPE_INTEGER_INDEXES) if scope_fields_enabled() else ())
+    def _managed_indexes(self, name: str) -> tuple[tuple[str, dict], ...]:
+        base = PAYLOAD_KEYWORD_INDEXES + ((*SCOPE_KEYWORD_INDEXES, *SCOPE_INTEGER_INDEXES) if scope_fields_enabled() else ())
+        return base + MEMORY_PAYLOAD_INDEXES if name == self.memory_collection_name() else base
+
+    def memory_collection_name(self) -> str:
+        return sanitize_collection_name(self._strategy.fixed_collection_name(CollectionType.MEMORY))
 
     async def _present_indexes(self, name: str, indexes: dict[str, dict]) -> frozenset[str] | None:
         """The fields the store says are already indexed; empty when the provider cannot tell, None when the read
@@ -777,7 +786,7 @@ class CollectionRegistry:
             task.exception()  # read, so a run nobody awaits any more does not log "never retrieved"
 
     async def _run_payload_index_ensure(self, name: str, run: "_IndexEnsureRun") -> None:
-        indexes = dict(self._managed_indexes())
+        indexes = dict(self._managed_indexes(name))
         wanted = frozenset(indexes)
         if self._indexed.covers(name, wanted):
             return
@@ -919,10 +928,13 @@ class CollectionRegistry:
         """
         # Strict: a failed read is not a manifest that names no model, which a Private floor reads as the default model.
         managed = await self._manifest_store.list(raise_if_unreadable=True)
-        candidates = [
-            sanitize_collection_name(name)
-            for name in self._strategy.resolve_read_collections(ctx, managed)
-        ]
+        if ctx.collection_type in FIXED_NAME_TYPES:
+            candidates = [sanitize_collection_name(self._strategy.fixed_collection_name(ctx.collection_type))]
+        else:
+            candidates = [
+                sanitize_collection_name(name)
+                for name in self._strategy.resolve_read_collections(ctx, managed)
+            ]
         models = {entry.name: entry.embedding_model for entry in managed}
         for name in candidates:
             stored = models.get(name)
@@ -1107,6 +1119,18 @@ class CollectionRegistry:
     # Model-change rebuild
     # ------------------------------------------------------------------
 
+    async def drop_memory_collections(self) -> list[str]:
+        """Drop every memory collection: a projection of memory's own rows. Its epoch moves, so every partition reads as
+        rebuilding until the memory reconciler has refilled it; the projector's next write creates it for the model it embeds with.
+        Run on every embedding change, records or not (memory may be the only collection an install holds)."""
+        dropped: list[str] = []
+        for entry in await self.list_managed_collections(fresh=True, strict=True):
+            if entry.collection_type == CollectionType.MEMORY.value:
+                await self.delete_collection(entry.name)
+                self._logger.info("Dropped memory collection %s for the memory reconciler to refill", entry.name)
+                dropped.append(entry.name)
+        return dropped
+
     async def recreate_records_collections(
         self,
         records_dimension: int,
@@ -1149,6 +1173,7 @@ class CollectionRegistry:
         ``embedding_model`` is the model the rebuilt collections are for, recorded on each of them: the outgoing
         model would refuse every search and write of the new one. None records no model, which the first write names.
         """
+        await self.drop_memory_collections()
         managed = await self.list_managed_collections(fresh=True, strict=True)
         recreated: list[str] = []
         for entry in managed:

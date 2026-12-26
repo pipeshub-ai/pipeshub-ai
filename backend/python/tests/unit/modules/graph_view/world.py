@@ -9,6 +9,8 @@ from fastapi.testclient import TestClient
 
 from app.api.routes import graph_view as routes
 from app.config.constants.arangodb import CollectionNames
+from app.services.featureflag.config.config import CONFIG
+from tests.support.config_service import FakeConfigurationService
 from tests.unit.agents.actions.code_graph.conftest import (
     BLOCKS,
     CONN,
@@ -73,16 +75,21 @@ class World(FakeGraphProvider):
 
 
 class _Container:
-    def __init__(self, graph: World) -> None:
+    def __init__(self, graph: World, config: object) -> None:
         self._graph = graph
+        self._config = config
 
     async def graph_provider(self) -> World:
         return self._graph
 
+    def config_service(self) -> object:
+        return self._config
 
-def client(graph: World, user: dict | None = None) -> TestClient:
+
+def client(graph: World, user: dict | None = None, *, config: object | None = None) -> TestClient:
+    """``config`` is the settings the Labs switch is read from; by default the graph is turned on."""
     app = FastAPI()
-    app.container = _Container(graph)
+    app.container = _Container(graph, config or FakeConfigurationService(flags={CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW: True}))
 
     @app.middleware("http")
     async def _auth(request: Request, call_next) -> Response:

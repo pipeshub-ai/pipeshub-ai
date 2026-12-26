@@ -12,6 +12,7 @@ import type {
   DateFilterType,
 } from './types';
 import { extraRequestParams } from './listing-extras';
+import { addLocalDays, startOfPickedDay } from '@/lib/utils/local-day';
 
 /** Must match backend `MIN_SEARCH_QUERY_LENGTH` in `knowledge_hub_router.py`. */
 export const KB_MIN_SEARCH_QUERY_LENGTH = 2;
@@ -121,50 +122,29 @@ export function convertDateRangeToApiFormat(
 
   const parts: string[] = [];
 
+  // The server compares instants, so whose day it is gets decided here: the viewer's.
+  const from = (day: string) => `gte:${startOfPickedDay(day)}`;
+  const to = (day: string) => `lte:${addLocalDays(startOfPickedDay(day), 1) - 1}`;
+
   switch (dateType) {
     case 'on':
-      // Exact date: full day range (start of day to end of day)
-      if (after) {
-        const startOfDay = new Date(after);
-        startOfDay.setHours(0, 0, 0, 0);
-        const endOfDay = new Date(after);
-        endOfDay.setHours(23, 59, 59, 999);
-        parts.push(`gte:${startOfDay.getTime()}`);
-        parts.push(`lte:${endOfDay.getTime()}`);
-      }
+      if (after) parts.push(from(after), to(after));
       break;
 
     case 'before':
-      // Before date: only lte bound (end of selected day)
-      if (before) {
-        const endOfDay = new Date(before);
-        endOfDay.setHours(23, 59, 59, 999);
-        parts.push(`lte:${endOfDay.getTime()}`);
-      }
+      // Up to the end of the selected day
+      if (before) parts.push(to(before));
       break;
 
     case 'after':
-      // After date: only gte bound (start of selected day)
-      if (after) {
-        const startOfDay = new Date(after);
-        startOfDay.setHours(0, 0, 0, 0);
-        parts.push(`gte:${startOfDay.getTime()}`);
-      }
+      // From the start of the selected day
+      if (after) parts.push(from(after));
       break;
 
     case 'between':
     default:
-      // Range: gte start of first day, lte end of last day
-      if (after) {
-        const startOfDay = new Date(after);
-        startOfDay.setHours(0, 0, 0, 0);
-        parts.push(`gte:${startOfDay.getTime()}`);
-      }
-      if (before) {
-        const endOfDay = new Date(before);
-        endOfDay.setHours(23, 59, 59, 999);
-        parts.push(`lte:${endOfDay.getTime()}`);
-      }
+      if (after) parts.push(from(after));
+      if (before) parts.push(to(before));
       break;
   }
 

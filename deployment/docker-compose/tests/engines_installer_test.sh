@@ -251,7 +251,7 @@ if [[ "$1" == compose ]]; then
   done
   set -- "${args[@]}"
   case "$1" in
-    version) [[ "${2:-}" == --short ]] && echo "2.29.0" || echo "Docker Compose version v2.29.0"; exit 0 ;;
+    version) [[ "${2:-}" == --short ]] && echo "2.29.1" || echo "Docker Compose version v2.29.1"; exit 0 ;;
     ps)
       svc="${*: -1}"
       [[ ",${FAIL_PS:-}," != *",$svc,"* ]] || { echo "ps $svc failed" >&2; exit 1; }
@@ -273,7 +273,7 @@ if [[ "$1" == compose ]]; then
       svc="$1"; shift
       # The readiness check: the app image's python (this host's) in the fake image tree, its CLI played by STATE's node.
       if [[ "${1:-}" == python3 && "$*" == *pxh-doctor* ]]; then
-        awk -v s="$svc" '$1 == s' "$STATE/running" | grep -q . || { echo "service \"$svc\" is not running" >&2; exit 1; }
+        awk -v s="$svc" '$1 == s' "$STATE/running" | grep . >/dev/null || { echo "service \"$svc\" is not running" >&2; exit 1; }
         [[ -z "${DOCTOR_EXEC_FAILS:-}" ]] || { echo "exec failed" >&2; exit "$DOCTOR_EXEC_FAILS"; }
         shift; pargs=()
         for a in "$@"; do if [[ "$a" == /app/* ]]; then pargs+=("${APP_IMAGE_FS}${a}"); else pargs+=("$a"); fi; done
@@ -757,7 +757,7 @@ contains "with how to start it" "$OUT" "start it with ./install.sh, then re-run 
 
 echo "== EN-12 the helpers =="
 (
-  for fn in image_can engines_unsupported_reason engines_gvisor_line ensure_gvisor_tools engines_env_block \
+  for fn in image_can pg_only_override no_broker_override engines_unsupported_reason engines_gvisor_line ensure_gvisor_tools engines_env_block \
       _unquote get_existing_val env_unquoted env_assignments; do
     eval "$(extract_fn "$fn" "$INSTALLER")"
   done
@@ -1747,7 +1747,7 @@ RUN_ENV=(PIPESHUB_COMPOSE_OVERRIDES=missing-override.yml)
 run_install --doctor
 eq "--doctor with a missing override file exits 2" "$RC" "2"
 contains "naming the file" "$OUT" "missing-override.yml not found"
-run_install --stop
+run_install --upgrade
 eq "without --doctor the same failure still exits 1" "$RC" "1"
 RUN_ENV=()
 run_install --help

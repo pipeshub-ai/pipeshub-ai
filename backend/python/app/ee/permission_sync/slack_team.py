@@ -214,6 +214,7 @@ class SlackWorkspacePermissionsMixin:
             if email:
                 return self._with_authenticator([Permission(
                     email=email,
+                    external_id=remote_uid,      # "The other user's ID" on an IM (conversation object)
                     entity_type=EntityType.USER,
                     type=PermissionType.READ,
                 )])
@@ -245,6 +246,7 @@ class SlackWorkspacePermissionsMixin:
                 if email:
                     perms.append(Permission(
                         email=email,
+                        external_id=uid,
                         entity_type=EntityType.USER,
                         type=PermissionType.READ,
                     ))
@@ -259,8 +261,10 @@ class SlackWorkspacePermissionsMixin:
         for uid in member_ids:
             email = self.user_id_to_email_cache.get(uid)
             if email:
+                # conversations.members lists "user IDs": the grant names the member's own account.
                 perms.append(Permission(
                     email=email,
+                    external_id=uid,
                     entity_type=EntityType.USER,
                     type=PermissionType.READ,
                 ))

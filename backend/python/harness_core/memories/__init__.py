@@ -8,6 +8,7 @@ from harness_core.memories.recall import (
     MEMORY_STEP,
     MemoryContextHost,
     MemoryContextShaper,
+    MemoryNoteResolver,
     MemoryRecallStep,
     memory_slot,
     memory_text,
@@ -31,6 +32,11 @@ from harness_core.memories.types import (
     ProposedMemory,
     RecalledMemory,
 )
+from harness_core.memories.unavailable import (
+    UNAVAILABLE_NOTE,
+    UnavailableMemorySource,
+    check_unavailable,
+)
 
 __all__ = [
     "FORGET_MEMORY_TOOL",
@@ -44,6 +50,7 @@ __all__ = [
     "InMemoryMemorySource",
     "MemoryContextHost",
     "MemoryContextShaper",
+    "MemoryNoteResolver",
     "MemoryKind",
     "MemoryProposal",
     "MemoryRecallStep",
@@ -57,6 +64,9 @@ __all__ = [
     "RecallMemoriesTool",
     "RememberTool",
     "RenderedMemories",
+    "UNAVAILABLE_NOTE",
+    "UnavailableMemorySource",
+    "check_unavailable",
     "memory_slot",
     "memory_text",
     "render_memories",

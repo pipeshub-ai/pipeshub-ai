@@ -117,6 +117,36 @@ describe('toast host', () => {
     ]);
   });
 
+  it('puts a notice clear of footer actions on a laptop, and of header actions on a phone', async () => {
+    const CLEAR = 'calc(var(--space-9) * 2 + var(--space-4))';
+    render(<ToastContainer />);
+    act(() => {
+      toast.info('Ann shared a chat with you', { placement: 'clear' });
+    });
+    await screen.findByText('Ann shared a chat with you');
+    expect(region('status').dataset.phToastPlacement).toBe('bottom');
+    expect([region('status').style.bottom, region('status').style.right, region('status').style.top]).toEqual([
+      `max(${CLEAR}, ${CORNER_BOTTOM})`,
+      CORNER_RIGHT,
+      '',
+    ]);
+    cleanup();
+    act(() => useToastStore.getState().clearAll());
+
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    render(<ToastContainer />);
+    act(() => {
+      toast.info('Bob shared a chat with you', { placement: 'clear' });
+    });
+    await screen.findByText('Bob shared a chat with you');
+    expect(region('status').dataset.phToastPlacement).toBe('top');
+    expect([region('status').style.top, region('status').style.right, region('status').style.bottom]).toEqual([
+      `calc(${CLEAR} + env(safe-area-inset-top, 0px))`,
+      CORNER_RIGHT,
+      '',
+    ]);
+  });
+
   it('marks only the region holding the toast with its placement', async () => {
     render(<ToastContainer />);
     act(() => {

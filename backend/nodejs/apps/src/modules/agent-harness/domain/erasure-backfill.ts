@@ -104,6 +104,8 @@ export type BackfillItemState =
   | 'planned'
   | 'enqueued'
   | 'erased'
+  /** The job finished `completed_with_failures`: a step gave up, so some of the session's data may remain. */
+  | 'erased_with_failures'
   | 'withdrawn'
   | 'skipped_absent'
   | 'skipped_queued';
@@ -163,6 +165,8 @@ export interface BackfillMarker {
   operator: string;
   completedAt: number;
   erased: number;
+  /** Sessions whose erasure finished with a step that gave up. Absent (null) on markers written before it was counted. */
+  erasedWithFailures?: number | null;
   withdrawn: number;
   skipped: number;
 }
@@ -257,6 +261,7 @@ export function backfillCompletedAuditEntry(
       planDigest: marker.digest,
       operator: marker.operator,
       erased: marker.erased,
+      erasedWithFailures: marker.erasedWithFailures ?? 0,
       withdrawn: marker.withdrawn,
       skipped: marker.skipped,
     },

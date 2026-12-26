@@ -20,6 +20,7 @@ import { QuestionInboxService } from '../application/question-inbox';
 import { ExecutionService } from '../application/execution-service';
 import { ConversationGrantReach } from '../application/conversation-grant-reach';
 import { InteractionService } from '../application/interaction-service';
+import type { LiveFrameIngest } from '../application/live-frame-ingest';
 import { RunActivityService } from '../application/run-activity-service';
 import { RunContentService } from '../application/run-content-service';
 import { RunFollowupsService } from '../application/run-followups-service';
@@ -44,6 +45,7 @@ import {
   AGENT_HARNESS_APPROVERS,
   AGENT_HARNESS_EXECUTION_SERVICE,
   AGENT_HARNESS_EXECUTION_STORE,
+  AGENT_HARNESS_LIVE_FRAMES,
   AGENT_HARNESS_RUN_ACTIVITY,
   AGENT_HARNESS_RUN_CONTENT,
   AGENT_HARNESS_RUN_FOLLOWUPS,
@@ -284,6 +286,17 @@ export const bindRunViews: HarnessBinder = ({
   logger,
   budgets,
 }) => {
+  const liveFrames = dependencies.liveFrames ?? null;
+  if (liveFrames !== null && !container.isBound(AGENT_HARNESS_LIVE_FRAMES)) {
+    container
+      .bind<LiveFrameIngest>(AGENT_HARNESS_LIVE_FRAMES)
+      .toConstantValue(liveFrames);
+    container
+      .get<ExecutionService>(AGENT_HARNESS_EXECUTION_SERVICE)
+      .onRunEnded((run) => {
+        liveFrames.ended(run);
+      });
+  }
   const activity = dependencies.activity;
   if (
     activity !== undefined &&

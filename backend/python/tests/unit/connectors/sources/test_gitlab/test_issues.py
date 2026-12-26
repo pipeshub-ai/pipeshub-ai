@@ -19,6 +19,7 @@ from app.connectors.sources.gitlab.issues import IssuesSync
 from app.models.entities import RecordType, TicketRecord
 from app.models.permission import EntityType, Permission, PermissionType
 from app.models.work_state import StateCategory
+from tests.support.log_capture import warnings_of
 
 from .conftest import failed_res, make_mock_connector
 
@@ -621,7 +622,8 @@ class TestProcessNewRecords:
         issues_sync = IssuesSync(c)
         # Should not raise
         await issues_sync.process_new_records([ru])
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
 
 # ===========================================================================
