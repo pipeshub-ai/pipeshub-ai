@@ -22,7 +22,7 @@ APP = "pipeshub-ai"  # the product's own page and API are what is meant to be re
 
 @pytest.mark.parametrize("preset", PRESETS, ids=lambda path: path.name)
 def test_no_store_is_published_beyond_this_host(preset: Path) -> None:
-    services = yaml.load(preset.read_text(), Loader=_Compose)["services"]  # noqa: S506 - a SafeLoader
+    services = yaml.load(preset.read_text(), Loader=_Compose)["services"]
     open_ports = {
         name: [str(port) for port in service.get("ports") or [] if not str(port).startswith("127.0.0.1:")]
         for name, service in services.items()

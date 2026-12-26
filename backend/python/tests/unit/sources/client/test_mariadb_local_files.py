@@ -56,7 +56,7 @@ async def _greeted(connect: object) -> int:
     server = _Server()
     try:
         kwargs = await _client(server.port)._connect_kwargs()
-        with pytest.raises(Exception):  # noqa: B017, PT011 - the server hangs up after the greeting
+        with pytest.raises(Exception):
             await connect(kwargs)
     finally:
         server.close()

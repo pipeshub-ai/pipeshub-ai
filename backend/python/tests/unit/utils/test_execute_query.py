@@ -582,7 +582,7 @@ class TestExecuteMariadbQuery:
         mock_client.close.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_the_certificate_file_is_gone_after_a_query_that_fails(self, tmp_path, monkeypatch):
+    async def test_the_certificate_file_is_gone_after_a_query_that_fails(self, tmp_path, monkeypatch) -> None:
         """The private authority of a connector is written to a file for the driver; only close() removes it."""
         import tempfile
 
