@@ -2586,6 +2586,23 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listArtifactMarkerContents(s._id, fx.newId(), 3)).to.deep.equal([]);
     });
 
+    it("listArtifactMarkerContents returns the owner's own messages, whichever field names who wrote one", async () => {
+      const org = fx.newId(), user = fx.newId(), other = fx.newId();
+      const s = await open(org, user, {}, userMsg('plain'));
+      const by = (word: string, over: object) => botMsg(`::artifact[${word}](x)`, over as Partial<NewMessage>);
+      await repo.appendMessages(s._id, org, [
+        by('unnamed', {}),
+        by('asked', { requestedBy: user }),
+        by('sent', { senderId: user }),
+        by('others-asked', { requestedBy: other }),
+        by('others-sent', { senderId: other }),
+        // A copied message names who asked in the chat it came from; the copy is its owner's.
+        by('copied', { requestedBy: other, copied: true }),
+      ]);
+      const found = await repo.listArtifactMarkerContents(s._id, org, 100);
+      expect(found.map((text) => /\[(.*?)\]/.exec(text)?.[1])).to.deep.equal(['unnamed', 'asked', 'sent', 'copied']);
+    });
+
     it('searchArchived merges archived chats and agent chats, counting each', async () => {
       const org = fx.newId(), user = fx.newId();
       const c = await open(org, user, { title: 'budget chat' });
@@ -3528,13 +3545,17 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const fail = (message: string, by: string) =>
           repo.patchTurnSession(chat._id, org, { lastActivityAt: 1, status: 'Failed', failReason: message, failedRunBy: by, appendError: { message, errorType: 't', requestedBy: by } });
         const detail = async () => (await repo.findDetail(CHAT, chat._id, org))!;
+        const summary = async (owner: string) => (await repo.findVisibleSummary(q(org, owner, { id: chat._id })))!;
         await fail('bobs reason', bob);
         expect((await detail()).failReason).to.equal('bobs reason');
+        expect((await summary(bob)).failReason).to.equal('bobs reason');
         await repo.transferOwners(org, [chat._id], bob, ann);
         expect(JSON.stringify(await detail())).to.not.include('bobs reason');
+        expect(JSON.stringify(await summary(ann))).to.not.include('bobs reason');
         expect((await repo.findById(chat._id))!.conversationErrors ?? []).to.deep.equal([]);
         await fail('anns reason', ann);
         expect((await detail()).failReason).to.equal('anns reason');
+        expect(await summary(ann)).to.include({ failReason: 'anns reason' }).and.not.have.property('conversationErrors');
         expect((await repo.findById(chat._id))!.conversationErrors!.map((e) => e.message)).to.deep.equal(['anns reason']);
         await repo.transferOwners(org, [chat._id], ann, bob);
         expect(JSON.stringify(await detail())).to.not.include('anns reason');

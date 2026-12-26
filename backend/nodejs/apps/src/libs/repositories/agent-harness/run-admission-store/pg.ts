@@ -66,6 +66,7 @@ import type { TurnRole } from '../../../../modules/agent-harness/domain/session-
 import {
   MAX_OWN_RUNS,
   projectHistoryTurns,
+  writtenByOthers,
   withoutSandboxCommands,
   RunAudience,
   runAudience,
@@ -478,7 +479,8 @@ export class PgRunAdmissionStore
     if (command.sessionId !== null) {
       // History is captured in the admission's unit, before the new user message is appended: the worker receives
       // the authoritative transcript and never trusts a browser-supplied history array.
-      const ref = { orgId: command.orgId, sessionId };
+      const { ownerId } = binding as SessionBinding;
+      const ref = { orgId: command.orgId, sessionId, ownerId };
       const history = await this.history.read(ref, tx, accounted);
       previousConversations = withoutSandboxCommands(
         history.messages.flatMap((m) => m.turns),
@@ -489,6 +491,11 @@ export class PgRunAdmissionStore
         role,
         binding as SessionBinding,
         sessionCounter?.actors ?? [],
+        writtenByOthers(
+          history.messages.flatMap((m) => m.turns),
+          command.actorId,
+          ownerId,
+        ),
       );
       if (audience !== null && command.pinnedHistory === undefined) {
         previousConversations = projectHistoryTurns(
@@ -852,12 +859,14 @@ export class PgRunAdmissionStore
     role: TurnRole,
     binding: SessionBinding,
     actors: readonly string[],
+    othersWrote: boolean,
   ): Promise<RunAudience | null> {
     const context = {
       ownerId: binding.ownerId,
       shared: binding.shared,
       ...(binding.takenOver === true ? { takenOver: true } : {}),
       actors,
+      othersWrote,
     };
     if (runAudience(command.actorId, role, context, []) === null) return null;
     const { rows } = await k.query<{ run_id: string }>(

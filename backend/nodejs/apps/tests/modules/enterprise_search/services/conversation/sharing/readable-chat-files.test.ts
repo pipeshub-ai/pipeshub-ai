@@ -69,6 +69,7 @@ describe('files a person may open through a chat', () => {
     } as unknown as ConversationRepository)
     setProjectRepository({
       getLive: async (projectId: string) => projects.find((p) => p._id === projectId) ?? null,
+      findLiveInOrg: async (projectId: string, orgId: string) => projects.find((p) => p._id === projectId && p.orgId === orgId) ?? null,
     } as unknown as ProjectRepository)
   })
   afterEach(() => {

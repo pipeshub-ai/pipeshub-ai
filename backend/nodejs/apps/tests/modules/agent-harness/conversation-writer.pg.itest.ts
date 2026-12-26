@@ -617,6 +617,35 @@ for (const bin of pgBins()) {
         );
       });
 
+      it("says whose turn it is when the chat loop stored it for someone but the owner, and nothing for the owner", async () => {
+        const org = hexOrg(),
+          owner = hexOrg(),
+          other = hexOrg();
+        const sessionId = await newSession(org, owner);
+        await transactAs(
+          (tx) =>
+            repo().appendMessages(
+              sessionId,
+              org,
+              [
+                { messageType: 'user_query', content: 'a', authorUserId: owner },
+                { messageType: 'bot_response', content: 'b', requestedBy: owner },
+                { messageType: 'user_query', content: 'c', authorUserId: other },
+                { messageType: 'bot_response', content: 'd', requestedBy: other },
+              ] as never,
+              tx,
+            ),
+          org,
+        );
+        const read = await transactAs(
+          (tx) => history.read({ orgId: org, sessionId }, tx),
+          org,
+        );
+        expect(
+          read.messages.map((m) => m.turns[0]!['sender'] ?? null),
+        ).to.deep.equal([null, null, `p_${other}`, `p_${other}`]);
+      });
+
       it('the session authority: binding, stream access and placement follow the owner, the shares and the pin', async () => {
         const org = hexOrg(),
           owner = hexOrg(),

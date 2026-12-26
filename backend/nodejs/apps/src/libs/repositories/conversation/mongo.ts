@@ -40,6 +40,7 @@ import * as lists from './list/mongo';
 import {
   chatsHolding,
   HANDED_OVER,
+  keepEarlierOwners,
   putByOf,
   whoPutFiles,
   withoutHandOvers,
@@ -558,6 +559,8 @@ const SUMMARY_FIELDS = {
   sharedWith: 1,
   status: 1,
   failReason: 1,
+  // Whose failure the reason tells (`withoutHandOvers`); `summaryOf` leaves it out.
+  conversationErrors: { $slice: -1 },
   modelInfo: 1,
   projectId: 1,
   projectVisibility: 1,
@@ -598,6 +601,13 @@ const toRow = (dto: MessageDto): MessageRow => ({ dto });
 /** A session as it leaves the repository: never with its hand-overs. */
 const sessionOfDoc = (doc: unknown): ChatSessionDto =>
   withoutHandOvers(toPlain<ChatSessionDto>(doc));
+
+/** A session read with `SUMMARY_FIELDS`, without the error read to judge its `failReason`. */
+const summaryOf = (doc: unknown): ChatSessionDto => {
+  const session = sessionOfDoc(doc);
+  const { conversationErrors: _errors, ...summary } = session;
+  return keepEarlierOwners(session, summary as ChatSessionDto);
+};
 
 /** What tells who put a file on a row. */
 const FILE_ROW_FIELDS = {
@@ -1020,7 +1030,7 @@ export class MongoConversationRepository implements ConversationRepository {
       .select(SUMMARY_FIELDS)
       .sort({ createdAt: 1 })
       .limit(50);
-    return docs.map((d) => sessionOfDoc(d));
+    return docs.map((d) => summaryOf(d));
   }
 
   async findForShare(
@@ -1163,7 +1173,7 @@ export class MongoConversationRepository implements ConversationRepository {
       .select(SUMMARY_FIELDS)
       .lean()
       .exec();
-    return row ? withoutHandOvers(toPlain<SessionSummary>(row)) : null;
+    return row ? summaryOf(row) : null;
   }
 
   async listSessions(q: SessionListQuery): Promise<SessionPage> {
@@ -4770,12 +4780,6 @@ export class MongoConversationRepository implements ConversationRepository {
           .lean()
       ).map((r) => String(r._id));
       if (ids.length === 0) return [];
-      // An archive of the owner it leaves is the next owner's, as the chat is. First, while the chat is still `from`'s.
-      await ChatSession.updateMany(
-        { ...owned, _id: { $in: oids(ids) }, archivedBy: oid(fromUserId) },
-        { $set: { archivedBy: to } },
-        opts(unit),
-      );
       // row-writer-exempt: who wrote the turns that name no author, kept for the memory parts registry only (their text, revision and readers do not change); before the owner moves, so a standalone retry still finds the old owner
       await ChatSessionMessage.collection.updateMany(
         {
@@ -4811,6 +4815,14 @@ export class MongoConversationRepository implements ConversationRepository {
             $set: {
               userId: to,
               initiator: to,
+              // An archive of the owner it leaves is the next owner's, as the chat is; anyone else's stays theirs.
+              archivedBy: {
+                $cond: [
+                  { $eq: ['$archivedBy', oid(fromUserId)] },
+                  to,
+                  '$archivedBy',
+                ],
+              },
               sharedWith: {
                 $filter: {
                   input: { $ifNull: ['$sharedWith', []] },
