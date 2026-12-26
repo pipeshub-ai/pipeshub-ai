@@ -152,6 +152,77 @@ async def test_watchdog_thread_reports_a_blocked_loop(logger, caplog) -> None:
     assert "test_watchdog_thread_reports_a_blocked_loop" in stall_lines[0]
 
 
+@pytest.mark.asyncio
+async def test_the_lag_line_shows_what_held_the_loop_in_a_stall_too_short_for_the_stall_report(logger, caplog) -> None:
+    monitor = LoopLagMonitor(logger, "worker", interval=0.02, warn_after=0.1, stack_after=30)
+
+    def hold_the_loop() -> None:
+        time.sleep(0.5)
+
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor.start()
+        try:
+            await asyncio.sleep(0.05)
+            hold_the_loop()
+            await asyncio.sleep(0.05)
+        finally:
+            monitor.stop()
+            await asyncio.sleep(0)
+
+    warnings = _warnings(caplog)
+    assert not any("has not run for" in w for w in warnings)
+    assert any("Event loop worker lagged" in w and "in hold_the_loop" in w for w in warnings)
+    assert monitor.stats()["stalls_with_stack"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_stack_of_an_earlier_stall_is_not_shown_for_a_later_one(logger, caplog) -> None:
+    # No watchdog thread, so the only stack there is belongs to a tick long gone.
+    monitor = LoopLagMonitor(logger, "worker", interval=0.02, warn_after=0.1, stack_after=None)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor.start()
+        try:
+            assert monitor._last_tick is not None
+            monitor._stall_sample = (monitor._last_tick - 60, 0.2, "earlier_blocking_call")
+            await asyncio.sleep(0.05)
+            time.sleep(0.25)
+            await asyncio.sleep(0.05)
+        finally:
+            monitor.stop()
+            await asyncio.sleep(0)
+
+    lag_lines = [w for w in _warnings(caplog) if "Event loop worker lagged" in w]
+    assert lag_lines
+    assert all(w.endswith("not slow I/O.") for w in lag_lines)
+
+
+def test_one_stack_is_kept_per_stall_once_it_passes_the_warning_threshold(logger, caplog) -> None:
+    clock = _Clock()
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, warn_after=1.0, stack_after=5.0, clock=clock)
+    monitor._loop_thread_id = threading.get_ident()
+    monitor._last_tick = clock.now
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        clock.now += 1.0
+        assert monitor.check_stalled() is False
+        assert monitor._stall_sample is None
+        clock.now += 1.0
+        assert monitor.check_stalled() is False
+        first = monitor._stall_sample
+        assert first is not None
+        assert first[:2] == (1000.0, 1.5)
+        clock.now += 1.0
+        assert monitor.check_stalled() is False
+        assert monitor._stall_sample is first
+        # The loop ran, then stalled again: a stack of its own.
+        monitor._last_tick = clock.now
+        clock.now += 2.0
+        assert monitor.check_stalled() is False
+        assert monitor._stall_sample is not None
+        assert monitor._stall_sample[:2] == (1003.0, 1.5)
+
+    assert _warnings(caplog) == []
+
+
 async def _yield_to_the_monitor() -> None:
     for _ in range(3):
         await asyncio.sleep(0)
