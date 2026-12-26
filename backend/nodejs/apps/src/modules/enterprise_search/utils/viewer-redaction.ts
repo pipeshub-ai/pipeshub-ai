@@ -1762,6 +1762,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
     // A picked source counts for another person's answer also when it is deleted.
     const askerDeps = ofAnother(m) || judgedWhole(m) ? turnDeps : ownDeps;
+    if (named && ofAnother(m))
+      own.ids.push(...(turnDeps[t]?.filters ?? []).filter(pickedAndDeleted));
     const strict = judgedBy(m, own, (named ? namedDeps : askerDeps)[t]);
     const read = strict === ANSWER_LOST ? readAgain(m) : undefined;
     const again = againDeps[t];
@@ -1784,8 +1786,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       ...(deps?.ids ?? []),
       ...(deps?.filters ?? []).filter((id) => !unopened.has(id)),
     ];
-    if (named && ofAnother(m))
-      ids.push(...(turnDeps[t]?.filters ?? []).filter(pickedAndDeleted));
     const urls = [...own.urls, ...(deps?.urls ?? [])];
     for (const id of unshownOf(m))
       if (!(clearedWhole(m) && gone.has(id))) ids.push(id);
