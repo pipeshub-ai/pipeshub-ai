@@ -77,7 +77,7 @@ def bootstrap(conn: psycopg.Connection, vetted_schemas: Iterable[str] = (), pass
     """Apply the layout on an autocommit admin connection; returns what it created.
 
     ``extensions`` are installed into schema ``ext`` (created here when missing, owned by the owner role): an extension such as
-    pgvector needs a superuser, so it is the administrator's step, never a migration's.
+    pgvector needs a superuser, or a managed service's administrator, so it is the administrator's step, never a migration's.
 
     ``allow_no_password=False`` (what the command line passes unless waived) refuses to create a password-less login."""
     passwords = passwords or {}
@@ -127,10 +127,71 @@ def bootstrap(conn: psycopg.Connection, vetted_schemas: Iterable[str] = (), pass
     if extensions := list(extensions):
         if bad := [e for e in extensions if not _SCHEMA.match(e)]:
             raise ValueError(f"not an extension name: {bad}")
+        _install_extensions(conn, extensions)
+    return made
+
+
+def _give_ext_away(*, own: bool, may_set: bool, new_from: str | None) -> str:
+    """The commands that hand schema ext to the owner role. They leave this login's memberships as they were: changing the owner
+    takes SET on the new one. ``new_from`` is the grantor of the grant that has to be made for it, which goes away again as a
+    whole (the catalog check refuses an empty one); without it a grant is there already, and only its SET is switched."""
+    alter = "ALTER SCHEMA ext OWNER TO pipeshub_owner;"
+    if not own:
+        return f"As a superuser: {alter}"
+    if may_set:
+        return f"Run: {alter}"
+    if new_from is None:
+        return (f"Run: BEGIN; GRANT pipeshub_owner TO CURRENT_USER WITH SET TRUE; {alter} "
+                "REVOKE SET OPTION FOR pipeshub_owner FROM CURRENT_USER; COMMIT;")
+    return (f"Run: BEGIN; GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT FALSE, SET TRUE; {alter} "
+            f"REVOKE pipeshub_owner FROM CURRENT_USER GRANTED BY {new_from}; COMMIT;")
+
+
+def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None:
+    """Schema ``ext``, owned by the owner role, and the extensions in it; nothing when all of them are there.
+
+    An administrator that is not a superuser holds only ADMIN on the role it created (PostgreSQL 16+), while creating a schema
+    for that role takes SET and creating in it takes INHERIT. It grants itself both for this one transaction, so no committed
+    state has the membership the catalog check refuses (37)."""
+    present = {r[0] for r in conn.execute("SELECT extname FROM pg_extension")}
+    if set(extensions) <= present and conn.execute("SELECT to_regnamespace('ext') IS NOT NULL").fetchone()[0]:
+        return
+    held = "SELECT grantor, pg_get_userbyid(grantor), inherit_option, set_option FROM pg_auth_members" \
+           " WHERE roleid = 'pipeshub_owner'::regrole AND member = (SELECT oid FROM pg_roles WHERE rolname = current_user)"
+    with conn.transaction():
+        may_set, may_use = conn.execute("SELECT pg_has_role('pipeshub_owner', 'SET'), pg_has_role('pipeshub_owner', 'USAGE')").fetchone()
+        borrow = not (may_set and may_use)
+        before, lent = {}, []
+        if borrow:
+            # The REVOKE changes nothing (no role is a member of itself), but locks the role's memberships until the commit: nobody
+            # can revoke one between the reading here and the restoring at the end. Its warning is not for the operator.
+            conn.execute("SET LOCAL client_min_messages = error")
+            conn.execute("REVOKE pipeshub_owner FROM pipeshub_owner")
+            conn.execute("SET LOCAL client_min_messages TO DEFAULT")
+            before = {oid: options for oid, _, *options in conn.execute(held)}
+            # the server picks the grantor: this login, or a role it inherits ADMIN from
+            conn.execute("GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE")
+            lent = conn.execute(held).fetchall()
         conn.execute("CREATE SCHEMA IF NOT EXISTS ext AUTHORIZATION pipeshub_owner")
+        # Read after the CREATE, which leaves a schema that is already there, or that someone else just made, as it is.
+        owner, ours, own = conn.execute("SELECT nspowner::regrole::text, nspowner = 'pipeshub_owner'::regrole,"
+                                        " pg_has_role(nspowner, 'USAGE') FROM pg_namespace WHERE nspname = 'ext'").fetchone()
+        if not ours:
+            new_from = next((sql.Identifier(grantor).as_string(conn) for oid, grantor, *_ in lent if oid not in before), None)
+            raise ValueError(f"schema ext belongs to {owner}, and the migrations need it to belong to pipeshub_owner. Drop it if it is "
+                             f"empty, or give it away, and start this again. {_give_ext_away(own=own, may_set=may_set, new_from=new_from)}")
         for ext in extensions:
             conn.execute(sql.SQL("CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA ext").format(sql.Identifier(ext)))
-    return made
+        for oid, grantor, inherit, set_ in lent:      # back to what it was, for the one membership that changed
+            by = sql.Identifier(grantor)
+            if oid not in before:
+                conn.execute(sql.Composed([sql.SQL("REVOKE pipeshub_owner FROM CURRENT_USER GRANTED BY "), by]))
+                continue
+            had_inherit, had_set = before[oid]
+            if inherit and not had_inherit:
+                conn.execute(sql.Composed([sql.SQL("REVOKE INHERIT OPTION FOR pipeshub_owner FROM CURRENT_USER GRANTED BY "), by]))
+            if set_ and not had_set:
+                conn.execute(sql.Composed([sql.SQL("REVOKE SET OPTION FOR pipeshub_owner FROM CURRENT_USER GRANTED BY "), by]))
 
 
 def main(argv: list[str]) -> int:

@@ -129,6 +129,7 @@ spec:
       {{- with include "pipeshub-ai.etcdTls.podAnnotation" (dict "root" . "client" "pipeshub-ai") | fromYaml }}
       {{- $podAnnotations = merge $podAnnotations . }}
       {{- end }}
+      {{- $_ := set $podAnnotations "checksum/store-defaults" (include (print $.Template.BasePath "/store-defaults.yaml") . | sha256sum) }}
       {{- with $podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
@@ -208,10 +209,8 @@ spec:
             {{- list . | toYaml | nindent 12 }}
             {{- end }}
             {{- end }}
-          {{- with .Values.extraEnvFrom }}
           envFrom:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- include "pipeshub-ai.appEnvFrom" . | nindent 12 }}
           resources:
             {{- toYaml .Values.parsing.resources | nindent 12 }}
           volumeMounts:
@@ -226,6 +225,7 @@ spec:
             {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
             {{- include "pipeshub-ai.paidCallsTlsMount" . | nindent 12 }}
             {{- include "pipeshub-ai.secretKeyMount" . | nindent 12 }}
+            {{- include "pipeshub-ai.outboundCaMount" . | nindent 12 }}
             {{- with .Values.volumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -290,6 +290,7 @@ spec:
         {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
         {{- include "pipeshub-ai.paidCallsTlsVolume" . | nindent 8 }}
         {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
+        {{- include "pipeshub-ai.outboundCaVolume" . | nindent 8 }}
         - name: app-logs
           emptyDir: {}
         - name: app-home

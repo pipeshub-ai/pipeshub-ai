@@ -82,6 +82,7 @@ import {
   type NewMessage,
   type NewSessionError,
   type QuestionFiles,
+  type QuestionWriter,
   type SessionActor,
   type SessionScope,
   type RunStateChange,
@@ -607,7 +608,8 @@ export const updateMessageById = async (
  * Rewrite a stored `user_query` row, used when the user edits the last question and regenerates its answer. Only
  * `content` changes, and the files when the edit replaced them (omitted keeps the stored ones); mentions and seq
  * stay as they were. Scoped to the conversation, so an id from anywhere else matches nothing. The row gets a fresh
- * change stamp, so a reader that already holds it learns of the edit.
+ * change stamp, so a reader that already holds it learns of the edit. `writer`: whose words these are, in a chat that
+ * was handed over.
  */
 export const updateUserQueryContent = (
   messageId: { toString(): string } | string,
@@ -616,6 +618,7 @@ export const updateUserQueryContent = (
   orgId: { toString(): string } | string,
   tx?: Tx | null,
   files?: QuestionFiles,
+  writer?: QuestionWriter,
 ): Promise<MessageDto | null> =>
   getConversationRepository().updateUserQueryContent(
     String(messageId),
@@ -624,6 +627,7 @@ export const updateUserQueryContent = (
     content,
     files,
     tx ?? undefined,
+    writer,
   );
 
 export const hasAskUserQuestionTool = (msg: IMessage | undefined): boolean =>
@@ -731,6 +735,9 @@ export const getMessages = async (
     sort?: 1 | -1;
     /** A durable answer's label (P2.5a) is never read unless asked for by name: it names sources a reader may not see. */
     withLabels?: boolean;
+    /** See `ConversationRepository.listMessages`. */
+    withSenders?: boolean;
+    neverHandedOver?: boolean;
     /** More conditions on the rows (`ConversationDetailExtension.rowFilter`). */
     filter?: EditionRowFilter;
   },
@@ -745,6 +752,8 @@ export const getMessages = async (
       withCitations: options.populateCitations,
       order: options.sort === -1 ? 'desc' : 'asc',
       withLabels: options.withLabels,
+      withSenders: options.withSenders,
+      neverHandedOver: options.neverHandedOver,
       rowFilter: options.filter,
     },
     tx ?? undefined,
@@ -2706,13 +2715,14 @@ export const buildFiltersMetadata = (
         sortBy: {
           values: ['createdAt', 'messageType', 'content'],
           default: 'createdAt',
-          description: 'Field to sort messages by',
+          description:
+            'Field to sort the page by; createdAt keeps the stored order',
           current: sortOptions?.field || 'createdAt',
         },
         sortOrder: {
           values: ['asc', 'desc'],
           default: 'desc',
-          description: 'Sort order for messages',
+          description: 'Accepted, but it does not reorder the page',
           current: sortOptions?.direction === 1 ? 'asc' : 'desc',
         },
       },
@@ -2720,14 +2730,16 @@ export const buildFiltersMetadata = (
   };
 };
 
+/**
+ * `messages`, a page in stored order, as the client asked. By time is the stored order: a copy keeps its originals'
+ * times, but the stand-in for another person's turn has the copy's own, so their times can't be compared.
+ */
 export const sortMessages = (
   messages: IMessageDocument[],
   sortOptions: { field: keyof IMessage },
 ) => {
+  if (sortOptions.field === 'createdAt') return [...messages];
   return [...messages].sort((a, b) => {
-    if (sortOptions.field === 'createdAt') {
-      return (a.createdAt?.getTime() || 0) - (b.createdAt?.getTime() || 0);
-    }
     // A field may hold an object (e.g. `sourceRemoved`): compare its JSON, not "[object Object]".
     const text = (v: unknown): string =>
       typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v);

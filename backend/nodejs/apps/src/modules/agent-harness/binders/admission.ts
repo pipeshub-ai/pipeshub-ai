@@ -196,6 +196,9 @@ export const bindRunAdmission: HarnessBinder = ({
             logger,
           ),
           references: dependencies.recordAccess,
+          ...(dependencies.askedAgain !== undefined
+            ? { askedAgain: dependencies.askedAgain }
+            : {}),
           roles: dependencies.roles,
           ...(groupAccessOf(context.container) !== undefined
             ? { groupAccess: groupAccessOf(context.container) }

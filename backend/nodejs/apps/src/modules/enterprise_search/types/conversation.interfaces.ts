@@ -100,6 +100,8 @@ export interface IReferenceDataItem {
   webUrl?: string; // Web URL to open the item in the browser
   /** App-specific fields (e.g. key for Jira, siteId for SharePoint) — extend without schema churn */
   metadata?: Record<string, string>;
+  /** In a copy of another person's question: a reference its copier could not open, with no id and no link. */
+  redacted?: boolean;
 }
 
 /**
@@ -115,8 +117,10 @@ export interface IAppliedFilterNode {
   extension?: string;
   mimeType?: string;
   mentioned?: boolean;
-  /** Named with @ and also part of the chat's own selection; absent otherwise and on older rows. */
+  /** For one named with @: whether it is also part of the chat's own selection. Older rows only say so when it is. */
   picked?: boolean;
+  /** In a copy of another person's question: a source its copier could not open, with no id. */
+  redacted?: boolean;
   /** Only when read back: the source was deleted since. */
   deleted?: boolean;
 }
@@ -130,6 +134,8 @@ export interface IAppliedFilters {
   recordsExact?: IAppliedFilterNode[];
   /** In a project chat, whether its sources were narrowed when the question was asked; absent elsewhere and on older rows. */
   narrowed?: boolean;
+  /** The question was also limited by people or entity filters that are not stored here, so it can't be asked alike again. */
+  limitedFurther?: boolean;
   /** Author clauses as the composer showed them; `labels` are the display names the client chose, for replay chips. */
   people?: { roles: string[]; ids: string[]; labels: string[] }[];
   /** The date bounds the turn ran with ("YYYY-MM-DD" or an ISO 8601 datetime with an offset). */

@@ -372,7 +372,7 @@ async def test_an_unreadable_union_writes_nothing() -> None:
     assert result.status == FAILED and result.reason == "union_unavailable" and graph.write_calls == 0
 
 
-# ---- encodings (OW-2) --------------------------------------------------------------------------------
+# ---- encodings --------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("ptype", "value", "expected"), [

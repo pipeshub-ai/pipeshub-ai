@@ -15,7 +15,8 @@ import type {
   AccountedConversation,
   ConversationHistory,
 } from '../../../../modules/agent-harness/domain/session-import';
-import { asHistory, harnessLedgerAfter } from './mongo';
+import { idOf } from '../../../../modules/enterprise_search/services/conversation/privacy/visibility';
+import { asStoredHistory, harnessLedgerAfter } from './mongo';
 
 /** What the harness accounts for in a session read with its harness fields. */
 export const accountedOfRow = (
@@ -75,26 +76,31 @@ export async function appendAccountedPg(
 /** The conversation as history on PostgreSQL, read through the conversation repository in the admission's unit. */
 export class PgHarnessHistorySource implements HistorySource<Tx> {
   async read(
-    ref: ConversationRef,
+    ref: ConversationRef & { ownerId?: string },
     tx: Tx,
     accounted?: AccountedConversation,
     access?: CardOptionAccess,
   ): Promise<ConversationHistory> {
     const repo = getConversationRepository();
-    const known =
-      accounted ??
-      accountedOfRow(
-        await repo.findHarnessSession(ref.sessionId, ref.orgId, {}, tx),
-      );
+    const row =
+      accounted === undefined
+        ? await repo.findHarnessSession(ref.sessionId, ref.orgId, {}, tx)
+        : null;
+    const known = accounted ?? accountedOfRow(row);
+    const ownerId = ref.ownerId ?? idOf(row?.session.userId);
     // UX2: the labels say what the imported history read; only the import's label is derived from them.
     const rows = await repo.listMessages(
       ref.sessionId,
-      { orgId: ref.orgId, withLabels: true },
+      { orgId: ref.orgId, withLabels: true, withSenders: true },
       tx,
     );
     return {
-      messages: rows.map((row) =>
-        asHistory(row.dto as unknown as IMessage & { seq: number }, access),
+      messages: rows.map(({ dto }) =>
+        asStoredHistory(
+          dto as unknown as IMessage & { seq: number },
+          ownerId,
+          access,
+        ),
       ),
       ...known,
     };

@@ -187,6 +187,13 @@ export const LIVE_FRAMES_FEATURE = 'live_frames';
  */
 export const MEMORY_UNAVAILABLE_NOTICE_FEATURE = 'memory_unavailable_notice';
 
+/**
+ * Memory v2 B1: `POST …/internal/runs/{runId}/memories/packet`, the pre-run memory packet's gate. Never in
+ * `NODE_CAPABILITIES`: only a Node whose deployment turned the packet on (`HARNESS_MEMORY_PACKET`) binds the service and
+ * names it (`nodeCapabilitiesOf`), and a worker pushes no packet under any other.
+ */
+export const MEMORY_PACKET_FEATURE = 'memory_packet';
+
 export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
   harnessMajor: 2 as const,
   features: [

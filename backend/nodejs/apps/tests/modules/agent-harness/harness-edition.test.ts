@@ -44,6 +44,7 @@ import {
   AGENT_HARNESS_APPROVER_NOTICE_OUTBOX,
   AGENT_HARNESS_DATA_KEYS,
   AGENT_HARNESS_MODEL_PLACEMENT,
+  AGENT_HARNESS_MEMORY_PACKET,
   AGENT_HARNESS_RUN_PLACEMENT,
   AGENT_HARNESS_SESSION_INTERACTIONS,
 } from '../../../src/modules/agent-harness/binders/tokens';
@@ -61,7 +62,10 @@ import {
   useRecordedRunFields,
   withoutRecordedRunFields,
 } from '../../../src/modules/agent-harness/domain/recorded-run-fields';
-import { advertisedNodeCapabilities } from '../../../src/modules/agent-harness/domain/node-capabilities';
+import {
+  advertisedNodeCapabilities,
+  MEMORY_PACKET_FEATURE,
+} from '../../../src/modules/agent-harness/domain/node-capabilities';
 import type { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import { actorOnlyApprovers } from '../../../src/modules/agent-harness/ports/approver-directory';
 import type { HarnessJournal } from '../../../src/modules/agent-harness/composition';
@@ -272,6 +276,13 @@ describe('harness edition extension point', () => {
       } finally {
         useRecordedRunFields([]);
       }
+    });
+
+    it('names memory_packet only while the packet gate is bound (memory v2 B1)', () => {
+      expect(nodeCapabilitiesOf(new Container()).features).to.not.include(MEMORY_PACKET_FEATURE);
+      const bound = new Container();
+      bound.bind(AGENT_HARNESS_MEMORY_PACKET).toConstantValue({});
+      expect(nodeCapabilitiesOf(bound).features).to.include(MEMORY_PACKET_FEATURE);
     });
 
     it('binds no run placement and no model placement source by default', () => {

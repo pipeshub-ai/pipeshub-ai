@@ -633,7 +633,9 @@ class Processor:
             source = spool_handle if spool_handle is not None else pdf_binary
             # Pages drawn as outlines have no text layer: they are read with OCR, replacing their regions.
             # Indexing runs the generic OCR route on every PDF in a Private mode before this parse (events.py).
-            parsed = await processor.parse_document_with_page_ocr(record_name, source, private_ocr_done=True)
+            parsed = await processor.parse_document_with_page_ocr(
+                record_name, source, private_ocr_done=True, table_model=True, record_id=recordId,
+            )
             parsed_data = parsed.pages
             pdf_binary = source = spool_handle = None
             # Said on the record before indexing starts, so a run that fails later still leaves it true of this parse.
@@ -720,9 +722,9 @@ class Processor:
 
             self.logger.debug(f"PDF processing completed for record: {recordId}, using external Docling service")
             return
-        except (IndexingError, NonRetryableError):
-            # A deliberate stop (a table model call refused for good) is not a Docling failure: reported as one after
-            # PARSING_COMPLETE, it became a retryable error and the classifier never saw the stop.
+        except (IndexingError, NonRetryableError, LLMUnavailableError):
+            # A deliberate stop (a table model call refused for good, or one the record waits to repeat) is not a Docling
+            # failure: reported as one after PARSING_COMPLETE, it became a counted error and the classifier never saw the stop.
             raise
         except Exception as e:
             # Swallowed (the PdfPlumber path runs next), so logged here once; docling's text can quote the file name.

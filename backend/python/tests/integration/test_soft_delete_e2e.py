@@ -73,6 +73,7 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.neo4j import neo4j_provider as neo4j_provider_module
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.integration.real_graph import org_document
 from tests.support import it_backends
 from tests.support.in_memory_config import InMemoryConfigService
 
@@ -207,6 +208,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             kb_id=f"kb-soft-{suffix}", connector_id=f"drive-soft-{suffix}", mail_connector_id=f"gmail-soft-{suffix}",
         )
         processor.org_id = w.org_id
+        await cleanup.enter_async_context(org_document(graph, w.org_id))
         cleanup.push_async_callback(_remove, graph, w)
         await _seed(w)
         yield w
@@ -258,7 +260,9 @@ async def _seed(w: _World) -> None:
         [{"id": w.kb_id, "name": "Collection", "type": "KB", "appGroup": "Local Storage", "scope": "personal",
           "isActive": True, "orgId": w.org_id, "createdAtTimestamp": now, "updatedAtTimestamp": now},
          {"id": w.connector_id, "name": "Drive", "type": "Drive", "appGroup": "Google Workspace",
-          "scope": "team", "isActive": True, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+          "scope": "team", "isActive": True, "createdAtTimestamp": now, "updatedAtTimestamp": now},
+         {"id": w.mail_connector_id, "name": "Mail", "type": "Gmail", "appGroup": "Google Workspace",
+          "scope": "team", "isActive": True, "orgId": w.org_id, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
         collection=CollectionNames.APPS.value,
     )
     await g.batch_upsert_records([

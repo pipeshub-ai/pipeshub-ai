@@ -298,6 +298,20 @@ on:
       - 'backend/python/tests/unit/modules/record_metadata/projection_world.py'
       - 'backend/python/tests/unit/agent_loop_lib/sandbox/live_fakes.py'
       - 'backend/python/tests/unit/modules/pipeline/fakes.py'
+      - 'backend/python/tests/unit/modules/retrieval/test_record_query_attributes.py'
+      - 'backend/python/tests/permissions/test_explain.py'
+      - 'backend/python/tests/permissions/test_record_index_parity.py'
+      - 'backend/python/tests/permissions/test_stamp_graph_stores.py'
+      - 'backend/python/tests/permissions/test_subtree_query_real_graph.py'
+      - 'backend/python/tests/unit/agents/actions/knowledge_graph/test_find_records_attributes.py'
+      - 'backend/python/tests/unit/agents/actions/knowledge_graph/test_find_records_surface.py'
+      - 'backend/python/tests/unit/agents/actions/knowledge_graph/test_record_query_tool.py'
+      - 'backend/python/tests/unit/harness/assembly/world.py'
+      - 'backend/python/tests/unit/modules/attributes/fixtures/v1_store_c2c731c5.py'
+      - 'backend/python/tests/permissions/index_parity.py'
+      - 'backend/python/tests/permissions/log_capture.py'
+      - 'backend/python/tests/permissions/test_generation_paths.py'
+      - 'backend/python/tests/permissions/test_scopes_reference_filter.py'
       - 'backend/python/tests/unit/modules/transformers/test_entity_vectorstore_delete.py'
       - 'backend/python/tests/unit/services/artifact_registry/fakes.py'
       - 'backend/python/tests/unit/services/principal_lifecycle/support.py'
@@ -633,6 +647,8 @@ jobs:
       # What the real-service tests read, matching the ports in the integration
       # compose files. A suite skips a backend whose host or URL is unset (it
       # never dials a default), so each one this workflow runs is named here.
+      # These graph jobs run the real-store files against real stores: a missing URL there is a failure, not a skip (tests/support/require_service.py).
+      REQUIRE_SERVICES: '1'
       NEO4J_IT_URI: bolt://localhost:17687
       NEO4J_IT_PASSWORD: ensure-it-pass
       ARANGO_IT_URL: http://localhost:18529

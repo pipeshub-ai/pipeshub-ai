@@ -214,8 +214,8 @@ class AccessCheck:
     placeholder_ids: frozenset[str] = frozenset()
     #: Each accessible asked node's current name, read by the same query.
     names: dict[str, str] = field(default_factory=dict)
-    #: Asked records left out of all the above because the check could not decide them (a file in too many chats).
-    #: A list goes on without them.
+    #: Asked records and virtual record ids left out of all the above because the check could not decide them (a file
+    #: in too many chats). A list goes on without them.
     undecided: frozenset[str] = frozenset()
 
     def opens(self, node_id: str) -> bool:
@@ -498,8 +498,8 @@ def gate_opens_every_record(gated_apps: "Iterable[Mapping[str, Any]]", connector
                             exclude_app_ids: "Iterable[str]" = ()) -> list[str]:
     """Of the apps a user passes the gate of (``get_gated_apps``' docs), the ones among ``connector_ids`` that open
     every record of theirs to whoever passes it: a Collection, an app-level connector, or one whose ``accessLimit`` is
-    set (written app-level). ``check_access`` admits any record of those, whichever grant passed the gate, so
-    ``record_filter_readable`` reads them whole."""
+    set (written app-level). ``check_access`` may admit any record of those, whichever grant passed the gate, so
+    ``record_filter_readable`` reads them whole unless its enumeration's connector read listed them whole (``listed_whole``)."""
     wanted = {str(c) for c in connector_ids if c} - {str(a) for a in exclude_app_ids}
     out: set[str] = set()
     for app in gated_apps or ():
@@ -4438,6 +4438,16 @@ class IGraphDBProvider(ABC):
         holder is trashed and the child carries the holder's ``deleteBatchId`` (restoring that batch brings both back):
         a child trashed on its own is a link someone removed. A trashed holder is still answered, since a soft delete
         keeps a record's references and a restore after the backfill would otherwise leave it with none."""
+
+    @abstractmethod
+    async def link_catchup_page(self, org_id: str, connector_id: str, since: int | float, after_id: str,
+                                limit: int) -> list[dict]:
+        """One page of the connector's records written at or after ``since``, for the link catch-up: the rows of
+        ``link_backfill_page`` plus ``updatedAtTimestamp``, ordered by ``(updatedAtTimestamp, id)`` from the cursor
+        ``(since, after_id)`` (a record sorts after it when its time is later, or equal and its id is greater; ``""``
+        takes every id at ``since``). Every record, keyed or not and live or trashed; a record with no numeric
+        ``updatedAtTimestamp`` is not on the record change index and is not answered. Read through that index, never a
+        scan of the org. Raises when the read fails."""
 
     @abstractmethod
     async def get_records_by_parent(
@@ -9645,7 +9655,8 @@ class IGraphDBProvider(ABC):
                 **({"timeout": timeout} if timeout is not None else {}),
             )
             # Inside the same guard: a chat that can't be asked, or an edition's ancestor read that fails, is a check that could not answer.
-            rows, undecided = await without_closed_chat_files(self, user_key, org_id, rows, transaction)
+            asked_rows = rows
+            rows, undecided = await without_closed_chat_files(self, user_key, org_id, rows, transaction, timeout=timeout)
             rows = await with_ancestors(self, org_id, rows, scopes)
         except NotImplementedError:
             raise
@@ -9673,6 +9684,7 @@ class IGraphDBProvider(ABC):
             admitted_by_vrid.setdefault(vrid, set()).add(record_id)
             keep_smallest(records_by_vrid, vrid, record_id)
         accessible_nodes = [row for row in rows if row.get("id") in asked_nodes]
+        undecided_vrids = {row["vrid"] for row in asked_rows if row["id"] in undecided and row.get("vrid") in asked_vrids}
         return AccessCheck(
             node_ids=frozenset(row["id"] for row in accessible_nodes),
             records_by_vrid=records_by_vrid,
@@ -9685,7 +9697,7 @@ class IGraphDBProvider(ABC):
                 row["id"] for row in accessible_nodes if row.get("isPlaceholder")
             ),
             names={row["id"]: row.get("name") or "" for row in accessible_nodes},
-            undecided=undecided & asked_nodes,
+            undecided=(undecided & asked_nodes) | (undecided_vrids - records_by_vrid.keys()),
         )
 
     async def _ref_link_rows(self, doc_ids: list[str], org_id: str | None = None) -> list[dict[str, Any]]:

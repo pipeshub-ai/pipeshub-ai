@@ -61,13 +61,20 @@ const usesOf = (text: string, name: string): Array<{ called: boolean; args: stri
   return out
 }
 
-type Builder = 'historyTurns' | 'sealedHistoryTurns' | 'checkedHistoryTurns' | 'formatPreviousConversations' | 'asHistory'
+type Builder =
+  | 'historyTurns'
+  | 'sealedHistoryTurns'
+  | 'checkedHistoryTurns'
+  | 'formatPreviousConversations'
+  | 'asHistory'
+  | 'asStoredHistory'
 const BUILDERS: readonly Builder[] = [
   'historyTurns',
   'sealedHistoryTurns',
   'checkedHistoryTurns',
   'formatPreviousConversations',
   'asHistory',
+  'asStoredHistory',
 ]
 
 /** Where model history is built, per file: the uses of each builder. */
@@ -75,9 +82,15 @@ const HISTORY_PATHS: Record<string, Partial<Record<Builder, number>>> = {
   // The builders of one message's turns (plain, sealed, as the reader check left the row), used by the whole history.
   'src/modules/enterprise_search/utils/utils.ts': { historyTurns: 1, sealedHistoryTurns: 1, checkedHistoryTurns: 1 },
   // The durable import, its ledger and its label: no reader check runs there.
-  'src/libs/repositories/agent-harness/history-source/mongo.ts': { historyTurns: 1, sealedHistoryTurns: 1, asHistory: 2 },
+  // asStoredHistory wraps asHistory with who wrote each turn.
+  'src/libs/repositories/agent-harness/history-source/mongo.ts': {
+    historyTurns: 1,
+    sealedHistoryTurns: 1,
+    asHistory: 2,
+    asStoredHistory: 1,
+  },
   // PostgreSQL's ledger is mongo.ts's harnessLedgerAfter, counted there.
-  'src/libs/repositories/agent-harness/history-source/pg.ts': { asHistory: 1 },
+  'src/libs/repositories/agent-harness/history-source/pg.ts': { asStoredHistory: 1 },
   // Every follow-up (stream and not, chat and agent), after historyForModel.
   'src/modules/enterprise_search/utils/follow-up-turn.ts': { formatPreviousConversations: 1 },
   // Regenerate, with the access its route's check found.

@@ -192,6 +192,10 @@ from app.utils.attachment_mime_types import (
     TEXT_ATTACHMENT_MIME_TYPES,
 )
 from app.utils.attachment_utils import is_chat_attachment, keep_accessible_attachments
+from app.utils.cloud_identity import (
+    CloudIdentityError,
+    CloudIdentityUnavailableError,
+)
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.email_domain import domain_from_email
 from app.utils.encryption.encryption_service import SecretUnavailable
@@ -684,11 +688,11 @@ async def get_llm_for_chat(
             reasoning_effort,
         )
         return llm, llm_config, ai_models_config
-    except (LLMNotConfiguredError, LLMUnavailableError):
+    except (LLMNotConfiguredError, LLMUnavailableError, CloudIdentityError, CloudIdentityUnavailableError):
         # Already says what to do; the "Failed to initialize" prefix would only bury it.
         raise
     except Exception as e:
-        raise ValueError(f"Failed to initialize LLM: {str(e)}")
+        raise ValueError(f"Failed to initialize LLM: {str(e)}") from e
 
 
 # Shown when the chat model fails to start for a reason the classifier doesn't recognise.

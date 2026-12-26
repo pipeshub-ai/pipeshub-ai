@@ -117,9 +117,6 @@
    "metadata_filter_clause",
    "time_range_filter_clause"
   ],
-  "_get_knowledge_hub_access_v3": [
-   "self._kh_gate_cypher()"
-  ],
   "_get_virtual_ids_for_connector": [
    "matches",
    "metadata_filter_clause",
@@ -676,6 +673,9 @@
   "get_knowledge_hub_access_context_v2": [
    "self._kh_gate_cypher()"
   ],
+  "get_knowledge_hub_access_v3": [
+   "self._kh_gate_cypher()"
+  ],
   "get_knowledge_hub_connector_page_v3": [
    "\" AND \".join(conditions)",
    "\"CASE WHEN sentinel OR node IS NULL THEN false ELSE \" + own_from_app() + \" END\" if scoped_start and not flatten else \"false\"",
@@ -782,6 +782,7 @@
   "get_record_query_rows": [
    "', '.join(named)",
    "entities",
+   "parents",
    "row"
   ],
   "get_record_taxonomy_links": [
@@ -863,9 +864,6 @@
   ],
   "list_accessible_artifacts": [
    "match + extra"
-  ],
-  "list_user_knowledge_bases": [
-   "sort_direction"
   ],
   "lock_external_app_memberships": [
    "holder",
