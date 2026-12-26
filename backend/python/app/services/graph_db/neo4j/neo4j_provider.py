@@ -1150,13 +1150,19 @@ def _link_endpoint_label(edge: dict, end: str) -> str | None:
 
 
 def _cypher_kh_tree_refresh(rel_types: str, *node_vars: str) -> str:
-    """Tree-label rewrites for the endpoints of edges just written or deleted, when
-    `rel_types` (a type or an `A|B` pattern) includes NODE_RELATION or
-    INHERIT_PERMISSIONS; empty otherwise. Both ends are rewritten: a deleted
-    inheritance edge changes its start, a deleted hierarchy edge its end."""
+    """Tree-label rewrites for the given endpoints of edges just written or deleted,
+    when `rel_types` (a type or an `A|B` pattern) includes NODE_RELATION or
+    INHERIT_PERMISSIONS; empty otherwise. An inheritance edge can change only its
+    start, a hierarchy edge only its end (`_kh_changed_end`)."""
     if not set(rel_types.split("|")) & set(_KH_TREE_TYPES):
         return ""
     return "\n            ".join(_cypher_kh_tree_state(v) for v in node_vars)
+
+
+def _kh_changed_end(rel_type: str, start: str, end: str) -> str:
+    """The one end whose tree state (`_cypher_kh_tree_state`) a `rel_type` edge from `start` to `end` can change: a node's state is read
+    from the hierarchy edges into it and the inheritance edges out of it. Rewriting the other end too only makes the statement longer to plan."""
+    return start if rel_type == Neo4jRelationshipType.INHERIT_PERMISSIONS.value else end
 
 
 def _in_lock_order(rows: list[dict], key: Callable[[dict], tuple[str, ...]]) -> list[dict]:
@@ -4463,7 +4469,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "{relationshipType: edge.props.relationshipType}]->(to)"
                     if is_link else f"MERGE (from)-[r:{relationship_type}]->(to)"
                 )
-                refresh = "" if is_link else _cypher_kh_tree_refresh(relationship_type, "from", "to")
+                refresh = "" if is_link else _cypher_kh_tree_refresh(relationship_type, _kh_changed_end(relationship_type, "from", "to"))
                 query = f"""
                 UNWIND $edges AS edge
                 MATCH (from:{from_label} {{id: edge.from_key}})
@@ -4517,8 +4523,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 return 0 if count_created else None
 
             relationship_type = edge_collection_to_relationship(collection)
-            # A hierarchy or inherit edge keeps its ends' tree state and its children order stamps, as batch_create_edges does.
-            refresh = _cypher_kh_tree_refresh(relationship_type, "from", "to")
+            # A hierarchy or inherit edge keeps the tree state of the end it changes and its children order stamps, as batch_create_edges does.
+            refresh = _cypher_kh_tree_refresh(relationship_type, _kh_changed_end(relationship_type, "from", "to"))
 
             for (from_label, to_label), group_edges in self._edges_by_labels(edges).items():
                 query = f"""
@@ -12870,7 +12876,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 ]
                 if not group:
                     continue
-                refresh = _cypher_kh_tree_refresh(rel_type, "from", "to")
+                refresh = _cypher_kh_tree_refresh(rel_type, _kh_changed_end(rel_type, "from", "to"))
                 if rel_type == Neo4jRelationshipType.RECORD_LINK.value:
                     # A link endpoint is a Record or a code Block, and the id indexes
                     # are per-label, so an unlabelled MATCH degrades to an
@@ -23286,11 +23292,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             rel_type = self._rel_pattern(collection)
             from_label = collection_to_label(from_collection)
             keep = "AND rel.matchedBy IS NULL" if keep_address_matched else ""
+            # A link is no part of the tree the listing labels describe, so deleting links alone rewrites none
+            # (batch_create_edges skips the rewrite for them too). The MATCH still covers both types: a link the
+            # record link migration has not moved yet sits on NODE_RELATION, and the labels are stamped, and read, only after it.
+            links_only = (collection == CollectionNames.NODE_RELATIONS.value
+                          and HIERARCHY_RELATION_TYPES.isdisjoint(relationship_types))
+            tree_type = Neo4jRelationshipType.RECORD_LINK.value if links_only else rel_type
             query = f"""
             MATCH (r:{from_label} {{id: $from_id}})-[rel:{rel_type}]->(to)
             WHERE rel.relationshipType IN $relationship_types {keep}
             DELETE rel
-            {self._kh_after_edge_delete(rel_type, "rel", "r", "to", count_as="deleted_count")}
+            {self._kh_after_edge_delete(tree_type, "rel", "r", "to", count_as="deleted_count")}
             """
             results = await self.client.execute_query(
                 query,
@@ -24540,8 +24552,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         question goes through it.
         """
         keep = f"u, {carry}" if carry else "u"
-        gate = (f"{cypher_app_in_org('gatedApp', org)} AND gatedApp.accessLimit IS NULL AND {cypher_app_served('gatedApp')}"
-                f" AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB') OR {_kb_edge_role_ok('gateRel')})")
+        # What depends on the edge is tested in each arm; what depends on the App alone, once after them: Neo4j plans every EXISTS
+        # as a query of its own, and the org test holds several.
+        edge_ok = f"(NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB') OR {_kb_edge_role_ok('gateRel')})"
         scan_max = GATE_GRANTEE_SCAN_MAX
         return f"""
         OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(principal:Group|Role|Teams)
@@ -24557,12 +24570,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         WITH {keep}, granteeIds, grantee, COUNT {{ (grantee)-[:PERMISSION]->() }} AS kh_deg
         CALL (grantee, {keep}, kh_deg) {{
             OPTIONAL MATCH (grantee)-[gateRel:USER_APP_RELATION]->(gatedApp:App)
-            WHERE {gate}
+            WHERE {edge_ok}
             RETURN gatedApp
             UNION
             WITH grantee, {keep}, kh_deg WHERE kh_deg <= {scan_max}
             MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp:App)
-            WHERE {gate}
+            WHERE {edge_ok}
             RETURN gatedApp
             UNION
             // Same edges, found from the org's Apps (any App the gate admits has the org's orgId or the org's ORG_APP_RELATION).
@@ -24574,9 +24587,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             }}
             WITH grantee, {keep}, kh_ga AS gatedApp
             MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp)
-            WHERE {gate}
+            WHERE {edge_ok}
             RETURN gatedApp
         }}
+        // An App held is not yet gated: it must be of the org, not limited, and served (not being deleted, not hidden while off).
+        WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS kh_heldIds
+        OPTIONAL MATCH (gatedApp:App)
+        WHERE gatedApp.id IN kh_heldIds AND {cypher_app_in_org('gatedApp', org)}
+          AND gatedApp.accessLimit IS NULL AND {cypher_app_served('gatedApp')}
         WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS gatedApps
         OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_gate_src:User|SourceAccount) WHERE coalesce(kh_gate_src.state, '') <> 'withdrawn'
         OPTIONAL MATCH (kh_linkedApp:App {{id: kh_link.connectorId}})

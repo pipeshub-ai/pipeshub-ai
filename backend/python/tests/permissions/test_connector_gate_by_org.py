@@ -415,6 +415,7 @@ def _mutants() -> list[tuple[str, str, str, str]]:
         ("neo4j", "org-side-reversed", "MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp)\n", "MATCH (grantee)<-[gateRel:PERMISSION]-(gatedApp)\n"),
         ("neo4j", "org-side-without-the-gate", "WITH grantee, u, kh_ga AS gatedApp\n            MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp)\n            WHERE ",
          "WITH grantee, u, kh_ga AS gatedApp\n            MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp)\n            WHERE true OR "),
+        ("neo4j", "held-apps-not-tested", "WHERE gatedApp.id IN kh_heldIds AND ", "WHERE gatedApp.id IN kh_heldIds OR gatedApp.id IN kh_heldIds AND "),
         ("arango", "no-user-app-relation", "FILTER r._from == g\n", "FILTER false AND r._from == g\n"),
         ("arango", "membership-any-type", 'FILTER DOCUMENT(p._id).type == "USER"', "FILTER true"),
         ("arango", "no-teams", 'OR STARTS_WITH(p._to, "teams/")', ""),

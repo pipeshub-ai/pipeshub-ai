@@ -130,8 +130,7 @@
   "_kh_gate_cypher": [
    "cypher_app_served(\"kh_limitedApp\")",
    "cypher_app_served(\"kh_linkedApp\")",
-   "cypher_app_served('gatedApp')",
-   "gate"
+   "cypher_app_served('gatedApp')"
   ],
   "_kh_held_stub": [
    "_cypher_kh_held(v, lambda r: f'AND NOT {self._kh_placeholder(r, state=state)}', 'true')",
@@ -526,7 +525,7 @@
   "delete_edges_by_relationship_types": [
    "from_label",
    "rel_type",
-   "self._kh_after_edge_delete(rel_type, \"rel\", \"r\", \"to\", count_as=\"deleted_count\")"
+   "self._kh_after_edge_delete(tree_type, \"rel\", \"r\", \"to\", count_as=\"deleted_count\")"
   ],
   "delete_edges_by_source_keys": [
    "' AND '.join(conditions)",
