@@ -23,6 +23,7 @@ from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from app.services.janitor.node_call import NodeCallError
 from app.utils.user_messages import DATABASE_UNREACHABLE
+from tests.support.edition import default_chat_hooks  # noqa: F401 - fixture
 from tests.support.shared_chats import SharedChats
 from tests.unit.services.artifact_registry.fakes import (
     FakeBlobStore,
@@ -33,6 +34,9 @@ from tests.unit.services.artifact_registry.fakes import (
 OWNER_SESSION = {"userId": "user-1", "orgId": "org-1"}
 READER_SESSION = {"userId": "user-2", "orgId": "org-1"}
 RECORDS = CollectionNames.RECORDS.value
+
+#: The files here are opened by the record permissions, as the default chat hooks have it.
+pytestmark = pytest.mark.usefixtures("default_chat_hooks")
 
 
 class _GalleryGraph(FakeGraphProvider):
