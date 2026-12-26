@@ -105,27 +105,34 @@ class NormalizationContext:
 # nothing inside "2024-01-01/2024-03-31" is taken for one. The dotted form is left out: it is day first anywhere.
 _YEAR_LAST = re.compile(r"(?<!\w)(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}|(\d{1,2})([/-])(\d{1,2})\2(\d{4}|\d{2}))\b")
 # What a text needs before its language decides. The detector is made for whole paragraphs: with "San Francisco" in it a
-# short English line is detected as Italian. So the text must also use two different words of such a language, and at least
-# as many of them as of English. Left out are words that are English or often part of a name: "il" (Illinois), "della", "mit".
+# short English line is detected as Italian. So most of its words must each be likelier in that language than in English,
+# and it must use everyday words of such a language, more of them than of English, and two different ones when it is short.
+# Left out of both lists are words the two sides share, and parts of many names: "il" (Illinois), "della", "de", "las".
 _WORD = re.compile(r"[^\W\d_]+")
 _LANGUAGE_LETTERS = 15  # "Due date" alone is detected as Italian
 _LEAD_OVER_ENGLISH = 10  # how many times likelier than English
+_WORDS_OF_LANGUAGE = 0.75
+_SHORT_LETTERS = 30
+_WORDS_READ = 80
 _DAY_FIRST_WORDS = frozenset("""
-    nella nelle allo agli sul sulla che gli è entro presso questo viene scade scadenza decorre contratto pagamento fattura
-    consegna ricevuta riunione verbale preventivo trasporto importo canone offerta durata mesi giorni ordine locazione
-    fornitura emessa mittente destinatario firmato
-    desde según será está más entre vence vencimiento contrato factura entrega reunión empieza importe pago plazo meses días
-    pedido oferta
-    dans avec cette sont depuis être leur échéance contrat facture réunion livraison montant durée mois jours
-    commande paiement loyer
-    und für auf ist wird werden nicht eine einer einen vom zum zur nach durch sind über vertrag rechnung lieferung beginnt
-    erfolgt betrag zahlung monate tage bestellung angebot
-    não pelo até às seu sua reunião começa prazo dias proposta
-    een voor niet naar tussen deze wordt zijn bij aan factuur overeenkomst bedrag betaling maanden dagen bestelling
-    oraz jest dnia przez nie się dla przy która który umowa umowy faktura kwota miesięcy dni zamówienie
+    una con non sono come anche più che gli questo questa alla alle allo agli dalla nella nelle sul sulla è entro presso dopo
+    prima fino viene nostro nostra vostro vostra grazie scade scadenza decorre contratto pagamento fattura consegna ricevuta
+    riunione verbale preventivo trasporto importo canone offerta durata mesi giorni ordine locazione fornitura emessa mittente
+    destinatario firmato
+    que por para como una este esta está muy pero también antes desde hasta según será más entre sus usted nuestro
+    nuestra gracias debe vence vencimiento contrato factura entrega reunión empieza importe pago plazo meses días pedido oferta
+    vous nous votre notre pour une dans avec cette est sont qui pas depuis être leur merci bonjour toute échéance
+    contrat facture réunion livraison montant durée mois jours commande paiement loyer
+    und für auf mit ist wird werden nicht eine einer einen sie wir ihr ihre unser unsere bitte auch vom zum zur nach durch sind
+    über vertrag rechnung lieferung beginnt erfolgt betrag zahlung monate tage bestellung angebot
+    uma com não pelo pela até às são você nosso nossa obrigado seu sua reunião começa prazo dias proposta
+    het een voor niet naar dat wij uw onze ook tussen deze wordt zijn bij aan met factuur overeenkomst bedrag betaling maanden
+    dagen bestelling
+    oraz jest że dnia przez nie się dla przy która który proszę umowa umowy faktura kwota miesięcy dni zamówienie
 """.split())
 _ENGLISH_WORDS = frozenset(
-    "the and of for to is on in at by with from this that are be will or as an it not has have was its may shall any".split()
+    "the and of for to are were been by with from this that these it not have you your our they their if can shall any please"
+    " after before until".split()
 )
 _TOLD_BY_SCRIPT = frozenset({"ar", "bn", "hi", "ru", "ur"})  # day-first languages no name in Latin letters is taken for
 # Languages whose own order for such a date is not day first, or not one order.
@@ -176,7 +183,12 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     if language in _TOLD_BY_SCRIPT:
         return True
     own = [word for word in words if word in _DAY_FIRST_WORDS]
-    return len(set(own)) > 1 and len(own) >= sum(word in _ENGLISH_WORDS for word in words)
+    if len(own) <= sum(word in _ENGLISH_WORDS for word in words):
+        return False
+    if len(set(own)) < 2 and sum(map(len, words)) < _SHORT_LETTERS:
+        return False
+    each = [language_confidences(word) for word in [w for w in dict.fromkeys(words) if len(w) > 2][:_WORDS_READ]]
+    return sum(word.get(language, 0) > word.get("en", 0) for word in each) > _WORDS_OF_LANGUAGE * len(each)
 
 
 def _day_first_as_iso(found: re.Match[str]) -> str:
