@@ -295,6 +295,8 @@ class AuthenticatorLinkResult:
     source_email: str | None = None
     # The graph key of the user a link was written for this call (new or kept), for the check after the commit.
     linked_key: str | None = field(default=None, compare=False, repr=False)
+    # Whether the account itself was written, which can change who reads through it while the user's link stays as it was.
+    account_written: bool = field(default=False, compare=False, repr=False)
 
 
 class ReindexSuperseded(RuntimeError):
@@ -7141,6 +7143,7 @@ class DataSourceEntitiesProcessor:
                 record_listed=record_listed, graph=graph,
             )
 
+        account_written = result.account_written
         if result.linked_key and await self._listed_since(connector_id, result.linked_key):
             async with self.data_store_provider.transaction() as tx_store:
                 removed = await tx_store.remove_authenticated_as(connector_id)
@@ -7149,7 +7152,7 @@ class DataSourceEntitiesProcessor:
                 else AuthenticatorLink.UNCHANGED
             )
 
-        if result.outcome is not AuthenticatorLink.UNCHANGED:
+        if account_written or result.outcome is not AuthenticatorLink.UNCHANGED:
             # Same drop a finished sync does, for the same reason: this connector's cached
             # per-user record maps were built under the old link, so until they go a search
             # misses the source account's records — or keeps serving them once it is gone.
@@ -7229,7 +7232,8 @@ class DataSourceEntitiesProcessor:
             # where two accounts share the address and the directory links neither. One withdrawn when its address passed on
             # is back when it signs in under another one: no list may ever show it.
             stored = await graph.stored(tx_store, [source_account])
-            if not stored or (stored[0].get("state") == "withdrawn" and stored[0].get("email") != email.strip().lower()):
+            write_account = not stored or (stored[0].get("state") == "withdrawn" and stored[0].get("email") != email.strip().lower())
+            if write_account:
                 await graph.upsert(tx_store, [AppUser(
                     app_name=app_name, connector_id=connector_id, source_user_id=source_user_id,
                     email=email, full_name=email, org_id=self.org_id,
@@ -7242,9 +7246,10 @@ class DataSourceEntitiesProcessor:
                 authenticator_key, source_account, connector_id, self.org_id, target_collection=ACCOUNTS,
             )
             if already:
-                return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED, linked_key=authenticator_key)
+                return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED, linked_key=authenticator_key, account_written=write_account)
             self.logger.info(f"Connector {connector_id}: user {authenticated_by} authenticated as source account {source_account}")
-            return AuthenticatorLinkResult(AuthenticatorLink.LINKED, authenticated_by, email, linked_key=authenticator_key)
+            return AuthenticatorLinkResult(
+                AuthenticatorLink.LINKED, authenticated_by, email, linked_key=authenticator_key, account_written=write_account)
 
         authenticator_email = (authenticator.get("email") or "").strip().lower()
         if email and authenticator_email == email.strip().lower():

@@ -86,7 +86,7 @@ async def test_an_account_write_that_fails_leaves_no_account_known() -> None:
 
 
 def _hand_over_store(*docs: dict) -> MagicMock:
-    return MagicMock(get_nodes_by_field_in=AsyncMock(return_value=list(docs)), batch_upsert_nodes=AsyncMock(), set_directory_link=AsyncMock(),
+    return MagicMock(get_nodes_by_field_in=AsyncMock(return_value=list(docs)), set_source_account_state_if=AsyncMock(), set_directory_link=AsyncMock(),
                      get_users_by_emails=AsyncMock(return_value={"a@x.io": SimpleNamespace(id="u-1")}))
 
 
@@ -100,16 +100,17 @@ async def test_an_address_that_moves_ends_the_link_of_the_account_that_lost_it_a
     tx = _hand_over_store(_stored("old", "listed"), _stored("left-long-ago", "listed"), _stored("back", "withdrawn"), foreign)
     await graph.hand_over(tx, "a@x.io", {"back"}, revive=True)
     assert tx.get_nodes_by_field_in.await_args_list[0].args == ("sourceAccounts", "email", ["a@x.io"])
-    [docs, _] = tx.batch_upsert_nodes.await_args.args
-    assert {d["id"]: d["state"] for d in docs} == {
-        account_node_id("org1", "c1", "old"): "withdrawn", account_node_id("org1", "c1", "left-long-ago"): "withdrawn",
-        account_node_id("org1", "c1", "back"): "unlisted",
+    # each only while the account still has the address, and the one that is back only while it is withdrawn
+    assert {c.args[0]: c.args[1:] for c in tx.set_source_account_state_if.await_args_list} == {
+        account_node_id("org1", "c1", "old"): ("withdrawn", {"email": "a@x.io"}),
+        account_node_id("org1", "c1", "left-long-ago"): ("withdrawn", {"email": "a@x.io"}),
+        account_node_id("org1", "c1", "back"): ("unlisted", {"email": "a@x.io", "state": "withdrawn"}),
     }
     tx.set_directory_link.assert_awaited_once_with("u-1", "c1", "a@x.io", "org1")
 
     tx = _hand_over_store(_stored("old", "withdrawn"), _stored("back", "listed"))
     await graph.hand_over(tx, "a@x.io", {"back"}, revive=True)
-    tx.batch_upsert_nodes.assert_not_awaited()      # told again: the states are there, and a link a failed try left goes
+    tx.set_source_account_state_if.assert_not_awaited()      # told again: the states are there, and a link a failed try left goes
     tx.set_directory_link.assert_awaited_once_with("u-1", "c1", "a@x.io", "org1")
 
 
@@ -118,8 +119,7 @@ async def test_a_listing_leaves_a_withdrawn_account_withdrawn() -> None:
     graph = SourceAccountGraph("c1", "org1", MagicMock())
     tx = _hand_over_store(_stored("old", "listed"), _stored("gone-since", "withdrawn"))
     await graph.hand_over(tx, "a@x.io", {"gone-since"}, revive=False)
-    [docs, _] = tx.batch_upsert_nodes.await_args.args
-    assert [(d["id"], d["state"]) for d in docs] == [(account_node_id("org1", "c1", "old"), "withdrawn")]
+    assert [c.args[:2] for c in tx.set_source_account_state_if.await_args_list] == [(account_node_id("org1", "c1", "old"), "withdrawn")]
 
 
 async def test_the_search_caches_go_after_the_link_ended() -> None:

@@ -697,6 +697,13 @@ class GraphTransactionStore(TransactionStore):
             record_id, CollectionNames.RECORDS.value, {}, {"orgId": org_id}, transaction=self.txn,
         )
 
+    async def set_source_account_state_if(self, account_key: str, state: str, expected: dict) -> bool:
+        """Write a source account's ``state``, only while the stored account still holds ``expected``."""
+        return await self.graph_provider.update_node_fields_if_match(
+            account_key, CollectionNames.SOURCE_ACCOUNTS.value,
+            {"state": state, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}, expected, transaction=self.txn,
+        )
+
     async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool | None:
         return await self.graph_provider.batch_update_nodes(nodes, collection, transaction=self.txn)
 
@@ -2622,6 +2629,8 @@ _HARMLESS_WRITERS = frozenset({
     "name_default_knowledge_base",
     # a write that only locks the app document: empty, or of the values it was just compared with
     "lock_app_if_unchanged",
+    # whether a source account is still at the source: who reads through it, never a place or an access rule
+    "set_source_account_state_if",
     # writes the app document, and adds its connector to `structural_connectors` itself (it is not a provider method, so
     # `_CONNECTOR_WRITERS` cannot list it)
     "set_app_access_limit",

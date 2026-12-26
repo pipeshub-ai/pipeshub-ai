@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes
 from app.connectors.core.base.connector.source_user_listing import Presence
@@ -18,6 +19,7 @@ from app.connectors.core.base.data_processor.source_accounts import (
     account_node_id,
     graph_mode_key,
 )
+from app.connectors.core.base.data_store.graph_data_store import GraphTransactionStore
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.run_context import (
     reset_run_sync_id,
@@ -255,6 +257,34 @@ async def an_account_withdrawn_before_its_listing_was_judged_stays_withdrawn(spa
             assert await space.reads("holder") == set()
         await space.listing((OWNER, "owner"), (SECOND, "holder"), full=True)
         assert await space.linked_accounts("holder") == ({SECOND} if on else set()), "a list that shows it again links it again"
+
+
+async def an_account_that_moves_while_its_address_passes_on_keeps_its_own(space: Space) -> None:
+    """LEFT gets its new address in another process, after the hand-over of the old one read it there and before it wrote."""
+    processor, read, moved = space.data_entities_processor, GraphTransactionStore.get_nodes_by_field_in, []
+
+    async def then_it_moves(store: GraphTransactionStore, *args: object, **kwargs: object) -> list[dict]:
+        found = await read(store, *args, **kwargs)
+        if not moved:
+            moved.append(found)
+            graph = await processor._account_graph(space.connector_id)
+            async with processor.data_store_provider.transaction() as other:
+                listed = [AppUser(app_name=Connectors.ZOOM, connector_id=space.connector_id, source_user_id=LEFT,
+                                  email=space.emails["moved"], full_name=LEFT, is_active=True)]
+                await other.batch_upsert_app_users(listed, processor.org_id)      # both, as a listing writes them
+                await graph.upsert(other, listed)
+        return found
+
+    with space.bind():
+        await space.setting(on=True)
+        await space.write()
+        with patch.object(GraphTransactionStore, "get_nodes_by_field_in", then_it_moves):
+            await processor.source_accounts(space.connector_id).on_hand_over(space.emails["holder"], set(), revive=True)
+        assert [a["sourceUserId"] for a in moved[0]] == [LEFT], "it had the old address when that was read"
+        assert await space.linked_accounts("moved") == {LEFT}
+        assert await space.reads("moved") == ALL_OF_IT
+        assert await space.linked_accounts("holder") == set()
+        assert await space.reads("holder") == set()
 
 
 async def the_signer_of_an_account_reads_it_under_its_new_address(space: Space) -> None:

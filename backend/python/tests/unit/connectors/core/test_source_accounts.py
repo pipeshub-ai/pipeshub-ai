@@ -2100,6 +2100,31 @@ async def test_a_full_sync_that_starts_while_the_change_is_saved_does_not_serve_
 
 
 @pytest.mark.asyncio
+async def test_a_request_that_fails_after_the_save_is_made_by_the_next_listing(
+    world: tuple[_Directory, SourceAccounts, _Config],
+) -> None:
+    """A full sync that started in between cleared the first request, and the change, saved by then, is no news again."""
+    directory, accounts, config = world
+    owe = directory.processor.owe_full_sync
+    assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])
+    owe.side_effect = [None, RuntimeError("store down")]
+    with pytest.raises(RuntimeError, match="store down"):
+        await accounts.before_grants([("guest@else.com", "ext-old", 1_000)])
+    assert _saved(config)["retired"] == {"guest@else.com": ["ext-old"]}
+    owe.side_effect = None
+    owe.reset_mock()
+
+    # another process, and what other changes save in between leaves the request open
+    accounts = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    await accounts._update_marker(changed=True, deleted_checked=None, fresh=())
+    await _admit(directory, accounts, [_user("ana@x.com", "listed")])
+    owe.assert_awaited_with(CONNECTOR)
+    owe.reset_mock()
+    await _admit(directory, accounts, [_user("ben@x.com", "listed-too")])
+    owe.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_nothing_is_saved_when_the_full_sync_could_not_be_asked_for(world) -> None:
     directory, accounts, config = world
     assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])

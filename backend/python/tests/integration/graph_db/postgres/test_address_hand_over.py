@@ -77,6 +77,10 @@ async def test_an_account_that_left_long_ago_is_not_linked_again(spaces: list[sc
     await scenario.an_account_that_left_long_ago_is_not_linked_again(spaces[0], on=on, then=then)
 
 
+async def test_an_account_that_moves_while_its_address_passes_on_keeps_its_own(spaces: list[scenario.Space]) -> None:
+    await scenario.an_account_that_moves_while_its_address_passes_on_keeps_its_own(spaces[0])
+
+
 async def test_the_signer_of_an_account_reads_it_under_its_new_address(spaces: list[scenario.Space]) -> None:
     await scenario.the_signer_of_an_account_reads_it_under_its_new_address(spaces[0])
 

@@ -271,9 +271,9 @@ class SourceAccounts:
     it lists.
 
     The value at the base key (the marker) says whether the stored links were noted once (``seeded``), whether the
-    source's deleted accounts were read (``deletedChecked``, absent for a connector that reads none) and a
-    ``version`` that every change replaces, so a loaded copy older than STATE_MAX_AGE_SECONDS is read again only when
-    something changed."""
+    source's deleted accounts were read (``deletedChecked``, absent for a connector that reads none), whether a saved
+    change still has to ask for its full sync (``owesFullSync``) and a ``version`` that every change replaces, so a loaded
+    copy older than STATE_MAX_AGE_SECONDS is read again only when something changed."""
 
     def __init__(
         self, processor: "DataSourceEntitiesProcessor", connector_id: str, config_service: "ConfigurationService",
@@ -454,20 +454,21 @@ class SourceAccounts:
 
     async def _update_marker(
         self, *, changed: bool, deleted_checked: bool | None, fresh: Iterable[int], saving: bool = False,
-        seeded: bool = True, open_touched: Iterable[int] = (),
+        seeded: bool = True, open_touched: Iterable[int] = (), owed: bool = False,
     ) -> None:
         """Merge this run into the marker by compare-and-set against what is stored now, not what the run read at its
         start: another replica may have written a newer version meanwhile, and writing an older one back would stop
         other processes from reloading. A change writes a new version; otherwise the stored one stands. The flags
         only ever turn on. ``saving`` flags the marker before a run saves its buckets: if the save after them fails,
-        the next run still writes a new version, though the buckets then already hold what it would save."""
+        the next run still writes a new version, though the buckets then already hold what it would save. ``owed``: with
+        ``saving``, the change needs a full sync; without it, that one was asked for. Until then the next listing asks."""
         key = source_accounts_key(self.connector_id)
         for _ in range(_SAVE_ATTEMPTS):
             raw = await self.config_service.get_config(key, use_cache=False, raise_on_error=True)
             stored = _mapping(raw or {}, self.connector_id)
             # A token, not a counter: two processes bumping one counter would write one number for different changes.
             if saving:
-                noted = {**stored, "version": uuid.uuid4().hex, "saving": True}
+                noted = {**stored, "version": uuid.uuid4().hex, "saving": True, **({"owesFullSync": True} if owed else {})}
             else:
                 # shortcut: another run's final save clears a flag set by a run still saving; that run's own final save
                 # then publishes, so only both failing at once is missed. Key the flag by run if that shows up.
@@ -482,6 +483,10 @@ class SourceAccounts:
                 held = (set(stored.get("openBuckets") or ()) - touched) | {b for b in touched if self._open.get(b)}
                 if held:
                     noted["openBuckets"] = sorted(held)
+                if owed:
+                    noted.pop("owesFullSync", None)
+                elif stored.get("owesFullSync"):
+                    noted["owesFullSync"] = True
             if noted == stored or await self.config_service.compare_and_set_config(key, raw, noted):
                 self._take_marker(noted, fresh)
                 return
@@ -784,7 +789,9 @@ class SourceAccounts:
                     grant_fence().unsettled.add(self)
         # Asserted pairs from a source that dates them: (account, address) -> when it was shown with it.
         shown: dict[tuple[str, str], Span] = {}
-        owed = False      # whether data already read has to be read again for its grants to be written
+        # Whether data already read has to be read again for its grants to be written; also when an earlier change was saved
+        # and then could not ask for it.
+        owed = marker.get("owesFullSync") is True
         if asserted:
             pairs: list[tuple[str | None, str]] = list(dict.fromkeys(listed))
             for u in users:
@@ -852,17 +859,17 @@ class SourceAccounts:
         if owed:
             await self.processor.owe_full_sync(self.connector_id)
         if changed:
-            await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True)
+            await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True, owed=owed)
         await self._save(changed, deleted)
+        if owed:
+            # Again, after the save: a full sync that started since the first request cleared it, and may have read before
+            # the change was saved. At worst one more full sync than needed. When this fails, the marker still says so.
+            await self.processor.owe_full_sync(self.connector_id)
         await self._update_marker(
             changed=bool(changed),
             deleted_checked=None if self.deleted_users is None else read_deleted is not None,
-            fresh=touched, open_touched=touched,
+            fresh=touched, open_touched=touched, owed=owed,
         )
-        if owed:
-            # Again, after the save: a full sync that started since the first request cleared it, and may have read before
-            # the change was saved. At worst one more full sync than needed.
-            await self.processor.owe_full_sync(self.connector_id)
         return True
 
     def _seen_of(self, email: str) -> dict[str, Span]:
@@ -1301,14 +1308,15 @@ class SourceAccountGraph:
         """``address`` belongs to the accounts ``live`` from now on (none: to nobody). Every other account stored with it links
         nobody any more (``withdrawn``), also one that left the source long ago and was never withdrawn: once the others are
         gone it would be the only one with the address. One of ``live`` that was withdrawn links again only with ``revive``; else
-        it stays as stored, and a listing that shows it sets its state. An account with another address by now keeps that."""
+        it stays as stored, and a listing that shows it sets its state. An account that has another address by now, also one
+        that got it after it was read here, keeps its state."""
         holders = {self.node_id(sid) for sid in live}
         here = {node: a.get("state") for a in await tx_store.get_nodes_by_field_in(ACCOUNTS, "email", [address], raise_on_error=True)
                 if (node := a.get("_key") or a.get("id")) == self.node_id(a.get("sourceUserId"))}
-        now = get_epoch_timestamp_in_ms()
-        docs = [{"id": node, "state": "unlisted" if node in holders else "withdrawn", "updatedAtTimestamp": now}
-                for node, state in here.items() if (node in holders) == (state == "withdrawn") and (revive or node not in holders)]
-        if docs:
-            await tx_store.batch_upsert_nodes(docs, ACCOUNTS)
+        for node, state in sorted(here.items()):
+            if node not in holders and state != "withdrawn":
+                await tx_store.set_source_account_state_if(node, "withdrawn", {"email": address})
+            elif node in holders and state == "withdrawn" and revive:
+                await tx_store.set_source_account_state_if(node, "unlisted", {"email": address, "state": "withdrawn"})
         if here:    # also when the states were written already: a try that failed in between may have left the link
             await self.relink(tx_store, [address])
