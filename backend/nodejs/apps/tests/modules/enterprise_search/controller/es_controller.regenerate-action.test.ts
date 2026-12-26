@@ -38,6 +38,7 @@ const compared = (
   chat: ReturnType<InMemoryChatStore['addSession']>,
   question: ReturnType<InMemoryChatStore['addMessage']>,
   answer: Row,
+  running = false,
 ): void => {
   const branch = store.addSession({
     orgId: ORG,
@@ -48,6 +49,7 @@ const compared = (
     compareOf: chat._id,
     compareFromMessageId: question._id,
     metadata: { compareFromSeq: question.seq },
+    ...(running && { status: 'Inprogress' }),
   } as never)
   for (const row of store.messagesOf(chat._id)) {
     if ((row.seq as number) < question.seq) store.addMessage(branch, { messageType: row.messageType, content: row.content } as never)
@@ -57,7 +59,7 @@ const compared = (
 }
 
 /** The last answer asked again by today's loop; `card`: the turn went through a question card, answered; `other`: what another model answered to the question of turn `of` (default the last). */
-const flow = (options: { bot: Row; card?: Row; body?: Row; bound?: boolean; other?: Row; of?: 'earlier' }): Flow => ({
+const flow = (options: { bot: Row; card?: Row; body?: Row; bound?: boolean; other?: Row; of?: 'earlier'; running?: boolean }): Flow => ({
   name: 'regenerateAnswers (an answer a run wrote)',
   handler: (c) =>
     behindGuard(
@@ -73,7 +75,7 @@ const flow = (options: { bot: Row; card?: Row; body?: Row; bound?: boolean; othe
       store.addMessage(session, { messageType: 'bot_response', content: 'Hi.' } as never)
     }
     const question = store.addMessage(session, { messageType: 'user_query', content: 'Create the issue' })
-    if (options.other && options.of === undefined) compared(store, session, question, options.other)
+    if (options.other && options.of === undefined) compared(store, session, question, options.other, options.running)
     if (options.card) {
       store.addMessage(session, {
         messageType: 'bot_response',
@@ -161,6 +163,8 @@ describe('es_controller: an answer a run wrote, generated again', () => {
     await refused({ bot: {}, card: {}, other: { runId: ACTED } }, ACTION)
     sinon.restore()
     await refused({ bot: {}, other: { runId: ERASED } }, UNKNOWN)
+    sinon.restore()
+    await refused({ bot: {}, other: { runId: READ }, running: true }, /still being answered/)
     sinon.restore()
     await askedAgain({ bot: {}, other: { runId: READ } })
     sinon.restore()

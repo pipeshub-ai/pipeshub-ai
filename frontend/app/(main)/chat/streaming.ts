@@ -2519,9 +2519,10 @@ export async function streamRegenerateForSlot(
   const settling = settleBeforeSend(slotId);
   if (settling) {
     if (await settling) {
-      // Asked for twice meanwhile: the first one is already being answered.
-      if (useChatStore.getState().slots[slotId]?.isStreaming) return;
-      return streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, edit, answers);
+      // Asked for twice meanwhile: the first one is already being answered, and an edit goes back to its box.
+      if (!useChatStore.getState().slots[slotId]?.isStreaming) {
+        return streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, edit, answers);
+      }
     }
     if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
     return;

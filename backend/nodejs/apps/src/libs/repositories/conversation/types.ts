@@ -1319,11 +1319,11 @@ export interface ConversationRepository {
     projectIds: string[],
     scope?: ListScope,
   ): Promise<Map<string, number>>;
-  /** Compare models: the hidden branches of a chat that its owner started, oldest first. */
+  /** Compare models: the hidden branches of a chat that `userId` started, or anyone when not given, oldest first. */
   listBranches(
     orgId: string,
     parentId: string,
-    userId: string,
+    userId: string | undefined,
     tx?: Tx,
   ): Promise<ChatSessionDto[]>;
   /** Compare models: every branch the user started, in any chat, last touched before `beforeMs`. */

@@ -289,6 +289,12 @@ it("another model's answer to the same question counts as the answer itself does
   expect(await verdict(over(run()), { compared: [{ runId: RUN }] })).to.equal('again');
 });
 
+it('nothing is generated again while another model still answers the same question', async () => {
+  const error = await verdict(over(run()), { runId: RUN, comparing: true });
+  expect(error).to.be.instanceOf(ConflictError);
+  expect((error as Error).message).to.match(/still being answered/);
+});
+
 describe('the saved step of an action says so', () => {
   const part = (journal: ActivityJournal): Record<string, unknown> => {
     const found = buildParts(foldTimeline(journal.events, RUN)).find((saved) => saved['type'] === 'tool_call');

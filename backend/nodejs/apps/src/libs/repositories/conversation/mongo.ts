@@ -1518,14 +1518,14 @@ export class MongoConversationRepository implements ConversationRepository {
   async listBranches(
     orgId: string,
     parentId: string,
-    userId: string,
+    userId: string | undefined,
     tx?: Tx,
   ): Promise<ChatSessionDto[]> {
     const rows = await ChatSession.find(
       {
         compareOf: oid(parentId),
         orgId: oid(orgId),
-        userId: oid(userId),
+        ...(userId !== undefined && { userId: oid(userId) }),
         isDeleted: false,
       },
       null,

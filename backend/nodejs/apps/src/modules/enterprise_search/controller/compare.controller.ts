@@ -25,7 +25,13 @@ import {
   type ArtifactCopier,
 } from '../utils/fork-artifacts';
 import { MAX_COMPARE_MODELS } from '../utils/chat-compare-feature';
-import { answersFrom, fromSeqOf } from '../utils/compared-answers';
+import {
+  answersFrom,
+  comparedQuestionOf,
+  comparesTurnOf,
+  fromSeqOf,
+  isLive,
+} from '../utils/compared-answers';
 import { isTemporarySession } from '../utils/temporary-chat';
 import { envFlag } from '../../../libs/utils/env-flags';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
@@ -64,12 +70,6 @@ export interface CompareArtifacts {
     req: AuthenticatedUserRequest,
   ) => Promise<void>;
 }
-
-/** Same window reserveRun uses to tell a live run from a dead one. */
-const ACTIVE_RUN_WINDOW_MS = 10 * 60 * 1000;
-const isLive = (b: ChatSessionDto): boolean =>
-  b.status === CONVERSATION_STATUS.INPROGRESS &&
-  (b.lastActivityAt ?? 0) > Date.now() - ACTIVE_RUN_WINDOW_MS;
 
 /** Every message body from `skip` on, up to `end` (exclusive) when given. */
 const contentsOf = async (
@@ -411,14 +411,14 @@ export const createCompareBranchHandler =
       await refuseActedFrom(parent, before, runJournal);
       const stale: string[] = [];
       for (const tried of await branchesOf(parent, actor)) {
-        if (tried.compareFromMessageId === question._id)
+        if (await comparesTurnOf(parent, tried, question.seq))
           await refuseActedFrom(tried, before, runJournal);
         if (await holdLeftover(parent, tried, actor, reservations, runJournal))
           stale.push(tried._id);
       }
       // One that acted while it was being held is refused as well.
       for (const tried of await branchesOf(parent, actor)) {
-        if (tried.compareFromMessageId === question._id)
+        if (await comparesTurnOf(parent, tried, question.seq))
           await refuseActedFrom(tried, before, runJournal);
       }
 
@@ -485,10 +485,12 @@ export const listCompareBranches =
         actorOf(req).userId,
       );
       res.status(200).json({
-        branches: branches.map((b) => ({
-          branchConversationId: b._id,
-          userMessageId: b.compareFromMessageId,
-        })),
+        branches: await Promise.all(
+          branches.map(async (b) => ({
+            branchConversationId: b._id,
+            userMessageId: await comparedQuestionOf(parent, b),
+          })),
+        ),
       });
     } catch (error) {
       next(error);

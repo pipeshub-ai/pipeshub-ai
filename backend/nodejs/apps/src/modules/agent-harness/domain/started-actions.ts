@@ -22,6 +22,8 @@ export interface StoredAnswer {
   askedBy?: string;
   /** What the other models of a comparison answered to the same question (`comparedAnswers`). */
   compared?: StoredAnswer[];
+  /** One of those models is still answering. */
+  comparing?: boolean;
   /** A failed try to generate it again, which left it as it was, carried out an action (`withFailedTries`). */
   actedSince?: boolean;
   /**

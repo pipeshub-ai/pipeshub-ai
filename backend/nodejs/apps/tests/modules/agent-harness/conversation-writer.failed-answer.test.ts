@@ -79,10 +79,10 @@ describe('Try again on a failed answer, as the PostgreSQL conversation writer ta
     expect(await writer.findAnswer(ref, id(3), TX), 'a question').to.equal(null);
   });
 
-  it("the answer comes with what other models answered to its question, of the owner's branches in this organisation", async () => {
-    chat([question(1, 'Hi'), row(2, 'bot_response', 'Hello.'), question(3, 'Create it'), row(4, 'bot_response', 'Created.')]);
+  it("the answer comes with what other models answered to its question, of this organisation's branches", async () => {
+    const rowsHeld = chat([question(1, 'Hi'), row(2, 'bot_response', 'Hello.'), question(3, 'Create it'), row(4, 'bot_response', 'Created.')]);
     const held = getConversationRepository();
-    const OWNER = 'c'.repeat(24);
+    let status = 'Complete';
     const branches: Record<string, { from: number; rows: Row[] }> = {
       // Each begins with a copy of what came before its question.
       same: { from: 3, rows: [question(11, 'Hi'), row(12, 'bot_response', 'Hello.'), question(13, 'Create it'), { ...row(14, 'bot_response', 'Me too.'), runId: 'run-b' } as Row] },
@@ -90,10 +90,10 @@ describe('Try again on a failed answer, as the PostgreSQL conversation writer ta
     };
     setConversationRepository({
       ...held,
-      findLive: async (scope: { kind: string }) => (scope.kind === 'chat' ? { _id: SESSION, orgId: ORG, userId: OWNER } : null),
+      findLive: async (scope: { kind: string }) => (scope.kind === 'chat' ? { _id: SESSION, orgId: ORG } : null),
       listBranches: async (...asked: unknown[]) => {
-        expect(asked).to.deep.equal([ORG, SESSION, OWNER, TX]);
-        return Object.entries(branches).map(([_id, { from }]) => ({ _id, orgId: ORG, metadata: { compareFromSeq: from } }));
+        expect(asked).to.deep.equal([ORG, SESSION, undefined, TX]);
+        return Object.entries(branches).map(([_id, { from }]) => ({ _id, orgId: ORG, metadata: { compareFromSeq: from }, status, lastActivityAt: Date.now() }));
       },
       countMessages: async (_id: string, _org: string, q: { maxSeq: number }) => q.maxSeq,
       listMessages: async (
@@ -110,6 +110,17 @@ describe('Try again on a failed answer, as the PostgreSQL conversation writer ta
     } as unknown as ConversationRepository);
     const answer = await writer.findAnswer(ref, id(4), TX);
     expect(answer?.compared?.map(({ runId }) => runId)).to.deep.equal(['run-b']);
+    expect(answer).to.not.have.property('comparing');
+    status = 'Inprogress';
+    expect(await writer.findAnswer(ref, id(4), TX), 'one that is still answering').to.include({ comparing: true });
+    status = 'Complete';
+
+    // Generated again, the question stands in a new row further down; its comparison still counts, until the next question.
+    await writer.retractLastAnswer(ref, id(4), TX);
+    rowsHeld.push(question(5, 'Create it'), row(6, 'bot_response', 'Created again.'));
+    expect((await writer.findAnswer(ref, id(6), TX))?.compared?.map(({ runId }) => runId)).to.deep.equal(['run-b']);
+    rowsHeld.push(question(7, 'Thanks'), row(8, 'bot_response', 'Welcome.'));
+    expect(await writer.findAnswer(ref, id(8), TX)).to.not.have.property('compared');
   });
 
   it('the newest answer being a failure, its turn is taken back and its question is asked again', async () => {

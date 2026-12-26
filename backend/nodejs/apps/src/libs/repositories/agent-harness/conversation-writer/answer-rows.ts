@@ -56,11 +56,9 @@ export const withAsker = async (
   const chat =
     (await repo.findLive({ kind: 'chat' }, ref.sessionId, ref.orgId, tx)) ??
     (await repo.findLive({ kind: 'agent' }, ref.sessionId, ref.orgId, tx));
-  const compared =
-    chat === null ? [] : await comparedAnswers(chat, answer.seq, tx);
   return {
     ...withFailedTries(answer, chat?.conversationErrors),
     ...(askedBy !== undefined ? { askedBy } : {}),
-    ...(compared.length > 0 ? { compared } : {}),
+    ...(chat !== null && (await comparedAnswers(chat, answer.seq, tx))),
   };
 };

@@ -3048,9 +3048,13 @@ async function regenerateAnswersInternal(
         tx,
       );
     await refuseIfActed(lastBot);
-    // Nor when another model's answer to the same question acted.
-    for (const answer of await comparedAnswers(row, lastBot.seq, tx))
-      await refuseRepeatedAction(deps.runJournal?.(), row.orgId, answer, tx);
+    // Nor when another model's answer to the same question acted, or may yet.
+    await refuseRepeatedAction(
+      deps.runJournal?.(),
+      row.orgId,
+      await comparedAnswers(row, lastBot.seq, tx),
+      tx,
+    );
 
     const [userQuery] = await rowsOf(
       { messageTypes: ['user_query'], maxSeq: lastBot.seq - 1 },

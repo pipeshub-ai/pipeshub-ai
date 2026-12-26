@@ -337,14 +337,22 @@ describe('compare.controller', () => {
     const ACTED = [{ type: 'tool_call', toolName: 'create_issue', approved: true }];
     const WORDS =
       'This reply ran an action. Regenerating it could run that action again, so ask again instead.';
+    const EARLIER = 'ffffffffffffffffffffffff';
+    /** What the chat was asked: an earlier question, then the compared one. */
+    let QUESTIONS = [
+      { _id: EARLIER, seq: 1, content: 'Hi' },
+      { _id: MSG, seq: 3, content: 'Create it' },
+    ];
     /** The rows of each chat from the compared question on, which come after the 2 before it. */
     const rowsAre = (rows: Record<string, unknown[]>): void => {
       (fork.messagesUpTo as sinon.SinonStub).callsFake(async function* () {
         yield [{}, {}];
       });
       (repo.listMessages as sinon.SinonStub).callsFake(
-        async (id: string, q: { orgId: string; skip: number }) => {
+        async (id: string, q: { orgId: string; skip: number; messageTypes?: string[]; afterSeq: number; maxSeq?: number }) => {
           expect(q.orgId).to.equal(ORG);
+          if (q.messageTypes)
+            return QUESTIONS.filter(({ seq }) => seq > q.afterSeq && seq <= (q.maxSeq ?? Infinity)).map((dto) => ({ dto }));
           return (q.skip === 2 ? (rows[id] ?? []) : []).map((dto) => ({ dto }));
         },
       );
@@ -370,10 +378,27 @@ describe('compare.controller', () => {
       expect((repo.discardBranches as sinon.SinonStub).called).to.equal(false);
 
       // Two reads before the branch is made, then the new branch itself.
-      const other = branch({ compareFromMessageId: 'ffffffffffffffffffffffff' });
+      const other = branch({ compareFromMessageId: EARLIER, metadata: { compareFromSeq: 1 } } as never);
       repo.listBranches = sinon.stub().resolves([branch()]);
       repo.listBranches.onCall(0).resolves([other]).onCall(1).resolves([other]);
       expect((await compare()).status).to.equal(200);
+    });
+
+    it('still counts, and is still listed, after its question was written again further down', async () => {
+      const before = QUESTIONS;
+      QUESTIONS = [before[0]!, { _id: '555555555555555555555555', seq: 5, content: 'Create it' }];
+      try {
+        (repo.findMessage as sinon.SinonStub).resolves({ _id: '555555555555555555555555', messageType: 'user_query', seq: 5 });
+        rowsAre({ [BRANCH]: [answer({ parts: ACTED })] });
+        (repo.listBranches as sinon.SinonStub).resolves([branch()]);
+        expect((await compare()).error).to.include({ statusCode: 400, message: WORDS });
+        const listed = await call(listCompareBranches(), { conversationId: PARENT });
+        expect(listed.body).to.deep.equal({
+          branches: [{ branchConversationId: BRANCH, userMessageId: '555555555555555555555555' }],
+        });
+      } finally {
+        QUESTIONS = before;
+      }
     });
 
     it('is removed only for another that acted too, whichever side it is on', async () => {

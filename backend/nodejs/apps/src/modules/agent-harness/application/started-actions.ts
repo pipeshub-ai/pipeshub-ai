@@ -144,6 +144,11 @@ export async function refuseRepeatedAction<Tx>(
   }
   for (const other of answer.compared ?? [])
     await refuseRepeatedAction(journal, orgId, other, tx);
+  if (answer.comparing === true) {
+    throw new ConflictError(
+      'The other answer is still being answered. Wait for it to finish, or stop it, then try again.',
+    );
+  }
 }
 
 /**

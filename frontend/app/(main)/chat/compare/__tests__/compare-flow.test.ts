@@ -659,6 +659,20 @@ describe('leaving the comparison', () => {
     expect(api.count('POST /api/v1/conversations/conv-1/cancel')).toBe(0);
   });
 
+  it('an edit sent twice while the choice is on its way is asked once, and the second one goes back to the box', async () => {
+    enableCompare();
+    await runToCompletion();
+    events.length = 0;
+    const answering = gated(finish('conv-1', 'Again', MODEL_A));
+    streams[REGENERATE] = answering.handler;
+    const first = again({ query: 'First words' });
+    await again({ query: 'Second words' });
+    expect(slotOf(primarySlotId).composerRestore).toBe('Second words');
+    answering.release();
+    await first;
+    expect(events).toEqual(['choose primary', `stream ${REGENERATE}`]);
+  });
+
   it.each([
     ['Regenerate', undefined],
     ['Edit', { query: 'And Q4?' }],
