@@ -16,6 +16,7 @@ from collections import deque
 from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple, cast
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -61,11 +62,17 @@ from app.agents.actions.knowledge_graph.views import (
 )
 from app.api.connection_limit import (
     connection_apps,
+    connector_outside_connection,
+    connector_page_inside_connection,
+    connectors_inside_connection,
     hide_record_parents_outside_connection,
     hide_source_paths,
     ids_outside_connection,
+    keep_connector_inside_connection,
     keep_path_inside_connection,
     named_inside_connection,
+    refuse_any_connection_limit,
+    refuse_new_source_with_connection_limit,
     refuse_outside_connection,
     root_lists_what_the_limit_names,
 )
@@ -4034,7 +4041,7 @@ async def reindex_single_record(
             detail=action_failed("start reindexing this file")
         ) from e
 
-@router.get("/api/v1/stats", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
+@router.get("/api/v1/stats", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ)), Depends(keep_connector_inside_connection)])
 async def get_connector_stats_endpoint(
     request: Request,
     connector_id: str,
@@ -4060,7 +4067,7 @@ async def get_connector_stats_endpoint(
         logger.error(f"Error getting connector stats: {str(e)}")
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("load connector activity")) from e
 
-@router.get("/api/v1/progress", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
+@router.get("/api/v1/progress", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ)), Depends(keep_connector_inside_connection)])
 async def get_connector_progress_endpoint(
     request: Request,
     connector_id: str,
@@ -4314,6 +4321,7 @@ async def _accept_vector_store_job(
     dependencies=[
         Depends(_require_vector_store_rebuild_enabled),
         Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)),
+        Depends(refuse_any_connection_limit),
     ],
 )
 @inject
@@ -4340,6 +4348,7 @@ async def cleanup_vector_store(
     dependencies=[
         Depends(_require_vector_store_rebuild_enabled),
         Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)),
+        Depends(refuse_any_connection_limit),
     ],
 )
 @inject
@@ -4360,7 +4369,7 @@ async def reindex_vector_store(
         ) from e
 
 
-@router.post("/api/v1/connectors/{connector_id}/reindex", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC, OAuthScopes.KB_WRITE)), Depends(require_connector_not_locked)])
+@router.post("/api/v1/connectors/{connector_id}/reindex", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC, OAuthScopes.KB_WRITE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 @inject
 async def reindex_connector(
     connector_id: str,
@@ -5182,18 +5191,17 @@ async def get_connector_instances(
                 detail=f"Invalid scope. Must be one of: {', '.join(sorted(allowed_connector_list_scopes))}"
             )
 
-        result = await connector_registry.get_all_connector_instances(
+        result = await connector_page_inside_connection(request, partial(
+            connector_registry.get_all_connector_instances,
             user_id=user_id,
             org_id=org_id,
             is_admin=is_admin,
             scope=scope,
-            page=page,
-            limit=limit,
             search=search,
             is_authenticated=is_authenticated,
             is_active=is_active,
             connector_type=connector_type,
-        )
+        ), page=page, limit=limit)
 
         return {
             "success": True,
@@ -5241,7 +5249,7 @@ async def get_active_connector_instances(request: Request) -> dict[str, Any]:
         )
         return {
             "success": True,
-            "connectors": connectors
+            "connectors": connectors_inside_connection(request, connectors)
         }
     except HTTPException as e:
         raise e
@@ -5283,7 +5291,7 @@ async def get_inactive_connector_instances(request: Request) -> dict[str, Any]:
         )
         return {
             "success": True,
-            "connectors": connectors
+            "connectors": connectors_inside_connection(request, connectors)
         }
     except HTTPException as e:
         raise e
@@ -5331,15 +5339,14 @@ async def get_configured_connector_instances(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"Invalid scope. Must be one of: {', '.join(sorted(allowed_connector_list_scopes))}"
             )
-        connectors = await connector_registry.get_configured_connector_instances(
+        connectors = await connector_page_inside_connection(request, partial(
+            connector_registry.get_configured_connector_instances,
             user_id=user_id,
             org_id=org_id,
             is_admin=is_admin,
             scope=scope,
-            page=page,
-            limit=limit,
-            search=search
-        )
+            search=search,
+        ), page=page, limit=limit)
 
         return {
             "success": True,
@@ -6217,7 +6224,7 @@ async def _prepare_connector_config(
     return prepared_config
 
 
-@router.post("/api/v1/connectors/", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_CREATE_ALLOWED, _EMPTY_CONFIG_AUTH_OK)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.post("/api/v1/connectors/", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_CREATE_ALLOWED, _EMPTY_CONFIG_AUTH_OK)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(refuse_new_source_with_connection_limit)])
 async def create_connector_instance(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider)
@@ -6558,7 +6565,7 @@ async def create_connector_instance(
     OAuthScopes.CRAWL_READ,
     OAuthScopes.CRAWL_WRITE,
     OAuthScopes.CRAWL_DELETE,
-))])
+)), Depends(keep_connector_inside_connection)])
 async def get_connector_instance(
     connector_id: str,
     request: Request
@@ -6648,7 +6655,7 @@ async def get_connector_instance(
             detail=action_failed("load this connector")
         ) from e
 
-@router.get("/api/v1/connectors/{connector_id}/config", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/api/v1/connectors/{connector_id}/config", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
 async def get_connector_instance_config(
     connector_id: str,
     request: Request
@@ -6775,7 +6782,7 @@ async def get_connector_instance_config(
 
 @router.post(
     "/api/v1/connectors/{connector_id}/sync/stop",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)), Depends(keep_connector_inside_connection)],
 )
 async def stop_connector_sync(
     connector_id: str,
@@ -7018,7 +7025,7 @@ async def stop_connector_sync(
     }
 
 
-@router.put("/api/v1/connectors/{connector_id}/config/auth", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_AUTH_UPDATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
+@router.put("/api/v1/connectors/{connector_id}/config/auth", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_AUTH_UPDATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def update_connector_instance_auth_config(
     connector_id: str,
     request: Request,
@@ -7309,7 +7316,7 @@ async def update_connector_instance_auth_config(
         raise (error if config_saved else saved_app.explain(error)) from e
 
 
-@router.put("/api/v1/connectors/{connector_id}/config/filters-sync", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
+@router.put("/api/v1/connectors/{connector_id}/config/filters-sync", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def update_connector_instance_filters_sync_config(
     connector_id: str,
     request: Request,
@@ -7485,7 +7492,7 @@ async def update_connector_instance_filters_sync_config(
         ) from e
 
 
-@router.put("/api/v1/connectors/{connector_id}/config", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_UPDATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
+@router.put("/api/v1/connectors/{connector_id}/config", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_UPDATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def update_connector_instance_config(
     connector_id: str,
     request: Request,
@@ -7971,7 +7978,7 @@ async def update_connector_instance_config(
             error.retry_safe = False  # type: ignore[attr-defined]
         raise error from e
 
-@router.put("/api/v1/connectors/{connector_id}/name", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
+@router.put("/api/v1/connectors/{connector_id}/name", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def update_connector_instance_name(
     connector_id: str,
     request: Request,
@@ -8580,7 +8587,7 @@ async def _build_oauth_flow_config(
     return oauth_flow_config
 
 
-@router.get("/api/v1/connectors/{connector_id}/oauth/authorize", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.get("/api/v1/connectors/{connector_id}/oauth/authorize", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)])
 async def get_oauth_authorization_url(
     connector_id: str,
     request: Request,
@@ -8862,7 +8869,8 @@ async def handle_oauth_callback(
             is_user_sign_in_state,
         )
 
-        if is_user_sign_in_state(state_data):
+        outside_limit = connector_outside_connection(request, connector_id)
+        if is_user_sign_in_state(state_data) and not outside_limit:
             return await complete_user_sign_in(
                 request, graph_provider, connector_id=connector_id, state=original_state, code=code,
                 base_url=base_url, settings_url=f"{base_url}{settings_base_path}",
@@ -8872,7 +8880,7 @@ async def handle_oauth_callback(
         # 3. Authorization & Configuration Retrieval
         # ============================================================
         # Get connector instance
-        instance = await connector_registry.get_connector_instance(
+        instance = None if outside_limit else await connector_registry.get_connector_instance(
             connector_id=connector_id,
             user_id=user_id,
             org_id=org_id,
@@ -9348,7 +9356,7 @@ async def _get_fallback_filter_options(
     return fallback_options.get(connector_type.upper(), {})
 
 
-@router.get("/api/v1/connectors/{connector_id}/filters", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/api/v1/connectors/{connector_id}/filters", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
 async def get_connector_instance_filters(
     connector_id: str,
     request: Request,
@@ -9452,7 +9460,7 @@ async def get_connector_instance_filters(
 MAX_FILTER_LABEL_IDS = 100
 
 
-@router.get("/api/v1/connectors/{connector_id}/filters/{filter_key}/options", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/api/v1/connectors/{connector_id}/filters/{filter_key}/options", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
 async def get_filter_field_options(
     connector_id: str,
     filter_key: str,
@@ -9713,7 +9721,7 @@ def _find_filter_field_config(
     return None
 
 
-@router.post("/api/v1/connectors/{connector_id}/filters", deprecated=True, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
+@router.post("/api/v1/connectors/{connector_id}/filters", deprecated=True, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def save_connector_instance_filters(
     connector_id: str,
     request: Request,
@@ -10268,7 +10276,7 @@ async def _clear_off_markers_of_a_handed_off_on(
 
 
 # The toggle's permission exactly (scope and role): whoever may turn the connector off decides what that off hides.
-@router.put("/api/v1/connectors/{connector_id}/records-when-off", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)), Depends(require_connector_not_locked)])
+@router.put("/api/v1/connectors/{connector_id}/records-when-off", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def update_connector_records_when_off(
     connector_id: str,
     request: Request,
@@ -10321,7 +10329,7 @@ async def update_connector_records_when_off(
 # Connector Toggle Endpoint
 # ============================================================================
 
-@router.post("/api/v1/connectors/{connector_id}/toggle", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC))])
+@router.post("/api/v1/connectors/{connector_id}/toggle", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)), Depends(keep_connector_inside_connection)])
 async def toggle_connector_instance(
     connector_id: str,
     request: Request,
@@ -10759,7 +10767,7 @@ async def toggle_connector_instance(
         ) from e
 
 
-@router.delete("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE)), Depends(require_connector_not_locked)])
+@router.delete("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def delete_connector_instance(
     connector_id: str,
     request: Request,
@@ -10909,7 +10917,7 @@ async def delete_connector_instance(
         ) from e
 
 
-@router.get("/api/v1/connectors/{connector_id}/deletion", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/api/v1/connectors/{connector_id}/deletion", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
 async def get_connector_deletion_status(
     connector_id: str,
     request: Request,
@@ -11189,6 +11197,7 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
     # The address rule is the scope's: an admin sets up team connectors, a member personal ones.
     scope = ConnectorScope.TEAM.value if is_admin else ConnectorScope.PERSONAL.value
     if connector_id:
+        await keep_connector_inside_connection(connector_id, request)
         instance = await get_validated_connector_instance(connector_id, request)
         if instance.get("type", "").replace(" ", "").lower() != connector_type.replace(" ", "").lower():
             raise HTTPException(
@@ -11274,15 +11283,14 @@ async def get_active_agent_instances(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"Invalid scope. Must be one of: {', '.join(sorted(allowed_connector_list_scopes))}"
             )
-        connectors = await connector_registry.get_active_agent_connector_instances(
+        connectors = await connector_page_inside_connection(request, partial(
+            connector_registry.get_active_agent_connector_instances,
             user_id=user_id,
             org_id=org_id,
             is_admin=is_admin,
             scope=scope,
-            page=page,
-            limit=limit,
-            search=search
-        )
+            search=search,
+        ), page=page, limit=limit)
 
         return {
                 "success": True,
@@ -12674,7 +12682,7 @@ async def _admin_connector_app(request: Request, connector_id: str, graph_provid
     return app
 
 
-@router.get("/api/v1/connectors/{connector_id}/permissions/status", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/api/v1/connectors/{connector_id}/permissions/status", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
 async def get_permission_status(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
 ) -> dict[str, Any]:
@@ -12694,7 +12702,7 @@ class PermissionFilterRequest(BaseModel):
     mode: Literal["inherit", "legacy", "scopes"]
 
 
-@router.patch("/api/v1/connectors/{connector_id}/permissions/filter", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.patch("/api/v1/connectors/{connector_id}/permissions/filter", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)])
 async def set_permission_filter(
     connector_id: str, body: PermissionFilterRequest, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
 ) -> dict[str, Any]:
