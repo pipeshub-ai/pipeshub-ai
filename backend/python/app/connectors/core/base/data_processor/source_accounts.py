@@ -32,7 +32,7 @@ from app.utils.error_class import log_skipped_part
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
     from logging import Logger
 
     from app.config.configuration_service import ConfigurationService
@@ -130,8 +130,18 @@ def _span(value: object) -> Span:
     return list(value) if isinstance(value, list) and len(value) == 2 else [None, None]  # noqa: PLR2004
 
 
+def _follows(span: Span, other: Span) -> bool:
+    """Whether an account shown over ``span`` had the address after the one of ``other``: first shown after the other was
+    last shown. Of another whose start is unknown only its end tells (it was listed, or noted before times were kept):
+    any time after that end will do, whatever was shown before it."""
+    (first, last), (other_first, end) = span, other
+    if end is None:
+        return False
+    return (first is not None and first > end) or (other_first is None and last is not None and last > end)
+
+
 def _shown_after_all_others(units: list[set[str]], spans: dict[str, Span]) -> set[str] | None:
-    """The unit (one account, or live accounts listed together) first shown after every other one was last shown. None
+    """The unit (one account, or live accounts listed together) shown after every other one (``_follows``). None
     when their times overlap or do not tell. It depends on the times only, so never on the order the data was read in."""
     whole = []
     for unit in units:
@@ -139,8 +149,8 @@ def _shown_after_all_others(units: list[set[str]], spans: dict[str, Span]) -> se
         for account in unit:
             span = _merged(span, spans.get(account) or [None, None])
         whole.append((unit, span or [None, None]))
-    for unit, (first, _) in whole:
-        if first is not None and all(last is not None and last < first for other, (_, last) in whole if other is not unit):
+    for unit, span in whole:
+        if all(_follows(span, other_span) for other, other_span in whole if other is not unit):
             return unit
     return None
 
@@ -519,6 +529,37 @@ class SourceAccounts:
                 return
             raise RuntimeError(f"The account state of connector {self.connector_id} kept changing while it was saved")
 
+    async def note_unlisted(self, listed: "Iterable[tuple[str, str]]") -> None:
+        """After a whole listing, given as ``(source id, address)`` pairs, note as withdrawn (``note_withdrawn``) the
+        linked accounts it leaves out, for a source that names accounts as they were (``before_grants`` times): an account
+        shown with the address from now on follows them. Once per account, so its end does not move on with every run. An
+        address listed with another account is left to that listing. Nobody loses a grant here. A failed read or save raises."""
+        ids: set[str] = set()
+        addresses: set[str] = set()
+        for source_id, address in listed:
+            ids.add(source_id)
+            addresses.add(address.lower())
+        gone = [(link, link.email.lower(), sid) for link in await self.processor.get_app_user_links(self.connector_id)
+                if link.email and link.email.lower() not in addresses
+                and (sid := _account_id(link.source_user_id)) and sid not in ids]
+        if not gone:
+            return
+        with self._read_again_on_error():
+            await self.ensure_loaded([email for _, email, _ in gone])
+            await self.note_withdrawn([
+                link for link, email, sid in gone if sid in self._holders(email) and sid not in self._seen_of(email)])
+
+    @contextlib.contextmanager
+    def _read_again_on_error(self) -> "Iterator[None]":
+        """A change that fails before it is saved is in the loaded copy all the same: drop the copy, so the retry judges
+        what is stored instead of taking the change as made."""
+        try:
+            yield
+        except BaseException:
+            self._read.clear()
+            self.loaded = False
+            raise
+
     async def note_other_ids(self, ids: Iterable[tuple[str, str, str]]) -> None:
         """``(address, account, other_id)``: the account listed as ``account`` appears on grants as ``other_id``, an id
         from another part of the source's API (Google Drive names a grantee by its permissionId, not its Directory id).
@@ -576,7 +617,8 @@ class SourceAccounts:
             known = fresh.setdefault((email, account), SimpleNamespace(email=email, source_user_id=account, shown=shown))
             if shown is not None:
                 known.shown = _merged(known.shown, shown)
-        await self._widen(fresh)
+        with self._read_again_on_error():
+            await self._widen(fresh)
         return await self.before_link(list(fresh.values()), asserted=True) if fresh else True
 
     def _says_nothing_new(self, email: str, account: str, shown: Span | None) -> bool:
@@ -649,13 +691,14 @@ class SourceAccounts:
         one is not judged at all: a source's grant to an earlier account is no proof it holds the address again."""
         if self._pending and self._run[0] != get_run_sync_id():
             await self.settle()          # an earlier run's listing ended without a grant written after it
-        try:
-            return await self._admit(users, fenced=False, write=write, asserted=asserted)
-        except _NeedsFence:
-            # Taken before this connector's lock, as grant writes take them: a write holding the fence may be waiting
-            # for the lock to load a bucket.
-            async with grant_fence().exclusive():
-                return await self._admit(users, fenced=True, write=write, asserted=asserted)
+        with self._read_again_on_error():
+            try:
+                return await self._admit(users, fenced=False, write=write, asserted=asserted)
+            except _NeedsFence:
+                # Taken before this connector's lock, as grant writes take them: a write holding the fence may be waiting
+                # for the lock to load a bucket.
+                async with grant_fence().exclusive():
+                    return await self._admit(users, fenced=True, write=write, asserted=asserted)
 
     async def _admit(
         self, users: list["AppUser"], *, fenced: bool, write: "Callable[[], Awaitable[None]] | None",
@@ -823,9 +866,10 @@ class SourceAccounts:
         its PipesHub user's grants go, since one written by address alone may have been the other's, and an account
         that gets an address nobody held was refused in what was read until now.
 
-        When the times overlap or do not tell (unknown, as for an account noted before times were kept or given by a
-        listing, or the same), nobody holds the address: every one of these accounts is retired, and no grant to it is
-        written until later times settle it or a listing shows who holds it."""
+        When the times overlap or do not tell (unreadable, or the same), nobody holds the address: every one of these
+        accounts is retired, and no grant to it is written until later times settle it or a listing shows who holds it.
+        A holder with no time (noted before times were kept, or given by a listing) held it until now at the latest: an
+        account shown before now does not take it, one shown later does."""
         bucket = _bucket(email)
         reused = self._reused.setdefault(bucket, {})
         holders = self._holders(email)
@@ -856,7 +900,8 @@ class SourceAccounts:
                     "nobody holds it until later times or a listing settle it")
             changed.add(bucket)
         if winner is None:
-            spans = {**{a: [None, None] for a in holders}, **spans}     # unknown for good, whatever is read of it later
+            now = get_epoch_timestamp_in_ms()
+            spans = {**{a: [None, now] for a in holders}, **spans}
         if spans != before:
             self._seen.setdefault(bucket, {})[email] = spans
             changed.add(bucket)

@@ -2525,6 +2525,95 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
             ("ben@example.com", "zu-ben"), ("cal@example.com", None), ("dee@example.org", "zu-dee"),
         ]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("listing", ["whole", "cut", "empty"])
+    async def test_someone_who_left_the_account_is_granted_the_meetings_joined_under_their_own(self, listing: str) -> None:
+        """A listed person's account leaves the company's Zoom; they join a later meeting under their own account with
+        the same address. After a whole user list that meeting is granted to them, sync after sync, until the company's
+        account is listed again. A list that was cut short, or lists nobody, does not say who left: nothing is taken."""
+        import logging
+        from types import SimpleNamespace
+
+        from app.connectors.core.base.data_processor.source_accounts import (
+            SourceAccounts,
+        )
+        from app.utils.time_conversion import get_epoch_timestamp_in_ms
+        from tests.support.in_memory_config import InMemoryConfigService
+
+        connector = _make_connector()
+        dep = connector.data_entities_processor
+        links: dict[str, str] = {}
+        dep.get_app_user_links = AsyncMock(side_effect=lambda _connector_id: [
+            SimpleNamespace(id=email, email=email, source_user_id=account) for email, account in links.items()])
+        dep.remove_user_access_to_connector = AsyncMock(return_value=1)
+        dep.owe_full_sync = AsyncMock()
+        accounts = SourceAccounts(dep, "zoom-conn-1", InMemoryConfigService(), logging.getLogger("t"))
+        dep.source_accounts = MagicMock(return_value=accounts)
+
+        async def link(users: list) -> None:
+            async def write() -> None:
+                links.update({u.email: u.source_user_id for u in users})
+            assert await accounts.before_link(users, write=write)
+
+        dep.on_new_app_users = AsyncMock(side_effect=link)
+        connector.data_source = MagicMock()
+        connector._load_filters = AsyncMock()  # type: ignore[method-assign]
+        connector._register_authenticated_identity = AsyncMock()  # type: ignore[method-assign]
+        connector._sync_meetings_for_user = AsyncMock()  # type: ignore[method-assign]
+        host = {"id": "zu-host", "email": "host@example.com"}
+        ana = {"id": "zu-ana", "email": "ana@example.com"}
+
+        _reads(connector, users=_answer({"users": [host, ana]}))
+        await connector.run_sync()
+        ds = _reads(connector, users=_answer({"users": [host]}))
+        if listing != "whole":
+            ds.users.side_effect = ([_answer({"users": []})] if listing == "empty" else
+                                    [_answer({"users": [host], "next_page_token": "p2"}), _answer(success=False, status=500)])
+            with pytest.raises(ZoomIncompleteSyncError):
+                await connector.run_sync()
+        else:
+            await connector.run_sync()
+
+        async def meeting(participant_id: str, at_ms: int) -> set:
+            joined = datetime.fromtimestamp(at_ms / 1000, tz=timezone.utc).isoformat()
+            connector._list_meeting_participants = AsyncMock(  # type: ignore[method-assign]
+                return_value=[ZoomParticipant(user_email="ana@example.com", participant_user_id=participant_id, join_time=joined)])
+            await connector._build_meeting_permissions(
+                meeting_detail=None, encoded_uuid="u", host_email="host@example.com", host_user_id="zu-host")
+            await accounts.ensure_loaded()
+            return {a for a in ("zu-ana", "zu-ana-own") if accounts.admits("ana@example.com", a) and accounts.reused}
+
+        now = get_epoch_timestamp_in_ms()
+        if listing != "whole":
+            assert not accounts._seen_of("ana@example.com")     # not noted as gone
+            if listing == "cut":        # with nobody listed no meeting is read
+                assert await meeting("zu-ana-own", now + 60_000) == set()
+            dep.remove_user_access_to_connector.assert_not_awaited()
+            return
+        await connector.run_sync()                      # the next sync, before the later meeting is read
+        assert await meeting("zu-ana-own", now + 60_000) == {"zu-ana-own"}
+        dep.remove_user_access_to_connector.assert_awaited_once()
+
+        _reads(connector, users=_answer({"users": [host, ana]}))
+        await connector.run_sync()                      # the company's account is back
+        assert await meeting("zu-ana-own", now + 120_000) == {"zu-ana"}
+
+    @pytest.mark.asyncio
+    async def test_a_failed_note_of_who_left_ends_the_sync_incomplete_after_the_meetings(self) -> None:
+        connector = _make_connector()
+        connector.data_entities_processor.source_accounts = MagicMock(return_value=MagicMock(
+            note_unlisted=AsyncMock(side_effect=RuntimeError("store down"))))
+        connector.data_source = MagicMock()
+        connector._load_filters = AsyncMock()  # type: ignore[method-assign]
+        connector._register_authenticated_identity = AsyncMock()  # type: ignore[method-assign]
+        connector._sync_meetings_for_user = AsyncMock()  # type: ignore[method-assign]
+        _reads(connector, users=_answer({"users": [{"id": "zu-host", "email": "host@example.com"}]}))
+
+        with pytest.raises(ZoomIncompleteSyncError):
+            await connector.run_sync()
+        connector._sync_meetings_for_user.assert_awaited_once()
+
+
 class TestMeetingHostIsOwner:
     """The host becomes the meeting's owner, so record_people writes OWNED_BY to them."""
 

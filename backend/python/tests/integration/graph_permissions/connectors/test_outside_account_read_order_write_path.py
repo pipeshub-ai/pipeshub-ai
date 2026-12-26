@@ -9,8 +9,10 @@ another organization with the same address.
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.constants import ConnectorStateKeys
 from app.models.entities import AppUser
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 from ..write_path_support import ORG, TS, _suffix
 from . import test_onedrive_inheritance_write_path as onedrive
@@ -41,6 +43,11 @@ async def _read(drive: Drive, user: str, org: str, names: list[str]) -> set[str]
     return readable
 
 
+async def _full_sync_owed(drive: Drive) -> bool:
+    app = await drive.backend.provider.get_document(drive.connector_id, CollectionNames.APPS.value, raise_on_error=True)
+    return app.get(ConnectorStateKeys.PENDING_FULL_SYNC) is True
+
+
 async def _item(drive: Drive, name: str, guest: str, account: str, at: int | None) -> None:
     """One item granted to ``guest`` as ``account``, written as a connector does: the pair is checked first."""
     if at is not None:
@@ -67,6 +74,8 @@ async def test_the_account_seen_later_keeps_the_address_in_either_order(drive: D
     items = {"present": ("acct-new", PRESENT), "past": ("acct-old", PAST)}
     for which in (("present", "past") if order == "present_first" else ("past", "present")):
         await _item(drive, which, guest, *items[which])
+    # Only where the holder's own grants went after its item was read.
+    assert await _full_sync_owed(drive) is (order == "present_first")
     # The first time the address is seen with two accounts its user's grants go, fail-closed: one written by address
     # alone may have been the earlier account's. The present account's item comes back when it is read again.
     await _item(drive, "present", guest, *items["present"])
@@ -84,3 +93,35 @@ async def test_the_account_seen_later_keeps_the_address_in_either_order(drive: D
     # The next run reads the past item again: it still does not take the address back.
     await _item(drive, "past", guest, *items["past"])
     assert await _read(drive, guest_user, ORG, names) == {"present"}
+
+
+async def test_someone_whose_account_left_reads_what_they_join_under_their_own(drive: Drive) -> None:
+    """A listed account leaves the source: its address reads its items until another account is shown with it. One shown
+    before it left opens nothing; shown after, it holds the address, and what was refused is owed a full sync."""
+    await drive.write()
+    guest = f"guest-{_suffix()}@else.org"
+    guest_user = await _user(drive, guest, ORG)
+    other_org = f"org-other-{_suffix()}"
+    elsewhere = await _user(drive, guest, other_org)
+    await drive.processor.on_new_app_users([AppUser(app_name=Connectors.ONEDRIVE, connector_id=drive.connector_id,
+                                                    source_user_id="acct-left", email=guest, full_name="guest", is_active=True)])
+    now, names = get_epoch_timestamp_in_ms(), ["work"]
+    await _item(drive, "work", guest, "acct-left", None)
+    await drive.processor.source_accounts(drive.connector_id).note_unlisted(
+        [(f"u-{person}", email) for person, email in drive.emails.items()])
+    assert await _read(drive, guest_user, ORG, names) == {"work"}
+
+    names.append("before")
+    await _item(drive, "before", guest, "acct-own", now - 86_400_000)
+    assert await _read(drive, guest_user, ORG, names) == set()
+    assert not await _full_sync_owed(drive)
+    names.append("after")
+    await _item(drive, "after", guest, "acct-own", now + 86_400_000)
+    assert await _full_sync_owed(drive)
+    await _item(drive, "work", guest, "acct-left", None)
+    await _item(drive, "before", guest, "acct-own", now - 86_400_000)
+    assert await _read(drive, guest_user, ORG, names) == {"before", "after"}
+    for name in names:
+        assert "ana" in await drive.readers(name)
+    for org in (ORG, other_org):
+        assert await _read(drive, elsewhere, org, names) == set()

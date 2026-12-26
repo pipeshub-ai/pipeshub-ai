@@ -18,8 +18,10 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.core.constants import ConnectorStateKeys
 from app.models.entities import AppUser, FileRecord, RecordGroupType, RecordType
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.support.in_memory_config import InMemoryConfigService
 
 from .test_access import World
@@ -53,6 +55,10 @@ class Setup:
             Permission(email=OWNER, type=PermissionType.OWNER, entity_type=EntityType.USER),
             Permission(email=GUEST, external_id=account, type=PermissionType.READ, entity_type=EntityType.USER),
         ])])
+
+    async def full_sync_owed(self) -> bool:
+        app = await self.processor.data_store_provider.graph_provider.get_document(APP, "apps", raise_on_error=True)
+        return app.get(ConnectorStateKeys.PENDING_FULL_SYNC) is True
 
     async def reads(self, w: World, user: str) -> set[str]:
         return {name for name, r in self.records.items() if await w.allowed(user, r.id)}
@@ -96,11 +102,37 @@ async def test_the_account_seen_later_keeps_the_address_in_either_order(setup: S
     with org_ctx(setup.w.org):
         for which in (("present", "past") if order == "present_first" else ("past", "present")):
             await setup.item(which, *items[which])
+        # Only where the holder's own grants went after its item was read.
+        assert await setup.full_sync_owed() is (order == "present_first")
         await setup.item("present", *items["present"])      # read again: back after the one fail-closed removal
         await setup.item("guessed", "acct-guessed", None)
         assert await setup.reads(setup.w, "u-guest") == {"present"}
         assert await setup.reads(setup.w, "u-owner") == {"present", "past", "guessed"}
         await setup.item("past", *items["past"])            # a later run reads the past item again
         assert await setup.reads(setup.w, "u-guest") == {"present"}
+    with org_ctx(setup.other.org):
+        assert await setup.reads(setup.other, "u-elsewhere") == set()
+
+
+async def test_someone_whose_account_left_reads_what_they_join_under_their_own(setup: Setup, org_ctx) -> None:
+    """A listed account leaves the source: its address reads its items until another account is shown with it. One shown
+    before it left opens nothing; shown after, it holds the address, and what was refused is owed a full sync."""
+    now = get_epoch_timestamp_in_ms()
+    with org_ctx(setup.w.org):
+        await setup.processor.on_new_app_users([AppUser(
+            app_name=Connectors.ONEDRIVE, connector_id=APP, source_user_id="acct-left", email=GUEST, full_name="guest", is_active=True)])
+        await setup.item("work", "acct-left", None)
+        await setup.processor.source_accounts(APP).note_unlisted([("u-src-owner", OWNER)])
+        assert await setup.reads(setup.w, "u-guest") == {"work"}
+
+        await setup.item("before", "acct-own", now - 86_400_000)
+        assert await setup.reads(setup.w, "u-guest") == set()
+        assert not await setup.full_sync_owed()
+        await setup.item("after", "acct-own", now + 86_400_000)
+        assert await setup.full_sync_owed()
+        await setup.item("work", "acct-left", None)
+        await setup.item("before", "acct-own", now - 86_400_000)
+        assert await setup.reads(setup.w, "u-guest") == {"before", "after"}
+        assert await setup.reads(setup.w, "u-owner") == {"work", "before", "after"}
     with org_ctx(setup.other.org):
         assert await setup.reads(setup.other, "u-elsewhere") == set()

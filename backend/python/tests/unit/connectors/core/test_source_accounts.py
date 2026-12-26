@@ -2069,3 +2069,128 @@ async def test_an_account_shown_with_an_address_two_live_accounts_hold(world, at
     assert await accounts.before_grants([("guest@else.com", "ext-b", at)])
     await accounts.ensure_loaded()
     assert {a for a in ("ext-a", "ext-b", "ext-c") if accounts.holds("guest@else.com", a)} == holding
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_shown", ["before_it_left", "after_it_left"])
+async def test_the_account_shown_after_a_listed_one_left_takes_the_address(world, first_shown) -> None:
+    """The listed account is missing from a whole listing. A later meeting settles the address, also where the other
+    account was shown with it before: until then nobody holds it, and what was refused is asked for again."""
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("ana@x.com", "listed"), _user("bo@x.com", "bo")])
+    await accounts.note_unlisted([("bo", "bo@x.com")])
+    assert directory.calls == [("link", ["listed", "bo"])]      # it left: its grants stay until another account is shown
+    _, left_at = _saved(config)["seen"]["ana@x.com"]["listed"]
+    if first_shown == "before_it_left":
+        assert await accounts.before_grants([("ana@x.com", "outside", left_at - 1_000)])
+        await accounts.ensure_loaded()
+        assert not any(accounts.holds("ana@x.com", a) for a in ("listed", "outside", None))
+
+    assert await accounts.before_grants([("ana@x.com", "outside", left_at + 1_000)])
+
+    await accounts.ensure_loaded()
+    assert accounts.holds("ana@x.com", "outside") and not accounts.holds("ana@x.com", "listed")
+    assert directory.processor.owe_full_sync.await_count == (first_shown == "before_it_left")
+    assert accounts.admits("bo@x.com", "bo")
+
+
+@pytest.mark.asyncio
+async def test_when_an_account_left_is_noted_once_and_not_moved_by_later_runs(world) -> None:
+    """Each run lists without it and reads its own old meetings again: its end stays where the first run put it."""
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("ana@x.com", "listed")])
+    await accounts.note_unlisted([])
+    [_, left_at] = _saved(config)["seen"]["ana@x.com"]["listed"]
+    await asyncio.sleep(0.005)
+    for process in (accounts, SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))):
+        assert await process.before_grants([("ana@x.com", "listed", 1_000)])
+        await process.note_unlisted([])
+        assert _saved(config)["seen"]["ana@x.com"]["listed"] == [None, left_at]
+
+    # Listed again, it is back; gone once more, that is a new end.
+    await _admit(directory, accounts, [_user("ana@x.com", "listed")])
+    assert "seen" not in _saved(config) and accounts.admits("ana@x.com", "listed")
+    await accounts.note_unlisted([])
+    assert _saved(config)["seen"]["ana@x.com"]["listed"][1] > left_at
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [("listed", ""), ("listed", "renamed@x.com"), ("other", "Ana@x.com")])
+async def test_an_account_or_address_still_listed_is_not_noted_as_gone(world, listed) -> None:
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("ana@x.com", "listed")])
+    before = _saved(config)
+    await accounts.note_unlisted([listed])
+    assert _saved(config) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holder_from", ["listing", "earlier_version"])
+async def test_a_holder_with_no_time_held_the_address_until_now_at_the_latest(world, holder_from) -> None:
+    """Another account shown before now does not take the address from it, one shown after now does."""
+    directory, accounts, config = world
+    if holder_from == "listing":
+        await _admit(directory, accounts, [_user("guest@else.com", "ext-a")])
+    else:
+        assert await accounts.before_grants([("guest@else.com", "ext-a")])
+    assert await accounts.before_grants([("guest@else.com", "ext-b", 1_000)])
+    await accounts.ensure_loaded()
+    assert not any(accounts.holds("guest@else.com", a) for a in ("ext-a", "ext-b", None))
+    _, until = _saved(config)["seen"]["guest@else.com"]["ext-a"]
+    assert await accounts.before_grants([("guest@else.com", "ext-b", until + 1_000)])
+    await accounts.ensure_loaded()
+    assert accounts.holds("guest@else.com", "ext-b") and not accounts.holds("guest@else.com", "ext-a")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["owe_full_sync", "save"])
+async def test_the_same_pair_is_judged_again_after_a_change_that_failed(world, fails) -> None:
+    """The holder's grants went and then the request for a full sync, or the save, failed: the same pair read again
+    asks and saves, in the same process."""
+    directory, accounts, config = world
+    owe = directory.processor.owe_full_sync
+    assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])
+    past = ("guest@else.com", "ext-old", 1_000)
+    save = config.compare_and_set_config
+    if fails == "save":
+        config.compare_and_set_config = AsyncMock(side_effect=RuntimeError("store down"))
+    else:
+        owe.side_effect = RuntimeError("store down")
+    with pytest.raises(RuntimeError, match="store down"):
+        await accounts.before_grants([past])
+    config.compare_and_set_config, owe.side_effect = save, None
+    owe.reset_mock()
+
+    assert await accounts.before_grants([past])
+
+    owe.assert_awaited_once_with(CONNECTOR)
+    assert _saved(config)["retired"] == {"guest@else.com": ["ext-old"]}
+    await accounts.ensure_loaded()
+    assert accounts.holds("guest@else.com", "ext-new") and not accounts.holds("guest@else.com", "ext-old")
+
+
+@pytest.mark.asyncio
+async def test_a_later_time_whose_save_failed_is_saved_when_it_is_read_again(world) -> None:
+    directory, accounts, config = world
+    assert await accounts.before_grants([("guest@else.com", "ext-a", 1_000)])
+    save = config.compare_and_set_config
+    config.compare_and_set_config = AsyncMock(side_effect=RuntimeError("store down"))
+    with pytest.raises(RuntimeError, match="store down"):
+        await accounts.before_grants([("guest@else.com", "ext-a", 5_000)])
+    config.compare_and_set_config = save
+    assert await accounts.before_grants([("guest@else.com", "ext-a", 5_000)])
+    assert _saved(config)["seen"] == {"guest@else.com": {"ext-a": [1_000, 5_000]}}
+
+
+@pytest.mark.asyncio
+async def test_an_account_that_left_is_noted_by_the_next_run_when_the_save_failed(world) -> None:
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("ana@x.com", "listed")])
+    save = config.compare_and_set_config
+    # The marker is saved, the bucket is not.
+    config.compare_and_set_config = AsyncMock(side_effect=[True, RuntimeError("store down")])
+    with pytest.raises(RuntimeError, match="store down"):
+        await accounts.note_unlisted([])
+    config.compare_and_set_config = save
+    await accounts.note_unlisted([])
+    assert "listed" in _saved(config)["seen"]["ana@x.com"]

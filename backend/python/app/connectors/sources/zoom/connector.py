@@ -380,6 +380,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         if app_users:
             await self.data_entities_processor.on_new_app_users(app_users)
             self.logger.info("👥 Zoom: synced %d app users", len(app_users))
+            await self._note_accounts_gone(users)
         await self._register_authenticated_identity()
 
         self.progress.set_units("user", 0, len(users))
@@ -412,6 +413,18 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                 "Zoom sync incomplete: some users or meetings could not be read; see the errors above"
             )
         self.logger.info("✅ Zoom: sync complete.")
+
+    async def _note_accounts_gone(self, users: list[ZoomUser]) -> None:
+        """Before the meetings are read, note the linked accounts a whole user list leaves out, so that a meeting their
+        address joins afterwards under another Zoom account is granted to it. A failure is tried again next sync."""
+        if self._user_listing is None or self._user_listing.is_cut:
+            return
+        try:
+            await self.data_entities_processor.source_accounts(self.connector_id).note_unlisted(
+                (u.id.strip(), u.email.strip()) for u in users)
+        except Exception as exc:
+            log_skipped_part(self.logger, exc, "Zoom: could not note the accounts missing from the user list: %s", exc)
+            self._read_everything = False
 
     def _user_list_error(self) -> ZoomIncompleteSyncError:
         self.run_state.note(
