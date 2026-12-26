@@ -1,5 +1,6 @@
 """Every label of an issue reaches its record. The queries carry the first labels of an issue and the ids of all of
-them; an issue with more is read again for the whole list, and a list that cannot be read never replaces a stored one.
+them; an issue with more is read again for the whole list, and a list that cannot be read never replaces a stored one
+nor holds up the rest of its issue.
 
 ``_Linear`` answers from the connector's own GraphQL text: it cuts an issue's labels where the query's ``first`` does
 and leaves out ``labelIds`` when the query does not ask for it.
@@ -7,12 +8,15 @@ and leaves out ``labelIds`` when the query does not ask for it.
 
 from __future__ import annotations
 
+import asyncio
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.sources.linear.api_gateway import LinearApiError
+from app.connectors.sources.linear.connector import IssueRefreshIncompleteError
 from app.models.entities import ItemType, TicketRecord
 from app.sources.client.graphql.response import GraphQLResponse
 from app.sources.client.linear.graphql_op import LinearGraphQLOperations
@@ -26,6 +30,9 @@ from tests.unit.connectors.sources.linear.test_linear_connector_behaviour import
     _ticket,
     _use_datasource,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 _UPDATED_MS = 1_717_236_000_000  # _issue's updatedAt
 
@@ -168,7 +175,7 @@ async def test_a_reindex_of_labels_that_fit_costs_no_request() -> None:
 
 
 @pytest.mark.parametrize("answer", UNREADABLE)
-async def test_labels_that_cannot_be_read_leave_the_stored_issue_and_the_checkpoint(answer: GraphQLResponse) -> None:
+async def test_a_new_issue_whose_labels_cannot_be_read_is_stored_with_the_first_ones_and_read_again(answer: GraphQLResponse) -> None:
     linear = _Linear(few=_labels(2), many=_labels(60))
     linear.label_answer = answer
     connector = _connected(linear)
@@ -178,8 +185,7 @@ async def test_labels_that_cannot_be_read_leave_the_stored_issue_and_the_checkpo
 
     _, failed = await connector._sync_issues_for_teams([(_team_rg(), [])])
 
-    # The other issue is stored; this one keeps what it has and is read again.
-    assert set(_stored(connector)) == {"few"}
+    assert {k: r.labels for k, r in _stored(connector).items()} == {"few": _names(2), "many": _names(20)}
     assert failed == ["Engineering"]
     assert await checkpoint.last_completed() == NOW - 1_000_000
     assert connector._read_everything is False
@@ -189,6 +195,79 @@ async def test_labels_that_cannot_be_read_leave_the_stored_issue_and_the_checkpo
 
     assert _stored(connector)["many"].labels == _names(60)
     assert await checkpoint.last_completed() == NOW
+
+
+async def test_an_issue_that_changed_team_moves_and_keeps_its_labels_when_they_cannot_be_read() -> None:
+    """The team decides who may read the issue: the move never waits for the labels."""
+    linear = _Linear(many=_labels(60))
+    linear.label_answer = FAILED
+    connector = _connected(linear)
+    stored = _ticket("many", labels=["Kept", *_names(40)], external_record_group_id="team-old")
+    connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=stored)
+    connector.data_entities_processor.get_typed_record_by_external_id = AsyncMock(return_value=stored)
+
+    _, failed = await connector._sync_issues_for_teams([(_team_rg(), [])])
+
+    record = _stored(connector)["many"]
+    assert record.external_record_group_id == "team-1"
+    assert record.labels == ["Kept", *_names(40)]
+    assert failed == ["Engineering"]
+
+
+async def test_a_run_cut_short_after_a_failed_issue_resumes_before_its_page() -> None:
+    linear = _Linear(many=_labels(60), few=_labels(2), last=_labels(1))
+    linear.label_answer = FAILED
+    connector = _connected(linear)
+    checkpoint = connector._team_issue_checkpoint("team-1")
+
+    async def one_a_page(first: int = 50, after: str | None = None, **_: object) -> GraphQLResponse:  # noqa: ARG001
+        start = int(after or 0)
+        if start == 2:
+            raise asyncio.CancelledError
+        name = list(linear.labels)[start]
+        return _ok({"issues": _page([linear._node(name, "IssueListFields")], True, str(start + 1))})
+
+    linear.issues = one_a_page
+    with pytest.raises(asyncio.CancelledError):
+        await connector._sync_issues_for_teams([(_team_rg(), [])])
+    assert set(_stored(connector)) == {"many", "few"}
+    assert (await checkpoint.begin()).cursor is None
+
+
+@pytest.mark.parametrize("broken", ["labels", "comments"])
+async def test_an_issue_that_cannot_be_refreshed_holds_up_no_other_issue_or_project(broken: str) -> None:
+    linear = _Linear(first=_labels(60), second=_labels(2))
+    connector = _connected(linear)
+    if broken == "labels":
+        linear.label_answer = FAILED
+    else:
+        complete = connector._api.complete
+
+        async def refused(issue: dict[str, Any], *args: object, **kwargs: object) -> list[dict[str, Any]]:
+            if issue["id"] == "first":
+                raise LinearApiError("Forbidden")
+            return await complete(issue, *args, **kwargs)
+
+        connector._api.complete = refused
+    activity = {"commentActivity": [{"issue": {"id": "first"}}, {"issue": {"id": "second"}}], "projectUpdateActivity": [{"project": {"id": "p"}}]}
+
+    async def pages(operation: str, *_a: object, **_k: object) -> AsyncIterator[tuple[list, None, None]]:
+        yield activity[operation], None, None
+
+    connector._api.pages = pages
+    connector._refresh_projects = AsyncMock()
+    checkpoint = connector._checkpoint(connector.issues_sync_point, "comment_activity")
+    await connector.issues_sync_point.update_sync_point(checkpoint._key, {"last_sync_time": NOW - 1_000_000})
+
+    if broken == "labels":  # stored with the labels at hand; the team listing reads the rest
+        await connector._sync_comment_activity({"team-1"})
+    else:
+        with pytest.raises(IssueRefreshIncompleteError, match="FIRST"):
+            await connector._sync_comment_activity({"team-1"})
+
+    assert set(_stored(connector)) == ({"first", "second"} if broken == "labels" else {"second"})
+    connector._refresh_projects.assert_awaited_once_with(["p"], {"team-1"})
+    assert await checkpoint.last_completed() == (NOW if broken == "labels" else NOW - 1_000_000)
 
 
 @pytest.mark.parametrize("answer", UNREADABLE)

@@ -197,14 +197,14 @@ class AttributeKit:
 
     async def record_coverage(self, config: ConfigurationService, org_id: str,
                               definitions: Iterable[AttributeDefinition], fetched: Iterable[AttributeDefinition], *,
-                              complete: bool, log: logging.Logger) -> None:
+                              complete: bool, log: logging.Logger) -> bool:
         """The coverage of every defined key, not only the fetched ones, so a filter on any of them is never answered
         as a missing attribute. A key reads ``indexed`` only while every pass since it became indexed read it: chunk 1
         (the ``fetched`` keys) is ``indexed`` once one pass read every record with its values and wrote every claim,
         and a key this pass did not read is ``building`` (or ``not_fetched`` past the last chunk). Places are by
         position, so a field added ahead of others pushes the last one out of the fetched window; records read while it
         is out hold no value for it, so it must neither stay ``indexed`` nor bring ``indexed`` back when it returns. A
-        write that fails is logged: the next pass writes it again."""
+        write that fails is logged and answers False: only another complete pass can write ``indexed`` again."""
         ordered = list(definitions)
         read = {d.key for d in fetched}
         done = {FIRST_CHUNK} if complete else set()
@@ -225,3 +225,5 @@ class AttributeKit:
         except Exception as e:
             error_class.log_failure(log, f"{self.source.log_name}.claims.coverage_failed", e, include_error_text=False,
                                     connector_id=self.connector_id)
+            return False
+        return True

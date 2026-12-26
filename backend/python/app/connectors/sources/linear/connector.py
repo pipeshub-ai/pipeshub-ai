@@ -6,6 +6,7 @@ import logging
 import re
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from dataclasses import replace
 from datetime import datetime, timezone
 from logging import Logger
 from typing import (
@@ -204,6 +205,13 @@ class ProjectRefreshIncompleteError(Exception):
     def __init__(self, project_ids: list[str]) -> None:
         super().__init__(f"{len(project_ids)} project(s) could not be refreshed")
         self.project_ids = project_ids
+
+
+class IssueRefreshIncompleteError(Exception):
+    """Some issues of a refresh could not be read or stored; the others were. Raised from the first failure."""
+
+    def __init__(self, issues: list[str]) -> None:
+        super().__init__(f"{len(issues)} issue(s) could not be refreshed: {', '.join(issues[:5])}")
 
 
 # The comparator each date filter's bounds send to Linear. ``_dates_in_scope`` reads the same table, so a record
@@ -596,6 +604,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         # Issues built with no known values, until they are stored; and whether this run had any
         self._issues_without_values: set[str] = set()
         self._label_values_missing = False
+        # The team being listed has values that an outage kept from being read or stored
+        self._label_values_owed = False
         self._teams_read_whole: set[str] = set()
 
     @staticmethod
@@ -1440,7 +1450,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 self.logger.debug(f"📋 Starting issue sync for team: {team_key}")
 
                 checkpoint = self._team_issue_checkpoint(team_id)
-                run = await checkpoint.begin()
+                self._label_values_owed = False
+                run = await checkpoint.begin(
+                    repay=entities.writes_claims(self.connector_name) and self._group_of_label is not None)
 
                 if run.is_full:
                     full_sync_team_ids.add(team_id)
@@ -1468,6 +1480,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     run=run,
                     checkpoint=checkpoint,
                     failures=failures,
+                    without_values=without_values,
                 ):
                     if not batch_records:
                         continue
@@ -1492,7 +1505,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     if failures:
                         failed_team_keys.append(team_record_group.name or team_key)
                 else:
-                    await checkpoint.finish(run)
+                    await checkpoint.finish(run, owes=self._label_values_owed)
 
                 # Log final status
                 if total_records_processed > 0:
@@ -1893,6 +1906,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         run: ListingRun | None = None,
         checkpoint: ListingCheckpoint | None = None,
         failures: list[str] | None = None,
+        without_values: list[str] | None = None,
     ) -> AsyncGenerator[List[Tuple[Record, List[Permission]]], None]:
         """
         Fetch issues for a team with pagination and incremental sync, yielding batches.
@@ -1907,7 +1921,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             last_sync_time: Read issues updated after this instant (ms); None reads all
             batch_size: Number of issues to fetch per batch
             run, checkpoint: when given, the cursor is saved after each stored page
-            failures: collects the identifiers of issues that could not be converted
+            failures: collects the identifiers of issues to read again: not converted, or stored without all their labels
+            without_values: the consumer's list of issues it stored without their label group values
 
         Yields:
             Batches of (record, permissions) tuples
@@ -1946,7 +1961,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                         try:
                             batch_records.extend(await self._issue_to_records(
                                 issue_data, team_id, is_full_sync=is_full_sync,
-                                arrived=None if is_full_sync else arrived))
+                                arrived=None if is_full_sync else arrived, labels_unread=failures))
                         except Exception as e:
                             if self._stops_the_sync(e):
                                 raise
@@ -1965,8 +1980,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     if batch_records:
                         yield batch_records
 
-                    # The consumer has stored this page: it is safe to resume after it.
-                    if run is not None and checkpoint is not None:
+                    # The consumer has stored this page: it is safe to resume after it, unless an issue so far is to be
+                    # read again. Only this run knows which, so one cut short resumes before that issue's page.
+                    if run is not None and checkpoint is not None and not failures and not without_values:
                         await checkpoint.advance(run, end_cursor)
                 return
             except LinearApiError as e:
@@ -1993,9 +2009,13 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 "issueLabels", ["issueLabels"], {"includeArchived": True}, page_size=LABEL_PAGE_SIZE, explicit_end=True)
             kit = self._label_group_kit()
             groups = read_definitions([label_groups.group_definitions(labels)])
+            # Before the new definitions are saved: a run that stops in between finds the change again.
             if entities.writes_claims(self.connector_name):
-                # Before the new definitions are saved: a run that stops in between finds the change again.
-                await self._reopen_changed_groups(kit.definitions(groups).definitions, labels)
+                definitions = kit.definitions(groups).definitions
+                await self._narrow_restricted_groups(definitions)
+                await self._reopen_changed_groups(definitions, labels)
+            else:
+                await self._retire_label_group_coverage()
             found = await kit.register(config, org_id, groups)
         except Exception as e:
             if self._stops_the_sync(e):
@@ -2007,6 +2027,33 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                                 len(found.definitions), found.left_out)
         self._label_groups = found
         self._group_of_label = label_groups.group_of_labels(labels)
+
+    async def _narrow_restricted_groups(self, definitions: Iterable[AttributeDefinition]) -> None:
+        """Close the stored definition of a group that is restricted now, on its own: the save of the new definitions waits
+        for the coverage, and an open group shows its options to everyone who reads the connector."""
+        config, org_id = self.config_service, self.data_entities_processor.org_id
+        restricted = {d.key: d.visibility for d in definitions if d.fails_closed}
+        catalog = GenerationalCatalogStore(config)
+        stored = await catalog.load_scope(org_id, self.connector_id)
+        narrowed = [replace(d, visibility=restricted[d.key]) if d.key in restricted and not d.fails_closed else d
+                    for d in stored]
+        if narrowed != list(stored):
+            await catalog.save_scope(org_id, self.connector_id, narrowed)
+
+    async def _retire_label_group_coverage(self) -> None:
+        """While values are not written, issues and groups change without the stored values following. The groups stop
+        answering, and the first sync that writes values again reads every issue."""
+        coverage = CoverageStore(self.config_service)
+        org_id = self.data_entities_processor.org_id
+        if INDEXED not in (await coverage.load(org_id, self.connector_id)).values():
+            return
+        await self._owe_every_value(self._label_group_team_ids)
+        await coverage.update(org_id, self.connector_id, lambda states: {
+            k: BUILDING if state == INDEXED else state for k, state in states.items()})
+
+    async def _owe_every_value(self, team_ids: Iterable[str]) -> None:
+        for team_id in team_ids:
+            await self._team_issue_checkpoint(team_id).owe_everything()
 
     async def _reopen_changed_groups(
         self, definitions: Iterable[AttributeDefinition], labels: list[dict[str, Any]]
@@ -2029,7 +2076,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
     async def _put_label_groups(self, ticket: TicketRecord, issue_data: dict[str, Any]) -> None:
         """Set *ticket*'s label group values. When they cannot be told, claims mode stores only the version read, so
-        the issue's values read as unknown, never as absent."""
+        the values of an issue that changed read as unknown, never as absent. One that did not change keeps its values:
+        they fit the catalog, which is not renewed either, and a group whose options changed is reopened when it is."""
         if not entities.SOURCE_ATTRIBUTES_WRITE:
             return
         label_ids = issue_data.get("labelIds")
@@ -2061,13 +2109,16 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         read = [t for t in tickets if t.external_record_id not in self._issues_without_values]
         missing = [t.external_record_id for t in tickets if t.external_record_id in self._issues_without_values]
         self._issues_without_values.difference_update(missing)
-        if self._group_of_label is None or not read:
+        if self._group_of_label is None:
+            self._label_values_owed = self._label_values_owed or bool(missing)
+            return missing
+        if not read:
             return missing
         written = await self._label_group_kit().write_first_chunk(
             self.data_entities_processor.data_store_provider, self._label_groups.fetched.values(),
             [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or 0)) for t in read], self.logger)
         if not written:
-            self._label_values_missing = True
+            self._label_values_missing = self._label_values_owed = True
             missing.extend(t.external_record_id for t in read)
         return missing
 
@@ -2077,9 +2128,11 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return
         complete = bool(team_ids) and team_ids <= self._teams_read_whole \
             and not self._label_values_missing and not self._label_groups_reread
-        await self._label_group_kit().record_coverage(
+        recorded = await self._label_group_kit().record_coverage(
             self.config_service, self.data_entities_processor.org_id, self._label_groups.definitions,
             self._label_groups.fetched.values(), complete=complete, log=self.logger)
+        if complete and not recorded:
+            await self._owe_every_value(team_ids)
 
     async def _read_all_labels(self, issue_data: dict[str, Any]) -> None:
         """Give *issue_data* every label of its issue: the issue queries carry only the first ones.
@@ -2098,6 +2151,24 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             "labelsOfIssue", ["issue", "labels"], {"id": issue_data["id"]},
             page_size=NESTED_PAGE_SIZE, explicit_end=True)}
 
+    async def _read_labels_or_keep_stored(self, issue_data: dict[str, Any], *, stored: bool) -> bool:
+        """``_read_all_labels`` for a sync, where the issue's team, which decides who may read it, must not wait for its
+        labels. When they cannot be read the issue keeps the stored ones, or the inline ones when none are stored, and the
+        answer is False: the caller has it read again."""
+        try:
+            await self._read_all_labels(issue_data)
+        except LinearApiError as e:
+            if self._stops_the_sync(e):
+                raise
+            issue_id = issue_data["id"]
+            log_skipped_part(self.logger, e, f"❌ Labels of issue {issue_data.get('identifier') or issue_id} not read: {e}")
+            record = await self.data_entities_processor.get_typed_record_by_external_id(
+                self.connector_id, issue_id, raise_on_error=True) if stored else None
+            if labels := getattr(record, "labels", None):
+                issue_data["labels"] = {"nodes": [{"name": name} for name in labels]}
+            return False
+        return True
+
     async def _issue_to_records(
         self,
         issue_data: dict[str, Any],
@@ -2105,6 +2176,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         *,
         is_full_sync: bool = False,
         arrived: dict[str, str] | None = None,
+        labels_unread: list[str] | None = None,
     ) -> list[tuple[Record, list[Permission]]]:
         """Everything one issue contributes: its ticket and the files linked from its
         description and comments. Also removes file records the issue no longer links
@@ -2112,7 +2184,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
         ``arrived`` collects (issue id -> record id) for issues that are new to the
         store or are coming back from its trash, so the caller can fetch their
-        attachments and documents."""
+        attachments and documents. ``labels_unread`` collects issues stored without all
+        their labels (see ``_read_labels_or_keep_stored``)."""
         issue_id = issue_data.get("id", "")
         records: list[tuple[Record, list[Permission]]] = []
 
@@ -2122,7 +2195,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             external_record_id=issue_id
         )
 
-        await self._read_all_labels(issue_data)
+        if not await self._read_labels_or_keep_stored(issue_data, stored=existing_record is not None) and labels_unread is not None:
+            labels_unread.append(issue_data.get("identifier") or issue_id)
 
         # Transform issue to TicketRecord with existing record info
         ticket_record = self._transform_issue_to_ticket_record(
@@ -2868,12 +2942,22 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 if project.get("id"):
                     project_ids.add(project["id"])
 
-        await self._refresh_issues(sorted(issue_ids - self._refreshed_issue_ids), synced_team_ids)
+        failed: IssueRefreshIncompleteError | None = None
+        try:
+            await self._refresh_issues(sorted(issue_ids - self._refreshed_issue_ids), synced_team_ids)
+        except IssueRefreshIncompleteError as e:
+            failed = e  # the projects do not wait for it; the checkpoint does
         await self._refresh_projects(sorted(project_ids - self._refreshed_project_ids), synced_team_ids)
+        if failed is not None:
+            raise failed
         await checkpoint.finish(run)
 
     async def _refresh_issues(self, issue_ids: list[str], scope: set[str]) -> None:
-        """Re-read these issues and queue the ones already indexed for re-indexing."""
+        """Re-read these issues and queue the ones already indexed for re-indexing. Every issue is tried; then the
+        failures are raised together. Labels that could not be read are no failure here: a label change moves the issue's
+        ``updatedAt``, so the team listing reads it."""
+        failed: list[str] = []
+        first: Exception | None = None
         for start in range(0, len(issue_ids), ISSUE_REFRESH_BATCH):
             batch = issue_ids[start:start + ISSUE_REFRESH_BATCH]
             data = await self._api.run(
@@ -2882,16 +2966,27 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 team_id = (issue_data.get("team") or {}).get("id")
                 if not team_id or team_id not in scope or issue_data.get("trashed"):
                     continue
-                known = await self.data_entities_processor.get_record_by_external_id(
-                    connector_id=self.connector_id, external_record_id=issue_data.get("id", ""))
-                records = await self._issue_to_records(issue_data, team_id)
-                if not self._in_date_scope(records[0][0]):
-                    continue
-                if records[0][0].parent_external_record_id:
-                    self._issue_parent_ids.add(records[0][0].parent_external_record_id)
-                await self._store_issue_records(records)
-                if known is not None and not getattr(known, "is_placeholder", False):
-                    await self.data_entities_processor.on_record_content_update(records[0][0])
+                try:
+                    await self._refresh_issue(issue_data, team_id)
+                except Exception as e:
+                    if self._stops_the_sync(e):
+                        raise
+                    failed.append(issue_data.get("identifier") or issue_data.get("id", "unknown"))
+                    first = first or e
+        if failed:
+            raise IssueRefreshIncompleteError(failed) from first
+
+    async def _refresh_issue(self, issue_data: dict[str, Any], team_id: str) -> None:
+        known = await self.data_entities_processor.get_record_by_external_id(
+            connector_id=self.connector_id, external_record_id=issue_data.get("id", ""))
+        records = await self._issue_to_records(issue_data, team_id)
+        if not self._in_date_scope(records[0][0]):
+            return
+        if records[0][0].parent_external_record_id:
+            self._issue_parent_ids.add(records[0][0].parent_external_record_id)
+        await self._store_issue_records(records)
+        if known is not None and not getattr(known, "is_placeholder", False):
+            await self.data_entities_processor.on_record_content_update(records[0][0])
 
     async def _refresh_projects(self, project_ids: list[str], scope: set[str]) -> None:
         """Re-read and store these projects. A project whose read or write fails does not stop the ones after it: a
@@ -6060,7 +6155,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             elif not self._team_in_filter(team_id):
                 return None  # its team is left out by the filter; the record stays unlinked
 
-            await self._read_all_labels(issue_data)
+            await self._read_labels_or_keep_stored(issue_data, stored=True)
 
             # Transform issue to ticket record
             ticket_record = self._transform_issue_to_ticket_record(issue_data, team_id, record)

@@ -3,7 +3,8 @@ be read or stored answers as unknown, never as absent."""
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -34,6 +35,9 @@ from tests.unit.connectors.sources.linear.test_linear_connector_behaviour import
     _use_datasource,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 UPDATED = 1_717_236_000_000  # _issue's updatedAt
 OLD = "2023-01-01T00:00:00.000Z"
 SEVERITY, AREA = f"{CONNECTOR_ID}/labelgroup:g-sev", f"{CONNECTOR_ID}/labelgroup:g-area"
@@ -60,9 +64,16 @@ class _Linear:
         self.labels, self.held = labels, issues
         self.label_reads = 0
         self.failing = False
+        self.changed_at: dict[str, int] = {}
+        self.since: list[int | None] = []
 
     async def issues(self, filter: dict[str, Any] | None = None, **_: object) -> GraphQLResponse:  # noqa: A002
         wanted = ((filter or {}).get("id") or {}).get("in") or list(self.held)
+        since = ((filter or {}).get("updatedAt") or {}).get("gt")
+        after = int(datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp() * 1000) if since else None
+        self.since.append(after)
+        if after is not None:
+            wanted = [i for i in wanted if self.changed_at.get(i, UPDATED) > after]
         return _ok({"issues": _page([self._issue(i) for i in wanted])})
 
     async def issue(self, id: str) -> GraphQLResponse:  # noqa: A002
@@ -150,6 +161,19 @@ async def _definitions(connector: Any) -> dict[str, AttributeDefinition]:  # noq
 
 async def _coverage(connector: Any) -> dict[str, str]:  # noqa: ANN401
     return await CoverageStore(connector.config_service).load("org-1", CONNECTOR_ID)
+
+
+def _coverage_down(connector: Any) -> Callable[[], None]:  # noqa: ANN401
+    """Coverage writes fail until the returned function is called."""
+    config, save = connector.config_service, connector.config_service.compare_and_set_config
+
+    async def refuse(key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+        if "attributeCoverage" in key:
+            raise ConnectionError("down")
+        return await save(key, expected, new)
+
+    config.compare_and_set_config = refuse
+    return lambda: setattr(config, "compare_and_set_config", save)
 
 
 async def _checkpoint(connector: Any) -> int | None:  # noqa: ANN401
@@ -246,6 +270,63 @@ async def test_an_outage_that_lasts_does_not_hold_a_team_for_ever_and_values_sta
         await _sync(connector)
     assert await _checkpoint(connector) == NOW
     assert store.values("a") is None
+
+
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize("outage", ["labels", "claims"])
+async def test_values_an_outage_outlasted_are_read_once_it_ends(outage: str) -> None:
+    """The team's checkpoint has moved past the issue, which does not change again."""
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, store = _world(linear)
+    linear.failing, store.fail_claims = outage == "labels", outage == "claims"
+    for _ in range(4):
+        await _sync(connector)
+    assert await _checkpoint(connector) == NOW and store.values("a") is None
+    if outage == "labels":
+        await _sync(connector)
+        assert linear.since[-1] is not None, "while labels cannot be read, what is owed is not listed again and again"
+    linear.failing = store.fail_claims = False
+    await _sync(connector)
+    assert store.values("a") == {SEVERITY: ["s1"]}
+    assert (await _coverage(connector))[SEVERITY] == INDEXED
+    await _sync(connector)
+    assert linear.since[-1] is not None, "it is repaid once"
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_run_cut_short_does_not_resume_past_issues_without_values() -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    linear.failing = True
+    connector, _ = _world(linear)
+    await connector._load_label_groups(["team-1"])
+    checkpoint = connector._team_issue_checkpoint("team-1")
+    checkpoint.advance = AsyncMock()
+    run, without_values = await checkpoint.begin(), []
+    async for batch in connector._fetch_issues_for_team_batch(
+            team_id="team-1", team_key="ENG", run=run, checkpoint=checkpoint, without_values=without_values):
+        without_values.extend(await connector._store_issue_records(batch))
+    assert without_values == ["a"]
+    checkpoint.advance.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_label_that_moved_during_an_outage_closes_its_groups_when_the_labels_are_read_again() -> None:
+    """During the outage the values and the catalog are both of the last read, so they fit each other."""
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, store = _world(linear)
+    await _sync(connector)
+    linear.labels = [_label("s1", "S1", parent="g-area") if x["id"] == "s1" else x for x in _workspace()]
+    linear.failing = True
+    await connector._team_issue_checkpoint("team-1").reset()
+    await _sync(connector)
+    assert store.values("a") == {SEVERITY: ["s1"]}
+    assert "s1" in dict((await _definitions(connector))[SEVERITY].enum_values)
+    linear.failing, linear.held = False, {}
+    await _sync(connector)
+    linear.held = {"a": ["s1"]}
+    await connector._team_issue_checkpoint("team-1").reset()
+    await _sync(connector)
+    assert store.values("a") == {AREA: ["s1"]} and (await _coverage(connector))[AREA] == INDEXED
 
 
 @pytest.mark.usefixtures("claims_on")
@@ -371,18 +452,51 @@ async def test_a_change_whose_coverage_could_not_be_saved_is_found_again() -> No
     await _sync(connector)
     linear.labels = [x for x in _workspace() if x["id"] != "s1"]
     linear.held = {}
-    config, save = connector.config_service, connector.config_service.compare_and_set_config
-
-    async def coverage_down(key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
-        if "attributeCoverage" in key:
-            raise ConnectionError("down")
-        return await save(key, expected, new)
-
-    config.compare_and_set_config = coverage_down
+    restore = _coverage_down(connector)
     await _sync(connector)
     assert (await _definitions(connector))[SEVERITY].enum_label("s1") == "S1"
-    config.compare_and_set_config = save
+    restore()
     await _sync(connector)
     assert (await _coverage(connector))[SEVERITY] == BUILDING
 
 
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_group_made_restricted_is_closed_though_the_coverage_cannot_be_saved() -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _sync(connector)
+    assert (await _definitions(connector))[SEVERITY].visibility is Visibility.RECORD
+    linear.labels = [*_workspace(), _label("s9", "Secret", parent="g-sev", team="team-1")]
+    _coverage_down(connector)
+    await _sync(connector)
+    severity = (await _definitions(connector))[SEVERITY]
+    assert severity.visibility is Visibility.RESTRICTED and "s9" not in dict(severity.enum_values)
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_complete_read_whose_coverage_could_not_be_saved_is_done_again() -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    restore = _coverage_down(connector)
+    await _sync(connector)
+    assert await _coverage(connector) == {} and await _checkpoint(connector) == NOW
+    restore()
+    await _sync(connector)
+    assert linear.since[-1] is None and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_groups_stop_answering_while_values_are_not_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, store = _world(linear)
+    await _sync(connector)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    linear.held = {"a": ["s2"]}
+    await _sync(connector)
+    assert set((await _coverage(connector)).values()) == {BUILDING}
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    await _sync(connector)
+    assert linear.since[-1] is None
+    assert store.values("a") == {SEVERITY: ["s2"]} and (await _coverage(connector))[SEVERITY] == INDEXED
