@@ -206,7 +206,7 @@ from app.utils.chat_helpers import (
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.embedding_retry import await_with_retry, is_quota_exhausted
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import error_text, log_failure
+from app.utils.error_class import classify_error, error_text, log_failure
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.llm import (
     LLMUnavailableError,
@@ -670,6 +670,11 @@ EMBEDDING_REFUSED_MESSAGE = (
     "If your search is very long, try a shorter one; otherwise, an admin can check the embedding model in "
     "Workspace > AI Models."
 )
+# The embedding model did not answer the query in time. Allowlisted by the Node gateway like the messages above.
+EMBEDDING_TIMED_OUT_MESSAGE = (
+    "The embedding model took too long to respond, so no results are shown. "
+    "Please try again in a minute."
+)
 # Some collections answered and some failed (timed out, or any other error):
 # the results stand, with this said.
 SEARCH_INCOMPLETE_MESSAGE = (
@@ -906,6 +911,13 @@ class QueryEmbeddingRefusedError(Exception):
         super().__init__("the embedding provider refused the query")
 
 
+class QueryEmbeddingTimedOutError(TimeoutError):
+    """The embedding model did not answer the query within its time limit, after any retries."""
+
+    def __init__(self) -> None:
+        super().__init__("the embedding model did not answer the query in time")
+
+
 class DenseEmbedLate(Exception):
     """The query's dense vector did not come within the caller's wait (``dense_wait_seconds``), and this search cannot run its sparse leg
     alone: the store keeps no sparse vectors, or the question has no word the sparse index keeps."""
@@ -961,8 +973,8 @@ async def _embed_within(
 
 @contextmanager
 def _naming_provider_failures() -> Iterator[None]:
-    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError`` and its refusal as
-    ``QueryEmbeddingRefusedError``, anything else as it is."""
+    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError``, its refusal as
+    ``QueryEmbeddingRefusedError`` and a call that ran out of time as ``QueryEmbeddingTimedOutError``, anything else as it is."""
     try:
         yield
     except Exception as exc:
@@ -970,6 +982,8 @@ def _naming_provider_failures() -> Iterator[None]:
             raise QueryEmbeddingRateLimitedError from exc
         if EmbeddingGateway.is_refusal(exc):
             raise QueryEmbeddingRefusedError from exc
+        if classify_error(exc) == "timeout":
+            raise QueryEmbeddingTimedOutError from exc
         raise
 
 
@@ -2987,6 +3001,9 @@ class RetrievalService:
             # The provider's own error is logged, so the line keeps its type; its text is the provider's body.
             log_failure(self.logger, "search.failed", e.__cause__ or e, include_error_text=False)
             return self._create_empty_response(EMBEDDING_REFUSED_MESSAGE, Status.EMBEDDING_REFUSED)
+        except QueryEmbeddingTimedOutError as e:
+            log_failure(self.logger, "search.failed", e, include_error_text=False)
+            return self._create_empty_response(EMBEDDING_TIMED_OUT_MESSAGE, Status.EMBEDDING_TIMED_OUT)
         except Exception as e:
             # A query embedding that failed another way lands here too, its text the provider's body.
             log_failure(self.logger, "search.failed", e, include_error_text=False)
@@ -4752,6 +4769,7 @@ class RetrievalService:
             Status.EMBEDDING_OUT_OF_CREDIT: 503,
             Status.EMBEDDING_RATE_LIMITED: 503,
             Status.EMBEDDING_REFUSED: 503,
+            Status.EMBEDDING_TIMED_OUT: 503,
             Status.SELECTION_TOO_LARGE: 422,
             Status.SELECTION_NOT_READY: 422,
             Status.SELECTION_EMPTY: 404,
