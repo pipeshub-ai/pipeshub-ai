@@ -129,12 +129,11 @@ class AttachmentBundle:
 
 async def _reader_of(state: dict[str, Any], graph: IGraphDBProvider, actor: Actor, ref: str) -> Actor:
     """Whom `ref` is read as: `actor`, or in a service agent's run the person asking, for their own upload to this
-    chat. That id is then named among what the run read, so the answer shows only to who may open the file."""
+    chat."""
     if not read_as_agent(state):
         return actor
     # At use: the knowledge ops load the agent stack.
     from app.agents.actions.knowledge_graph.ops.scope import askers_own_uploads
-    from app.modules.agents.qna.chat_state import remember_record_ids
 
     try:
         theirs = await askers_own_uploads(state, graph, actor.org_id, [ref])
@@ -144,7 +143,6 @@ async def _reader_of(state: dict[str, Any], graph: IGraphDBProvider, actor: Acto
         raise graph_did_not_answer(f"Could not check access to record {ref}") from exc
     if ref not in theirs:
         return actor
-    remember_record_ids(state, [ref])
     return actor.model_copy(update={"user_id": str(state["user_id"])})
 
 
@@ -259,14 +257,18 @@ async def resolve_attachments(
 
     per_ref_max = max_single_bytes or max_total_bytes
     sem = asyncio.Semaphore(_MAX_CONCURRENT)
+    as_asker: set[str] = set()
 
     async def _resolve_one(
         ref: str, session: aiohttp.ClientSession
     ) -> ResolvedRecordContent | AttachmentFailure:
         async with sem:
             try:
+                reader = await _reader_of(state, graph_provider, actor, ref)
+                if reader is not actor:
+                    as_asker.add(ref)
                 return await resolver.resolve(
-                    actor=await _reader_of(state, graph_provider, actor, ref),
+                    actor=reader,
                     ref=ref,
                     conversation_id=conversation_id,
                     max_bytes=per_ref_max,
@@ -297,7 +299,7 @@ async def resolve_attachments(
         )
 
     running_total = 0
-    for result in results:
+    for ref, result in zip(unique_refs, results, strict=True):
         if isinstance(result, AttachmentFailure):
             bundle.failures.append(result)
         elif isinstance(result, ResolvedRecordContent):
@@ -313,6 +315,12 @@ async def resolve_attachments(
                 ))
             else:
                 bundle.resolved.append(result)
+                if ref in as_asker:
+                    # Named among what the run read once it is read, so the answer shows only to who may open the file.
+                    # A file that could not be opened gave the answer nothing.
+                    from app.modules.agents.qna.chat_state import remember_record_ids
+
+                    remember_record_ids(state, [ref])
                 running_total += result.size_bytes
 
     bundle.total_bytes = running_total

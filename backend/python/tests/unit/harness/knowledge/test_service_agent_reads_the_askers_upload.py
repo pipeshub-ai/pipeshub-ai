@@ -315,3 +315,13 @@ async def test_the_answer_names_the_file_among_what_the_run_read(place: str) -> 
         world.state["virtual_record_id_to_result"] = {}
 
     assert sources_read_of_state(world.state) == {"recordIds": [MINE], "complete": True, "asAgent": True}
+
+
+async def test_a_file_that_could_not_be_opened_is_not_named_among_what_the_run_read() -> None:
+    """It gave the answer nothing, so neither its access nor its deletion later may decide over the answer."""
+    world = World()
+    with patch.object(RecordContentResolver, "_fetch", new=AsyncMock(side_effect=ConnectionError("storage down"))):
+        bundle = await resolve_attachments(world.state, [MINE])
+
+    assert (bundle.resolved, len(bundle.failures)) == ([], 1)
+    assert sources_read_of_state(world.state) is None
