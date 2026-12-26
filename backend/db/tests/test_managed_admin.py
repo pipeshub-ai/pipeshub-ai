@@ -449,18 +449,33 @@ def test_the_extension_step_leaves_the_migrators_membership_as_it_finds_it(clust
         assert not c.execute("SELECT pg_has_role('pipeshub_migrate', 'pipeshub_owner', 'MEMBER')").fetchone()[0]
 
 
-def test_extensions_do_not_go_into_a_schema_of_another_owner(cluster, bare_admin):
-    """Refused, and the commands of the message are enough for this administrator, and leave it no use of the role."""
+@pytest.mark.parametrize("held", [None, "INHERIT TRUE, SET FALSE", "INHERIT FALSE, SET TRUE", "INHERIT TRUE, SET TRUE"])
+def test_extensions_do_not_go_into_a_schema_of_another_owner(cluster, bare_admin, held):
+    """Refused, and the commands of the message are enough for this administrator, and leave its membership as it was."""
+    usable = "SELECT pg_has_role('pipeshub_owner', 'USAGE'), pg_has_role('pipeshub_owner', 'SET')"
     with psycopg.connect(**bare_admin) as c:
+        bootstrap_roles.bootstrap(c, VETTED)
+        if held:
+            c.execute(f"GRANT pipeshub_owner TO CURRENT_USER WITH {held}")
+        before = c.execute(usable).fetchone()
         c.execute("CREATE SCHEMA ext")
         with pytest.raises(ValueError, match="schema ext belongs to platform_admin") as refused:
             bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
         assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 0
-        for command in str(refused.value).split("without superuser: ")[1].rstrip(";").split("; "):
+        for command in str(refused.value).split("Run: ")[1].rstrip(";").split("; "):
             c.execute(command)
+        assert c.execute(usable).fetchone() == before
         bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
         assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 1
-        assert not c.execute("SELECT pg_has_role('pipeshub_owner', 'USAGE') OR pg_has_role('pipeshub_owner', 'SET')").fetchone()[0]
+        assert c.execute(usable).fetchone() == before
+
+
+def test_a_schema_of_a_third_role_needs_a_superuser(cluster, bare_admin):
+    with cluster.admin(DB) as su:
+        su.execute("CREATE SCHEMA ext AUTHORIZATION pg_monitor")
+    with psycopg.connect(**bare_admin) as c, \
+            pytest.raises(ValueError, match="belongs to pg_monitor.*As a superuser: ALTER SCHEMA ext OWNER TO pipeshub_owner;$"):
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
 
 
 def test_a_superuser_does_not_install_into_a_schema_of_another_owner_either(cluster, bare_admin):

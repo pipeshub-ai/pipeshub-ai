@@ -131,10 +131,17 @@ def bootstrap(conn: psycopg.Connection, vetted_schemas: Iterable[str] = (), pass
     return made
 
 
-# Changing the owner takes SET on the new one, which an administrator that is not a superuser does not have.
-GIVE_EXT_AWAY = ("As a superuser: ALTER SCHEMA ext OWNER TO pipeshub_owner; As its owner without superuser: "
-                 "GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT FALSE, SET TRUE; ALTER SCHEMA ext OWNER TO pipeshub_owner; "
-                 "REVOKE SET OPTION FOR pipeshub_owner FROM CURRENT_USER;")
+def _give_ext_away(*, own: bool, may_set: bool, granted: bool) -> str:
+    """The commands that hand schema ext to the owner role. They leave this login's membership as it was: changing the owner
+    takes SET on the new one, and a grant that is already there (``granted``) keeps its INHERIT when only SET is named."""
+    alter = "ALTER SCHEMA ext OWNER TO pipeshub_owner;"
+    if not own:
+        return f"As a superuser: {alter}"
+    if may_set:
+        return f"Run: {alter}"
+    borrow = "SET TRUE" if granted else "INHERIT FALSE, SET TRUE"
+    return (f"Run: GRANT pipeshub_owner TO CURRENT_USER WITH {borrow}; {alter} "
+            "REVOKE SET OPTION FOR pipeshub_owner FROM CURRENT_USER;")
 
 
 def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None:
@@ -149,7 +156,8 @@ def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None
     held = "SELECT grantor, grantor::regrole::text, inherit_option, set_option FROM pg_auth_members" \
            " WHERE roleid = 'pipeshub_owner'::regrole AND member = (SELECT oid FROM pg_roles WHERE rolname = current_user)"
     with conn.transaction():
-        borrow = not conn.execute("SELECT pg_has_role('pipeshub_owner', 'SET') AND pg_has_role('pipeshub_owner', 'USAGE')").fetchone()[0]
+        may_set, may_use = conn.execute("SELECT pg_has_role('pipeshub_owner', 'SET'), pg_has_role('pipeshub_owner', 'USAGE')").fetchone()
+        borrow = not (may_set and may_use)
         before, lent = {}, []
         if borrow:
             # The REVOKE changes nothing (no role is a member of itself), but locks the role's memberships until the commit: nobody
@@ -163,11 +171,12 @@ def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None
             lent = conn.execute(held).fetchall()
         conn.execute("CREATE SCHEMA IF NOT EXISTS ext AUTHORIZATION pipeshub_owner")
         # Read after the CREATE, which leaves a schema that is already there, or that someone else just made, as it is.
-        owner, ours = conn.execute("SELECT nspowner::regrole::text, nspowner = 'pipeshub_owner'::regrole FROM pg_namespace"
-                                   " WHERE nspname = 'ext'").fetchone()
+        owner, ours, own = conn.execute("SELECT nspowner::regrole::text, nspowner = 'pipeshub_owner'::regrole,"
+                                        " pg_has_role(nspowner, 'USAGE') FROM pg_namespace WHERE nspname = 'ext'").fetchone()
         if not ours:
-            raise ValueError(f"schema ext belongs to {owner}, and the migrations need it to belong to pipeshub_owner. "
-                             f"Drop it if it is empty, or give it away and start this again. {GIVE_EXT_AWAY}")
+            granted = any(before.get(oid) not in (None, options) for oid, _, *options in lent)
+            raise ValueError(f"schema ext belongs to {owner}, and the migrations need it to belong to pipeshub_owner. Drop it if it is "
+                             f"empty, or give it away, and start this again. {_give_ext_away(own=own, may_set=may_set, granted=granted)}")
         for ext in extensions:
             conn.execute(sql.SQL("CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA ext").format(sql.Identifier(ext)))
         for oid, grantor, *options in lent:      # back to what it was, for the one membership that changed
