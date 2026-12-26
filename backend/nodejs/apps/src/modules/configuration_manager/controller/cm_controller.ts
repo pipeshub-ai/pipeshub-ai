@@ -107,6 +107,8 @@ import { dataExplorerEnabled } from '../../data_explorer/switch';
 import { EnvFlagEnvironment } from '../../../libs/utils/env-flags';
 
 import {
+  KAFKA_CONFIG_FROM_ENV,
+  kafkaConfigFromEnv,
   DefaultStorageConfig,
   resolveFrontendPublicUrl,
 } from '../../tokens_manager/services/cm.service';
@@ -2302,6 +2304,12 @@ export const createKafkaConfig =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
+      // The next start would undo the change, and the Python services would never see it.
+      if (kafkaConfigFromEnv()) {
+        throw new BadRequestError(
+          `Kafka is configured by the environment (${KAFKA_CONFIG_FROM_ENV}=true): change it there`,
+        );
+      }
       const { brokers, sasl } = req.body;
       await replaceConfig(
         keyValueStoreService,

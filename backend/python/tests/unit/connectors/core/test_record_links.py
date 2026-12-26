@@ -1,6 +1,8 @@
 """The forms a pasted web address can take, and the record addresses they name."""
 
+import gc
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -21,6 +23,28 @@ from app.models.entities import RecordType
 PR = "https://github.com/acme/api/pull/3081"
 JIRA = "https://acme.atlassian.net/browse/PA-1718"
 PAGE = "https://acme.atlassian.net/wiki/spaces/ENG/pages/12345/Release+plan"
+
+
+def _assert_linear_time(body_of: Callable[[int], str]) -> None:
+    """Reading the text at the limit costs under ten times a quarter of it: linear time grows four-fold, a scan that
+    runs to the end of the text from each marker sixteen-fold.
+
+    Both sizes are timed in turn, so a slow spell of the host meets both, and without the garbage collector, whose
+    passes over everything the worker holds fall on whichever text is being read."""
+    bodies = [body_of(MAX_MARKDOWN_CHARS // 4), body_of(MAX_MARKDOWN_CHARS)]
+    best = [float("inf"), float("inf")]
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        for _ in range(5):
+            for i, body in enumerate(bodies):
+                started = time.process_time()
+                markdown_prose(body)
+                best[i] = min(best[i], time.process_time() - started)
+    finally:
+        if collecting:
+            gc.enable()
+    assert best[1] < 10 * best[0] + 0.05
 
 
 # ---------------------------------------------------------------------------
@@ -398,19 +422,7 @@ class TestMarkdownProse:
         ["a<?", "a<!--", "a<![CDATA[", "a<!A", "a<a ", "[a](", '[a](x "', "[a a](b(", "[a](x", "[", "[[a](b(c"],
     )
     def test_unclosed_raw_html_and_link_tails_below_the_limit_cost_linear_time(self, unit: str) -> None:
-        # The control is the same marker at a quarter of the limit: linear time grows four-fold, a scan that runs to
-        # the end of the text from each marker sixteen-fold.
-        def cost(chars: int) -> float:
-            body = (unit * (chars // len(unit) + 1))[:chars]
-            runs = []
-            for _ in range(3):
-                started = time.process_time()
-                markdown_prose(body)
-                runs.append(time.process_time() - started)
-            return min(runs)
-
-        quarter = cost(MAX_MARKDOWN_CHARS // 4)
-        assert cost(MAX_MARKDOWN_CHARS) < 10 * quarter + 0.05
+        _assert_linear_time(lambda chars: (unit * (chars // len(unit) + 1))[:chars])
 
     def test_prose_is_kept(self) -> None:
         body = "Fixes [OPS-7](https://acme.atlassian.net/browse/OPS-7), see https://drive.google.com/file/d/abc/view"
@@ -490,17 +502,7 @@ class TestMarkdownProse:
 
     @pytest.mark.parametrize("unit", ["[a]: /x\n", "[a][b] ", "[[a]", "https://", " www.a"])
     def test_definitions_references_and_bare_urls_cost_linear_time(self, unit: str) -> None:
-        def cost(chars: int) -> float:
-            body = (unit * (chars // len(unit) + 1))[:chars] + "\n\n[b]: /x"
-            runs = []
-            for _ in range(3):
-                started = time.process_time()
-                markdown_prose(body)
-                runs.append(time.process_time() - started)
-            return min(runs)
-
-        quarter = cost(MAX_MARKDOWN_CHARS // 4)
-        assert cost(MAX_MARKDOWN_CHARS) < 10 * quarter + 0.05
+        _assert_linear_time(lambda chars: (unit * (chars // len(unit) + 1))[:chars] + "\n\n[b]: /x")
 
     @pytest.mark.parametrize("unit", ["[a]\n\n", "[a][a]\n\n", "[b] [a]\n\n"])
     def test_a_reference_repeated_in_many_paragraphs_costs_linear_time(self, unit: str) -> None:
@@ -508,18 +510,11 @@ class TestMarkdownProse:
         # a pass over every use of a label once per paragraph grows sixteen-fold from a quarter of the limit.
         definitions = "[a]: https://docs.example.com/a\n[b]: https://docs.example.com/b\n\n"
 
-        def cost(chars: int) -> float:
-            body = definitions + unit * ((chars - len(definitions)) // len(unit))
-            runs = []
-            for _ in range(3):
-                started = time.process_time()
-                prose = markdown_prose(body)
-                runs.append(time.process_time() - started)
-            assert prose.count("https://docs.example.com/a") == 1
-            return min(runs)
+        def body_of(chars: int) -> str:
+            return definitions + unit * ((chars - len(definitions)) // len(unit))
 
-        quarter = cost(MAX_MARKDOWN_CHARS // 4)
-        assert cost(MAX_MARKDOWN_CHARS) < 10 * quarter + 0.05
+        assert markdown_prose(body_of(MAX_MARKDOWN_CHARS)).count("https://docs.example.com/a") == 1
+        _assert_linear_time(body_of)
 
     @pytest.mark.parametrize(
         ("body", "address"),
