@@ -1791,23 +1791,41 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         waiting: set[str] = set()       # addresses whose holder's mail may still have to move
         if any(f"mailbox:{address}" in {g.lower() for g in by_address.get(address, ())} for address in current) \
                 and not await self.data_entities_processor.skips_permission_writes(self.connector_id):
-            readers = {u.email.lower() for u in await self.data_entities_processor.get_all_active_users(raise_on_error=True)
-                       if u.email}
-            waiting = {u.email.lower() for u in users if u.email and u.is_active is not False} & readers
+            try:
+                readers = {u.email.lower() for u in await self.data_entities_processor.get_all_active_users(raise_on_error=True)
+                           if u.email}
+                waiting = {u.email.lower() for u in users if u.email and u.is_active is not False} & readers
+            except Exception as e:
+                # Not known whose mailbox is read: each address's own mailbox grants nobody and none is removed unread.
+                log_skipped_part(self.logger, e, f"Could not read who uses PipesHub; earlier mailboxes wait: {e}")
+                self._sync_health.record("", e, "earlier mailbox")
+                waiting = set(current)
         for address, holder_group in sorted(current.items()):
-            for group_id in sorted(by_address.get(address, set())):
-                if group_id.lower() == holder_group.lower():
-                    continue
-                if (group_id.lower() == f"mailbox:{address}" and address in waiting
-                        and not await self._mailbox_read_in_full(holder_group.removeprefix("mailbox:"))):
-                    await self._grant_mailbox_to_nobody(address, group_id)
-                    continue
-                if await self.data_entities_processor.on_record_group_deleted(group_id, self.connector_id):
-                    self.logger.debug("Removed the mailbox of an earlier account of a re-used address")
-                else:
-                    self.logger.warning(
-                        "Could not remove the mailbox of an earlier account of a re-used address; retrying next run"
-                    )
+            try:
+                await self._remove_earlier_mailboxes_of(address, holder_group, by_address.get(address, set()),
+                                                        may_move=address in waiting)
+            except Exception as e:
+                # One address failing leaves the others, and everyone's mail after them, to go on.
+                log_skipped_part(self.logger, e, f"Could not settle the earlier mailboxes of a re-used address: {e}")
+                self._sync_health.record(address, e, "earlier mailbox")
+
+    async def _remove_earlier_mailboxes_of(
+        self, address: str, holder_group: str, group_ids: set[str], *, may_move: bool,
+    ) -> None:
+        """``may_move``: the holder's mail may still have to move out of the address's own mailbox."""
+        for group_id in sorted(group_ids):
+            if group_id.lower() == holder_group.lower():
+                continue
+            if (group_id.lower() == f"mailbox:{address}" and may_move
+                    and not await self._mailbox_read_in_full(holder_group.removeprefix("mailbox:"))):
+                await self._grant_mailbox_to_nobody(address, group_id)
+                continue
+            if await self.data_entities_processor.on_record_group_deleted(group_id, self.connector_id):
+                self.logger.debug("Removed the mailbox of an earlier account of a re-used address")
+            else:
+                self.logger.warning(
+                    "Could not remove the mailbox of an earlier account of a re-used address; retrying next run"
+                )
 
     async def _mailbox_read_in_full(self, owner: str) -> bool:
         """Whether the mailbox keyed ``owner`` was read to its end with nothing left to read again (the state

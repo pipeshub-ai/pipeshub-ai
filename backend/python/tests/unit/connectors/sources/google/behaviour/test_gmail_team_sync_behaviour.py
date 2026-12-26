@@ -401,19 +401,44 @@ async def test_a_holder_whose_mailbox_is_not_read_has_the_address_group_removed_
 
 
 async def test_an_unreadable_user_list_does_not_remove_the_address_group(ws: Harness) -> None:
-    """Who has a PipesHub account decides whether the holder's mail still has to move. When that cannot be read the run
-    fails, and the group with the holder's mail stays."""
+    """Who has a PipesHub account decides whether the holder's mail still has to move. When that cannot be read the group
+    with the holder's mail stays and grants nobody, and the run is not a success."""
     ws.gmail.deliver(ALICE, "holder-mail", sender=OUTSIDER)
     await ws.sync()
     ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.directory.users[ALICE].user_id)
     _deleting_records_with_their_mailbox(ws)
     ws.records.fail_active_users = True
 
-    with pytest.raises(RuntimeError, match="active users"):
+    with pytest.raises(GmailSyncIncomplete):
         await ws.sync()
 
     assert ws.records.deleted_groups == []
     assert "holder-mail" in ws.records.records
+    assert ws.records.record_group_permissions[f"mailbox:{ALICE}"] == []
+
+
+async def test_an_address_that_cannot_be_settled_does_not_stop_the_others_or_the_mail(ws: Harness) -> None:
+    """Alice's and Bob's addresses had an earlier account each, whose mailbox is still stored."""
+    for person in (ALICE, BOB):
+        ws.records.reuse_address(CONNECTOR_ID, person, "earlier")
+    await ws.sync()
+    for person in (ALICE, BOB):
+        ws.records.reuse_address(CONNECTOR_ID, person, ws.directory.users[person].user_id)
+    ws.records.deleted_groups.clear()
+    remove = ws.records.on_record_group_deleted
+
+    async def fails_for_alice(external_group_id: str, connector_id: str, **kw: object) -> bool:
+        if ALICE in external_group_id:
+            raise RuntimeError("store down")
+        return await remove(external_group_id, connector_id, **kw)
+    ws.records.on_record_group_deleted = fails_for_alice
+    ws.gmail.deliver(BOB, "bobs-mail", sender=OUTSIDER)
+
+    with pytest.raises(GmailSyncIncomplete):
+        await ws.sync()
+
+    assert ws.records.deleted_groups == [f"mailbox:{BOB}#earlier"]
+    assert "bobs-mail" in ws.records.records
 
 
 async def test_while_grants_are_not_written_the_address_group_goes_at_once(ws: Harness) -> None:
