@@ -494,6 +494,49 @@ class PartEdgeTest(unittest.TestCase):
         self.assertEqual(res.status, "pass")
         self.assertEqual(read, [*shared, fp])
 
+    def _given_to_gitleaks(self, shared: bytes, overlay: bytes) -> list[str]:
+        """The lines gitleaks reads from its ignore file: it ends one at "\\n" and drops a "\\r" just before it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._config_dir(Path(tmp), "")
+            (root / "gitleaksignore").write_bytes(shared)
+            (root / "overlay" / "gitleaksignore").write_bytes(overlay)
+            work = root / "work"
+            work.mkdir()
+            merged = gate.gitleaks_ignores(root, work).read_bytes()
+        return [line.removesuffix(b"\r").decode("utf-8") for line in merged.split(b"\n")]
+
+    def test_an_overlay_with_windows_line_ends_is_read(self) -> None:
+        fp = "c" * 40 + ":a.json:generic-api-key:7"
+        hidden = "d" * 40 + ":b.json:generic-api-key:3"
+        given = self._given_to_gitleaks(b"# shared\n", f"# reviewed\r{hidden}\r\n\r\n{fp}\r\n".encode())
+        self.assertEqual([line for line in given if line], ["# shared", fp])
+        # A CR that ends no line is not a line end.
+        for odd in (f"\r{fp}\n", f"{fp}\r\r\n", f"{fp}\r"):
+            with self.subTest(odd), self.assertRaisesRegex(gate.GateError, "only fingerprints"):
+                self._given_to_gitleaks(b"# shared\n", odd.encode())
+
+    def test_a_lone_cr_in_a_shared_comment_starts_no_entry_when_there_is_an_overlay(self) -> None:
+        fp = "c" * 40 + ":a.json:generic-api-key:7"
+        hidden = "d" * 40 + ":b.json:generic-api-key:3"
+        for overlay in ("", f"{fp}\n"):
+            for end in ("\n", ""):
+                with self.subTest(overlay=overlay, end=end):
+                    given = self._given_to_gitleaks(f"# reviewed\r{hidden}{end}".encode(), overlay.encode())
+                    self.assertEqual([line for line in given if line], [f"# reviewed\r{hidden}", *overlay.split()])
+
+    def test_an_overlay_with_no_chart_profile_needs_only_an_empty_list_of_them(self) -> None:
+        # The charts part reads the same directory, so an overlay added for gitleaks alone must have a way to pass it.
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = Path(tmp) / "overlay"
+            overlay.mkdir()
+            (overlay / "gitleaksignore").write_text("")
+            with self.assertRaisesRegex(chart_scan.ScanError, "empty when it has none"):
+                chart_scan.overlay_required(overlay, Path(tmp) / "overlay-required")
+            (overlay / "required-profiles.txt").write_text("")
+            required = chart_scan.overlay_required(overlay, Path(tmp) / "overlay-required")
+            self.assertEqual(set(chart_scan.load_profiles(overlay=overlay, overlay_required=required)),
+                             set(chart_scan.load_profiles()))
+
     def test_an_overlay_directory_that_is_a_symlink_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = self._config_dir(Path(tmp), None)

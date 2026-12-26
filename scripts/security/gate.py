@@ -8,7 +8,8 @@
 Parts (each reports pass, fail or skip with the reason; the gate fails when any part fails):
 
   gitleaks   secrets in the commits the pull request adds (--redact; scripts/security/gitleaks.toml; reviewed fingerprints
-             in gitleaksignore, plus those in an optional overlay/gitleaksignore).
+             in gitleaksignore, plus those in an optional overlay/gitleaksignore. The charts part reads the same overlay/
+             directory and fails without its required-profiles.txt, so an overlay with no chart profile needs an empty one).
   semgrep    the repository's own rules in scripts/security/semgrep/ (never a registry pack), on findings the
              change adds (--baseline-commit). A missing rule fails it, and so does a source file replaced by a symlink,
              which semgrep does not follow. Skipped when no source file and none of its own files (SEMGREP_RE) changed.
@@ -263,9 +264,9 @@ def gitleaks_ignores(config_dir: Path, workdir: Path) -> Path:
     if not overlay.exists() and not overlay.is_symlink():
         return shared
     fingerprints = []
-    # Only "\n" ends a line, as in gitleaks: a CR, form feed or other separator inside a comment starts nothing. Read the
-    # bytes, since text mode would turn a lone CR into a line break.
-    for line in gate_file(overlay).read_bytes().decode("utf-8").split("\n"):
+    # Only "\n" or "\r\n" ends a line, as in gitleaks: a lone CR, form feed or other separator inside a comment starts
+    # nothing. Read the bytes, since text mode would turn a lone CR into a line break.
+    for line in re.split(r"\r?\n", gate_file(overlay).read_bytes().decode("utf-8")):
         entry = line.strip(" \t")
         if not entry or entry.startswith("#"):
             continue
@@ -273,8 +274,8 @@ def gitleaks_ignores(config_dir: Path, workdir: Path) -> Path:
             raise GateError(f"{overlay.name} in overlay/ holds only fingerprints (commit:file:rule:line): {entry[:120]!r}")
         fingerprints.append(entry)
     merged = workdir / "gitleaksignore"
-    merged.write_text(shared.read_text(encoding="utf-8").rstrip("\n") + "\n" + "".join(f"{f}\n" for f in fingerprints),
-                      encoding="utf-8")
+    # The shared list goes through as the bytes it is, for the same reason.
+    merged.write_bytes(shared.read_bytes().rstrip(b"\n") + b"\n" + "".join(f"{f}\n" for f in fingerprints).encode("utf-8"))
     return merged
 
 
