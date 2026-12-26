@@ -1665,7 +1665,7 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
 #!/usr/bin/env bash
 case "$1 $2" in
   "--version "*) echo "Docker version 27.0.0" ;;
-  "compose version") echo "2.29.0" ;;
+  "compose version") echo "2.29.1" ;;
   "volume inspect") [[ "$3" == *"_${VOLUME}" ]]; exit ;;
   "image inspect") exit 1 ;;
 esac
@@ -1683,6 +1683,84 @@ STUB
   [[ -s "$work/.env" ]] && pass "without the volume the install goes on" || fail "without the volume the install goes on"
   (cd "$work" && VOLUME=postgres_data PATH="$work/bin:$PATH" bash ./install.sh --reconfigure --yes --print-env-only </dev/null >/dev/null 2>&1) \
     && pass "--reconfigure with the saved password goes on" || fail "--reconfigure with the saved password goes on"
+)
+
+# A Compose older than MIN_COMPOSE cannot read docker-compose.yml, so the run stops before anything is written, with the version to
+# upgrade to, instead of failing later on a schema error. compose_floor_test.sh checks MIN_COMPOSE itself reads every file.
+(
+  work="$TMP_ROOT/compose-floor"; mkdir -p "$work/bin"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  cat >"$work/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "--version "*) echo "Docker version 27.0.0" ;;
+  "compose version") echo "$COMPOSE_V" ;;
+  "volume inspect"|"image inspect") exit 1 ;;
+esac
+exit 0
+STUB
+  chmod +x "$work/bin/docker"
+  min="$(sed -n 's/^MIN_COMPOSE="\(.*\)"$/\1/p' "$INNER_INSTALLER")"
+  run() { (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" COMPOSE_V="$1" bash ./install.sh --yes --print-env-only </dev/null 2>&1); }
+  for v in 2.28.1 v2.20.0; do
+    rm -f "$work/.env"
+    out="$(run "$v")" && fail "Compose $v stops the run" || pass "Compose $v stops the run"
+    check "and names the oldest release that works" "$out" "${v#v} cannot read docker-compose.yml: ${min} or later is required"
+    [[ ! -e "$work/.env" ]] && pass "and writes no .env" || fail "and writes no .env"
+  done
+  rm -f "$work/.env"
+  run "$min" >/dev/null && [[ -s "$work/.env" ]] && pass "Compose $min goes on" || fail "Compose $min goes on"
+  # Docker Desktop's suffix and a leading v are not part of the number; each part compares as a number, not as text.
+  for v in 2.29.1-desktop.1 v2.29.1 2.100.0 5.6.0; do
+    rm -f "$work/.env"
+    run "$v" >/dev/null && [[ -s "$work/.env" ]] && pass "Compose $v goes on" || fail "Compose $v goes on"
+  done
+  for v in 2.29.0-desktop.1 2.28.9; do
+    rm -f "$work/.env"
+    out="$(run "$v")" && fail "Compose $v stops the run" || pass "Compose $v stops the run"
+    check "and names the oldest release that works" "$out" "${v} cannot read docker-compose.yml: ${min} or later is required"
+  done
+  # A version with no number in front is not read as too old: the run goes on, with a warning.
+  rm -f "$work/.env"
+  out="$(run garbage)" && [[ -s "$work/.env" ]] && pass "an unreadable Compose version goes on" || fail "an unreadable Compose version goes on"
+  check "with a warning that names the oldest release that works" "$out" "Could not read the Docker Compose version (garbage). ${min} or later"
+  # The comparison is pure bash: BusyBox and macOS sort lack -V or -C. A sort that refuses both changes nothing.
+  mkdir -p "$work/nosort"
+  printf '#!/bin/sh
+for a in "$@"; do case "$a" in -*V*|-*C*) echo "sort: invalid option" >&2; exit 2 ;; esac; done
+exec %s "$@"
+' \
+    "$(command -v sort)" >"$work/nosort/sort"
+  chmod +x "$work/nosort/sort"
+  for v in 2.29.1-desktop.1 2.28.9; do
+    rm -f "$work/.env"
+    ec=0; (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/nosort:$work/bin:$PATH" COMPOSE_V="$v" \
+      bash ./install.sh --yes --print-env-only </dev/null >/dev/null 2>&1) || ec=$?
+    check_exact "with a sort that has no -V or -C, Compose $v exits as before" "$ec" "$([[ $v == 2.28.9 ]] && echo 1 || echo 0)"
+  done
+  # The standalone wrapper checks with its own copy of the comparison, before it replaces any file: both answer alike.
+  table=""
+  for f in "$INNER_INSTALLER" "$ROOT_INSTALLER"; do
+    got="$(bash -c 'eval "$1"; shift; for v in "$@"; do rc=0; semver_gte "$v" 2.29.1 || rc=$?; printf "%s=%s " "$v" "$rc"; done' _ \
+      "$(extract_fn semver_gte "$f")" 2.29.1 2.29.1-desktop.1 2.29.0-desktop.1 v2.29.1 2.100.0 5.6.0 2.28.9 2.29 3 garbage "")"
+    if [[ -z "$table" ]]; then table="$got"; else check_exact "the wrapper's semver_gte answers as the installer's" "$got" "$table"; fi
+  done
+  check_exact "semver_gte: 0 at or past the minimum, 1 older, 2 unreadable" "$table" \
+    "2.29.1=0 2.29.1-desktop.1=0 2.29.0-desktop.1=1 v2.29.1=0 2.100.0=0 5.6.0=0 2.28.9=1 2.29=1 3=0 garbage=2 =2 "
+  # --stop and --uninstall start nothing: an old Compose only warns, so --uninstall still takes away the one-click
+  # upgrade helper before its own Compose teardown.
+  mkdir -p "$work/scripts"
+  printf '#!/bin/sh
+echo "updater $*" >>"%s/updater.log"
+' "$work" >"$work/scripts/pipeshub-updater.sh"
+  for mode in --stop --uninstall; do
+    : >"$work/updater.log"
+    out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" COMPOSE_V=2.28.9 bash ./install.sh "$mode" --yes </dev/null 2>&1)" \
+      && pass "$mode with Compose 2.28.9 goes on" || fail "$mode with Compose 2.28.9 goes on: $(tail -3 <<<"$out")"
+    check "and warns that ${min} or later is required" "$out" "2.28.9 cannot read docker-compose.yml: ${min} or later is required"
+  done
+  check "--uninstall with Compose 2.28.9 removes the one-click upgrade helper" "$(cat "$work/updater.log")" "updater --remove"
 )
 
 # A reused .env from before the metrics login gets PG_MONITOR_PASSWORD once (the exporters cannot log in without it); later runs and
@@ -4237,7 +4315,7 @@ echo "== In-tree installer: a version that can neither be pulled nor found here 
 echo "docker $*" >>"$DOCKER_LOG"
 case "$1 $2" in
   "--version "*) echo "Docker version 27.0.0"; exit 0 ;;
-  "compose version") echo "2.29.0"; exit 0 ;;
+  "compose version") echo "2.29.1"; exit 0 ;;
   "volume "*) exit 1 ;;
   "image inspect") for i in "$@"; do case " $HAVE " in *" $i "*) exit 0 ;; esac; done; exit 1 ;;
 esac
@@ -4346,7 +4424,7 @@ docker_shim() { # dir
     printf '#!/bin/sh\n'
     printf 'case "$1 $2" in\n'
     printf '  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
-    printf '  "compose version") echo "2.29.0"; exit 0 ;;\n'
+    printf '  "compose version") echo "2.29.1"; exit 0 ;;\n'
     printf '  "info "*) exit 0 ;;\n'
     # DOCKER_SHIM_VOLUMES (unset: none, as a new install has) lists the volume names, without the project, that exist.
     printf '  "volume inspect") for v in ${DOCKER_SHIM_VOLUMES:-}; do case "$3" in *"_$v") exit 0 ;; esac; done; exit 1 ;;\n'
@@ -4566,7 +4644,7 @@ EOF
   {
     printf '#!/bin/sh\necho "docker $*" >>"%s/docker.log"\n' "$work"
     printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
-    printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
+    printf '  "compose version") echo "2.29.1"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
     # The app image is on this machine, so a pull that fails does not end the run.
     printf 'case " $* " in *capabilities*) ;; *" image inspect pipeshubai/pipeshub-ai:"*) exit 0 ;; esac\n'
     printf 'case " $* " in *" image inspect "*) exec "%s/docker/bin/docker" "$@" ;; esac\n' "$work"
@@ -4607,6 +4685,47 @@ EOF
     [[ "$ec" -ne 0 ]] && pass "$refusal stops the install" || fail "$refusal stops the install"
     check_exact "$refusal leaves every file of the running install as it was, and nothing beside them" "$(live_state)" "$before"
   done
+  # So does a Compose older than the release's MIN_COMPOSE: the installer would refuse it once the files were replaced.
+  mkdir -p "$work/old-compose"
+  printf '#!/bin/sh
+case "$1 $2" in "compose version") echo 2.28.9; exit 0 ;; esac
+exec "%s/docker/bin/docker" "$@"
+' "$work" \
+    >"$work/old-compose/docker"
+  chmod +x "$work/old-compose/docker"
+  ec=0; out="$(PATH="$work/old-compose:$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
+    bash "$work/install.sh" --yes --print-env-only </dev/null 2>&1)" || ec=$?
+  [[ "$ec" -ne 0 ]] && pass "Compose below the release's minimum stops the install" || fail "Compose below the release's minimum stops the install"
+  check "naming the minimum" "$out" "Docker Compose 2.28.9 cannot read the docker-compose.yml of v9.9.9: $(sed -n 's/^MIN_COMPOSE="\(.*\)"$/\1/p' "$INNER_INSTALLER") or later is required"
+  check_exact "and leaves every file of the running install as it was" "$(live_state)" "$before"
+  # --stop and --uninstall start nothing: the wrapper hands them to the installer, which only warns, so --uninstall still
+  # takes the one-click upgrade helper away.
+  for mode in --stop --uninstall; do
+    out="$(PATH="$work/old-compose:$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$work/teardown$mode" \
+      bash "$work/install.sh" "$mode" --yes </dev/null 2>&1)" || true
+    check_exact "$mode with Compose below the release's minimum is not refused by the wrapper" \
+      "$(grep -c 'No file in .* was replaced' <<<"$out")" "0"
+    check "and reaches the installer, which warns" "$out" "2.28.9 cannot read docker-compose.yml: "
+  done
+  # Where this user cannot reach the Docker socket the installer runs itself under sudo, and root may find an older Compose
+  # plugin than this user's: the wrapper reads the version through sudo, as the installer will run.
+  if [[ $EUID -eq 0 || ! -S /var/run/docker.sock ]]; then
+    pass "the wrapper reads Compose as root when the installer will run as root (skipped: running as root or no docker socket)"
+  else
+    mkdir -p "$work/nosock"
+    printf '#!/bin/sh\ncase "$1 $2" in "compose version") echo 2.29.1; exit 0 ;; esac\n[ "$1" = info ] && exit 1\nexec "%s/docker/bin/docker" "$@"\n' \
+      "$work" >"$work/nosock/docker"
+    printf '#!/bin/sh\necho "sudo $*" >>"%s/sudo.log"\ncase "$1 $2 $3" in "docker compose version") echo 2.28.9; exit 0 ;; esac\nexit 1\n' \
+      "$work" >"$work/nosock/sudo"
+    chmod +x "$work/nosock/docker" "$work/nosock/sudo"
+    : >"$work/sudo.log"
+    ec=0; out="$(PATH="$work/nosock:$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
+      bash "$work/install.sh" --yes --print-env-only </dev/null 2>&1)" || ec=$?
+    [[ "$ec" -ne 0 ]] && pass "root's older Compose stops the install although this user's is new enough" \
+      || fail "root's older Compose stops the install although this user's is new enough"
+    check "reading it through sudo" "$(cat "$work/sudo.log")" "sudo docker compose version --short"
+    check_exact "and leaves every file of the running install as it was" "$(live_state)" "$before"
+  fi
   # So does a target that no file can replace: Compose creates a missing bind-mount source as a directory.
   rm "$live/neo4j/memory-entrypoint.sh"; mkdir "$live/neo4j/memory-entrypoint.sh"; before="$(live_state)"
   ec=0; out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
@@ -5269,7 +5388,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   {
     printf '#!/bin/sh\n'
     printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
-    printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
+    printf '  "compose version") echo "2.29.1"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
     # Docker's record of this project's local-llm: llm.up while one exists; rm.fail makes its removal fail.
     printf 'case " $* " in *" ps "*" local-llm "*) [ ! -f "%s/llm.up" ] || echo c0ffee; exit 0 ;;\nesac\n' "$work"
     printf 'case " $* " in *" rm "*) echo "$*" >>"%s/rm.log"; [ ! -f "%s/rm.fail" ] || exit 1; rm -f "%s/llm.up" ;;\nesac\n' "$work" "$work" "$work"
@@ -5455,6 +5574,11 @@ PY
     sh -c "${script//\/run\/secrets\/local_llm_api_key/$work/key}" llama-server 2>&1 | sed -n 1p
   }
   script="${script//exec \/app\/llama-server/echo started}"
+  # The swap watch runs in the background for the server's lifetime and holds the output pipe open, so the pipe
+  # below would never end: run its loop zero times here. Checked first, so a changed watch fails rather than hangs.
+  [[ "$script" == *"while sleep 300; do"* ]] && pass "the entrypoint's swap watch is found" \
+    || fail "the entrypoint's swap watch is found"
+  script="${script//while sleep 300; do/while false; do}"
   check_exact "a generated key starts the server" "$(starts '0123456789abcdef0123456789abcdef\n')" "started"
   check_exact "a key without a newline starts it" "$(starts 'k3y')" "started"
   check_exact "a key after a comment and a blank line starts it" "$(starts '# rotated\n\nk3y\n')" "started"

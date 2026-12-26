@@ -33,8 +33,9 @@ as ``CatalogRolledBack`` (never as the stale generation, which may hold a field 
 logs ``attribute_catalog.v1_write_after_v2``, publishes even when its definitions did not change, raises every key's
 epoch above any the old generation had (documents may carry shapes no generation recorded) and seals again. A v1 page
 written after that save read the directory stays, and the save after it finds it. Detection is one directory listing
-and one uncached read of the seal per sealed scope, the same on every store; a seal that cannot be read is
-``CatalogUnreadable``. A pointer an older build left with a ``closing`` list is still read; the next swap drops it.
+and one uncached read of the seal per sealed scope, the same on every store; a seal read the store did not serve raises
+the store's error, like any other read here. A pointer an older build left with a ``closing`` list is still read; the
+next swap drops it.
 
 Deleting is safe because of the pointer's compare-and-set, not because of clocks. Before its first delete, ``collect``
 swaps the pointer it read to the same pointer with ``fence`` one higher, and deletes only if that swap wins. A save that
@@ -63,7 +64,7 @@ from app.modules.attributes.rows import (
     definition_from_row,
     definition_to_row,
 )
-from app.modules.record_index.catalog import definitions_from_rows
+from app.modules.record_index.catalog import ScopedDefinitions, definitions_from_rows
 from app.modules.record_index.stores import (
     CATALOG_PAGE_MAX_STORED_BYTES as CATALOG_PAGE_MAX_STORED_BYTES,
 )
@@ -117,7 +118,9 @@ _FENCE = "fence"
 
 
 class CatalogUnreadable(RuntimeError):
-    """A stored catalog could not be read whole; never read as empty."""
+    """What the store served is not a catalog this build can trust (malformed, missing pages, rolled back); never read
+    as empty. A read the store did not serve raises the store's own error instead, so containing this to one scope
+    never hides an outage."""
 
 
 class CatalogRolledBack(CatalogUnreadable):
@@ -226,13 +229,10 @@ class GenerationalCatalogStore:
         return f"{V1_ROOT}/{org_id}/{_slug(scope)}/"
 
     async def _read_seal(self, org_id: str, scope: str) -> object:
-        """The seal's value, read uncached. A read that fails is ``CatalogUnreadable``: never a clean scope, and never
-        taken for a rollback."""
-        try:
-            return await self._config.get_config(self._v1_dir(org_id, scope) + V1_SEAL, use_cache=False,
-                                                 raise_on_error=True, keep_in_cache=False)
-        except Exception as exc:
-            raise CatalogUnreadable(f"the v1 seal of catalog scope {scope} could not be read") from exc
+        """The seal's value, read uncached. A read the store did not serve raises the store's error: never a clean
+        scope, never a rollback, and never ``CatalogUnreadable``, which ``load_by_scope`` contains to the scope."""
+        return await self._config.get_config(self._v1_dir(org_id, scope) + V1_SEAL, use_cache=False,
+                                             raise_on_error=True, keep_in_cache=False)
 
     async def _rolled_back(self, org_id: str, scope: str, pointer: dict[str, Any],
                            listed: set[str] | None = None) -> bool:
@@ -274,14 +274,29 @@ class GenerationalCatalogStore:
     async def load(self, org_id: str) -> list[AttributeDefinition]:
         """Every scope of the org. A store failure or an unreadable page raises: a scope read as empty would answer
         "no such attribute" for a source whose attributes exist."""
+        scoped = await self.load_by_scope(org_id)
+        if scoped.unreadable:
+            raise scoped.unreadable[min(scoped.unreadable)]
+        return scoped.definitions()
+
+    async def load_by_scope(self, org_id: str) -> ScopedDefinitions:
+        """Every scope of the org, each read on its own, so a scope whose stored content cannot be trusted
+        (``CatalogUnreadable``: a rollback, a malformed pointer or page, missing pages) is named in ``unreadable`` and
+        the others still answer. A listing or a read the store did not serve, a scope's seal included, raises: an outage
+        is not an unreadable scope. Only content this module judged raises ``CatalogUnreadable``."""
         listed = await self._config.list_keys_in_directory(f"{V2_ROOT}/{org_id}/")
         v2_scopes = sorted({_unslug(k[len(V2_ROOT) + len(org_id) + 2:].split("/", 1)[0])
                             for k in listed if k.endswith("/" + _POINTER)})
-        out: list[AttributeDefinition] = []
+        scopes: dict[str, tuple[AttributeDefinition, ...]] = {}
+        unreadable: dict[str, Exception] = {}
         for scope in v2_scopes:
-            out.extend(await self.load_scope(org_id, scope))
-        out.extend(await self._load_v1(org_id, skip=set(v2_scopes)))
-        return out
+            try:
+                scopes[scope] = await self.load_scope(org_id, scope)
+            except CatalogUnreadable as exc:
+                unreadable[scope] = exc
+        for scope, defs in (await self._load_v1(org_id, skip=set(v2_scopes))).items():
+            scopes[scope] = tuple(defs)
+        return ScopedDefinitions(scopes, unreadable)
 
     async def load_scopes(self, org_id: str, scopes: Sequence[str]) -> list[AttributeDefinition]:
         """``scopes`` only, each from its generation or, for a scope with no pointer, from v1: what ``load`` answers for
@@ -347,13 +362,15 @@ class GenerationalCatalogStore:
             out.extend(definitions_from_rows(await self._config.get_config(key, use_cache=False, raise_on_error=True)))
         return out
 
-    async def _load_v1(self, org_id: str, *, skip: set[str]) -> list[AttributeDefinition]:
-        out: list[AttributeDefinition] = []
+    async def _load_v1(self, org_id: str, *, skip: set[str]) -> dict[str, list[AttributeDefinition]]:
+        out: dict[str, list[AttributeDefinition]] = {}
         prefix = f"{V1_ROOT}/{org_id}/"
         for key in await self._config.list_keys_in_directory(prefix):
-            if _unslug(key[len(prefix):].split("/", 1)[0]) in skip:
+            scope = _unslug(key[len(prefix):].split("/", 1)[0])
+            if scope in skip:
                 continue
-            out.extend(definitions_from_rows(await self._config.get_config(key, use_cache=False, raise_on_error=True)))
+            rows = await self._config.get_config(key, use_cache=False, raise_on_error=True)
+            out.setdefault(scope, []).extend(definitions_from_rows(rows))
         return out
 
     # ---- writes ------------------------------------------------------------------------------------------------

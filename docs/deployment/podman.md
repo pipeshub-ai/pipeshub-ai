@@ -3,7 +3,7 @@
 **Status: not yet tested on a live platform.** The overlay merges with `docker compose config`; no container has been
 started on Podman.
 
-Scope: rootful Podman 5 or later, driven by Docker Compose 2.24.4 or later against Podman's API socket.
+Scope: rootful Podman 5 or later, driven by Docker Compose 2.29.1 or later against Podman's API socket.
 `podman-compose` and rootless Podman are not supported. Docker installs are unaffected.
 
 ## Set up
