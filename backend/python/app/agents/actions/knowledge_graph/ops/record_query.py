@@ -28,6 +28,7 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
     limited_scope_note,
     load_entity_access_context,
 )
+from app.agents.actions.knowledge_graph.ops.entity_records import current_entity_name
 from app.agents.actions.knowledge_graph.ops.record_attributes import (
     CATALOG_UNREADABLE_MSG,
     COVERAGE_UNREADABLE_MSG,
@@ -52,7 +53,11 @@ from app.models.work_state import StateCategory
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
-from app.modules.retrieval.entity_permissions import EntityAccessError, admit
+from app.modules.retrieval.entity_permissions import (
+    NAME_LOOKUP_MIN_SECONDS,
+    EntityAccessError,
+    admit,
+)
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.record_fields import (
     FIELDS,
@@ -132,9 +137,11 @@ from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTE
 from app.services.vector_db.errors import EXACT_BUSY, EXACT_TOO_MANY
 from app.utils import clock
 from app.utils.chat_helpers import get_record_id_shortener_if_enabled
+from app.utils.error_class import log_failure
 from app.utils.exact_text_index import INDEX_CANDIDATE_CHUNKS
 from app.utils.logging_fields import log_event
 from app.utils.record_access import knowledge_user_id_of
+from harness_core.deadline import extra_s
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -144,6 +151,8 @@ if TYPE_CHECKING:
     from app.modules.retrieval.lexical_search import LexicalSearchResult
 
 logger = logging.getLogger(__name__)
+
+MAX_REMEMBERED_NAMES = 8
 
 NOT_ENABLED_MSG = "find_records is not enabled for this request."
 LOOKUP_FAILED_MSG = "The record query failed - try again, or narrow it. This is not an empty result."
@@ -376,9 +385,12 @@ async def execute_find_records(
             except attr.AttributeQueryError as exc:
                 return False, str(exc)
         passages: dict[str, list[str]] = {}
+        names = _people_names(people)
+        remembered = _remembered_entities(state, query, names)
         # Beside the engine, so it adds no wait of its own; a pure describe has nothing to recall.
         recall_task = None if _no_recall(query) else start_search(
-            query, _names(state, people), _search(state, context, passages),
+            query, names, _search(state, context, passages),
+            add_names=(lambda: _add_current_names(state, context, remembered, names)) if remembered else None,
         )
         try:
             result = await run_record_query(state["graph_provider"], context, query, apps=apps or None,
@@ -444,7 +456,7 @@ async def execute_find_records(
     judged = None
     if shown and judge_module.JUDGE_ENABLED:
         try:
-            judged = await _judge(state, query, people, shown, passages, qid, context.app_names)
+            judged = await _judge(state, query, people, names, shown, passages, qid, context.app_names)
         except Exception as exc:  # the judge is advisory: its failure never fails the call
             logger.warning("record query %s judge: did not run (%s)", qid, type(exc).__name__)
             judged = JudgeOutcome(error=type(exc).__name__)
@@ -717,13 +729,48 @@ def _no_recall(query: RecordQuery) -> bool:
     return describe_only or bool(query.cursor)
 
 
-def _names(state: ChatState, people: Mapping[str, str]) -> dict[str, str]:
-    """Display names search can look for: people named back, and entities search_entities returned."""
-    names = {asked: label.split(" (", 1)[0] for asked, label in people.items() if label != NO_ONE_LABEL}
-    for entity_id, entity in (state.get(ENTITY_INDEX_CACHE_KEY) or {}).items():
-        if isinstance(entity, dict) and entity.get("name"):
-            names.setdefault(str(entity_id), str(entity["name"]))
-    return names
+def _people_names(people: Mapping[str, str]) -> dict[str, str]:
+    """The people named back in this call, by the name asked."""
+    return {asked: label.split(" (", 1)[0] for asked, label in people.items() if label != NO_ONE_LABEL}
+
+
+def _remembered_entities(state: ChatState, query: RecordQuery, names: Mapping[str, str]) -> dict[str, tuple[str, str]]:
+    """``{id: (type, name)}`` of the entities ``query`` names by id that an earlier search_entities call returned."""
+    ids: list[str] = []
+    for cond in walk_conditions(query.where):
+        if isinstance(cond, PersonCondition):
+            ids += cond.person.ids or ()
+        elif isinstance(cond, OrganizationCondition):
+            ids += cond.organization.ids
+        elif isinstance(cond, EntityCondition):
+            ids.append(cond.entity.id)
+    index = state.get(ENTITY_INDEX_CACHE_KEY) or {}
+    allowed = knowledge_graph_policy_in(state).entity_types
+    found = {i: index[i] for i in dict.fromkeys(ids) if i not in names and isinstance(index.get(i), dict)}
+    return {i: (e["type"], str(e["name"])) for i, e in found.items() if e.get("name") and e.get("type") in allowed}
+
+
+async def _add_current_names(
+    state: ChatState, context: EntityAccessContext, remembered: Mapping[str, tuple[str, str]], names: dict[str, str],
+) -> None:
+    """Add to ``names`` each remembered entity as a record the user can open now names it. One that none does, or whose
+    lookup fails or is late, is left out: search and the judge go without its name."""
+    async def current(entity_id: str, entity_type: str, name: str) -> None:
+        try:
+            async with asyncio.timeout(extra_s(NAME_LOOKUP_MIN_SECONDS)):
+                now = await current_entity_name(
+                    state, context, entity_id, entity_type, name,
+                    allowed_types=knowledge_graph_policy_in(state).entity_types,
+                )
+        except Exception as exc:
+            log_failure(logger, "record_query.remembered_name_unread", exc, level=logging.WARNING, include_error_text=False,
+                        org_id=context.org_id)
+            return
+        if now:
+            names[entity_id] = now
+
+    # shortcut: the first names asked for only, each is a listing of its own; raise it when queries name more by id
+    await asyncio.gather(*(current(i, t, n) for i, (t, n) in list(remembered.items())[:MAX_REMEMBERED_NAMES]))
 
 
 def _passage_key(record_id: str = "", virtual_id: str = "") -> str:
@@ -772,7 +819,7 @@ def _judge_conditions(query: RecordQuery, people: Mapping[str, str], names: Mapp
 
 
 async def _judge(
-    state: ChatState, query: RecordQuery, people: Mapping[str, str], shown: list[dict[str, Any]],
+    state: ChatState, query: RecordQuery, people: Mapping[str, str], names: Mapping[str, str], shown: list[dict[str, Any]],
     passages: Mapping[str, list[str]], correlation_id: str, app_names: Mapping[str, str] | None = None,
 ) -> JudgeOutcome:
     """The judge over ``shown``, possible matches the access check admitted:
@@ -797,7 +844,7 @@ async def _judge(
     except Exception:  # tracing never blocks the judge
         callbacks = []
     return await judge_module.judge(
-        model, _judge_conditions(query, people, _names(state, people)), candidates, correlation_id=correlation_id,
+        model, _judge_conditions(query, people, names), candidates, correlation_id=correlation_id,
         on_llm_usage=llm_usage_reporter(state, judge_module.USAGE_SOURCE), callbacks=callbacks,
     )
 

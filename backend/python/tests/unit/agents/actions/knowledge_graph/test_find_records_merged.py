@@ -155,7 +155,7 @@ async def test_a_person_that_matches_nothing_is_searched_for_by_the_name_asked()
     query = op.RecordQuery.model_validate({"where": [{"any_of": [
         {"person": {"name": "Nobody Here", "ids": [op.NO_PERSON_ID]}}, {"field": "status", "in": ["OPEN"]},
     ]}]})
-    names = op._names({}, {"Nobody Here": op.NO_ONE_LABEL})
+    names = op._people_names({"Nobody Here": op.NO_ONE_LABEL})
     assert "Nobody Here" in recall_terms(query, names)
 
 
@@ -413,6 +413,50 @@ def _judged_run(monkeypatch: pytest.MonkeyPatch, possible: list[dict[str, Any]],
     monkeypatch.setattr(op, "_search", search)
     monkeypatch.setattr(op, "start_search", MagicMock(return_value=None))
     monkeypatch.setattr(op, "finish_recall", AsyncMock(return_value=RecallCheck(ran=True, possible=possible)))
+
+
+@pytest.mark.parametrize(("spelled", "searched"), [
+    ("Harbor Plan", ["Harbor Plan"]),    # a record they can open still spells it so
+    ("harbor", ["harbor"]),              # only another spelling is on records they can open
+    (None, []),                          # they can open none that links it
+    ("fails", []),
+])
+async def test_a_remembered_entity_name_is_used_only_as_a_record_the_user_can_open_now_spells_it(
+    engine: AsyncMock, monkeypatch: pytest.MonkeyPatch, spelled: str | None, searched: list[str],
+) -> None:
+    from app.agents.actions.knowledge_graph.ops import entity_records
+    from app.modules.retrieval.entity_permissions import EntityRecordPage
+    from app.modules.retrieval.record_query.recall import RecallCheck
+
+    asked: list[str] = []
+
+    async def search(text: str, time_range: Any) -> list[str]:  # noqa: ANN401
+        asked.append(text)
+        return []
+
+    async def finish(graph: Any, context: Any, result: Any, task: Any, **_: Any) -> RecallCheck:  # noqa: ANN401
+        await task
+        return RecallCheck(ran=True, possible=[_possible("p0")])
+
+    model = _JudgeModel()
+    monkeypatch.setattr(op, "_judge_model", AsyncMock(return_value=(model, "query")))
+    monkeypatch.setattr(op, "_search", lambda *_: search)
+    monkeypatch.setattr(op, "finish_recall", finish)
+    page = EntityRecordPage(records=[{"_key": "r1"}] if spelled else [], next_cursor=None)
+    listing = AsyncMock(side_effect=RuntimeError("down")) if spelled == "fails" else AsyncMock(return_value=page)
+    monkeypatch.setattr(entity_records, "list_accessible_entity_records", listing)
+    state = _state(**{ENTITY_INDEX_CACHE_KEY: {
+        "t1": {"type": "topic", "name": "Harbor Plan"}, "t2": {"type": "topic", "name": "Not asked for"},
+    }})
+    state["graph_provider"].get_record_taxonomy_links = AsyncMock(return_value=[{
+        "recordId": "r1", "entityId": "t1", "collection": "topics", "name": "the stored name",
+        "extractedName": spelled, "extractedNames": [spelled], "canonical": True,
+    }])
+    ok, _ = await op.execute_find_records(state, where=[{"entity": {"type": "topic", "id": "t1"}}])
+    assert ok and asked == searched
+    (prompt,) = model.prompts
+    assert [n for n in ("Harbor Plan", "harbor", "Not asked for") if f"is {n}" in prompt] == searched
+    assert [c.kwargs["entity_id"] for c in listing.await_args_list] == ["t1"]
 
 
 async def test_no_possible_matches_no_judge_call(engine: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
