@@ -87,6 +87,7 @@ vi.mock('@/config', async (importOriginal) => ({
   chatModelOptions: (await import('@/app/(main)/chat/utils/chat-model-options')).chatModelOptions,
   chatExtension: (await importOriginal<typeof import('@/config')>()).chatExtension,
   chatSlots: (await importOriginal<typeof import('@/config')>()).chatSlots,
+  useAuthStore: (await importOriginal<typeof import('@/config')>()).useAuthStore,
   AgentChatHeader: ({ displayName, readOnly }: { displayName: string | null; readOnly?: boolean }) => (
     <header aria-label="Agent header" data-read-only={String(Boolean(readOnly))}>{displayName ?? 'Agent'}</header>
   ),
@@ -205,6 +206,8 @@ vi.mock('../setup-chat/setup-conversation', () => ({ SetupConversation: () => <d
 vi.mock('../setup-chat/setup-step-card', () => ({ SetupStepCard: () => <div>Setup step card</div> }));
 
 const toastError = vi.fn();
+const checkSources = vi.hoisted(() => vi.fn());
+vi.mock('@/chat/utils/check-sources', () => ({ checkSources, sourceChecksDone: () => null }));
 vi.mock('@/lib/store/toast-store', () => ({
   toast: {
     error: (...args: unknown[]) => toastError(...args),
@@ -217,7 +220,7 @@ vi.mock('@/lib/store/toast-store', () => ({
 }));
 
 import ChatPage from '../page';
-import { chatExtension } from '@/config';
+import { chatExtension, useAuthStore } from '@/config';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { processError } from '@/lib/api/api-error';
 import { showErrorToast } from '@/lib/api/error-toast';
@@ -227,7 +230,13 @@ import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useServicesHealthStore } from '@/lib/store/services-health-store';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
-import { readTemporaryChatSession, writeTemporaryChatSession } from '@/chat/utils/temporary-chat-session';
+import {
+  clearTemporaryChatPurgePending,
+  closedTemporaryChats,
+  markTemporaryChatPurgePending,
+  readTemporaryChatSession,
+  writeTemporaryChatSession,
+} from '@/chat/utils/temporary-chat-session';
 import { useCommandStore } from '@/lib/store/command-store';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { refreshSwrKey, writeSwrKey } from '@/lib/api/swr-cache';
@@ -559,6 +568,28 @@ describe('Chat page — new chat', () => {
     expect(useChatStore.getState().collectionMetaCache.q3).toMatchObject({ name: 'Q3 Report', nodeType: 'record' });
   });
 
+  it('asks a question from a project page of the sources left on there, before the project has loaded here', async () => {
+    // The project page opens only with Projects on; with it off this page is a plain chat, whatever the address says.
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as never);
+    usePendingChatStore.getState().setPending({
+      message: 'what changed?',
+      projectPick: { knowledge: { apps: ['app-1'], kb: [] }, tools: null },
+      pageContext: {},
+      referrerPage: '/projects',
+    });
+    // What the request would read at the moment the question is sent.
+    const atSend: unknown[] = [];
+    append.mockImplementationOnce(() => {
+      const s = useChatStore.getState();
+      atSend.push([s.projectScope, s.projectKnowledgeScope, s.projectKnowledgeScopeRestoredFor, s.slots[s.activeSlotId!]?.projectId]);
+    });
+
+    renderPage('projectId=p1');
+
+    await waitFor(() => expect(append).toHaveBeenCalledTimes(1));
+    expect(atSend).toEqual([[null, { apps: ['app-1'], kb: [] }, 'p1', 'p1']]);
+  });
+
   it('opens scoped to the rows handed over from All Records, replacing the selection and sending nothing', async () => {
     useChatStore.getState().setFilters({ apps: ['jira-1'], kb: [] });
     usePendingChatStore.getState().setPending({
@@ -638,6 +669,20 @@ describe('Chat page — opening a conversation', () => {
       fireEvent.click(await openByAddress());
       expect(purgeTemporaryConversation.mock.calls).toEqual([['conv-1']]);
       expect(useChatStore.getState().getSlotByConvId('conv-1')).toBeNull();
+    });
+
+    it('keeps the stream of an answer being regenerated: it may still wait for the name of the run to stop', async () => {
+      const closeButton = await openByAddress();
+      const store = useChatStore.getState();
+      const abortController = new AbortController();
+      act(() => store.updateSlot(store.activeSlotId as string, {
+        isStreaming: true, routePending: true, runId: 'run-1', regenerateMessageId: 'a1', abortController,
+      }));
+      fireEvent.click(closeButton);
+      expect(purgeTemporaryConversation.mock.calls).toEqual([['conv-1']]);
+      expect(abortController.signal.aborted).toBe(false);
+      expect(Object.values(useChatStore.getState().slots).find((slot) => slot.convId === 'conv-1')?.temporaryChatDeleted).toBe(true);
+      expect(useChatStore.getState().getSlotByConvId('conv-1'), 'its address opens it anew').toBeNull();
     });
 
     it('is deleted by leaving it when this tab started it', async () => {
@@ -892,6 +937,8 @@ describe('Chat page — opening a conversation', () => {
       'folder-1': 'Specs',
     });
     expect(collectionNamesCache).not.toHaveProperty('knowledgeBase_org-1');
+    // Access may have changed since: every restored source is checked, top-level ones too.
+    expect(checkSources).toHaveBeenCalledWith(settings.filters);
   });
 
   it('restores the filters of the latest question the extension allows, on a load and on coming back', async () => {
@@ -1392,7 +1439,7 @@ describe('Chat page — opening a conversation', () => {
       expect(await screen.findByText('You get 25 days a year.', {}, { timeout: 3_000 })).toBeTruthy();
     });
 
-    it('one the server refused is not tried again, and is told as before', async () => {
+    it('one the server refused is not tried again: the page says the chat is not available, with New chat and no composer', async () => {
       fetchConversation.mockRejectedValue(httpFailure(404));
       renderPage('conversationId=conv-1');
       await waitFor(() => expect(fetchConversation).toHaveBeenCalledTimes(1));
@@ -1400,6 +1447,36 @@ describe('Chat page — opening a conversation', () => {
       expect(fetchConversation).toHaveBeenCalledTimes(1);
       expect(screen.queryByText(FAILED)).toBeNull();
       expect(openSlot().failedLoad ?? null).toBeNull();
+      expect(screen.getByRole('alert').textContent).toContain("This chat isn't available");
+      expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
+      expect(screen.queryByTestId('composer-skeleton')).toBeNull();
+
+      const newChat = vi.fn();
+      useCommandStore.getState().register('newChat', newChat);
+      fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'New chat' }));
+      expect(newChat).toHaveBeenCalled();
+    });
+
+    it('one refused is asked for again when the chat is opened again', async () => {
+      fetchConversation.mockRejectedValueOnce(httpFailure(403)).mockResolvedValue(conversationDetail());
+      const view = renderPage('conversationId=conv-1');
+      await screen.findByText("This chat isn't available");
+      searchParams = new URLSearchParams('');
+      view.rerender(<Theme><ChatPage /></Theme>);
+      expect(await screen.findByText('What do you want to explore today?')).toBeTruthy();
+      searchParams = new URLSearchParams('conversationId=conv-1');
+      view.rerender(<Theme><ChatPage /></Theme>);
+      expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    });
+
+    it('one refused after the chat was read keeps what is on screen', async () => {
+      fetchConversation.mockResolvedValueOnce(conversationDetail()).mockRejectedValue(httpFailure(404));
+      renderPage('conversationId=conv-1');
+      await screen.findByText('You get 25 days a year.');
+      await act(async () => useChatStore.getState().invalidateConversation('conv-1'));
+      await waitFor(() => expect(fetchConversation).toHaveBeenCalledTimes(2));
+      expect(screen.getByText('You get 25 days a year.')).toBeTruthy();
+      expect(screen.queryByText("This chat isn't available")).toBeNull();
     });
   });
 
@@ -1485,6 +1562,33 @@ describe('Chat page — keyboard shortcuts and the address bar', () => {
       act(newChat);
       expect(purgeTemporaryConversation).toHaveBeenCalledTimes(1);
       expect(cancelStream).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('temporary chats whose tab was closed', () => {
+    const load = async (accessToken: string | null) => {
+      useAuthStore.setState({ accessToken });
+      markTemporaryChatPurgePending('conv-a');
+      markTemporaryChatPurgePending('conv-b');
+      purgeTemporaryConversation.mockReset().mockImplementation((id) => (id === 'conv-a' ? Promise.reject(new Error('offline')) : Promise.resolve()));
+      renderPage();
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    };
+    afterEach(() => {
+      useAuthStore.setState({ accessToken: null });
+      ['conv-a', 'conv-b'].forEach(clearTemporaryChatPurgePending);
+    });
+
+    it('are deleted at the next load, and one whose delete fails keeps its mark', async () => {
+      await load('token-1');
+      expect(purgeTemporaryConversation.mock.calls).toEqual([['conv-a'], ['conv-b']]);
+      expect(closedTemporaryChats()).toEqual(['conv-a']);
+    });
+
+    it('keep their marks while nobody is signed in', async () => {
+      await load(null);
+      expect(purgeTemporaryConversation).not.toHaveBeenCalled();
+      expect(closedTemporaryChats()).toEqual(['conv-a', 'conv-b']);
     });
   });
 
@@ -2275,6 +2379,36 @@ describe('Chat page — a project chat opens in its project', () => {
     // The project's detail is read once: the view that follows uses the same read.
     expect(getProject).toHaveBeenCalledTimes(1);
     expect(routerReplace).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps every source off when an older latest question only names one, on a load and on coming back', async () => {
+    const named = { apps: [{ id: 'kb-1', name: 'Specs', nodeType: 'app', connector: 'KB', mentioned: true }], kb: [] };
+    fetchConversation.mockResolvedValue(
+      chatIn(
+        'p-1',
+        conversationDetail({
+          messages: [
+            apiMessage({ _id: 'u1', content: 'What changed?', appliedFilters: { apps: [], kb: [] } }),
+            apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'One policy.' }),
+            apiMessage({ _id: 'u2', content: 'And in @Specs?', appliedFilters: named }),
+            apiMessage({ _id: 'b2', messageType: 'bot_response', content: 'Two policies.' }),
+          ],
+        }),
+      ),
+    );
+    getProject.mockResolvedValue(PROJECT);
+    const allOff = { apps: [], kb: [] };
+
+    const { rerender } = openAt('projectId=p-1&conversationId=conv-1');
+    await screen.findByText('Two policies.');
+    await waitFor(() => expect(useChatStore.getState().projectKnowledgeScope).toEqual(allOff));
+
+    follow(rerender, '/chat/?projectId=p-1');
+    await waitFor(() => expect(screen.queryByText('Two policies.')).toBeNull());
+    act(() => useChatStore.getState().setProjectKnowledgeScope(null));
+    follow(rerender, '/chat/?projectId=p-1&conversationId=conv-1');
+    await screen.findByText('Two policies.');
+    await waitFor(() => expect(useChatStore.getState().projectKnowledgeScope).toEqual(allOff));
   });
 
   it('stays in the plain view for someone the project refuses, showing nothing of it', async () => {

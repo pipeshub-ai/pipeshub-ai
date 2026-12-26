@@ -109,12 +109,17 @@ READS = {
         "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_HMAC_KEY_PATH"),  # indexing_main.py::_bind_fleet_state, at start
         # the class admission's live numbers: indexing_main.py::lifespan attaches the store (attach_parse_admission_config)
         "/services/indexing/parseAdmission": ("app/modules/parse_engine/admission.py::LiveAdmissionConfig.refresh", "ADMISSION_CONFIG_KEY"),
-        # the record index backfill (app/scripts/record_index_backfill.py, run in indexing's environment): the catalog, and its checkpoints
-        "/services/recordIndex/catalog/*": ("app/modules/record_index/stores.py::ConfigCatalogStore.load", "CATALOG_ROOT"),
+        # the record index backfill (app/scripts/record_index_backfill.py, run in indexing's environment): the catalog, read through
+        # GenerationalCatalogStore (the v1 pages of a scope it has not saved, and the v1 seal it lists), and its checkpoints
+        "/services/recordIndex/catalog/*": ("app/modules/attributes/catalog_store.py::GenerationalCatalogStore._load_v1_scope", "self._v1_dir(org_id, scope)"),
         "/services/recordIndex/backfill/*": ("app/modules/record_index/stores.py::ConfigCheckpointStore.load", "self._key(org_id, connector_id)"),
         # the key fence: compared on every encrypted write (encrypted_store.py); its own lease kept at start (boot_keys.py), an upsert
         "/services/keyFence": ("app/config/key_fence.py::KeyFence.check", "FENCE_KEY"),
         _OWN_LEASE: ("app/config/key_fence.py::write_lease", "lease_key(fp, instance)"),
+        # the record index projector (indexing_main.py runs it): the catalog it projects with, the coverage it marks, its own state (platform_0030)
+        "/services/attributeCatalog/*": ("app/modules/attributes/catalog_store.py::GenerationalCatalogStore._pointer", "self._scope_dir(org_id, scope) + _POINTER"),
+        "/services/attributeCoverage/*": ("app/modules/attributes/coverage.py::CoverageStore.load", "_key(org_id, connector_id)"),
+        "/services/recordIndex/projector/*": ("app/modules/record_index/projector_state.py::ConfigProjectorState._get", "get_config(key"),
         # points repair (indexing_main.py runs it per org): its cursor, read and written (platform_0018), and whether the org's erase was asked for
         "/services/indexing/pointsRepair/*": ("app/modules/indexing/points_repair.py::repair_completed_without_points", "get_config(state_key(org_id)"),
         "/services/janitor/orgPurge/requested/*": ("app/services/principal_lifecycle/purge_results.py::org_purge_requested", "get_config(org_requested_key(org_id)"),
@@ -125,6 +130,20 @@ READS = {
         "/services/memory_index/watermark/*": ("app/modules/memory_index/watermarks.py::ProjectionWatermarks._read", "get_config(key, use_cache=False"),
     },
 }
+
+# Every key query may write, in the notation of READS. Each revision that changes the matrix replaces the whole function, so one built
+# on an older definition would drop a grant without a conflict: a new grant is added here too, and none leaves unnoticed.
+_MCP = "re:^/services/mcp/(?!accessPolicy/)"
+_QUERY_LEASE = "re:^/services/keyFence/live/[^/]+/query-"
+_PROBE |= {_MCP: "/services/mcp/credentials/i1/u1", _QUERY_LEASE: "/services/keyFence/live/5f5342e2/query-h-1"}
+QUERY_WRITES = (
+    "/services/toolset-instances", "/services/toolsets/*", "/services/oauths/toolsets/*", "/services/toolset-user-instances/*",
+    "/services/toolset-personal-owners/*", "/services/toolset-tool-rules/*", "/services/api-toolsets/*", _MCP,
+    "/services/agents/*", "/services/aiModelApiModes", "/services/scopeFields/*", "/services/vectordb/*", "state:*",
+    "/services/sandbox/alerts/*", "/services/aiEndpointCaps", "/services/agentHarness/credentials/*",
+    "/services/agentHarness/credentialKeys", "/services/controlPlane/credentials/*", _QUERY_LEASE,
+    "/services/janitor/chatCancelledUploads/uploads/*",
+)
 
 _CONN = "connector configuration, credentials and leases: the connectors service and query's agent tools"
 _TOOLS = "toolsets, API toolsets, MCP servers and their credentials: query's agents and the connectors service's admin routes"
@@ -162,8 +181,6 @@ _COMMON_NOT_READ = {
     "/services/licence/*": "the licence answer for copying permissions (permission_sync_gate.py): read only in the connectors service, by "
                            "the sync processor its factory initializes (connector_factory.py), the connector registry and the licence "
                            "watch (licence_lift.py::watch_licence)",
-    "/services/attributeCatalog/*": "the attribute catalog v2 (attributes/catalog_store.py): reachable through the org purge "
-                                    "(org_purge.py::org_keyed_directories), which runs in the connectors service; no reader yet",
     "/services/mongodb": _ADMIN, "/services/smtp": _ADMIN, "/services/slackBot": _ADMIN, "/services/auth/*": _ADMIN, "crawl:*": _ADMIN,
 }
 NOT_READ = {
@@ -175,6 +192,8 @@ NOT_READ = {
                  "/services/recordIndex/catalog": "the root of the catalog's keys: the keys under it are in READS",
                  "/services/recordIndex/backfill": "the root of the backfill checkpoints: the keys under it are in READS"},
     "kv": {**_COMMON_NOT_READ,
+           "/services/attributeCatalog/*": "the attribute catalog v2: written by the connectors service, read by query and indexing",
+           "/services/attributeCoverage/*": "attribute coverage: written by the connectors service's syncs and indexing's projector",
            "state:*": "runtime locks, leases and retry counters: the message consumers (connectors, indexing, query)",
            "/services/recordIndex/*": "the record index's attribute catalog and backfill checkpoints: the connectors service, query and indexing",
            "/services/scopeFields*": "register_scope_generation runs in connectors_main, indexing_main and query_main only",
@@ -201,7 +220,8 @@ NOT_READ = {
 
 # The function the policies on platform.kv_entries judge a key with. A build whose migrations add their own policies names its
 # function, and the entries for the keys its own code reaches, in a kv_access.json beside them ("READS", "NOT_READ": an entry
-# replaces the same key's entry in the other map).
+# replaces the same key's entry in the other map; "QUERY_WRITES" adds the keys query may write there, "PROBES" a
+# key for each "re:" entry).
 MATRIX = "platform.kv_may"
 for _path in (Path(location) / "kv_access.json" for location in extra_locations()):
     if not _path.is_file():
@@ -214,6 +234,8 @@ for _path in (Path(location) / "kv_access.json" for location in extra_locations(
             (READS if _mine == "READS" else NOT_READ)[_role].update(
                 {k: tuple(v) if isinstance(v, list) else v for k, v in _entries.items()})
     MATRIX = _overlay.get("MATRIX", MATRIX)
+    QUERY_WRITES = (*QUERY_WRITES, *_overlay.get("QUERY_WRITES", ()))
+    _PROBE.update(_overlay.get("PROBES", {}))
 
 
 def _scope(node: ast.AST) -> Iterator[tuple[str, ast.AST]]:
@@ -447,16 +469,25 @@ def matrix(cluster):
                 return a.execute(f"SELECT {MATRIX}(%s, %s)", (key, write)).fetchone()[0]
             finally:
                 a.execute("RESET ROLE")
+        # Of kv_may and of the matrix an overlay puts around it: either may name a key of its own.
+        may.source = "\n".join(
+            a.execute("SELECT prosrc FROM pg_proc WHERE oid = %s::regprocedure", (f"{f}(text,boolean)",)).fetchone()[0]
+            for f in dict.fromkeys(("platform.kv_may", MATRIX)))
         yield may
     with cluster.admin() as a:
         a.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+
+
+def _probe(entry: str) -> str:
+    """A key the entry covers; a "re:" entry has its own even when the pattern ends in "*"."""
+    return _PROBE.get(entry) or (entry[:-1] + "x" if entry.endswith("*") and not entry.startswith("re:") else entry)
 
 
 @pytest.mark.postgres
 @pytest.mark.parametrize("role", sorted(READS))
 def test_the_role_can_read_every_key_it_reads(matrix, role):
     """Under-grant, against the matrix: every READS entry is readable in enforce (a prefix through a key under it)."""
-    probe = {e: (e[:-1] + "x" if e.endswith("*") else _PROBE.get(e, e)) for e in READS[role]}
+    probe = {e: _probe(e) for e in READS[role]}
     assert [e for e, k in probe.items() if not matrix(role, k)] == []
 
 
@@ -496,3 +527,49 @@ def test_the_symbol_unit_kind_backfill_can_read_and_write_its_marker_and_positio
         assert matrix("indexing", key) and matrix("indexing", key, write=True), key
         assert matrix("query", key), key
         assert not matrix("kv", key), key           # the configuration-only services never read it
+
+
+def _named_keys(source: str) -> set[str]:
+    """A key for every key, prefix and pattern the matrix's SQL names, for any role."""
+    # A key put together from pieces would be read here as its pieces, so its grant would go unchecked: write it as one literal.
+    assert not re.search(r"\|\||\bconcat(_ws)?\s*\(|\bformat\s*\(", source, re.I), "the matrix builds a key from pieces"
+    # "([0-9a-f]{24})?" is an org's id that may stand before the key: a key without it and one with it.
+    named = {k.removeprefix("^").removesuffix("$").replace("([0-9a-f]{24})?", org).replace("[^/]+", "x")
+             for k in re.findall(r"'([^']+)'", source) if not k.startswith("pipeshub_") for org in ("", "0" * 24)}
+    # A pattern left in a name is no key, so its grant would go unchecked: teach this function the pattern.
+    assert [k for k in named if re.search(r"[\\\[\](){}*+?$|^]", k)] == []
+    return named
+
+
+def test_a_key_the_matrix_builds_from_pieces_or_leaves_as_a_pattern_is_refused():
+    assert _named_keys("p_key ^@ '/services/a/' OR p_key ~ '^/services/b/[^/]+'") == {"/services/a/", "/services/b/x"}
+    assert _named_keys("p_key ~ '^([0-9a-f]{24})?/services/c$'") == {"/services/c", "0" * 24 + "/services/c"}
+    for source in ("p_key ^@ ('/services/a/' || 'b/')", "p_key ^@ concat('/services/a/', 'b/')", "p_key ~ '^/services/(a|b)/'"):
+        with pytest.raises(AssertionError):
+            _named_keys(source)
+
+
+def test_a_pattern_that_ends_in_a_star_is_probed_with_its_own_key(monkeypatch):
+    monkeypatch.setitem(_PROBE, "re:^/services/custom/.*", "/services/custom/x")
+    assert [_probe(e) for e in ("re:^/services/custom/.*", "/services/a/*", "/services/b")] == ["/services/custom/x", "/services/a/x", "/services/b"]
+
+
+@pytest.mark.postgres
+def test_query_writes_exactly_the_listed_keys(matrix):
+    probe = {e: _probe(e) for e in QUERY_WRITES}
+    assert [e for e, k in probe.items() if not matrix("query", k, write=True)] == [], "grants the matrix lost"
+    named = _named_keys(matrix.source) | set(_reachable("query")) | {_probe(k) for keys in READS.values() for k in keys}
+    named |= {e.rstrip("*") for e in QUERY_WRITES if not e.startswith("re:")}
+    wrong = [(k, got) for k in sorted(named | {k + "x" for k in named} | {k.rstrip("/") + "x" for k in named})
+             if (got := matrix("query", k, write=True)) != any(_entry_matches(e, k) for e in QUERY_WRITES)]
+    assert wrong == [], f"the matrix and QUERY_WRITES disagree on (key, matrix grants): {wrong}"
+
+
+@pytest.mark.postgres
+def test_query_can_write_the_chat_upload_marker_where_the_code_puts_it(matrix):
+    """An upload whose marker is refused is refused itself, so the prefix in the code and the one in the matrix must stay the same."""
+    source = (PYTHON / "app/services/chat_attachments/cancelled.py").read_text(encoding="utf-8")
+    task = re.search(r'^TASK_NAME = "(\w+)"', source, re.M).group(1)
+    prefix = re.search(r'^MARKER_PREFIX = f"([^"]+)"', source, re.M).group(1).replace("{TASK_NAME}", task)
+    for role in ("query", "connectors"):                                        # connectors' janitor task settles the marker
+        assert matrix(role, prefix + "o1/m1") and matrix(role, prefix + "o1/m1", write=True), role

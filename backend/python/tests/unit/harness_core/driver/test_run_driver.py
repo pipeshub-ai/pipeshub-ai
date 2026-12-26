@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -608,3 +609,30 @@ def test_ks7_a_second_loop_kernel_is_refused() -> None:
     world = World()
     with pytest.raises(ValueError, match="two kernels"):
         _ = _driver(world, _Assembler(world), kernels={"loop": RecordingKernel()})
+
+
+async def test_the_runtime_s_note_resolver_reaches_the_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MEM-V2 V1.5: the standing note's resolver the host assembled is the kernel's ``notes``."""
+    from harness_core.driver import run_driver
+
+    world = World()
+    world.admit()
+    _, port = scripted(reply("hello"))
+    resolver = object()
+    seen: list[object] = []
+    kernel_class = run_driver.DurableKernel
+
+    def recording(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        seen.append(kwargs.get("notes"))
+        kwargs["notes"] = None
+        return kernel_class(*args, **kwargs)
+
+    monkeypatch.setattr(run_driver, "DurableKernel", recording)
+
+    class _Noted(_Assembler):
+        async def build(self, claim: Claim) -> AssembledRuntime:
+            built = await super().build(claim)
+            return dataclasses.replace(built, notes=resolver)  # type: ignore[arg-type]
+
+    assert (await _driver(world, _Noted(world, port)).run_claimed(await world.claim())).status == "completed"
+    assert seen == [resolver]

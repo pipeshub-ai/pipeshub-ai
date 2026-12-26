@@ -65,6 +65,7 @@ const {
   trailingStoppedReplyId,
 } = await import('../streaming');
 const { deleteTemporaryChat } = await import('../utils/delete-temporary-chat');
+const { toast } = await import('@/lib/store/toast-store');
 const { streamSSERequest } = await import('@/lib/api');
 const { chatExtension } = await import('@/config');
 const { useFeatureFlagsStore } = await import('@/lib/store/feature-flags-store');
@@ -295,6 +296,16 @@ describe('a temporary chat closed before the server has named it', () => {
     run.callbacks.onConnected?.({ conversationId: 'conv-new' });
     await vi.advanceTimersByTimeAsync(0);
     expect(run.purge.mock.calls).toEqual([['conv-new']]);
+  });
+
+  it('is told to the person when that delete fails', async () => {
+    const failed = vi.spyOn(toast, 'error');
+    const run = start();
+    run.purge.mockRejectedValue(new Error('offline'));
+    close();
+    run.callbacks.onConnected?.({ conversationId: 'conv-new' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failed).toHaveBeenCalledTimes(1);
   });
 
   it('is deleted too when it was stopped first and the id comes after the stop has settled', async () => {
@@ -993,6 +1004,16 @@ describe('a run left over from before a refresh is still in progress', () => {
     const slot = useChatStore.getState().slots[SLOT_ID];
     expect(slot?.messages).toHaveLength(0);
     expect(slot?.isStreaming).toBe(false);
+  });
+
+  it('does not regenerate in a chat that was closed and let go while the model list was on its way', async () => {
+    const regenerate = vi.spyOn(ChatApi, 'streamRegenerate').mockReturnValue(new Promise(() => {}) as never);
+    seedSlot({ isStreaming: false, runId: null });
+    const run = streamRegenerateForSlot(SLOT_ID, 'msg-1');
+    useChatStore.getState().evictSlot(SLOT_ID);
+    await run;
+    expect(regenerate).not.toHaveBeenCalled();
+    regenerate.mockRestore();
   });
 
   it('does not start a second run for a regenerate', async () => {

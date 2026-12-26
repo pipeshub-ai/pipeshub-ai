@@ -17,7 +17,8 @@ from tests.integration.test_duplicate_copies_found_by_real_search_e2e import (  
     world_with_twin_entities,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(600)]
+# The imported tests mean the container route, as in their own module; its pytestmark does not come with the import.
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(600), pytest.mark.usefixtures("container_filter_on")]
 
 
 @pytest.fixture

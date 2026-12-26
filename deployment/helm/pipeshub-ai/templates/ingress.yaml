@@ -28,11 +28,18 @@ spec:
   {{- if .Values.ingress.tls }}
   tls:
     {{- range .Values.ingress.tls }}
-    - hosts:
+    {{- if or .hosts .secretName }}
+    -{{ if .hosts }} hosts:
         {{- range .hosts }}
         - {{ . | quote }}
-        {{- end }}
-      secretName: {{ .secretName }}
+        {{- end }}{{ end }}
+      {{- with .secretName }}
+      secretName: {{ . }}
+      {{- end }}
+    {{- else }}
+    {{- /* An empty entry: TLS with the ingress controller's default certificate. */}}
+    - {}
+    {{- end }}
     {{- end }}
   {{- end }}
   rules:

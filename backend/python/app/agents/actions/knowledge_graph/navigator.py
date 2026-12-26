@@ -11,6 +11,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, RecordRelations
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.connectors.sources.localKB.api.knowledge_hub_models import OriginType
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     MAX_PAGE_WALK,
@@ -269,6 +270,7 @@ class GraphNavigator:
             return None
         if record is None:
             return None
+        await prepare_shown_fields([record])
         try:
             block = record.to_llm_context(frontend_url=self._frontend_url)
         except Exception as e:
@@ -421,6 +423,8 @@ class GraphNavigator:
                     node_info["nodeType"],
                     node_info.get("subType"),
                 )
+                # The catalog may not have learned this app (a failed or earlier lookup), and the link is fixed here.
+                await learn_app_types(self._graph, [node_info.get("connectorId")])
                 web_url = answered_link(
                     node_info.get("webUrl"), node_info.get("hideWeburl"), node_info.get("connector"), node_id,
                     connector_id=node_info.get("connectorId"), is_record=node_info["nodeType"] in ("record", "folder"),
@@ -513,6 +517,7 @@ class GraphNavigator:
 
         # Enrich rows with typed record context
         if response.typed_records:
+            await prepare_shown_fields(response.typed_records.values())
             self._enrich_rows_from_typed_records(rows, response.typed_records)
 
         # ── Linked records (page 1, record/folder nodes only) ──────────

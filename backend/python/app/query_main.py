@@ -20,6 +20,7 @@ from app.api.middlewares.request_log import (
 from app.api.middlewares.turn_gate import TurnGate
 from app.api.middlewares.websocket_auth import AuthenticateWebSockets
 from app.api.routes.chatbot import warm_up_entity_vector_store
+from app.api.routes.citation_verification import router as citation_verification_router
 from app.api.routes.code_graph import router as code_graph_router
 from app.api.routes.control_plane_drivers import router as control_plane_drivers_router
 from app.api.routes.data_explorer import router as data_explorer_router
@@ -70,6 +71,7 @@ from app.services.messaging.utils import MessagingUtils
 from app.services.model_identity.principal import service_principal
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
+from app.utils import error_class
 from app.utils.env_flags import (
     AGENT_HARNESS_WORKER_ENABLED,
     env_flag,
@@ -658,6 +660,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"Error stopping message consumers: {error_text(e)}")
 
+    try:
+        from app.services.permissions.wiring import stop_scope_generation_follower
+
+        await stop_scope_generation_follower()
+    except Exception as e:
+        error_class.log_failure(logger, "scope_generation.follower_stop_failed", e, include_error_text=False)
+
     # Close configuration service (stops Redis Pub/Sub subscription)
     try:
         config_service = app_container.config_service()
@@ -855,6 +864,8 @@ app.include_router(health_router, prefix="/api/v1", dependencies=[Depends(requir
 # The in-process claimer of durable runs exists only with the agent harness switched on (ADR-OPS-06).
 if env_flag(AGENT_HARNESS_WORKER_ENABLED):
     app.include_router(harness_router, prefix="/api/v1/harness")
+    # Node's citation checks (MEM-V2-CIT-3b) run only for harness orgs: switched off, the route does not exist.
+    app.include_router(citation_verification_router, prefix="/api/v1")
 app.include_router(record_access_router, prefix="/api/v1")
 app.include_router(control_plane_drivers_router, prefix="/api/v1/control-plane/drivers")
 app.include_router(knowledge_publications_router, prefix="/api/v1")

@@ -251,6 +251,14 @@ app_schema = {
             "failedSyncsInARow": {"type": ["number", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
             "actionItems": {"type": ["string", "null"]},
+            # app.connectors.core.sync.sync_progress: the running sync's live view,
+            # the last runs, and why the last run failed (JSON text).
+            "syncProgress": {"type": ["string", "null"]},
+            "syncRuns": {"type": ["string", "null"]},
+            "lastSyncError": {"type": ["string", "null"]},
+            # app.connectors.core.sync.first_sync_watch
+            "awaitingFirstSync": {"type": ["boolean", "null"]},
+            "readyAtTimestamp": {"type": ["number", "null"]},
             "queuedAtTimestamp": {"type": ["number", "null"]},
             # Set when sync is turned on; see toggle_connector_instance.
             "enabledAtTimestamp": {"type": ["number", "null"]},
@@ -265,6 +273,13 @@ app_schema = {
             "adminOffAt": {"type": ["number", "null"]},
             "credentialsRevokedAt": {"type": ["number", "null"]},
             "configSaveOffAt": {"type": ["number", "null"]},
+            # ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT: a revoked-sign-in switch-off whose event and notice are still owed.
+            "switchOffNoticePendingAt": {"type": ["number", "null"]},
+            # app.connectors.core.base.data_processor.link_catchup: the start of the last run known to have written link
+            # keys and its key version, and the time from which a run without link writes left records owed a catch-up.
+            "linkKeysRunFor": {"type": ["number", "null"]},
+            "linkKeysRunVersion": {"type": ["number", "null"]},
+            "linkCatchUpFrom": {"type": ["number", "null"]},
             "vectorMembershipBackfilled": {"type": "boolean", "default": False},
             # app.modules.retrieval.record_query.role_carriers: "RECORD_TYPE:EDGE_TYPE" pairs the
             # connector's records carry. They are exact for the person-role edge types and writer protocol
@@ -399,9 +414,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 15
+APP_SCHEMA_GENERATION = 18
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -474,6 +489,11 @@ record_schema = {
             "purgeLastFailedAt": {"type": ["number", "null"]},
             # The source id a trashed record gave up when a live record moved onto it.
             "trashedExternalRecordId": {"type": ["string", "null"]},
+            # Link keys (internal; never returned by the API): digests of where the record lives and what it refers
+            # to, and the flag a key probe that could not finish inline sets on the record its referrers point at.
+            "linkKeysDigest": {"type": ["string", "null"]},
+            "linkRefsDigest": {"type": ["string", "null"]},
+            "linksJoinPending": {"type": ["boolean", "null"]},
             # When a restore brought the record back; see RESTORED_AT_FIELD.
             "restoredAtTimestamp": {"type": ["number", "null"]},
             "processingStartedAt": {"type": ["number", "null"]},
@@ -569,9 +589,28 @@ record_schema = {
             # Names the life of the vertex: minted at insert, changed only by a restore from the trash.
             "incarnationId": {"type": ["string", "null"]},
             "previewRenderable": {"type": ["boolean", "null"], "default": True},
-            # Record.source_attributes: the source's own fields, as JSON text keyed by attribute catalog key. Accepted by
-            # this release; written only with entities.SOURCE_ATTRIBUTES_WRITE, which is off.
+            # Claims (app/modules/attributes/claims.py): JSON text, written only by the claim writers under attrRev.
             "sourceAttributes": {"type": ["string", "null"]},
+            "extractedAttributes": {"type": ["string", "null"]},
+            "valuesAsOf": {"type": ["string", "null"]},
+            # The source's own version stamp (epoch ms), written by the connector with the core fields.
+            "sourceVersion": {"type": ["number", "null"]},
+            # Set by the store on every write (computed values, app/services/graph_db/attr_rev.py).
+            "attrRev": {"type": ["number", "null"]},
+            "changedAt": {"type": ["number", "null"]},
+            # Resolved values (attr_rev.RESOLVED_VALUE_PROPERTIES): Neo4j keeps them on the record node, so a record read
+            # and written back carries them; ArangoDB and PostgreSQL keep them outside the record document.
+            "rv_kw": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_nk": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_nv": {"type": ["array", "null"], "items": {"type": "number"}},
+            "rv_dk": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_dv": {"type": ["array", "null"], "items": {"type": "number"}},
+            "rv_unknown": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_draft": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_extracted": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_corrected": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rvFence": {"type": ["number", "null"]},
+            "rvHash": {"type": ["string", "null"]},
             "isShared": {"type": ["boolean", "null"], "default": False},
             "isDependentNode": {"type": "boolean", "default": False},
             "parentNodeId": {"type": ["string", "null"], "default": None},
@@ -669,7 +708,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 21
+RECORD_SCHEMA_GENERATION = 23
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -1341,6 +1380,10 @@ record_group_schema = {
             "sourceLastModifiedTimestamp": {"type": ["number", "null"]},
             # Code repository groups: the commit the git connector last synced the repo to.
             "lastSyncedCommit": {"type": ["string", "null"]},
+            # Claims of a group or connector subject: accepted, not yet written.
+            "sourceAttributes": {"type": ["string", "null"]},
+            "attrRev": {"type": ["number", "null"]},
+            "changedAt": {"type": ["number", "null"]},
         },
         "required": [
             "groupName",
@@ -1357,7 +1400,7 @@ record_group_schema = {
 
 # Raised by one with every change to ``record_group_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is, so an older start cannot put a
 # narrower schema back for good (the newer process's poll widens it again). tests/unit/schema/test_record_schema_generation.py pins its hash.
-RECORD_GROUP_SCHEMA_GENERATION = 3
+RECORD_GROUP_SCHEMA_GENERATION = 4
 record_group_schema["rule"]["$comment"] = f"pipeshub-record-group-schema gen={RECORD_GROUP_SCHEMA_GENERATION}"
 
 named_entity_schema = {

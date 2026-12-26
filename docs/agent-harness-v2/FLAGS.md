@@ -39,15 +39,17 @@ durable engine runs cover coding-agent work.
 "Durable path for the org" means: `REPLICA_SET_AVAILABLE`, `AGENT_HARNESS_RELAY_ENABLED` and
 `AGENT_HARNESS_WORKER_ENABLED` all `true` and a durable journal (a replica set, not standalone or PSA), the
 org's Labs flag `ENABLE_AGENT_HARNESS` ("Agent harness") on, the operator's env kill switch `AGENT_HARNESS_KILL_SWITCH` off, and the
-chat's model family allowed. All of these hold at defaults on Compose, and on Helm with `values-cloud.yaml`,
-`values-eks.yaml` or `values-local.yaml`. They do not hold on Helm's own `values.yaml`: its MongoDB is two data
-members and an arbiter, the journal probe answers `arbiter`, and durable chat stays off there (chat runs on today's
-loop). A request whose chat mode the durable loop does not run (`planExecute`, Universal Agent Mode, project chats)
+chat's model family allowed. The Labs flag is off until an org admin turns it on. All the others hold at defaults on
+Compose, and on Helm with `values-cloud.yaml`,
+`values-eks.yaml`, `values-aks.yaml`, `values-gke.yaml`, `values-k3s.yaml`, `values-openshift.yaml` or
+`values-local.yaml`. They do not hold on Helm's own `values.yaml`: its MongoDB is two data members and an arbiter,
+so the journal probe answers `arbiter` and durable chat stays off there (chat runs on today's loop). A request whose chat mode the durable loop does not run (`planExecute`, Universal Agent Mode, project chats)
 stays on legacy.
 
 **Where the journal is durable.** What Node's startup probe (`probeJournalDurability`) answers on the MongoDB each
 shipped file deploys; C-16 FM-10 runs the probe on each and fails when this table, `flags.json` or the files differ.
-Anything but `majority` keeps durable chat off, and `GET /api/v1/health` says why in `agentHarness.detail`.
+Anything but `majority` keeps durable chat off, whatever the Labs flag says; "on" in the table means that an org with
+the Labs flag gets it. When the journal keeps it off, `GET /api/v1/health` says why in `agentHarness.detail`.
 
 | Deployment | Journal probe | Durable chat |
 |---|---|---|
@@ -57,6 +59,10 @@ Anything but `majority` keeps durable chat off, and `GET /api/v1/health` says wh
 | Helm, `values-cloud.yaml` | `majority` | on |
 | Helm, `values-eks.yaml` | `majority` | on |
 | Helm, `values-eks.yaml` + `values-eks-single-az.yaml` | `majority` | on |
+| Helm, `values-aks.yaml` | `majority` | on |
+| Helm, `values-gke.yaml` | `majority` | on |
+| Helm, `values-k3s.yaml` | `majority` | on |
+| Helm, `values-openshift.yaml` | `majority` | on |
 
 Helm's own `values.yaml` keeps its arbiter for now (STATUS: deferred Helm items); install with one of the other
 presets, or set `mongodb.replicaCount=3` and `mongodb.arbiter.enabled=false`, for durable chat.
@@ -180,7 +186,8 @@ overlay or `.env`.
 Every boolean env flag reads the same way, in Python (`app/utils/env_flags.py`), Node
 (`src/libs/utils/env-flags.ts`) and the image's process monitor (`env_flag`): `1/true/yes/on` and
 `0/false/no/off` in any case; unset or blank is the flag's default; any other value stops the process at
-startup with an error naming the flag (`InvalidEnvFlag`). C-16 fails on a read that bypasses the helper.
+startup with an error naming the flag (`InvalidEnvFlag`). Python and Node stop only when `PIPESHUB_HARDENED` is
+true and otherwise read it with a warning (the compatibility profile, ADR-OPS-07); the process monitor always stops. C-16 fails on a read that bypasses the helper.
 
 ## Flags
 
@@ -212,6 +219,7 @@ startup with an error naming the flag (`InvalidEnvFlag`). C-16 fails on a read t
 | `EGRESS_STATE_REQUIRED` | env | deployment | `follows AGENT_HARNESS_STATE_URL` | operator (the egress proxy's environment) | whether the egress proxy may start without its durable state (P5.4b, H1): on, a proxy that cannot reach Redis or has no SECRET_KEY at start refuses to start (egress_state_unavailable, logged once at error; Compose restarts it until Redis answers), so it never serves on in-memory bindings a restart would lose; off, as P5.4b: it starts with in-memory bindings and logs egress.state_unavailable. Unset: on wherever `AGENT_HARNESS_STATE_URL` is set (Compose's proxy sets it), off for a from-source run | not set anywhere |
 | `INSTANCE_TOOL_IDS` | env | deployment | `false` | operator (the query service's, the durable worker's and the connectors service's environment) | instance-scoped tool identity (P2.2): on, an agent may bind two instances of one toolset type (and two MCP instances of one type), each instance loads with its own credentials, and when a type has several instances each instance's tools reach the model and the engines under names carrying the instance's tag (at most 51 characters); one instance per type keeps today's names; off, today: toolsets are keyed by type on save and load, and a save that binds a second instance of one toolset type, or two MCP instances of one type, is refused; names as they are. Either way a run pinned to a type-keyed toolset resolves it against the agent's one binding of that type, and the migration (python -m app.harness.tool_identity.migrate) is available | not set anywhere |
 | `HARNESS_RECONCILE` | env | deployment | `false` | operator (the durable worker's and the Node API's environment) | reconcile hooks for unknown effects (P2.9): on, a non-idempotent write whose outcome is unknown (a crash after its intent, a lost acknowledgement) is decided by a read of the provider for the tools with a hook (Jira create_issue by its effect label, Slack send_message by its message metadata), after the R-31 window (intent time + tool timeout + lease), never by a write: applied journals the outcome from the evidence, not applied re-calls once, still unknown parks it for a person; hooked writes carry the effect tag; off: every unknown effect is parked for a person and requests carry no tag. The chat's unknown-effect card, where the person the run acts for says whether it happened, is served whatever this flag says (UX3) | not set anywhere |
+| `HARNESS_MEMORY_PACKET` | env | deployment | `false` | operator (the Node API's environment) | the pre-run memory packet (memory v2 B1): on, Node binds the packet's gate (POST .../internal/runs/{runId}/memories/packet) and names memory_packet on its claims, and a worker then pushes a top-level loop run the person's relevant earlier passages that the serve gate allows, as a resolved note; off, no route, no claim feature, and no run is given a packet. The org's harness Labs flag, its memory policy, the person's switch and the per-agent opt-in still decide for each run | not set anywhere |
 | `HARNESS_RUN_HISTORY_BY_REFERENCE` | env | deployment | `true` | operator (the Node API's environment; off only to roll back to a release before PERF-B) | writing a run's conversation history beside its document (PERF-B, QA22-F2): on, admission seals the history it read into the payload store and the stored run input names it (`input.historyRef`); off, admission writes the history into the run document as releases before PERF-B did, sealed with the org's data key since GAPS2 (`input.historySealed`). Reading is not gated: this release claims runs of either form. A release before PERF-B cannot read the reference and its worker refuses such a claim, so before rolling back turn this off, let the queued follow-up turns be claimed, then roll back | not set anywhere |
 | `HARNESS_FLOW_GUARD` | env | deployment | `true` | operator (the durable worker's environment) | the flow rule (SEC1): on, once a run's context holds private data (a record any run of its session read, or content of unknown provenance such as an MCP or connector result), a call that sends data outside the organization (a write or execute tool with an external sink: every MCP tool, a Slack post, a Jira create; and, since FG2, a read whose request carries what the model chose to an outside host, such as an open-world MCP read; PipesHub's own web search is never held, `flow=platform_web`, nor its fetch_url, which once a send would be held opens only an address the run was given and refuses any other with tool.denied{rule: web_address}, `flow=opens_address`) is held for a person's approval (HARNESS_FLOW_GUARD_LEVEL=ask, the default) or refused with tool.denied{rule: flow_external_write} (deny); it narrows the run's approval policy and never widens it; off: approvals decide by effect class alone (the operator's off switch; an org's own flow rule still applies, SEC2 O-1). On by default since UX1. Today's loop (planExecute, Universal Agent Mode, project chats, regenerate through the API, the kill switch) applies the same rules since UX3, and an org's or agent's own rule with this switch off since FG2: it cannot ask, so such a call after the request saw any tool result that may carry private content (a send's included; web pages and the loop's own machinery do not), or in a conversation with history, is refused with approval_unavailable | Compose: `true`; backend/env.template: `true`; Helm: `agentHarness.flowGuard=true` |
 | `HARNESS_PROVIDER_STATE` | env | deployment | `false` | operator (the durable worker's environment) | provider state on durable loop runs (P4.3): the direct transports capture what a provider needs back on the next request (Anthropic thinking blocks with their signatures, Responses reasoning items with encrypted content) on the assistant message, journaled with the response (rawRef), and send it back on their own wire only; off: nothing is captured and every request and journaled blob is byte-equal to before | not set anywhere |
@@ -713,6 +721,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `DOCKER_PROXY_PORT` | env | address from main (#3782): the Docker policy proxy's listen port (docker mode only) |
 | `DOCKER_PROXY_UPSTREAM` | env | address from main (#3782): the Docker daemon the policy proxy forwards to (docker mode only) |
 | `DOCKER_PROXY_LOG_LEVEL` | env | tuning from main (#3782): the Docker policy proxy's log level |
+| `DOCKER_PROXY_LOG_DRIVER` | env | tuning: the log driver the Docker policy proxy gives a sandbox that names none (default local; the Podman overlay sets json-file); refused at start unless it is on the proxy's allow list |
 | `DOCKER_PROXY_TOKEN` | env | credential (SEC-A-04): the app's legacy executor's credential at the Docker policy proxy; unset on the compatibility profile (R51-COMPAT, ADR-OPS-07), the executor calls without one, as main did |
 | `AGENT_HARNESS_INTERNAL_PORT` | env | address (H6): the port on which Node alone serves /api/v1/agent-harness/internal/* (default 3002); never published; AGENT_HARNESS_STATE_URL points at it |
 | `AGENT_HARNESS_INTERNAL_HOST` | env | address (H6): the host Node's internal listener binds (default 0.0.0.0, for Compose's sandbox plane; Helm binds 127.0.0.1) |

@@ -37,7 +37,8 @@ import {
   type StreamChatRequest,
   type ToolApprovalAnswer,
 } from './types';
-import { hasAnyFilter } from './utils/tree-selection';
+import { isPlainChat, nothingOpenIn, openTurnScope, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
+import { hasAnyFilter, openSources, SELECTION_KEYS } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
   composerFiltersOffered,
@@ -78,7 +79,7 @@ import { chatExtension } from '@/config';
 import type { HistoryLoadOptions, RowCustom } from './chat-extension';
 import { parseUnavailableTools } from './unavailable-tools';
 import { ANSWER_FAILED } from './stream-error';
-import { resendScope } from './utils/restore-applied-filters';
+import { resendApplied, resendScope } from './utils/restore-applied-filters';
 import { getCurrentUserId } from './utils/current-user-id';
 
 /** Non-empty query required by the chat API when the user sends attachments only (matches Slack bot). */
@@ -262,9 +263,10 @@ export function buildStreamChatRequestForSlot(
   toolApproval?: ToolApprovalAnswer,
   /**
    * `agentMode`: send as agent mode whatever the composer is set to, as an approval answer is. `mentionIds`: the
-   * sources the question names, when there is no `outgoingMessage` to say so (a queued question).
+   * sources the question names, when there is no `outgoingMessage` to say so (a queued question). `resend`: the scope
+   * a stored question is asked again with, instead of the composer's.
    */
-  options?: { agentMode?: boolean; mentionIds?: readonly string[] }
+  options?: { agentMode?: boolean; mentionIds?: readonly string[]; resend?: AppliedFilters }
 ): StreamChatRequest | null {
   const currentState = useChatStore.getState();
   const currentSlot = currentState.slots[slotId];
@@ -284,6 +286,14 @@ export function buildStreamChatRequestForSlot(
   // Project context is hydrated from the URL/workspace (`useProjectScopeHydration`), the same
   // way `agentId` is read from the URL above. The server re-applies the allow-list regardless.
   const projectScope = effectiveAgentId ? null : currentState.projectScope;
+  // What was narrowed for the slot's project before this page read that project (handed over by the project page, or
+  // restored from the chat's last question): it holds for a question asked meanwhile.
+  const pickAhead =
+    !effectiveAgentId &&
+    !projectScope &&
+    Boolean(currentSlot.projectId) &&
+    currentState.projectKnowledgeScopeRestoredFor === currentSlot.projectId;
+  const projectPicked = projectScope || pickAhead ? currentState.projectKnowledgeScope : null;
   const projectIdForCaps = effectiveAgentId
     ? null
     : currentSlot.projectId ?? projectScope?.projectId ?? null;
@@ -291,7 +301,7 @@ export function buildStreamChatRequestForSlot(
   const toolsSel = effectiveAgentId
     ? currentState.agentStreamTools
     : isUniversalAgentMode
-      ? projectScope
+      ? projectScope || (pickAhead && currentState.projectStreamTools)
         ? currentState.projectStreamTools
         : currentState.universalAgentStreamTools
       : null;
@@ -321,13 +331,15 @@ export function buildStreamChatRequestForSlot(
     isAgent && knowledgeScope === null ? knowledgeDefaults : knowledgeScope;
 
   const isWebSearch = currentState.settings.queryMode === 'web-search' && !isUniversalAgentMode;
-  const resolvedScopedKnowledge = isAgent
+  const scopedKnowledge = isAgent
     ? resolvedAgentKnowledge
-    : projectScope && !isWebSearch
-      ? (currentState.projectKnowledgeScope ?? projectScope.knowledgeDefaults)
+    : !isWebSearch
+      ? (projectPicked ?? projectScope?.knowledgeDefaults ?? null)
       : null;
+  // The composer lists the project's sources the person can't open; a question never carries their stand-ins.
+  const resolvedScopedKnowledge = scopedKnowledge && openSources(scopedKnowledge);
 
-  const chatFilters: ChatKnowledgeFilters = resolvedScopedKnowledge
+  const pickedFilters: ChatKnowledgeFilters = resolvedScopedKnowledge
     ? {
         apps: resolvedScopedKnowledge.apps.filter(
           (id): id is string => typeof id === 'string' && id.trim().length > 0
@@ -373,7 +385,22 @@ export function buildStreamChatRequestForSlot(
     ? knowledgeScope === null
     : Boolean(projectScope && !isWebSearch && currentState.projectKnowledgeScope === null);
   // Try again sends a failed question with the scope it was sent with (`retryTurnMessage`), whatever is selected now.
-  const resent = outgoingMessage?.metadata?.custom?.resendFilters as AppliedFilters | undefined;
+  const stored = options?.resend ?? (outgoingMessage?.metadata?.custom?.resendFilters as AppliedFilters | undefined);
+  // A plain chat never sends a source the person can't open any more: its answer would be kept from them too. With
+  // nothing else picked or named the question is not sent, since without a source it would ask everything.
+  const plain = isPlainChat(currentState, slotId, effectiveAgentId);
+  const resent = plain && stored ? openTurnScope(stored, isWebSearch) : stored;
+  if (resent === null) return null;
+  const allClosed =
+    plain && !resent && !isWebSearch && mentionIds.size === 0 && nothingOpenIn(currentState.settings.filters, metaCache);
+  // Declining a tool always goes through, in the sources as picked: closed ones find nothing, none would be everything.
+  if (allClosed && toolApproval?.decision !== 'deny') {
+    sayNothingOpen('picked');
+    return null;
+  }
+  const chatFilters = plain && !allClosed ? withoutClosedSources(pickedFilters, metaCache) : pickedFilters;
+  // As picked, closed ones too: one the question names stays the chat's own pick, so reopened the chat is still limited.
+  const ownPicks: ChatKnowledgeFilters = unnarrowed ? { apps: [], kb: [] } : pickedFilters;
   const placeFilters: ChatKnowledgeFilters = resent
     ? resendScope(resent, isAgent)
     : mentionIds.size > 0
@@ -387,15 +414,15 @@ export function buildStreamChatRequestForSlot(
   const sentFilters: ChatKnowledgeFilters = projectUnnarrowed ? { apps: [], kb: [], ...turnFilters } : resolvedFilters;
   // Every project source turned off is not nothing picked: the server then searches only the project's own files.
   // A retry reads it back from the question, which keeps an empty scope for it (nothing narrowed keeps the defaults).
-  const projectPick = !isAgent && projectScope && !isWebSearch ? currentState.projectKnowledgeScope : null;
+  const projectPick = !isWebSearch ? projectPicked : null;
   const noSources =
     !isAgent &&
-    Boolean(projectScope) &&
+    Boolean(projectScope || projectPick) &&
     !isWebSearch &&
     mentionIds.size === 0 &&
-    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(projectPick)));
-  const buildAppliedFilterNodes = (ids: string[]): AppliedFilterNode[] =>
-    ids
+    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick))));
+  const buildAppliedFilterNodes = (key: (typeof SELECTION_KEYS)[number]): AppliedFilterNode[] =>
+    (resolvedFilters[key] ?? [])
       .filter((id) => id.trim().length > 0)
       .map((id) => {
         const meta = metaCache[id];
@@ -407,22 +434,24 @@ export function buildStreamChatRequestForSlot(
           ...(meta?.extension ? { extension: meta.extension } : {}),
           ...(meta?.mimeType ? { mimeType: meta.mimeType } : {}),
           mentioned: mentionIds.has(id),
+          // Picked for the chat as well: a reopened chat goes on with it.
+          ...(mentionIds.has(id) && ownPicks[key]?.includes(id) ? { picked: true } : {}),
         };
       });
 
   const hasFilters = hasAnyFilter(resolvedFilters);
   const placeApplied: AppliedFilters | undefined = hasFilters
     ? {
-        apps: buildAppliedFilterNodes(resolvedFilters.apps),
-        kb: buildAppliedFilterNodes(resolvedFilters.kb),
+        apps: buildAppliedFilterNodes('apps'),
+        kb: buildAppliedFilterNodes('kb'),
         ...(resolvedFilters.recordGroups?.length
-          ? { recordGroups: buildAppliedFilterNodes(resolvedFilters.recordGroups) }
+          ? { recordGroups: buildAppliedFilterNodes('recordGroups') }
           : {}),
         ...(resolvedFilters.records?.length
-          ? { records: buildAppliedFilterNodes(resolvedFilters.records) }
+          ? { records: buildAppliedFilterNodes('records') }
           : {}),
         ...(resolvedFilters.recordsExact?.length
-          ? { recordsExact: buildAppliedFilterNodes(resolvedFilters.recordsExact) }
+          ? { recordsExact: buildAppliedFilterNodes('recordsExact') }
           : {}),
       }
     : isAgent || hasComposerFilters || noSources
@@ -430,7 +459,16 @@ export function buildStreamChatRequestForSlot(
       : undefined;
   // A resent question carries the people it was first sent with; otherwise the composer's go with it.
   const appliedFilters: AppliedFilters | undefined =
-    resent ?? (placeApplied ? { ...placeApplied, ...composerApplied } : undefined);
+    resent
+      ? resendApplied(resent)
+      : placeApplied
+        ? {
+            ...placeApplied,
+            // Named sources scope one question, so the lists alone can't tell a reopened chat what it goes on with.
+            ...(!isAgent && (projectScope || projectPick) && !isWebSearch ? { narrowed: !unnarrowed } : {}),
+            ...composerApplied,
+          }
+        : undefined;
 
   const sendFields = outgoingMessage
     ? chatExtension.send.requestFields(currentSlot, outgoingMessage, { isAgent })
@@ -1297,7 +1335,7 @@ export function loadHistoricalMessages(
       metadata: {
         custom: {
           createdAt: msg.createdAt,
-          ...(msg.appliedFilters ? { appliedFilters: msg.appliedFilters } : {}),
+          ...(msg.appliedFilters ? { appliedFilters: openSources(msg.appliedFilters) } : {}),
           ...(msg.withheldSources?.length ? { withheldSources: msg.withheldSources } : {}),
           ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
           ...(sentCommand ? { command: sentCommand } : {}),
