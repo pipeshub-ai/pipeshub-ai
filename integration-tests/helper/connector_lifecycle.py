@@ -22,7 +22,7 @@ except ImportError:
     _GRAPH_TEARDOWN_HTTP_ERRORS = ()
 
 from helper.graph_provider import GraphProviderProtocol
-from helper.graph_provider_utils import wait_until_graph_condition
+from helper.graph_provider_utils import connector_is_idle, wait_until_graph_condition
 from pipeshub_client import (  # type: ignore[import-not-found]
     PipeshubAuthError,
     PipeshubClient,
@@ -193,7 +193,7 @@ async def create_connector_and_await_sync(
     auth_type: str | None = None,
     timeout: int = 180,
 ) -> dict[str, Any]:
-    """Create the connector, enable sync, and wait for the records to land.
+    """Create the connector, enable sync, and wait for the records to land and the sync to end.
 
     Shared by every connector fixture. What differs between connectors is how
     the source data gets there — objects uploaded to a bucket, rows inserted
@@ -225,6 +225,18 @@ async def create_connector_and_await_sync(
         timeout=timeout,
         poll_interval=10,
         description="full sync",
+    )
+
+    # The records are there before the sync has ended, and a resync asked for meanwhile is refused (409).
+    async def _check_idle() -> bool:
+        return connector_is_idle(pipeshub_client, connector_id)
+
+    await wait_until_graph_condition(
+        connector_id,
+        check=_check_idle,
+        timeout=timeout,
+        poll_interval=2,
+        description="the end of the full sync",
     )
 
     full_count = await graph_provider.count_records(connector_id)
