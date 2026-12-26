@@ -1414,7 +1414,8 @@ class TestProcessSiteDrives:
         drives_resp.value = [drive]
         drives_resp.odata_next_link = None
         c._graph_read = AsyncMock(return_value=drives_resp)
-        c.data_entities_processor.on_record_group_deleted = AsyncMock()
+        c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=MagicMock())
+        c.data_entities_processor.on_record_group_deleted = AsyncMock(return_value=True)
 
         items = []
         async for item in c._process_site_drives("site-1", "rg-1"):
@@ -2661,7 +2662,8 @@ class TestRunSync:
             ]
         )
 
-        c.data_entities_processor.on_record_group_deleted = AsyncMock()
+        c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=MagicMock())
+        c.data_entities_processor.on_record_group_deleted = AsyncMock(return_value=True)
 
         with patch(f"{MODULE}.load_connector_filters", new_callable=AsyncMock) as mock_filters:
             mock_filters.return_value = (site_ids_filters, FilterCollection())
