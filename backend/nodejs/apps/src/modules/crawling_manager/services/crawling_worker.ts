@@ -10,7 +10,11 @@ import {
   CrawlingResult,
   ICrawlingTaskService,
 } from './task/crawling_task_service';
-import { crawlingQueuePrefix, crawlingRedisProvider } from './crawling_queue';
+import {
+  crawlingQueuePrefix,
+  crawlingRedisProvider,
+  jobStoreErrorListener,
+} from './crawling_queue';
 import {
   bindLogContext,
   runWithRequestContext,
@@ -187,9 +191,12 @@ export class CrawlingWorkerService {
       });
     });
 
-    this.worker.on('error', (error: Error) => {
-      this.logger.error('Worker error', { error });
-    });
+    this.worker.on(
+      'error',
+      jobStoreErrorListener((level, error) => {
+        this.logger[level]('Worker error', { error });
+      }),
+    );
   }
 
   async close(): Promise<void> {

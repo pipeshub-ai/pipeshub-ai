@@ -2,6 +2,8 @@ import { RedisConfig } from '../../../libs/types/redis.types';
 import { redisConnectionConfigFromHostPort } from '../../../libs/services/redis/connectionConfig';
 import { getRedisProvider } from '../../../libs/services/redis/connectionProviderFactory';
 import { IRedisConnectionProvider } from '../../../libs/services/redis/connectionProvider.interface';
+import { isStoreUnreachable } from '../../../libs/keyValueStore/outageGuard';
+import { oncePerOutage } from '../../../libs/utils/outage-level';
 
 /**
  * Shared BullMQ wiring for the crawling queue.
@@ -38,4 +40,25 @@ export function crawlingRedisProvider(
       tls: redisConfig.tls,
     }),
   );
+}
+
+/** A lost connection to the job store. Redis Cluster's own error says why only in `lastNodeError`. */
+const isConnectionError = (error: unknown): boolean =>
+  isStoreUnreachable(error) ||
+  isStoreUnreachable(
+    (error as { lastNodeError?: unknown } | null | undefined)?.lastNodeError,
+  );
+
+/**
+ * An `error` listener for a queue or worker. Its connection retries by itself, so a lost one is logged once per outage
+ * (docs/logging.md "Node consumers, stores and reconnects"); any other error is an ERROR each time.
+ */
+export function jobStoreErrorListener(
+  log: (level: 'warn' | 'error', error: unknown) => void,
+): (error: unknown) => void {
+  const onConnectionError = oncePerOutage(log);
+  return (error) => {
+    if (isConnectionError(error)) onConnectionError(error);
+    else log('error', error);
+  };
 }
