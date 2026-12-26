@@ -281,7 +281,7 @@ services:
       # twenty. Only forgot-password links use it; invites have their own lifetime.
       - PASSWORD_RESET_LINK_EXPIRY=${PASSWORD_RESET_LINK_EXPIRY:-60s}
       # The trash purge, shortened from every 14 days on records 14 days old, so
-      # resilience/test_soft_delete_trash.py can watch it run. The minimum age
+      # the connector suites can watch it run. The minimum age
       # stays above the few minutes the other trash tests keep a record in the
       # trash, or the purge would take it out from under them.
       - SOFT_DELETE_PURGE_INTERVAL_SECONDS=${SOFT_DELETE_PURGE_INTERVAL_SECONDS:-0}

@@ -65,6 +65,26 @@ const jsonResponse = () => {
 }
 const events = { start: async () => undefined, stop: async () => undefined, publishEvent: async () => undefined } as any
 
+describe('AI model rateLimit: a sign-in the stored model leaves unsaid', () => {
+  for (const [provider, keyed, keyless] of [
+    ['azureOpenAI', 'apiKey', 'entraId'],
+    ['vertexAI', 'serviceAccount', 'applicationDefault'],
+  ] as const) {
+    it(`reads ${keyed} sent for a ${provider} model saved without authMethod as no change`, () => {
+      const stored = { ...entry('k', 'm', false), provider } as any
+      const update = (authMethod: string) => ({
+        configuration: { ...stored.configuration, authMethod, rateLimit: limit },
+        isDefault: false,
+        isMultimodal: false,
+        isReasoning: false,
+      })
+
+      expect(isRateLimitOnlyUpdate(stored, update(keyed))).to.equal(true)
+      expect(isRateLimitOnlyUpdate(stored, update(keyless))).to.equal(false)
+    })
+  }
+})
+
 describe('AI model rateLimit: the health check on update', () => {
   let probe: sinon.SinonStub
   let answer: { statusCode: number; data: unknown }

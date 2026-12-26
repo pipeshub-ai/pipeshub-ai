@@ -9,7 +9,6 @@ from typing import Any, Dict, List, Optional, TextIO, Tuple, TypeVar
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.config.configuration_service import ConfigurationService
-from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -57,6 +56,7 @@ from app.utils.indexing_metrics import note_rows_over_budget
 from app.utils.logger import create_logger
 from app.utils.table_enrichment import (
     MAX_KEYED_ROWS,
+    STOPS_THE_RECORD,
     PlainRowText,
     RetryBudget,
     describe_row_dicts,
@@ -794,7 +794,7 @@ class CSVParser:
                 reasoning="LLM call failed, defaulting to no headers"
             )
 
-        except NonRetryableError:
+        except STOPS_THE_RECORD:
             raise
         except Exception as e:
             logger.warning(f"Error in header detection: {error_text(e)}, defaulting to no headers")
@@ -845,7 +845,7 @@ class CSVParser:
             logger.warning("Header generation LLM call failed, using generic headers")
             return [f"Column_{i+1}" for i in range(column_count)]
 
-        except NonRetryableError:
+        except STOPS_THE_RECORD:
             raise
         except Exception as e:
             logger.warning(f"Error in header generation: {error_text(e)}, using generic headers")
@@ -868,7 +868,7 @@ class CSVParser:
                 config_service=self.config_service,
             )
             return summary or ""
-        except NonRetryableError:
+        except STOPS_THE_RECORD:
             raise
         except Exception as e:
             log_failure(

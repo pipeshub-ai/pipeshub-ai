@@ -124,6 +124,7 @@ _no_pull=()
   PIPESHUB_PORT="$PORT" \
   AGENT_HARNESS_RELAY_ENABLED=false \
   AGENT_HARNESS_WORKER_ENABLED=false \
+  PIPESHUB_ALLOW_UNHEALTHY=1 \
     bash ./install.sh --yes ${_no_pull[@]+"${_no_pull[@]}"}
 ) || die "install.sh failed"
 

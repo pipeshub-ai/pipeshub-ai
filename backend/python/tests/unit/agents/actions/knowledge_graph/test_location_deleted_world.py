@@ -1,6 +1,6 @@
 """The unreadable-records property for the folder trail: a record's trail is the trail it has in the world where no node the reader
-cannot read ever existed, each such node's children hanging from its parents. A hidden parent neither shortens it nor changes it
-(review S3 R1-1), and a hidden folder between two readable ones is as if it were not there (the record-fields hidden-existence twins).
+cannot read ever existed, each such node's children hanging from its parents. A hidden parent neither shortens it nor changes it,
+and a hidden folder between two readable ones is as if it were not there (the record-fields hidden-existence twins).
 
 The provider is an in-memory graph at its interface (``get_record_parent_adjacency``, ``check_access``), building the
 adjacency as the store providers do: the seeds, their record parents, the groups and apps their BELONGS_TO chains

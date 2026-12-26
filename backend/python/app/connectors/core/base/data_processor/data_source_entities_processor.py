@@ -217,6 +217,7 @@ from app.services.messaging.record_titles import (
     clean_record_title,
 )
 from app.services.messaging.utils import MessagingUtils
+from app.services.permissions.structure_generation import ScopeGenerationConflict
 from app.services.vector_db.membership import (
     record_group_id_from_edge,
     remaining_record_keys,
@@ -6002,8 +6003,10 @@ class DataSourceEntitiesProcessor:
                 # Another writer touched a record in the subtree (the indexing
                 # status update right after an upload): the rolled-back transaction
                 # is simply run again. Anything else is a failed delete, reported
-                # below; connector callers go on with their sync.
-                if is_write_conflict(e):
+                # below; connector callers go on with their sync. The connector's
+                # own document is written as the block closes, and a running sync
+                # writes its progress there: losing that write is the same conflict.
+                if is_write_conflict(e) or isinstance(e, ScopeGenerationConflict):
                     if attempt < _DELETE_CONFLICT_ATTEMPTS - 1:
                         await asyncio.sleep(0.2 * (attempt + 1))
                         continue
