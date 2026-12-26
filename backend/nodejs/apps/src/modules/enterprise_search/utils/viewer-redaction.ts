@@ -1387,10 +1387,10 @@ const labelVerdicts = async <M extends ViewerMessage>(
         else if (listsSayMemory(m)) settle(m, ANSWER_LOST);
         else if (
           (label?.complete === true && keptBothLists(m)) ||
-          // A copy names no run to ask: one that kept its list is judged by that.
+          // A copy names no run to ask: only a bare error is shown without a whole label from after labels named memories.
           ((m as { runId?: unknown }).runId == null &&
             !reachedByMemory(m) &&
-            !readIsUnknown(m))
+            isBareError(m))
         )
           settle(m, null);
         else older.push(m);
@@ -3240,11 +3240,12 @@ const memoryGivers = async (
       };
       if (reachedByMemory(m)) return true;
       if (saysNoMemory(m)) return false;
-      const kept = keptBothLists(m);
-      if (kept && parseTurnLabel(row.label ?? undefined)?.complete === true)
+      if (
+        keptBothLists(m) &&
+        parseTurnLabel(row.label ?? undefined)?.complete === true
+      )
         return false;
-      if (row.runId == null)
-        return !kept && (row.copied === true || row.label != null);
+      if (row.runId == null) return row.copied === true || row.label != null;
       try {
         return (await memoryReached?.(orgId, row.runId)) !== false;
       } catch {
@@ -3634,16 +3635,23 @@ const keptBothLists = (row: object): boolean =>
   ((row as { sourcesGiven?: unknown }).sourcesGiven ?? null) !== null &&
   !readIsUnknown(row);
 
-/** Whether an answer says itself that no memory reached it. A list stored before lists said so leaves that open. */
-const saysNoMemory = (row: object): boolean => {
+/** An error with none of its run's steps: the product's own words, which hold nothing the run was given. */
+const isBareError = (row: object): boolean => {
   const m = row as { messageType?: unknown; sourcesRead?: unknown };
   return (
+    m.messageType === 'error' &&
+    (m.sourcesRead ?? null) === null &&
+    !readIsUnknown(row)
+  );
+};
+
+/** Whether an answer says itself that no memory reached it. A list stored before lists said so leaves that open. */
+const saysNoMemory = (row: object): boolean => {
+  const { sourcesRead } = row as { sourcesRead?: unknown };
+  return (
     !reachedByMemory(row) &&
-    (parseSourcesRead(m.sourcesRead)?.memories === false ||
-      // A bare error holds nothing its run was given.
-      (m.messageType === 'error' &&
-        (m.sourcesRead ?? null) === null &&
-        keptBothLists(row)))
+    (parseSourcesRead(sourcesRead)?.memories === false ||
+      (isBareError(row) && keptBothLists(row)))
   );
 };
 

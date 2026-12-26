@@ -75,7 +75,7 @@ describe("another person's answer whose label names memories", () => {
     if (!isOpen) expect(JSON.stringify(whole.at(-1))).to.not.match(/launch|memor/i);
     expect(reasons(await read(CAROL, rows.slice(-2))).at(-1), 'the newest page').to.equal(said);
     const id = rows.at(-1)?._id ?? '';
-    expect((await answersShownTo(() => appConfig)({ orgId: ORG, sessionId: CHAT, actorId: CAROL })).has(id), 'in a copy').to.equal(isOpen);
+    expect((await answersShownTo(() => appConfig)({ orgId: ORG, sessionId: CHAT, actorId: CAROL })).shown.has(id), 'in a copy').to.equal(isOpen);
     const next = await historyForModel(appConfig, viewerOf(CAROL, ORG), rows.map(withoutLabel) as never);
     expect((next.at(-1) as unknown as Fields).content, "her next turn's model").to.equal(isOpen ? SAID : '');
     return said;
@@ -291,6 +291,26 @@ describe("another person's answer whose label names memories", () => {
       expect(await toldNext()).to.equal(true);
       isDown = true;
       expect(await last()).to.equal('access_check_unavailable');
+    });
+
+    it("a copy that kept its lists, but no word of a memory, is hidden while its label isn't whole, and tells the next answer", async () => {
+      const incomplete = { complete: false, sources: [] };
+      const toldNext = async (): Promise<unknown> => (await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows)).memories;
+      for (const [label, over, shown] of [
+        [incomplete, {}, 'no_access'],
+        [undefined, {}, 'no_access'],
+        // A label from before labels named memories says nothing of one.
+        [naming(), { sourcesGiven: undefined }, 'no_access'],
+        [incomplete, { sourcesRead: { ...none, memories: false } }, 'open'],
+        [naming(), {}, 'open'],
+      ] as const) {
+        rows = [];
+        turn(label, { runId: undefined, copied: true, sourcesRead: none, ...over });
+        expect(await last(), JSON.stringify([label, over])).to.equal(shown);
+        expect(reasons(await read(DANA)), 'its owner').to.deep.equal(['open']);
+        expect(await toldNext(), JSON.stringify([label, over])).to.equal(shown === 'open' ? undefined : true);
+      }
+      expect(asked).to.deep.equal([]);
     });
 
     it('a copy that kept its lists is judged by its label, and shown where that names no memory', async () => {
