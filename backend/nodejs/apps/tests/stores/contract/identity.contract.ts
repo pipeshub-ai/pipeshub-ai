@@ -356,8 +356,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await activities.latestSessionEnding(u, other)).to.not.equal(null);
     });
 
-    it('record in a unit of work is written with it, or not at all', async function () {
-      if (!fx.transactional) this.skip();
+    it('record in a unit of work is written with it, or not at all', async () => {
       const org = await fx.newOrg();
       const [gone, kept] = [fx.newId(), fx.newId()];
       const entry = (userId: string) => ({ orgId: org, userId, email: email(), activityType: 'ACCOUNT DELETED', ipAddress: 'ip' });
@@ -368,7 +367,8 @@ export function describeIdentityContract(fx: IdentityFixture): void {
         throw undone;
       }, { org }).catch((e: unknown) => { failure = e; });
       expect(failure).to.equal(undone);
-      expect(await activities.latestSessionEnding(gone, org)).to.equal(null);
+      // A store without transactions takes nothing back.
+      if (fx.transactional) expect(await activities.latestSessionEnding(gone, org)).to.equal(null);
       await fx.uow.run((tx) => activities.record(entry(kept), tx), { org });
       expect((await activities.latestSessionEnding(kept, org))?.activityType).to.equal('ACCOUNT DELETED');
     });

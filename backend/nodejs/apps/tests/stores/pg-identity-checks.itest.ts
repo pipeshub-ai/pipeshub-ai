@@ -27,7 +27,7 @@ import {
 import { handOverProjects, leaveGroups } from '../../src/modules/user_management/services/user-lifecycle.service';
 import { createOrgLikeSignUp } from './contract/rest.contract';
 import { adminInviter, withoutSideStores } from './admin-invite-race';
-import { deleteRace, gate, parkAfter, waitUntil, type DeleteOutcome, type DeleteRace } from './admin-delete-race';
+import { deleteRace, gate, parkAfter, waitUntil, withGroupStore, type DeleteOutcome, type DeleteRace } from './admin-delete-race';
 import { createRace, type CreateOutcome, type CreateRace } from './admin-create-race';
 import { USER_PROMOTED_DURING_DELETE } from '../../src/modules/user_management/controller/users.controller';
 import type { UserRepository } from '../../src/libs/repositories/user/types';
@@ -510,7 +510,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           expect(await inOrg(org, () => users.getAny(org, u._id))).to.include({ isDeleted: false });
         });
 
-        it('a person removed before the time was stored leaves their groups while they are removed, and only then', async () => {
+        it('a person removed before the time was stored leaves their groups while they are removed, and only then', () => withGroupStore(groups, async () => {
           const org = await world.newOrg();
           const a = await world.adminOf(org);
           const u = await account(org);
@@ -530,7 +530,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           await join();
           const again = await inOrg(org, () => leaveGroups(removed, false), a).then(() => 'left', () => 'refused');
           expect([again, await memberOf()]).to.deep.equal(['refused', 1]);
-        });
+        }));
 
         it('two deletes that hand over at the same time: neither writes over what the other one stored', async () => {
           const org = await world.newOrg();

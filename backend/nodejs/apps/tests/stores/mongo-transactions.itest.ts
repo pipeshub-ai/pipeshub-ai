@@ -33,11 +33,12 @@ import { Logger } from '../../src/libs/services/logger.service';
 import { BadRequestError, ServiceUnavailableError } from '../../src/libs/errors/http.errors';
 import { getProjectRepository } from '../../src/libs/repositories/project';
 import { asRequestUser } from '../helpers/request-org-context';
+import { MongoGroupRepository } from '../../src/libs/repositories/group/mongo';
 import { setUserRepository, type UserRepository } from '../../src/libs/repositories/user';
 import { MongoUserRepository, adminLeaseTiming } from '../../src/libs/repositories/user/mongo';
 import { MongoOrgRepository } from '../../src/libs/repositories/org/mongo';
 import { adminInviter, withoutSideStores } from './admin-invite-race';
-import { deleteRace, gate, parkAfter, waitUntil, type DeleteOutcome, type DeleteRace } from './admin-delete-race';
+import { deleteRace, gate, parkAfter, waitUntil, withGroupStore, type DeleteOutcome, type DeleteRace } from './admin-delete-race';
 import { createRace, type CreateOutcome, type CreateRace } from './admin-create-race';
 import { USER_PROMOTED_DURING_DELETE } from '../../src/modules/user_management/controller/users.controller';
 
@@ -825,7 +826,7 @@ describe('MongoDB code paths against a real MongoDB', function () {
       expect(await users.getAny(orgId, String(u._id))).to.include({ isDeleted: false });
     });
 
-    it('a person removed before the time was stored leaves their groups while they are removed, and only then', async () => {
+    it('a person removed before the time was stored leaves their groups while they are removed, and only then', () => withGroupStore(new MongoGroupRepository(), async () => {
       const users = new MongoUserRepository();
       const org = await newOrg();
       const u = await newUser(org, 'member');
@@ -842,7 +843,7 @@ describe('MongoDB code paths against a real MongoDB', function () {
       await users.restoreByEmails(org, [u.email]);
       const again = await asRequestUser({ orgId: org }, () => leaveGroups(removed, rsAvailable)).then(() => 'left', () => 'refused');
       expect([again, await memberOf()]).to.deep.equal(['refused', 1]);
-    });
+    }));
 
     it('two deletes that hand over at the same time: neither writes over what the other one stored', async () => {
       const users = new MongoUserRepository();

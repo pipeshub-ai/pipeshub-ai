@@ -7,7 +7,7 @@
  */
 import sinon from 'sinon';
 import type { UserController } from '../../src/modules/user_management/controller/users.controller';
-import { setGroupRepository } from '../../src/libs/repositories/group';
+import { getGroupRepository, setGroupRepository, type GroupRepository } from '../../src/libs/repositories/group';
 import { setActivityRepository } from '../../src/libs/repositories/activity';
 import { setUserRepository, type UserRepository } from '../../src/libs/repositories/user';
 import { setSessionFamilyRepository } from '../../src/libs/repositories/session-family';
@@ -96,6 +96,17 @@ export function deleteRace(rsAvailable: boolean): DeleteRace {
       repickHandOverStores();
     },
   };
+}
+
+/** Runs `fn` with the group store `real`, in a suite whose race has replaced it with a no-op. */
+export async function withGroupStore(real: GroupRepository, fn: () => Promise<void>): Promise<void> {
+  const stubbed = getGroupRepository();
+  setGroupRepository(real);
+  try {
+    await fn();
+  } finally {
+    setGroupRepository(stubbed);
+  }
 }
 
 /** Installs `real` as the user store with `method` parked the first time it returns (or is called), until `release()`. */
