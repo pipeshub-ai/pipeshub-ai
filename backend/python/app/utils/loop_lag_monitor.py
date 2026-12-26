@@ -73,7 +73,9 @@ _DEFAULT_WARN_AFTER_SECONDS = 1.0
 _DEFAULT_STACK_AFTER_SECONDS = 5.0
 _DEFAULT_WARN_EVERY_SECONDS = 10.0
 _RECENT_WINDOW_SECONDS = 60.0
-_STACK_FRAMES = 12
+# Innermost frames kept. A graph call held inside its driver has about 20 driver and client frames
+# below the code that made the call, and that code is what the line has to name.
+_STACK_FRAMES = 40
 _OTHER_THREADS = 8
 _OTHER_THREAD_FRAMES = 4
 # A thread whose innermost frame is one of these waits for work, a signal or a socket, without the GIL.
