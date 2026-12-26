@@ -810,7 +810,7 @@ class BaseConnector(ABC):
                     )
                     if user and user.get("email"):
                         self.creator_email = user.get("email")
-                        self.logger.debug(f"Cached creator email: {self.creator_email}")
+                        self.logger.debug(f"Read the address of creator {self.created_by}")
             except Exception as e:
                 if raise_on_error:
                     raise
@@ -859,7 +859,7 @@ class BaseConnector(ABC):
             self.logger.warning(
                 "USER_APP_RELATION upsert failed for connector %s creator %s: %s.",
                 self.connector_id,
-                self.creator_email,
+                self.created_by,
                 e,
             )
 
@@ -989,7 +989,7 @@ class BaseConnector(ABC):
                 "USER_APP_RELATION upsert failed for connector %s creator %s: %s. "
                 "Continuing with ConnectorGroup upsert.",
                 self.connector_id,
-                self.creator_email,
+                self.created_by,
                 e,
             )
 
@@ -1018,7 +1018,7 @@ class BaseConnector(ABC):
         self.logger.info(
             "ConnectorGroup ensured for connector %s (members: %s)",
             self.connector_id,
-            self.creator_email,
+            self.created_by,
         )
         return self._connector_group_permission
 

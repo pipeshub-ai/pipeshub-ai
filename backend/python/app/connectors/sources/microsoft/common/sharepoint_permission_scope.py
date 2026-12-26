@@ -164,6 +164,9 @@ class SharePointPermissionScopeReader:
         next_url: str | None = url
         async with httpx.AsyncClient(timeout=30.0) as http_client:
             while next_url:
+                # The answer names the next page; the token goes to the host it was asked for only.
+                if f"https://{urlparse(next_url).netloc}" != resource or urlparse(next_url).scheme != 'https':
+                    raise SharePointRestError(f"SharePoint REST named a next page on another host for {url}")
                 headers = {**SHAREPOINT_REST_HEADERS, 'Authorization': f'Bearer {await self._token_for(resource)}'}
                 payload: dict[str, Any] = (await self._get(http_client, next_url, headers)).json()
                 body: dict[str, Any] = payload.get('d', {})

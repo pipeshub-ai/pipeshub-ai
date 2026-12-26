@@ -221,21 +221,24 @@ class CacheAccess:
             state = self._stamp_path(org_id, connector_id)
             if stored == stamp and settled:
                 return AccessCheck(True)
-            if stored is None:  # nothing stored at all: the first look keeps what is there
+            if stored is None and not self._repos(directory):
+                # Nothing stored and nothing fetched. Repositories without a state are of an account nobody can name.
                 self._write(state, f"{stamp} {SETTLED}", "ascii")
                 return AccessCheck(True)
             # Unsettled first: a claim that lands while the scan runs reads this, not its own settled state.
             self._write(state, f"{stamp} {UNSETTLED}", "ascii")
             self.clear_leftovers(directory)
             busy: set[str] = set()
-            for repo in sorted(directory.iterdir()):
-                if not repo.is_dir() or repo.name.startswith("."):
-                    continue
+            for repo in self._repos(directory):
                 if not self._discard(repo):
                     busy.add(repo.name)
             if not busy:
                 self._write(state, f"{stamp} {SETTLED}", "ascii")
             return AccessCheck(not busy, frozenset(busy))
+
+    @staticmethod
+    def _repos(directory: Path) -> list[Path]:
+        return sorted(p for p in directory.iterdir() if p.is_dir() and not p.name.startswith("."))
 
     @staticmethod
     def clear_leftovers(directory: Path) -> None:

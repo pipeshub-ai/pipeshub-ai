@@ -652,6 +652,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         """Forget what SharePoint said about unique permissions, at the start of a run."""
         # Per drive, for this run; None when it couldn't be read.
         self._drive_scopes: dict[str, ListUniquePermissions | None] = {}
+        self._unified_groups: dict[str, bool | None] = {}
+        self._m365_group_owners: dict[str, list[AppUser]] = {}
         # Drives that had a record written this run without knowing whether it inherits.
         self._item_acl_drives: set[str] = set()
         # Set once SharePoint refuses the app itself; no list is asked again this run.
@@ -962,10 +964,10 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             try:
                 new_permissions = await self._convert_to_permissions(permission_result)
             except Exception as state_error:
-                # The account state could not be read, so no grant can be judged: the page is read again rather than
+                # The account state or a group's owners could not be read, so no grant can be judged: the page is read again rather than
                 # moved past an item it did not save, which an unchanged item never brings back.
                 if hold_page_on_incomplete_walk:
-                    raise DrivePageIncompleteError(f"account state for item {item.id} could not be read") from state_error
+                    raise DrivePageIncompleteError(f"who item {item.id} is shared with could not be read") from state_error
                 raise
 
             if permission_failure is None:
