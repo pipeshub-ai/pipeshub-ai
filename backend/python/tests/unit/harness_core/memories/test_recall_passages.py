@@ -42,6 +42,7 @@ from harness_core.memories.recall_tool import (
     NOTHING_FOUND_ANYWHERE,
     NOTHING_NEW_NOTE,
     OWN_WORDS_LABEL,
+    PASSAGES_OFF_NOTE,
     PASSAGES_UNAVAILABLE,
     REPEATED_NOTE,
     RecallMemoriesTool,
@@ -238,7 +239,7 @@ async def test_b2_an_identical_query_after_a_full_answer_is_told_so_and_not_sear
     assert len(labels) == 1
     other_dates = await tool.execute(query="the venue", said_from="2026-01-01")
     assert len(index.asked) == 2, "the same words with other dates are another search"
-    assert other_dates.data == NOTHING_NEW_NOTE
+    assert str(other_dates.data).startswith(NOTHING_NEW_NOTE)
 
 
 async def test_b2_an_identical_query_after_an_outage_searches_again() -> None:
@@ -385,3 +386,65 @@ async def test_b2_a_tool_with_neither_notes_nor_passages_is_never_built() -> Non
 async def test_b2_kept_notes_only_still_answers_as_before() -> None:
     tool = RecallMemoriesTool(InMemoryMemorySource(findable=[]), [])
     assert (await tool.execute(query="kafka")).data == NOTHING_FOUND
+
+
+async def test_b2_results_the_index_could_not_vouch_for_are_shown_but_never_remembered_as_answered() -> None:
+    index = Index([VENUE], complete=False)
+    tool, _ = _tool(Gate([VENUE, BUDGET]), index)
+    assert SECRET in str((await tool.execute(query="offsite")).data)
+    index.found, index.complete = (VENUE.candidate, BUDGET.candidate), True
+    again = await tool.execute(query="offsite")
+    assert len(index.asked) == 2, "a lagging search is searched again once asked again"
+    assert "40k" in str(again.data)
+
+
+async def test_b2_memory_off_with_nothing_else_says_so_and_stays_searchable() -> None:
+    gate = Gate([VENUE])
+    gate.off = True
+    index = Index([VENUE])
+    tool, labels = _tool(gate, index)
+    out = await tool.execute(query="venue", said_from="2026-01-01")
+    assert out.data == f"{PASSAGES_OFF_NOTE}\n\n{DATES_NOT_APPLIED}"
+    assert out.data != NOTHING_FOUND_ANYWHERE, "an unsearched section is never an absence"
+    gate.off = False
+    assert SECRET in str((await tool.execute(query="venue", said_from="2026-01-01")).data)
+    assert labels == [{"memory": VENUE.candidate.ref, "label": OWN_WORDS_LABEL}]
+
+
+async def test_b2_answers_without_results_still_say_how_the_dates_were_read() -> None:
+    notes_only = RecallMemoriesTool(InMemoryMemorySource(findable=[]), [])
+    assert (await notes_only.execute(query="kafka", said_from="2026-01-01")).data == f"{NOTHING_FOUND}\n\n{DATES_NOT_APPLIED}"
+    tool, _ = _tool(Gate([VENUE]), Index([VENUE]), given={VENUE.candidate.ref})
+    out = await tool.execute(query="venue", said_to="2026-01-31")
+    assert out.data == f"{NOTHING_NEW_NOTE}\n\nDates were read in UTC time."
+
+
+@pytest.mark.parametrize("args", [{"said_from": "1969-01-01", "said_to": "1969-01-01"}, {"said_to": "1969-12-31"}])
+async def test_b2_dates_before_any_said_time_are_refused_and_cost_no_call(args: dict[str, Any]) -> None:
+    index = Index([VENUE])
+    tool, _ = _tool(Gate([VENUE]), index)
+    out = await tool.execute(query="venue", **args)
+    assert not out.success and out.error_code == "invalid_call" and "1970" in str(out.error)
+    assert index.asked == [] and tool._calls == 0
+
+
+async def test_b2_the_last_representable_day_leaves_the_end_open() -> None:
+    index = Index([VENUE])
+    tool, _ = _tool(Gate([VENUE]), index)
+    out = await tool.execute(query="venue", said_from="2026-01-01", said_to="9999-12-31")
+    assert out.success and index.asked[0][2] == (T0, None)
+
+
+async def test_b2_only_passages_a_packet_note_resolved_count_as_given() -> None:
+    from harness_core.memories.packet import MemoryPacketResolver
+
+    given: set[str] = set()
+    gate = Gate([VENUE, BUDGET], allowed={VENUE.candidate.content_key})
+    resolver = MemoryPacketResolver(gate, given=given)
+    gate.down = True
+    with pytest.raises(PacketUnavailable):
+        await resolver.resolve(["packet:header", VENUE.candidate.ref, BUDGET.candidate.ref])
+    assert given == set(), "a note that could not be resolved gave the model nothing"
+    gate.down = False
+    texts = await resolver.resolve(["packet:header", VENUE.candidate.ref, BUDGET.candidate.ref])
+    assert given == {VENUE.candidate.ref} and BUDGET.candidate.ref not in texts, "a withdrawn passage was not given"

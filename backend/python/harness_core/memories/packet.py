@@ -351,11 +351,14 @@ class MemoryPacketStep:
 class MemoryPacketResolver:
     """``NoteResolver`` of the packet notes: each passage's text while the gate still allows it, and the header's. A
     reference the gate no longer allows is left out, so the kernel renders a marker. Raises ``PacketUnavailable`` when
-    the host cannot answer: the request then reads the note as unavailable, never as withdrawn."""
+    the host cannot answer: the request then reads the note as unavailable, never as withdrawn. ``given``: filled with
+    the reference of each passage it resolved, so ``recall_memories`` does not serve one the model was given again; a
+    passage that could not be resolved is never added."""
 
-    def __init__(self, host: PacketHost, *, zone: tzinfo | None = None) -> None:
+    def __init__(self, host: PacketHost, *, zone: tzinfo | None = None, given: set[str] | None = None) -> None:
         self._host = host
         self._zone = zone
+        self._given = given
 
     @staticmethod
     def handles(ref: str) -> bool:
@@ -374,6 +377,8 @@ class MemoryPacketResolver:
                 served = ()
             for passage in served:
                 texts[passage.candidate.ref] = render_passage(passage, self._zone)
+                if self._given is not None:
+                    self._given.add(passage.candidate.ref)
         return texts
 
 
@@ -424,25 +429,16 @@ def _fixed_text(slots: Mapping[str, JsonValue]) -> str:
 
 class PacketContextShaper:
     """Without the context compiler: the run's packet before its input on each turn, resolved for this request (as
-    ``MemoryContextShaper`` gives the standing note); the fixed note when the packet carries one. ``given``: filled with
-    the references of every packet note the model is sent, for ``recall_memories`` not to serve them again."""
+    ``MemoryContextShaper`` gives the standing note); the fixed note when the packet carries one."""
 
-    def __init__(
-        self, inner: TurnShaper, notes: NoteResolver | None, *, log: HarnessLog | None = None,
-        given: set[str] | None = None,
-    ) -> None:
+    def __init__(self, inner: TurnShaper, notes: NoteResolver | None, *, log: HarnessLog | None = None) -> None:
         self._inner = inner
         self._notes = notes
         self._log = log
-        self._given = given
 
     async def shape(self, call: ModelCall, turn: int, state: RunState) -> ModelCall:
         shaped = await self._inner.shape(call, turn, state)
         note = packet_note(shaped.slots.get(PACKET_SLOT))
-        if self._given is not None:
-            self._given.update(ref for m in shaped.messages if _is_packet_note(m) for ref in m.note_refs)
-            if note is not None:
-                self._given.update(note.refs)
         if note is not None and any(_is_packet_note(m) and m.note_refs == note.refs for m in shaped.messages):
             return shaped
         message = await self._message(note, shaped.slots)
@@ -476,18 +472,15 @@ class PacketContextShaper:
 
 class PacketContextHost:
     """With the context compiler on: the run's packet as a resolved note of its own key, journaled once and left in
-    history; the fixed note in the tail. ``given``: as ``PacketContextShaper``'s, the run's own packet note only."""
+    history; the fixed note in the tail."""
 
-    def __init__(self, inner: ContextHost, *, given: set[str] | None = None) -> None:
+    def __init__(self, inner: ContextHost) -> None:
         self._inner = inner
-        self._given = given
 
     async def bands(self, call: ModelCall, turn: int, state: RunState) -> HostBands:
         bands = await self._inner.bands(call, turn, state)
         slots = {**state.slots, **call.slots}
         note = packet_note(slots.get(PACKET_SLOT))
-        if note is not None and self._given is not None:
-            self._given.update(note.refs)
         if note is not None:
             return replace(bands, resolved_notes=(*bands.resolved_notes, note))
         text = _fixed_text(slots)

@@ -75,6 +75,9 @@ class RecalledPassages:
     outside: frozenset[PacketCandidate] = frozenset()
     # The search found passages, and every one had been given already.
     all_given: bool = False
+    # The index vouched for the whole search: only then may the same query be answered as searched already. False
+    # for "off" (nothing was searched) and for results the index could not vouch for (lagging, a leg down).
+    complete: bool = False
 
 
 class PassageRecall:
@@ -139,7 +142,8 @@ class PassageRecall:
             self._log.info("memory.recall_passages", outcome=outcome, searched=found.outcome,
                            candidates=len(found.candidates), shown=len(packet.shown), tokens=packet.tokens,
                            period=said is not None)
-        return RecalledPassages(outcome, packet, found.outside, all_given=bool(found.candidates) and not fresh)
+        return RecalledPassages(outcome, packet, found.outside, all_given=bool(found.candidates) and not fresh,
+                                complete=outcome != "incomplete" and found.outcome != "incomplete" and found.complete)
 
     async def _reranked(self, query: str, passages: list[Passage]) -> list[Passage]:
         if self._ranker is None or len(passages) < 2:

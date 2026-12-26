@@ -82,12 +82,15 @@ CAP_NOTE: Final = (
     f"{RECALL_MEMORIES_TOOL} has been called {MAX_RECALL_CALLS} times in this run, the most it allows. Answer from "
     "what you have, or ask the user."
 )
+PASSAGES_OFF_NOTE: Final = "The user's earlier conversations cannot be searched in this conversation."
 NOTES_UNDATED: Final = "The dates were not applied to remembered notes: they are searched whatever their date."
 DATES_NOT_APPLIED: Final = (
     "The dates were not applied: only remembered notes can be searched here, and they have no said date."
 )
 # The label of a passage: the person's own words, which carry no record (Node's packet gate serves nothing else).
 OWN_WORDS_LABEL: Final = {"complete": True, "sources": []}
+# Said times are epoch milliseconds: nothing was said before 1970.
+_FIRST_YEAR: Final = 1970
 _SPACE = re.compile(r"\s+")
 
 
@@ -95,13 +98,16 @@ def _period(said_from: date | None, said_to: date | None, zone: tzinfo | None) -
     """``[start of said_from, start of the day after said_to)`` in epoch milliseconds, in ``zone`` (UTC without one)."""
     if said_from is None and said_to is None:
         return None
+    if any(day is not None and day.year < _FIRST_YEAR for day in (said_from, said_to)):
+        raise ValueError(f"Dates must be in {_FIRST_YEAR} or later.")
 
     def at(day: date) -> int:
         return max(0, int(datetime.combine(day, time(), tzinfo=zone or UTC).timestamp() * 1000))
 
     start = at(said_from) if said_from is not None else None
-    end = at(said_to + timedelta(days=1)) if said_to is not None else None
-    return start, end
+    # The last representable day has no day after it: its end stays open.
+    end = at(said_to + timedelta(days=1)) if said_to is not None and said_to < date.max else None
+    return (start, end) if start is not None or end is not None else None
 
 
 def _zone_name(zone: tzinfo | None) -> str:
@@ -206,6 +212,10 @@ class RecallMemoriesTool(Tool):
             return ToolOutput(success=False, error=str(exc), error_code="invalid_call")
         if said_from is not None and said_to is not None and said_from > said_to:
             return ToolOutput(success=False, error="`said_from` must not be after `said_to`.", error_code="invalid_call")
+        try:
+            period = _period(said_from, said_to, self._zone)
+        except ValueError as exc:
+            return ToolOutput(success=False, error=str(exc), error_code="invalid_call")
         if self._calls >= MAX_RECALL_CALLS:
             return ToolOutput(success=True, data=CAP_NOTE)
         self._calls += 1
@@ -213,7 +223,6 @@ class RecallMemoriesTool(Tool):
         asked = (_SPACE.sub(" ", words).casefold(), said_from, said_to)
         if asked in self._answered:
             return ToolOutput(success=True, data=REPEATED_NOTE)
-        period = _period(said_from, said_to, self._zone)
         notes, found = await asyncio.gather(self._notes(words), self._passages_for(words, period))
         complete, data = self._answer(notes, found, dated=period is not None)
         if complete:
@@ -242,10 +251,13 @@ class RecallMemoriesTool(Tool):
     def _answer(
         self, notes: list[RecalledMemory] | None, found: RecalledPassages | None, *, dated: bool,
     ) -> tuple[bool, Any]:
-        """Whether every section answered in full, and the tool's answer."""
+        """Whether every section was searched in full (only then is the query remembered as answered), and the
+        tool's answer."""
         searched_passages = self._passages is not None
-        passages_ok = not searched_passages or (found is not None and found.outcome != "incomplete")
-        complete = notes is not None and passages_ok
+        off = found is not None and found.outcome == "off"
+        # Passages that could not be checked; "off" was not searched, which is not an outage.
+        passages_down = searched_passages and (found is None or found.outcome == "incomplete")
+        complete = notes is not None and (not searched_passages or (found is not None and found.complete))
         fresh_notes = [m for m in notes or () if m.memory_id not in self._shown_notes]
         repeated = len(fresh_notes) < len(notes or ())
         sections: list[str] = []
@@ -270,24 +282,30 @@ class RecallMemoriesTool(Tool):
                 # Deviations, E13). Its reference is noted here, so a redaction can find every journal holding a copy;
                 # HARNESS_MEMORY_PACKET stays off by default until tool results are references or redacted by them.
                 self._labels.append({"memory": passage.candidate.ref, "label": dict(OWN_WORDS_LABEL)})
-        elif searched_passages and not passages_ok:
+        elif passages_down:
             sections.append(PASSAGES_UNAVAILABLE)
+        notices = self._date_notices(dated=dated, passages=searched_passages and not off)
         if not fresh_notes and not shown:
-            if not complete:
+            if notes is None or passages_down:
                 return False, check_unavailable(CHECK_UNAVAILABLE_NOTE)
             if repeated or (found is not None and found.all_given):
-                return True, NOTHING_NEW_NOTE
-            return True, NOTHING_FOUND_ANYWHERE if searched_passages else NOTHING_FOUND
+                main = NOTHING_NEW_NOTE
+            elif off:
+                main = NOTHING_FOUND if self._source is not None else PASSAGES_OFF_NOTE
+            else:
+                main = NOTHING_FOUND_ANYWHERE if searched_passages else NOTHING_FOUND
+            return complete, "\n\n".join([main, *notices])
         if repeated:
             sections.append(NOT_REPEATED_NOTE)
-        if dated:
-            if not searched_passages:
-                sections.append(DATES_NOT_APPLIED)
-            else:
-                if self._source is not None:
-                    sections.append(NOTES_UNDATED)
-                sections.append(f"Dates were read in {_zone_name(self._zone)} time.")
-        return complete, "\n\n".join(sections)
+        return complete, "\n\n".join([*sections, *notices])
+
+    def _date_notices(self, *, dated: bool, passages: bool) -> list[str]:
+        """What the answer says about the dates: where they could not apply, and the zone they were read in."""
+        if not dated:
+            return []
+        if not passages:
+            return [DATES_NOT_APPLIED]
+        return [*([NOTES_UNDATED] if self._source is not None else []), f"Dates were read in {_zone_name(self._zone)} time."]
 
 
 def _date(value: object, name: str) -> date | None:

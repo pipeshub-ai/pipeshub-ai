@@ -1951,7 +1951,7 @@ def _context_host(
     """The compiler's host (P4, ``HARNESS_CONTEXT_COMPILER``): a run given memories gets them in the tail, a run with
     a packet its note (memory v2 B1), and a run with a workspace its index (LONGTASK-F6)."""
     host = MemoryContextHost(shaper) if memory is not None and memory.recalled else shaper
-    host = PacketContextHost(host, given=packet.given) if packet is not None else host
+    host = PacketContextHost(host) if packet is not None else host
     return WorkspaceContextHost(host) if workspace is not None else host
 
 
@@ -2012,7 +2012,9 @@ def packet_steps(packet: _RunPacket | None, run: RunContext, log: HarnessLog) ->
 def with_packet_shaper(shaper: Any, packet: _RunPacket | None, log: HarnessLog) -> Any:  # noqa: ANN401 - the run's turn shaper
     if packet is None:
         return shaper
-    return PacketContextShaper(shaper, MemoryPacketResolver(packet.host, zone=packet.zone), log=log, given=packet.given)
+    return PacketContextShaper(
+        shaper, MemoryPacketResolver(packet.host, zone=packet.zone, given=packet.given), log=log,
+    )
 
 
 def run_notes(memory: _RunMemory | None, packet: _RunPacket | None, log: HarnessLog) -> NoteResolver | None:
@@ -2020,7 +2022,7 @@ def run_notes(memory: _RunMemory | None, packet: _RunPacket | None, log: Harness
     standing = memory_notes(memory, log)
     if packet is None:
         return standing
-    passages = MemoryPacketResolver(packet.host, zone=packet.zone)
+    passages = MemoryPacketResolver(packet.host, zone=packet.zone, given=packet.given)
     if standing is None:
         return passages
     return RoutedNoteResolver([(passages.handles, passages), (lambda _ref: True, standing)])
