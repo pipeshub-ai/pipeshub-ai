@@ -196,6 +196,7 @@ WORK_SPECS: dict[str, Spec] = {
 # node "annx"; "annz" has her email in another org.
 PEOPLE = {"ann": "user", "bob": "user", "pete": "person", "zed": "user", "xena": "person",
           "ann2": "user", "annx": "person", "annz": "user"}
+COLLECTION = {name: "users" if kind == "user" else "person" for name, kind in PEOPLE.items()}
 FOREIGN_PEOPLE = {"zed", "xena", "annz"}
 ANN_NODES = ("ann", "ann2", "annx")
 RECORD_PEOPLE = [
@@ -464,7 +465,7 @@ async def seeded(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[str, Any]:
     spec = SPECS[name]
     people = [
-        {"role": t, "id": g.nid(p), "name": NAMES[p], "email": g.email(p)}
+        {"role": t, "id": g.nid(p), "collection": COLLECTION[p], "name": NAMES[p], "email": g.email(p)}
         for r, p, t in RECORD_PEOPLE + PEOPLE_TO_RECORD if r == name and p not in FOREIGN_PEOPLE
     ]
     orgs = [{"id": g.nid(o), "name": NAMES[o]} for r, o, _ in RECORD_ORGS if r == name and ACCOUNTS[o]]
@@ -480,8 +481,8 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         "project": None, "pullRequest": None,
         "people": people, "organizations": orgs, "links": links,
         "extractionStatus": spec.extraction,
-        # Every seeded record is written at version 1; nothing writes its source's own fields yet.
-        "version": 1, "sourceAttributes": None,
+        # Every seeded record is written at version 1, without a source's own fields or claims read from its text.
+        "version": 1, "sourceAttributes": None, "extractedAttributes": None, "valuesAsOf": None, "sourceVersion": None,
         "entities": [e for e in (pushed or {}).get("entities", [])
                      if e["type"] in CLASSIFIED_ENTITY_TYPES and _entity_holds(g, name, e)],
     }
@@ -573,8 +574,10 @@ def _normal(row: dict[str, Any]) -> dict[str, Any]:
     def key(item: dict[str, Any]) -> tuple[str, ...]:
         return tuple(f"{k}={item[k]}" for k in sorted(item))
 
-    # What first use needs to queue classification: checked in its own test.
-    kept = {k: v for k, v in row.items() if k not in ("indexingStatus", "virtualRecordId", "contentRev", "mimeType")}
+    # What first use needs to queue classification, and what tells whether search can read the record: checked in tests
+    # of their own.
+    kept = {k: v for k, v in row.items()
+            if k not in ("indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType")}
     return {**kept, **{k: sorted(row[k], key=key) for k in ("people", "organizations", "links", "entities")}}
 
 
@@ -726,8 +729,8 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     for row in rows:
         assert set(row) == {"_key", "externalRecordId", "recordName", "recordType", "connectorName", "connectorId", "recordGroupId",
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "people", "organizations", "links",
-                            "extractionStatus", "indexingStatus", "virtualRecordId", "contentRev", "mimeType", "version", "sourceAttributes",
-                            "entities"}
+                            "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
+                            "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "entities"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
     assert by_key["u1"]["extractionStatus"] == "NOT_STARTED" and by_key["t1"]["extractionStatus"] == "COMPLETED"
     assert by_key["u1"]["indexingStatus"] == "COMPLETED" and by_key["u1"]["entities"] == []
@@ -747,13 +750,13 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     assert sorted((p["role"], p["name"]) for p in by_key["t1"]["people"]) == [("ASSIGNED_TO", "Ann"),
                                                                               ("REPORTED_BY", "Pete")]
     assert sorted(p["role"] for p in by_key["t4"]["people"]) == ["ASSIGNED_TO", "REPORTED_BY"]
-    assert by_key["t3"]["people"] == [{"role": "ASSIGNED_TO", "id": g.nid("bob"), "name": "Bob",
+    assert by_key["t3"]["people"] == [{"role": "ASSIGNED_TO", "id": g.nid("bob"), "collection": "users", "name": "Bob",
                                        "email": g.email("bob")}]
-    assert by_key["f1"]["people"] == [{"role": "MENTIONED_IN", "id": g.nid("bob"), "name": "Bob",
+    assert by_key["f1"]["people"] == [{"role": "MENTIONED_IN", "id": g.nid("bob"), "collection": "users", "name": "Bob",
                                        "email": g.email("bob")}]
     assert by_key["t2"]["organizations"] == [{"id": g.nid("globex"), "name": "Globex"}]
     assert by_key["t1"]["links"] == [{"id": g.rid("t3"), "relation": "BLOCKS"}]
-    assert by_key["t5"]["people"] == [{"role": "REPORTED_BY", "id": g.nid("annx"), "name": "Ann X",
+    assert by_key["t5"]["people"] == [{"role": "REPORTED_BY", "id": g.nid("annx"), "collection": "person", "name": "Ann X",
                                        "email": g.email("annx")}]
     assert by_key["t5"]["organizations"] == [] and by_key["t5"]["links"] == []
 
@@ -1370,9 +1373,10 @@ async def test_state_categories_lists_points_and_project_fields_query_alike_on_e
                                 {"field": "target_date", "from": "1970-01-03", "to": "1970-01-03"},
                                 {"field": "state_category", "in": ["in_progress"]}])
     assert keys(projects) == ["p1"] and projects.rows[0]["state_category"] == "in_progress (Product Linear: Started)"
-    # Project fields never judge a ticket: unknown, not a miss. w1 and w3 are misses
-    # on their state category; w2 is in progress, so only its project fields are unknown.
-    assert projects.unknown == {"health": 2, "progress": 2, "target_date": 2, "state_category": 1}
+    # A ticket holds no project field, which is a miss, not unknown. w1 and w3 are misses on their state category too, so
+    # only w2 (in progress) and w4 (its category is unknown) are ruled out by the missing fields alone.
+    assert projects.unknown == {}
+    assert projects.lacking == {"health": 2, "progress": 2, "target_date": 2}
 
 
 async def test_iteration_ids_and_a_missing_value_query_alike_on_every_backend(seeded: Graph) -> None:
