@@ -2,6 +2,7 @@ import { createUnitOfWork } from '../../../../../libs/repositories/doc-store';
 import type { Tx } from '../../../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../../../libs/utils/replica-set';
 import { IMessage, StoredId } from '../../../types/conversation.interfaces';
+import type { SourcesGiven } from '../../../../agent-harness/domain/sources-given';
 import { runIdOfRow } from '../privacy/label';
 import { fencedWrite } from './fenced-write';
 import { LeaseHandle } from './run-lease';
@@ -25,6 +26,8 @@ export interface TurnRun {
   readonly editedQuestion?: string;
   /** The turn's model was given what earlier turns' tools returned (`givesEarlierResults`): every row it writes says so. */
   readonly earlierResults?: true;
+  /** What the earlier answers the turn's model was given used (`sourcesGivenBy`); the answer it writes keeps it. */
+  readonly sourcesGiven?: SourcesGiven;
   /** The agents the turn's rows are kept to the users of (`IMessage.agentUsersOnly`); stamped on every row it writes. */
   readonly agentUsersOnly?: readonly string[];
 }
@@ -47,6 +50,10 @@ export const stampTurnRow = (message: IMessage, run?: TurnRun): IMessage => {
       respondingAgentKey: run.respondingAgentKey,
     }),
     ...(run.earlierResults === true && { earlierResults: true }),
+    ...(run.sourcesGiven !== undefined &&
+      message.messageType !== 'tool_call' && {
+        sourcesGiven: run.sourcesGiven,
+      }),
     ...(run.agentUsersOnly !== undefined &&
       run.agentUsersOnly.length > 0 && {
         agentUsersOnly: [...run.agentUsersOnly],

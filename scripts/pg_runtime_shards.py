@@ -65,7 +65,7 @@ DURATIONS = HERE / "pg_runtime_shard_durations.json"
 SELECT = ["-m", "integration and not stress"]
 
 # The `shard` list of the workflow's matrix is exactly 1..SHARDS (scripts/test_pg_runtime_shards.py checks).
-SHARDS = 13
+SHARDS = 14
 # The budget is derived, not chosen: a shard's job has JOB_LIMIT_MINUTES; SETUP_MINUTES go to set-up and the two collections (measured:
 # 4-5 min of set-up, a collection each for the shard and the assert_no_skips list), and the same cases took up to RUNNER_SPREAD times as long
 # on one runner as on another (python (17, 4): 17.9 and 31.1 min for 365 cases). So the tests may be predicted at
@@ -98,9 +98,9 @@ UNMEASURED_WORST_SECONDS = 20.0
 BASE_SHARD = 1
 # The files that assert on a plan (they run EXPLAIN or read plan_gate) are placed only in shards 1..PLAN_SHARDS (the pinned files in shard 1, the rest packed over
 # 2..PLAN_SHARDS), so a pull request can run PostgreSQL 17, the version whose plans differ, on those shards alone and skip it on the others (pg-runtime.yml
-# `exclude`, #7518). Every other unit may go to any shard but 1. 57 min of such cases (the generated worlds of the pinned files included) fit in shards 2-5 with
+# `exclude`, #7518). Every other unit may go to any shard but 1. 57 min of such cases (the generated worlds of the pinned files included) fit in shards 2-6 with
 # shard 2's 12 min of other suites; fewer shards would go over the budget.
-PLAN_SHARDS = 5
+PLAN_SHARDS = 6
 PLAN_MARKERS = ("EXPLAIN", "plan_gate")
 STATS_FILES = tuple(
     f"{SUITE}/{name}.py" for name in ("test_kh_listing_flat", "test_kh_all_records_grants", "test_kh_browse", "test_kg_read")

@@ -31,6 +31,15 @@ const tokens: [string, Record<string, unknown>, boolean][] = [
   ['browser session', {}, false],
 ];
 
+const RUNS = { type: { $not: /^(AGENT|ARTIFACT)_/ } };
+const LIMIT = { apps: [], recordGroups: ['kb-1'], records: [] };
+const limits: [string, Record<string, unknown>, boolean][] = [
+  ['personal access token limited to certain knowledge', { isOAuth: true, oauthScopes: ['conversation:read'], knowledgeLimit: LIMIT }, true],
+  ['connected app limited to certain knowledge', { isOAuth: true, oauthScopes: ['conversation:read'], oauthAppKnowledgeLimit: LIMIT }, true],
+  ['personal access token without a limit', { isOAuth: true, oauthScopes: ['conversation:read'], knowledgeLimit: null }, false],
+  ['browser session', {}, false],
+];
+
 const perId = {
   markRead: markRead(),
   markUnread: markUnread(),
@@ -79,6 +88,28 @@ describe('notification controller: the token-scope filter on every query', () =>
       for (const f of filters) {
         if (hidden) expect(f.type).to.deep.equal(HIDDEN);
         else expect(f).to.not.have.property('type');
+      }
+    });
+  }
+
+  for (const [tokenName, token, without] of limits) {
+    it(`every query: ${tokenName} ${without ? 'leaves out' : 'includes'} notices of runs and workflows`, async () => {
+      const one = sinon.stub(Notifications, 'findOneAndUpdate').returns({ lean: sinon.stub().resolves(null) } as never);
+      const find = sinon.stub(Notifications, 'find').returns({
+        sort: sinon.stub().returnsThis(),
+        limit: sinon.stub().returnsThis(),
+        lean: sinon.stub().resolves([]),
+      } as never);
+      const count = sinon.stub(Notifications, 'countDocuments').resolves(0 as never);
+      const many = sinon.stub(Notifications, 'updateMany').resolves({ modifiedCount: 0 } as never);
+      const req = { user: { ...ids(), ...token }, query: {}, params: { id: new mongoose.Types.ObjectId().toString() } };
+      for (const handler of [listNotifications(), getNotificationStats, markAllRead, ...Object.values(perId)])
+        await (handler as (...a: unknown[]) => Promise<void>)(req, res(), sinon.stub());
+      const filters = [find, count, many, one].flatMap((stub) => stub.getCalls().map((c) => c.args[0])) as unknown as { $and: unknown[] }[];
+      expect(filters).to.have.length(10);
+      for (const { $and } of filters) {
+        if (without) expect($and).to.deep.include(RUNS);
+        else expect($and).to.not.deep.include(RUNS);
       }
     });
   }

@@ -11,7 +11,11 @@ import {
   HarnessNotFoundError,
   JournalPayloadMissingError,
 } from '../domain/errors';
-import { HarnessRun, RunStatus } from '../domain/execution';
+import {
+  HarnessRun,
+  RunStatus,
+  TERMINAL_RUN_STATUSES,
+} from '../domain/execution';
 import { Followup } from '../domain/followups';
 import { ActivityPanelSetting } from '../ports/activity-panel';
 import { SessionExecutionScope } from '../ports/chat-session-repository';
@@ -44,6 +48,7 @@ import { JournalService } from './journal-service';
 import { RunContentService } from './run-content-service';
 import { readRunEvents } from './run-timeline-service';
 import { SessionRunService } from './session-run-service';
+import { hiddenRunEvents, OwnRunViews } from './own-answers';
 import { detachedInterval } from '../../../libs/context/orgContext';
 
 const HEARTBEAT_MS = 15_000;
@@ -67,6 +72,8 @@ export interface RunActivityDependencies {
   content: Pick<RunContentService, 'read'>;
   /** Decides the owner's access to what an opened step's call read; absent: every record is hidden. */
   citations?: Pick<SharedCitationService, 'decide'>;
+  /** Whether a finished run still shows its actor its answer; absent: always. */
+  ownRuns?: Pick<OwnRunViews, 'hidden'>;
   logger?: HarnessLogger;
   heartbeatMs?: number;
 }
@@ -105,6 +112,18 @@ export class RunActivityService {
     return run;
   }
 
+  /** The run a step or a log is read of; not found once the chat hides its answer, which was made from them. */
+  private async shownRun(
+    scope: SessionExecutionScope,
+    runId: string,
+  ): Promise<HarnessRun> {
+    const run = await this.authorize(scope, runId);
+    if ((await this.deps.ownRuns?.hidden(run)) === true) {
+      throw new HarnessNotFoundError();
+    }
+    return run;
+  }
+
   /** Streams to `sink` until the run ends or `close`; `run` came from `authorize`. `authorization`: the owner's own. */
   stream(
     run: HarnessRun,
@@ -133,7 +152,7 @@ export class RunActivityService {
     toolCallId: string,
     viewer: { authorization?: string; requestId?: string } = {},
   ): Promise<ActivityStepDetail> {
-    const run = await this.authorize(scope, runId);
+    const run = await this.shownRun(scope, runId);
     const events = await readRunEvents(
       this.deps.journal,
       this.deps.journals,
@@ -157,7 +176,7 @@ export class RunActivityService {
     runId: string,
     commandId: string,
   ): Promise<Buffer> {
-    const run = await this.authorize(scope, runId);
+    const run = await this.shownRun(scope, runId);
     const events = await readRunEvents(
       this.deps.journal,
       this.deps.journals,
@@ -220,7 +239,7 @@ const sseEvent = (name: string, data: unknown): string =>
   `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
 
 class ActivityStream implements ActivityStreamHandle {
-  private readonly fold: ActivityFold;
+  private fold: ActivityFold;
   private journalSeq = 0;
   private runStatus: RunStatus;
   private followups: Followup[];
@@ -239,6 +258,10 @@ class ActivityStream implements ActivityStreamHandle {
   private readonly reads = new RunReads();
   private readonly read: unknown[] = [];
   private owner: OwnerRecords | null = null;
+  /** The run has ended and the chat hides its answer: only its ending is sent. */
+  private hidden = false;
+  /** The answer was judged after the run ended, which is the last time. */
+  private endJudged = false;
   private resolveDone!: () => void;
   readonly done: Promise<void>;
 
@@ -255,12 +278,16 @@ class ActivityStream implements ActivityStreamHandle {
     this.followups = run.followups ?? [];
     this.live = emptyActivity(run.runId);
     this.current = this.live;
-    this.fold = new ActivityFold({
-      runId: run.runId,
-      journalOutput: deps.bus === null,
-    });
+    this.fold = this.newFold();
     this.done = new Promise((resolve) => {
       this.resolveDone = resolve;
+    });
+  }
+
+  private newFold(): ActivityFold {
+    return new ActivityFold({
+      runId: this.run.runId,
+      journalOutput: this.deps.bus === null,
     });
   }
 
@@ -323,10 +350,11 @@ class ActivityStream implements ActivityStreamHandle {
 
   private async catchUp(): Promise<void> {
     const run = this.run;
+    await this.judgeEnd(run);
     let cursor = '';
     let bus: 'redis' | 'none' | 'unavailable' =
       this.deps.bus === null ? 'none' : 'redis';
-    if (this.deps.bus !== null) {
+    if (this.deps.bus !== null && !this.hidden) {
       try {
         const retained = await this.deps.bus.read(run.runId);
         this.live = retained.deltas.reduce(applyLive, this.live);
@@ -367,14 +395,23 @@ class ActivityStream implements ActivityStreamHandle {
     await this.pull();
   }
 
+  /** A run still going hides nothing; once it has ended the chat's verdict on its answer holds here too. */
+  private async judgeEnd(run: HarnessRun): Promise<void> {
+    if (this.endJudged || !TERMINAL_RUN_STATUSES.has(run.status)) return;
+    this.endJudged = true;
+    this.hidden = (await this.deps.ownRuns?.hidden(run)) === true;
+    if (this.hidden) this.followups = [];
+  }
+
   private async readJournal(): Promise<boolean> {
-    const events = await readRunEvents(
+    const read = await readRunEvents(
       this.deps.journal,
       this.deps.journals,
       this.run,
       this.journalSeq,
     );
-    if (events.length === 0) return false;
+    if (read.length === 0) return false;
+    const events = this.hidden ? hiddenRunEvents(read) : read;
     for (const event of events) this.fold.apply(event);
     const added = this.reads.add(events, this.run.runId);
     if (added.length > 0) {
@@ -394,11 +431,21 @@ class ActivityStream implements ActivityStreamHandle {
         this.read,
       );
     }
-    this.journalSeq = events[events.length - 1]?.seq ?? this.journalSeq;
+    this.journalSeq = read[read.length - 1]?.seq ?? this.journalSeq;
     const now = await this.deps.executions.get(this.run.orgId, this.run.runId);
     if (now !== null) {
+      const wasHidden = this.hidden;
+      await this.judgeEnd(now);
+      if (this.hidden && !wasHidden) {
+        // What the panel already holds of the run goes: the next snapshot is made from its ending alone.
+        this.fold = this.newFold();
+        this.live = emptyActivity(this.run.runId);
+        this.owner = null;
+        this.journalSeq = 0;
+        return this.readJournal();
+      }
       this.runStatus = now.status;
-      this.followups = now.followups ?? [];
+      this.followups = this.hidden ? [] : (now.followups ?? []);
     }
     return true;
   }
@@ -433,7 +480,12 @@ class ActivityStream implements ActivityStreamHandle {
       frames.some((frame) => frame.kind === 'command_output')
     ) {
       await this.readJournal();
+      if (this.hidden) {
+        this.snapshot();
+        return;
+      }
     }
+    if (this.hidden) return;
     for (const frame of frames) {
       this.live = applyLive(this.live, frame);
       const before = this.current;

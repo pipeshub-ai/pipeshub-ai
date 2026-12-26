@@ -37,6 +37,7 @@ import {
   regenerateQuery,
   type Expansion,
 } from '../../../src/modules/enterprise_search/utils/chat-command';
+import { KNOWLEDGE_LIMITED_MESSAGE } from '../../../src/modules/agent-harness/transport/request-identity';
 import { ORG, OWNER, workspaceWorld } from './support/slash2-workspace-world';
 
 const VECTOR = JSON.parse(
@@ -65,6 +66,7 @@ async function send(
   body: Record<string, unknown>,
   params: Record<string, string>,
   service: Service | undefined,
+  user: Record<string, unknown> = {},
 ): Promise<{ body: Record<string, unknown>; locals: Record<string, unknown>; error: unknown; skills: string[]; scopes: unknown[] }> {
   const skills: string[] = [];
   const scopes: unknown[] = [];
@@ -81,7 +83,7 @@ async function send(
     },
     pipeshubCommandsFor(pipeshubPromptCommands(() => wrapped as never)),
   );
-  const req = { body, params, headers: {}, user: { orgId: ORG, userId: OWNER } } as unknown as Request;
+  const req = { body, params, headers: {}, user: { orgId: ORG, userId: OWNER, ...user } } as unknown as Request;
   const res = { locals: {} } as unknown as Response;
   const error = await new Promise<unknown>((resolve) => {
     void handler(req, res, resolve);
@@ -91,6 +93,7 @@ async function send(
 
 const has = (diff: WorkspaceDiff): Service => ({ diff: async () => diff });
 const status = (error: unknown) => (error as { statusCode?: number }).statusCode;
+const LIMIT = { apps: [], recordGroups: ['kb-1'], records: [] };
 const code = (error: unknown) => (error as { metadata?: { code?: string } }).metadata?.code;
 
 describe('SLASH2 C3/C4: the shared vector holds Node’s bodies', () => {
@@ -123,6 +126,19 @@ describe('SLASH2 C3: /review', () => {
       files: 2,
     } satisfies RunCommand);
   });
+
+  for (const limited of [{ knowledgeLimit: LIMIT }, { oauthAppKnowledgeLimit: LIMIT }]) {
+    it(`a token limited to certain knowledge (${Object.keys(limited)[0]}) is refused as on a start, and no workspace is read; /init is not`, async () => {
+      const out = await send({ query: '/review the SQL' }, { conversationId: 's1' }, has(DIFF), limited);
+      expect(status(out.error)).to.equal(403);
+      expect((out.error as Error).message).to.equal(KNOWLEDGE_LIMITED_MESSAGE);
+      expect(out.scopes).to.deep.equal([]);
+      expect(out.body).to.deep.equal({ query: '/review the SQL' });
+      const init = await send({ query: '/init' }, { agentKey: 'agent-1', conversationId: 's1' }, has(DIFF), limited);
+      expect(init.error).to.equal(undefined);
+      expect(init.body['query']).to.equal(INIT_BODY);
+    });
+  }
 
   it('an agent conversation passes its agent; the structured API form expands the same way', async () => {
     const out = await send({ command: { name: 'review' } }, { agentKey: 'agent-1', conversationId: 's1' }, has(DIFF));
@@ -230,12 +246,12 @@ describe('LC2FIX: a /review message keeps only what was typed', () => {
     expect(keepsTypedOnly({ ...user, name: 'review' })).to.equal(false);
   });
 
-  const regenerate = async (stored: RunCommand | undefined, service: Service | undefined) => {
+  const regenerate = async (stored: RunCommand | undefined, service: Service | undefined, user: Record<string, unknown> = {}) => {
     const handler = regenerateChatCommand(
       async () => stored,
       pipeshubCommandsFor(pipeshubPromptCommands(() => service as never)),
     );
-    const req = { body: {}, params: { conversationId: 's1', messageId: 'm1' }, headers: {}, user: { orgId: ORG, userId: OWNER } } as unknown as Request;
+    const req = { body: {}, params: { conversationId: 's1', messageId: 'm1' }, headers: {}, user: { orgId: ORG, userId: OWNER, ...user } } as unknown as Request;
     const res = { locals: {} } as unknown as Response;
     const error = await new Promise<unknown>((resolve) => {
     void handler(req, res, resolve);
@@ -253,6 +269,13 @@ describe('LC2FIX: a /review message keeps only what was typed', () => {
       expect(out.error).to.equal(undefined);
       expect(out.query).to.equal(undefined);
     }
+  });
+
+  it('regenerating a /review answer is refused to a token limited to certain knowledge', async () => {
+    const out = await regenerate(REVIEW, has(SECRET), { knowledgeLimit: LIMIT });
+    expect(status(out.error)).to.equal(403);
+    expect((out.error as Error).message).to.equal(KNOWLEDGE_LIMITED_MESSAGE);
+    expect(out.query).to.equal(undefined);
   });
 
   it('regenerating a /review with nothing left to review is refused before anything is removed', async () => {
