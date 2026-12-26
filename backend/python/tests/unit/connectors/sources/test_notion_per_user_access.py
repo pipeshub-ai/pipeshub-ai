@@ -72,6 +72,7 @@ def _record(external_id: str, record_id: str | None = None, record_type=RecordTy
         id=record_id or f"r-{external_id}", external_record_id=external_id, record_type=record_type,
         is_placeholder=kw.get("is_placeholder", False), inherit_permissions=True,
         parent_external_record_id=kw.get("parent"), record_group_id=kw.get("group"),
+        indexing_status=kw.get("status", "COMPLETED"),
     )
 
 
@@ -82,7 +83,7 @@ def _connector(scope: str = "team") -> NotionConnector:
         "get_user_granted_records", "get_records_by_record_type", "add_permission_to_record", "remove_user_grants",
         "withdraw_user_from_connector", "on_new_app_users", "get_all_app_users", "withdraw_app_user_access",
         "get_user_by_user_id", "reindex_existing_records", "on_new_records", "on_record_deleted",
-        "get_users_with_permission_to_node", "get_record_by_external_id",
+        "get_users_with_permission_to_node", "get_record_by_external_id", "drop_indexed_copies", "queue_waiting_records",
     ):
         setattr(dep, name, AsyncMock())
     dep.get_all_app_users.return_value = []
@@ -542,7 +543,6 @@ class TestWorkspaceGroup:
         dep.get_record_group_by_external_id = AsyncMock(return_value=existing)
         dep.on_new_record_groups = AsyncMock()
         dep.stop_inheriting_permissions = AsyncMock()
-        dep.drop_indexed_copies = AsyncMock()
         dep.get_records_by_record_type.side_effect = lambda _c, rt: [_record("p1")] if rt == RecordType.WEBPAGE else []
         return connector, dep
 
@@ -574,6 +574,7 @@ class TestWorkspaceGroup:
             ("group", PermissionModel.RECORD_GROUP_LEVEL, False), ("strip", "r-p1"),
             ("group", PermissionModel.RECORD_LEVEL, False)]
         assert order.index(("unindex", ["r-p1"])) < len(order) - 1
+        dep.queue_waiting_records.assert_not_awaited()  # nobody could read it yet: its first reader queues it
 
     async def test_a_prepared_workspace_is_not_stripped_again(self) -> None:
         connector, dep = self._connector(self._group(PermissionModel.RECORD_LEVEL))
@@ -874,18 +875,23 @@ def _dropping_processor(cls, docs: dict[str, dict]) -> tuple:
     return processor, tx, published
 
 
+def _processor_class() -> type:
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
+
+    return DataSourceEntitiesProcessor
+
+
 class TestDropIndexedCopies:
-    async def test_records_leave_search_until_indexed_again(self) -> None:
-        from app.connectors.core.base.data_processor.data_source_entities_processor import (
-            DataSourceEntitiesProcessor,
-        )
+    async def test_records_leave_search_and_nothing_is_queued_yet(self) -> None:
         from app.services.graph_db.common.record_visibility import (
             is_readable_record,
             is_searchable_record,
         )
 
         processor, tx, published = _dropping_processor(
-            DataSourceEntitiesProcessor,
+            _processor_class(),
             # Indexed long ago: queuing it starts a new indexing run.
             {"d1": _stored("d1", "DATASOURCE"), "p1": _stored("p1", "WEBPAGE")},
         )
@@ -894,18 +900,25 @@ class TestDropIndexedCopies:
         assert collection == "records" and [u["id"] for u in updates] == ["d1", "p1"]
         assert not any(is_searchable_record(u) for u in updates)
         assert all(u["indexingAttempts"] == 0 and u["firstQueuedAt"] > 1 for u in updates)
+        # What the stranded-record sweep goes by.
+        assert all(u["indexingStatus"] == "NOT_STARTED" and u["queuedAtTimestamp"] > 1 for u in updates)
         # Nor readable by id from a parse-now copy stored for the current revision.
         stored = {"parseNowStatus": "STORED", "parseNowRev": "v1", "contentRev": "v1"}
         assert is_readable_record(stored)
         assert not any(is_readable_record({**stored, **u}) for u in updates)
-        # The records came from a read by type, so as plain records: each is still queued for indexing.
-        assert [(e["eventType"], e["payload"]["recordId"]) for e in published] == [
-            ("reindexRecord", "d1"), ("reindexRecord", "p1")]
+        # Nobody holds a grant yet, so an event sent now would be answered with the connector's own view.
+        assert published == []
+
+    @pytest.mark.parametrize("status", ["COMPLETED", "AUTO_INDEX_OFF"])
+    async def test_a_replacement_copy_still_being_written_cannot_commit(self, status: str) -> None:
+        docs = {"a": _stored("a", "WEBPAGE", indexingStatus=status, virtualRecordId="old", pendingVirtualRecordId="new")}
+        processor, tx, _published = _dropping_processor(_processor_class(), docs)
+        await processor.drop_indexed_copies(_plain(tx), "c1")
+        [update] = tx.batch_update_nodes.await_args.args[0]
+        # The commit asks for pendingVirtualRecordId == the copy the run wrote (swap_commit.SwapCommitter.commit).
+        assert {**docs["a"], **update}["pendingVirtualRecordId"] is None
 
     async def test_a_record_with_indexing_switched_off_leaves_search_and_stays_off(self) -> None:
-        from app.connectors.core.base.data_processor.data_source_entities_processor import (
-            DataSourceEntitiesProcessor,
-        )
         from app.services.graph_db.common.record_visibility import (
             is_readable_record,
             is_searchable_record,
@@ -914,70 +927,133 @@ class TestDropIndexedCopies:
         off = {"indexingStatus": "AUTO_INDEX_OFF", "hasIndexedCopy": True, "parseNowStatus": "STORED",
                "parseNowRev": "v1", "contentRev": "v1"}
         docs = {"off": _stored("off", "WEBPAGE", **off), "on": _stored("on", "WEBPAGE")}
-        processor, tx, published = _dropping_processor(DataSourceEntitiesProcessor, docs)
+        processor, tx, published = _dropping_processor(_processor_class(), docs)
         assert is_searchable_record(docs["off"]) or is_readable_record(docs["off"])
         await processor.drop_indexed_copies(_plain(tx), "c1")
-        written = {u["id"]: {**docs[u["id"]], **u} for u in tx.batch_update_nodes.await_args.args[0]}
-        assert written["off"]["indexingStatus"] == "AUTO_INDEX_OFF"
-        assert not is_searchable_record(written["off"]) and not is_readable_record(written["off"])
+        for update in tx.batch_update_nodes.await_args.args[0]:
+            docs[update["id"]].update(update)
+        assert docs["off"]["indexingStatus"] == "AUTO_INDEX_OFF"
+        assert not is_searchable_record(docs["off"]) and not is_readable_record(docs["off"])
+        await processor.queue_waiting_records(_plain(tx), "c1")
         assert [e["payload"]["recordId"] for e in published] == ["on"]
 
+    async def test_a_record_that_was_not_queued_is_queued_by_its_next_save_without_the_sweep(self) -> None:
+        from app.connectors.core.base.content_cache.types import StoredRow
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            save_would_publish,
+        )
+
+        processor, tx, _published = _dropping_processor(
+            _processor_class(), {"b": _stored("b", "WEBPAGE", externalRevisionId="v1")})
+        await processor.drop_indexed_copies(_plain(tx), "c1")
+        [update] = tx.batch_update_nodes.await_args.args[0]
+        left = Record.from_arango_base_record({**tx.docs["b"], **update})
+        # A user's walk saves the page unchanged, with the status every connector sends by default.
+        unchanged = left.model_copy(update={"indexing_status": "QUEUED"})
+        assert save_would_publish(unchanged, StoredRow.from_record(left, b""))
+        # Once its event is out, a save does not index it a second time.
+        assert not save_would_publish(unchanged, StoredRow.from_record(unchanged, b""))
+
+
+def _waiting(record_id: str, **kw) -> dict:
+    return _stored(record_id, "WEBPAGE", **{"indexingStatus": "NOT_STARTED", **kw})
+
+
+class TestQueueWaitingRecords:
+    async def test_only_records_without_an_event_are_sent_as_a_forced_reindex(self) -> None:
+        docs = {"a": _waiting("a"), "queued": _waiting("queued", indexingStatus="QUEUED"),
+                "done": _waiting("done", indexingStatus="COMPLETED"), "stand-in": _waiting("stand-in", isPlaceholder=True)}
+        processor, tx, published = _dropping_processor(_processor_class(), docs)
+        # Plain records, as a read by type returns them.
+        await processor.queue_waiting_records(_plain(tx), "c1")
+        assert [(e["eventType"], e["payload"]["recordId"], e["payload"]["forceReindex"]) for e in published] == [
+            ("reindexRecord", "a", True)]
+        processor._mark_queued_after_publish.assert_awaited_once_with(["a"])
+
     @pytest.mark.parametrize("lost", ["unreadable", "refused"])
-    async def test_a_record_that_cannot_be_queued_fails_nothing_and_waits_as_queued(self, lost) -> None:
-        from app.connectors.core.base.data_processor.data_source_entities_processor import (
-            DataSourceEntitiesProcessor,
-        )
-
-        processor, tx, published = _dropping_processor(
-            DataSourceEntitiesProcessor, {"a": _stored("a", "WEBPAGE"), "b": _stored("b", "WEBPAGE")})
+    async def test_a_record_that_cannot_be_sent_holds_up_no_other_and_is_sent_next_time(self, lost: str) -> None:
+        processor, tx, published = _dropping_processor(_processor_class(), {"a": _waiting("a"), "b": _waiting("b")})
         tx.lost[lost] = {"b"}
-        await processor.drop_indexed_copies(_plain(tx), "c1")
+        await processor.queue_waiting_records(_plain(tx), "c1")
         assert [e["payload"]["recordId"] for e in published] == ["a"]
-        # What the stranded-record sweep goes by.
-        stored = {u["id"]: u for u in tx.batch_update_nodes.await_args.args[0]}
-        assert stored["b"]["indexingStatus"] == "QUEUED" and stored["b"]["queuedAtTimestamp"] > 1
+        processor._mark_queued_after_publish.assert_awaited_once_with(["a"])
+        tx.docs["a"]["indexingStatus"], tx.lost[lost] = "QUEUED", set()
+        await processor.queue_waiting_records(_plain(tx), "c1")
+        assert [e["payload"]["recordId"] for e in published] == ["a", "b"]
 
-    @pytest.mark.parametrize("read", ["typed", "existence"])
-    async def test_a_failed_read_with_a_refusing_broker_leaves_every_record_queued(self, read: str) -> None:
-        from app.connectors.core.base.data_processor.data_source_entities_processor import (
-            DataSourceEntitiesProcessor,
-        )
-
-        processor, tx, published = _dropping_processor(
-            DataSourceEntitiesProcessor, {"a": _stored("a", "WEBPAGE"), "b": _stored("b", "WEBPAGE")})
-        tx.lost["refused"] = {"a", "b"}
-        store = processor.data_store_provider
-        if read == "typed":
-            store.graph_provider.get_typed_records_batch.side_effect = ConnectionError("graph")
+    @pytest.mark.parametrize("down", ["graph", "broker"])
+    async def test_an_outage_fails_nothing_and_marks_nothing_queued(self, down: str) -> None:
+        processor, tx, published = _dropping_processor(_processor_class(), {"a": _waiting("a")})
+        if down == "graph":
+            processor.data_store_provider.graph_provider.get_typed_records_batch.side_effect = ConnectionError("graph")
         else:
-            # The stores answer a failed existence read with nothing.
-            store.get_existing_record_keys = AsyncMock(return_value=set())
-        await processor.drop_indexed_copies(_plain(tx), "c1")
+            processor.messaging_producer.send_messages = AsyncMock(side_effect=ConnectionError("down"))
+        await processor.queue_waiting_records(_plain(tx), "c1")
         assert published == []
-        assert [u["indexingStatus"] for u in tx.batch_update_nodes.await_args.args[0]] == ["QUEUED", "QUEUED"]
+        processor._mark_queued_after_publish.assert_not_awaited()
 
-    async def test_a_broker_that_is_down_fails_nothing(self) -> None:
-        from app.connectors.core.base.data_processor.data_source_entities_processor import (
-            DataSourceEntitiesProcessor,
-        )
 
-        processor, tx, _published = _dropping_processor(DataSourceEntitiesProcessor, {"a": _stored("a", "WEBPAGE")})
-        processor.messaging_producer.send_messages = AsyncMock(side_effect=ConnectionError("down"))
-        await processor.drop_indexed_copies(_plain(tx), "c1")
-        assert [u["indexingStatus"] for u in tx.batch_update_nodes.await_args.args[0]] == ["QUEUED"]
+class TestFirstReader:
+    """A record nobody held a grant on was read with the connector's own credential, if at all."""
 
-    async def test_a_deleted_record_and_a_placeholder_do_not_fail_the_run(self) -> None:
-        from app.connectors.core.base.data_processor.data_source_entities_processor import (
-            DataSourceEntitiesProcessor,
-        )
+    @staticmethod
+    def _ordered(connector: NotionConnector, readers: dict[str, list]) -> list[tuple]:
+        order: list[tuple] = []
+        dep = connector.data_entities_processor
+        dep.get_users_with_permission_to_node.side_effect = lambda rid, _c, **_: readers.get(rid, [])
+        dep.drop_indexed_copies.side_effect = lambda records, _c: order.append(("drop", [r.id for r in records]))
+        dep.add_permission_to_record.side_effect = lambda record, _p: order.append(("grant", record.id))
+        dep.queue_waiting_records.side_effect = lambda records, _c: order.append(("queue", [r.id for r in records]))
+        return order
 
-        docs = {"a": _stored("a", "WEBPAGE"), "gone": _stored("gone", "WEBPAGE"),
-                "stand-in": _stored("stand-in", "WEBPAGE", isPlaceholder=True)}
-        processor, tx, published = _dropping_processor(DataSourceEntitiesProcessor, docs)
-        records = _plain(tx)
-        del docs["gone"]
-        await processor.drop_indexed_copies(records, "c1")
-        assert [e["payload"]["recordId"] for e in published] == ["a"]
+    async def test_a_listed_page_leaves_search_is_granted_then_queued(self) -> None:
+        mine, shared = _record("p1"), _record("p2")
+        listed = {"data_source": {}, "page": {"p1": {"id": "p1"}, "p2": {"id": "p2"}}}
+        connector = _reconcile_setup(listed, [mine, shared], granted=[])
+        order = self._ordered(connector, {"r-p2": [SimpleNamespace(user_id="u9")]})
+        with acting_as(_connection()):
+            assert await connector._reconcile_user_view(_connection(), SimpleNamespace(id="user-node")) is True
+        # p2 already has a reader: its copy stays, and only the grant is added.
+        assert order == [("drop", ["r-p1"]), ("grant", "r-p1"), ("queue", ["r-p1"]), ("grant", "r-p2")]
+
+    async def test_a_walked_page_is_queued_after_its_grant_and_before_its_save(self) -> None:
+        connector = _connector()
+        order = self._ordered(connector, {})
+        stored = {"p1": _record("p1"), "f1": _record("f1", record_type=RecordType.FILE),
+                  "stub": _record("stub", is_placeholder=True)}
+        connector.data_entities_processor.get_record_by_external_id.side_effect = lambda _c, ext: stored.get(ext)
+        rows = [(_record(e, record_type=stored[e].record_type if e in stored else RecordType.WEBPAGE), [])
+                for e in ("p1", "f1", "stub", "new")]
+        save = AsyncMock(side_effect=lambda *_: order.append(("save",)))
+        with patch(f"{_MOD}.save_synced_records", new=save), patch(f"{_MOD}.carry_stored_version"), \
+                patch(f"{_MOD}.synced", side_effect=lambda r, p, e: (r, p)), acting_as(_connection()):
+            await connector._save_content_records(rows)
+        assert order == [("drop", ["r-p1"]), ("grant", "r-p1"), ("queue", ["r-p1"]), ("save",)]
+
+    async def test_without_a_licence_nothing_is_dropped(self) -> None:
+        # No grant is ever written then, so every page would look unread at every sync.
+        connector = _connector()
+        connector.data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+        order = self._ordered(connector, {})
+        assert await connector._index_again_for_first_reader([_record("p1")], MagicMock()) == set()
+        assert order == []
+
+    async def test_readers_that_cannot_be_read_drop_nothing(self) -> None:
+        connector = _connector()
+        order = self._ordered(connector, {})
+        connector.data_entities_processor.get_users_with_permission_to_node.side_effect = ConnectionError("graph")
+        with pytest.raises(ConnectionError):
+            await connector._index_again_for_first_reader([_record("p1")], MagicMock())
+        assert order == []
+
+    async def test_a_granted_page_whose_event_was_lost_is_queued_by_the_next_pass(self) -> None:
+        lost, queued = _record("p1", status="NOT_STARTED"), _record("p2", status="QUEUED")
+        listed = {"data_source": {}, "page": {"p1": {"id": "p1"}, "p2": {"id": "p2"}}}
+        connector = _reconcile_setup(listed, [lost, queued], granted=[lost, queued])
+        order = self._ordered(connector, {})
+        with acting_as(_connection()):
+            assert await connector._reconcile_user_view(_connection(), SimpleNamespace(id="user-node")) is True
+        assert order == [("queue", ["r-p1"])]
 
 
 class TestListRoute:

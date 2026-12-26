@@ -186,6 +186,7 @@ from app.services.cache.invalidation_hooks import (
 from app.services.featureflag.platform_settings import is_soft_delete_enabled
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
+    PENDING_VIRTUAL_RECORD_ID,
     RecordVisibility,
     is_live_record,
 )
@@ -9154,45 +9155,52 @@ class DataSourceEntitiesProcessor:
             await self._access_changed([connector_id])
 
     async def drop_indexed_copies(self, records: list[Record], connector_id: str) -> None:
-        """Take records out of search until they are indexed again, then queue that: their stored copy holds
-        content that must no longer be served (search serves a record while it has an indexed copy).
+        """Take records out of search until they are indexed again: their stored copy holds content that must no
+        longer be served (search serves a record while it has an indexed copy).
 
-        A record that cannot be queued here holds up no other: it is stored as QUEUED, and the
-        stranded-record sweep queues it. A record with indexing switched off leaves search and stays off."""
+        Queues nothing: what is read now may be the very copy taken out, so the caller queues them
+        (``queue_waiting_records``) once a new read gives the content wanted. Until then they are NOT_STARTED,
+        which a save queues, changed or not (it never re-sends what is stored QUEUED). A replacement copy a run
+        is still writing is refused too: it can commit only while the record names it as pending.
+        A record with indexing switched off leaves search and stays off."""
         ids = [r.id for r in records if r.id]
-        switched_off: set[str] = set()
         for start in range(0, len(ids), 500):
             async with self.data_store_provider.transaction() as tx_store:
                 now = get_epoch_timestamp_in_ms()
                 updates = []
                 for record_id in ids[start:start + 500]:
                     stored = await tx_store.get_record_by_key(record_id, raise_on_error=True)
+                    dropped = {"id": record_id, HAS_INDEXED_COPY: False, PENDING_VIRTUAL_RECORD_ID: None}
                     if stored and stored.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value:
-                        switched_off.add(record_id)
-                        updates.append({"id": record_id, HAS_INDEXED_COPY: False, PARSE_NOW_STATUS: None})
+                        updates.append({**dropped, PARSE_NOW_STATUS: None})
                         continue
                     # A stored parse-now copy is served by id too: it waits for the new copy like search does.
-                    fields = {"indexingStatus": ProgressStatus.QUEUED.value, "queuedAtTimestamp": now,
-                              HAS_INDEXED_COPY: False, PARSE_NOW_STATUS: ProgressStatus.QUEUED.value}
-                    updates.append({"id": record_id, **fields, **run_reference(stored, WriteKind.QUEUE, now)})
+                    fields = {"indexingStatus": ProgressStatus.NOT_STARTED.value, "queuedAtTimestamp": now,
+                              PARSE_NOW_STATUS: ProgressStatus.QUEUED.value}
+                    updates.append({**dropped, **fields, **run_reference(stored, WriteKind.QUEUE, now)})
                 await tx_store.batch_update_nodes(updates, CollectionNames.RECORDS.value)
-        if not ids:
-            return
-        await self._access_changed([connector_id])
-        waiting = [i for i in ids if i not in switched_off]
-        for start in range(0, len(waiting), 500):
-            batch = waiting[start:start + 500]
+        if ids:
+            await self._access_changed([connector_id])
+
+    async def queue_waiting_records(self, records: list[Record], connector_id: str) -> None:
+        """Queue a forced reindex of those of ``records`` that are stored NOT_STARTED: they want indexing and no
+        event of theirs was acknowledged. One that cannot be read or sent holds up no other and stays
+        NOT_STARTED, so the next call sends it."""
+        ids = [r.id for r in records if r.id]
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
             try:
                 # A read by type returns plain ``Record``s, which carry no reindex event.
                 typed = await self.get_typed_records_by_ids(batch, raise_on_error=True)
-                queued = await self.reindex_existing_records(list(typed.values()))
+                waiting = [r for r in typed.values() if r.indexing_status == ProgressStatus.NOT_STARTED.value]
+                queued = await self.reindex_existing_records(waiting)
             except Exception as e:
                 self.logger.warning("Connector %s: %d records wait to be queued: %s",
                                     connector_id, len(batch), type(e).__name__)
                 continue
-            if len(queued) < len(batch):
+            if len(queued) < len(waiting):
                 self.logger.info("Connector %s: %d of %d records were not queued here",
-                                 connector_id, len(batch) - len(queued), len(batch))
+                                 connector_id, len(waiting) - len(queued), len(waiting))
 
     async def resume_inheriting_permissions(
         self, record_id: str, connector_id: str, *, parent_record_id: str | None = None,

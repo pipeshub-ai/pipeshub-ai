@@ -1026,11 +1026,35 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     if record.id:
                         await self.data_entities_processor.stop_inheriting_permissions(record.id, self.connector_id)
                 # What workspace mode indexed holds content a member may not open: a database's rows, the text
-                # of a synced block. Out of search before anyone is granted the record, indexed again as per-user.
+                # of a synced block. Out of search before anyone is granted the record; its first reader queues it
+                # (_index_again_for_first_reader), since nobody's credential could read it now.
                 await self.data_entities_processor.drop_indexed_copies(records, self.connector_id)
         record_group.permission_model = PermissionModel.RECORD_LEVEL
         record_group.inherit_permissions = False
         await self.data_entities_processor.on_new_record_groups([(record_group, [])])
+
+    async def _index_again_for_first_reader(self, records: list[Record], grant: Permission) -> set[str]:
+        """Grant the user those of these stored pages and data sources that nobody holds a grant on, and index them again.
+
+        Without a reader a record is read with the connector's own credential (_as_a_reader_of), so a copy made
+        then may show what this user cannot open. It leaves search before the grant and is queued after it, so
+        the new copy is read as someone who can open the record. Returns the ids granted here.
+        """
+        if not records or await self.data_entities_processor.skips_permission_writes(self.connector_id):
+            return set()
+        readers = await gather_with_concurrency(
+            self._PLACEHOLDER_SWEEP_CONCURRENCY,
+            *[self.data_entities_processor.get_users_with_permission_to_node(
+                record.id, CollectionNames.RECORDS.value, raise_on_error=True) for record in records],
+        )
+        unread = [record for record, users in zip(records, readers, strict=True) if not users]
+        if not unread:
+            return set()
+        await self.data_entities_processor.drop_indexed_copies(unread, self.connector_id)
+        for record in unread:
+            await self.data_entities_processor.add_permission_to_record(record, [grant])
+        await self.data_entities_processor.queue_waiting_records(unread, self.connector_id)
+        return {record.id for record in unread}
 
     async def _run_per_user_sync(self) -> None:
         """One pass per connected user, in turn, each with that user's own credential."""
@@ -1462,10 +1486,18 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if object_type == "page":
                 await self._recheck_page_comments(live, set(stored))
 
-            for external_id in live:
-                record = stored.get(external_id)
-                if record is not None and external_id not in granted:
+            ungranted = [stored[e] for e in live if e in stored and e not in granted]
+            first_read = await self._index_again_for_first_reader(ungranted, grant)
+            for record in ungranted:
+                if record.id not in first_read:
                     await self.data_entities_processor.add_permission_to_record(record, [grant])
+            # Saved or granted earlier, but the event was lost: the walk no longer reaches an unchanged page.
+            waiting = [
+                stored[e] for e in live
+                if e in stored and e in granted and stored[e].indexing_status == ProgressStatus.NOT_STARTED.value
+            ]
+            if waiting:
+                await self.data_entities_processor.queue_waiting_records(waiting, self.connector_id)
 
             candidates = [stored[e] for e in granted if e in stored and e not in live]
             verdicts = await gather_with_concurrency(
@@ -3322,14 +3354,20 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         """
         if not rows:
             return
-        rows = await self._with_user_grants(rows, active_connection())
+        connection = active_connection()
+        rows = await self._with_user_grants(rows, connection)
         routed = []
+        stored: list[Record] = []
         for record, permissions in rows:
             existing = await self.data_entities_processor.get_record_by_external_id(
                 self.connector_id, record.external_record_id,
             )
             carry_stored_version(record, existing)
             routed.append(synced(record, permissions, existing))
+            if existing is not None and existing.record_type in GRANTED_TYPES and not existing.is_placeholder:
+                stored.append(existing)
+        if connection is not None:
+            await self._index_again_for_first_reader(stored, user_grant(connection))
         await save_synced_records(self.data_entities_processor, routed)
 
     async def _records_for_search_object(
