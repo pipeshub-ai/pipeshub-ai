@@ -69,3 +69,7 @@ describe('KB share adapter: locked rows', () => {
     expect(await locked()).toMatchObject({ 'Vic Viewer': true, 'Otto Other': false, 'Cora Creator': false });
   });
 });
+
+it('KB share adapter: says who in a team can edit the collection, and that the others can view it', () => {
+  expect(createKBShareAdapter('kb1').teamNotice).toMatch(/own or can edit the team can edit.*Other team members can view/);
+});

@@ -327,7 +327,8 @@ class Stack:
     def login(self, email: str, password: str, bootstrap: bool) -> None:
         if bootstrap and not self.call("GET", "/api/v1/org/exists").json().get("exists"):
             self.call("POST", "/api/v1/org", {"accountType": "individual", "contactEmail": email,
-                                              "adminFullName": "Harness Bench", "password": password})
+                                              "adminFullName": "Harness Bench", "password": password,
+                                              "setupToken": os.environ.get("PIPESHUB_SETUP_TOKEN", "")})
         session = self.call("POST", "/api/v1/userAccount/initAuth", {"email": email}).headers["x-session-token"]
         auth = self.call("POST", "/api/v1/userAccount/authenticate",
                          {"method": "password", "email": email, "credentials": {"password": password}},

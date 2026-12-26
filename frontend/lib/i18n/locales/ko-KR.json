@@ -373,7 +373,19 @@
       "credentialsNewPairPartialError": "액세스 키 ID와 비밀 액세스 키를 모두 입력하거나 위에서 IAM 역할을 선택하세요.",
       "credentialsKeptOnlyForSameBucket": "저장된 키 쌍은 저장할 때의 버킷과 리전에서만 유지됩니다. 키를 다시 입력하거나 IAM 역할을 선택하세요.",
       "regionPlaceholder": "예: us-east-1",
-      "reloadFailed": "저장한 뒤 저장된 설정을 읽지 못했습니다. 다시 저장하기 전에 페이지를 새로 고치세요."
+      "reloadFailed": "저장한 뒤 저장된 설정을 읽지 못했습니다. 다시 저장하기 전에 페이지를 새로 고치세요.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "계정 키 사용",
+      "azureUseIdentity": "이 서버의 관리 ID 또는 워크로드 ID 사용(키 없음)",
+      "azureIdentityHint": "PipesHub는 실행 중인 서버의 ID로 로그인합니다. 해당 ID에 스토리지 계정의 Storage Blob Data Contributor 역할을 부여하세요. 저장하면 이전에 저장한 키가 삭제됩니다.",
+      "azureUploadNote": "Azure Blob Storage에 컬렉션을 업로드하려면 Azure의 blob 유형 헤더를 보내는 PipesHub 버전이 필요합니다. 이 변경이 없으면 업로드가 실패합니다.",
+      "gcsUseKey": "서비스 계정 키 사용",
+      "gcsUseIdentity": "이 서버의 애플리케이션 기본 사용자 인증 정보 사용(키 없음)",
+      "gcsIdentityHint": "PipesHub는 실행 중인 서버의 서비스 계정으로 로그인합니다. 버킷에 Storage Object Admin 역할을 부여하고, 다운로드 링크에 서명할 수 있도록 자기 자신에 대한 Service Account Token Creator 역할을 부여하세요. 저장하면 이전에 저장한 키가 삭제됩니다.",
+      "gcsKeyLabel": "서비스 계정 키 파일(JSON)*",
+      "gcsKeyStored": "저장된 키가 있습니다. 교체할 때만 파일을 선택하세요.",
+      "gcsKeyUnreadable": "파일을 읽을 수 없습니다. 다시 선택하세요.",
+      "gcsKeyEmpty": "파일이 비어 있습니다. 서비스 계정 키 파일을 선택하세요."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -1243,6 +1255,8 @@
     "temporaryChatTooltip": "임시 채팅을 시작합니다. 기록이나 검색에 저장되지 않습니다.",
     "temporaryChatClose": "임시 채팅 닫기",
     "temporaryChatDeleted": "임시 채팅이 삭제되었습니다",
+    "temporaryChatDeleteFailed": "임시 채팅을 삭제하지 못했습니다",
+    "temporaryChatDeleteFailedDescription": "다음에 앱을 열 때, 그리고 24시간 후에 다시 삭제를 시도합니다.",
     "temporaryChatNoticeSaved": "채팅 기록이나 검색에 나타나지 않으며, 공유·고정·포크할 수 없습니다.",
     "temporaryChatNoticeDeleted": "닫으면 삭제되며, 늦어도 24시간 후에는 삭제됩니다. 새로고침해도 유지됩니다.",
     "temporaryChatPlaceholder": "무엇이든 물어보세요. 이 채팅은 저장되지 않습니다",
@@ -1251,10 +1265,11 @@
     "agentSidebarLabel": "에이전트",
     "agentNameLoading": "불러오는 중…",
     "sharedAgentChat": "공유된 에이전트 채팅",
-    "sharedAgentChatNotice": "이 채팅을 공유받은 사람은 채팅을 읽을 수 있지만, 에이전트도 함께 공유하지 않으면 에이전트를 열 수 없습니다.",
-    "sharedChatNotice": "답변에 사용된 모든 출처를 열 수 있는 사람만 그 답변을 볼 수 있습니다.",
+    "sharedAgentChatNotice": "이 채팅을 공유받은 사람은 채팅을 읽을 수 있지만, 에이전트도 함께 공유하지 않으면 에이전트를 열 수 없습니다. 에이전트가 나만 열 수 있는 파일을 읽었다면 그 답변은 이들에게 숨겨집니다.",
+    "sharedChatNotice": "어시스턴트가 답변을 위해 읽은 모든 항목을 열 수 있는 사람만 그 답변을 볼 수 있습니다. 답변에 표시되지 않은 파일도 포함됩니다. 나만 열 수 있는 파일을 읽었다면 그 답변은 다른 사람에게 숨겨집니다.",
     "moreAgents": "더 많은 에이전트",
     "agentHeaderMenuAria": "에이전트 옵션",
+    "composerFilterToolsNote": "필터는 내 연결된 앱과 MCP 서버를 제한하지 않습니다. 답변에는 여기서 가져온 내용이 계속 사용될 수 있습니다.",
     "agentMenuNewChat": "새 채팅",
     "agentMenuAllChats": "모든 채팅",
     "newAgent": "새 에이전트",
@@ -1626,6 +1641,7 @@
         "visibilityPrivateOwner": "소유자만 볼 수 있음",
         "toolsStatusNone": "사용 설정된 항목 없음",
         "toolsSubtitle": "이 프로젝트의 채팅은 여기에서 선택한 도구만 사용할 수 있습니다.",
+        "toolUnavailable": "사용할 수 없는 도구",
         "toolKind": {
           "read": "데이터 읽기",
           "write": "변경 수행",
@@ -2021,6 +2037,11 @@
     "mentionYourApps": "내 앱",
     "mentionCollections": "컬렉션",
     "sourceUnavailable": "열 수 없는 소스",
+    "notSentChatChanged": "그사이 채팅이 바뀌어 질문이 전송되지 않았습니다. 질문이 속한 채팅에서 다시 질문하세요.",
+    "nothingOpen": {
+      "picked": "이 채팅이 제한된 소스 중 열 수 있는 것이 없습니다. 다른 소스를 선택하거나, 이 소스를 제거하여 열 수 있는 모든 항목에서 질문하세요.",
+      "question": "이 질문에 사용된 소스 중 열 수 있는 것이 없습니다. 다른 소스를 선택한 다음 다시 질문하세요."
+    },
     "sourceLoading": "로드 중…",
     "mentionBack": "뒤로",
     "mentionRemove": "{{name}} 제거",
@@ -2040,6 +2061,7 @@
       "downloadFile": "{{name}} 다운로드"
     },
     "deleteChatArtifactsNote": "이 채팅에서 어시스턴트가 만든 파일도 함께 삭제됩니다.",
+    "deleteChatSkillsNote": "이 채팅에서 어시스턴트가 저장하거나 변경한 스킬도 함께 삭제될 수 있으며, 스킬을 공유받은 사람에게도 적용됩니다.",
     "sourcesSettingUp": "아직 설정 중: {{sources}}. 답변에 이 소스의 내용이 아직 모두 포함되지 않을 수 있습니다.",
     "noResultsFor": "“{{query}}”에 대한 결과가 없습니다",
     "matchedByName": "이름으로 일치",
@@ -2462,10 +2484,11 @@
         "removeUserOAuthAppsOne": "이 사용자가 만든 OAuth 앱이 1개 있습니다. 이 앱은 회원님에게 이전되므로 이 앱으로 연결한 사용자는 계속 연결됩니다.",
         "removeUserOAuthAppsMany": "이 사용자가 만든 OAuth 앱이 {{count}}개 있습니다. 이 앱들은 회원님에게 이전되므로 이 앱으로 연결한 사용자는 계속 연결됩니다.",
         "removeUserThisOrg": "이 조직",
-        "removeUserErases": "이 사용자의 비공개 채팅, 업로드한 파일, 워크스페이스, 코드 샌드박스, 엔진 로그인이 삭제됩니다. 되돌릴 수 없습니다.",
-        "removeUserSharedChats": "다른 사람과 공유한 채팅은 삭제되지 않습니다. 관리자에게 넘어가므로 공유받은 사람은 계속 볼 수 있습니다.",
-        "removeUserDeleteData": "데이터도 함께 삭제",
-        "removeUserDeleteDataHint": "해당 사용자만 접근할 수 있던 지식 베이스, 에이전트, 템플릿, 스킬, 프로젝트는 계정이 영구 삭제될 때 관리자에게 넘어가지 않고 삭제됩니다. 다른 사람과 공유한 항목은 계속 관리자에게 넘어갑니다.",
+        "removeUserErases": "이 사용자의 연결된 계정, 예약, 메모리는 지금 삭제됩니다. 되돌릴 수 없습니다. 채팅과 업로드한 파일은 보관될 수 있습니다.",
+        "removeUserSharedChats": "다른 사람과 공유한 채팅은 삭제되지 않습니다.",
+        "removeUserTeams": "이 사용자가 팀의 유일한 활성 소유자이면 관리자가 그 팀의 소유자가 됩니다.",
+        "removeUserDeleteData": "비공개 항목을 관리자에게 넘기지 않기",
+        "removeUserDeleteDataHint": "해당 사용자만 접근할 수 있던 컬렉션, 에이전트, 템플릿, 스킬, 프로젝트는 제거된 계정에 남습니다. 서버가 제거된 사용자의 데이터를 삭제하도록 설정된 경우에만 나중에 삭제됩니다. 다른 사람과 공유한 항목은 계속 관리자에게 넘어갑니다.",
         "removeButton": "제거",
         "cancelButton": "취소",
         "removeSuccess": "사용자가 성공적으로 제거되었습니다",
@@ -2594,7 +2617,10 @@
         "invalidBlocksSend_other": "잘못된 주소 {{count}}개가 빨간색으로 표시되어 있습니다. 초대를 보내려면 수정하거나 삭제하세요.",
         "warnMember": "{{email}}은(는) 이미 구성원이므로 이 주소로는 초대를 보내지 않습니다.",
         "warnInvited": "{{email}}은(는) 이미 초대되었습니다. 다시 보내면 초대가 다시 전송됩니다.",
-        "warnMany": "일부 주소는 이미 구성원이거나 이미 초대되었습니다. 구성원은 건너뛰고, 대기 중인 초대는 다시 보냅니다."
+        "warnMany": "일부 주소는 이미 구성원이거나 이미 초대되었습니다. 구성원은 건너뛰고, 대기 중인 초대는 다시 보냅니다.",
+        "warnRemoved": "{{email}}은(는) 이 워크스페이스에서 제거되었습니다. 초대하면 이전 계정과 아직 보관 중인 데이터가 복원됩니다.",
+        "warnErasing": "{{email}}은(는) 영구 삭제 중이므로 지금은 초대할 수 없습니다. 목록에서 이 주소를 빼거나 나중에 다시 시도하세요.",
+        "warnManyRemoved": "일부 주소는 제거된 사람의 것입니다. 초대하면 이전 계정과 아직 보관 중인 데이터가 복원됩니다. 구성원은 건너뛰고, 대기 중인 초대는 다시 보냅니다."
       },
       "bulk": {
         "resendInvite": "초대 다시 보내기",
@@ -2610,7 +2636,7 @@
         "cancelPartialError_other": "초대 {{count}}건을 취소하지 못했습니다",
         "andMore_other": "외 {{count}}명",
         "removeConfirmTitle_other": "사용자 {{count}}명을 제거하시겠습니까?",
-        "removeConfirmErases": "선택한 사용자의 비공개 채팅, 업로드한 파일, 워크스페이스, 코드 샌드박스, 엔진 로그인이 삭제됩니다. 되돌릴 수 없습니다.",
+        "removeConfirmErases": "선택한 사용자의 연결된 계정, 예약, 메모리는 지금 삭제됩니다. 되돌릴 수 없습니다. 채팅과 업로드한 파일은 보관될 수 있습니다.",
         "cancelConfirmTitle_other": "초대 {{count}}건을 취소하시겠습니까?",
         "cancelConfirmMessage": "선택한 사용자는 받은 초대로 더 이상 참여할 수 없습니다."
       },
@@ -3276,6 +3302,7 @@
       "loadError": "에이전트 로그인을 불러오지 못했습니다"
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "저장하면 이 모델에 저장된 API 키나 키 파일이 삭제됩니다.",
       "title": "AI 모델",
       "subtitle": "다양한 제공업체의 AI 모델을 구성하고 관리합니다",
       "searchPlaceholder": "검색...",
@@ -7358,7 +7385,9 @@
         "container": "컨테이너",
         "mountName": "마운트 이름",
         "baseUrl": "기본 URL",
-        "accessKeyPair": "액세스 키 쌍(저장됨)"
+        "accessKeyPair": "액세스 키 쌍(저장됨)",
+        "serverIdentity": "서버 ID(키 없음)",
+        "serviceAccountKey": "서비스 계정 키"
       },
       "switchDialog": {
         "title": "파일 저장 위치를 변경할까요?",
@@ -8125,6 +8154,9 @@
     "signUp": {
       "title": "시작하기",
       "subtitle": "Pipeshub에 오신 것을 환영합니다 -- 시작해 볼까요!",
+      "setupTokenLabel": "설정 토큰*",
+      "setupTokenPlaceholder": "설정 토큰 붙여넣기",
+      "setupTokenHint": "이 서버를 운영하는 사람임을 확인합니다. 설치 프로그램이 완료될 때 표시하며, Kubernetes에서는 앱 Secret의 setup-token 키입니다. PIPESHUB_SETUP_TOKEN을 설정했다면 그 값이고, 그렇지 않으면 첫 계정이 생길 때까지 앱이 시작할 때마다 로그에 기록합니다(\"Setup token\"으로 검색).",
       "firstNameLabel": "이름*",
       "lastNameLabel": "성*",
       "orgNameLabel": "조직 이름*",
@@ -8158,6 +8190,8 @@
       "emailFailedToast": "조직이 생성되었습니다",
       "emailFailedDescription": "인증 이메일을 보내지 못했습니다. 지원팀에 문의해 주세요.",
       "errors": {
+        "setupTokenRequired": "설정 토큰은 필수입니다.",
+        "setupTokenInvalid": "설정 토큰이 올바르지 않습니다.",
         "firstNameRequired": "이름은 필수입니다.",
         "lastNameRequired": "성은 필수입니다.",
         "orgNameRequired": "조직 이름은 필수입니다.",
@@ -8507,7 +8541,7 @@
       "about": "나에 대한 기억",
       "here": "이 대화의 기억",
       "unknown": "내 기억 중 하나",
-      "note": "다시 보관하지 않는 한 다시 사용되지 않고, 언급되어도 다시 저장되지 않습니다."
+      "note": "이렇게 하면 기억이 삭제됩니다. 채팅에서 다시 언급되면 다시 저장될 수 있습니다."
     }
   },
   "codeTaskCard": {
@@ -8674,6 +8708,7 @@
     },
     "team": "팀",
     "teamsNoRoles": "팀에는 역할이 없습니다",
+    "teamRolesNote": "팀의 소유자이거나 팀을 편집할 수 있는 사람은 이 컬렉션도 편집할 수 있습니다. 다른 팀 구성원은 볼 수 있습니다.",
     "invite": "Pipeshub에 초대",
     "searchPlaceholderTeams": "이메일, 팀 또는 이름(쉼표로 구분)",
     "searchPlaceholderUsers": "이메일 또는 이름(쉼표로 구분)",
@@ -9625,7 +9660,7 @@
     },
     "confirmDelete": {
       "title": "이 메모리를 삭제할까요?",
-      "message": "지금 삭제되며 이후 실행에서 사용되지 않습니다."
+      "message": "지금 삭제됩니다. 채팅에서 다시 언급되면 다시 저장될 수 있습니다."
     },
     "refusal": {
       "notFound": "이 메모리는 더 이상 없습니다.",
@@ -12279,7 +12314,9 @@
         "localNote": "이 서버에 저장. 설정할 것 없음",
         "s3Note": "AWS 계정의 버킷",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "Azure 계정의 컨테이너"
+        "azureBlobNote": "Azure 계정의 컨테이너",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "Google Cloud 프로젝트의 버킷"
       },
       "app": {
         "question": "어떤 앱부터 읽을까요?",

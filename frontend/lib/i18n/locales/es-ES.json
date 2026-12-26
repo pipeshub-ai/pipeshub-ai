@@ -365,7 +365,19 @@
       "credentialsNewPairPartialError": "Introduce el ID de la clave de acceso y la clave de acceso secreta, o elige el rol de IAM arriba.",
       "credentialsKeptOnlyForSameBucket": "El par de claves guardado solo se conserva para el bucket y la región con los que se guardó. Vuelve a introducir las claves o elige el rol de IAM.",
       "regionPlaceholder": "p. ej., us-east-1",
-      "reloadFailed": "No se pudo leer la configuración guardada después de guardar. Recarga la página antes de volver a guardar."
+      "reloadFailed": "No se pudo leer la configuración guardada después de guardar. Recarga la página antes de volver a guardar.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "Usar una clave de cuenta",
+      "azureUseIdentity": "Usar la identidad administrada o de carga de trabajo de este servidor (sin clave)",
+      "azureIdentityHint": "PipesHub inicia sesión con la identidad del servidor en el que se ejecuta. Asigne a esa identidad el rol Storage Blob Data Contributor en la cuenta de almacenamiento. Al guardar se elimina la clave guardada anteriormente.",
+      "azureUploadNote": "Las subidas a colecciones en Azure Blob Storage necesitan una versión de PipesHub que envíe el encabezado de tipo de blob de Azure. Sin ese cambio fallan.",
+      "gcsUseKey": "Usar una clave de cuenta de servicio",
+      "gcsUseIdentity": "Usar las credenciales predeterminadas de aplicación de este servidor (sin clave)",
+      "gcsIdentityHint": "PipesHub inicia sesión con la cuenta de servicio del servidor en el que se ejecuta. Asígnele el rol Storage Object Admin en el bucket y el rol Service Account Token Creator sobre sí misma para que pueda firmar enlaces de descarga. Al guardar se elimina la clave guardada anteriormente.",
+      "gcsKeyLabel": "Archivo de clave de cuenta de servicio (JSON)*",
+      "gcsKeyStored": "Hay una clave guardada. Elija un archivo solo para sustituirla.",
+      "gcsKeyUnreadable": "No se pudo leer ese archivo. Vuelve a seleccionarlo.",
+      "gcsKeyEmpty": "Ese archivo está vacío. Elige el archivo de clave de tu cuenta de servicio."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -1243,6 +1255,8 @@
     "temporaryChatTooltip": "Inicia un chat temporal. No se guarda en tu historial ni en la búsqueda.",
     "temporaryChatClose": "Cerrar chat temporal",
     "temporaryChatDeleted": "Chat temporal eliminado",
+    "temporaryChatDeleteFailed": "No se pudo eliminar el chat temporal",
+    "temporaryChatDeleteFailedDescription": "Volveremos a intentarlo la próxima vez que abras la aplicación y después de 24 horas.",
     "temporaryChatNoticeSaved": "No aparecerá en tu historial ni en la búsqueda, y no se puede compartir, fijar ni bifurcar.",
     "temporaryChatNoticeDeleted": "Se elimina al cerrarlo y, en cualquier caso, a las 24 horas. Si actualizas la página, se mantiene.",
     "temporaryChatPlaceholder": "Pregunta lo que quieras. Este chat no se guardará",
@@ -1251,10 +1265,11 @@
     "agentSidebarLabel": "Agente",
     "agentNameLoading": "Cargando…",
     "sharedAgentChat": "Chat de agente compartido",
-    "sharedAgentChatNotice": "Las personas con las que compartas este chat podrán leerlo, pero no podrán abrir el agente a menos que también compartas el agente con ellas.",
-    "sharedChatNotice": "Las personas solo ven una respuesta si pueden abrir todas las fuentes que utilizó.",
+    "sharedAgentChatNotice": "Las personas con las que compartas este chat podrán leerlo, pero no podrán abrir el agente a menos que también compartas el agente con ellas. Una respuesta queda oculta para ellas si el agente leyó archivos que solo tú puedes abrir.",
+    "sharedChatNotice": "Las personas solo ven una respuesta si pueden abrir todo lo que el asistente leyó para ella, incluso archivos que la respuesta no muestra. Si leyó archivos que solo tú puedes abrir, la respuesta queda oculta para ellas.",
     "moreAgents": "Más agentes",
     "agentHeaderMenuAria": "Opciones del agente",
+    "composerFilterToolsNote": "Los filtros no limitan tus aplicaciones conectadas ni tus servidores MCP. Las respuestas pueden seguir usando lo que devuelven.",
     "agentMenuNewChat": "Nuevo chat",
     "agentMenuAllChats": "Todos los chats",
     "newAgent": "Nuevo agente",
@@ -1632,6 +1647,7 @@
         "visibilityPrivateOwner": "Privado para el propietario",
         "toolsStatusNone": "Ninguna activada",
         "toolsSubtitle": "Los chats de este proyecto solo pueden usar las herramientas que marques aquí.",
+        "toolUnavailable": "Una herramienta que no puedes usar",
         "toolKind": {
           "read": "Lee datos",
           "write": "Hace cambios",
@@ -2032,6 +2048,11 @@
     "mentionYourApps": "Sus aplicaciones",
     "mentionCollections": "Colecciones",
     "sourceUnavailable": "Una fuente que no puedes abrir",
+    "notSentChatChanged": "Tu pregunta no se ha enviado porque el chat ha cambiado mientras tanto. Vuelve a hacerla en el chat al que pertenece.",
+    "nothingOpen": {
+      "picked": "No puedes abrir ninguna de las fuentes a las que se limita este chat. Elige otras fuentes o quita estas para preguntar en todo lo que puedes abrir.",
+      "question": "No puedes abrir ninguna de las fuentes en las que se hizo esta pregunta. Elige otras fuentes y vuelve a preguntar."
+    },
     "sourceLoading": "Cargando…",
     "mentionBack": "Atrás",
     "mentionRemove": "Quitar {{name}}",
@@ -2053,6 +2074,7 @@
       "downloadFile": "Descargar {{name}}"
     },
     "deleteChatArtifactsNote": "Los archivos que el asistente creó en este chat también se eliminarán.",
+    "deleteChatSkillsNote": "Las habilidades que el asistente guardó o cambió en este chat también pueden eliminarse, incluso para las personas con quienes se comparten.",
     "sourcesSettingUp": "Aún se están configurando: {{sources}}. Puede que las respuestas todavía no incluyan todo lo de estas fuentes.",
     "noResultsFor": "No se encontraron resultados para «{{query}}»",
     "matchedByName": "Coincidencias por nombre",
@@ -2507,10 +2529,11 @@
         "removeUserOAuthAppsOne": "Esta persona creó 1 aplicación OAuth. Pasará a ser suya, para que quienes se conectaron con ella sigan conectados.",
         "removeUserOAuthAppsMany": "Esta persona creó {{count}} aplicaciones OAuth. Pasarán a ser suyas, para que quienes se conectaron con ellas sigan conectados.",
         "removeUserThisOrg": "esta organización",
-        "removeUserErases": "Se borran sus chats privados, archivos subidos, espacios de trabajo, entornos aislados de código e inicios de sesión de motores. No se puede deshacer.",
-        "removeUserSharedChats": "Los chats que compartió con otras personas no se borran. Pasan a un administrador, así quienes los recibieron los conservan.",
-        "removeUserDeleteData": "Eliminar también sus datos",
-        "removeUserDeleteDataHint": "Las bases de conocimiento, agentes, plantillas, habilidades y proyectos a los que solo esa persona tenía acceso se eliminan cuando se purga la cuenta, en lugar de pasar a ti. Lo que haya compartido con otros sigue pasando a un administrador.",
+        "removeUserErases": "Sus cuentas conectadas, programaciones y recuerdos se eliminan ahora. No se puede deshacer. Es posible que sus chats y archivos subidos se conserven.",
+        "removeUserSharedChats": "Los chats que compartió con otras personas no se borran.",
+        "removeUserTeams": "Si es la única persona propietaria activa de un equipo, un administrador pasa a ser su propietario.",
+        "removeUserDeleteData": "No pasar sus elementos privados a un administrador",
+        "removeUserDeleteDataHint": "Las colecciones, agentes, plantillas, habilidades y proyectos a los que solo esa persona tenía acceso se quedan en la cuenta quitada. Se eliminan más adelante solo si tu servidor está configurado para eliminar los datos de las personas quitadas. Lo que haya compartido con otros sigue pasando a un administrador.",
         "removeButton": "Eliminar",
         "cancelButton": "Cancelar",
         "removeSuccess": "Usuario eliminado exitosamente",
@@ -2651,7 +2674,10 @@
         "invalidBlocksSend_other": "Hay {{count}} direcciones no válidas marcadas en rojo. Corrígelas o elimínalas para enviar invitaciones.",
         "warnMember": "{{email}} ya es miembro, así que no se enviará ninguna invitación a esta dirección.",
         "warnInvited": "{{email}} ya recibió una invitación. Si la envías de nuevo, se reenviará.",
-        "warnMany": "Algunas direcciones ya son miembros o ya tienen una invitación. Los miembros se omiten y las invitaciones pendientes se envían de nuevo."
+        "warnMany": "Algunas direcciones ya son miembros o ya tienen una invitación. Los miembros se omiten y las invitaciones pendientes se envían de nuevo.",
+        "warnRemoved": "{{email}} se eliminó de este espacio de trabajo. Si envías la invitación, se recuperarán su cuenta anterior y los datos que aún se conserven.",
+        "warnErasing": "{{email}} se está eliminando de forma permanente y ahora no se puede invitar. Quita esta dirección de la lista o inténtalo más tarde.",
+        "warnManyRemoved": "Algunas direcciones son de personas eliminadas. Las invitaciones recuperan sus cuentas anteriores y los datos que aún se conserven. Los miembros se omiten y las invitaciones pendientes se envían de nuevo."
       },
       "bulk": {
         "resendInvite": "Reenviar invitación",
@@ -2683,7 +2709,7 @@
         "removeConfirmTitle_one": "¿Quitar {{count}} usuario?",
         "removeConfirmTitle_many": "¿Quitar {{count}} usuarios?",
         "removeConfirmTitle_other": "¿Quitar {{count}} usuarios?",
-        "removeConfirmErases": "Se borran los chats privados, archivos subidos, espacios de trabajo, entornos aislados de código e inicios de sesión de motores de las personas seleccionadas. No se puede deshacer.",
+        "removeConfirmErases": "Las cuentas conectadas, programaciones y recuerdos de las personas seleccionadas se eliminan ahora. No se puede deshacer. Es posible que sus chats y archivos subidos se conserven.",
         "cancelConfirmTitle_one": "¿Cancelar {{count}} invitación?",
         "cancelConfirmTitle_many": "¿Cancelar {{count}} invitaciones?",
         "cancelConfirmTitle_other": "¿Cancelar {{count}} invitaciones?",
@@ -3261,6 +3287,7 @@
       }
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "Al guardar se elimina cualquier clave de API o archivo de clave guardado para este modelo.",
       "title": "Modelos de IA",
       "subtitle": "Configure y gestione modelos de IA de distintos proveedores",
       "searchPlaceholder": "Buscar...",
@@ -7478,7 +7505,9 @@
         "container": "Contenedor",
         "mountName": "Nombre del montaje",
         "baseUrl": "URL base",
-        "accessKeyPair": "Par de claves de acceso (guardado)"
+        "accessKeyPair": "Par de claves de acceso (guardado)",
+        "serverIdentity": "Identidad del servidor (sin clave)",
+        "serviceAccountKey": "Clave de cuenta de servicio"
       },
       "switchDialog": {
         "title": "¿Cambiar dónde se guardan los archivos?",
@@ -8249,6 +8278,9 @@
     "signUp": {
       "title": "Comenzar",
       "subtitle": "¡Bienvenido a Pipeshub, empecemos!",
+      "setupTokenLabel": "Token de configuración*",
+      "setupTokenPlaceholder": "Pega el token de configuración",
+      "setupTokenHint": "Demuestra que administras este servidor. El instalador lo muestra al terminar y, en Kubernetes, es la clave setup-token del Secret de la aplicación. Si has definido PIPESHUB_SETUP_TOKEN, es ese valor; si no, la aplicación lo escribe en su registro en cada arranque hasta que exista la primera cuenta (busca \"Setup token\").",
       "firstNameLabel": "Nombre*",
       "lastNameLabel": "Apellido*",
       "orgNameLabel": "Nombre de la organización*",
@@ -8282,6 +8314,8 @@
       "emailFailedToast": "Organización creada",
       "emailFailedDescription": "No pudimos enviar el correo de verificación. Por favor, contacta con el soporte.",
       "errors": {
+        "setupTokenRequired": "El token de configuración es obligatorio.",
+        "setupTokenInvalid": "Este token de configuración no es correcto.",
         "firstNameRequired": "El nombre es obligatorio.",
         "lastNameRequired": "El apellido es obligatorio.",
         "orgNameRequired": "El nombre de la organización es obligatorio.",
@@ -8621,7 +8655,7 @@
       "about": "Un recuerdo sobre ti",
       "here": "Un recuerdo de esta conversación",
       "unknown": "Uno de tus recuerdos",
-      "note": "No se volverá a usar ni a guardar por una mención, salvo que lo conserves."
+      "note": "Esto elimina el recuerdo. Si vuelve a mencionarse en un chat, puede guardarse de nuevo."
     }
   },
   "codeTaskCard": {
@@ -8832,6 +8866,7 @@
     },
     "team": "Equipo",
     "teamsNoRoles": "Los equipos no tienen roles",
+    "teamRolesNote": "Quien es propietario del equipo o puede editarlo también puede editar esta colección. Los demás miembros del equipo pueden verla.",
     "invite": "Invitar a Pipeshub",
     "memberCount_many": "{{count}} de miembros",
     "searchPlaceholderTeams": "Correos, equipos o nombres (separados por comas)",
@@ -9798,7 +9833,7 @@
     },
     "confirmDelete": {
       "title": "¿Eliminar este recuerdo?",
-      "message": "Se elimina ahora y ninguna ejecución posterior lo usa."
+      "message": "Se elimina ahora. Si vuelve a mencionarse en un chat, puede guardarse de nuevo."
     },
     "refusal": {
       "notFound": "Este recuerdo ya no existe.",
@@ -12609,7 +12644,9 @@
         "localNote": "En este servidor. Nada que configurar",
         "s3Note": "Un bucket en tu cuenta de AWS",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "Un contenedor en tu cuenta de Azure"
+        "azureBlobNote": "Un contenedor en tu cuenta de Azure",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "Un bucket en su proyecto de Google Cloud"
       },
       "app": {
         "question": "¿Qué app leo primero?",

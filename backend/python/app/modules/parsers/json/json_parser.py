@@ -208,7 +208,9 @@ class JSONParser:
         kind = classify_value(items)
         if kind == "object_array" and depth < self.MAX_DEPTH:
             table_group = self._build_table_group(
-                items, name=parent_group.name or "items", parent_group=parent_group, path=path
+                # A top-level array is not named after the record: a copy with the same bytes shares its points.
+                items, name=(None if parent_group.sub_type == GroupSubType.RECORD else parent_group.name) or "items",
+                parent_group=parent_group, path=path,
             )
             parent_group.children = BlockGroupChildren.from_indices([], [table_group.index])
         elif kind == "scalar_array":
@@ -335,7 +337,10 @@ class JSONParser:
             data=text,
             parent_index=parent_group.index,
             content_hash=self._hash(text),
-            citation_metadata=CitationMetadata(section_title=path or parent_group.name),
+            # Never the record name (the root group's): a copy with the same bytes shares this block's points.
+            citation_metadata=CitationMetadata(
+                section_title=path or (None if parent_group.sub_type == GroupSubType.RECORD else parent_group.name),
+            ),
         )
         self._blocks.append(block)
         return idx

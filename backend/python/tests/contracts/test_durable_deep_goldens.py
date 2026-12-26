@@ -50,6 +50,7 @@ from tests.contracts.test_durable_goldens import (
     _golden_agent,  # pyright: ignore[reportPrivateUsage]
     _question_ids,  # pyright: ignore[reportPrivateUsage]
     )
+from tests.harness_replay.wire import without_loop_wording
 from tests.unit.agents.adapter.conftest import FakeChatModel
 from tests.unit.harness.assembly import world as w
 
@@ -229,7 +230,7 @@ def requests(agent: ScriptedTransport) -> list[dict[str, Any]]:
         }
         for call in agent.calls
     ]
-    return json.loads(_PROGRAMMATIC_ID.sub(r"\1_<id>", json.dumps(shown)))
+    return json.loads(without_loop_wording(_PROGRAMMATIC_ID.sub(r"\1_<id>", json.dumps(shown))))
 
 
 _PROGRAMMATIC_ID = re.compile(r"(programmatic_spawn_[A-Za-z0-9_.:-]+?)_[0-9a-f]{8}\b")

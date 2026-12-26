@@ -391,7 +391,19 @@
       "credentialsNewPairPartialError": "Zadejte ID přístupového klíče i tajný přístupový klíč, nebo výše zvolte roli IAM.",
       "credentialsKeptOnlyForSameBucket": "Uložený pár klíčů zůstává jen pro bucket a oblast, se kterými byl uložen. Zadejte klíče znovu, nebo zvolte roli IAM.",
       "regionPlaceholder": "např. us-east-1",
-      "reloadFailed": "Uložené nastavení se po uložení nepodařilo načíst. Před dalším uložením stránku znovu načtěte."
+      "reloadFailed": "Uložené nastavení se po uložení nepodařilo načíst. Před dalším uložením stránku znovu načtěte.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "Použít klíč účtu",
+      "azureUseIdentity": "Použít spravovanou identitu nebo identitu úlohy tohoto serveru (bez klíče)",
+      "azureIdentityHint": "PipesHub se přihlašuje identitou serveru, na kterém běží. Přidělte této identitě u účtu úložiště roli Storage Blob Data Contributor. Uložením se odstraní dříve uložený klíč.",
+      "azureUploadNote": "Nahrávání do kolekcí v Azure Blob Storage vyžaduje verzi PipesHub, která posílá hlavičku typu blobu. Bez této změny selže.",
+      "gcsUseKey": "Použít klíč servisního účtu",
+      "gcsUseIdentity": "Použít výchozí přihlašovací údaje aplikace na tomto serveru (bez klíče)",
+      "gcsIdentityHint": "PipesHub se přihlašuje jako servisní účet serveru, na kterém běží. Přidělte mu u bucketu roli Storage Object Admin a u něj samotného roli Service Account Token Creator, aby mohl podepisovat odkazy ke stažení. Uložením se odstraní dříve uložený klíč.",
+      "gcsKeyLabel": "Soubor s klíčem servisního účtu (JSON)*",
+      "gcsKeyStored": "Klíč je uložen. Soubor vyberte jen v případě, že ho chcete nahradit.",
+      "gcsKeyUnreadable": "Tento soubor se nepodařilo přečíst. Vyberte ho znovu.",
+      "gcsKeyEmpty": "Tento soubor je prázdný. Vyberte soubor s klíčem servisního účtu."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -1282,6 +1294,8 @@
     "temporaryChatTooltip": "Zahájit dočasný chat. Neukládá se do historie ani vyhledávání.",
     "temporaryChatClose": "Zavřít dočasný chat",
     "temporaryChatDeleted": "Dočasný chat byl smazán",
+    "temporaryChatDeleteFailed": "Dočasný chat se nepodařilo smazat",
+    "temporaryChatDeleteFailedDescription": "Zkusíme to znovu při příštím otevření aplikace a po 24 hodinách.",
     "temporaryChatNoticeSaved": "Neobjeví se v historii ani ve vyhledávání a nelze jej sdílet, připnout ani rozvětvit.",
     "temporaryChatNoticeDeleted": "Smaže se po zavření, nejpozději po 24 hodinách. Obnovení stránky ho zachová.",
     "temporaryChatPlaceholder": "Zeptejte se na cokoli. Tento chat se neuloží",
@@ -1290,10 +1304,11 @@
     "agentSidebarLabel": "Agent",
     "agentNameLoading": "Načítání…",
     "sharedAgentChat": "Sdílený chat s agentem",
-    "sharedAgentChatNotice": "Lidé, se kterými tento chat sdílíte, ho mohou číst, ale agenta neotevřou, pokud s nimi nesdílíte i agenta.",
-    "sharedChatNotice": "Lidé uvidí odpověď, jen pokud mohou otevřít všechny zdroje, které použila.",
+    "sharedAgentChatNotice": "Lidé, se kterými tento chat sdílíte, ho mohou číst, ale agenta neotevřou, pokud s nimi nesdílíte i agenta. Odpověď jim zůstane skrytá, pokud agent četl soubory, které můžete otevřít jen vy.",
+    "sharedChatNotice": "Lidé uvidí odpověď, jen pokud mohou otevřít vše, co pro ni asistent přečetl, i soubory, které odpověď neukazuje. Pokud četl soubory, které můžete otevřít jen vy, zůstane jim odpověď skrytá.",
     "moreAgents": "Další agenti",
     "agentHeaderMenuAria": "Možnosti agenta",
+    "composerFilterToolsNote": "Filtry neomezují vaše připojené aplikace a servery MCP. Odpovědi mohou dál používat to, co vrátí.",
     "agentMenuNewChat": "Nový chat",
     "agentMenuAllChats": "Všechny chaty",
     "newAgent": "Nový agent",
@@ -1714,6 +1729,7 @@
         "visibilityPrivateOwner": "Soukromý, pouze pro vlastníka",
         "toolsStatusNone": "Žádné povolené",
         "toolsSubtitle": "Chaty v tomto projektu mohou používat jen nástroje, které zde zaškrtnete.",
+        "toolUnavailable": "Nástroj, který nemůžete použít",
         "toolKind": {
           "read": "Čte data",
           "write": "Provádí změny",
@@ -2081,6 +2097,11 @@
     "mentionYourApps": "Vaše aplikace",
     "mentionCollections": "Kolekce",
     "sourceUnavailable": "Zdroj, který nemůžete otevřít",
+    "notSentChatChanged": "Vaše otázka nebyla odeslána, protože se chat mezitím změnil. Položte ji znovu v chatu, do kterého patří.",
+    "nothingOpen": {
+      "picked": "Nemůžete otevřít žádný ze zdrojů, na které je tento chat omezen. Vyberte jiné zdroje, nebo odeberte tyto a ptejte se ve všem, co můžete otevřít.",
+      "question": "Nemůžete otevřít žádný ze zdrojů, ve kterých byla tato otázka položena. Vyberte jiné zdroje a zeptejte se znovu."
+    },
     "sourceLoading": "Načítání…",
     "mentionBack": "Zpět",
     "mentionRemove": "Odebrat {{name}}",
@@ -2103,6 +2124,7 @@
       "downloadFile": "Stáhnout {{name}}"
     },
     "deleteChatArtifactsNote": "Soubory, které asistent v tomto chatu vytvořil, budou smazány také.",
+    "deleteChatSkillsNote": "Dovednosti, které asistent v tomto chatu uložil nebo změnil, mohou být smazány také, i pro lidi, se kterými jsou sdíleny.",
     "sourcesSettingUp": "Ještě se nastavuje: {{sources}}. Odpovědi zatím nemusí zahrnovat vše z těchto zdrojů.",
     "noResultsFor": "Pro „{{query}}“ nebyly nalezeny žádné výsledky",
     "matchedByName": "Shoda podle názvu",
@@ -2576,10 +2598,11 @@
         "removeUserOAuthAppsOne": "Tento uživatel vytvořil 1 aplikaci OAuth. Přejde na vás, aby lidé, kteří se přes ni připojili, zůstali připojeni.",
         "removeUserOAuthAppsMany": "Počet aplikací OAuth, které tento uživatel vytvořil: {{count}}. Přejdou na vás, aby lidé, kteří se přes ně připojili, zůstali připojeni.",
         "removeUserThisOrg": "této organizace",
-        "removeUserErases": "Soukromé chaty, nahrané soubory, pracovní prostory, sandboxy pro kód a přihlášení k enginům této osoby budou vymazány. Nelze to vrátit zpět.",
-        "removeUserSharedChats": "Chaty, které tato osoba sdílela s ostatními, se nevymažou. Přejdou na správce, takže je ti, se kterými byly sdíleny, zachovají.",
-        "removeUserDeleteData": "Smazat také jejich data",
-        "removeUserDeleteDataHint": "Znalostní báze, agenti, šablony, dovednosti a projekty, ke kterým měl přístup jen tento uživatel, se při trvalém odstranění účtu smažou, místo aby přešly na vás. Vše, co sdílel s ostatními, stále přejde na administrátora.",
+        "removeUserErases": "Připojené účty, plány a vzpomínky této osoby se smažou hned. Nelze to vrátit zpět. Její chaty a nahrané soubory mohou zůstat zachovány.",
+        "removeUserSharedChats": "Chaty, které sdíleli s ostatními, se nevymažou.",
+        "removeUserTeams": "Pokud je jediným aktivním vlastníkem týmu, stane se jeho vlastníkem správce.",
+        "removeUserDeleteData": "Nepřevádět soukromé položky této osoby na správce",
+        "removeUserDeleteDataHint": "Kolekce, agenti, šablony, dovednosti a projekty, ke kterým měla přístup jen tato osoba, zůstanou u odebraného účtu. Později se smažou, jen pokud je váš server nastaven na mazání dat odebraných osob. Vše, co bylo sdíleno s ostatními, stále přejde na správce.",
         "removeButton": "Odebrat",
         "cancelButton": "Zrušit",
         "removeSuccess": "Uživatel byl úspěšně odebrán",
@@ -2726,7 +2749,10 @@
         "invalidBlocksSend_other": "{{count}} neplatných adres je označeno červeně. Opravte je nebo odeberte, abyste mohli odeslat pozvánky.",
         "warnMember": "{{email}} už je členem, takže na tuto adresu nebude odeslána žádná pozvánka.",
         "warnInvited": "{{email}} už byl(a) pozván(a). Dalším odesláním se pozvánka odešle znovu.",
-        "warnMany": "Některé adresy už jsou členy nebo už byly pozvány. Členové se přeskočí a čekající pozvánky se odešlou znovu."
+        "warnMany": "Některé adresy už jsou členy nebo už byly pozvány. Členové se přeskočí a čekající pozvánky se odešlou znovu.",
+        "warnRemoved": "{{email}} byl(a) z tohoto pracovního prostoru odebrán(a). Pozvánka obnoví původní účet a všechna data, která jsou pro něj stále uchována.",
+        "warnErasing": "{{email}} se trvale odstraňuje a teď ho nelze pozvat. Odeberte tuto adresu ze seznamu nebo to zkuste později.",
+        "warnManyRemoved": "Některé adresy patří lidem, kteří byli odebráni. Pozvánky obnoví jejich původní účty a všechna data, která jsou pro ně stále uchována. Členové se přeskočí a čekající pozvánky se odešlou znovu."
       },
       "bulk": {
         "resendInvite": "Znovu odeslat pozvánku",
@@ -2766,7 +2792,7 @@
         "removeConfirmTitle_few": "Odebrat {{count}} uživatele?",
         "removeConfirmTitle_many": "Odebrat {{count}} uživatele?",
         "removeConfirmTitle_other": "Odebrat {{count}} uživatelů?",
-        "removeConfirmErases": "Soukromé chaty, nahrané soubory, pracovní prostory, sandboxy pro kód a přihlášení k enginům vybraných osob budou vymazány. Nelze to vrátit zpět.",
+        "removeConfirmErases": "Připojené účty, plány a vzpomínky vybraných osob se smažou hned. Nelze to vrátit zpět. Jejich chaty a nahrané soubory mohou zůstat zachovány.",
         "cancelConfirmTitle_one": "Zrušit {{count}} pozvánku?",
         "cancelConfirmTitle_few": "Zrušit {{count}} pozvánky?",
         "cancelConfirmTitle_many": "Zrušit {{count}} pozvánky?",
@@ -3441,6 +3467,7 @@
       "loadError": "Přihlášení agentů se nepodařilo načíst"
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "Uložením se odstraní klíč API nebo soubor s klíčem uložený pro tento model.",
       "title": "Modely AI",
       "subtitle": "Nakonfigurujte a spravujte modely AI od různých poskytovatelů",
       "searchPlaceholder": "Hledat...",
@@ -7590,7 +7617,9 @@
         "container": "Kontejner",
         "mountName": "Název připojení",
         "baseUrl": "Základní URL",
-        "accessKeyPair": "Pár přístupových klíčů (uložen)"
+        "accessKeyPair": "Pár přístupových klíčů (uložen)",
+        "serverIdentity": "Identita serveru (bez klíče)",
+        "serviceAccountKey": "Klíč servisního účtu"
       },
       "switchDialog": {
         "title": "Změnit, kam se ukládají soubory?",
@@ -8428,6 +8457,9 @@
     "signUp": {
       "title": "Začínáme",
       "subtitle": "Vítejte v Pipeshub -- pojďme začít!",
+      "setupTokenLabel": "Instalační token*",
+      "setupTokenPlaceholder": "Vložte instalační token",
+      "setupTokenHint": "Dokazuje, že tento server provozujete vy. Instalátor ho zobrazí po dokončení a v Kubernetes je to klíč setup-token v Secretu aplikace. Pokud jste nastavili PIPESHUB_SETUP_TOKEN, je to tato hodnota; jinak ho aplikace zapisuje do svého protokolu při každém spuštění, dokud nevznikne první účet (hledejte \"Setup token\").",
       "firstNameLabel": "Jméno*",
       "lastNameLabel": "Příjmení*",
       "orgNameLabel": "Název pracovního prostoru*",
@@ -8461,6 +8493,8 @@
       "emailFailedToast": "Organizace vytvořena",
       "emailFailedDescription": "Ověřovací e-mail se nepodařilo odeslat. Kontaktujte prosím podporu.",
       "errors": {
+        "setupTokenRequired": "Instalační token je povinný.",
+        "setupTokenInvalid": "Tento instalační token není správný.",
         "firstNameRequired": "Jméno je povinné.",
         "lastNameRequired": "Příjmení je povinné.",
         "orgNameRequired": "Název pracovního prostoru je povinný.",
@@ -8833,7 +8867,7 @@
       "about": "Vzpomínka o vás",
       "here": "Vzpomínka z této konverzace",
       "unknown": "Jedna z vašich vzpomínek",
-      "note": "Pokud si ji neponecháte, už se nepoužije ani se znovu neuloží ze zmínky."
+      "note": "Vzpomínka se tím smaže. Pokud o tom v chatu znovu padne řeč, může se znovu uložit."
     }
   },
   "codeTaskCard": {
@@ -8933,6 +8967,7 @@
     },
     "team": "Tým",
     "teamsNoRoles": "Týmy nemají role",
+    "teamRolesNote": "Kdo tým vlastní nebo ho může upravovat, může upravovat i tuto kolekci. Ostatní členové týmu ji mohou zobrazit.",
     "invite": "Pozvat do Pipeshub",
     "searchPlaceholderTeams": "E-maily, týmy nebo jména (oddělené čárkami)",
     "searchPlaceholderUsers": "E-maily nebo jména (oddělené čárkami)",
@@ -9906,7 +9941,7 @@
     },
     "confirmDelete": {
       "title": "Smazat tuto paměť?",
-      "message": "Smaže se hned a žádný další běh ji nepoužije."
+      "message": "Smaže se hned. Pokud o tom v chatu znovu padne řeč, může se znovu uložit."
     },
     "refusal": {
       "notFound": "Tato vzpomínka už neexistuje.",
@@ -12823,7 +12858,9 @@
         "localNote": "Na tomto serveru. Není co nastavovat",
         "s3Note": "Bucket ve vašem účtu AWS",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "Kontejner ve vašem účtu Azure"
+        "azureBlobNote": "Kontejner ve vašem účtu Azure",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "Bucket ve vašem projektu Google Cloud"
       },
       "app": {
         "question": "Kterou aplikaci mám číst jako první?",

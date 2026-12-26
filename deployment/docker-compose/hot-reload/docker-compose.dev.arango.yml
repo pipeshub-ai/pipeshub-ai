@@ -74,6 +74,8 @@ services:
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # Security settings - allow override with custom secret
+      # What creating the first organisation asks for. Blank: the app generates one and logs it once.
+      - PIPESHUB_SETUP_TOKEN=${PIPESHUB_SETUP_TOKEN:-}
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key, e.g. the output of openssl rand -base64 32 (install.sh generates one)}
 
       # Public endpoints
@@ -93,6 +95,12 @@ services:
 
       # Key-Value Store Configuration
       - KV_STORE_TYPE=${KV_STORE_TYPE:-etcd}
+      # the code a refused change of stores prints (backend/nodejs/apps/src/libs/config/store-record.ts)
+      - PIPESHUB_STORES_CHANGE=${PIPESHUB_STORES_CHANGE:-}
+      # Stores are named so that a new default in the application never moves this stack.
+      - DATA_STORE=arangodb
+      - DOC_STORE=mongo
+      - VECTOR_DB_TYPE=qdrant
 
       # ETCD config
       - ETCD_URL=http://etcd:2379

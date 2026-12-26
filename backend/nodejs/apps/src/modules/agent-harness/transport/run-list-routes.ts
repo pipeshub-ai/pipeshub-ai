@@ -22,7 +22,7 @@ import {
   RunListState,
 } from '../domain/run-lists';
 import { transportError } from './errors';
-import { identityString } from './request-identity';
+import { identityString, requireUnlimitedKnowledge } from './request-identity';
 
 export const AGENT_HARNESS_RUNS_PREFIX = '/api/v1/agent-harness/runs';
 
@@ -78,6 +78,7 @@ export function createAgentHarnessRunsRouter(container: Container): Router {
     '/',
     auth.authenticate,
     requireScopes(OAuthScopeNames.CONVERSATION_READ),
+    requireUnlimitedKnowledge,
     ValidationMiddleware.validate(listPersonRunsSchema),
     async (
       req: AuthenticatedUserRequest,

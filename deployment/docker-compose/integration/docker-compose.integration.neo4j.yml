@@ -111,6 +111,8 @@ services:
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # Security settings - allow override with custom secret
+      # What creating the first organisation asks for. Blank: the app generates one and logs it once.
+      - PIPESHUB_SETUP_TOKEN=${PIPESHUB_SETUP_TOKEN:-}
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key, e.g. the output of openssl rand -base64 32 (install.sh generates one)}
       # Signs service tokens. Fixed so the storage suite can mint tokens this
       # stack accepts; the app only reads it on the first boot of a fresh volume.
@@ -202,6 +204,8 @@ services:
 
       # Key-Value Store Configuration
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}
+      # the code a refused change of stores prints (backend/nodejs/apps/src/libs/config/store-record.ts)
+      - PIPESHUB_STORES_CHANGE=${PIPESHUB_STORES_CHANGE:-}
 
       # Graph Database config
       - DATA_STORE=neo4j
@@ -277,7 +281,7 @@ services:
       # twenty. Only forgot-password links use it; invites have their own lifetime.
       - PASSWORD_RESET_LINK_EXPIRY=${PASSWORD_RESET_LINK_EXPIRY:-60s}
       # The trash purge, shortened from every 14 days on records 14 days old, so
-      # resilience/test_soft_delete_trash.py can watch it run. The minimum age
+      # the connector suites can watch it run. The minimum age
       # stays above the few minutes the other trash tests keep a record in the
       # trash, or the purge would take it out from under them.
       - SOFT_DELETE_PURGE_INTERVAL_SECONDS=${SOFT_DELETE_PURGE_INTERVAL_SECONDS:-0}

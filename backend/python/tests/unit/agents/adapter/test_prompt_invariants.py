@@ -116,8 +116,8 @@ _DIRECTIONAL_RE = re.compile(
 # 4-source fixture prompt should stay under this ceiling after consolidation.
 # Measured at ~12,816 chars after the entity tools were cut to search_entities
 # + find_records_by_entity — see test_prompt_size_regression.py for the full
-# per-tier table.
-_KB_PLUS_3_APPS_CHAR_CEILING = 13_800
+# per-tier table. The always-on rule for sources that disagree took it to 13,841.
+_KB_PLUS_3_APPS_CHAR_CEILING = 14_400
 
 
 # ---------------------------------------------------------------------------

@@ -24,7 +24,7 @@ import { planStreamCallbacks } from './plan-stream';
 import { hasSavedDurableStream } from './durable-run-stream';
 import { AgentsApi } from '@/app/(main)/agents/api';
 import { confirmNewChatEngine } from './new-chat-engine';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, projectAgentCapabilities } from './store';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import { buildChatArtifact } from './utils/build-chat-artifact';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
@@ -58,9 +58,12 @@ import {
   selectAgentHarnessResumeEnabled,
 } from '@/lib/store/feature-flags-store';
 import { notifyAnswerFinishedInBackground } from './utils/background-finish';
+import { askedAgainHere } from './utils/check-sources';
+import { isPlainChat, nothingOpenIn, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
 import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
 import { noteDateRefusal } from './utils/date-refusal';
+import { purgeJustClosedChat } from './utils/purge-temporary-chat';
 import { noteQuestionsSentHere } from './utils/restore-applied-filters';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { chatHarnessField, turnHarnessChoice } from './assistant-harness';
@@ -247,6 +250,17 @@ interface PendingStop {
  * addressed once `conversation_created` arrives.
  */
 const pendingStops = new Map<string, PendingStop>();
+
+/** Slots of temporary chats closed before the server named them; kept here because a slot can be evicted meanwhile. */
+const closedUnnamed = new Set<string>();
+
+/** The person closed the temporary chat of `slotId`, which has no id yet: its stream deletes it once it is named. */
+export const deleteOnceNamed = (slotId: string): void => void closedUnnamed.add(slotId);
+
+function deleteIfClosed(slotId: string, convId: string): void {
+  if (!closedUnnamed.delete(slotId)) return;
+  void purgeJustClosedChat(convId);
+}
 
 /** The server gave the run its own id: the cancel must name that id, and later lookups use it. */
 function movePendingStop(fromRunId: string | null, toRunId: string): void {
@@ -1660,10 +1674,18 @@ export async function streamMessageForSlot(
           const stopId = typeof stopRaw === 'string' ? stopRaw.trim() : '';
           if (stopId) stop.convId = stopId;
         }
+        const raw = (data as SSEConnectedEvent | undefined)?.conversationId;
+        const earlyId = typeof raw === 'string' ? raw.trim() : '';
+        if (isNewConversation && earlyId) {
+          deleteIfClosed(slotId, earlyId);
+          // Named only after its Stop has settled: kept, so that closing it deletes it and a next question goes on in it.
+          const parked = useChatStore.getState().slots[slotId];
+          if (parked?.isTemporaryChat && !parked.convId && !parked.runId && !parked.isStreaming) {
+            useChatStore.getState().updateSlot(slotId, { convId: earlyId });
+          }
+        }
         if (!slotIsOnRun(slotId, streamRunId)) return;
         if (isNewConversation) {
-          const raw = (data as SSEConnectedEvent | undefined)?.conversationId;
-          const earlyId = typeof raw === 'string' ? raw.trim() : '';
           if (earlyId) {
             // Sidebar title comes from the SSE `connected` payload (same value persisted
             // on the conversation row). No extra GET — avoids loading full message history.
@@ -2139,6 +2161,7 @@ export async function streamMessageForSlot(
         // Resolve temp → real convId
         const currentStore = useChatStore.getState();
         if (isNewConversation && newConvId) {
+          if (!slotBeforeComplete?.convId) deleteIfClosed(slotId, newConvId);
           currentStore.resolveSlotConvId(slotId, newConvId);
           if (!slot.isTemporaryChat) {
             currentStore.resolvePendingConversation(
@@ -2474,6 +2497,23 @@ export async function streamRegenerateForSlot(
   // Where an edit was written, which is not this slot for an answer on a slot of its own: its words go back there.
   const editBoxSlotId = store.activeSlotId ?? slotId;
 
+  // A plain chat's question is not asked again in sources the person can't open any more, nor, with none left, in all.
+  if (isPlainChat(store, slotId) && store.settings.queryMode !== 'web-search') {
+    const asked = originalFilters ?? store.settings.filters;
+    if (nothingOpenIn(asked, store.collectionMetaCache)) {
+      const here = await askedAgainHere(asked, slotId);
+      // Asked for twice during the check: the first one is already being answered.
+      if (here && useChatStore.getState().slots[slotId]?.isStreaming) return;
+      if (here && !nothingOpenIn(asked, useChatStore.getState().collectionMetaCache)) {
+        return streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, edit, answers);
+      }
+      if (here) sayNothingOpen(originalFilters ? 'question' : 'picked');
+      if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
+      return;
+    }
+    originalFilters &&= withoutClosedSources(originalFilters, store.collectionMetaCache);
+  }
+
   // Rebuilding the primary answer leaves nothing to compare against.
   discardCompare(slotId);
   const editConvId = slot.convId;
@@ -2534,6 +2574,11 @@ export async function streamRegenerateForSlot(
   const threadAgentId = slotAgentId ?? agentIdFromUrl;
 
   const regenCtxKey = ctxKeyFromAgent(threadAgentId ?? null);
+  // The tools picked when the regenerate was asked: leaving the chat while the models load clears the pick, and none
+  // picked means all of them.
+  const { agentStreamTools: agentToolsSel, projectScope } = useChatStore.getState();
+  const regenProjectId = slot.projectId ?? projectScope?.projectId ?? null;
+  const toolsSel = assistantStreamTools(useChatStore.getState(), regenProjectId);
   let resolvedModel: ModelOverride | null =
     modelOverride ?? getEffectiveModel(regenCtxKey);
   if (!resolvedModel) {
@@ -2545,6 +2590,9 @@ export async function streamRegenerateForSlot(
     }
   }
   resolvedModel ??= { modelKey: '', modelName: '', modelFriendlyName: '' };
+  // Closed while the list was on its way.
+  const slotNow = useChatStore.getState().slots[slotId];
+  if (!slotNow || slotNow.temporaryChatDeleted) return;
 
   const abortController = new AbortController();
   const runId = generateRunId();
@@ -2966,9 +3014,6 @@ export async function streamRegenerateForSlot(
     if (threadAgentId) {
       const { chatMode } = buildStreamRequestModeFields(store.settings, true);
       const agentApiChatMode = streamChatModeToAgentApiChatMode(chatMode);
-      // Read agent tools from the store at regen time so the correct tool set
-      // is used even when the user changed the selection between turns.
-      const agentToolsSel = useChatStore.getState().agentStreamTools;
       // `null` → everything selected: omit `tools` entirely (`undefined`)
       // rather than exploding the full catalog — an exploded list both
       // defeats the backend's "no filter = every configured toolset"
@@ -3005,17 +3050,14 @@ export async function streamRegenerateForSlot(
       );
     } else {
       const { chatMode } = buildStreamRequestModeFields(store.settings, false);
-      // Universal agent mode: read current tool selection at regen time
       const isUniversalAgent = store.settings.queryMode === 'agent';
-      const universalToolsSel = useChatStore.getState().universalAgentStreamTools;
       // null → "all tools": left out, as a normal send does. A list without a web_search entry turns
       // web search off, and the catalog has none. Array → explicit subset.
       // Strip instanceId prefix from internal keys before putting on the wire.
       const regenStreamTools =
-        isUniversalAgent && universalToolsSel !== null
-          ? [...new Set([...universalToolsSel].map(stripInstancePrefix))]
+        isUniversalAgent && toolsSel !== null
+          ? [...new Set(toolsSel.map(stripInstancePrefix))]
           : undefined;
-      const regenProjectId = slot.projectId ?? useChatStore.getState().projectScope?.projectId ?? null;
       const regenCaps = regenProjectId
         ? projectAgentCapabilities(useChatStore.getState().scopedAgentCapabilities, regenProjectId)
         : store.settings.agentCapabilities;
@@ -3025,7 +3067,7 @@ export async function streamRegenerateForSlot(
         modelName: resolvedModel.modelName,
         modelFriendlyName: resolvedModel.modelFriendlyName,
         chatMode,
-        filters: originalFilters ?? buildAssistantApiFilters(store.settings.filters),
+        filters: originalFilters ?? buildAssistantApiFilters(withoutClosedSources(store.settings.filters, store.collectionMetaCache)),
         // A project question stored with no place was asked with every project source off (`noSources` in runtime.ts).
         ...(regenProjectId && originalFilters && !hasAnyFilter(originalFilters) ? { noSources: true } : {}),
         ...(regenStreamTools !== undefined ? { agentStreamTools: regenStreamTools } : {}),
@@ -3379,7 +3421,10 @@ function commitLegacyStopAfterGrace(slotId: string, cancel: CancelHandle): void 
           return;
         }
         const parked = useChatStore.getState().slots[slotId];
-        if (parked && !parked.isStreaming && !parked.convId && parked.remoteRunInProgress) {
+        if (
+          parked && !parked.isStreaming && parked.remoteRunInProgress
+          && (!parked.convId || parked.convId === lateConvId)
+        ) {
           useChatStore.getState().updateSlot(slotId, { remoteRunInProgress: false });
         }
       });

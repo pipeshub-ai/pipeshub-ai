@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import EntityRelations
 from app.connectors.core.base.data_processor.record_people import SINGLE_PERSON_EDGES
+from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
 from app.models.entities import DeliveryStatus, Priority, Status
 from app.models.work_state import StateCategory
 from app.modules.retrieval.record_types import (
@@ -48,6 +49,9 @@ class Store(str, Enum):
     PROJECT = "project"  # the Project node the record IS_OF_TYPE
     WORK = "work"  # the Ticket or Project node, whichever the record has
     EDGE = "edge"
+    # The record's PARENT_CHILD parent of its own family, read with the row and kept only once the access check
+    # admits it: a parent the asker cannot open reads as no parent.
+    PARENT = "parent"
     DERIVED = "derived"  # computed from other fields, never stored
 
 
@@ -103,6 +107,13 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 tuple(c.value for c in StateCategory),
                 description="the source's status mapped to a category every source shares: "
                             + ", ".join(c.value for c in StateCategory)),
+    RecordField("content_state", FieldKind.VALUE, Store.RECORD, CONTENT_STATE_PROPERTY, None,
+                tuple(c.value for c in ContentState),
+                description="whether a page or document is live at its source: "
+                            + ", ".join(c.value for c in ContentState)
+                            + ". Archived records are left out unless the query names this field. To count every record,"
+                            " add it to describe; a condition on it leaves out records with no stored state, as most"
+                            " sources store none"),
     # No fixed values: a connector may store its own type name, which a query must still reach.
     RecordField("item_type", FieldKind.VALUE, Store.TICKET, "type", TICKET_TYPES,
                 description="the item type the source stores: EPIC, FEATURE, STORY, BUG, TASK, ..."),
@@ -145,6 +156,10 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="an organisation the record is for or names"),
     RecordField("linked_to", FieldKind.RECORD, Store.EDGE, None, None,
                 description="another record this one links to, in either direction"),
+    RecordField("parent", FieldKind.RECORD, Store.PARENT, None, None, row_key="parent",
+                description="the record directly above this one in its source's hierarchy (a story's epic, a "
+                            'sub-task\'s story, a page\'s parent page): "in": [record ids] is their direct children '
+                            '(as inside at depth 1), "missing": true is records with no parent you can open'),
 )}
 
 # Fields only an extension's resolution names, never offered to the model. They
@@ -167,6 +182,13 @@ FIELD_ALIASES: dict[str, str] = {
 }
 # No alias lands a source's own field name on a field that may combine several source fields (``points``): a question
 # about that one source field would get the combined number. The source field stays reachable as an attribute.
+
+# Words a question uses for the hierarchy; ``describe`` answers them with how to ask for it. Not field aliases: a
+# child is the inverse of a parent, so ``{"field": "child"}`` must not read as ``parent``.
+HIERARCHY_WORDS: frozenset[str] = frozenset({
+    "parent", "epic", "epics", "sub-task", "sub-tasks", "subtask", "subtasks", "sub_task", "sub_tasks", "child",
+    "children", "sub-issue", "sub-issues", "subissue", "subissues", "sub_issue", "sub_issues",
+})
 # ``story`` is not a record type, it is an item_type.
 RECORD_TYPE_ALIASES: dict[str, str] = {"ISSUE": "TICKET"}
 LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values() if f.multi)
@@ -267,6 +289,7 @@ __all__ = [
     "EDGES_FROM_PERSON",
     "FIELDS",
     "FIELD_ALIASES",
+    "HIERARCHY_WORDS",
     "LIST_FIELDS",
     "ORGANIZATION_EDGES",
     "PERSON_EDGES",

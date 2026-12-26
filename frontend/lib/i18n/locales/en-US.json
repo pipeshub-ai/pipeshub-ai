@@ -373,7 +373,19 @@
       "credentialsNewPairPartialError": "Enter both the access key ID and the secret access key, or choose the IAM role above.",
       "credentialsKeptOnlyForSameBucket": "The stored key pair is kept only for the bucket and region it was saved with. Enter the keys again, or choose the IAM role.",
       "regionPlaceholder": "e.g. us-east-1",
-      "reloadFailed": "The saved settings could not be read after the save. Reload the page before saving again."
+      "reloadFailed": "The saved settings could not be read after the save. Reload the page before saving again.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "Use an account key",
+      "azureUseIdentity": "Use this server's managed or workload identity (no key)",
+      "azureIdentityHint": "PipesHub signs in as the identity of the server it runs on. Give that identity the Storage Blob Data Contributor role on the storage account. Saving removes a key saved before.",
+      "azureUploadNote": "Collections uploads to Azure Blob Storage need a PipesHub version that sends Azure's blob type header. Without that change they fail.",
+      "gcsUseKey": "Use a service account key",
+      "gcsUseIdentity": "Use this server's application default credentials (no key)",
+      "gcsIdentityHint": "PipesHub signs in as the service account of the server it runs on. Give it the Storage Object Admin role on the bucket, and the Service Account Token Creator role on itself so it can sign download links. Saving removes a key saved before.",
+      "gcsKeyLabel": "Service account key file (JSON)*",
+      "gcsKeyStored": "A key is stored. Choose a file only to replace it.",
+      "gcsKeyUnreadable": "That file could not be read. Choose it again.",
+      "gcsKeyEmpty": "That file is empty. Choose your service account key file."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -1246,6 +1258,8 @@
     "temporaryChatTooltip": "Start a temporary chat. It isn't saved to your history or search.",
     "temporaryChatClose": "Close temporary chat",
     "temporaryChatDeleted": "Temporary chat deleted",
+    "temporaryChatDeleteFailed": "Couldn't delete the temporary chat",
+    "temporaryChatDeleteFailedDescription": "We'll try again the next time you open the app, and after 24 hours.",
     "temporaryChatNoticeSaved": "It won't appear in your chat history or search, and it can't be shared, pinned or forked.",
     "temporaryChatNoticeDeleted": "It's deleted when you close it, and in any case after 24 hours. A refresh keeps it.",
     "temporaryChatPlaceholder": "Ask anything. This chat won't be saved",
@@ -1254,10 +1268,11 @@
     "agentSidebarLabel": "Agent",
     "agentNameLoading": "Loading…",
     "sharedAgentChat": "Shared agent chat",
-    "sharedAgentChatNotice": "People you share this chat with can read it, but they cannot open the agent unless you share the agent with them too.",
-    "sharedChatNotice": "People see an answer only if they can open every source it used.",
+    "sharedAgentChatNotice": "People you share this chat with can read it, but they cannot open the agent unless you share the agent with them too. An answer stays hidden from them if the agent read files only you can open.",
+    "sharedChatNotice": "People see an answer only if they can open everything the assistant read for it, even files the answer doesn't show. If it read files only you can open, the answer stays hidden from them.",
     "moreAgents": "More agents",
     "agentHeaderMenuAria": "Agent options",
+    "composerFilterToolsNote": "Filters don't limit your connected apps and MCP servers. Answers can still use what they return.",
     "agentMenuNewChat": "New chat",
     "agentMenuAllChats": "All chats",
     "newAgent": "New agent",
@@ -1673,6 +1688,7 @@
         "visibilityPrivateOwner": "Private to the owner",
         "toolsStatusNone": "None enabled",
         "toolsSubtitle": "Chats in this project can use only the tools you tick here.",
+        "toolUnavailable": "A tool you can't use",
         "toolKind": {
           "read": "Reads data",
           "write": "Makes changes",
@@ -2027,6 +2043,11 @@
     "mentionYourApps": "Your apps",
     "mentionCollections": "Collections",
     "sourceUnavailable": "A source you can't open",
+    "notSentChatChanged": "Your question wasn't sent, because the chat changed in the meantime. Ask it again in the chat it belongs to.",
+    "nothingOpen": {
+      "picked": "You can't open any of the sources this chat is limited to. Choose other sources, or remove these to ask in everything you can open.",
+      "question": "You can't open any of the sources this question was asked in. Choose other sources, then ask again."
+    },
     "sourceLoading": "Loading…",
     "mentionBack": "Back",
     "mentionRemove": "Remove {{name}}",
@@ -2047,6 +2068,7 @@
       "downloadFile": "Download {{name}}"
     },
     "deleteChatArtifactsNote": "Files the assistant created in this chat will be deleted too.",
+    "deleteChatSkillsNote": "Skills the assistant saved or changed in this chat may be deleted too, also for the people they're shared with.",
     "sourcesSettingUp": "Still being set up: {{sources}}. Answers may not include everything there yet.",
     "noResultsFor": "No results found for “{{query}}”",
     "matchedByName": "Matched by name",
@@ -2482,10 +2504,11 @@
         "removeUserOAuthAppsOne": "They created 1 OAuth app. It will move to you, so people who connected through it stay connected.",
         "removeUserOAuthAppsMany": "They created {{count}} OAuth apps. They will move to you, so people who connected through them stay connected.",
         "removeUserThisOrg": "this organization",
-        "removeUserErases": "Their private chats, uploaded files, workspaces, code sandboxes and engine sign-ins are erased. This can't be undone.",
-        "removeUserSharedChats": "Chats they shared with others are not erased. They move to an admin, so the people they were shared with keep them.",
-        "removeUserDeleteData": "Also delete their data",
-        "removeUserDeleteDataHint": "Knowledge bases, agents, templates, skills and projects only they could reach are deleted when the account is purged, instead of moving to you. Anything shared with others still moves to an admin.",
+        "removeUserErases": "Their connected accounts, schedules and memories are deleted now. This can't be undone. Their chats and uploaded files may be kept.",
+        "removeUserSharedChats": "Chats they shared with others are not erased.",
+        "removeUserTeams": "If they are a team's only active owner, an admin becomes its owner.",
+        "removeUserDeleteData": "Don't move their private items to an admin",
+        "removeUserDeleteDataHint": "Collections, agents, templates, skills and projects only they could reach stay with the removed account. They are deleted later only if your server is set to delete removed people's data. Anything shared with others still moves to an admin.",
         "removeButton": "Remove",
         "cancelButton": "Cancel",
         "removeSuccess": "User removed successfully",
@@ -2620,7 +2643,10 @@
         "invalidBlocksSend_other": "{{count}} invalid addresses are marked in red. Fix or remove them to send invites.",
         "warnMember": "{{email}} is already a member, so no invite will be sent to this address.",
         "warnInvited": "{{email}} has already been invited. Sending again will resend their invite.",
-        "warnMany": "Some addresses are already members or already invited. Members are skipped and pending invites are sent again."
+        "warnMany": "Some addresses are already members or already invited. Members are skipped and pending invites are sent again.",
+        "warnRemoved": "{{email}} was removed from this workspace. Inviting them brings back their old account and any data still kept for it.",
+        "warnErasing": "{{email}} is being permanently deleted and can't be invited right now. Take this address off the list, or try again later.",
+        "warnManyRemoved": "Some addresses belong to people who were removed. Invites bring back their old accounts and any data still kept for them. Members are skipped and pending invites are sent again."
       },
       "bulk": {
         "resendInvite": "Resend invite",
@@ -2644,7 +2670,7 @@
         "andMore_other": "and {{count}} more",
         "removeConfirmTitle_one": "Remove {{count}} user?",
         "removeConfirmTitle_other": "Remove {{count}} users?",
-        "removeConfirmErases": "The private chats, uploaded files, workspaces, code sandboxes and engine sign-ins of the people you picked are erased. This can't be undone.",
+        "removeConfirmErases": "Their connected accounts, schedules and memories are deleted now. This can't be undone. Their chats and uploaded files may be kept.",
         "cancelConfirmTitle_one": "Cancel {{count}} invite?",
         "cancelConfirmTitle_other": "Cancel {{count}} invites?",
         "cancelConfirmMessage": "The people you picked can no longer join with the invite they got."
@@ -3313,6 +3339,7 @@
       "loadError": "Could not load your agent sign-ins"
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "Saving removes any API key or key file saved for this model.",
       "title": "AI models",
       "subtitle": "Configure and manage AI models from different providers",
       "searchPlaceholder": "Search...",
@@ -7410,7 +7437,9 @@
         "container": "Container",
         "mountName": "Mount name",
         "baseUrl": "Base URL",
-        "accessKeyPair": "Access key pair (stored)"
+        "accessKeyPair": "Access key pair (stored)",
+        "serverIdentity": "Server identity (no key)",
+        "serviceAccountKey": "Service account key"
       },
       "switchDialog": {
         "title": "Change where files are stored?",
@@ -8236,6 +8265,9 @@
     "signUp": {
       "title": "Get started",
       "subtitle": "Welcome to Pipeshub -- let's get started!",
+      "setupTokenLabel": "Setup token*",
+      "setupTokenPlaceholder": "Paste the setup token",
+      "setupTokenHint": "Proves you run this server. The installer shows it when it finishes, and on Kubernetes it is the setup-token key of the app's Secret. If you set PIPESHUB_SETUP_TOKEN, it is that value; otherwise the app writes it to its log at every start until the first account exists (search for \"Setup token\").",
       "firstNameLabel": "First name*",
       "lastNameLabel": "Last name*",
       "orgNameLabel": "Workspace name*",
@@ -8269,6 +8301,8 @@
       "emailFailedToast": "Organisation created",
       "emailFailedDescription": "We couldn't send the verification email. Please contact support.",
       "errors": {
+        "setupTokenRequired": "Setup token is required.",
+        "setupTokenInvalid": "This setup token is not correct.",
         "firstNameRequired": "First name is required.",
         "lastNameRequired": "Last name is required.",
         "orgNameRequired": "Workspace name is required.",
@@ -8635,7 +8669,7 @@
       "about": "A memory about you",
       "here": "A memory of this conversation",
       "unknown": "One of your memories",
-      "note": "It won't be used again, or saved again from a mention, unless you keep it."
+      "note": "This deletes the memory. If it comes up in a chat again, it may be saved again."
     }
   },
   "connectCard": {
@@ -8797,6 +8831,7 @@
     },
     "team": "Team",
     "teamsNoRoles": "Teams do not have roles",
+    "teamRolesNote": "People who own or can edit the team can edit this collection too. Other team members can view it.",
     "invite": "Invite to Pipeshub",
     "searchPlaceholderTeams": "Emails, teams or names (separated by commas)",
     "searchPlaceholderUsers": "Emails or names (separated by commas)",
@@ -9754,7 +9789,7 @@
     },
     "confirmDelete": {
       "title": "Delete this memory?",
-      "message": "It is deleted now and no later run uses it."
+      "message": "It is deleted now. If it comes up in a chat again, it may be saved again."
     },
     "refusal": {
       "notFound": "This memory no longer exists.",
@@ -12395,7 +12430,9 @@
         "localNote": "Kept on this server. Nothing to set up",
         "s3Note": "A bucket in your AWS account",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "A container in your Azure account"
+        "azureBlobNote": "A container in your Azure account",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "A bucket in your Google Cloud project"
       },
       "app": {
         "question": "Which app should I read first?",

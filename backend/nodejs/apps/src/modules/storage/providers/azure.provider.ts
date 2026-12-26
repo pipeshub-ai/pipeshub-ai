@@ -4,8 +4,16 @@ import {
   BlobServiceClient,
   BlockBlobClient,
   ContainerClient,
+  SASProtocol,
   StorageSharedKeyCredential,
+  UserDelegationKey,
 } from '@azure/storage-blob';
+import {
+  AZURE_IDENTITY_AUTH,
+  AZURE_IDENTITY_ENDPOINT_MESSAGE,
+  createIdentityBlobServiceClient,
+  isAzureIdentityEndpoint,
+} from '../utils/azure-identity.util';
 import { injectable } from 'inversify';
 import {
   PAID_RESULT_CALL_DEADLINE_MS,
@@ -55,25 +63,27 @@ const VERIFIED_CONTAINER_TTL_MS = 5 * 60 * 1000;
 /** Containers (by URL) whose adapter creation this process has already logged. */
 const announcedAdapters = new Set<string>();
 
+/**
+ * The key that signs links under a managed identity, per account URL, until it expires. Asking for one is a request,
+ * and adapters are built per request.
+ */
+const delegationKeys = new Map<
+  string,
+  { expiresAt: number; key: Promise<UserDelegationKey> }
+>();
+/** How long a new delegation key outlives the link that asked for it, so later links can use it. */
+const DELEGATION_KEY_SPARE_MS = 60 * 60 * 1000;
+/** Azure's limit on a delegation key's life. */
+const DELEGATION_KEY_MAX_MS = 7 * 24 * 60 * 60 * 1000;
+/** Tolerated difference between this server's clock and Azure's. */
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
+
 /** For tests: forget which containers were seen, so the next adapter checks again. */
 export const forgetVerifiedContainers = (): void => {
   verifiedContainers.clear();
   announcedAdapters.clear();
+  delegationKeys.clear();
 };
-
-/** The only place an Azure SAS URL is signed: the expiry is set here, never by the caller. */
-function signSasUrl(
-  blobClient: BlockBlobClient,
-  lifetimeSeconds: number | undefined,
-  options: Omit<BlobGenerateSasUrlOptions, 'expiresOn'>,
-): Promise<string> {
-  return blobClient.generateSasUrl({
-    ...options,
-    expiresOn: new Date(
-      Date.now() + signedLinkLifetimeSeconds(lifetimeSeconds) * 1000,
-    ),
-  });
-}
 
 @injectable()
 class AzureBlobStorageAdapter implements StorageServiceInterface {
@@ -83,6 +93,7 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
   private containerReady!: Promise<void>;
   /** The deadline of each storage call this adapter makes on the paid-result sweep path (tests shorten it). */
   callDeadlineMs?: number;
+  private usesIdentity = false;
   private readonly logger = Logger.getInstance({
     service: 'AzureBlobStorageAdapter',
   });
@@ -95,9 +106,41 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
         containerName,
         endpointProtocol,
         endpointSuffix,
+        authMethod,
       } = credentials;
 
-      if (azureBlobConnectionString) {
+      if (authMethod !== undefined && authMethod !== AZURE_IDENTITY_AUTH) {
+        throw new StorageConfigurationError(
+          'Unknown Azure authentication method',
+        );
+      }
+
+      if (authMethod === AZURE_IDENTITY_AUTH) {
+        if (azureBlobConnectionString || accountKey) {
+          throw new StorageConfigurationError(
+            'Azure settings for a managed identity must not hold a key',
+          );
+        }
+        if (!containerName) {
+          throw new StorageConfigurationError(
+            'Missing required Azure credentials',
+            { missingFields: { containerName: true } },
+          );
+        }
+        if (
+          !isAzureIdentityEndpoint({
+            accountName,
+            endpointProtocol,
+            endpointSuffix,
+          })
+        ) {
+          throw new StorageConfigurationError(AZURE_IDENTITY_ENDPOINT_MESSAGE);
+        }
+        this.usesIdentity = true;
+        this.blobServiceClient = createIdentityBlobServiceClient(
+          `https://${accountName}.blob.${endpointSuffix ?? 'core.windows.net'}`,
+        );
+      } else if (azureBlobConnectionString) {
         if (!containerName) {
           throw new StorageConfigurationError(
             'Missing required Azure credentials',
@@ -163,6 +206,68 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
         },
       );
     }
+  }
+
+  /**
+   * A link to one blob, signed with the account key or, under a managed identity, a user delegation key.
+   * The only place an Azure link is signed: the expiry is set here, never by the caller.
+   */
+  private async sasUrl(
+    blobClient: BlockBlobClient,
+    lifetimeSeconds: number | undefined,
+    options: Omit<BlobGenerateSasUrlOptions, 'expiresOn'>,
+  ): Promise<string> {
+    const requested = new Date(
+      Date.now() + signedLinkLifetimeSeconds(lifetimeSeconds) * 1000,
+    );
+    if (!this.usesIdentity) {
+      return blobClient.generateSasUrl({ ...options, expiresOn: requested });
+    }
+    const { key, expiresOn } = await this.delegationKey(requested);
+    return blobClient.generateUserDelegationSasUrl(
+      { ...options, expiresOn, protocol: SASProtocol.Https },
+      key,
+    );
+  }
+
+  private async delegationKey(
+    requested: Date,
+  ): Promise<{ key: UserDelegationKey; expiresOn: Date }> {
+    const account = this.blobServiceClient.url;
+    const now = Date.now();
+    const startsOn = now - CLOCK_SKEW_MS;
+    // A link cannot outlive its key, so the longest ones end a few minutes early.
+    const wanted = Math.min(
+      requested.getTime(),
+      startsOn + DELEGATION_KEY_MAX_MS,
+    );
+    let held = delegationKeys.get(account);
+    if (held === undefined || held.expiresAt < wanted) {
+      const expiresAt = Math.min(
+        wanted + DELEGATION_KEY_SPARE_MS,
+        startsOn + DELEGATION_KEY_MAX_MS,
+      );
+      // Every later link waits on this one request, so it may not wait for ever: a failure or a
+      // timeout drops the entry below, and the next link asks again.
+      const deadlineMs = this.callDeadlineMs ?? PAID_RESULT_CALL_DEADLINE_MS;
+      const key = withDeadline(
+        this.blobServiceClient.getUserDelegationKey(
+          new Date(startsOn),
+          new Date(expiresAt),
+          { abortSignal: AbortSignal.timeout(deadlineMs) },
+        ),
+        deadlineMs,
+        'Azure user delegation key',
+      );
+      held = { expiresAt, key };
+      delegationKeys.set(account, held);
+      key.catch(() => {
+        if (delegationKeys.get(account)?.key === key) {
+          delegationKeys.delete(account);
+        }
+      });
+    }
+    return { key: await held.key, expiresOn: new Date(wanted) };
   }
 
   /**
@@ -465,7 +570,7 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       const filenameStar = fullName ? encodeRFC5987(fullName) : undefined;
 
       // Generate SAS token
-      const sasUrl = await signSasUrl(blobClient, expirationTimeInSeconds, {
+      const sasUrl = await this.sasUrl(blobClient, expirationTimeInSeconds, {
         // The SDK parses permissions from their string form, so a plain
         // object literal is rejected ("Invalid permission: [").
         permissions: BlobSASPermissions.from({ read: true }),
@@ -563,7 +668,7 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       await this.waitForContainer();
       const blobClient = this.containerClient.getBlockBlobClient(documentPath);
 
-      const sasUrl = await signSasUrl(blobClient, undefined, {
+      const sasUrl = await this.sasUrl(blobClient, undefined, {
         permissions: BlobSASPermissions.from({ write: true }),
       });
 
@@ -591,7 +696,7 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
     try {
       await this.waitForContainer();
       const blobClient = this.containerClient.getBlockBlobClient(storageKey);
-      const url = await signSasUrl(blobClient, options.expiresInSeconds, {
+      const url = await this.sasUrl(blobClient, options.expiresInSeconds, {
         permissions: BlobSASPermissions.from(
           options.method === 'PUT'
             ? { create: true, write: true }

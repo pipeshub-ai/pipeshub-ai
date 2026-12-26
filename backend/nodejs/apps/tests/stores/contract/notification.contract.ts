@@ -236,6 +236,32 @@ export function describeNotificationContract(fx: NotificationFixture): void {
     expect((await repo.counts({ orgId: org, userId: other })).unread).to.equal(1);
   });
 
+  it('withoutRuns: notices of runs and workflows, stored before or after, are neither listed, counted nor changed; the rest are', async () => {
+    const org = fx.newId();
+    const me = fx.newId();
+    const all = { orgId: org, userId: me };
+    const without = { ...all, withoutRuns: true };
+    const types = ['AGENT_RUN_FINISHED', 'AGENT_RUN_NOT_FINISHED', 'AGENT_SCHEDULE_RUN_ENDED', 'AGENT_SCHEDULE_FIRING_REFUSED', 'AGENT_SCHEDULE_APPROVAL_WAITING', 'AGENT_SOMETHING_NEW', 'ARTIFACT_SHARED'];
+    const runs = await repo.insertMany(types.map((type) => mk(org, me, { type })));
+    const archivedRun = await repo.insert(mk(org, me, { type: 'AGENT_RUN_FINISHED', status: 'archived' }));
+    const [share, chat, near] = await repo.insertMany([mk(org, me, { type: 'chatShared' }), mk(org, me, { type: 'chat.mention' }), mk(org, me, { type: 'agent.shared' })]);
+
+    const listed = async (scope: typeof without & { hideChatNotices?: boolean }) =>
+      (await repo.list(scope, { status: null, limit: 20 })).map((r) => r._id).sort();
+    expect(await listed(without)).to.deep.equal([share!._id, chat!._id, near!._id].sort());
+    expect(await listed({ ...without, hideChatNotices: true })).to.deep.equal([share!._id, near!._id].sort());
+    expect(await repo.list(without, { status: 'archived', limit: 20 })).to.deep.equal([]);
+    expect(await repo.counts(without)).to.deep.equal({ unread: 3, read: 0, archived: 0 });
+    for (const { _id } of runs) {
+      expect(await repo.setStatus(without, _id, 'read')).to.equal(null);
+      expect(await repo.softDelete(without, _id)).to.equal(null);
+    }
+    expect(await repo.unarchive(without, archivedRun._id)).to.equal(null);
+    expect(await repo.markAllRead(without)).to.equal(3);
+    expect(await repo.counts(all)).to.deep.equal({ unread: types.length, read: 3, archived: 1 });
+    expect(await repo.list(all, { status: null, limit: 20 })).to.have.length(types.length + 3);
+  });
+
   it('setStatus changes one row and returns it as updated; archived rows are not reachable', async () => {
     const org = fx.newId();
     const me = fx.newId();

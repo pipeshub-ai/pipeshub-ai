@@ -38,6 +38,7 @@ import pytest
 
 from app import edition_config
 from app.config.constants.arangodb import (
+    RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
     Connectors,
     OriginTypes,
@@ -48,6 +49,7 @@ from app.models.entities import (
     CommentRecord,
     DealRecord,
     FileRecord,
+    MailRecord,
     Person,
     ProjectRecord,
     PullRequestRecord,
@@ -59,7 +61,7 @@ from app.models.entities import (
 from app.models.work_state import state_category_of
 from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
 from app.modules.retrieval.record_fields import PERSON_EDGES, ROLE_EDGES
-from app.modules.retrieval.record_query import extensions
+from app.modules.retrieval.record_query import extensions, paging
 from app.modules.retrieval.record_query.engine import NO_PERSON_ID, run_record_query
 from app.modules.retrieval.record_query.evaluate import state_category
 from app.modules.retrieval.record_query.model import RecordQuery
@@ -79,6 +81,7 @@ from app.services.graph_db.common.record_query_rows import (
     WalkEdge,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils import clock
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -429,9 +432,11 @@ async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
     ):
         await aql(f"FOR e IN {edges} FILTER CONTAINS(e._from, @org) OR CONTAINS(e._to, @org) REMOVE e IN {edges}",
                   {"org": org})
+    # Every typed record collection, not a hand-kept list: a test that seeds a new record type would leave its
+    # typed documents behind.
+    typed = sorted(set(RECORD_TYPE_COLLECTION_MAPPING.values()))
     for docs in (
-        C.RECORDS.value, C.TICKETS.value, C.DEALS.value, C.PROJECTS.value, C.PULLREQUESTS.value, C.USERS.value, C.PEOPLE.value, C.ORGS.value,
-        C.COMMENTS.value, C.FILES.value,
+        C.RECORDS.value, *typed, C.USERS.value, C.PEOPLE.value, C.ORGS.value,
         C.RECORD_GROUPS.value, C.APPS.value, C.TOPICS.value,
     ):
         await aql(f"FOR d IN {docs} FILTER STARTS_WITH(d._key, @org) REMOVE d IN {docs}", {"org": org})
@@ -480,7 +485,7 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         "people": people, "organizations": orgs, "links": links,
         "extractionStatus": spec.extraction,
         # Every seeded record is written at version 1; nothing writes its source's own fields yet.
-        "version": 1, "sourceAttributes": None,
+        "version": 1, "sourceAttributes": None, "contentState": None,
         "entities": [e for e in (pushed or {}).get("entities", [])
                      if e["type"] in CLASSIFIED_ENTITY_TYPES and _entity_holds(g, name, e)],
     }
@@ -527,6 +532,9 @@ def _holds(g: Graph, name: str, pushed: Pushdown, within: list[dict[str, list[st
             return False
     for person in pushed.get("people", []):
         if not any(p["id"] in person["ids"] and p["role"] in person["edges"] for p in row["people"]):
+            return False
+    for edges in pushed.get("role_missing", []):
+        if any(p["role"] in edges for p in row["people"]):
             return False
     waiting = spec.extraction in CLASSIFICATION_UNDECIDED
     for org_ids in pushed.get("organizations", []):
@@ -723,7 +731,7 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
         assert set(row) == {"_key", "externalRecordId", "recordName", "recordType", "connectorName", "connectorId", "recordGroupId",
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "virtualRecordId", "contentRev", "mimeType", "version", "sourceAttributes",
-                            "entities"}
+                            "contentState", "entities"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
     assert by_key["u1"]["extractionStatus"] == "NOT_STARTED" and by_key["t1"]["extractionStatus"] == "COMPLETED"
     assert by_key["u1"]["indexingStatus"] == "COMPLETED" and by_key["u1"]["entities"] == []
@@ -976,6 +984,54 @@ async def test_pages_follow_the_cursor_without_repeats_when_a_record_changes(see
             break
     assert len(seen) == len(set(seen))
     assert seen == readable[:-1]
+
+
+class _Loaded:
+    """The provider on a loaded host: each row read costs ``step`` seconds of ``now``, so a page stops at its deadline."""
+
+    def __init__(self, graph: IGraphDBProvider, now: list[float], step: float) -> None:
+        self._graph, self._now, self._step = graph, now, step
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401 - every other call goes to the provider as it is
+        return getattr(self._graph, name)
+
+    async def get_record_query_rows(self, *args: Any, **kw: Any) -> Any:  # noqa: ANN401
+        self._now[0] += self._step
+        return await self._graph.get_record_query_rows(*args, **kw)
+
+
+@pytest.mark.parametrize("sort", ["newest", "oldest"])
+async def test_a_continuation_stopped_by_its_deadline_keeps_a_cursor_to_every_readable_record(
+    seeded: Graph, sort: str,
+) -> None:
+    # C19: page one ran whole; a later page stopped at its deadline and ended the list with no cursor, rows short.
+    g = seeded
+    readable = {g.rid(n) for n in _reference_names(g) if SPECS[n].readable}
+    now = [0.0]
+    seen: list[str] = []
+    with clock.use_monotonic(lambda: now[0]):
+        whole = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"limit": 50, "sort": sort}),
+                                       window=1, deadline_seconds=20)
+        assert {r["record_id"] for r in whole.rows} == readable and whole.next_cursor is None
+        first = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"limit": 2, "sort": sort}),
+                                       window=1, deadline_seconds=20)
+        assert first.approximate is False
+        seen += [r["record_id"] for r in first.rows]
+        cursor = first.next_cursor
+        for _ in range(4 * len(readable)):
+            if not cursor:
+                break
+            # Three windows of one record fit in a deadline, far fewer than the candidates.
+            page = await run_record_query(_Loaded(g.graph, now, 8.0), _context(g), RecordQuery.model_validate(
+                {"limit": 2, "sort": sort, "cursor": cursor}), window=1, deadline_seconds=20)
+            seen += [r["record_id"] for r in page.rows]
+            if page.next_cursor:
+                # A cursor names a record the access check admitted, never one it refused.
+                assert paging.decode_cursor(sort, page.next_cursor)[-1] in readable
+            else:
+                assert not getattr(page, "page_stopped", False)
+            cursor = page.next_cursor
+    assert seen == [r["record_id"] for r in whole.rows]
 
 
 def _reference_names(g: Graph) -> list[str]:
@@ -1701,6 +1757,8 @@ def _drive_record(g: Graph, name: str, kind: str) -> Record:
     if kind == "ticket":
         return TicketRecord(**base, record_type=RecordType.TICKET, status="OPEN", type="TASK",
                             state_category=state_category_of("OPEN", None))
+    if kind == "mail":
+        return MailRecord(**base, record_type=RecordType.MAIL, subject=f"{name} subject")
     return FileRecord(**base, record_type=RecordType.FILE, is_file=kind == "file")
 
 
@@ -1811,6 +1869,220 @@ async def test_inside_a_folder_ann_cannot_open_counts_nothing_on_every_backend(s
     for root in ("H", "Dhidden"):
         ids, result = await _inside(g, root)
         assert (ids, result.total, result.notes) == (set(), 0, [])
+
+
+# A page in the same drive (PAGE_TREE: name -> (carrier, relations, kind, readable)): two attachments, one of
+# them written under both containment relations, an attachment ann cannot open, and a sub-page with an
+# attachment of its own.
+PAGE_TREE: dict[str, tuple[str | None, tuple[str, ...], str, bool]] = {
+    "P": (None, (), "page", True),
+    "Pa1": ("P", ("ATTACHMENT", "PARENT_CHILD"), "file", True),
+    "Pa2": ("P", ("ATTACHMENT",), "file", True),
+    "Ph": ("P", ("ATTACHMENT",), "file", False),
+    "Pc": ("P", ("PARENT_CHILD",), "page", True),
+    "Pca": ("Pc", ("ATTACHMENT",), "file", True),
+}
+
+
+async def _seed_page_tree(g: Graph) -> None:
+    await _seed_contained(g, {n: (kind, readable) for n, (_, _, kind, readable) in PAGE_TREE.items()},
+                          [(carrier, n, rel) for n, (carrier, rels, _, _) in PAGE_TREE.items() if carrier
+                           for rel in rels])
+
+
+async def _seed_contained(g: Graph, records: dict[str, tuple[str, bool]],
+                          contains: list[tuple[str, str, str]]) -> None:
+    """The drive, then ``records`` (name -> (kind, readable)) in its group and the (carrier, record, relation)
+    edges ``contains``."""
+    await _seed_drive(g)
+    graph, group = g.graph, g.gid("inside-drive")
+    await graph.batch_upsert_records([_drive_record(g, n, kind) for n, (kind, _) in records.items()])
+    R, G = C.RECORDS.value, C.RECORD_GROUPS.value
+
+    def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
+                "createdAtTimestamp": 1, **attrs}
+
+    belongs = [(_drive_id(g, n), R, group, G) for n in records]
+    await graph.batch_create_edges(
+        [edge(p, pc, c, cc, relationshipType="PARENT_CHILD") for c, cc, p, pc in belongs], C.NODE_RELATIONS.value,
+    )
+    # This writer keys an edge on its relation too, so a record under both relations keeps two edges; Neo4j's
+    # batch_create_edges would fold them into one by their ends.
+    await graph.batch_upsert_node_relations(
+        [edge(_drive_id(g, carrier), R, _drive_id(g, n), R, relationshipType=rel) for carrier, n, rel in contains],
+    )
+    await graph.batch_create_edges([edge(c, cc, p, pc) for c, cc, p, pc in belongs], C.BELONGS_TO.value)
+    await graph.batch_create_edges([edge(c, cc, p, pc) for c, cc, p, pc in belongs], C.INHERIT_PERMISSIONS.value)
+    await graph.batch_create_edges([
+        edge(g.nid("ann"), C.USERS.value, _drive_id(g, n), R, type="USER", role="READER")
+        for n, (_, readable) in records.items() if readable
+    ], C.PERMISSION.value)
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_inside_a_page_counts_its_attachments_and_sub_pages_once_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_page_tree(g)
+    ids, result = await _inside(g, "P", depth=1)
+    # Two attachments (one under both relations, counted once) and the sub-page; ann cannot open Ph.
+    assert (ids, result.total, result.approximate) == ({"Pa1", "Pa2", "Pc"}, 3, False)
+    deep, result = await _inside(g, "P")
+    # An attachment of the sub-page is one level below it.
+    assert (deep, result.total) == ({"Pa1", "Pa2", "Pc", "Pca"}, 4)
+    assert result.notes[0].startswith("Inside P title: 4 records found, 2 levels down")
+    files, result = await _inside(g, "P", {"field": "record_type", "in": ["FILE"]})
+    assert (files, result.total) == ({"Pa1", "Pa2", "Pca"}, 3)
+
+
+async def test_the_walk_reaches_attachments_and_the_engine_drops_what_ann_cannot_open_on_every_backend(
+    seeded: Graph,
+) -> None:
+    from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
+
+    g = seeded
+    await _seed_page_tree(g)
+    pushed = Pushdown(walk={"ids": [_drive_id(g, "P")], "link_relations": [], "depth": WALK_DEPTH,
+                            "record_types": sorted(CONTENT_RECORD_TYPES)})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[_drive_app(g)], pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-inside-"
+    walked = sorted((e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk)
+    # Access aside the walk holds every contained record, the one ann cannot open too: the engine prunes it.
+    # Pa1 sits under P over both relations and is one edge.
+    assert walked == sorted([("Pa1", "P"), ("Pa2", "P"), ("Ph", "P"), ("Pc", "P"), ("Pca", "Pc")])
+
+
+async def _walk_rows(g: Graph, root: str) -> list[tuple[str, str]]:
+    """The store's own walk statement from ``root``, one level, as the (child, parent) rows it returns."""
+    from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
+    from app.services.graph_db.common.containment import containment_param
+
+    prefix = f"{g.org}-inside-"
+    params = {"org_id": g.org, "record_types": sorted(CONTENT_RECORD_TYPES), "containment": containment_param(),
+              "links": [], "limit": 100}
+    if isinstance(g.graph, Neo4jProvider):
+        rows = await g.graph.client.execute_query(Neo4jProvider._WALK_LEVEL,
+                                                  parameters={**params, "frontier": [_drive_id(g, root)]})
+        return sorted((r["id"].removeprefix(prefix), r["parent"].removeprefix(prefix)) for r in rows)
+    rows = await g.graph.execute_query(g.graph._walk_query("any"), bind_vars={
+        **params, "roots": [_drive_id(g, root)], "levels": 1, "root_children": True, "parents_per_node": 20})
+    return sorted((r["id"].removeprefix(prefix), p.removeprefix(prefix)) for r in rows for p in r["parents"])
+
+
+async def _relations_between(g: Graph, carrier: str, record: str) -> list[str]:
+    a, b = _drive_id(g, carrier), _drive_id(g, record)
+    if isinstance(g.graph, Neo4jProvider):
+        rows = await g.graph.client.execute_query(
+            "MATCH (:Record {id: $a})-[r:NODE_RELATION]->(:Record {id: $b}) RETURN r.relationshipType AS t",
+            parameters={"a": a, "b": b})
+    else:
+        rows = await g.graph.execute_query(
+            f"FOR e IN {C.NODE_RELATIONS.value} FILTER e._from == @a AND e._to == @b RETURN {{t: e.relationshipType}}",
+            bind_vars={"a": f"{C.RECORDS.value}/{a}", "b": f"{C.RECORDS.value}/{b}"})
+    return sorted(r["t"] for r in rows)
+
+
+async def test_a_record_under_both_relations_is_one_walk_row_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_page_tree(g)
+    assert await _relations_between(g, "P", "Pa1") == ["ATTACHMENT", "PARENT_CHILD"]
+    # Neo4j's level read and ArangoDB's parents read each return Pa1 once, not once per relation.
+    assert await _walk_rows(g, "P") == sorted([("Pa1", "P"), ("Pa2", "P"), ("Ph", "P"), ("Pc", "P")])
+
+
+# Every file under its carrier over both relations, and Qd under Q and under Qc: a diamond.
+DIAMOND = {"Q": "page", "Qc": "page", "Qf1": "file", "Qf2": "file", "Qd": "file"}
+DIAMOND_EDGES = [("Q", "Qc", "PARENT_CHILD"),
+                 *((carrier, f, rel) for carrier, f in (("Q", "Qf1"), ("Q", "Qf2"), ("Q", "Qd"), ("Qc", "Qd"))
+                   for rel in ("PARENT_CHILD", "ATTACHMENT"))]
+
+
+async def test_a_tree_under_both_relations_with_a_diamond_is_not_capped_on_every_backend(seeded: Graph) -> None:
+    from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
+
+    g = seeded
+    await _seed_contained(g, {n: (kind, True) for n, kind in DIAMOND.items()}, DIAMOND_EDGES)
+    assert await _relations_between(g, "Qc", "Qd") == ["ATTACHMENT", "PARENT_CHILD"]
+    # Four records below Q, so a bound of four holds them all, Qd's two parents included.
+    pushed = Pushdown(walk={"ids": [_drive_id(g, "Q")], "link_relations": [], "depth": WALK_DEPTH, "max_nodes": 4,
+                            "record_types": sorted(CONTENT_RECORD_TYPES)})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[_drive_app(g)], pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-inside-"
+    walked = sorted((e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk)
+    assert walked == sorted([("Qc", "Q"), ("Qf1", "Q"), ("Qf2", "Q"), ("Qd", "Q"), ("Qd", "Qc")])
+    assert found.walk_capped is False
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_an_attachments_parent_is_its_page_on_every_backend(seeded: Graph) -> None:
+    from app.modules.retrieval.record_query import policy
+
+    g = seeded
+    await _seed_page_tree(g)
+    admitted = AdmittedIds.for_system_job(g.org, [_drive_id(g, n) for n in ("Pa1", "Pa2", "Pca", "Pc", "P")])
+    rows = await g.graph.get_record_query_rows(g.org, admitted=admitted,
+                                               pushdown=Pushdown(facts=PushedFacts(parents=True)), timeout_seconds=30)
+    prefix = f"{g.org}-inside-"
+    parents = {r["_key"].removeprefix(prefix): [p.removeprefix(prefix) for p in r["parentIds"]] for r in rows}
+    # Pa1 sits under P over both relations: one parent entry.
+    assert parents == {"Pa1": ["P"], "Pa2": ["P"], "Pca": ["Pc"], "Pc": ["P"], "P": []}
+
+    by_parent, result = await _inside_where(g, [{"field": "parent", "in": [_drive_id(g, "P")]}])
+    assert (by_parent, result.total) == ({"Pa1", "Pa2", "Pc"}, 3)
+    in_tree = {"field": "record_type", "in": ["FILE", "WEBPAGE"]}
+    orphans, _ = await _inside_where(g, [in_tree, {"field": "parent", "missing": True}])
+    assert not orphans & {"Pa1", "Pa2", "Pc", "Pca"}
+    _, grouped = await _inside_where(g, [in_tree], query={"group_by": {"field": "parent"}, "top": 20})
+    groups = {grp.key.removeprefix(prefix): (grp.label, grp.count) for grp in grouped.groups}
+    assert groups["P"] == ("P title", 3) and groups["Pc"] == ("Pc title", 1)
+    assert all(u.label == policy.NO_READABLE_PARENT for u in grouped.unassigned)
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_a_mails_attachment_has_the_mail_for_parent_and_a_tickets_file_none_on_every_backend(
+    seeded: Graph,
+) -> None:
+    g = seeded
+    # A mail is in no record family; a ticket is work, so its file is not content inside it.
+    await _seed_contained(g, {"M": ("mail", True), "Ma": ("file", True), "T": ("ticket", True), "Tf": ("file", True)},
+                          [("M", "Ma", "ATTACHMENT"), ("T", "Tf", "ATTACHMENT")])
+    admitted = AdmittedIds.for_system_job(g.org, [_drive_id(g, n) for n in ("Ma", "Tf")])
+    rows = await g.graph.get_record_query_rows(g.org, admitted=admitted,
+                                               pushdown=Pushdown(facts=PushedFacts(parents=True)), timeout_seconds=30)
+    prefix = f"{g.org}-inside-"
+    assert {r["_key"].removeprefix(prefix): [p.removeprefix(prefix) for p in r["parentIds"]] for r in rows} == {
+        "Ma": ["M"], "Tf": []}
+    # The parent read and the walk agree: Ma is in the mail and has a parent, Tf is in neither.
+    by_parent, _ = await _inside_where(g, [{"field": "parent", "in": [_drive_id(g, "M")]}])
+    assert by_parent == {"Ma"}
+    files = {"field": "record_type", "in": ["FILE"]}
+    orphans, _ = await _inside_where(g, [files, {"field": "parent", "missing": True}])
+    assert "Ma" not in orphans and "Tf" in orphans
+
+
+async def test_cleanup_leaves_no_typed_record_document_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_contained(g, {"M": ("mail", True), "Ma": ("file", True), "T": ("ticket", True)}, [])
+    await _cleanup(g.graph, g.org)
+    if isinstance(g.graph, Neo4jProvider):
+        rows = await g.graph.client.execute_query("MATCH (n) WHERE n.id STARTS WITH $org RETURN count(n) AS n",
+                                                  parameters={"org": g.org})
+        assert rows[0]["n"] == 0
+        return
+    for docs in sorted(set(RECORD_TYPE_COLLECTION_MAPPING.values())):
+        left = await g.graph.http_client.execute_aql(
+            f"FOR d IN {docs} FILTER STARTS_WITH(d._key, @org) RETURN 1", {"org": g.org})
+        assert not left, docs
+
+
+async def _inside_where(g: Graph, where: list[dict[str, Any]], **kw: Any) -> Any:  # noqa: ANN401
+    query = RecordQuery.model_validate({"where": where, "limit": 50, **kw.pop("query", {})})
+    result = await run_record_query(g.graph, _drive_context(g), query, window=4, deadline_seconds=60)
+    return {r["record_id"].removeprefix(f"{g.org}-inside-") for r in result.rows}, result
 
 
 async def test_role_carriers_are_read_and_backfilled_only_for_the_orgs_own_apps(seeded: Graph) -> None:
@@ -2088,3 +2360,182 @@ async def test_the_edges_a_query_decides_on_are_read_whole(seeded: Graph) -> Non
     # Grouping reads its edges whole too.
     grouped = await row(Pushdown(facts=PushedFacts(person_edges=["INVOLVED_IN"], all_organizations=True)))
     assert (len(grouped["people"]), len(grouped["organizations"]), len(grouped["links"])) == (WIDE, WIDE, LINKED_PER_ROW)
+
+
+# ---------------------------------------------------------------- hierarchy of work records
+
+
+def _short(g: Graph, result: Any) -> set[str]:  # noqa: ANN401
+    return {r["record_id"].removeprefix(f"{g.org}-walk-") for r in result.rows}
+
+
+async def _ask_walk_world(g: Graph, where: list[dict[str, Any]], **kw: Any) -> Any:  # noqa: ANN401
+    query = RecordQuery.model_validate({"where": where, "limit": 50, **kw.pop("query", {})})
+    # A loaded CI host can take seconds a statement; the answer, not the speed, is what these cases check.
+    return await run_record_query(g.graph, _walk_context(g), query, window=3, deadline_seconds=60, **kw)
+
+
+def _declaring(g: Graph, record_type: str, membership: Any) -> Any:  # noqa: ANN401
+    from app.modules.retrieval.record_query.membership import (
+        ConnectorDeclaration,
+        DeclaredMembership,
+    )
+
+    tracker, _ = _walk_apps(g)
+
+    async def reader(ctx: Any, connector_ids: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {tracker: ConnectorDeclaration(tracker, {record_type: DeclaredMembership(membership)})}
+
+    return reader
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_inside_a_work_record_counts_its_open_sub_items_on_every_backend(seeded: Graph) -> None:
+    from app.modules.retrieval.record_query import policy
+
+    g = seeded
+    await _seed_walk(g)
+    direct = await _ask_walk_world(g, [{"inside": {"id": _walk_id(g, "R"), "depth": 1}}])
+    # A3 is hidden; the comment below R is not a sub-item.
+    assert (_short(g, direct), direct.total, direct.not_exact) == ({"A1", "A2"}, 2, [])
+    deep = await _ask_walk_world(g, [{"inside": {"id": _walk_id(g, "R")}}])
+    # B2 lies only below the hidden A3; M is reached through A1.
+    assert _short(g, deep) == {"A1", "A2", "B1", "M"}
+    assert any(policy.DEPTH_SENTENCE in n for n in deep.notes)
+    by_parent = await _ask_walk_world(g, [{"field": "parent", "in": [_walk_id(g, "R")]}])
+    assert (_short(g, by_parent), by_parent.total) == ({"A1", "A2"}, 2)
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_a_work_root_neither_counts_nor_walks_through_its_attached_file_on_every_backend(seeded: Graph) -> None:
+    from app.modules.retrieval.record_types import Family, types_in
+
+    g = seeded
+    await _seed_walk(g)
+    # W carries a file Wf (attached) that has a ticket Wt of its own, and has a sub-item Wc.
+    extra = {"W": NodeSpec("ticket"), "Wf": NodeSpec("file"), "Wt": NodeSpec("ticket"), "Wc": NodeSpec("ticket")}
+    await g.graph.batch_upsert_records([_walk_record(g, n, spec) for n, spec in extra.items()])
+    R = C.RECORDS.value
+
+    def edge(a: str, b: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"from_id": _walk_id(g, a), "from_collection": R, "to_id": _walk_id(g, b), "to_collection": R,
+                "createdAtTimestamp": 1, **attrs}
+
+    group = g.gid("walk-tracker")
+    await g.graph.batch_create_edges(
+        [edge("W", "Wf", relationshipType="ATTACHMENT"), edge("Wf", "Wt", relationshipType="PARENT_CHILD"),
+         edge("W", "Wc", relationshipType="PARENT_CHILD")]
+        + [{"from_id": group, "from_collection": C.RECORD_GROUPS.value, "to_id": _walk_id(g, n), "to_collection": R,
+            "createdAtTimestamp": 1, "relationshipType": "PARENT_CHILD"} for n in extra],
+        C.NODE_RELATIONS.value,
+    )
+    belongs = [{"from_id": _walk_id(g, n), "from_collection": R, "to_id": group,
+                "to_collection": C.RECORD_GROUPS.value, "createdAtTimestamp": 1} for n in extra]
+    await g.graph.batch_create_edges(belongs, C.BELONGS_TO.value)
+    await g.graph.batch_create_edges(belongs, C.INHERIT_PERMISSIONS.value)
+    await g.graph.batch_create_edges([
+        {"from_id": g.nid("ann"), "from_collection": C.USERS.value, "to_id": _walk_id(g, n), "to_collection": R,
+         "createdAtTimestamp": 1, "type": "USER", "role": "READER"} for n in extra
+    ], C.PERMISSION.value)
+
+    pushed = Pushdown(walk={"ids": [_walk_id(g, "W")], "link_relations": [], "depth": WALK_DEPTH,
+                            "record_types": sorted(types_in(Family.WORK))})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=list(_walk_apps(g)), pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-walk-"
+    assert [(e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk] == [("Wc", "W")]
+    result = await _ask_walk_world(g, [{"inside": {"id": _walk_id(g, "W")}}])
+    assert (_short(g, result), result.total) == ({"Wc"}, 1)
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_an_undeclared_leaf_is_a_labelled_zero_and_a_declared_one_exact_on_every_backend(seeded: Graph) -> None:
+    from app.modules.retrieval.record_query import policy
+    from app.modules.retrieval.record_query.membership import Membership
+    from app.modules.retrieval.record_types import MembershipKind
+
+    g = seeded
+    await _seed_walk(g)
+    leaf = [{"inside": {"id": _walk_id(g, "B1")}}]
+    undeclared = await _ask_walk_world(g, leaf)
+    assert (undeclared.total, undeclared.not_exact) == (0, [policy.UNDECLARED_ZERO])
+    declared = await _ask_walk_world(g, leaf, declarations=_declaring(g, "TICKET", Membership(MembershipKind.PARENT_CHILD)))
+    assert (declared.total, declared.not_exact) == (0, [])
+
+
+@pytest.mark.usefixtures("default_extensions")
+@pytest.mark.parametrize(("root", "direction", "members"), [("R", "out", {"J1"}), ("J1", "in", {"R"}),
+                                                            ("J1", "out", set())])
+async def test_a_declared_link_membership_follows_its_direction_on_every_backend(
+    seeded: Graph, root: str, direction: str, members: set[str],
+) -> None:
+    from app.modules.retrieval.record_query.membership import LinkDirection, Membership
+    from app.modules.retrieval.record_types import MembershipKind
+
+    g = seeded
+    await _seed_walk(g)
+    link = Membership(MembershipKind.LINK, relation="LINKED_TO", direction=LinkDirection(direction))
+    result = await _ask_walk_world(g, [{"inside": {"id": _walk_id(g, root), "depth": 1}}],
+                                   declarations=_declaring(g, "TICKET", link))
+    # Only the hop: neither root's PARENT_CHILD children nor the article that also links J1.
+    assert _short(g, result) == members
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_parent_missing_and_group_by_parent_read_only_parents_ann_can_open_on_every_backend(
+    seeded: Graph,
+) -> None:
+    from app.modules.retrieval.record_query import policy
+
+    g = seeded
+    await _seed_walk(g)
+    tickets = {"field": "record_type", "in": ["TICKET"]}
+    missing = await _ask_walk_world(g, [tickets, {"field": "parent", "missing": True}])
+    # B2's only parent is hidden, so it reads as having none; M keeps A1.
+    assert _short(g, missing) == {"R", "K0", "J1", "B2", "L1", "L2", "X"}
+    grouped = await _ask_walk_world(g, [tickets], query={"group_by": {"field": "parent"}, "top": 20})
+    prefix = f"{g.org}-walk-"
+    groups = {grp.key.removeprefix(prefix): (grp.label, grp.count) for grp in grouped.groups}
+    assert groups["R"] == ("R title", 2) and groups["A1"] == ("A1 title", 2) and "A3" not in groups
+    assert [(u.label, u.count) for u in grouped.unassigned] == [(policy.NO_READABLE_PARENT, 7)]
+    assert sum(c for _, c in groups.values()) + 7 + (grouped.other.count if grouped.other else 0) == grouped.total
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_the_zero_guard_counts_sub_items_ann_can_open_on_every_backend(seeded: Graph) -> None:
+    from app.modules.retrieval.record_query import policy
+
+    g = seeded
+    await _seed_walk(g)
+    result = await _ask_walk_world(g, [{"linked_to": {"ids": [_walk_id(g, "A1")]}}])
+    assert result.total == 0
+    assert policy.LINKED_ZERO_GUARD.format(record_id=_walk_id(g, "A1"), n="2") in result.notes
+
+
+async def test_the_row_read_carries_each_records_parents_of_its_own_family_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_walk(g)
+    names = ["M", "B2", "R", "F1", "FX", "C2"]
+    admitted = AdmittedIds.for_system_job(g.org, [_walk_id(g, n) for n in names])
+    rows = await g.graph.get_record_query_rows(g.org, admitted=admitted, pushdown=Pushdown(facts=PushedFacts(parents=True)),
+                                               timeout_seconds=30)
+    prefix = f"{g.org}-walk-"
+    parents = {r["_key"].removeprefix(prefix): sorted(p.removeprefix(prefix) for p in r["parentIds"]) for r in rows}
+    # Ids only, not yet admitted: the hidden A3 is here, and the engine drops it. A ticket's parent is never a
+    # comment or file's parent, and a record group is never a parent.
+    assert parents == {"M": ["A1", "A3"], "B2": ["A3"], "R": [], "F1": [], "FX": [], "C2": []}
+
+
+# ---------------------------------------------------------------- nobody in a role
+
+
+@pytest.mark.parametrize("role", ["assignee", "reporter"])
+async def test_the_role_prune_keeps_exactly_the_records_nobody_of_the_org_holds_it_on(seeded: Graph, role: str) -> None:
+    pushed = Pushdown(role_missing=[list(ROLE_EDGES[role])])
+    expected = [r["_key"] for r in _reference(seeded, pushed)]
+    keys, capped = await _scan(seeded, pushed)
+    assert [k.id for k in keys] == expected and capped is False
+    # t5's assignee is another org's member: to this org nobody holds it.
+    assert (seeded.rid("t5") in expected) is (role == "assignee")
+    assert seeded.rid("t1") not in expected

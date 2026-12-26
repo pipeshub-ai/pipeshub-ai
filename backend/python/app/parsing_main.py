@@ -32,7 +32,7 @@ from app.modules.parsers.blocks.blocks_parser import BlocksParser
 from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
 from app.modules.parsers.csv.csv_parser import CSVParser
 from app.modules.parsers.docx.docparser import DocParser
-from app.modules.parsers.email.msg_parser import MsgParser
+from app.modules.parsers.email.msg_parser import EmlParser, MsgParser
 from app.modules.parsers.epub.epub_parser import EPUBParser
 from app.modules.parsers.excel.excel_parser import ExcelParser
 from app.modules.parsers.excel.xls_parser import XLSParser
@@ -66,6 +66,7 @@ from app.modules.parsers.pdf.pdf_rasterizer import (
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
+from app.modules.parsers.pdf.table_hybrid_flow import shutdown_shadow
 from app.modules.parsers.pptx.ppt_parser import PPTParser
 from app.modules.parsers.sql.sql_table_parser import SQLTableParser
 from app.modules.parsers.sql.sql_view_parser import SQLViewParser
@@ -277,11 +278,13 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
     registry.register("html", ParserProvider.DOCLING, docling_html_parser)
 
     # ----------------------------------------------------------------
-    # Outlook mail; logs and configuration files (plain text, never Markdown)
+    # Mail files; logs and configuration files (plain text, never Markdown)
     # ----------------------------------------------------------------
     msg_parser = MsgParser(SelectolaxHtmlParser(allow_remote_fetch=False))
     registry.register("msg", ParserProvider.DEFAULT, msg_parser)
     registry.register("msg", ParserProvider.DOCLING, MsgParser(DoclingHtmlParser(allow_remote_fetch=False)))
+    registry.register("eml", ParserProvider.DEFAULT, EmlParser(SelectolaxHtmlParser(allow_remote_fetch=False)))
+    registry.register("eml", ParserProvider.DOCLING, EmlParser(DoclingHtmlParser(allow_remote_fetch=False)))
     plain_text_parser = PlainTextParser()
     registry.register("log", ParserProvider.DEFAULT, plain_text_parser)
     registry.register("cfg", ParserProvider.DEFAULT, plain_text_parser)
@@ -412,6 +415,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Cleared first, or the next submit in this process starts a new pool.
     set_parse_pool_governor(None)
     shutdown_parse_pool()
+    await shutdown_shadow()
     shutdown_docling_pool()
     governor.stop()
     governor_task.cancel()

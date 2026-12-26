@@ -101,6 +101,99 @@ def degraded_answer(last_text: str) -> str | None:
     return text if len(text) >= MIN_DEGRADED_OUTPUT_CHARS else None
 
 
+# The last rounds of the durable loop, in which it says how many are left and keeps a requested file from being lost.
+_WRAP_MIN_ROUNDS, _WRAP_MAX_ROUNDS = 2, 3
+_WRAP_SHARE = 5
+
+
+def wrap_window(max_turns: int) -> int:
+    """How many of the last rounds of ``max_turns`` are the wrap-up window: a fifth of them, two or three, and never
+    the run's first round."""
+    return min(max(_WRAP_MIN_ROUNDS, min(_WRAP_MAX_ROUNDS, max_turns // _WRAP_SHARE)), max_turns - 1)
+
+
+def _rounds_clause(left: int | None, limit: CutShort) -> str:
+    if left is None:
+        return "this reply is close to its working-time limit."
+    rounds = "tool round" if left == 1 else "tool rounds"
+    if limit == "turns":
+        return f"{left} {rounds} left, counting this one."
+    return f"about {left} {rounds} left, counting this one, before this reply reaches its spending limit."
+
+
+# A file of blanks helps nobody: what could not be found is said, never filled with placeholders.
+_SAY_WHAT_IS_MISSING = (
+    "Say in the file, if its format allows, and in your reply what is missing. If you found nothing for it, do not "
+    "save an empty file: say so."
+)
+
+
+def wrap_up_note(left: int | None, limit: CutShort, *, can_save: bool) -> str:
+    """A round inside the wrap-up window: how many are left (``None``: only the time is short), and what to do with
+    them. It never tells the model to stop while it has a round left."""
+    if not can_save:
+        do = "Use what is left for what you still need."
+    elif left == 1:
+        do = (
+            "You can still call tools in this round. If a file was asked for and you have something for it, make sure "
+            f"it is saved in this round. {_SAY_WHAT_IS_MISSING}"
+        )
+    else:
+        do = (
+            "If a file was asked for, save what you have found for it now and update it later if you learn more; "
+            "then carry on with what you still need."
+        )
+    return f"[loop: {_rounds_clause(left, limit)} {do}]"
+
+
+_ONLY_SAVING = (
+    "Only calls that save a file are run now; any other call is refused. A .docx, .xlsx, .pptx, .pdf or image file cannot be saved as text: write "
+    "it by running code."
+)
+_NO_CALL_ENDS = "A reply without a tool call is your final answer."
+
+
+def _stopped(reason: CutShort) -> str:
+    return (
+        f" In your reply, in the user's language, say plainly that it stopped early because {_STOPPED_BECAUSE[reason]}, "
+        f"name briefly what you did not get to, and say {_HOW_TO_CONTINUE[reason]}."
+    )
+
+
+def save_round_note(reason: CutShort) -> str:
+    """The closing step of a run cut by ``reason``'s limit."""
+    return (
+        f"[loop: You have reached {_LIMIT_REACHED[reason]}. This step is for saving. {_ONLY_SAVING} If a "
+        "file was asked for, save it now, or save it again if you have learned something since you saved it; check "
+        "its values against what you have read. If no file was asked for, just answer. "
+        f"{_NO_CALL_ENDS}{_stopped(reason)} {DELIVER_ANYWAY} {_SAY_WHAT_IS_MISSING}]"
+    )
+
+
+def failed_save_note() -> str:
+    """The closing step of a run that was ending by itself after its latest attempt to save failed."""
+    return (
+        "[loop: Your last attempt to save a file failed and nothing has been saved since. You have one more step for "
+        f"saving. {_ONLY_SAVING} If a file was asked for, save it now, fixing what went wrong, instead of pasting it "
+        f"into your reply. {_SAY_WHAT_IS_MISSING} If no file was asked for, just answer. {_NO_CALL_ENDS}]"
+    )
+
+
+def second_save_note(reason: CutShort | None) -> str:
+    """The second and last closing step: the run called a tool in the first, and may still have something to save."""
+    return (
+        f"[loop: This is the last step for saving. {_ONLY_SAVING} Save what is still missing or wrong: a file that was "
+        "asked for and is not saved yet, an attempt that failed (fix it, or make it shorter if it was cut off), or a "
+        "value you have learned since. Do not save a complete file again. Otherwise give your answer now. "
+        f"{_SAY_WHAT_IS_MISSING} {_NO_CALL_ENDS}{_stopped(reason) if reason else ''}]"
+    )
+
+
+def stale_footer(stale_rounds: int) -> str:
+    """The durable loop's footer on each tool result: no step count, which the wrap-up note gives when it matters."""
+    return f"\n\n[loop: stale_rounds={stale_rounds}]"
+
+
 def next_stale_rounds(
     previous: int, results: Iterable[tuple[bool, Any]]
 ) -> int:
@@ -126,5 +219,11 @@ __all__ = [
     "MIN_DEGRADED_OUTPUT_CHARS",
     "degraded_answer",
     "next_stale_rounds",
+    "save_round_note",
+    "second_save_note",
+    "failed_save_note",
+    "stale_footer",
     "step_footer",
+    "wrap_up_note",
+    "wrap_window",
 ]

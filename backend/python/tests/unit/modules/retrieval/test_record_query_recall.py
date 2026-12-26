@@ -101,6 +101,13 @@ def test_the_terms_are_names_values_and_mention_text_never_ids_or_filters() -> N
     }
 
 
+def test_a_content_state_is_a_filter_never_a_search_word() -> None:
+    query = RecordQuery.model_validate({"where": [
+        {"field": "content_state", "in": ["archived"]}, {"mentions": {"name": "roadmap"}},
+    ]})
+    assert recall.recall_terms(query, {}) == ["roadmap"]
+
+
 def test_a_query_search_has_nothing_to_look_for_is_skipped() -> None:
     query = RecordQuery.model_validate({"where": [{"field": "source", "in": ["JIRA"]}]})
     assert recall.recall_terms(query, {}) == []
@@ -175,6 +182,28 @@ async def test_no_terms_is_reported_as_skipped() -> None:
     query = RecordQuery.model_validate({"where": []})
     check = await recall.finish_recall(_Graph([]), CONTEXT, _result(query, set()), None)
     assert check.skipped == "no_terms" and not check.ran
+
+
+async def test_names_added_first_are_searched_for_and_none_added_is_nothing_to_search_for() -> None:
+    seen: list[str] = []
+
+    async def search(text: str, time_range: Any) -> list[str]:  # noqa: ANN401
+        seen.append(text)
+        return []
+
+    query = RecordQuery.model_validate({"where": [{"entity": {"type": "topic", "id": "t1"}}]})
+
+    async def run(found: dict[str, str]) -> recall.RecallCheck:
+        names: dict[str, str] = {}
+
+        async def add_names() -> None:
+            names.update(found)
+
+        task = recall.start_search(query, names, search, add_names=add_names)
+        return await recall.finish_recall(_Graph([]), CONTEXT, _result(query, set()), task)
+
+    assert (await run({"t1": "Harbor Plan"})).ran and seen == ["Harbor Plan"]
+    assert (await run({})).skipped == "no_terms" and seen == ["Harbor Plan"]
 
 
 async def test_the_search_runs_beside_the_engine_with_the_query_terms_and_window() -> None:
@@ -395,3 +424,17 @@ async def test_a_synced_ticket_with_no_due_date_is_no_possible_match_for_past_du
                                    [r["_key"] for r in rows])
     assert [r["_key"] for r in check.possible] == ["not_synced"]
     assert check.dropped == 3
+
+
+@pytest.mark.parametrize(("missing", "possible"), [(True, ["unreadable_parent", "top"]), (False, ["readable_parent"])])
+async def test_a_parent_condition_reads_only_a_parent_the_user_can_open(
+    readable: set[str], missing: bool, possible: list[str],
+) -> None:
+    rows = [{**_row("readable_parent"), "parentIds": ["epic"]}, {**_row("unreadable_parent"), "parentIds": ["hidden"]},
+            {**_row("top"), "parentIds": []}]
+    readable.update({"epic", *(r["_key"] for r in rows)})
+    query = _query([{"field": "parent", "missing": missing}])
+    check = await recall.reconcile(_Graph(rows), CONTEXT, _result(query, set()), [r["_key"] for r in rows])
+    assert sorted(r["_key"] for r in check.possible) == sorted(possible)
+    # A parent the access check refused never reaches the answer.
+    assert not any("hidden" in str(r.get("parent")) or "parentIds" in r for r in check.possible)

@@ -165,6 +165,7 @@ const compare = (candidate: unknown, bound: unknown, test: (order: number) => bo
 /** The `$type` names a query can state (often to match a partial index), for the values the store holds. */
 const BSON_TYPES: Record<string, (value: unknown) => boolean> = {
   object: isPlainObject,
+  null: (value) => value === null,
   string: (value) => typeof value === 'string',
   date: (value) => value instanceof Date,
   objectId: isObjectId,
@@ -465,6 +466,20 @@ interface UpdateResult {
   matchedCount: number
   modifiedCount: number
 }
+
+/**
+ * Stored metadata in the two forms a repository meets: a real `lean()` row and an aggregate give an object, a
+ * document's `toObject()` a Map. This store's lean rows are `toObject()`, so a test that needs the object asks for it.
+ */
+export const METADATA_FORMS = ['object', 'map'] as const
+export const holdMetadataAs = (doc: SessionDoc, form: (typeof METADATA_FORMS)[number]): void => {
+  if (form === 'map') return
+  const read = doc.toObject.bind(doc) as (options?: object) => Doc
+  Object.assign(doc, { toObject: (options?: object) => read({ ...options, flattenMaps: true }) })
+}
+/** The answer as text, with what a Map holds written out: JSON alone writes `{}` and would hide it. */
+export const textOf = (body: unknown): string =>
+  JSON.stringify(body, (_key, value: unknown) => (value instanceof Map ? Object.fromEntries(value) : value))
 
 export const plain = (doc: { toObject(): unknown }): Doc => doc.toObject() as Doc
 
@@ -1280,6 +1295,12 @@ export const settle = async (rounds = 5): Promise<void> => {
   for (let i = 0; i < rounds; i += 1) {
     await new Promise((resolve) => setImmediate(resolve))
   }
+}
+
+/** Waits until the AI service got its `count`th streaming request: a turn first checks the history it sends. */
+export const streamCalled = async (ai: FakeAIBackend, count: number): Promise<void> => {
+  for (let i = 0; i < 1000 && ai.streamCalls.length < count; i += 1) await new Promise((resolve) => setImmediate(resolve))
+  await settle()
 }
 
 export const oid = (): Types.ObjectId => new mongoose.Types.ObjectId()

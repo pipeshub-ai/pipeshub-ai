@@ -8,7 +8,7 @@ import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
 import type { McpMyServerEntry } from '@/app/(main)/workspace/mcp-servers/types';
 import { useFeatureFlagsStore, selectActionsEnabled, selectMcpEnabled } from '@/lib/store/feature-flags-store';
 import { useChatStore, type ProjectChatScope } from '@/chat/store';
-import type { ProjectDetail } from '@/chat/project-types';
+import { HIDDEN_NODE_TYPE, type ProjectDetail } from '@/chat/project-types';
 import { checkedSince } from '@/chat/project-api';
 import { useNodePlaces } from '@/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import {
@@ -29,13 +29,13 @@ const EMPTY_CATALOG: ToolCatalog = { toolGroups: [], mcpGroups: [] };
 type ToolCatalogKey = readonly [typeof SWR_NS.myToolCatalog, { mcpEnabled: boolean; actionsEnabled: boolean }];
 
 /** The caller's authenticated toolsets + MCP servers. Not cached here: read it through `useToolCatalog`. */
-export async function fetchToolCatalog(mcpEnabled: boolean, actionsEnabled: boolean): Promise<ToolCatalog> {
+export async function fetchToolCatalog(mcpEnabled: boolean, actionsEnabled: boolean, quiet = false): Promise<ToolCatalog> {
   // With Actions (or MCP) off its API answers 403, which would lose the other half too.
   const [toolsetsRes, mcpRes] = await Promise.all([
     actionsEnabled
-      ? ToolsetsApi.getAllMyToolsets({ limitPerPage: MAX_TOOLSETS_LIST_LIMIT, authStatus: 'authenticated' })
+      ? ToolsetsApi.getAllMyToolsets({ limitPerPage: MAX_TOOLSETS_LIST_LIMIT, authStatus: 'authenticated', quiet })
       : Promise.resolve({ toolsets: [] as BuilderSidebarToolset[] }),
-    mcpEnabled ? McpServersApi.getMyMcpServers(true) : Promise.resolve({ instances: [] as McpMyServerEntry[] }),
+    mcpEnabled ? McpServersApi.getMyMcpServers(true, { quiet }) : Promise.resolve({ instances: [] as McpMyServerEntry[] }),
   ]);
   const authenticatedMcp = (mcpRes.instances || []).filter((e) => e.isAuthenticated);
   return {
@@ -47,13 +47,14 @@ export async function fetchToolCatalog(mcpEnabled: boolean, actionsEnabled: bool
 /**
  * The tool catalog shared by the project settings picker and the project composer: one request
  * for both, reused for five minutes, so opening a project and then its chat is one round trip.
+ * `quiet`: for a line that is only left out when the request fails, so the failure raises no toast.
  */
-export function useToolCatalog(mcpEnabled: boolean, enabled = true): SWRResponse<ToolCatalog> {
+export function useToolCatalog(mcpEnabled: boolean, enabled = true, quiet = false): SWRResponse<ToolCatalog> {
   const actionsEnabled = useFeatureFlagsStore(selectActionsEnabled);
   const key: ToolCatalogKey | null = enabled ? [SWR_NS.myToolCatalog, { mcpEnabled, actionsEnabled }] : null;
   return useSWR(
     key,
-    ([, params]: ToolCatalogKey) => fetchToolCatalog(params.mcpEnabled, params.actionsEnabled),
+    ([, params]: ToolCatalogKey) => fetchToolCatalog(params.mcpEnabled, params.actionsEnabled, quiet),
     SWR_POLICY.list5m,
   );
 }
@@ -67,10 +68,10 @@ const BELOW_APPS = { recordGroups: 'recordGroup', records: 'folder' } as const;
 export function unnamedProjectSources(project: ProjectDetail | null): Array<{ id: string; nodeType: string }> {
   if (!project) return [];
   const scope = project.knowledgeScope;
-  // One the server says the person can't open is not looked up: it is shown as such at once.
+  // A stand-in for one the person can't open is not looked up: its id names nothing.
   const named = (key: 'apps' | 'kb' | 'recordGroups' | 'records', id: string) => {
     const node = project.appliedFilters?.[key]?.find((n) => n.id === id);
-    return Boolean(node?.name || node?.unavailable);
+    return Boolean(node?.name || node?.unavailable || node?.nodeType === HIDDEN_NODE_TYPE);
   };
   return [
     ...(['apps', 'kb'] as const).flatMap((key) => (scope?.[key] ?? []).filter((id) => !named(key, id)).map((id) => ({ id, nodeType: 'app' }))),

@@ -577,6 +577,7 @@ class EventProcessor:
                 org_id=org_id,
                 provider=provider,
                 file_path=file_path,
+                record_id=record_id,
                 # Only a plain-tables parse names the flag, so every other request stays exactly as it was.
                 **({"skip_table_enrichment": True} if skip_table_enrichment else {}),
             )
@@ -3918,6 +3919,9 @@ class EventProcessor:
                         if service_extension in file_types.CODE_LANGUAGE_BY_EXTENSION:
                             # No grammar: the extension alone would also decide another connector's file.
                             service_extension = file_types.LINE_SPAN_SERVICE_EXTENSION
+                if route is Route.EML:
+                    # The service would read a repository's .eml, stored as text/plain, as text: encoded attachments and all.
+                    service_mime_type = MimeTypes.EML.value
 
                 async for event in self._orchestrate_via_services(
                     record_id=record_id,
@@ -4375,7 +4379,7 @@ class EventProcessor:
                         file_content = content_bytes = None
                     yield event
 
-            elif route is Route.MSG:
+            elif route in (Route.MSG, Route.EML):
                 async for event in self.processor.process_msg_document(
                     recordName=record_name,
                     recordId=record_id,
@@ -4386,6 +4390,7 @@ class EventProcessor:
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
+                    extension=route.value,
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None

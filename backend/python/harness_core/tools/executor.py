@@ -342,7 +342,11 @@ class ToolExecutor:
                 tool_call_id=call.id, name=call.name, content=malformed, is_error=True, error_code="invalid_call"
             )
         resolved_name = self.resolve_tool_name(call.name)
-        tool = self._registry.resolve_by_name(resolved_name) if self._registry.has(resolved_name) else None
+        try:
+            # Not gated on `has`: it is False for a retired tool, which still runs by its exact name.
+            tool = self._registry.resolve_by_name(resolved_name)
+        except ToolNotFoundError:
+            tool = None
         ids = tool.log_ids if tool is not None else {}
         ended = _Ended()
         observer = bindings.current().tool_call_observer

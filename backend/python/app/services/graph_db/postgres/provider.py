@@ -61,18 +61,19 @@ __all__ = ["NotImplementedInPostgres", "PostgresGraphProvider", "unimplemented"]
 _MIXINS = (CodeGraphMixin, RecordsMixin, LinkKeysMixin, PropertySweepMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, PeopleMixin, OrganizationsMixin, IdentityMixin, PermissionsMixin, KbMixin, KbListingsMixin, KhBrowseMixin, KhListingMixin, SyncStateMixin, EntityMixin, EntityReadsMixin, EntityAccessMixin, TaxonomyMixin, LegacyMigrationMixin, ExplorerMixin, RecordFilterMixin, RecordIndexFeedMixin, ConnectorDeclarationsMixin, GraphImportMixin, CoreMixin)
 for _m in _MIXINS:
     instrument_org_methods(_m)  # the interface does it for methods a subclass defines itself, not for inherited ones
-    instrument_writers(_m)  # the kg registry's guard names the provider method that writes the graph
     stamp_generic_record_group_writes(_m)  # a generic write that sets a record's recordGroupId stamps the group's repoKey
+    instrument_writers(_m)  # the kg registry's guard names the provider method that writes the graph: outside the stamp, whose own write is that method's too
 
 
 class PostgresGraphProvider(*_MIXINS, PgBase, IGraphDBProvider):
     captures_writes = False      # the copy's target, never its source
+    stage_states_by_org = True      # org_id is part of every row's key
     transaction_sees_later_commits = True      # write transactions are read committed
     ENTITY_INDEX_PAGE_ORDER = "c"      # records page in byte order (the vetted connector page), not the database's default collation
     record_rows_max = 10_000      # its listing reads more per readable document than the other stores (record rows' "too broad" bound)
     kh_grants_per_connector = True      # a global listing's page reads its grants itself (from kg when it holds them current: ``kh_pages_read_grants``)
     kh_skip_rows = 1000      # a connector page's cost is its fixed part (state, access classes) more than its rows: read the rows before a numbered page in few reads
-    kh_collection_dated_by_ingest = False      # the listing dates every row by kg.records created_ms / updated_ms (``listing_ts``): its own date first
+    kh_dates_non_numbers_as_zero = False      # the listing dates every row by kg.records created_ms / updated_ms (``listing_ts``): its own date first; no non-number is stored
 
     def serves(self, method: str) -> bool:
         """See :meth:`IGraphDBProvider.serves`: every method but the ones still stubbed or refused."""

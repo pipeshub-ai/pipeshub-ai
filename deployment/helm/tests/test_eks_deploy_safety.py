@@ -10,6 +10,7 @@ EKS_SCRIPTS_ROOT runs the same cases against another checkout.
 import base64
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -105,6 +106,8 @@ def aws():
                 api_error("ResourceNotFoundException", op, "Secrets Manager can't find the specified secret.")
         if op == "get-secret-value":
             finish(secrets[name])
+        if op == "describe-secret":
+            finish("2027-01-23T10:00:00+00:00" if name in state.get("scheduled", []) else "None")
         if op == "create-secret":
             if name in secrets:
                 api_error("ResourceExistsException", "CreateSecret", "already exists")
@@ -117,7 +120,12 @@ def aws():
                 api_error("ParamValidation", op, "valid min length: 1")
             secrets[name] = value
         if op == "delete-secret":
-            del secrets[name]
+            if "--force-delete-without-recovery" in args:
+                del secrets[name]
+            elif name in state.get("scheduled", []):
+                api_error("InvalidRequestException", "DeleteSecret", "the secret is scheduled for deletion.")
+            else:
+                state.setdefault("scheduled", []).append(name)
         finish()
     if service == "route53":
         if op == "list-hosted-zones-by-name":
@@ -729,11 +737,66 @@ class OwnClusterDestroy(EksCase):
         self.assertIn("NOT checked", self.output)
         self.assertNotIn("checked: it matches", self.output)
 
-    def test_purge_says_the_key_is_gone_for_good(self):
+    def test_purge_leaves_the_key_restorable_and_can_be_repeated(self):
+        self.installed(KEY_A)
+        self.state["secrets"][SAVED] = KEY_A
+        self.assert_ok(self.destroy("--purge"))
+        self.assertEqual(self.state["secrets"], {SAVED: KEY_A})
+        self.assertEqual(self.state["scheduled"], [SAVED])
+        self.assertIn("restore-secret --region us-east-1 --secret-id " + SAVED, self.output)
+        self.assert_ok(self.destroy("--purge"))
+        self.assertIn("already scheduled for deletion", self.output)
+        self.assertIn("does not extend", self.output)
+
+    def test_purge_says_until_when_the_key_can_be_restored(self):
+        self.installed(KEY_A)
+        self.state["secrets"][SAVED] = KEY_A
+        result = self.destroy("--purge", yes=False, stdin="n\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("for 30 days", self.output)
+
+    def test_purge_promises_no_time_for_a_key_already_scheduled(self):
+        # Its window may be shorter than 30 days, and may be nearly over.
+        self.installed(KEY_A)
+        self.assert_ok(self.destroy("--discard-unsaved-key"))
+        self.state["secrets"][SAVED] = KEY_A
+        self.state["scheduled"] = [SAVED]
+        result = self.destroy("--purge", yes=False, stdin="n\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("30 days", self.output)
+        self.assertIn("already scheduled for deletion, and this purge does not extend that", self.output)
+        self.assertIn("restore-secret --region us-east-1 --secret-id " + SAVED, self.output)
+
+    def test_purge_says_that_no_copy_of_the_key_is_saved(self):
         self.installed(KEY_A)
         result = self.destroy("--purge", yes=False, stdin="n\n")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("deleted for good", self.output)
+        self.assertNotIn("can restore", self.output)
+        self.assertIn("NO copy is saved in Secrets Manager", self.output)
+        self.assert_ok(self.destroy("--purge"))
+        self.assertNotIn("failed (exit", self.output)
+
+    def test_purge_says_that_the_saved_copy_was_not_compared(self):
+        self.installed(KEY_A)
+        self.state["secrets"][SAVED] = KEY_B
+        self.destroy("--purge", yes=False, stdin="n\n")
+        self.assertIn("not compared with the cluster's", self.output)
+
+    def test_purge_does_not_call_an_unreadable_saved_key_missing(self):
+        self.installed(KEY_A)
+        self.state["secrets"][SAVED] = KEY_A
+        self.state["secrets_error"] = True
+        self.assert_ok(self.destroy("--purge"))
+        self.assertNotIn("failed (exit", self.output)
+        self.assertIn("could not look up " + SAVED, self.output)
+
+    def test_purge_promises_no_time_when_the_saved_key_cannot_be_looked_up(self):
+        self.installed(KEY_A)
+        self.assert_ok(self.destroy("--discard-unsaved-key"))
+        self.state["secrets"][SAVED] = KEY_A
+        self.state["secrets_error"] = True
+        self.assertNotEqual(self.destroy("--purge", yes=False, stdin="n\n").returncode, 0)
+        self.assertIn("if its deletion was not scheduled before", self.output)
 
     def test_throttled_describe_cluster_is_not_a_missing_cluster(self):
         self.installed(KEY_A)
@@ -753,7 +816,8 @@ class OwnClusterDestroy(EksCase):
         copies = [SAVED + "-replaced-20260101000000", SAVED + "-other-team-secrets"]
         self.state["secrets"] = {SAVED: KEY_A, copies[0]: KEY_B, copies[1]: KEY_B}
         self.assert_ok(self.destroy("--purge"))
-        self.assertEqual(sorted(self.state["secrets"]), sorted(copies))
+        self.assertEqual(self.state["scheduled"], [SAVED])
+        self.assertEqual(sorted(self.state["secrets"]), sorted([SAVED, *copies]))
         for copy in copies:
             self.assertIn("delete-secret --region us-east-1 --secret-id " + copy, self.output)
 
@@ -1021,6 +1085,22 @@ class Bucket(EksCase):
     def test_the_help_says_which_named_bucket_is_still_configured(self):
         out = subprocess.run(["bash", str(DEPLOY), "--help"], capture_output=True, text=True, timeout=60).stdout
         self.assertRegex(" ".join(out.split()), "--configure-bucket .*Not needed for a bucket this script created")
+
+    def test_the_recovery_window_is_not_promised_for_a_key_already_scheduled(self):
+        out = subprocess.run(["bash", str(DEPLOY), "--help"], capture_output=True, text=True, timeout=60).stdout
+        guide = (ROOT / "docs/deployment/aws-eks.md").read_text()
+        for source, text, at_least in (("--help", out, 1), ("the guide", guide, 3)):
+            promises = [
+                sentence
+                for sentence in re.split(r"(?<=[.;:]) ", " ".join(text.split()))
+                if "30 days" in sentence and re.search(r"restor|recover", sentence)
+            ]
+            self.assertGreaterEqual(len(promises), at_least, (source, promises))
+            for sentence in promises:
+                with self.subTest(source=source, sentence=sentence):
+                    self.assertRegex(sentence, "for 30 days when `?--purge`? schedules its deletion, and a deletion that was already scheduled keeps its date")
+        self.assertNotIn("deletes the key for good", guide)
+        self.assertIn("secretsmanager:RestoreSecret", guide)
 
     def test_flag_keeps_what_the_owner_set_after_the_plan(self):
         self.state["buckets"]["team-files"] = {"sse": "AES256"}

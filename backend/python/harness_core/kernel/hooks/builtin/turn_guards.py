@@ -124,13 +124,14 @@ def install_turn_guards(
     *,
     budget: object | None = None,
     cancellation_token: object | None = None,
+    deadline_warning: bool = True,
 ) -> None:
     """Idempotently register the budget/cancellation/deadline-warning/
     truncation-recovery guards onto `kernel` — every deterministic per-turn
     concern that used to be an inline `if` check in the turn loop, and that
     every agent needs regardless of role. See this module's docstring for
     why `supervisor_confidence_gate`/`stall_detection` are opt-in instead of
-    being installed here.
+    being installed here. ``deadline_warning=False``: the durable loop, whose kernel words its own wrap-up.
     """
     if getattr(kernel, _INSTALLED_MARKER, False):
         return
@@ -140,7 +141,8 @@ def install_turn_guards(
         kernel.on(HookEvent.PRE_TURN).use(require_budget(budget))  # pyright: ignore[reportArgumentType]
     if cancellation_token is not None:
         kernel.on(HookEvent.PRE_TURN).use(check_not_cancelled(cancellation_token))
-    kernel.on(HookEvent.PRE_MODEL).use(warn_before_deadline())
+    if deadline_warning:
+        kernel.on(HookEvent.PRE_MODEL).use(warn_before_deadline())
 
     from harness_core.kernel.hooks.builtin.truncation_recovery import (
         default_truncation_recovery,

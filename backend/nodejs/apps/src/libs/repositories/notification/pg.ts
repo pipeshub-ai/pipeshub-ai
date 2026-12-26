@@ -16,6 +16,7 @@ import {
   Params,
 } from '../pg-util';
 import type { KernelTx } from '../pg-util';
+import { RUN_NOTICE_TYPES } from './types';
 import type {
   InsertNewResult,
   NewNotification,
@@ -104,9 +105,13 @@ function toRow(r: Row): NotificationRow {
  */
 const LIVE = `n.org_id = $1 AND n.assigned_to = $2 AND NOT n.is_deleted AND n.created_at >= $3
   AND (n.visible_at IS NULL OR n.visible_at <= $4::timestamptz)`;
-/** `LIVE`, without chat notices where the scope hides them. */
+/** `LIVE`, without the chat notices or the notices of runs and workflows where the scope leaves them out. */
 const liveFor = (scope: NotificationScope): string =>
-  scope.hideChatNotices ? `${LIVE} AND n.type NOT LIKE 'chat.%'` : LIVE;
+  [
+    LIVE,
+    ...(scope.hideChatNotices ? [`n.type NOT LIKE 'chat.%'`] : []),
+    ...(scope.withoutRuns ? [`n.type !~ '${RUN_NOTICE_TYPES}'`] : []),
+  ].join(' AND ');
 
 export class PgNotificationRepository
   implements NotificationRepository, Importable

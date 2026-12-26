@@ -39,8 +39,8 @@ _QUALIFIERS = "\"about\", \"at most\" and AND/OR conditions stay as written"
 _PREMISE = "Correct the question's premise only where that changes the answer"
 _DEFINING_RECORD = "the record that defines it for the exact scope asked about"
 _CONFLICT_ORDER = (
-    "When sources disagree, prefer in order: a record saying it updates, corrects or replaces "
-    "the other"
+    "When sources disagree, still give each value with its citation; to say which one applies, "
+    "prefer in order: a record saying it updates, corrects or replaces the other"
 )
 _SECOND_VALUE = "Present a second value for what was asked only when"
 _REPORT_ONLY = "said, report each version with its source."
@@ -120,6 +120,18 @@ class TestComposition:
         assert text.index(_CONFLICT_ORDER) < text.index(_SECOND_VALUE)
 
 
+class TestConflictOrderKeepsEveryValue:
+    """The composition rules choose which value applies; they never drop the
+    others, and they leave a conflict open when nothing in the sources settles it."""
+
+    def test_ranks_without_dropping_a_value(self) -> None:
+        text = _text(composition=True)
+        conflict = text[text.index(_CONFLICT_ORDER):]
+        assert "Name each other version as a labelled difference" in conflict
+        assert "When none of these settles it, say the sources disagree and leave it open." in conflict
+        assert "an upload time is neither" in conflict
+
+
 class TestThorough:
     def test_replaces_the_blocks_are_enough_rule_with_reading_in_full(self) -> None:
         text = _text(thorough=True)
@@ -152,10 +164,19 @@ class TestSecondValue:
         """A question about what different people said needs each person's
         value, even when both are in one meeting or thread."""
         paragraph = _text(composition=True).split("\n\n")[-1]
-        allowed, excluded = paragraph.split(" The same source's looser or partial mention", 1)
+        allowed, excluded = paragraph.split(" Within one record, a looser or partial mention", 1)
         assert "a different person in the same thread, meeting or email" in allowed
         assert "is not a rival version" in excluded
         assert "a day or time without the date" in excluded
+
+    def test_a_record_that_contradicts_itself_keeps_both_values(self) -> None:
+        """A record whose summary says 250 mg and whose table says 375 mg has
+        two values for one item: both are reported with where each appears,
+        never one dropped as a looser mention."""
+        paragraph = _text(composition=True).split("\n\n")[-1]
+        assert "another label in a table" not in paragraph
+        assert "a summary and a table that disagree" in paragraph
+        assert "Two precise values that differ in one record are both reported, each with where it appears." in paragraph
 
 
 class TestBothOn:

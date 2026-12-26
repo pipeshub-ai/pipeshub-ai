@@ -21,6 +21,7 @@ from app.migrations.node_relation_migration import (
 )
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.postgres import legacy_migrations
+from tests.support.config_double import bridge_cas_class
 
 from .kg_fresh import differences
 from .test_access import World, _org
@@ -414,6 +415,7 @@ async def test_kg_holds_the_hierarchy_once_it_is_on_the_current_name(orgs, org_c
 
 # ---- the start-up migrations, called as start-up calls them ------------------------------------------------------------------------------
 
+@bridge_cas_class
 class _Flags:
     """The configuration store's migration flags, in memory."""
 
@@ -426,6 +428,9 @@ class _Flags:
     async def set_config(self, key: str, value: object) -> bool:
         self.values[key] = value
         return True
+
+    async def update_config(self, key: str, mutate) -> bool:
+        return await self.set_config(key, mutate(await self.get_config(key)))
 
     async def compare_and_set_config(self, key, expected, new) -> bool:
         # The connector processor keeps per-connector state by compare-and-set (SourceAccounts).

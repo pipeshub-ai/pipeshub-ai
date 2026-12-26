@@ -44,7 +44,11 @@ from typing import TYPE_CHECKING, Any
 from app.agent_loop_lib.agent.prompt import render_skills_overview
 from app.agent_loop_lib.core.messages import CONTEXT_NOTE_RULE
 from app.agent_loop_lib.tools.errors import ToolNotFoundError
-from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY, multi_step_answer_rules
+from app.agents.agent_loop.answer_rules import (
+    DISAGREEING_SOURCES_RULE,
+    READ_RECORDS_IN_FULL_STATE_KEY,
+    multi_step_answer_rules,
+)
 from app.agents.agent_loop.connected_sources import MCP_PARENT
 from app.agents.agent_loop.confidence import confidence_enabled
 from app.agents.agent_loop.hooks.code_graph_unlock import CODE_GRAPH_TOOLSET
@@ -242,6 +246,12 @@ _LOOP_CONTROL_RULE = (
     "the goal is satisfied or sources are exhausted. When `stale_rounds ≥ 2` or `step` approaches "
     "`MAX`, deliver your best answer with what you have, naming any gap.\n"
 )
+# The durable loop: no step count; its own note says when few rounds are left.
+_LOOP_CONTROL_RULE_NO_STEPS = (
+    "- **Loop control**: each tool result ends with `[loop: stale_rounds=K]`. Keep calling tools until the goal is "
+    "satisfied or sources are exhausted. When `stale_rounds ≥ 2`, deliver your best answer with what you have, "
+    "naming any gap.\n"
+)
 # Sources change between two questions of a chat; without knowledge there is nothing to search again.
 _FRESH_FACT_RULE = " Search again before repeating a fact from an earlier answer."
 _OPERATING_RULES = """
@@ -399,17 +409,22 @@ used. Web search results use a different marker instead: `url/Citation ID: https
 - Keep prose readable: cite the specific claim it backs, not every clause or sentence in a
   row — a paragraph built from one source needs one citation at its end, not one per sentence.
   Never stack multiple `[source](...)` links back to back; if several blocks support the same
-  claim, pick the single best one.
+  claim, pick the single best one.{disagreeing_sources_rule}
 """
 
+_DISAGREEING_SOURCES_SECTION = f"## Sources That Disagree\n\n{DISAGREEING_SOURCES_RULE}"
 
-def _build_citation_rules(*, enable_record_id_shortening: bool) -> str:
+
+def _build_citation_rules(*, enable_record_id_shortening: bool, disagreement: bool = True) -> str:
     """Render `_CITATION_RULES_TEMPLATE`, only mentioning the short "R<n>"
     Record ID label format when this request opted into `RecordIdShortener`
     (see `AgentContext.enable_record_id_shortening`) — otherwise Record ID
-    always shows in its full form and the note would mislead the model."""
+    always shows in its full form and the note would mislead the model.
+    `disagreement=False` leaves out the disagreement rule for a prompt that
+    already states it on its own."""
     return _CITATION_RULES_TEMPLATE.format(
         record_id_note=_RECORD_ID_SHORTENING_NOTE if enable_record_id_shortening else "",
+        disagreeing_sources_rule=f"\n- {DISAGREEING_SOURCES_RULE}" if disagreement else "",
     )
 
 # Parsed back off the terminal turn's text by `parse_confidence_from_answer`
@@ -596,9 +611,7 @@ def _build_finding_information(
             "When more than one of these sources could hold the answer, call "
             "them IN PARALLEL in the same turn, not sequentially. Naming a "
             "source in the query narrows WHERE you look; it never means "
-            "you may answer without looking. When sources disagree, present "
-            "both findings and attribute each to its source rather than "
-            "silently picking one."
+            "you may answer without looking."
         )
     if surface_count >= 1:
         parts.append(
@@ -891,8 +904,10 @@ class PipesHubPromptBuilder:
     stay in sync between prompt assembly and tool execution.
     """
 
-    def __init__(self, context: AgentContext) -> None:
+    def __init__(self, context: AgentContext, *, step_footer: bool = True) -> None:
         self._context = context
+        # The classic loop's tool results carry ``step N/MAX``; the durable loop's carry ``stale_rounds`` alone.
+        self._step_footer = step_footer
         # Rendered once per request: without a client-supplied time it reads
         # the clock, and a prompt that changes every turn is never cached.
         self._time_context: str | None = None
@@ -992,17 +1007,19 @@ class PipesHubPromptBuilder:
         )
         tpl.set("operating_rules", _OPERATING_RULES.format(
             capability_question_rule=capability_rule,
-            loop_control_rule=_LOOP_CONTROL_RULE,
+            loop_control_rule=_LOOP_CONTROL_RULE if self._step_footer else _LOOP_CONTROL_RULE_NO_STEPS,
             fresh_fact_rule=_FRESH_FACT_RULE if surfaces.has_knowledge or surfaces.retrieval is not None else "",
             context_note_rule=CONTEXT_NOTE_RULE,
             org_scope_rule=_org_scope_rule(catalog) if self._context.send_user_info else "",
         ).strip())
         tpl.set("response_language", build_response_language(self._context.response_language) or None)
         # Response format and citation rules move into the final_answer tool's
-        # parameter description when that tool is enabled, so the always-on
-        # prompt doesn't carry them twice.
+        # parameter description when this agent is offered that tool, so the
+        # always-on prompt doesn't carry them twice. The deep orchestrator is
+        # never offered it, so it keeps them here.
         from app.agent_loop_lib.tools.builtin.planning.final_answer import final_answer_enabled
-        if not final_answer_enabled():
+        answer_in_tool = final_answer_enabled() and "final_answer" in tool_names
+        if not answer_in_tool:
             tpl.set("response_format", _RESPONSE_FORMAT.strip())
 
         base_system_prompt = spec.system_prompt if isinstance(spec.system_prompt, str) else ""
@@ -1012,14 +1029,24 @@ class PipesHubPromptBuilder:
         # In the stable block when the agent can always cite (knowledge, web);
         # otherwise only for a question that brought something to cite, and
         # then in the volatile block, so no question changes the stable one.
-        if not final_answer_enabled():
+        # An agent with only connector or MCP tools answers from their output:
+        # it always gets the disagreement rule there, and the turn's citation
+        # rules then leave it out so it is stated once.
+        if not answer_in_tool:
+            tools_only = not (surfaces.has_web_search or self._context.has_knowledge) and bool(
+                surfaces.has_service_tools or surfaces.mcp_servers
+            )
             citation_rules = _build_citation_rules(
                 enable_record_id_shortening=self._context.enable_record_id_shortening,
+                disagreement=not tools_only,
             )
             if surfaces.has_web_search or self._context.has_knowledge:
                 tpl.set("citation_rules", citation_rules)
-            elif state.get("final_results") or state.get("attachments"):
-                tpl.set("turn_citation_rules", citation_rules)
+            else:
+                if tools_only:
+                    tpl.set("citation_rules", _DISAGREEING_SOURCES_SECTION)
+                if state.get("final_results") or state.get("attachments"):
+                    tpl.set("turn_citation_rules", citation_rules)
 
         # ── Finding information: the one source-precedence section ──────────
         tpl.set("finding_information", (
@@ -1096,7 +1123,7 @@ class PipesHubPromptBuilder:
         model_profile = self._context.model_profile
         if model_profile.inject_traces():
             from app.agents.agent_loop.prompt_traces import traces_text
-            tpl.set("worked_traces", traces_text())
+            tpl.set("worked_traces", traces_text(step_footer=self._step_footer))
         else:
             tpl.set("worked_traces", None)
 

@@ -33,6 +33,7 @@ from app.connectors.core.sync.run_context import (
 from app.core.org_context import bound_org_id
 from app.exceptions.graph_db_exceptions import GraphMemoryLimitError, GraphWriteError
 from app.models.entities import (
+    STORED_CONTENT_FIELDS,
     AppMetadata,
     AppRole,
     AppUser,
@@ -472,15 +473,20 @@ class _GuardedProvider:
 class StructuralMarks(set):
     """The connectors a transaction changed structurally. ``add(connector, root)`` says the change reaches only the subtree of one record
     (its own place, inheritance, group, rule or first/last grant); ``add(connector)`` says it reaches the connector as a whole (a delete, a
-    group, a writer that names no node). One whole-connector change makes the connector's change a whole one, whatever else was added."""
+    group, a writer that names no node). One whole-connector change makes the connector's change a whole one, whatever else was added.
+    ``removes`` says the change only removed records or groups for good; ``kept`` holds the connectors anything else was written under, moved
+    structure or not."""
 
     def __init__(self) -> None:
         super().__init__()
         self.roots: dict[str, set[str]] = {}
         self.whole: set[str] = set()
+        self.kept: set[str] = set()
 
-    def add(self, connector: str, root: str | None = None) -> None:  # type: ignore[override]
+    def add(self, connector: str, root: str | None = None, *, removes: bool = False) -> None:  # type: ignore[override]
         super().add(connector)
+        if not removes:
+            self.kept.add(connector)
         if root is None:
             self.whole.add(connector)
         else:
@@ -495,6 +501,11 @@ class StructuralMarks(set):
         super().clear()
         self.roots.clear()
         self.whole.clear()
+        self.kept.clear()
+
+    def only_removed(self, connector: str) -> bool:
+        """Whether this transaction removed something under the connector and wrote nothing else there."""
+        return connector in self and connector not in self.kept
 
     def subtree_roots(self, connector: str) -> set[str] | None:
         """The roots whose subtrees were changed; None when the change reaches more than subtrees."""
@@ -536,6 +547,8 @@ class GraphTransactionStore(TransactionStore):
         self._connector_of: dict[tuple[str, str], str | None] = {}
         # nodes this transaction created: no stamp can be stale for them, whatever edges it then gives them
         self.new_nodes: set[tuple[str, str]] = set()
+        # Patched without a read, as nothing in the patch moves structure: whose they are is asked only when a connector turns out to be gone.
+        self.patched_nodes: set[tuple[str, str]] = set()
 
     async def _connector_of_node(self, collection: str, node_id: str) -> str | None:
         return (await self._connectors_of([(collection, node_id)])).get((collection, node_id))
@@ -555,11 +568,11 @@ class GraphTransactionStore(TransactionStore):
                 self._connector_of[(collection, node_id)] = by_id.get(node_id)
         return {t: str(c) for t in targets if t[1] and (c := self._connector_of.get((t[0], t[1])))}
 
-    async def _touch(self, targets: list[tuple[str, str | None]], *, subtrees: bool = False) -> None:
+    async def _touch(self, targets: list[tuple[str, str | None]], *, subtrees: bool = False, removes: bool = False) -> None:
         """This transaction is about to change the structure under these nodes (collection, id); remember their connectors.
         Resolved now, before a delete removes the node. With ``subtrees`` a record is registered as a root, not its connector as a whole."""
         for (collection, node_id), connector in (await self._connectors_of(targets)).items():
-            self.structural_connectors.add(connector, node_id if subtrees and collection == _R else None)
+            self.structural_connectors.add(connector, node_id if subtrees and collection == _R else None, removes=removes)
 
     async def _stored(self, collection: str, ids: list[str]) -> dict[str, dict]:
         """The stored documents of these nodes (the ones that exist), one query; a failed read fails the block."""
@@ -585,13 +598,25 @@ class GraphTransactionStore(TransactionStore):
     async def flush_scope_generation(self) -> None:
         """Bump the scope generation of every connector touched, once each, inside this transaction (called before the commit,
         so the change and the bump commit together or neither does). Raises when a bump cannot be written, which rolls the
-        transaction back. The bump is a classified write of its own (it is the bookkeeping itself)."""
-        from app.services.permissions.structure_generation import bump_generation_in
+        transaction back. The bump is a classified write of its own (it is the bookkeeping itself).
+
+        A connector that no longer exists has no stamps, so a transaction that only removed what was left under it (records a sync wrote
+        late) goes through without a bump. One that also wrote anything else under it, or changed what is there, still fails."""
+        from app.services.permissions.structure_generation import (
+            ScopeConnectorGone,
+            bump_generation_in,
+        )
 
         token = _CLASSIFIED_SCOPE.set("flush_scope_generation")
         try:
             for connector_id in sorted(self.structural_connectors):
-                await bump_generation_in(self, connector_id, self.structural_connectors.subtree_roots(connector_id))
+                try:
+                    await bump_generation_in(self, connector_id, self.structural_connectors.subtree_roots(connector_id))
+                except ScopeConnectorGone:
+                    patched = (await self._connectors_of(sorted(self.patched_nodes))).values()
+                    if not self.structural_connectors.only_removed(connector_id) or connector_id in patched or await self.graph_provider.get_document(
+                            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True):
+                        raise
         finally:
             _CLASSIFIED_SCOPE.reset(token)
         self.structural_connectors.clear()
@@ -1499,13 +1524,43 @@ class GraphTransactionStore(TransactionStore):
 
         Delegates to graph_provider for the full record upsert logic.
         """
+        await self._keep_content_stored_since(records)
         result = await self.graph_provider.batch_upsert_records(
             records, transaction=self.txn, release_trashed_external_ids=release_trashed_external_ids
         )
         self._memo_forget_upserted(records)
         return result
 
+    async def _keep_content_stored_since(self, records: list[Record]) -> None:
+        """Every save of a record goes through here or ``upsert_record_under_parent``.
+
+        Records built from a stored row are read again, in a fixed number of queries. A row is used only if it is
+        stored for the record's own org. Those rows are then written with the id and org they already have and read
+        once more, so that no one changes them before the save in this transaction commits: the other writer waits
+        (Neo4j, PostgreSQL) or one of the two fails with a write conflict (ArangoDB)."""
+        read = {r.id: r for r in records if isinstance(r, Record) and r.read_content is not None}
+        rows = await self._stored_content_of(read)
+        if not rows:
+            return
+        await self.graph_provider.batch_update_nodes(
+            [{"id": key, "orgId": row["orgId"]} for key, row in rows.items()],
+            CollectionNames.RECORDS.value, transaction=self.txn,
+        )
+        for key, row in (await self._stored_content_of({key: read[key] for key in rows})).items():
+            read[key].keep_content_stored_since(row)
+
+    async def _stored_content_of(self, records: dict[str, Record]) -> dict[str, dict]:
+        """The content fields of the stored rows, by record id, leaving out any row of another org."""
+        if not records:
+            return {}
+        rows = await self.graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "_key", list(records), return_fields=list(STORED_CONTENT_FIELDS),
+            transaction=self.txn, raise_on_error=True,
+        )
+        return {row["_key"]: row for row in rows if row["orgId"] == records[row["_key"]].org_id}
+
     async def upsert_record_under_parent(self, record: Record, parent_record_id: str | None) -> None:
+        await self._keep_content_stored_since([record])
         await self.graph_provider.upsert_record_under_parent(record, parent_record_id, transaction=self.txn)
         self._memo_forget_upserted([record])
 
@@ -2356,7 +2411,7 @@ def _wrap_structural(name: str, targets: Callable[[dict], list[tuple[str, str | 
         arguments = dict(bound.arguments)
         nodes = [(c, n) for c, n in targets(arguments) if n]
         if name in _REMOVES_NODE:
-            await self._touch(nodes)
+            await self._touch(nodes, removes=True)
             return await original(self, *args, **kwargs)
         if name in _NAMED_END:
             end, collection_arg = _NAMED_END[name]
@@ -2370,6 +2425,7 @@ def _wrap_structural(name: str, targets: Callable[[dict], list[tuple[str, str | 
         # a node that does not exist yet has no stamp that could go stale: only existing nodes count
         candidates = [t for t in nodes if t not in self.new_nodes]
         existing = await self._connectors_of(candidates)
+        self.structural_connectors.kept.update(existing.values())
         before = await self._structures_of(list(existing))
         # The providers report the edges their statements really created. An edge another transaction removed after the read above
         # and this write put back looks unchanged to the comparison, but it was created.
@@ -2401,7 +2457,7 @@ def _wrap_connector_writer(name: str, connector_of: Callable[[dict], str | None]
         bound.apply_defaults()
         connector_id = connector_of(dict(bound.arguments))
         if connector_id:
-            self.structural_connectors.add(str(connector_id))
+            self.structural_connectors.add(str(connector_id), removes=name == "delete_records_recursive" and bound.arguments["cascade_children"])
         return await original(self, *args, **kwargs)
 
     setattr(GraphTransactionStore, name, wrapper)
@@ -2489,6 +2545,7 @@ def _wrap_upsert(name: str, collection: str, fields: dict[str, str], items_arg: 
         bound.apply_defaults()
         items = [i for i in bound.arguments[items_arg] if getattr(i, "id", None) and getattr(i, "connector_id", None)]
         stored = await self._stored(collection, [i.id for i in items])
+        self.structural_connectors.kept.update(str(i.connector_id) for i in items)
         for item in items:
             doc = stored.get(item.id)
             if doc is None:
@@ -2514,6 +2571,11 @@ def _wrap_patch(name: str) -> None:
         bound.apply_defaults()
         collection = bound.arguments["collection"]
         if collection in (_R, _G):
+            for n in bound.arguments["nodes"]:
+                if n.get("connectorId"):
+                    self.structural_connectors.kept.add(str(n["connectorId"]))
+                elif node_id := n.get("_key") or n.get("id"):
+                    self.patched_nodes.add((collection, str(node_id)))
             nodes = [(n, n.get("_key") or n.get("id")) for n in bound.arguments["nodes"] if any(k in n for k in _RULE_FIELDS)]
             stored = await self._stored(collection, [i for _, i in nodes if i])
             for node, node_id in nodes:

@@ -16,6 +16,7 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.modules.agents.privacy.ledger import UNNAMED_STATE_KEY
 from app.modules.attributes import catalog_store as catalog_store_module
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.claims import encode_map
@@ -25,7 +26,12 @@ from app.modules.attributes.coverage import (
     CoverageStore,
     CoverageUnreadable,
 )
-from app.modules.attributes.definition import AttributeType, Visibility
+from app.modules.attributes.definition import (
+    ANY_SOURCE,
+    ORG_SCOPE,
+    AttributeType,
+    Visibility,
+)
 from app.modules.record_index import lookup as lookup_module
 from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
@@ -34,9 +40,11 @@ from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from app.utils.clock import use_clock, use_monotonic
+from tests.support.catalog_seal_cases import v1_build
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.log_capture import assert_text_free, logged_line
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
+from tests.unit.modules.attributes.fixtures import v1_store_c2c731c5 as frozen
 from tests.unit.modules.retrieval.test_record_query_attributes import (
     CONTEXT,
     DEFS,
@@ -172,6 +180,20 @@ async def test_describe_of_a_key_counts_over_the_matches(world: dict[str, Any]) 
     ok, text = await _find(world, where=[{"field": "priority", "in": ["HIGH"]}], describe=[POINTS])
     assert ok and "Story points (number, from Jira" in text and "2 matches hold a value" in text
     assert "from 3 to 5" in text
+
+
+@pytest.mark.parametrize("asked", [
+    {"describe": ["severity"]},
+    {"where": [{"field": SEVERITY, "in": ["high"]}]},  # the hint: the values that exist
+    {"where": [{"field": "priority", "in": ["HIGH"]}]},  # a total
+    {"group_by": {"field": SEVERITY}},
+    {"where": [{"field": SEVERITY, "from": 1}]},  # refused, by the field's label and type
+])
+async def test_what_the_query_tells_marks_sources_the_answer_does_not_name(
+    world: dict[str, Any], asked: dict[str, Any],
+) -> None:
+    await _find(world, **asked)
+    assert world["state"][UNNAMED_STATE_KEY] is True
 
 
 async def test_a_value_that_matched_nothing_lists_the_values_that_exist(world: dict[str, Any]) -> None:
@@ -1176,3 +1198,46 @@ async def test_a_pointer_that_cannot_be_read_never_serves_the_cached_definition(
         assert logged_line(caplog.records, logging.WARNING, "record_query.catalog_unconfirmed").error_class == (
             "ConnectionError")
         assert_text_free(caplog.records, "down")
+
+
+async def _roll_back(stored: dict[str, Any], scope: str) -> None:
+    """The oldest v1-only build saves ``scope`` after v2 sealed it: that scope reads as rolled back."""
+    if scope != JIRA:
+        await stored["store"].save_scope(
+            CONTEXT.org_id, scope, [_definition(f"{scope}/c1", "Codename", AttributeType.KEYWORD)])
+    await v1_build(stored["config"]).save_scope(CONTEXT.org_id, scope, [frozen.AttributeDefinition(
+        key=f"{scope}/c9", label="Old", type=frozen.AttributeType.KEYWORD, connector_name="JIRA", connector_id=scope)])
+
+
+@pytest.mark.parametrize("scope", [ANY_SOURCE, ORG_SCOPE])
+async def test_a_scope_that_cannot_be_read_stops_only_the_keys_and_names_that_may_be_its(
+    stored: dict[str, Any], scope: str,
+) -> None:
+    await _roll_back(stored, scope)
+    ok, text = await _find(stored, where=[{"field": SEVERITY, "in": ["High"]}])
+    assert ok and "could not be read" not in text, "a key of a scope that was read answers as usual"
+    for key in (f"{scope}/c1", f"{scope}/never_existed"):
+        assert await _find(stored, where=[{"field": key, "in": ["x"]}]) == (False, ra.CATALOG_UNREADABLE_MSG)
+    ok, text = await _find(stored, describe=["severity", "codename"])
+    assert ok and "Severity (" in text
+    assert "could not be read; a name not found here may still be one of them." in text
+    assert 'No attribute named like "codename" in the sources that could be read.' in text
+
+
+async def test_the_askers_own_source_that_cannot_be_read_is_never_answered_as_no_such_attribute(
+    stored: dict[str, Any],
+) -> None:
+    await _roll_back(stored, JIRA)
+    assert await _find(stored, where=[{"field": SEVERITY, "in": ["High"]}]) == (False, ra.CATALOG_UNREADABLE_MSG)
+    ok, text = await _find(stored, describe=["severity"])
+    assert ok and "could not be read; a name not found here may still be one of them." in text
+    assert "on records you can open." not in text
+
+
+async def test_an_unreadable_source_the_asker_cannot_open_is_not_told(stored: dict[str, Any]) -> None:
+    await _roll_back(stored, "hidden")
+    ok, text = await _find(stored, describe=["codename"])
+    assert ok and "could not be read" not in text
+    assert 'No attribute named like "codename" on records you can open.' in text
+    assert await _find(stored, where=[{"field": "hidden/c1", "in": ["x"]}]) == (
+        False, str(attr.UnknownAttribute("hidden/c1")))

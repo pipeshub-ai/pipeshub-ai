@@ -14,6 +14,10 @@ export const MAX_REQUESTED_SIGNED_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
 export const STORAGE_WRITE_FAILED_MESSAGE =
   "We couldn't save this file right now. Please try again in a moment; if it keeps failing, ask your admin to check the storage settings.";
 
+// Azure takes a direct upload only with its blob type header; without it the storage settings are not at fault.
+export const AZURE_DIRECT_UPLOAD_HEADER_MESSAGE =
+  'Azure Blob Storage refused this upload because a header it requires for direct uploads was not sent. Your storage settings are not the cause: ask your admin to update PipesHub to a version that sends it.';
+
 // The most one in-place write of a document's bytes (PUT /internal/:documentId/buffer) takes.
 export const BUFFER_WRITE_MAX_BYTES = 100 * 1024 * 1024;
 

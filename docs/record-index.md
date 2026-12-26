@@ -96,7 +96,11 @@ Before you turn on scoped reads:
   `permission.serving.switched_on_with_fields`.
 - If you did either, wait for the rollout to finish, then recover:
   - for a connector, switch it again;
-  - for the deployment, set `ACL_SCOPE_GENERATION` above the current generation and restart the services.
+  - for the deployment, set `ACL_SCOPE_GENERATION` above the current generation and restart every service: that is what makes
+    each one use the new generation. A service that was not restarted moves up to it the next time it reads the shared
+    generation and the read works (`generation.refresh_scope_generation`, every 60 seconds and at the start of every sweep
+    round), never down; it logs `scope_generation.followed` when it moves and `scope_generation.refresh_failed` when a read
+    fails, and the time alone does not prove it has moved.
 - After a roll-back to an older release, the upgrade that returns to this one needs the same deployment recovery once its rollout
   has finished: an older release records no switch of the default and may track no structural change, so the generation may not
   move for the time it ran.
@@ -217,6 +221,46 @@ by field id (a field added later has a higher id, so it never pushes out one alr
 ticket; until then it asks for none, since each asked field is a field in every issue of every page. A sync that cannot
 read the field list keeps the values a ticket holds. Jira has no per-user field security, so its attributes are `record`.
 
+An opened Jira ticket (Cloud or Data Center) shows its custom fields without the catalog or stored values: the live read
+that opening makes also asks for the site's own fields and prints the filled ones under `Custom Fields:`, with the site's
+names (`app/connectors/sources/atlassian/jira/enrichment/site_fields.py`).
+
+- **What is shown.** Jira's standard value types (selects, numbers, dates, people, text, labels, versions, URLs). A type that
+  points at a project, and any type an app defines, is never shown: what it names could not be checked against what the
+  reader may open. Text a person typed is shown as the description is.
+- **Bounds.** 40 fields, 300 characters a value and 4,000 characters in all. Choices, numbers and dates come first, then
+  lists, people and short text, then links and long text; within each, by field id. A last line counts the filled fields
+  left out. Up to 500 fields are asked for, in the same order; a site with more is told how many were not looked up.
+- **Two fields of one name.** Equal values print once; different ones both print, the later with its field id. The name is
+  the one shown, so a site's `Story Points` is told apart from a `Story point estimate` shown as Story Points.
+- **Text.** A name or value stays on its own line. A dot is put inside what the app would read as its own tag or citation
+  (`<·record>`, `[7|ref·1]`; `app/utils/inert_text.py`); other text is unchanged. A person without a name or an option
+  without a value is not shown.
+- **Requests.** Opening a ticket makes one search. The field list is read once a day per connector and process, by one
+  shared read beside the opens (`field_lists.py`), which ends after 30 seconds. One that fails, or whose account is not
+  confirmed, is tried again by an open after 10 minutes, or at once with a new OAuth token. While there is no list yet the
+  wait is 5 seconds, doubling to 1 minute as it goes on failing.
+- **Waits.** With a list, however old, an open waits for its search only. The first open of a connector also waits for the
+  list, and opens at the same time share that read; if it fails, later ones do not wait for the next. The live read ends
+  after 30 seconds in all. When the process stops, its event loop cancels a read in progress and waits for it.
+- **Whose list it is.** Cloud answers an expired token as an anonymous visitor, who is listed only what public projects
+  use. The answer names its account in a header (`X-AAccountId`, or `X-AUSERNAME` on Data Center); without one, `GET
+  /myself` is asked. A list read signed out (`anonymous`, or a 401 that names no missing scope) is never kept. When neither
+  tells (a 403, a timeout), the list is used only while there is no confirmed one, and a line says the ticket may have more
+  fields.
+- **Failed reads.** A list is kept when a later read fails: an error, a timeout, or an answer that holds no fields. If there
+  is none, or the section fails, a line says so, so a missing field is not taken for an empty one. The same line ends the
+  stored text when the issue itself could not be read. A ticket with no Jira to ask (no client, or an address that is not
+  allowed) gets none.
+- **An issue found with a token that is not signed in** (a public one) is shown with the line that the ticket may have more
+  fields. An answer that names its account stands by itself. For one that does not, it is decided as the ticket is shown:
+  Jira must have confirmed the account in the last 10 minutes, or do so now through `/myself`, and the token must still be
+  the one the issue was read with. An open waits at most half a second for that, and never past its 30 seconds. Every
+  answer that names its account, failed ones too, renews those 10 minutes, or ends them when it is signed out.
+- **An issue Jira no longer returns** (deleted, or hidden from the connector) gets a line of its own, once the
+  search's answer names the account or `GET /myself` confirms it. An open waits half a
+  second for that; a slower answer counts for the next 10 minutes. Without one, the issue counts as not read.
+
 Jira Data Center and the other sources (Linear, GitHub, Salesforce) register no custom fields: each needs its own adapter
 and field-list read, like Jira Cloud's.
 
@@ -257,6 +301,17 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   repair only `CATALOG_SETTLE_S` (180 s) later on its own monotonic clock, so a page another replica checked before the
   change has landed or been dropped first. A restart waits again. Putting catalog generations in the fence was
   rejected: every catalog change would rewrite every document of the connector on every store.
+- **A scope that cannot be read stops only what depends on it.** `run_org` reads the org's catalog once per round,
+  each scope once (`load_by_scope`), and hands each connector its view. A connector's own scope, `*` and `@org` must
+  be readable (`CatalogUnreadable` fails that connector's run, so an unreadable `*` or `@org` stops every connector).
+  Another connector's unreadable scope is left out and logged once per run (`record_index.project.scope_unreadable`,
+  WARNING, with the count): a record that moved in from that connector projects without its keys, as keys with no
+  definition, and no coverage of this connector names them. A read the store did not serve, on a scope's
+  attribute keys or its seal, raises the store's error, never `CatalogUnreadable`, and still fails the round: an outage
+  is not an unreadable scope. `CatalogUnreadable` is only content the store served that cannot be trusted (rolled
+  back, a malformed pointer or page, missing pages). When the scope heals nothing is
+  repaired at once: the record's next change or the connector's next pass writes it, as for any other connector's
+  epoch move.
 - **A trimmed log is a gap, not a loss.** The trimmer (`connectors/services/deletion_log_trim.py`) removes rows by age.
   Before its first delete in an org it raises `PROJECTOR_ROOT/<org>/deletionLogTrimmedBefore` by compare-and-set, never
   lower; a horizon it cannot store trims nothing. When the horizon is above the projector's checkpoint and the index
@@ -293,17 +348,20 @@ What happens if a build from the window runs anyway (`app/modules/attributes/cat
   or the seal's token is not the pointer's. The token closes a race the listing alone missed: a sealer that paused
   before its create can put a seal back after a v1-only save deleted the marked one, but only with another token. On
   every read of a sealed scope this costs one directory listing and one uncached read of the seal, beside the pointer
-  read, the same on every store; a seal that cannot be read raises `CatalogUnreadable`, never read as clean. A
+  read, the same on every store; a seal read the store did not serve raises the store's error (never
+  `CatalogUnreadable`, never read as clean), so an outage on the seal fails the read whole. A
   `v1_sealed` that is not a string (`true`, which an earlier build of this change wrote) or a seal with no token reads as
   rolled back, never as a malformed pointer, so the next save heals it. On detection `load_scope` raises
-  `CatalogRolledBack` (a `CatalogUnreadable`), and `describe` answers `LOOKUP_UNAVAILABLE` for the org, never "no such
-  attribute", until that connector's next save. The stale generation is not served: a field the older build's sync
-  narrowed would reopen. `describe` reads through a per-process cache of the org's catalog (`CatalogCache`,
-  `CATALOG_CACHE_SECONDS`, 60 s): a process that loaded the catalog before the v1 write answers from it until the entry
-  expires, as it does after any catalog change, and then answers `LOOKUP_UNAVAILABLE`. That bound holds only for the
-  names-and-types lookup `describe` prints (label, type and key, never values or access); a read that gates values on a
-  definition reads through `load_scope` or `load_scopes`, which check the seal on every call, so it sees a rollback in
-  the same question.
+  `CatalogRolledBack` (a `CatalogUnreadable`) until that connector's next save. The stale generation is not served: a
+  field the older build's sync narrowed would reopen. An unreadable scope stops only what depends on it: `describe`
+  answers from the scopes it could read and adds "Attributes of <source> could not be read" for each unreadable scope
+  among the asker's sources (`*` and `@org` are everyone's), never "no such attribute" for a name it could not look up;
+  the projector rules are under "A scope that cannot be read". `describe` reads through a per-process cache of the
+  org's catalog (`CatalogCache`, `CATALOG_CACHE_SECONDS`, 60 s): a process that loaded the catalog before the v1 write
+  answers from it until the entry expires, as it does after any catalog change, and then names the scope as not read.
+  That bound holds only for the names-and-types lookup `describe` prints (label, type and key, never values or access);
+  a read that gates values on a definition reads through `load_scope` or `load_scopes`, which check the seal on every
+  call, so it sees a rollback in the same question.
 - The next v2 save logs `attribute_catalog.v1_write_after_v2` (WARNING; `target_org_id`, `scope`, `pages`), publishes a
   new generation even when its definitions did not change, sets every key's epoch one above the highest epoch and floor
   of the old generation (documents may carry shapes no generation recorded), deletes only the v1 pages it read before
@@ -317,8 +375,9 @@ What happens if a build from the window runs anyway (`app/modules/attributes/cat
   changed or not, seals it.
 
 Known limits: the seal sees definition writes, not the document writes of an older pod in a mixed fleet; a sealed scope
-whose connector never syncs again stays unavailable until it is synced or removed; a v1-only save of an empty scope that
-lands before the pointer is first marked leaves no page and no trace, so nothing detects it.
+whose connector never syncs again stays unreadable until it is synced or removed; that connector's projection waits with
+it (a `*` or `@org` scope stops every connector's), and every other connector goes on. A v1-only save of an empty scope
+that lands before the pointer is first marked leaves no page and no trace, so nothing detects it.
 
 ## Guarantees and their tests
 
@@ -352,6 +411,7 @@ lands before the pointer is first marked leaves no page and no trace, so nothing
 | The key grammar's golden table | `tests/unit/modules/attributes/test_keys.py` |
 | v2 catalog: whole snapshots, swap races, GC, epochs, v1 fallback, unreadable rows raise | `tests/unit/modules/attributes/test_catalog_store_v2.py` |
 | No save writes a v1 page; a v1-only write after v2 is read as a rollback and healed by the next save, on every KV store | `tests/support/catalog_seal_cases.py`, run by `tests/unit/modules/attributes/test_catalog_v1_seal.py`, `tests/integration/kv/test_catalog_seal_it.py`, `tests/integration/pg_runtime/test_catalog_seal_pg.py` |
+| An unreadable catalog scope stops only what depends on it: the projector fails only the connectors whose own, `*` or `@org` scope it is, a store failure (on attribute keys or the seal) still fails the run, a round reads each scope once, and `describe` names the source it could not read | `test_projector.py`, `test_describe_lookup.py`, `tests/support/catalog_seal_cases.py` (every KV store) |
 | Coverage overlay: marks survive a failed state save and a newer epoch's mark survives an older release | `tests/unit/modules/attributes/test_coverage.py`, `tests/unit/modules/record_index/test_projector.py` |
 | An unclaimed key of a stale chunk reads unknown | `tests/unit/modules/record_index/test_projection.py` |
 | No projector write for an org being erased; the erase waits for the projector to quiesce | `test_projector.py`, `tests/unit/services/principal_lifecycle/test_org_purge.py` |
