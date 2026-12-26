@@ -2537,8 +2537,8 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
     async def test_two_accounts_of_one_address_in_one_meeting_grant_it_to_the_holder(
         self, holder: str | None, read_first: str,
     ) -> None:
-        """Whichever is read first, the entry that holds the address is the one granted; where nobody holds it, no entry
-        names an account."""
+        """Whichever is read first, the entry that holds the address is the one kept; where nobody holds it, the entry
+        kept is one the processor does not write."""
         import logging
 
         from app.connectors.core.base.data_processor.source_accounts import (
@@ -2566,7 +2566,8 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         perms, _ = await connector._build_meeting_permissions(
             meeting_detail=None, encoded_uuid="u", host_email="host@example.com", host_user_id="zu-host")
 
-        assert [p.external_id for p in perms if p.email == "guest@example.org"] == ([holder] if holder else [])
+        [kept] = [p.external_id for p in perms if p.email == "guest@example.org"]
+        assert kept == holder if holder else not accounts.holds("guest@example.org", kept)
         assert not accounts.holds("guest@example.org", "zu-guest-old") and not accounts.holds("guest@example.org", None)
 
     @pytest.mark.asyncio

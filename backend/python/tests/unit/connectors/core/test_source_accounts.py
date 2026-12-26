@@ -1940,6 +1940,24 @@ async def test_a_holder_with_no_time_is_judged_alike_in_every_order(world, order
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))), ids=str)
+async def test_an_account_shown_after_a_holder_with_no_time_takes_the_address_in_every_order(world, order) -> None:
+    """Of a holder whose start is unknown only its end tells: an account shown after that has the address, also where it
+    was shown before too."""
+    directory, accounts, _ = world
+    assert await accounts.before_grants([("guest@else.com", "ext-a")])
+    later = get_epoch_timestamp_in_ms() + 60_000
+    pairs = [("ext-a", 3_000), ("ext-b", 1_000), ("ext-b", later)]
+    for i in order:
+        assert await accounts.before_grants([("guest@else.com", *pairs[i])])
+    await accounts.ensure_loaded()
+    assert {a for a in ("ext-a", "ext-b") if accounts.holds("guest@else.com", a)} == {"ext-b"}
+    assert await accounts.before_grants([("guest@else.com", "ext-a", later + 1_000)])      # shown again: they overlap
+    await accounts.ensure_loaded()
+    assert not any(accounts.holds("guest@else.com", a) for a in ("ext-a", "ext-b", None))
+
+
+@pytest.mark.asyncio
 async def test_a_holder_with_no_time_keeps_the_address_while_only_it_is_shown(world) -> None:
     directory, accounts, config = world
     assert await accounts.before_grants([("guest@else.com", "ext-a")])

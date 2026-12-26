@@ -107,11 +107,11 @@ class ZoomPermissionsMixin:
             accounts = self.data_entities_processor.source_accounts(self.connector_id)
             if not await accounts.before_grants(outsiders):
                 raise RuntimeError("The stored users could not be read; the meeting's grants are not written this run")
-            # Two accounts in one meeting may name one address: only the entry of the account that holds it is kept, so
-            # the other one, which the processor refuses, does not stand in for it below.
-            refused = {(email, account) for email, account, _ in outsiders if not accounts.holds(email, account)}
-            participants = [p for p in participants
-                            if (p.user_email.strip().lower(), p.participant_user_id) not in refused]
+            # Two accounts in one meeting may name one address, and one entry per address is kept below: the entry of
+            # the account that holds it goes first. Only the order: the processor judges the grant before it writes it.
+            others = {(email, account) for email, account, _ in outsiders if not accounts.holds(email, account)}
+            participants = sorted(
+                participants, key=lambda p: (p.user_email.strip().lower(), p.participant_user_id) in others)
         # A signed-in participant whose address a listed user holds, under another Zoom account than that user's, is
         # not that user: the listing says who holds the address now, so the other account's meeting is granted to no one.
         ids_by_email: dict[str, set[str]] = {}
