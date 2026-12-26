@@ -415,7 +415,7 @@ dependencies = [
     # Pinned rather than left to sentence-transformers and docling: both still accept 4.x,
     # and an install over the published base image keeps the 4.57 already in it
     # (GHSA-29pf-2h5f-8g72, GHSA-fgcw-684q-jj6r).
-    "transformers==5.20.2",
+    "transformers==5.25.0",
     # sentence-transformers, docling and faster-whisper bring torch in. Locked to the CPU build on Linux
     # (scripts/supply_chain.py lock passes --torch-backend cpu), so no CUDA libraries reach an image or CI.
     "torch==2.13.0",
