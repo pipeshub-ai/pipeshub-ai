@@ -5,6 +5,7 @@ piecemeal per test file (DRY)."""
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from typing import Any
 
@@ -52,6 +53,14 @@ def assert_storable_properties(collection: str, doc: dict[str, Any]) -> None:
         )
 
 
+def stored_provenance(*versions: list[str] | None) -> str:
+    """The `provenance` an artifact document stores: what each version was made from, the first first; None: not known."""
+    return json.dumps([
+        {"version": number, "runId": "run-1", "taskId": "t", "sourceRecordIds": sources}
+        for number, sources in enumerate(versions, start=1)
+    ])
+
+
 class FakeGraphProvider:
     """Minimal in-memory stand-in for `IGraphDBProvider`. Backend-agnostic
     on purpose — the artifact_registry package only calls the generic
@@ -70,6 +79,8 @@ class FakeGraphProvider:
         self.access.serve(self)
         # Method names that raise, to test failure part-way through a delete.
         self.failing: set[str] = set()
+        # Every batch lookup by field, in order: (collection, values).
+        self.batch_reads: list[tuple[str, list[str]]] = []
         self.config_service = None
 
     def add_user(self, user_id: str, *, key: str | None = None) -> None:
@@ -163,12 +174,18 @@ class FakeGraphProvider:
         return [e for e in self.edges[collection] if e["from_id"] == node_id]
 
     async def get_nodes_by_field_in(
-        self, collection: str, field_name: str, field_values: list[Any], return_fields: list[str] | None = None, **_ignored: object,
+        self, collection: str, field_name: str, field_values: list[Any], return_fields: list[str] | None = None,
+        transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> list[dict]:
+        self._raise_if_failing("get_nodes_by_field_in")
+        self.batch_reads.append((collection, list(field_values)))
         if collection == "users":
             rows = [{**doc, "id": doc["_key"]} for doc in self.users.values() if doc["_key"] in field_values]
-        elif collection == "artifacts" and field_name == "id":
-            rows = [{**doc, "id": key} for key, doc in self.nodes[collection].items() if key in field_values]
+        elif collection in ("artifacts", "records"):
+            rows = [
+                {**doc, "_key": key, "id": key} for key, doc in self.nodes[collection].items()
+                if (key if field_name in ("id", "_key") else doc.get(field_name)) in field_values
+            ]
         else:
             return await self.access.get_nodes_by_field_in(collection, field_name, field_values, return_fields=return_fields)
         return [{field: row.get(field) for field in return_fields} for row in rows] if return_fields else rows

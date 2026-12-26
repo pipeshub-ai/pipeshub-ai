@@ -101,6 +101,7 @@ describe('memory fails closed: an unreadable policy or switch makes memory unava
       }) as unknown as Awaited<ReturnType<ExecutionStore['readClaimSubject']>>;
     const readOff = choices.memoryOff.bind(choices);
     service = new MemoryService({
+      chats: { readByOthers: async () => false },
       store,
       settings: {
         read: async () => {
@@ -237,6 +238,7 @@ describe('memory fails closed: an unreadable policy or switch makes memory unava
     const silent: HarnessLogger = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
     const sweeper = (bad: { orgs?: Set<string>; people?: Set<string>; running?: Set<string> }, log: HarnessLogger = silent) =>
       new MemoryService({
+        chats: { readByOthers: async () => false },
         store,
         settings: {
           read: async (orgId: string) => {
@@ -331,6 +333,7 @@ describe('memory fails closed: an unreadable policy or switch makes memory unava
       await stuck('org-bad', 'bob', 1);
       const warned: Logged[] = [];
       const service = new MemoryService({
+        chats: { readByOthers: async () => false },
         store,
         settings: { read: async () => { throw new Error('kv down'); } },
         access: new SharedCitationService(new InMemoryRecordReadAccess(), silent),
@@ -401,10 +404,15 @@ describe('memory fails closed: an unreadable policy or switch makes memory unava
       await stuck('org-a', 'ann', 50);
       await stuck('org-b', 'ben', 50);
       const settledOrgs: string[] = [];
-      const real = store.update.bind(store);
-      store.update = async (orgId, memoryId, change, expected) => {
-        settledOrgs.push(orgId);
-        return real(orgId, memoryId, change, expected);
+      const { update, updateCorrection } = store;
+      store.update = async (...args) => {
+        settledOrgs.push(args[0]);
+        return update.apply(store, args);
+      };
+      // A repeat retires the older one in the same write.
+      store.updateCorrection = async (...args) => {
+        settledOrgs.push(args[0]);
+        return updateCorrection.apply(store, args);
       };
       expect(await sweeper({}).settleDue(10)).to.equal(10);
       expect(settledOrgs.slice(0, 4)).to.deep.equal(['org-a', 'org-b', 'org-a', 'org-b']);

@@ -165,6 +165,8 @@ export interface StoredMessage {
   /** Copied from the source, naming none of its runs (FORKFIX); a stub is not. */
   copied: boolean;
   citations: Array<{ citationId: string; data: ForkCitationData | null }>;
+  /** The transcript the copy keeps; none for an answer that replied once. */
+  parts?: unknown[];
   /** The fields the stored message holds (so a test can see nothing else was copied). */
   fields: string[];
   /** When it was said (ms), where the backend stores it; absent for the in-memory one. */
@@ -255,6 +257,7 @@ export function forkWorld<Tx>(backend: ForkBackend<Tx>): ForkWorld<Tx> {
         workspaces: {
           service: backend.workspaceService,
           objects: new WorkspaceObjectResealer(backend.keys, backend.objects),
+          shown: (scope, revision) => backend.workspaceService.sessionFiles(scope, revision),
         },
         transaction: backend.transaction,
         newSessionId: backend.newId,
@@ -737,6 +740,30 @@ export function describeSessionForkContract<Tx>(
       expect((await allEvents(world.backend, s.orgId, s.sessionId)).filter((e) => e.type === 'session.forked')).to.have.length(1);
     });
 
+    it('a file the owner is not shown in the source is not in the copy', async () => {
+      const s = await aliceAndBob(world);
+      await seedWorkspace(world.backend, s.orgId, s.sessionId, [
+        { path: 'mine.txt', text: 'mine' },
+        { path: 'facts.txt', text: 'the facts' },
+      ]);
+      const asked: Array<number | undefined> = [];
+      const forked = await forkAs(world, s, s.alice, 'key-1', {
+        workspaces: {
+          service: world.backend.workspaceService,
+          objects: new WorkspaceObjectResealer(world.backend.keys, world.backend.objects),
+          shown: async (scope, revision) => {
+            asked.push(revision);
+            const view = await world.backend.workspaceService.sessionFiles(scope, revision);
+            return { ...view, files: view.files.filter((file) => file.path !== 'facts.txt') };
+          },
+        },
+      });
+      expect(asked).to.deep.equal([1]);
+      expect(forked.counts.files).to.equal(1);
+      const copied = (await workspaceFiles(world.backend, s.orgId, forked.sessionId))!;
+      expect(copied.files.map((file) => file.path)).to.deep.equal(['mine.txt']);
+    });
+
     it('FK-14: a workspace over the fork limit is refused (WORKSPACE_TOO_LARGE), nothing written', async () => {
       const s = await aliceAndBob(world);
       await seedWorkspace(world.backend, s.orgId, s.sessionId, [{ path: 'a.txt', text: 'a' }]);
@@ -881,6 +908,54 @@ export function describeSessionForkContract<Tx>(
         expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub', 'BOB question', 'BOB answer']);
       });
 
+      describe('and which the chat\'s page shows them', () => {
+        const recordsOf = (message: StoredMessage) =>
+          message.citations.map((c) => (c.data?.metadata as { recordId?: string }).recordId);
+        /** Bob's fork where the page shows him the answers whose text is in `texts`. */
+        const forkShown = async (s: Scenario, texts: string[]) => {
+          const source = (await world.backend.store.source({ orgId: s.orgId, sessionId: s.sessionId, actorId: s.bob }))!;
+          const asked: unknown[] = [];
+          const outcome = await forkAs(world, s, s.bob, 'key-1', {
+            shown: (scope) => {
+              asked.push(scope);
+              return Promise.resolve(new Set(source.messages.filter((m) => texts.includes(m.content)).map((m) => m.id!)));
+            },
+          });
+          expect(asked).to.deep.equal([{ orgId: s.orgId, sessionId: s.sessionId, actorId: s.bob }]);
+          return world.backend.messages(outcome.sessionId);
+        };
+
+        it('a turn the page hides from Bob is a stub, though its label passes', async () => {
+          const messages = await forkShown(await labelled(), ['BOB answer']);
+          expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub', 'BOB question', 'BOB answer']);
+          expect(JSON.stringify(messages)).to.not.include('ALICE-');
+        });
+
+        it('a turn the page shows him still needs a label that passes', async () => {
+          const messages = await forkShown(await labelled(), ['ALICE-A answer', 'ALICE-B answer', 'ALICE-C answer', 'BOB answer']);
+          expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal([
+            'ALICE-A question', 'ALICE-A answer', 'stub', 'stub', 'BOB question', 'BOB answer',
+          ]);
+        });
+
+        it('his own answer the page hides keeps every citation, so that the copy hides it too', async () => {
+          const s = await labelled();
+          world.records.revoke(bearer(s.bob), 'rec-X');
+          expect(recordsOf((await forkShown(s, [])).at(-1)!)).to.deep.equal(['rec-X']);
+          const shown = await labelled();
+          world.records.revoke(bearer(shown.bob), 'rec-X');
+          expect(recordsOf((await forkShown(shown, ['BOB answer'])).at(-1)!)).to.deep.equal([]);
+        });
+
+        it('nothing is copied when the page can\'t say', async () => {
+          const s = await labelled();
+          const error = await refusalOf(
+            forkAs(world, s, s.bob, 'key-1', { shown: () => Promise.reject(new Error('the chat could not be read')) }),
+          );
+          expect((error as Error).message).to.equal('the chat could not be read');
+        });
+      });
+
       it('S3-M: Alice\'s answer built on her memory from a conversation Bob cannot open stays a stub in his fork, with no hint why; hers keeps it', async () => {
         const s = await labelled();
         const elsewhere = id();
@@ -932,6 +1007,96 @@ export function describeSessionForkContract<Tx>(
         const dump = JSON.stringify([messages, history]);
         for (const hidden of ['ALICE-', 'rec-A']) expect(dump, hidden).to.not.include(hidden);
         expect(world.records.queries.every((q) => q.authorization === bearer(s.bob))).to.equal(true);
+      });
+    });
+
+    describe('replies an answer gave before its last one', () => {
+      const id = (): string => new Types.ObjectId().toString();
+      const whole = { recordIds: ['rec-A'], complete: true, callsCounted: true };
+      const QUOTE = 'Quoted excerpt:\n"""\nQUOTED WORDS\n"""\n\n';
+
+      /** Alice's turn, to which she added a message that quotes an answer; `sourcesRead` is what its run read. */
+      const answered = async (sourcesRead?: object, over: Record<string, unknown> = {}, sourcesGiven: object = { recordIds: [], complete: true }): Promise<Scenario> => {
+        const [orgId, alice, bob, carol] = [id(), id(), id(), id()];
+        const sessionId = await world.backend.seed({
+          orgId,
+          ownerId: alice,
+          shares: [[bob, 'write']],
+          title: 'Two replies',
+          messages: [
+            { messageType: 'user_query', senderId: null, content: 'A story, please' },
+            {
+              messageType: 'bot_response',
+              senderId: null,
+              content: 'quince',
+              label: { complete: true, sources: [{ kind: 'indexed', recordId: 'rec-A' }] },
+              extra: {
+                parts: [
+                  { type: 'text', content: 'NARRATION' },
+                  { type: 'tool_call', toolName: 'search', status: 'completed', runId: 'run-1' },
+                  { type: 'text', content: 'THE STORY', runId: 'run-1' },
+                  { type: 'user_input', content: `${QUOTE}Now say quince`, messageSeq: 1, runId: 'run-1', attachments: [{ recordId: 'rec-FILE', recordName: 'FILE NAME' }], ...over },
+                  { type: 'text', content: 'quince', isFinal: true, runId: 'run-1' },
+                ],
+                ...(sourcesRead !== undefined && { sourcesRead }),
+                sourcesGiven,
+              },
+            },
+          ],
+        });
+        world.records.grant(bearer(bob), 'rec-A');
+        world.records.grant(bearer(alice), 'rec-A');
+        return { orgId, alice, bob, carol, sessionId };
+      };
+      const answerFor = async (s: Scenario, who: string): Promise<StoredMessage> =>
+        (await world.backend.messages((await forkAs(world, s, who)).sessionId))[1]!;
+      const last = { type: 'text', content: 'quince', isFinal: true };
+
+      it("the asker's own copy holds them, with the message as she wrote it, whatever is known of what the run read", async () => {
+        for (const list of [undefined, whole]) {
+          const s = await answered(list);
+          expect((await answerFor(s, s.alice)).parts).to.deep.equal([
+            { type: 'text', content: 'THE STORY' },
+            { type: 'user_input', content: `${QUOTE}Now say quince`, messageSeq: 1 },
+            last,
+          ]);
+        }
+      });
+
+      it("another person's copy holds them when the run's list is all it read and he can open it; the message names who added it", async () => {
+        const s = await answered(whole);
+        const answer = await answerFor(s, s.bob);
+        expect(answer.content).to.equal('quince');
+        expect(answer.parts).to.deep.equal([
+          { type: 'text', content: 'THE STORY' },
+          { type: 'user_input', content: 'Now say quince', messageSeq: 1, askedBy: s.alice },
+          last,
+        ]);
+        expect(JSON.stringify(answer)).to.not.match(/QUOTED|NARRATION|FILE|run-1/);
+      });
+
+      it('any other list, or none, leaves him the last reply', async () => {
+        const notCounted = { recordIds: ['rec-A'], complete: true };
+        for (const list of [undefined, notCounted, { ...whole, complete: false }, { ...whole, memories: true }, { ...whole, recordIds: ['rec-A', 'rec-CLOSED'] }, { ...whole, recordIds: ['live:1'] }]) {
+          const s = await answered(list);
+          const answer = await answerFor(s, s.bob);
+          expect(answer.content, JSON.stringify(list)).to.equal('quince');
+          expect(answer.parts ?? [], JSON.stringify(list)).to.deep.equal([]);
+          expect(JSON.stringify(answer)).to.not.include('STORY');
+        }
+      });
+
+      it('what earlier answers it was given used counts too: closed to him, or not all known, leaves him the last reply', async () => {
+        for (const given of [{ recordIds: ['rec-CLOSED'], complete: true }, { recordIds: [], read: ['rec-CLOSED'], complete: true }, { recordIds: [], complete: false }]) {
+          const s = await answered(whole, {}, given);
+          expect(JSON.stringify(await answerFor(s, s.bob)), JSON.stringify(given)).to.not.include('STORY');
+        }
+      });
+
+      it('a message a copy already names as someone else\'s keeps that name', async () => {
+        const first = id();
+        const s = await answered(whole, { askedBy: first });
+        expect((await answerFor(s, s.bob)).parts?.[1]).to.deep.include({ askedBy: first });
       });
     });
 

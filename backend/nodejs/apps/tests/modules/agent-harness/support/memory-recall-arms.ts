@@ -66,6 +66,7 @@ export function worldOf(rows: readonly WorldRow[]): World {
           const pinned = new Map<string, unknown>();
           return Object.assign(
             new MemoryService({
+              chats: { readByOthers: async () => false },
               store,
               settings: { read: async () => RECALL_POLICY },
               access: new SharedCitationService(new InMemoryRecordReadAccess()),

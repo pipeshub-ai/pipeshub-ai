@@ -68,6 +68,7 @@ describe('ADR-MEM-04: a run forgets a memory its person approved forgetting', ()
   };
   const make = (journal = true): MemoryService =>
     new MemoryService({
+      chats: { readByOthers: async () => false },
       store,
       settings: { read: async () => policy },
       access: new SharedCitationService(new InMemoryRecordReadAccess(), logger),

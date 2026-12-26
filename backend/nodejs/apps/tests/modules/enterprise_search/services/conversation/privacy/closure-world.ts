@@ -375,7 +375,7 @@ export function makeWorld(seed: number): World {
     const parts: Array<Record<string, unknown>> = !holds
       ? [{ type: 'text', content }]
       : cards.chance(0.35)
-        ? [{ type: 'text', content }, { type: 'tool_call', toolCallId: `sub-${t}`, toolName: 'agent__ask', status: 'success', parts: [call] }]
+        ? [{ type: 'text', content }, { type: 'sub_agent', runId: `sub-${t}`, status: 'success', parts: [call] }]
         : [{ type: 'text', content }, call]
     const runId = `run-${t}`
     runs.push(runId)

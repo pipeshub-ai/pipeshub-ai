@@ -28,6 +28,11 @@ def _make_state(**overrides):
     return state
 
 
+def _stored_image(artifact_id: str = "artifact-abc", name: str | None = "cat.png") -> SimpleNamespace:
+    """The image an edit starts from, as the registry resolves it."""
+    return SimpleNamespace(artifact_id=artifact_id, name=name, version=3)
+
+
 class TestImageGeneratorImport:
     def test_imports(self):
         from app.agents.actions.image_generator.image_generator import (
@@ -224,6 +229,7 @@ class TestGenerateImageEdit:
         }
 
         mock_registry = MagicMock()
+        mock_registry.resolve = AsyncMock(return_value=_stored_image())
         mock_registry.get_content = AsyncMock(return_value=source_bytes)
         mock_registry_cls = MagicMock(return_value=mock_registry)
 
@@ -260,10 +266,9 @@ class TestGenerateImageEdit:
         )
         mock_adapter.generate.assert_not_awaited()
         mock_registry.get_content.assert_awaited_once()
-        assert (
-            mock_registry.get_content.await_args.kwargs["artifact_id"]
-            == "artifact-abc"
-        )
+        read = mock_registry.get_content.await_args.kwargs
+        # The version the edited one is said to come from.
+        assert (read["artifact_id"], read["version"]) == ("artifact-abc", 3)
 
     @pytest.mark.asyncio
     async def test_record_id_absent_uses_generate(self):
@@ -320,7 +325,7 @@ class TestGenerateImageEdit:
             "isDefault": True,
         }
         mock_registry = MagicMock()
-        mock_registry.get_content = AsyncMock(
+        mock_registry.resolve = AsyncMock(
             side_effect=ArtifactNotFoundError("nope"),
         )
 
@@ -361,7 +366,7 @@ class TestGenerateImageEdit:
             "isDefault": True,
         }
         mock_registry = MagicMock()
-        mock_registry.get_content = AsyncMock(
+        mock_registry.resolve = AsyncMock(
             side_effect=AccessDeniedError("denied"),
         )
 
@@ -438,6 +443,7 @@ class TestGenerateImageEdit:
             "isDefault": True,
         }
         mock_registry = MagicMock()
+        mock_registry.resolve = AsyncMock(return_value=_stored_image("artifact-1"))
         mock_registry.get_content = AsyncMock(return_value=b"source-bytes")
 
         with patch.object(
@@ -475,6 +481,7 @@ class TestGenerateImageEdit:
             "isDefault": True,
         }
         mock_registry = MagicMock()
+        mock_registry.resolve = AsyncMock(return_value=_stored_image("empty-artifact"))
         mock_registry.get_content = AsyncMock(return_value=b"")
 
         with patch.object(
@@ -523,12 +530,7 @@ class TestEditFailureRetryGuidance:
         }
         mock_registry = MagicMock()
         mock_registry.get_content = AsyncMock(return_value=b"source-bytes")
-        if source_name is None:
-            mock_registry.resolve = AsyncMock(side_effect=Exception("boom"))
-        else:
-            mock_registry.resolve = AsyncMock(
-                return_value=SimpleNamespace(name=source_name),
-            )
+        mock_registry.resolve = AsyncMock(return_value=_stored_image(name=source_name))
         return mod, mock_adapter, fake_config, mock_registry
 
     @pytest.mark.asyncio
@@ -562,7 +564,7 @@ class TestEditFailureRetryGuidance:
         assert ".png" not in data["retry_guidance"]
 
     @pytest.mark.asyncio
-    async def test_guidance_is_generic_when_source_name_unresolvable(self):
+    async def test_guidance_is_generic_when_the_source_has_no_name(self):
         mod, mock_adapter, fake_config, mock_registry = self._safety_rejection_setup(None)
         tool = mod.ImageGenerator(_make_state())
 

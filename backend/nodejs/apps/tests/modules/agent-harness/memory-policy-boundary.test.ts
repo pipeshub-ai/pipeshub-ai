@@ -24,6 +24,7 @@ const POLICY = [
   'recallCandidates',
   'currentRecallable',
   'recallableFor',
+  'learnedFromNothing',
   'settlement',
 ];
 

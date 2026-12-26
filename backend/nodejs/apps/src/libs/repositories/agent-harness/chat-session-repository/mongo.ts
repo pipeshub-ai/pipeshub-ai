@@ -117,6 +117,23 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
     };
   }
 
+  async readByOthers(
+    orgId: string,
+    sessionId: string,
+  ): Promise<boolean | null> {
+    if (![orgId, sessionId].every((id) => Types.ObjectId.isValid(id)))
+      return null;
+    const session = await ChatSession.findOne({
+      _id: sessionId,
+      orgId,
+      isDeleted: false,
+    })
+      .select('isShared sharedWith projectVisibility')
+      .read('primary')
+      .lean();
+    return session === null ? null : readByOthers(session);
+  }
+
   async createDurableSession(
     session: NewDurableSession,
     txHandle: Tx | ClientSession,

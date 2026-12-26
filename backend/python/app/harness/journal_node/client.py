@@ -33,6 +33,7 @@ from harness_core.journal.children import (
 )
 from harness_core.journal.commit_parts import commit_body, event_wire, transition_wire
 from harness_core.journal.types import (
+    LABEL_UNNAMED_READS,
     LIVE_FRAMES,
     AttemptToken,
     Claim,
@@ -458,7 +459,7 @@ class NodeJournal:
             run=run,
             content=_AttemptContent(self, token),
             budget=self._budget(token),
-            memories=self._memories(token),
+            memories=self._memories(token, unnamed_reads=LABEL_UNNAMED_READS in attempt.accepts),
             followups=AttemptFollowups(self.attempt_route(token)),
             attempt_route=self.attempt_route(token),
             accepts=attempt.accepts,
@@ -479,11 +480,11 @@ class NodeJournal:
 
         return AttemptBudgetAccounts(self.attempt_route(token))
 
-    def _memories(self, token: AttemptToken) -> MemorySource:
+    def _memories(self, token: AttemptToken, *, unnamed_reads: bool) -> MemorySource:
         # Imported here: the memory adapter is built on this module's attempt routes.
         from app.harness.memories import NodeMemorySource
 
-        return NodeMemorySource(self.attempt_route(token))
+        return NodeMemorySource(self.attempt_route(token), unnamed_reads=unnamed_reads)
 
     async def _retire_v1(self, run: HarnessRun, attempt: _Attempt) -> None:
         """Durable v1 execution was the synthetic HTTP path, removed in S5 (D-16)."""

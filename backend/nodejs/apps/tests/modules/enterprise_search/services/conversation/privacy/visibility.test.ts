@@ -614,7 +614,7 @@ describe('the reader check: who may see an answer', () => {
     // With the collaborative-chats flag off no turn holds a lease, so no answer is stamped with its run: the run is
     // named only by the answer's own steps. A shared chat's reader must still see an answer built on the file.
     describe('an answer saved without a lease names its run only in its steps', () => {
-      const steps = (runId: string) => [{ type: 'text', content: 'Making it.', runId }, { type: 'tool_call', toolName: 'pdf', runId }]
+      const steps = (runId: string) => [{ type: 'text', content: 'Making it.', runId }, { type: 'tool_call', toolName: 'artifacts__save_artifact', runId }]
 
       it('the answer that wrote the file is found by its steps, and the later answer is shown', async () => {
         const wrote = answer('Created five_jokes.pdf.', { parts: steps('run-wrote') }, { pub: true })
@@ -632,7 +632,7 @@ describe('the reader check: who may see an answer', () => {
       })
 
       it("a sub-agent's step is passed over for the answer's own run", async () => {
-        const wrote = answer('Delegated.', { parts: [{ type: 'sub_agent', runId: 'run-child' }, ...steps('run-root')] }, { pub: true })
+        const wrote = answer('Delegated.', { parts: [{ type: 'sub_agent', runId: 'run-child', parts: [{ type: 'text', content: 'Making it.' }] }, ...steps('run-root')] }, { pub: true })
         const later = answer('Built on the file.', {}, { parents: [fileParent('run-root')] }, CAROL)
         const w = world([wrote, later])
         w.deps.runs = async () => [wrote]
@@ -1938,6 +1938,7 @@ describe('the reader check: who may see an answer', () => {
         {
           runId: 'run-dana-1',
           inReplyTo: asked._id,
+          sourcesRead: { recordIds: [R], complete: true, callsCounted: true },
           feedback: [{ isHelpful: true, runId: 'run-dana-1', userId: DANA }],
           parts: [
             { type: 'text', content: 'It is about the budget.', isFinal: true, runId: 'run-dana-1' },
@@ -2547,7 +2548,7 @@ describe('the reader check: who may see an answer', () => {
   describe('readerView: rows as the reader is given them', () => {
     it("Bob gets Dana's hidden answer as the fixed view, Carol gets it without Dana's steps", async () => {
       const q = question('What does R say?')
-      const a = answer('R says.', { reasoning: [{ content: 'thinking about R' }], parts: [{ type: 'tool_call', resultSummary: 'R-step' }, { type: 'text', content: 'R says.' }] }, { direct: { records: [R] } })
+      const a = answer('R says.', { reasoning: [{ content: 'thinking about R' }], parts: [{ type: 'tool_call', toolName: 'knowledgegraph__fetch_record', resultSummary: 'R-step' }, { type: 'text', content: 'R says.' }] }, { direct: { records: [R] } })
       // The label was sealed over the stored parts.
       a.provenance = label({ direct: { records: [R] } }, String(a.labelVer), labelContentHash(String(a.content), a.parts))
       const w = world([q, a])
@@ -2561,6 +2562,21 @@ describe('the reader check: who may see an answer', () => {
       expect(JSON.stringify(carol.rows[1])).to.not.include('thinking about R')
       const dana = await readerView(reader(DANA), session, [q, a], { deps: w.deps, member: true, perRecordView })
       expect(JSON.stringify(dana.rows[1])).to.include('R-step')
+    })
+
+    it("an answer with a step that names no tool stays with its asker, whatever its label allows", async () => {
+      const q = question('What does R say?')
+      const a = answer('R says.', { parts: [{ type: 'tool_call', resultSummary: 'R-step' }, { type: 'text', content: 'R says.' }] }, { direct: { records: [R] } })
+      a.provenance = label({ direct: { records: [R] } }, String(a.labelVer), labelContentHash(String(a.content), a.parts))
+      const w = world([q, a])
+      const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
+      for (const who of [BOB, CAROL]) {
+        const { rows } = await readerView(reader(who), session, [q, a], { deps: w.deps, member: true, perRecordView })
+        expect(rows[1], who).to.deep.include({ content: "You can't see this answer. It was made with the access of the person who asked.", answerHidden: { redacted: true, reason: 'personal' } })
+        expect(JSON.stringify(rows[1]), who).to.not.include('R says.')
+      }
+      const dana = await readerView(reader(DANA), session, [q, a], { deps: w.deps, member: true, perRecordView })
+      expect(JSON.stringify(dana.rows[1])).to.include('R says.')
     })
 
     it('marks a source the asker narrowed the question to as deleted once it is, for them only', async () => {
@@ -2579,7 +2595,7 @@ describe('the reader check: who may see an answer', () => {
 
     it("tells a reader of another person's answer that its steps were left out, and never its asker", async () => {
       const q = question('What does R say?')
-      const a = answer('R says.', { reasoning: [{ content: 'thinking about R' }], parts: [{ type: 'tool_call', resultSummary: 'R-step' }, { type: 'text', content: 'R says.' }] }, { direct: { records: [R] } })
+      const a = answer('R says.', { reasoning: [{ content: 'thinking about R' }], parts: [{ type: 'tool_call', toolName: 'knowledgegraph__fetch_record', resultSummary: 'R-step' }, { type: 'text', content: 'R says.' }] }, { direct: { records: [R] } })
       a.provenance = label({ direct: { records: [R] } }, String(a.labelVer), labelContentHash(String(a.content), a.parts))
       const plain = answer('R says it plainly.', {}, { direct: { records: [R] } })
       const w = world([q, a, plain])
@@ -3360,6 +3376,45 @@ describe('where others read the chat, the asker’s own answers from before the 
     for (const [what, turn] of turns) {
       expect(field((await toDana(earlier, [...turn]))[1], 'content'), what).to.equal('')
       expect(field((await toDana(solo, [...turn]))[1], 'content'), `${what}, where only she reads`).to.not.equal('')
+    }
+  })
+
+  it('one that comes with what it used already taken out is judged by what is stored of it, whoever asks', async () => {
+    const turns: Array<[string, readonly ReaderRow[]]> = [
+      ['a record it showed', oldTurn('Old: R says.', { referenceData: [{ id: R, recordId: R, name: R }] })],
+      ['a citation', oldTurn('Old: cited.', { citations: [{ citationData: { metadata: { recordId: R } } }] })],
+      ['a file its question attached', oldTurn('Old: from the file.', {}, { attachments: [{ recordId: 'up-1', recordName: 'f.txt' }] })],
+    ]
+    const cut = (row: ReaderRow): ReaderRow => ({ ...row, referenceData: [], citations: [], attachments: [] }) as ReaderRow
+    for (const [what, turn] of turns) {
+      const rows = turn.map(cut)
+      for (const who of [DANA, CAROL]) {
+        const [, old] = await includableRows(reader(who), earlier, rows, { deps: world(rows).deps, unfiltered: [...turn] } as never)
+        expect(field(old, 'content'), `${what}, asked by ${who}`).to.equal('')
+        expect(old, what).to.not.have.property('_ref')
+      }
+    }
+    const [q, a] = oldTurn()
+    const [, plain] = await toDana(earlier, [cut(q), cut(a)], { unfiltered: [q, a] })
+    expect(plain, 'control: one that used nothing').to.include({ content: 'Old: the launch moved.', _ref: a._id })
+  })
+
+  it('one whose stored rows do not match it, row for row, is skipped: what it used cannot be told', async () => {
+    const [q, a] = oldTurn('Old: R says.', { referenceData: [{ id: R, recordId: R, name: R }] })
+    const rows = [q, { ...a, referenceData: [] } as ReaderRow]
+    const other = question('Another one', DANA)
+    const given: Array<[string, readonly ReaderRow[]]> = [
+      ['one row less', [a]],
+      ['one row more', [other, q, a]],
+      ['none', []],
+      ['the answer under another id', [q, { ...a, _id: other._id } as ReaderRow]],
+      ['the question under another id', [{ ...q, _id: other._id } as ReaderRow, { ...a, referenceData: [] } as ReaderRow]],
+      ['in another order', [a, q]],
+    ]
+    for (const [what, unfiltered] of given) {
+      const old = (await includableRows(reader(DANA), earlier, rows, { deps: world(rows).deps, unfiltered } as never))[1]
+      expect(field(old, 'content'), what).to.equal('')
+      expect(old, what).to.not.have.property('_ref')
     }
   })
 

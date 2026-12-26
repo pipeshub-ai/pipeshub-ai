@@ -61,6 +61,8 @@ export interface ConversationViewExtension {
     viewerId?: string,
     ownerId?: string,
   ): T;
+  /** Whether a tool the edition adds brings a run nothing but what every reader of its chat sees. Left out, none does. */
+  readsNothing?(tool: string): boolean;
   /** A stored conversation, without its messages, as `viewerId` may see it; left out, as anyone may. */
   viewConversation<T extends object>(conversation: T, viewerId?: string): T;
   /**
@@ -91,6 +93,13 @@ export interface ConversationViewExtension {
    * it is.
    */
   viewOthersRow<T extends object>(view: T, row: object): T;
+  /**
+   * What the run of each of `rows` read, as it is stored (`sourcesRead`), one for one: undefined for a row that says
+   * nothing of it. For the check of a reader alone, never part of a view. Left out, what the rows carry.
+   */
+  runReads(rows: readonly object[], orgId: string): Promise<unknown[]>;
+  /** The words of a message someone added to their run, as another reader is given them. Left out, as written. */
+  addedText(text: string): string;
   /**
    * A row as an answer to `viewerId` carries it, once every check that needs its writer is made: whether it names who
    * wrote or asked for it (`authorUserId`, `requestedBy`). Left out, only to that person; who sent a collaborator's
@@ -510,6 +519,11 @@ const defaults = (): ConversationExtensions => ({
     viewSources: (rows) => Promise.resolve(rows),
     rowShownTo: () => Promise.resolve(true),
     viewOthersRow: (view) => view,
+    runReads: (rows) =>
+      Promise.resolve(
+        rows.map((row) => (row as { sourcesRead?: unknown }).sourcesRead),
+      ),
+    addedText: (text) => text,
     viewWriter: (row, viewerId) =>
       withoutPeople(row, ['authorUserId', 'requestedBy'], viewerId),
   },

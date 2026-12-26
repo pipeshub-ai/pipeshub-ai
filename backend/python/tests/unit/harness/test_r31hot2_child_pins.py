@@ -14,7 +14,12 @@ from typing import TYPE_CHECKING, cast
 from harness_core.contracts import validate_contract
 from harness_core.contracts.generated.run_spec import RunSpec
 from harness_core.journal.children import ChildGrantRequest, ChildRequest
-from harness_core.journal.types import APPROVAL_REASONS, CHILD_LABELS, CHILD_MCP_PINS
+from harness_core.journal.types import (
+    APPROVAL_REASONS,
+    CHILD_LABELS,
+    CHILD_MCP_PINS,
+    LABEL_UNNAMED_READS,
+)
 from harness_core.kernel.durable.delegation import (
     DelegatingTool,
     NamedDelegation,
@@ -77,7 +82,7 @@ async def test_hot2_p3_a_parent_that_has_not_listed_the_server_carries_nothing()
 
 async def test_hot2_p4_an_older_node_gets_no_pins_and_the_child_lists_as_before(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("INFO")
-    world = _world(journal_accepts=frozenset({APPROVAL_REASONS, CHILD_LABELS}))
+    world = _world(journal_accepts=frozenset({APPROVAL_REASONS, CHILD_LABELS, LABEL_UNNAMED_READS}))
     mcp = await _child_mcp(world, ChildGrantRequest(), lambda: PINS)
     assert mcp == [EXT["mcp"][0]]  # type: ignore[index]
     assert "child.mcp_pins_withheld" in caplog.text

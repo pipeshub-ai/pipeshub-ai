@@ -27,6 +27,7 @@ import {
   rewriteArtifactMarkers,
   UNAVAILABLE_ARTIFACT_MARKER,
 } from '../../../src/modules/agent-harness/projection/artifact-access';
+import { sourceMessage } from '../../../src/libs/repositories/agent-harness/session-forks/mongo';
 import { testCipher } from './support/data-protection';
 import {
   describeSessionForkContract,
@@ -101,6 +102,17 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     expect(asOwner.map((m) => m.foreignTurn)).to.deep.equal([false, false]);
     const asBob = forkTranscript([message('user_query', null, 'theirs')], BOB, OWNER);
     expect(asBob.map((m) => m.content)).to.deep.equal([FOREIGN_TURN_STUB, FOREIGN_TURN_STUB]);
+  });
+
+  it("what another person's run read counts for the forker, whoever it read as; their own copy keeps it as stored", () => {
+    const sourcesRead = { recordIds: ['rec-1'], complete: true, asAgent: true };
+    const answered = (senderId: string | null): ForkSourceMessage[] => [
+      message('user_query', senderId, 'q'),
+      { ...message('bot_response', senderId, 'a'), fields: { sourcesRead } },
+    ];
+    const read = (senderId: string | null) => forkTranscript(answered(senderId), BOB, OWNER, new Set(['1']))[1]!.fields.sourcesRead;
+    expect(read(null)).to.deep.equal({ recordIds: ['rec-1'], complete: true });
+    expect(read(BOB)).to.deep.equal(sourcesRead);
   });
 
   it("another person's question is copied without what it quotes; the forker's own keeps it", () => {
@@ -249,7 +261,12 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
           senderId: m.senderId,
           content: m.content,
           citations: (m.citations ?? []).map((data) => ({ citationId: store.addCitation(data) })),
-          fields: typeof m.extra?.['confidence'] === 'string' ? { confidence: m.extra['confidence'] } : {},
+          fields: {
+            ...(typeof m.extra?.['confidence'] === 'string' && { confidence: m.extra['confidence'] }),
+            ...(m.extra?.['sourcesRead'] !== undefined && { sourcesRead: m.extra['sourcesRead'] }),
+            ...(m.extra?.['sourcesGiven'] !== undefined && { sourcesGiven: m.extra['sourcesGiven'] as never }),
+          },
+          earlier: sourceMessage({ messageType: m.messageType, content: m.content, ...m.extra }).earlier,
           ...(m.extra !== undefined ? { extra: m.extra } : {}),
           ...(m.label !== undefined ? { label: m.label } : {}),
         })),
@@ -292,6 +309,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
             foreignTurn: m.foreignTurn === true,
             copied: m.copied === true,
             citations: m.citations.map((c) => ({ citationId: c.citationId, data: store.citations.get(c.citationId) ?? null })),
+            ...(m.parts !== undefined && { parts: m.parts }),
             fields: [
               'messageType',
               'content',

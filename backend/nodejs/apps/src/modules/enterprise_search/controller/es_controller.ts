@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
+import { sourcesGivenToRun } from '../../agent-harness/domain/sources-given';
 import { outsideUnit } from '../../../libs/db/uow';
 import {
   checkOnView,
@@ -150,6 +151,8 @@ import {
   connectionLimitOf,
   redactSearchesFor,
   redactWithTurns,
+  givenWithPicks,
+  sourcesGivenBy,
   viewerOf,
   withShownProvenance,
   startsTurn,
@@ -282,6 +285,7 @@ import {
   assignToolsToPayload,
   assignTurnDatesToPayload,
   parseChatMode,
+  searchedScopeOf,
 } from '../utils/ai-chat-payload';
 import { hydrateScopedRequestAsUser } from '../utils/scoped-request';
 import { startAIStream } from '../utils/ai-stream';
@@ -3289,6 +3293,42 @@ async function regenerateAnswersInternal(
     );
     // Only the history that goes to the model is checked, not the turn being redone: a hidden answer is never repeated.
     const accessMemo = newReadable();
+    // The history filter first (it reads what each answer names), then only what the reader check lets reach
+    // the asker's model, sealed with each row's version.
+    const regenGiven = await includableRows(
+      {
+        userId: String(userId),
+        orgId: String(orgId),
+        member: true,
+        identity: callerIdentityOf(req),
+      },
+      readSessionOf(req) ?? (existingConversation as unknown as ReaderSession),
+      await historyForModel(
+        appConfig,
+        viewerOf(userId, orgId),
+        regenHistory,
+        accessMemo,
+      ),
+      {
+        appConfig,
+        known: accessMemo,
+        // A service agent's answer the filter emptied for the agent's own sources goes by its label.
+        unfiltered: regenHistory,
+        ownerId: String(existingConversation.userId),
+        ...(typeof existingConversation.agentKey === 'string' &&
+          existingConversation.agentKey !== '' && {
+            usableAgents: [existingConversation.agentKey],
+          }),
+        // As the follow-up it answers again: the row its question replies to is the sender's pick.
+        ...(repliedRowOf(askedQuestion) !== undefined && {
+          replyTargetId: repliedRowOf(askedQuestion),
+        }),
+        // And kept to what its question is: a row kept to anyone else is no part of its history.
+        ...(gate.lease !== undefined && {
+          keptTo: userQuery.agentUsersOnly ?? [],
+        }),
+      },
+    );
     const regenContext = await turns.regenerationContext({
       req,
       deps,
@@ -3302,43 +3342,7 @@ async function regenerateAnswersInternal(
               content: turnQuery,
               ...(editedAttachments && { attachments: editedAttachments }),
             },
-      // The history filter first (it reads what each answer names), then only what the reader check lets reach
-      // the asker's model, sealed with each row's version.
-      history: await includableRows(
-        {
-          userId: String(userId),
-          orgId: String(orgId),
-          member: true,
-          identity: callerIdentityOf(req),
-        },
-        readSessionOf(req) ??
-          (existingConversation as unknown as ReaderSession),
-        await historyForModel(
-          appConfig,
-          viewerOf(userId, orgId),
-          regenHistory,
-          accessMemo,
-        ),
-        {
-          appConfig,
-          known: accessMemo,
-          // A service agent's answer the filter emptied for the agent's own sources goes by its label.
-          unfiltered: regenHistory,
-          ownerId: String(existingConversation.userId),
-          ...(typeof existingConversation.agentKey === 'string' &&
-            existingConversation.agentKey !== '' && {
-              usableAgents: [existingConversation.agentKey],
-            }),
-          // As the follow-up it answers again: the row its question replies to is the sender's pick.
-          ...(repliedRowOf(askedQuestion) !== undefined && {
-            replyTargetId: repliedRowOf(askedQuestion),
-          }),
-          // And kept to what its question is: a row kept to anyone else is no part of its history.
-          ...(gate.lease !== undefined && {
-            keptTo: userQuery.agentUsersOnly ?? [],
-          }),
-        },
-      ),
+      history: regenGiven,
       storedHistory: regenHistory,
       gate,
     });
@@ -3348,6 +3352,29 @@ async function regenerateAnswersInternal(
       turnRun = { ...turnRun, earlierResults: true };
       run = turnRun;
     }
+    // A project's own sources are no more its asker's pick than an agent's are.
+    const agentChat =
+      (typeof existingConversation.agentKey === 'string' &&
+        existingConversation.agentKey !== '') ||
+      existingConversation.projectId != null;
+    turnRun = {
+      ...turnRun,
+      // The question is asked now, so what it picks is judged by what its asker can open now.
+      sourcesGiven: await givenWithPicks(
+        appConfig,
+        viewerOf(userId, orgId),
+        askedQuestion.appliedFilters,
+        sourcesGivenBy(viewerOf(userId, orgId), regenHistory, regenGiven, {
+          ownerId: String(existingConversation.userId),
+          ...(agentChat && { agentChat }),
+        }),
+        {
+          agentChat,
+          sent: searchedScopeOf(req.body as Record<string, unknown>),
+        },
+      ),
+    };
+    run = turnRun;
 
     // The title of a chat is its first question, so editing that question moves the title too,
     // unless the user already renamed the chat. Only the owner's edit does: where others may edit too,
@@ -3512,6 +3539,9 @@ async function regenerateAnswersInternal(
         storedQuery(userQuery),
       previousConversations: previousConversations || [],
       historyLabel: historyLabel(regenHistory),
+      ...(turnRun.sourcesGiven !== undefined && {
+        sourcesGiven: sourcesGivenToRun(turnRun.sourcesGiven),
+      }),
       filters: req.body.filters || {},
       // The files of the question being asked: the edit's, else those stored with it.
       attachments:

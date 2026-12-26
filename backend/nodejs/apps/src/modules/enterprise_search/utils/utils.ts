@@ -1,3 +1,4 @@
+import { afterLastInput } from './finished-replies';
 import { parseTurnLabel } from '../../agent-harness/domain/turn-labels';
 import {
   couldNotDoOf,
@@ -1346,11 +1347,12 @@ export const buildAIResponseMessage = (
   if (read !== undefined) message.sourcesRead = read;
   else if (data.sourcesRead !== undefined && data.sourcesRead !== null)
     message.sourcesRead = { recordIds: [], complete: false };
-  // An answer to a limited token says so, or that token could not read back one that names no source.
+  // An answer to a limited token says so, or that token could not read back one that names no source. What its run
+  // read stays not known for everyone else when the service said nothing of it.
   const within = requestKnowledgeLimit();
   if (within !== undefined)
     message.sourcesRead = {
-      ...(message.sourcesRead ?? { recordIds: [], complete: true }),
+      ...(message.sourcesRead ?? { recordIds: [], complete: false }),
       within,
     };
 
@@ -1672,6 +1674,18 @@ export const historyTurns = (
   const parts = msg.parts;
   if (msg.messageType !== 'bot_response' || !parts?.some(isTakenInput)) {
     return [historyTurn(msg, parts, askResults)];
+  }
+  // A copy of another person's answer: what the run said earlier is that person's, and judged for each reader.
+  if (
+    parts.some(
+      (part) =>
+        isTakenInput(part) &&
+        (part.askedBy !== undefined || part.askedByOther !== undefined),
+    )
+  ) {
+    return [
+      historyTurn(msg, afterLastInput(parts) as IMessagePart[], askResults),
+    ];
   }
   const turns: HistoryTurn[] = [];
   let segment: IMessagePart[] = [];
