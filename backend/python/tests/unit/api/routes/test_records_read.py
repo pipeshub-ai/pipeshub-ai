@@ -22,6 +22,7 @@ from app.modules.demo_data import access as demo_access
 from app.utils.fetch_full_record import STORAGE_ERROR, UNAVAILABLE
 from app.utils.user_messages import DATABASE_UNREACHABLE
 from tests.support.record_access import InMemoryRecordAccess
+from tests.unit.services.artifact_registry.fakes import stored_provenance
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
@@ -146,12 +147,30 @@ class TestChatFiles:
         monkeypatch.setattr(chat_content_access, "get_chat_content_access", lambda: access)
         return access.can_read_chat_content
 
+    @staticmethod
+    def _made_from(graph: MagicMock, *versions: list[str] | None) -> None:
+        """What each version of the file is known to be made from; the reader is not its owner."""
+        graph.get_edge = AsyncMock(return_value=None)
+        graph.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "r-1", "provenance": stored_provenance(*versions)}])
+
+    async def test_a_made_file_needs_what_it_was_made_from_to_be_known(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        request, graph, _ = _request(access=False)
+        graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **self.FILES[1]})
+        self._made_from(graph, None)
+        self._installed(monkeypatch, opens=True)
+        fetch = AsyncMock()
+        with patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+            await _read(request)
+        assert (err.value.status_code, err.value.detail) == (404, "Record not found")
+        fetch.assert_not_awaited()
+
     @pytest.mark.parametrize("doc", FILES)
     async def test_a_file_the_chat_opens_is_read_without_a_graph_grant(
         self, monkeypatch: pytest.MonkeyPatch, doc: dict[str, str],
     ) -> None:
         request, graph, _ = _request(access=False)
         graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **doc})
+        self._made_from(graph, [])
         asked = self._installed(monkeypatch, opens=True)
         fetch = AsyncMock(return_value={"ok": True, "records": [_record("r-1", "in the file")]})
         with patch.object(route, "_fetch_multiple_records_impl", fetch):

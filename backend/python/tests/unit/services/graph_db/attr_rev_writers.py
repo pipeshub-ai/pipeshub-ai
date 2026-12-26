@@ -85,7 +85,7 @@ NO_RECORD_WRITE = frozenset("""
     stage_states_unheld_revisions stamp_external_org_parents stamp_kh_children_order stash_external_memberships
     store_page_token store_time sweep_deleted_connector_writes take_back_kept_record_group trim_deletion_log update_agent
     update_agent_template update_drive_sync_state update_kb_permission update_knowledge_base update_user_sync_state
-    upsert_person_by_email upsert_person_by_source_key
+    upsert_person_by_email upsert_person_by_source_key mark_people_merged move_merged_person_relations delete_merged_person
 """.split())
 
 DOES_NOT_BUMP = frozenset("""

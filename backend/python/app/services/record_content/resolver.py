@@ -18,6 +18,7 @@ without monkey-patching.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -114,7 +115,16 @@ class RecordContentResolver:
 
         content, source = await self._fetch(record, actor=reader, version=version,
                                             max_bytes=max_bytes, session=session)
-        return build_resolved_content(record, content, version, source)
+        resolved = replace(build_resolved_content(record, content, version, source), is_artifact=_is_artifact(record))
+        if not resolved.is_artifact:
+            return resolved
+        from app.services.artifact_registry.source_access import shown_names
+
+        try:
+            named = await shown_names(self._graph, reader, {resolved.record_id: resolved.filename})
+        except Exception as exc:
+            raise graph_did_not_answer(f"Could not check access to record {resolved.record_id}") from exc
+        return replace(resolved, filename=named[resolved.record_id])
 
     # ------------------------------------------------------------------
     # Private helpers

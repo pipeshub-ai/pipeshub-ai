@@ -10,6 +10,7 @@ The cases are in ``people_lookup_support``; the PostgreSQL provider runs them in
 """
 from __future__ import annotations
 
+import logging
 import os
 from typing import TYPE_CHECKING
 
@@ -425,3 +426,23 @@ async def test_other_org_and_deleted_records_are_never_paged(seeded: Graph) -> N
     ids = {k.id for k in await _read_pages(g, 2)}
     assert not ids & {g.rid("foreign"), g.rid("deleted"), g.rid("placeholder")}
     assert all(i.startswith(g.org) for i in ids)
+
+
+async def test_a_people_merge_with_an_outsiders_email_adds_no_one(store: Store, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG):
+        # The Neo4j driver's own debug lines hold every parameter it sends, the seed's too.
+        await cases.check_a_people_merge_with_an_outsiders_email(
+            store, lambda: "".join(f"{r.getMessage()}{r.__dict__}" for r in caplog.records if not r.name.startswith("neo4j")))
+
+
+async def test_a_people_merge_with_a_members_email_shows_that_member_to_readers_of_the_account(store: Store) -> None:
+    await cases.check_a_people_merge_with_a_members_email(store)
+
+
+async def test_an_unreadable_record_changes_no_answer_after_a_people_merge(store: Store) -> None:
+    await cases.check_an_unreadable_record_changes_no_answer_after_a_people_merge(store)
+
+
+@pytest.mark.parametrize("joined_first", [False, True], ids=["seen-before-joining", "already-a-member"])
+async def test_a_people_merge_shows_what_a_fresh_install_shows(store: Store, joined_first: bool) -> None:
+    await cases.check_a_people_merge_equals_a_fresh_install(store, joined_first=joined_first)

@@ -321,7 +321,8 @@ export class PgExecutionStore
       const now = await this.time.now(k);
       const row = await lockRun(k, command.orgId, command.runId);
       if (row === null) return null;
-      const doc = row.doc;
+      // A later wait counts by its own `notBefore`, not by what a put-off before this claim left.
+      const { putOffSince: _claimed, ...doc } = row.doc;
       const status = doc['status'];
       const claimable =
         after(doc['absoluteDeadlineAt'], now) &&
@@ -807,6 +808,23 @@ export class PgExecutionStore
     }));
   }
 
+  async putOff(
+    orgId: string,
+    runId: string,
+    revision: number,
+    ms: number,
+  ): Promise<boolean> {
+    return inOrgTransaction(orgId, async (_tx, k) => {
+      const { rowCount } = await k.query(
+        `/* pipeshub:harness.runs_put_off */ UPDATE harness.runs
+          SET doc = jsonb_build_object('putOffSince', COALESCE(not_before, 0)) || doc || jsonb_build_object('notBefore', $4::double precision)
+          WHERE org_id = $1 AND run_id = $2 AND status = 'queued' AND revision = $3 AND COALESCE(not_before, 0) < $4::double precision`,
+        [orgId, runId, revision, (await this.time.now(k)) + ms],
+      );
+      return rowCount === 1;
+    });
+  }
+
   async relaxRequirement(
     orgId: string,
     runId: string,
@@ -1017,7 +1035,7 @@ export class PgExecutionStore
             k,
             `/* pipeshub:harness.runs_unclaimed */ SELECT doc FROM harness.runs
             WHERE status = 'queued' AND attempts = 0 AND parent_run_id IS NULL AND NOT triggered AND waiting_since IS NULL
-              AND GREATEST(updated_at, COALESCE(not_before, 0)) <= $1::double precision - $2::double precision
+              AND GREATEST(updated_at, COALESCE((doc->>'putOffSince')::double precision, not_before, 0)) <= $1::double precision - $2::double precision
             ORDER BY updated_at, org_id, run_id LIMIT $3`,
             [await this.time.now(k), ageMs, limit],
           )
