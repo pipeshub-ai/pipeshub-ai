@@ -1216,6 +1216,40 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await users.getAny(org, u._id))!.isDeleted).to.equal(true);
     });
 
+    it('a heir\'s role leaves the list of the open restore once, and only of that restore', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const [p1, p2] = [{ projectId: fx.newId(), role: 'viewer' as const }, { projectId: fx.newId(), role: 'editor' as const }];
+      await users.markDeleted(org, u._id, { heirUserId: fx.newId(), handedOverProjects: [p1.projectId, p2.projectId], heirProjectRoles: [p1, p2] });
+      expect(await users.takeHeirProjectRole(org, u._id, 1, p1.projectId), 'still removed').to.equal(false);
+      const [back] = await users.restoreByEmails(org, [u.email]);
+      const { restoredAt, ...kept } = back!.purge!;
+      const roles = async () => (await users.getAny(org, u._id))!.purge!.heirProjectRoles;
+
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt! + 1, p1.projectId), 'another restore').to.equal(false);
+      expect(await users.takeHeirProjectRole(await fx.newOrg(), u._id, restoredAt!, p1.projectId), 'another organisation').to.equal(false);
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt!, fx.newId()), 'another project').to.equal(false);
+      expect(await roles()).to.deep.equal([p1, p2]);
+
+      const both = await Promise.all([1, 2].map(() => users.takeHeirProjectRole(org, u._id, restoredAt!, p1.projectId)));
+      expect(both.filter(Boolean), 'one of two at once').to.have.length(1);
+      expect((await users.getAny(org, u._id))!.purge).to.deep.equal({ ...kept, restoredAt, heirProjectRoles: [p2] });
+
+      await users.putBackHeirProjectRole(await fx.newOrg(), u._id, restoredAt!, p1);
+      await users.putBackHeirProjectRole(org, u._id, restoredAt! + 1, p1);
+      expect(await roles()).to.deep.equal([p2]);
+      await users.putBackHeirProjectRole(org, u._id, restoredAt!, p1);
+      await users.putBackHeirProjectRole(org, u._id, restoredAt!, p1);
+      expect(await roles()).to.deep.equal([p2, p1]);
+
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt!, p1.projectId)).to.equal(true);
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt!, p2.projectId)).to.equal(true);
+      expect(await roles()).to.deep.equal([]);
+      await users.setOpenRestore(org, u._id, restoredAt!, null);
+      await users.putBackHeirProjectRole(org, u._id, restoredAt!, p1);
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt!, p1.projectId), 'finished').to.equal(false);
+    });
+
     it('markDeleted with onlyLive: of two removals, the second answers null and changes nothing', async () => {
       const org = await fx.newOrg();
       const u = await person(org);

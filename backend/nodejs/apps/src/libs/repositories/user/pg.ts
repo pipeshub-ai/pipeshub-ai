@@ -1120,6 +1120,48 @@ export class PgUserRepository implements UserRepository, Importable {
     });
   }
 
+  async takeHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    projectId: string,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const oid = oidOf(id);
+    if (oid === undefined) return false;
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        `/* pipeshub:identity.user_take_heir_project_role */ UPDATE identity.users u SET purge = jsonb_set(u.purge, '{heirProjectRoles}', COALESCE(
+             (SELECT jsonb_agg(r) FROM jsonb_array_elements(u.purge->'heirProjectRoles') r WHERE r->>'projectId' <> $4::text), '[]'::jsonb))
+           WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted AND u.purge->'restoredAt' = to_jsonb($3::bigint)
+             AND u.purge->'heirProjectRoles' @> jsonb_build_array(jsonb_build_object('projectId', $4::text))`,
+        [k.orgId, oid, restoredAt, projectId],
+      );
+      return rowCount === 1;
+    });
+  }
+
+  async putBackHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    role: HeirProjectRole,
+  ): Promise<void> {
+    const oid = oidOf(id);
+    if (oid === undefined) return;
+    await inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await k.query(
+        `/* pipeshub:identity.user_put_back_heir_project_role */ UPDATE identity.users u SET purge = jsonb_set(u.purge, '{heirProjectRoles}',
+             COALESCE(u.purge->'heirProjectRoles', '[]'::jsonb) || $4::jsonb)
+           WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted AND u.purge->'restoredAt' = to_jsonb($3::bigint)
+             AND NOT COALESCE(u.purge->'heirProjectRoles', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('projectId', $5::text))`,
+        [k.orgId, oid, restoredAt, JSON.stringify([role]), role.projectId],
+      );
+    });
+  }
+
   async stampDeletedAt(
     orgId: string,
     at: Date,

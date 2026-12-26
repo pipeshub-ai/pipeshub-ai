@@ -521,6 +521,17 @@ class TestARemovedAccountIsNoStub:
 
         asyncio.run(_run())
 
+    def test_neo4j_gives_the_address_up_and_moves_it_in_one_real_transaction(self) -> None:
+        """Also with NEO4J_EXPLICIT_TRANSACTIONS=false: an address given up by itself is not found by the next try."""
+
+        async def _run() -> None:
+            provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
+            removed = {"id": "removed-key", "userId": "c" * 24, "email": "b@x.com", "isActive": False, "kind": "human"}
+            await _run_apply(provider, keep={"id": "keep-key", "userId": "a" * 24}, peers=[removed])
+            assert provider.begin_transaction.await_args.kwargs == {"explicit": True}
+
+        asyncio.run(_run())
+
     @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
     @pytest.mark.parametrize("then", ["active again", "moved away", "changes again"])
     def test_one_restored_or_moved_meanwhile_keeps_its_address_and_is_judged_once_more(self, provider_cls, then: str) -> None:

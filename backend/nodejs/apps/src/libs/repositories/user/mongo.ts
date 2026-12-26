@@ -1061,6 +1061,46 @@ export class MongoUserRepository implements UserRepository {
     );
   }
 
+  async takeHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    projectId: string,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const session = sessionOf(tx);
+    const res = await Users.updateOne(
+      {
+        _id: id,
+        orgId,
+        isDeleted: false,
+        'purge.restoredAt': restoredAt,
+        'purge.heirProjectRoles.projectId': projectId,
+      },
+      { $pull: { 'purge.heirProjectRoles': { projectId } } },
+      session ? { session } : {},
+    );
+    return res.matchedCount === 1;
+  }
+
+  async putBackHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    role: HeirProjectRole,
+  ): Promise<void> {
+    await Users.updateOne(
+      {
+        _id: id,
+        orgId,
+        isDeleted: false,
+        'purge.restoredAt': restoredAt,
+        'purge.heirProjectRoles.projectId': { $ne: role.projectId },
+      },
+      { $push: { 'purge.heirProjectRoles': role } },
+    );
+  }
+
   async stampDeletedAt(
     orgId: string,
     at: Date,
