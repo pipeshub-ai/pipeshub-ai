@@ -6,7 +6,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import type { ConversationRepository, NewMessage } from '../../../src/libs/repositories/conversation';
-import { addMessageStream, regenerateAnswers } from '../../../src/modules/enterprise_search/controller/es_controller';
+import { addMessageStream, forkConversation, regenerateAnswers } from '../../../src/modules/enterprise_search/controller/es_controller';
 import { accessCheckBreakers } from '../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { FakeAIBackend, FakeSSEResponse } from '../../modules/enterprise_search/controller/chat-test-harness';
 import { behindGuard, realGuards } from '../../modules/enterprise_search/helpers/guarded-chat';
@@ -68,6 +68,36 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     return { chatId: chat._id, lastAnswer: rows[1]!._id };
   };
 
+  /** `user`'s private copy of the whole chat, made while they can open every record. */
+  const copied = async (org: string, user: string, chat: { chatId: string; lastAnswer: string }): Promise<{ chatId: string; lastAnswer: string }> => {
+    accessCheckBreakers.reset();
+    const ai = new FakeAIBackend();
+    ai.install();
+    ai.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: [CITED, READ, OWN], accessibleUrls: [], unmatchedUrls: [] } }));
+    const out: { body?: { id?: unknown }; error?: unknown } = {};
+    const res = { status: () => res, json: (body: { id?: unknown }) => ((out.body = body), res), end: () => res };
+    await inOrg(
+      org,
+      () =>
+        behindGuard(realGuards(), 'fork', forkConversation(appConfig) as never)(
+          {
+            headers: { authorization: 'Bearer token' },
+            params: { conversationId: chat.chatId, messageId: chat.lastAnswer },
+            body: {},
+            query: {},
+            user: { userId: user, orgId: org, email: 'ann@example.com' },
+            context: { requestId: 'req-0' },
+          } as never,
+          res as never,
+          ((error: unknown) => (out.error = error)) as never,
+        ),
+      user,
+    );
+    sinon.restore();
+    expect(out.error, 'the copy').to.equal(undefined);
+    return { chatId: String(out.body!.id), lastAnswer: '' };
+  };
+
   /** What the AI service is told came before the question `user` asks. */
   const told = async (how: (typeof ASKS)[number], org: string, user: string, chat: { chatId: string; lastAnswer: string }): Promise<Array<{ role: string; content: string }>> => {
     accessCheckBreakers.reset();
@@ -101,6 +131,16 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     expect(ai.streamCalls, res.body).to.have.length(1);
     return ai.streamCalls[0]!.body.previousConversations as Array<{ role: string; content: string }>;
   };
+
+  it("in the owner's private copy of the chat, tells the model nothing of an earlier owner's answer once they can't open what its run read", async () => {
+    const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+    const words = (
+      await told('follow-up', org, ann, await copied(org, ann, await inOrg(org, () => handedOver(org, bob, ann), ann)))
+    ).map((t) => t.content);
+    expect(words).to.include.members(['heron asked', 'osprey asked', 'curlew answered']);
+    expect(words).to.not.include.members(['heron answered']);
+    expect(words).to.not.include.members(['osprey answered']);
+  });
 
   for (const how of ASKS)
     describe(`by a ${how}`, () => {

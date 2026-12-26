@@ -67,6 +67,7 @@ import {
   writerOf,
   type RowAuthorship,
 } from '../../../libs/repositories/conversation/chat-files';
+import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
   cardStubsOf,
@@ -2297,6 +2298,23 @@ export const shownWithTurn = async (
 const HISTORY_CHECK_TIMEOUT_MS = 5000;
 
 /**
+ * Who asked for a row of the history of `ownerId`'s chat. A copy goes by its note of who said it (`PART_AUTHOR_FIELD`):
+ * null says that is not known, so it is nobody's (''). A copy with no note, made before copies kept one, is the owner's.
+ */
+const askerOf = (m: ViewerMessage, ownerId: string): string => {
+  const { metadata, ...row } = m as RowAuthorship & { metadata?: unknown };
+  const noted = (
+    metadata instanceof Map
+      ? metadata.get(PART_AUTHOR_FIELD)
+      : (metadata as Record<string, unknown> | null | undefined)?.[
+          PART_AUTHOR_FIELD
+        ]
+  ) as string | null | undefined;
+  if (row.copied === true && noted !== undefined) return noted ?? '';
+  return writerOf(row) ?? noted ?? ownerId;
+};
+
+/**
  * The stored history of a chat as the model may be told it: an answer that used
  * a record `viewer` can no longer read (or cannot be confirmed readable) goes
  * with no text, so a follow-up cannot make the model repeat it.
@@ -2315,7 +2333,7 @@ export const historyForModel = async <M extends ViewerMessage>(
       known,
       timeoutMs: HISTORY_CHECK_TIMEOUT_MS,
       agentReadsCount: true,
-      askedBy: (m) => writerOf(m as RowAuthorship) ?? ownerId,
+      askedBy: (m) => askerOf(m, ownerId),
     })
   ).map((m) =>
     (m as { answerHidden?: unknown }).answerHidden !== undefined

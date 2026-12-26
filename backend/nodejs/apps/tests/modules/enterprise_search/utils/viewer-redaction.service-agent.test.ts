@@ -233,6 +233,17 @@ describe("the history sent to a person's model, each answer by its own asker", (
     expect((await given({}, [], OTHER)).content, 'their own answer in it').to.not.equal('')
   })
 
+  it("goes by a copy's note of who said it: another person's or nobody's is left out, the person's own stays", async () => {
+    const copy = (partAuthorId?: string | null) => ({ copied: true, requestedBy: undefined, ...(partAuthorId !== undefined && { metadata: { partAuthorId } }) })
+    for (const noted of [OTHER, null]) {
+      expect((await given(copy(noted))).content, String(noted)).to.equal('')
+      expect((await given(copy(noted), [AGENT_READ])).content, `${String(noted)}, with a record they can open`).to.not.equal('')
+    }
+    expect((await given({ requestedBy: undefined, metadata: { partAuthorId: OTHER } })).content, 'a row noted when the chat was handed over').to.equal('')
+    for (const noted of [ASKER, undefined])
+      expect((await given(copy(noted))).content, String(noted)).to.not.equal('')
+  })
+
   it("keeps another person's answer whose every record this person can open", async () => {
     expect((await given({ requestedBy: OTHER, citations: citing(AGENT_READ) }, [AGENT_READ])).content).to.not.equal('')
   })
