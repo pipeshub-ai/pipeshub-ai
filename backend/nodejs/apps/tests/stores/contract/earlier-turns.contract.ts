@@ -284,6 +284,37 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     }
   });
 
+  for (const named of [false, true])
+    it(`an earlier owner's answer from before one said what its run read is judged by what it names, by the page and for a model alike, and goes as its text (${named ? 'naming' : 'not naming'} them)`, async () => {
+      const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+      const parts = [{ type: 'tool_call', toolCallId: 't1', toolName: 'search', args: '{"query":"plans"}', result: 'the tool found this', status: 'completed' }];
+      const made = () => inOrg(
+        org,
+        async () => {
+          const [, citing] = await turn(org, 'dotterel', CITED, true);
+          const theirs = [
+            ...plainTurn('siskin', { parts }),
+            ...plainTurn('brambling', { parts, referenceData: [{ name: 'the reference', id: READ, type: 'record' }] }),
+            // Cites a record she can't open.
+            ...plainTurn('dotterel', { parts, citations: (citing as { citations?: unknown }).citations }),
+          ].map((row) => ({ ...row, ...(named && (row.messageType === 'user_query' ? { authorUserId: bob } : { requestedBy: bob })) }) as NewMessage);
+          return handedOver(org, bob, ann, theirs);
+        },
+        ann,
+      );
+      const names = ['siskin', 'brambling', 'dotterel'];
+      const among = (rows: Array<{ content: string }>) => names.filter((name) => answersOf(rows, name).length > 0);
+      expect(among(await shownTo(org, ann, (await made()).chatId, [READ])), 'the page').to.deep.equal(['siskin', 'brambling']);
+      for (const how of ASKS) {
+        const all = await told(how, org, ann, await made(), [READ]);
+        sinon.restore();
+        expect(among(all), how).to.deep.equal(['siskin', 'brambling']);
+        for (const name of ['siskin', 'brambling'])
+          expect(all.find((t) => t.content === `${name} answered`), `${how}, ${name}`).to.not.have.any.keys('tool_results', 'referenceData');
+        expect(JSON.stringify(all), how).to.not.include('the tool found this').and.not.include('the reference');
+      }
+    });
+
   it('an answer someone was given while the chat was another person’s stays out of what a model is given once the chat is theirs', async () => {
     // The harness stored it with them as the sender, and a turn that names a sender goes as a placeholder. The page shows it.
     const org = fx.newId(), bob = fx.newId(), ann = fx.newId();

@@ -430,6 +430,7 @@ describe("the harness's checks of a person's own answers", () => {
               // shows this one too, and the text goes to the model with it.
               const isOlder = 'handedOver' in of && Object.keys(read).length === 0 && citations.length === 0
               if (isOlder) expect(shown, 'the page shows it').to.include(FACT)
+              if (citations.length > 0) expect(shown, 'the page leaves out what cites a closed record').to.not.include(FACT)
               expect(shown, 'the page').to.include('It is open.')
               expect(off, 'off').to.deep.equal(isOlder ? [FACT, 'It is open.'] : ['It is open.'])
               expect(on, 'on').to.deep.equal(['It is open.'])
