@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.services.permissions.mode import graph_serves_scope_fields
 from app.services.permissions.projector import Projection, ScopeProjector
 from app.services.permissions.scope_fields import ScopeFields, Stamp
 from app.services.vector_db.const.const import (
@@ -95,11 +96,14 @@ async def resolve_access(
             by_app[m.connector_id].append(key)
         else:
             out.legacy.add(key)
-    if projector is None:
+    if projector is None and graph_serves_scope_fields(graph_provider):
         projector = ScopeProjector(graph_provider.permission_stamp_graph())
     stamps: dict[str, ScopeFields] = {}
     moved = 0
     for app_id, ids in by_app.items():
+        if projector is None:      # the store does not serve scope fields: no stamp is written
+            out.undecided.update(ids)
+            continue
         try:
             projections = await projector.project(org_id, app_id, ids)
         except Exception as exc:

@@ -82,6 +82,7 @@ CLASSIFICATION_FAILED = "classification_failed"
 # A record with no text to classify (indexing failed, unsupported, empty or off): classification will not run on it.
 NO_TEXT = "no_text"
 STATE_CATEGORY = "state_category"
+CONTENT_STATE = "content_state"
 # The unknown reason of a row a mentions condition did not find: extraction
 # misses values, so no extracted mention is not "does not mention".
 MENTIONS = "mentions"
@@ -254,8 +255,9 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
 
 def _not_written(spec: RecordField, row: Row) -> bool:
     """Whether a missing value means the field is not known yet rather than empty: the state category (said apart by
-    raw status), a list stored only by newer writers, or a field of the type node the record does not have yet."""
-    if spec.name == STATE_CATEGORY or spec.multi:
+    raw status), the content state (most sources do not state it, so its absence says nothing of archived), a list
+    stored only by newer writers, or a field of the type node the record does not have yet."""
+    if spec.name in (STATE_CATEGORY, CONTENT_STATE) or spec.multi:
         return True
     if spec.record_types is not None and row.get("recordType") not in spec.record_types:
         return False

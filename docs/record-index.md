@@ -252,9 +252,14 @@ names (`app/connectors/sources/atlassian/jira/enrichment/site_fields.py`).
   is none, or the section fails, a line says so, so a missing field is not taken for an empty one. The same line ends the
   stored text when the issue itself could not be read. A ticket with no Jira to ask (no client, or an address that is not
   allowed) gets none.
-- **An issue Jira no longer returns** (deleted, or hidden from the connector) gets a line of its own, once `GET /myself`
-  confirms the account. An open waits half a second for that; a slower answer counts for the next 10 minutes. Without
-  one, the issue counts as not read.
+- **An issue found with a token that is not signed in** (a public one) is shown with the line that the ticket may have more
+  fields. An answer that names its account stands by itself. For one that does not, it is decided as the ticket is shown:
+  Jira must have confirmed the account in the last 10 minutes, or do so now through `/myself`, and the token must still be
+  the one the issue was read with. An open waits at most half a second for that, and never past its 30 seconds. Every
+  answer that names its account, failed ones too, renews those 10 minutes, or ends them when it is signed out.
+- **An issue Jira no longer returns** (deleted, or hidden from the connector) gets a line of its own, once the
+  search's answer names the account or `GET /myself` confirms it. An open waits half a
+  second for that; a slower answer counts for the next 10 minutes. Without one, the issue counts as not read.
 
 Jira Data Center and the other sources (Linear, GitHub, Salesforce) register no custom fields: each needs its own adapter
 and field-list read, like Jira Cloud's.
