@@ -391,6 +391,20 @@ describe("the per-record view of a service agent's answer, read by its asker", (
       expect(await page(async () => Promise.reject(new Error('down')))).to.deep.equal(UNCONFIRMED)
     })
 
+    it('a file they brought between two turns of the list is theirs to open too; a list that holds every row before it reads none', async () => {
+      const ofFile = (seq: number) => read({ _id: `a${seq}`, seq, citations: citing(FILE), sourcesRead: { recordIds: [FILE], complete: true, asAgent: true } })
+      const asked = (seq: number) => question({ _id: `q${seq}`, seq, appliedFilters: undefined })
+      const filed = question({ _id: 'q9', seq: 9, appliedFilters: undefined, attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] })
+      const rowsBefore = sinon.stub().resolves([filed])
+      const list = (rows: ViewerMessage[], opens: string[] = []) => seen(rows, agentOpening([FILE, AGENT_READ]), { whole: false, rowsBefore }, opens)
+      const turns = [asked(1), read({ _id: 'a2', seq: 2 }), asked(49), ofFile(50)]
+      expect(await list(turns)).to.deep.equal(LOST)
+      expect(await list(turns, [FILE])).to.equal(undefined)
+      rowsBefore.resetHistory()
+      expect(await list([asked(1), ofFile(2)])).to.equal(undefined)
+      sinon.assert.notCalled(rowsBefore)
+    })
+
     it('one it read of what they brought and does not cite counts too, and a check that could not answer leaves it unconfirmed', async () => {
       const parts = [{ type: 'user_input', content: 'This too', messageSeq: 1, runId: 'run-1', attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] }]
       const both = read({ parts, sourcesRead: { recordIds: [AGENT_READ, FILE], complete: true, asAgent: true } })

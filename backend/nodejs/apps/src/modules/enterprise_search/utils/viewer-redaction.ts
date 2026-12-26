@@ -1614,15 +1614,24 @@ export const agentReadsCheck = async (
     else if (counts(m, r, id, known.deleted?.has(id) === true))
       out.set(m, ANSWER_LOST);
   };
-  /** The rows' first place in each chat: a chat's own first is 1. */
-  const starts = new Map<string, number>();
+  /** The places these rows hold in each chat, whose own first is 1. */
+  const held = new Map<string, Set<number>>();
   const chatOf = (m: ViewerMessage): string | undefined =>
     idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
   for (const m of rows) {
     const [chat, at] = [chatOf(m), seqOf(m)];
     if (chat !== undefined && at !== undefined)
-      starts.set(chat, Math.min(starts.get(chat) ?? at, at));
+      held.set(chat, (held.get(chat) ?? new Set()).add(at));
   }
+  /** Whether these rows hold every place of its chat before `m`: a job list holds only some turns of one. */
+  const holdsAllBefore = (m: ViewerMessage, chat: string): boolean => {
+    const at = seqOf(m);
+    const places = held.get(chat);
+    if (at === undefined || places === undefined) return false;
+    for (let place = 1; place < at; place += 1)
+      if (!places.has(place)) return false;
+    return true;
+  };
   /**
    * What may be an asker's by an earlier question, off these rows, by chat: what the agent can't open, and what it can
    * (`isOpen`) in the viewer's own answer, which is theirs to open where they brought it.
@@ -1660,7 +1669,7 @@ export const agentReadsCheck = async (
           isOwn(m) &&
           opts.whole !== true &&
           sessionId !== undefined &&
-          (starts.get(sessionId) ?? 1) > 1
+          !holdsAllBefore(m, sessionId)
         )
           lookBack(sessionId, { m, r, id, isOpen: true });
         continue;
