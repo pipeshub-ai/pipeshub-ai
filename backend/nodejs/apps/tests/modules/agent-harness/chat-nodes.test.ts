@@ -279,20 +279,23 @@ describe('memory chat nodes (CHAT-3, CHAT-4)', () => {
     afterEach(() => { clock.restore(); });
 
     /** A started reconciler of two orgs; `fail` decides each org's chat-node pass. */
-    const started = (fail: (orgId: string) => Error | undefined, holdsLease: () => boolean = () => true) => {
+    const started = (
+      fail: (orgId: string) => Error | undefined | Promise<Error | undefined>, holdsLease: () => boolean = () => true,
+      isDeleted: (orgId: string) => boolean = () => false,
+    ) => {
       const passes: string[] = [];
       const warned: Array<Record<string, unknown>> = [];
       let fullPasses = 0;
       const reconciler = new PartReconciler({
         ingestion: { syncSession: async () => ({ put: 0, removed: 0, restated: 0 }) } as unknown as PartIngestion,
         registry: new InMemoryPartRegistry(), conversations: world({}).store,
-        orgs: async () => { fullPasses += 1; return [ORG, OTHER]; }, orgDeleted: async () => false,
+        orgs: async () => { fullPasses += 1; return [ORG, OTHER]; }, orgDeleted: async (orgId: string) => isDeleted(orgId),
         lease: { tryAcquire: async () => holdsLease(), release: async () => undefined }, holderId: 'h',
         logger: { ...silentHarnessLogger, warn: (_e: string, meta?: Record<string, unknown>) => { warned.push(meta ?? {}); } },
         chatNodes: {
           reconcileOrg: async (orgId: string) => {
             passes.push(`${orgId}=${String(getCurrentOrgId())}`);
-            const error = fail(orgId);
+            const error = await fail(orgId);
             if (error !== undefined) throw error;
             return { put: 0, removed: 0 };
           },
@@ -333,6 +336,51 @@ describe('memory chat nodes (CHAT-3, CHAT-4)', () => {
       const run = started((orgId) => (orgId === ORG ? Object.assign(new Error('refused'), { statusCode: 422 }) : new TypeError('x is not a function')));
       await clock.tickAsync(HOUR_MS - 1);
       expect(run.passes).to.have.length(2);
+      await run.reconciler.stop();
+    });
+
+    it('leaves no retry of the last period behind once a full pass starts the waits again', async () => {
+      // The first pass is answered only after 45 minutes, so its retries reach past the next full pass.
+      let first = true;
+      const run = started(async (orgId) => {
+        if (orgId !== ORG) return undefined;
+        if (first) {
+          first = false;
+          await new Promise((resolve) => { setTimeout(resolve, 45 * 60_000); });
+        }
+        return refused();
+      });
+      const ofOrg = () => run.passes.filter((p) => p.startsWith(ORG)).length;
+      await clock.tickAsync(HOUR_MS);
+      expect(run.fullPasses()).to.equal(2);
+      const before = ofOrg();
+      await clock.tickAsync(HOUR_MS - 1);
+      expect(ofOrg() - before).to.equal(CHAT_NODE_RETRY_DELAYS_MS.length);
+      await run.reconciler.stop();
+    });
+
+    it('does not cost the full pass that comes due while a retry runs', async () => {
+      let answer: (() => void) | undefined;
+      let calls = 0;
+      const run = started(async (orgId) => {
+        if (orgId !== ORG) return undefined;
+        calls += 1;
+        if (calls === 2) await new Promise<void>((resolve) => { answer = resolve; });
+        return calls <= 2 ? refused() : undefined;
+      });
+      await clock.tickAsync(HOUR_MS);
+      expect(run.fullPasses()).to.equal(1);
+      answer!();
+      await clock.tickAsync(0);
+      expect(run.fullPasses()).to.equal(2);
+      expect(run.passes.slice(-2)).to.deep.equal([`${ORG}=${ORG}`, `${OTHER}=${OTHER}`]);
+      await run.reconciler.stop();
+    });
+
+    it('is not tried again for an org that was deleted and erased meanwhile', async () => {
+      const run = started((orgId) => (orgId === ORG ? refused() : undefined), () => true, (orgId) => orgId === ORG);
+      await clock.tickAsync(HOUR_MS - 1);
+      expect(run.passes).to.deep.equal([`${ORG}=${ORG}`, `${OTHER}=${OTHER}`]);
       await run.reconciler.stop();
     });
 
