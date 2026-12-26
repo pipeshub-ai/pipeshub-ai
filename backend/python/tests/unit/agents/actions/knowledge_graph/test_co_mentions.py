@@ -15,6 +15,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
     EntityRecordPage,
 )
+from harness_core.deadline import call_deadline
 from tests.support.settle import settle
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
@@ -530,6 +531,24 @@ async def test_one_failed_name_lookup_cancels_the_others(listing: AsyncMock) -> 
         state["graph_provider"], MagicMock(org_id="org"), [ACCOUNT, "org-globex"], readable,
     ))
     assert names == {} and cancelled.is_set()
+
+
+async def test_a_slow_name_lookup_does_not_use_up_the_time_the_call_has_left_for_its_listing(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def never(*_: object) -> list:
+        await asyncio.Event().wait()
+        return []
+
+    probe = AsyncMock(return_value={("organization", ACCOUNT): 0, ("organization", "org-globex"): 0})
+    monkeypatch.setattr(co_mentions, "first_readable_offsets", probe, raising=False)
+    state = _state(_TWO_ACCOUNTS_ROWS)
+    state["graph_provider"].get_record_organizations = AsyncMock(side_effect=never)
+    with call_deadline(1.0):
+        async with asyncio.timeout(1.0):
+            body = await _two_accounts(listing, state)
+    assert "- Initech (organization) | entity_id=ne-initech" in body and "Jane Doe" in body
+    assert state["graph_provider"].get_record_organizations.await_count == 2
 
 
 async def test_an_id_whose_type_is_not_found_leaves_the_count_a_sample(

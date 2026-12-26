@@ -62,6 +62,7 @@ from app.utils.chat_helpers import (
     get_record_id_shortener_if_enabled,
     resolve_frontend_url,
 )
+from harness_core.deadline import extra_s
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -215,7 +216,7 @@ async def _organization_names(
     tasks: list[asyncio.Task] = []
     try:
         tasks.extend(spawn_in_request(graph.get_record_organizations(r, context.org_id)) for r in records)
-        async with asyncio.timeout(_NAME_SECONDS):
+        async with asyncio.timeout(extra_s(_NAME_SECONDS)):
             linked = await asyncio.gather(*tasks)
     except Exception:
         # Only the heading and the self-rows depend on them: the listing stands without them.
