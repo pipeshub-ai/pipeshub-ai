@@ -79,6 +79,7 @@ from app.services.messaging.utils import MessagingUtils
 from app.utils import error_class
 from app.utils.env_flags import validate_env_flags
 from app.utils.gc_startup import freeze_startup_heap
+from app.utils.loop_lag_monitor import loop_lag_monitor_from_env
 from app.utils.process_hardening import mark_process_non_dumpable
 from harness_core.access.token_count import preload_in_background
 from harness_core.clock import SystemClock
@@ -344,8 +345,12 @@ async def run_worker(
     await usage.start(services.config_service())
     engines_joining = None
     stop = None
+    # Every run, lease renewal and tool call here shares this loop: a step that holds it is logged, with its stack when long.
+    loop_lag_monitor = loop_lag_monitor_from_env(logger, "harness")
     memory_tasks: tuple[asyncio.Task[object], ...] = ()
     try:
+        if loop_lag_monitor is not None:
+            _ = loop_lag_monitor.start()
         claimer.start()
         log_capabilities(log, capabilities)
         # After the first claim can go out: the chat's runs start now, whatever the broker does.
@@ -378,11 +383,17 @@ async def run_worker(
             _ = engines_joining.cancel()
             with suppress(asyncio.CancelledError):
                 await engines_joining
-        for fills in jobs:
-            await fills.stop()
-        await claimer.stop()
-        # After the claimer: the runs it drained have recorded their spend.
-        await usage.stop()
+        try:
+            for fills in jobs:
+                await fills.stop()
+            await claimer.stop()
+            # After the claimer: the runs it drained have recorded their spend.
+            await usage.stop()
+        finally:
+            # Watched through the drain, when the last runs still share the loop; stopped even when the drain
+            # raises or is cancelled, or the watchdog thread would outlive the loop.
+            if loop_lag_monitor is not None:
+                loop_lag_monitor.stop()
         try:
             _ = await process_mcp_hub.aclose()
         except Exception as exc:
