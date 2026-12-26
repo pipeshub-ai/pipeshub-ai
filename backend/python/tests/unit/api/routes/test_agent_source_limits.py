@@ -635,12 +635,15 @@ def test_an_editor_adds_a_team_connector_limited_to_items_they_can_open(
 
 
 @pytest.mark.usefixtures("a_member_saves")
-def test_a_team_connector_without_access_reads_like_one_that_does_not_exist(client: TestClient, graph: InMemoryGraph) -> None:
+@pytest.mark.parametrize("limit", [{"records": ["open-item"]}, {}], ids=["limited", "whole"])
+def test_a_team_connector_without_access_reads_like_one_that_does_not_exist(
+    client: TestClient, graph: InMemoryGraph, limit: dict[str, Any],
+) -> None:
     graph.let_open("bob", "open-item")
     agent = _edited_by_bob(graph, "sa-bound", None)
     answers = set()
     for source in ("drive-team", "no-such-source"):
-        body = {"knowledge": [{"connectorId": source, "filters": {"records": ["open-item"]}}]}
+        body = {"knowledge": [{"connectorId": source, "filters": limit}]}
         response = client.put(f"/api/v1/agent/{agent}", headers=as_user("bob"), json=body)
         answers.add((response.status_code, response.json()["detail"].replace(source, "<source>")))
     assert answers == {(400, "Invalid request: Knowledge source(s) not found: <source>.")}
@@ -689,7 +692,8 @@ def test_a_rollback_brings_a_folder_back_only_for_an_editor_who_can_open_it(
         assert _put(client, "alice", agent)[0] == 200
     else:
         _store_limit(graph, agent, "drive-team", {"recordGroups": ["other"]})
-        status = status if user != "bob" else 403
+        if user == "bob":  # the connector is on the agent, so only the folder counts, and then what is wider
+            status = 403 if "hr" in opens else 400
     before = _knowledge(graph, agent)
     graph.let_open("bob", *opens)
 
