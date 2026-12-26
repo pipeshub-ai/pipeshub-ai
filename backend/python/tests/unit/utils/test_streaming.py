@@ -2618,7 +2618,8 @@ class TestStreamContentUrlParseException:
             chunks = [chunk async for chunk in stream_content(long_url, record_id="r1", file_name="test.pdf")]
 
         assert chunks == [b"body"]
-        assert session.get.call_args.args == (long_url,)
+        (url,) = session.get.call_args.args
+        assert str(url) == long_url
 
 
 class TestIncompleteCitationScanIsBounded:
