@@ -22,6 +22,11 @@ from typing import TYPE_CHECKING, Any
 from app.agent_loop_lib.hooks.middleware.builtin.artifact_registration import (
     InMemoryArtifactStore,
 )
+from app.agents.agent_loop.artifact_provenance import (
+    note_artifact_inputs,
+    record_output_provenance,
+    request_provenance,
+)
 from app.models.entities import ArtifactType, ArtifactVisibility
 from app.utils.citations import rewrite_request_refs
 
@@ -54,7 +59,7 @@ class RegistryBackedStore:
 
         get()
           -> InMemoryArtifactStore.get()   [L1 — hit on same request]
-          -> ArtifactRegistryService.get_content()  [L2 — blob fallback]
+          -> ArtifactRegistryService.resolve() / get_content()  [L2 — blob fallback]
 
     The registry copy outlives this request and is read by later ones, which
     number citation refs afresh, so it is stored with each of this request's
@@ -69,11 +74,15 @@ class RegistryBackedStore:
         conversation_id: str,
         *,
         ref_to_url: Callable[[], Mapping[str, str] | None] | None = None,
+        holder: AgentContext | Mapping[str, Any] | None = None,
     ) -> None:
+        """`holder`: the request whose results these are. What it read is recorded with each one stored, and what
+        one read back was made from is noted on it."""
         self._registry = registry
         self._actor = actor
         self._conversation_id = conversation_id
         self._ref_to_url = ref_to_url
+        self._holder = holder
         self._l1 = InMemoryArtifactStore()
 
     async def store(
@@ -92,6 +101,11 @@ class RegistryBackedStore:
                 "RegistryBackedStore.store: tool %r artifact stores %d citation ref(s) "
                 "as URLs, %d made uncitable", tool_name, expanded, unresolved,
             )
+        # Before the write: the call these are the results of is in the request's state already (the hook that lists it
+        # runs first), and a call that ends while this one is stored is no source of it.
+        provenance = (
+            request_provenance(self._holder, task_id=tool_name or "tool_result") if self._holder is not None else None
+        )
         # A failure propagates: the caller keeps the full result rather than a reference
         # that would point at nothing on the next turn.
         metadata = await self._registry.register(
@@ -108,6 +122,7 @@ class RegistryBackedStore:
         )
 
         aid = metadata.artifact_id
+        await record_output_provenance(self._registry, aid, metadata.version, provenance)
         self._l1._data[aid] = (self._l1._now(), content)
         if result_schema is not None:
             self._l1._schemas[aid] = result_schema
@@ -120,8 +135,10 @@ class RegistryBackedStore:
         if result is not None:
             return result
         try:
+            # An id only: a name is not looked up here.
+            metadata = await self._registry.resolve(actor=self._actor, ref=artifact_id)
             raw = await self._registry.get_content(
-                actor=self._actor, artifact_id=artifact_id,
+                actor=self._actor, artifact_id=artifact_id, version=metadata.version,
             )
         except Exception:
             return None
@@ -135,6 +152,10 @@ class RegistryBackedStore:
             logger.warning(
                 "RegistryBackedStore.get: artifact %s held %d citation ref(s) from an "
                 "earlier request; made uncitable", artifact_id, unresolved,
+            )
+        if self._holder is not None:
+            await note_artifact_inputs(
+                self._holder, self._registry, self._actor, [{"artifact_id": artifact_id, "version": metadata.version}],
             )
         self._l1._data[artifact_id] = (self._l1._now(), content)
         return content
@@ -155,5 +176,6 @@ def build_artifact_store(context: "AgentContext") -> Any:
             actor=context.artifact_actor,
             conversation_id=context.conversation_id,
             ref_to_url=context.citation_ref_to_url,
+            holder=context,
         )
     return InMemoryArtifactStore()

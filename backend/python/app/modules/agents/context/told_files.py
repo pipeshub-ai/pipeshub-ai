@@ -6,6 +6,9 @@ file some member of the chat cannot open hides the answer from them. In a run ot
 judges them for the chat's weakest member, and about the files the request picked (`filters.records` and
 `filters.recordsExact`), as its asker may open them. A run nobody else reads is told about every file its asker may
 open. It is the rule of the sources a prompt names (`named_sources`), for the chat's own files.
+
+A run whose knowledge is read as a service agent's own identity is told of no file that identity can't open the sources
+of, picked or not: what it says is judged by what the agent can open.
 """
 
 from __future__ import annotations
@@ -14,8 +17,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.utils.record_access import knowledge_user_id_of, read_as_agent
+
 if TYPE_CHECKING:
     from app.agents.agent_loop.context import AgentContext
+    from app.services.artifact_registry.models import Actor
 
 #: The ids of the records the turn's request picked (`picked_file_ids`); None when it picked none.
 PICKED_FILES_KEY = "picked_file_ids"
@@ -31,11 +37,13 @@ class ToldFiles:
     """Which of the chat's files the turn's model calls are told about.
 
     ``every_member_only``: only those every member of the chat may open, and the ``picked`` ones. Unset, every file the
-    asker may open.
+    asker may open. ``read_as``: the service agent the run reads as, which must be able to open what the file was made
+    from as well; None when it reads as its asker.
     """
 
     every_member_only: bool = False
     picked: frozenset[str] = field(default_factory=frozenset)
+    read_as: Actor | None = None
 
 
 def picked_file_ids(requested: object) -> list[str] | None:
@@ -55,12 +63,17 @@ def picked_file_ids(requested: object) -> list[str] | None:
 def told_files_for(context: AgentContext) -> ToldFiles:
     """Works out which files the turn's model is told about. `AgentContext.told_files` calls it once per turn and keeps
     the answer; read that, not this."""
+    from app.services.artifact_registry.models import Actor
+
+    state = context.tool_state
+    read_as = Actor(org_id=context.org_id, user_id=knowledge_user_id_of(state)) if read_as_agent(state) else None
     if not context.read_by_others:
-        return ToldFiles()
+        return ToldFiles(read_as=read_as)
     picked = context.tool_state.get(PICKED_FILES_KEY)
     return ToldFiles(
         every_member_only=True,
         picked=frozenset(p for p in (picked or []) if isinstance(p, str)),
+        read_as=read_as,
     )
 
 

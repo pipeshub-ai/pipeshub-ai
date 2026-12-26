@@ -87,6 +87,9 @@ export function ownerSources(citations: readonly unknown[]): CheckedSource[] {
   });
 }
 
+/** Why a citation is hidden from the owner, or undefined when it is shown. */
+export type SourceAccess = Pick<CitationAccess, 'reason'>;
+
 /** What a run's calls read and when their results came, from its journal, added to as it is read. */
 export class RunReads {
   private readonly byCall = new Map<string, unknown[]>();
@@ -156,13 +159,19 @@ function withBareStep<T extends Json>(value: T): T {
 
 export class OwnerRecords {
   constructor(
-    private readonly access: CitationAccess,
+    private readonly access: SourceAccess,
     /** What the run's calls read: read live, so calls added after the check are judged too. */
     private readonly reads: RunReads,
+    /** What of the calls' reads is hidden, where that is not the citations' own rule (`LiveSources.hides`). */
+    private readonly readHidden?: (item: unknown) => boolean,
   ) {}
 
   private hidden(citation: unknown): boolean {
     return !isLive(citation) && this.access.reason(citation) !== undefined;
+  }
+
+  private hiddenRead(item: unknown): boolean {
+    return this.readHidden?.(item) ?? this.hidden(item);
   }
 
   /**
@@ -171,12 +180,12 @@ export class OwnerRecords {
    */
   withheld(callId: unknown): boolean {
     if (typeof callId !== 'string') return false;
-    if (this.reads.of(callId)?.some((item) => this.hidden(item)) === true)
+    if (this.reads.of(callId)?.some((item) => this.hiddenRead(item)) === true)
       return true;
     const at = this.reads.result(callId);
     return (
       at !== undefined &&
-      this.reads.firstHidden((item) => this.hidden(item)) < at
+      this.reads.firstHidden((item) => this.hiddenRead(item)) < at
     );
   }
 

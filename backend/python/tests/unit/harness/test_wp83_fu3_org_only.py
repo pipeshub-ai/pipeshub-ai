@@ -9,6 +9,7 @@ unknown, so after such a read a send outside the organization asks (the flow car
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -265,6 +266,15 @@ async def test_wp83_fu3_11_cross_tenant_one_org_s_list_never_clears_or_holds_ano
         call, dataclasses.replace(CTX, org_id="org-2")
     )
     assert (a.public, b.public) == (False, True)
+
+
+def test_wp83_fu3_13_every_chat_run_marks_what_its_sub_agents_and_code_read_there() -> None:
+    from app.harness.assembly import assembler
+
+    wired = "mark_org_only_reads(sandbox.hooks.registry, review, env.context.tool_state)"
+    assert wired in inspect.getsource(assembler) and "review=page_review(policy, log)" in inspect.getsource(assembler)
+    assert PublicReachability.of(["intranet.acme.com"]).declares and PublicReachability.of(["203.0.113.0/24"]).declares
+    assert UNREADABLE.declares and not PublicReachability.of([]).declares
 
 
 # --- the vector both sides replay -------------------------------------------------------------------------------------

@@ -164,6 +164,19 @@ export const APPROVAL_NOT_APPROVABLE_FEATURE = 'approval_not_approvable';
 export const AGENT_READS_FEATURE = 'agent_reads';
 
 /**
+ * `x.pipeshub.citations.recorded` right before an answer, listing all that reached it (`withAllNamed`). Without it the
+ * worker sends none, and an answer that ran code can't say that it names all it was made from.
+ */
+export const ANSWER_SOURCES_FEATURE = 'answer_sources';
+
+/**
+ * `unnamedReads` on a label a worker sends: a child admission's `inheritedLabel` and `skillLabels` of
+ * `x.pipeshub.citations.recorded`. Without it the worker sends neither label, as without `child_labels` and
+ * `skill_labels`.
+ */
+export const LABEL_UNNAMED_READS_FEATURE = 'label_unnamed_reads';
+
+/**
  * MEM-V2 V1.5: `context.noted`, a resolved note journaled as its key, references and hash. Never in
  * `NODE_CAPABILITIES`: a claim names it only while every live worker can fold it (`ExecutionService.resolvedNotesSafe`).
  */
@@ -226,6 +239,8 @@ export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
     CAPABILITY_ANNOUNCEMENTS_FEATURE,
     APPROVAL_NOT_APPROVABLE_FEATURE,
     AGENT_READS_FEATURE,
+    LABEL_UNNAMED_READS_FEATURE,
+    ANSWER_SOURCES_FEATURE,
     MEMORY_UNAVAILABLE_NOTICE_FEATURE,
   ],
 });

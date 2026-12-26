@@ -17,6 +17,7 @@ from app.modules.agents.context.told_files import (
     picked_file_ids,
     told_files_in,
 )
+from app.services.artifact_registry.models import Actor
 from tests.unit.agents.adapter.conftest import make_context
 
 if TYPE_CHECKING:
@@ -65,6 +66,13 @@ class TestToldFiles:
 
     def test_a_run_others_read_that_picked_nothing_is_told_of_every_member_s_files_alone(self) -> None:
         assert _context(_OthersRead()).told_files == ToldFiles(every_member_only=True)
+
+    def test_a_run_that_reads_as_a_service_agent_says_whose_reads_decide(self) -> None:
+        agent = Actor(org_id="org-1", user_id="agent")
+        fields: dict[str, Any] = {"org_id": "org-1", "user_id": "maker", "knowledge_user_id": "agent", "service_agent": True}
+        assert _context(**fields).told_files == ToldFiles(read_as=agent)
+        assert _context(_OthersRead(), **fields).told_files == ToldFiles(every_member_only=True, read_as=agent)
+        assert _context(**{**fields, "service_agent": False}).told_files == ToldFiles()
 
     def test_a_state_built_outside_a_run_says_nothing_of_it(self) -> None:
         assert told_files_in({}) is None

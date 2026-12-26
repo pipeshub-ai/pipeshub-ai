@@ -14,6 +14,7 @@ import {
   parseSse,
   project,
   readJournal,
+  withoutPartsLeftOut,
 } from './support/durable'
 import { registerUpstreams } from '../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../src/modules/tokens_manager/config/config'
@@ -100,7 +101,7 @@ describe('contract: the legacy regenerate routes’ frames, and the durable rege
       if (ENDS_IN_ERROR_ANSWER.includes(scenario.name)) {
         expect([rest.pop()?.type, durable.pop()?.type]).to.deep.equal(['RUN_ERROR', 'RUN_FINISHED'])
       }
-      expect(durable).to.deep.equal(rest)
+      expect(withoutPartsLeftOut(durable, rest)).to.deep.equal(rest)
     })
   }
 })

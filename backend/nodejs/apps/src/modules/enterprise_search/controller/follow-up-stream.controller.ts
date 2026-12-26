@@ -50,6 +50,7 @@ import {
   RunReservation,
   streamFrameOf,
 } from '../utils/utils';
+import { liveSourcesFor } from '../utils/own-answers';
 import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
 import { givesEarlierResults } from '../utils/earlier-turns';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
@@ -163,6 +164,14 @@ export const followUpStream = (
         extension: turns.streamFor(req, deps),
         question: turn.userRow,
         frame: streamFrameOf(req),
+        liveSources: liveSourcesFor(
+          appConfig,
+          viewerOf(
+            userId,
+            orgId,
+            'user' in req ? connectionLimitOf(req.user) : undefined,
+          ),
+        ),
         countRecordsUsed: true,
         // An earlier answer that used a record the caller can no longer read is hidden, as a fetch hides it; an agent
         // its label names is checked as the caller, when the request names a person (a scoped token's, once hydrated).
@@ -193,6 +202,8 @@ export const followUpStream = (
       const context = await followUpContext(req, turn, deps);
       if (givesEarlierResults(context.previousConversations))
         pump.markEarlierResults();
+      if (context.sourcesGiven !== undefined)
+        pump.markSourcesGiven(context.sourcesGiven);
       const aiRequest = buildAiChatRequest(
         responder.target,
         aiRequestBody(body, attachments, turn.run),
@@ -201,6 +212,9 @@ export const followUpStream = (
           previousConversations: context.previousConversations,
           ...(context.historyLabel !== undefined
             ? { historyLabel: context.historyLabel }
+            : {}),
+          ...(context.sourcesGiven !== undefined
+            ? { sourcesGiven: context.sourcesGiven }
             : {}),
           isNewConversation: false,
           extraPayload: {

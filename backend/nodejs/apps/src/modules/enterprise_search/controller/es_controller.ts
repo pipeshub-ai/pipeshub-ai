@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
+import { sourcesGivenToRun } from '../../agent-harness/domain/sources-given';
 import { outsideUnit } from '../../../libs/db/uow';
 import {
   checkOnView,
@@ -150,6 +151,8 @@ import {
   connectionLimitOf,
   redactSearchesFor,
   redactWithTurns,
+  givenWithPicks,
+  sourcesGivenBy,
   viewerOf,
   withShownProvenance,
   startsTurn,
@@ -282,6 +285,7 @@ import {
   assignToolsToPayload,
   assignTurnDatesToPayload,
   parseChatMode,
+  searchedScopeOf,
 } from '../utils/ai-chat-payload';
 import { hydrateScopedRequestAsUser } from '../utils/scoped-request';
 import { startAIStream } from '../utils/ai-stream';
@@ -318,6 +322,8 @@ import {
   tellLiveAnswer,
   TIMEOUT_FRAME,
 } from '../utils/turn-stream';
+import { CheckedRelay } from '../utils/checked-relay';
+import { liveSourcesFor } from '../utils/own-answers';
 import { refuseRunWhileShuttingDown, trackRun } from '../utils/active-runs';
 import { catchAsync } from '../../../libs/middlewares/catch-async.middleware';
 import { regenerateQuery } from '../utils/chat-command';
@@ -889,7 +895,7 @@ const redactForViewer = async <M extends object>(
   ownerOf: (message: M) => string | undefined,
   chats: ReadonlyMap<
     string,
-    { userId?: string; initiator?: string }
+    { userId?: string; initiator?: string; agentKey?: string }
   > = new Map(),
   /** Who each chat is shared with and since when: a member added "from now on" reads its rows from then (the join cut). */
   sharedWithOf: (sessionId: string) => unknown = () => undefined,
@@ -913,6 +919,7 @@ const redactForViewer = async <M extends object>(
         _id: sid,
         orgId: String(req.user?.orgId),
         ...(chat?.userId !== undefined && { userId: chat.userId }),
+        ...(chat?.agentKey != null && { agentKey: chat.agentKey }),
         ...(sharedWithOf(sid) !== undefined && {
           sharedWith: sharedWithOf(sid),
         }),
@@ -928,7 +935,7 @@ const redactForViewer = async <M extends object>(
           list: R[],
           settled: Readable,
           _appConfig: AppConfig | undefined,
-          chat: { agentChat: boolean },
+          chat: { agentChat: boolean; agentKey?: string },
         ) =>
           redactWithTurns(
             appConfig,
@@ -1035,7 +1042,7 @@ const redactPageForViewer = async <M extends object>(
         list: R[],
         known: Readable,
         _appConfig: AppConfig | undefined,
-        chat: { agentChat: boolean },
+        chat: { agentChat: boolean; agentKey?: string },
       ) =>
         pickFrom(
           list,
@@ -2810,6 +2817,8 @@ async function regenerateAnswersInternal(
   };
   let completeData: IAIResponse | null = null;
   const contentAccumulator = new StreamedTranscript();
+  /** Set once streaming: writes the run's frames; the last frame waits for what it still holds. */
+  let relayed: CheckedRelay | undefined;
   // Writes the stream handler starts without awaiting; the terminal write waits for them.
   const pendingWrites: Array<Promise<void>> = [];
   const live: {
@@ -2851,6 +2860,7 @@ async function regenerateAnswersInternal(
     });
     live.abort?.();
     await gate.settle('stopped');
+    await relayed?.written();
     res.write(STOPPED_FRAME);
     endResponse();
   };
@@ -2909,6 +2919,7 @@ async function regenerateAnswersInternal(
           replaceMessageId: messageId,
           run,
           parts,
+          sourcesRead: contentAccumulator.getSourcesRead(),
         });
         await live.dropReplacedTurn?.();
       }
@@ -2949,6 +2960,7 @@ async function regenerateAnswersInternal(
           fromStream: true,
         }
       : stoppedEnding();
+    let lastFrame = frame;
     if (
       timedOut &&
       !contentAccumulator.hasContent() &&
@@ -2971,17 +2983,16 @@ async function regenerateAnswersInternal(
         streamRun.end({ kind: 'failed', error: err });
       }
       await gate.settle('failed');
-      res.write(frame);
     } else if (timedOut) {
       await saveStopped(ending, {
         message: CHAT_ERROR_MESSAGES.timedOut,
         type: 'timeout',
       });
-      res.write(frame);
-    } else {
-      const kept = await saveStopped(ending);
-      res.write(kept ? REGENERATE_SHUTDOWN_FRAME : frame);
+    } else if (await saveStopped(ending)) {
+      lastFrame = REGENERATE_SHUTDOWN_FRAME;
     }
+    await relayed?.written();
+    res.write(lastFrame);
     endResponse();
   };
 
@@ -3289,6 +3300,48 @@ async function regenerateAnswersInternal(
     );
     // Only the history that goes to the model is checked, not the turn being redone: a hidden answer is never repeated.
     const accessMemo = newReadable();
+    const ofAgent =
+      typeof existingConversation.agentKey === 'string' &&
+      existingConversation.agentKey !== ''
+        ? { agentKey: existingConversation.agentKey }
+        : {};
+    // The history filter first (it reads what each answer names), then only what the reader check lets reach
+    // the asker's model, sealed with each row's version.
+    const regenGiven = await includableRows(
+      {
+        userId: String(userId),
+        orgId: String(orgId),
+        member: true,
+        identity: callerIdentityOf(req),
+      },
+      readSessionOf(req) ?? (existingConversation as unknown as ReaderSession),
+      await historyForModel(
+        appConfig,
+        viewerOf(userId, orgId),
+        regenHistory,
+        accessMemo,
+        { ...ofAgent, ownerId: String(existingConversation.userId) },
+      ),
+      {
+        appConfig,
+        known: accessMemo,
+        // A service agent's answer the filter emptied for the agent's own sources goes by its label.
+        unfiltered: regenHistory,
+        ownerId: String(existingConversation.userId),
+        ...(typeof existingConversation.agentKey === 'string' &&
+          existingConversation.agentKey !== '' && {
+            usableAgents: [existingConversation.agentKey],
+          }),
+        // As the follow-up it answers again: the row its question replies to is the sender's pick.
+        ...(repliedRowOf(askedQuestion) !== undefined && {
+          replyTargetId: repliedRowOf(askedQuestion),
+        }),
+        // And kept to what its question is: a row kept to anyone else is no part of its history.
+        ...(gate.lease !== undefined && {
+          keptTo: userQuery.agentUsersOnly ?? [],
+        }),
+      },
+    );
     const regenContext = await turns.regenerationContext({
       req,
       deps,
@@ -3302,43 +3355,7 @@ async function regenerateAnswersInternal(
               content: turnQuery,
               ...(editedAttachments && { attachments: editedAttachments }),
             },
-      // The history filter first (it reads what each answer names), then only what the reader check lets reach
-      // the asker's model, sealed with each row's version.
-      history: await includableRows(
-        {
-          userId: String(userId),
-          orgId: String(orgId),
-          member: true,
-          identity: callerIdentityOf(req),
-        },
-        readSessionOf(req) ??
-          (existingConversation as unknown as ReaderSession),
-        await historyForModel(
-          appConfig,
-          viewerOf(userId, orgId),
-          regenHistory,
-          accessMemo,
-        ),
-        {
-          appConfig,
-          known: accessMemo,
-          // A service agent's answer the filter emptied for the agent's own sources goes by its label.
-          unfiltered: regenHistory,
-          ownerId: String(existingConversation.userId),
-          ...(typeof existingConversation.agentKey === 'string' &&
-            existingConversation.agentKey !== '' && {
-              usableAgents: [existingConversation.agentKey],
-            }),
-          // As the follow-up it answers again: the row its question replies to is the sender's pick.
-          ...(repliedRowOf(askedQuestion) !== undefined && {
-            replyTargetId: repliedRowOf(askedQuestion),
-          }),
-          // And kept to what its question is: a row kept to anyone else is no part of its history.
-          ...(gate.lease !== undefined && {
-            keptTo: userQuery.agentUsersOnly ?? [],
-          }),
-        },
-      ),
+      history: regenGiven,
       storedHistory: regenHistory,
       gate,
     });
@@ -3348,6 +3365,30 @@ async function regenerateAnswersInternal(
       turnRun = { ...turnRun, earlierResults: true };
       run = turnRun;
     }
+    // A project's own sources are no more its asker's pick than an agent's are.
+    const agentChat =
+      (typeof existingConversation.agentKey === 'string' &&
+        existingConversation.agentKey !== '') ||
+      existingConversation.projectId != null;
+    turnRun = {
+      ...turnRun,
+      // The question is asked now, so what it picks is judged by what its asker can open now.
+      sourcesGiven: await givenWithPicks(
+        appConfig,
+        viewerOf(userId, orgId),
+        askedQuestion.appliedFilters,
+        sourcesGivenBy(viewerOf(userId, orgId), regenHistory, regenGiven, {
+          ownerId: String(existingConversation.userId),
+          ...ofAgent,
+          ...(agentChat && { agentChat }),
+        }),
+        {
+          agentChat,
+          sent: searchedScopeOf(req.body as Record<string, unknown>),
+        },
+      ),
+    };
+    run = turnRun;
 
     // The title of a chat is its first question, so editing that question moves the title too,
     // unless the user already renamed the chat. Only the owner's edit does: where others may edit too,
@@ -3512,6 +3553,9 @@ async function regenerateAnswersInternal(
         storedQuery(userQuery),
       previousConversations: previousConversations || [],
       historyLabel: historyLabel(regenHistory),
+      ...(turnRun.sourcesGiven !== undefined && {
+        sourcesGiven: sourcesGivenToRun(turnRun.sourcesGiven),
+      }),
       filters: req.body.filters || {},
       // The files of the question being asked: the edit's, else those stored with it.
       attachments:
@@ -3624,8 +3668,25 @@ async function regenerateAnswersInternal(
     );
     if (liveAnswer) contentAccumulator.followNumberedCopies();
     const liveConversationId = existingConversation._id;
+    const checked = new CheckedRelay(
+      (text) => {
+        res.write(text);
+        (res as typeof res & { flush?: () => void }).flush?.();
+      },
+      liveSourcesFor(
+        appConfig,
+        viewerOf(userId, orgId, connectionLimitOf(req.user)),
+      ),
+    );
+    relayed = checked;
     if (liveAnswer)
-      gate = gateTellingLive(gate, liveAnswer, liveConversationId);
+      gate = gateTellingLive(
+        gate,
+        liveAnswer,
+        contentAccumulator,
+        checked,
+        liveConversationId,
+      );
     const watchdog = new RunWatchdog(
       streamExtension.runLimits(turnRun, existingConversation),
       (limit) => {
@@ -3679,11 +3740,14 @@ async function regenerateAnswersInternal(
         turnRun,
         (write) => pendingWrites.push(write),
         streamExtension.answer,
+        checked,
       );
       if (liveAnswer) {
-        tellLiveAnswer(() => {
-          liveAnswer.text(contentAccumulator.getLiveAnswer());
-        }, liveConversationId);
+        checked.after(() => {
+          tellLiveAnswer(() => {
+            liveAnswer.text(checked.shown(contentAccumulator.getLiveAnswer()));
+          }, liveConversationId);
+        });
       }
     });
 
@@ -3901,6 +3965,7 @@ async function regenerateAnswersInternal(
 
       // Release before the last frame: a browser that sends again on seeing it must not meet our lease.
       await gate.settle(outcome);
+      await relayed?.written();
       await lastFrame();
       endResponse();
     };
@@ -3924,6 +3989,7 @@ async function regenerateAnswersInternal(
       streamRun.end({ kind: 'failed', error, fromStream: true });
       try {
         await Promise.all(pendingWrites);
+        await relayed?.written();
         await handleRegenerationError(
           res,
           error,
@@ -3988,6 +4054,7 @@ async function regenerateAnswersInternal(
       ? outcomeForError(error)
       : 'unstarted';
     try {
+      await relayed?.written();
       await handleRegenerationError(
         res,
         error,
@@ -5016,7 +5083,11 @@ export const listAllArchivesConversation =
             new Map(
               conversations.map((c) => [
                 c._id,
-                { userId: c.userId, initiator: c.initiator },
+                {
+                  userId: c.userId,
+                  initiator: c.initiator,
+                  agentKey: c.agentKey,
+                },
               ]),
             ),
             (sid) => sharedWithBySession.get(sid),

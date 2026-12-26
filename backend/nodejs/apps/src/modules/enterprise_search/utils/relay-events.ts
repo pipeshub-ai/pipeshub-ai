@@ -136,10 +136,11 @@ function snapshotFrame(frame: Frame): Frame {
   const { snapshot, ...rest } = frame;
   if (!isPlain(snapshot)) return rest;
   // What the run's tools read stays on the server, as its label does.
-  const { sourcesRead: _read, ...whole } = withoutNestedLabels(
-    snapshot,
-    0,
-  ) as Frame;
+  const {
+    sourcesRead: _read,
+    sourcesGiven: _given,
+    ...whole
+  } = withoutNestedLabels(snapshot, 0) as Frame;
   if (whole.final !== true) return { ...rest, snapshot: whole };
   // The answer and its text parts as the saved answer has them.
   const safe = sanitizeAnswerMessage({
@@ -179,6 +180,10 @@ const CONTENT_OF: Record<string, string> = {
  */
 export class StreamRelay {
   private readonly deltas = new Map<string, AnswerDeltaState>();
+  /** What the last closing state said its run read (`sourcesRead`), which no frame carries on. */
+  read: unknown;
+  /** The run reads as a service agent, which its answer's frames say and none carries on. */
+  asAgent = false;
 
   constructor(
     private readonly forwardsToo: (eventName: string) => boolean = () => false,
@@ -204,8 +209,11 @@ export class StreamRelay {
       case 'CUSTOM':
         return this.custom(frame);
       case 'STATE_SNAPSHOT':
+        if (isPlain(frame.snapshot) && frame.snapshot.final === true)
+          this.read = parsed.sourcesRead;
         return frameOf(eventType, snapshotFrame(frame));
       case 'STATE_DELTA':
+        this.asAgent ||= parsed.asAgent === true;
         return this.stateDelta(frame);
       case 'status':
         return statusFrame(frame);

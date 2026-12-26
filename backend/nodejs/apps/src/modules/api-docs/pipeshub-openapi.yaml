@@ -4043,7 +4043,7 @@ components:
         features: { type: array, maxItems: 64, items: { type: string } }
     AgentHarnessNodeCapabilities:
       type: object
-      description: What this Node accepts from a worker beyond every v2 Node (UX2), sent with every claim; a worker writes a newer shape only when its claim names it here (approval_reasons, child_labels, child_grants for a child admission carrying inheritedGrants, child_mcp_pins for one carrying mcpPins, command_activity for x.pipeshub.command.finished, followups for POST /agent-harness/internal/runs/{runId}/followups after the run's terminal commit). Older Nodes send none, and a worker then behaves as before those shapes.
+      description: What this Node accepts from a worker beyond every v2 Node (UX2), sent with every claim; a worker writes a newer shape only when its claim names it here (approval_reasons, child_labels, child_grants for a child admission carrying inheritedGrants, child_mcp_pins for one carrying mcpPins, label_unnamed_reads for a label carrying unnamedReads, answer_sources for the list of all that reached an answer, command_activity for x.pipeshub.command.finished, followups for POST /agent-harness/internal/runs/{runId}/followups after the run's terminal commit). Older Nodes send none, and a worker then behaves as before those shapes.
       required: [harnessMajor, features]
       properties:
         harnessMajor: { type: integer, enum: [2] }
@@ -5466,7 +5466,7 @@ components:
               type: integer
         counts:
           type: object
-          description: Artifacts in each gallery tab under the same filters, ignoring `ownership`.
+          description: Artifacts the caller can open in each gallery tab under the same filters, ignoring `ownership`.
           properties:
             all:
               type: integer
@@ -10919,6 +10919,14 @@ components:
         check it by, unless the limit covers the record's whole app.
         `fileRecord.path` is `null` unless the limit covers the whole app or
         collection; `webUrl` is kept.
+
+        For a file made in a chat (`recordType` `ARTIFACT`) of which the
+        caller may open only an older version, `record` describes the newest
+        version they may open: `version`, `sizeInBytes`, `mimeType`,
+        `updatedAtTimestamp` and `sourceLastModifiedTimestamp` are that
+        version's (`sizeInBytes` and `mimeType` are `null` when not known),
+        and fields that describe a later version's content or processing are
+        absent.
       required:
         - record
         - knowledgeBase
@@ -54122,7 +54130,7 @@ paths:
           in: query
           description: |
             Registry version to pin ARTIFACT record content to. Omit to stream
-            the latest version. Ignored for non-artifact records. Must be written as digits
+            the latest version you can open. Ignored for non-artifact records. Must be written as digits
             only; anything else (`-1`, `1.5`, an empty value) or sending it more than once is
             refused with `400`.
           schema:
@@ -54189,7 +54197,10 @@ paths:
           description: |
             `{"error": "Record not found"}`: the record does not exist, the caller has no access
             to it, it is in the trash, it belongs to another organization, or the id is not a
-            record (for example a knowledge base id). The answer is the same in every case, so a
+            record (for example a knowledge base id). For an artifact it is also the answer when
+            the caller, its owner included, can no longer open a record the asked version was made
+            from, and, for anyone but its owner, when what that version was made from is not
+            known; an earlier version may still open. The answer is the same in every case, so a
             refusal never says whether a record exists. Also returned when the organization or
             the backing connector is not found.
           content:
@@ -96558,8 +96569,11 @@ paths:
         The run's saved parts (an engine's task, approvals and child runs among
         them), its engine progress lines, approvals with what became of them,
         its child runs with what their workspace merge did, and its spend from
-        the budget ledger. A child run is read from its own stream. Only the
-        session's owner; anyone else gets 404.
+        the budget ledger. A child run is read from its own stream. Once the
+        run has ended it shows no more than the conversation does: only how it
+        ended when the conversation hides its answer, and no result of a call
+        that read a source the caller can't open now. Only the session's
+        owner; anyone else gets 404.
       operationId: getChatHarnessRunTimeline
       security:
         - bearerAuth: []
@@ -97107,7 +97121,9 @@ paths:
         under a folder, with their sizes and modes; never their content. Engine
         plug-in paths are listed with `hidden`, since engines never see them. At
         most 5,000 entries; the rest are counted in `omitted`. Only the session's
-        owner; org and user come from the credential.
+        owner. A file written by a run whose answer the chat hides from them is
+        left out, as it is by the content, archive and diff routes, unless the
+        revision before already held the same content; org and user come from the credential.
       operationId: getChatHarnessWorkspaceFiles
       security:
         - bearerAuth: []
@@ -98115,8 +98131,11 @@ paths:
         The run's saved parts (an engine's task, approvals and child runs among
         them), its engine progress lines, approvals with what became of them,
         its child runs with what their workspace merge did, and its spend from
-        the budget ledger. A child run is read from its own stream. Only the
-        session's owner; anyone else gets 404.
+        the budget ledger. A child run is read from its own stream. Once the
+        run has ended it shows no more than the conversation does: only how it
+        ended when the conversation hides its answer, and no result of a call
+        that read a source the caller can't open now. Only the session's
+        owner; anyone else gets 404.
       operationId: getAgentHarnessRunTimeline
       security:
         - bearerAuth: []
@@ -98512,7 +98531,9 @@ paths:
         under a folder, with their sizes and modes; never their content. Engine
         plug-in paths are listed with `hidden`, since engines never see them. At
         most 5,000 entries; the rest are counted in `omitted`. Only the session's
-        owner; org and user come from the credential.
+        owner. A file written by a run whose answer the chat hides from them is
+        left out, as it is by the content, archive and diff routes, unless the
+        revision before already held the same content; org and user come from the credential.
       operationId: getAgentHarnessWorkspaceFiles
       security:
         - bearerAuth: []
@@ -99312,6 +99333,13 @@ paths:
                       items:
                         type: object
                         description: A checked source (`record-access-query.schema.json` CheckedSource)
+                    unnamedReads:
+                      type: boolean
+                      description: |
+                        Whether the parent, or a run before it in the conversation, asked for a child run, whose own
+                        reads the sources may not name. Unless it is false, a file the child makes says that its
+                        sources are not all known. Sent only to a Node that advertises `label_unnamed_reads`; a child
+                        pinned with it needs a worker advertising `inherited_unnamed_reads`.
                 inheritedGrants:
                   type: array
                   maxItems: 256
@@ -101033,6 +101061,7 @@ paths:
                         kind: { type: string, enum: [fact, preference] }
                         content: { type: string }
                         label: { type: object, description: The memory's confidentiality label (PipeshubTurnLabel) }
+                        unnamedReads: { type: boolean, description: "Whether its label may leave out something the turn that learned it was told; absent: not known" }
         '400': { description: Invalid query }
         '401': { description: Missing or invalid attempt token }
         '404': { description: Run not found }
@@ -101243,6 +101272,7 @@ paths:
                         kind: { type: string, enum: [fact, preference] }
                         content: { type: string }
                         label: { type: object, description: The memory's confidentiality label (PipeshubTurnLabel) }
+                        unnamedReads: { type: boolean, description: "Whether its label may leave out something the turn that learned it was told; absent: not known" }
                   proposed:
                     type: array
                     maxItems: 10

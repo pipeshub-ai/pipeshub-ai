@@ -216,6 +216,33 @@
    "sessionId": "ses-1",
    "streamId": "ses-1",
    "seq": 6,
+   "type": "x.pipeshub.citations.recorded",
+   "schemaVersion": 1,
+   "critical": false,
+   "ts": "2026-01-01T00:00:00.000Z",
+   "writer": "worker",
+   "visibility": "owner",
+   "data": {
+    "skillLabels": [
+     {
+      "skill": "harness/marks_unnamed/run-golden.a1",
+      "label": {
+       "complete": true,
+       "sources": [],
+       "unnamedReads": false
+      }
+     }
+    ]
+   },
+   "runId": "run-golden",
+   "attemptId": "run-golden.a1",
+   "fence": 1
+  },
+  {
+   "orgId": "org-1",
+   "sessionId": "ses-1",
+   "streamId": "ses-1",
+   "seq": 7,
    "type": "message.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -239,7 +266,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 7,
+   "seq": 8,
    "type": "x.pipeshub.question.asked",
    "schemaVersion": 1,
    "critical": false,
@@ -287,7 +314,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 8,
+   "seq": 9,
    "type": "x.pipeshub.answer.finalized",
    "schemaVersion": 1,
    "critical": false,
@@ -315,7 +342,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 9,
+   "seq": 10,
    "type": "run.completed",
    "schemaVersion": 1,
    "critical": true,

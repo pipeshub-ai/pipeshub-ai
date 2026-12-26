@@ -1160,7 +1160,7 @@ export interface RecordedCall {
 type Reply =
   | { kind: 'json'; status: number; body: unknown; headers?: Record<string, string> }
   | { kind: 'reject'; error: Error }
-  | { kind: 'fn'; build: (call: RecordedCall) => { status: number; body: unknown } }
+  | { kind: 'fn'; build: (call: RecordedCall) => { status: number; body: unknown; delayMs?: number } }
   | { kind: 'stall' }
 
 /**
@@ -1195,10 +1195,13 @@ export class FakeAIBackend {
       this.signals.push(init?.signal ?? undefined)
       const registered = this.replies.find((r) => r.path.test(url))
       if (registered?.reply.kind === 'fn') {
-        const { status, body } = registered.reply.build(this.calls[this.calls.length - 1] as RecordedCall)
-        return Promise.resolve(
-          new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }),
-        )
+        const { status, body, delayMs = 0 } = registered.reply.build(this.calls[this.calls.length - 1] as RecordedCall)
+        const response = new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+        if (delayMs === 0) return Promise.resolve(response)
+        return new Promise<Response>((resolve, reject) => {
+          if (Number.isFinite(delayMs)) setTimeout(() => resolve(response), delayMs)
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason as Error))
+        })
       }
       if (registered?.reply.kind === 'stall') {
         return new Promise<Response>((_resolve, reject) => {
@@ -1238,8 +1241,8 @@ export class FakeAIBackend {
     this.replies.push({ path, reply: { kind: 'json', status, body, headers } })
   }
 
-  /** Answer matching requests by looking at each one (for example, by who is asking). */
-  replyWith(path: RegExp, build: (call: RecordedCall) => { status: number; body: unknown }): void {
+  /** Answer matching requests by looking at each one (for example, by who is asking), after `delayMs` (`Infinity`: never). */
+  replyWith(path: RegExp, build: (call: RecordedCall) => { status: number; body: unknown; delayMs?: number }): void {
     this.replies.push({ path, reply: { kind: 'fn', build } })
   }
 
@@ -1294,6 +1297,12 @@ export const settle = async (rounds = 5): Promise<void> => {
   for (let i = 0; i < rounds; i += 1) {
     await new Promise((resolve) => setImmediate(resolve))
   }
+}
+
+/** Waits until the AI service got its `count`th streaming request: a turn first checks the history it sends. */
+export const streamCalled = async (ai: FakeAIBackend, count: number): Promise<void> => {
+  for (let i = 0; i < 1000 && ai.streamCalls.length < count; i += 1) await new Promise((resolve) => setImmediate(resolve))
+  await settle()
 }
 
 export const oid = (): Types.ObjectId => new mongoose.Types.ObjectId()
