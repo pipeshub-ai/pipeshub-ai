@@ -11,6 +11,7 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_query as op
 from app.agents.agent_loop.knowledge_graph_policy import KnowledgeGraphMode
+from app.modules.agents.privacy.ledger import UNNAMED_STATE_KEY
 from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.record_query.model import (
     TEXT_NESTED_MSG,
@@ -141,6 +142,15 @@ async def test_text_alone_ranks_in_scope_without_a_count(world: dict[str, Any], 
     assert ok and world["matches"] is None
     world["engine"].assert_not_called()
     assert "Total:" not in text and op.RANKED_IN_SCOPE.format(about="refund policy") in text and "Refund policy" in text
+
+
+@pytest.mark.parametrize("counted", [True, False])
+async def test_a_phrase_count_of_text_alone_marks_sources_it_does_not_name(world: dict[str, Any], counted: bool) -> None:
+    world["outcome"] = TextOutcome(contains=[PhraseCount(phrase="E-1", count=7, complete=False)] if counted else [])
+    state = _state_with_search()
+    ok, _ = await op.execute_find_records(state, text={"phrases": ["E-1"]} if counted else {"about": "checkout"})
+    assert ok
+    assert state.get(UNNAMED_STATE_KEY, False) is counted
 
 
 async def test_text_alone_cannot_be_counted_grouped_or_totalled(world: dict[str, Any]) -> None:
