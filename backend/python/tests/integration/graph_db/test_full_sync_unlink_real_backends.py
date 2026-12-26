@@ -990,9 +990,10 @@ async def test_an_unlicensed_full_sync_limits_the_connector_and_leaves_its_acces
         await s.processor.batch_upsert_user_groups([department()])
         await s.processor.create_user_group_membership(f"src-{s.alice}", "dept-1", s.connector_id)
         await s.processor.on_new_record_groups([_channel_shared_with_department(s)])
-        await s.processor.on_new_records([
-            s.message(name, readers=(s.alice,), inherit=False) for name in ("m1", "m2", "m3")
-        ])
+        messages = [s.message(name, readers=(s.alice,), inherit=False) for name in ("m1", "m2", "m3")]
+        for message, _ in messages:
+            message.shared_groups_complete = True    # every channel it is in was read, or the limit stays
+        await s.processor.on_new_records(messages)
 
     await _licence(sync, allowed=False)
     task, _lease = await sync.full_sync(source_without_bob)
@@ -1043,8 +1044,9 @@ async def check_a_record_kept_while_unlicensed_is_its_creators_alone(sync: _Sync
     await sync.graph.update_node(sync.connector_id, CollectionNames.APPS.value, {"createdBy": sync.alice})
     await sync.processor.on_new_record_groups([sync.channel(readers=())])
     record, grants = sync.message("kept", readers=(sync.alice, sync.bob), inherit=False)
-    record.virtual_record_id = str(uuid.uuid4())
     await sync.processor.on_new_records([(record, grants)])
+    # As indexing leaves it: search finds a record by this id.
+    await sync.graph.update_node(await sync.record_id("kept"), RECORDS, {"virtualRecordId": str(uuid.uuid4())})
     assert await _readers(sync, "kept") == dict.fromkeys(("check", "search", "list"), {"alice", "bob"})
 
     async def source_without_it(s: _Sync) -> None:
