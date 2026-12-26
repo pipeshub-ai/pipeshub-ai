@@ -10,7 +10,10 @@ import pytest
 
 from app.config.constants.service import TokenScopes
 from app.core.org_context import for_org
-from app.modules.parsers.pdf.table_hybrid_client import TableStructureClient, table_structure_token
+from app.modules.parsers.pdf.table_hybrid_client import (
+    TableStructureClient,
+    table_structure_token,
+)
 from app.services.docling.table_structure_schema import ModelInfo, config_hash
 from app.services.resource_governor import (
     get_default_downstream_feedback,
