@@ -64,6 +64,12 @@ async def _held_by_finisher(config_service: ConfigurationService, kb_id: str, lo
         return True
 
 
+async def _another_holds(config_service: ConfigurationService, kb_id: str, owner: str) -> bool:
+    """Whether the lease is another's now: this one was not renewed in time. Raises when the store cannot answer."""
+    holder = await config_service.get_config(lease_key(kb_id), use_cache=False, raise_on_error=True)
+    return isinstance(holder, dict) and holder.get("owner") != owner
+
+
 @contextlib.asynccontextmanager
 async def hold_delete_lease(
     config_service: ConfigurationService | None,
@@ -81,9 +87,11 @@ async def hold_delete_lease(
     not both be at work. A lease that is held by who cannot be read counts as the finisher's. Any other delete's lease is
     overwritten: a delete event that died leaves its own behind, and its redeliveries end before that expires. A store
     that does not take the lease stops only an ``exclusive`` caller; a delete event asks again (``finisher_holds``)
-    before it puts the connector back."""
+    before it puts the connector back. Only a lease this call took is renewed and removed, and only while it is still this
+    call's: read, then written, so two holders can still cross within that moment; the graph delete itself is idempotent."""
     value = {"owner": owner, "startedAt": int(time.time() * 1000)}
     task: asyncio.Task | None = None
+    taken = False
     if config_service is not None:
         try:
             if not await config_service.create_config_if_absent(lease_key(kb_id), value, ttl_seconds=LEASE_TTL_SECONDS):
@@ -91,6 +99,7 @@ async def hold_delete_lease(
                     yield False
                     return
                 await config_service.set_config(lease_key(kb_id), value, ttl_seconds=LEASE_TTL_SECONDS)
+            taken = True
         except Exception:
             logger.warning("Could not take the delete lease of KB %s", kb_id, exc_info=True)
             if exclusive:
@@ -101,11 +110,15 @@ async def hold_delete_lease(
             while True:
                 await asyncio.sleep(renew_seconds)
                 try:
+                    if await _another_holds(config_service, kb_id, owner):
+                        logger.warning("Delete lease lost to another delete; no longer renewed | connector=%s", kb_id)
+                        return
                     await config_service.set_config(lease_key(kb_id), value, ttl_seconds=LEASE_TTL_SECONDS)
                 except Exception:
                     logger.warning("Could not renew the delete lease of KB %s", kb_id, exc_info=True)
 
-        task = spawn_in_request(renew(), name=f"kb-delete-lease-{kb_id}")
+        if taken:
+            task = spawn_in_request(renew(), name=f"kb-delete-lease-{kb_id}")
     try:
         yield True
     finally:
@@ -113,6 +126,8 @@ async def hold_delete_lease(
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
-        if config_service is not None:
+        if config_service is not None and taken:
+            # Unreadable, it is left to expire.
             with contextlib.suppress(Exception):
-                await config_service.delete_config(lease_key(kb_id))
+                if not await _another_holds(config_service, kb_id, owner):
+                    await config_service.delete_config(lease_key(kb_id))

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 
@@ -197,3 +197,20 @@ class TestConnectorFinisherRedactsTheConversations:
 
         assert order == ["record", "graph", "settle"]
         assert record.await_args.kwargs["record_ids"] == ["r1", "r2"]
+
+
+class TestTheFinisherRemovesThePushedFiles:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("removed", [True, False])
+    async def test_a_local_repositorys_files_go_before_its_graph_rows(self, monkeypatch: pytest.MonkeyPatch, removed: bool) -> None:
+        _, graph, kafka = finisher_with(monkeypatch, {"success": True, "virtual_record_ids": []})
+        graph.get_document = AsyncMock(return_value={**DELETING_CONNECTOR, "type": "Local Repository", "createdBy": "u1"})
+        monkeypatch.setattr(storage_release, "connector_record_ids", AsyncMock(return_value=[]))
+        remove = AsyncMock(return_value=removed)
+        monkeypatch.setattr("app.connectors.sources.local_repo.cleanup.remove_mirror", remove)
+        config = AsyncMock()
+
+        assert await storage_release._connector_finisher(MagicMock(), graph, kafka, None, config)(ORG, KB) == {"success": removed}
+
+        remove.assert_awaited_once_with(config, ANY, ORG, "u1", KB)
+        assert graph.delete_connector_instance.await_count == int(removed)

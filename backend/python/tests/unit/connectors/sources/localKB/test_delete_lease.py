@@ -133,3 +133,23 @@ async def test_a_lease_whose_holder_cannot_be_read_is_not_overwritten() -> None:
     async with hold_delete_lease(config, "c1", "an event", MagicMock()) as ours:
         assert ours is False
     assert config.kv[lease_key("c1")] == {"owner": f"{FINISHER_OWNER}1"}
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_took_no_lease_neither_renews_nor_removes_one() -> None:
+    config = Config()
+    config.kv[lease_key("c1")] = {"owner": f"{FINISHER_OWNER}1"}
+    config.create_config_if_absent = AsyncMock(side_effect=RuntimeError("kv down"))
+    async with hold_delete_lease(config, "c1", "an event", MagicMock(), renew_seconds=0.01) as ours:
+        assert ours is True
+        await asyncio.sleep(0.05)
+    assert config.kv[lease_key("c1")] == {"owner": f"{FINISHER_OWNER}1"}
+
+
+@pytest.mark.asyncio
+async def test_a_lease_lost_to_another_delete_is_left_to_it() -> None:
+    config = Config()
+    async with hold_delete_lease(config, "c1", "an event", MagicMock(), renew_seconds=0.01):
+        config.kv[lease_key("c1")] = {"owner": f"{FINISHER_OWNER}1"}  # it expired while the store was away
+        await asyncio.sleep(0.05)
+    assert config.kv[lease_key("c1")] == {"owner": f"{FINISHER_OWNER}1"}

@@ -165,13 +165,17 @@ class TestAFailedDeleteAndTheFinisher:
         config.get_config = AsyncMock(side_effect=ConnectionError("kv down"))
         recorded = AsyncMock()
         monkeypatch.setattr(f"{MODULE}.read_pending_storage_release", AsyncMock(side_effect=[ConnectionError("kv down"), None]))
-        monkeypatch.setattr(f"{MODULE}.record_pending_storage_release", recorded)
+        others = {n: AsyncMock() for n in ("record_pending_entity_cleanup", "record_pending_late_write_sweep")}
+        for name, stub in (others | {"record_pending_storage_release": recorded}).items():
+            monkeypatch.setattr(f"{MODULE}.{name}", stub)
         monkeypatch.setattr(f"{MODULE}._OWED_DELETE_RETRY_SECONDS", (0.0, 0.0))
 
         assert await _delete(svc, None) is False
         svc.graph_provider.delete_connector_instance.assert_not_awaited()
         await asyncio.gather(*event_service._storage_release_tasks)
         recorded.assert_awaited_once()
+        for stub in others.values():
+            stub.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_a_delete_without_a_lease_does_not_put_back_what_the_finisher_is_deleting(self) -> None:
@@ -404,6 +408,7 @@ class TestADeleteThatMayHaveRemovedSomething:
         stubs = self._intents(
             monkeypatch, earlier=[ConnectionError("kv down"), ConnectionError("kv down"), None], fail="record_pending_entity_cleanup",
         )
+        stubs["record_pending_entity_cleanup"].side_effect = [RuntimeError("kv down"), None]  # it answers again later
         monkeypatch.setattr(f"{MODULE}._OWED_DELETE_RETRY_SECONDS", (0.0,))
         svc = _service({"success": True})
 
@@ -450,3 +455,14 @@ class TestADeleteThatMayHaveRemovedSomething:
         assert await self._delete_local_repo(svc, removed) is False
         removed.assert_awaited_once()
         svc.graph_provider.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_put_back_the_store_refuses_keeps_the_intent(self, monkeypatch) -> None:
+        self._intents(monkeypatch, earlier=[None, {"connectorId": "c1"}])
+        clear = AsyncMock(return_value=True)
+        monkeypatch.setattr(f"{MODULE}.clear_pending_storage_release", clear)
+        svc = _service({"success": False, "partial": False, "error": "refused"})
+        svc.graph_provider.batch_upsert_nodes = AsyncMock(return_value=False)
+
+        assert await _delete(svc, None) is False
+        clear.assert_not_awaited()

@@ -2084,15 +2084,19 @@ class EventService:
             )
             return None
 
-    def _owe_the_delete(self, org_id: str, connector_id: str, initiated_by: str | None) -> None:
-        """This event leaves the connector DELETING and may have recorded no intent: see to it that one gets recorded."""
-        task = spawn_in_request(self._record_owed_delete(org_id, connector_id, initiated_by), name=f"owed_delete_{connector_id}")
+    def _owe_the_delete(self, connector_name: str, payload: dict[str, Any]) -> None:
+        """This event leaves the connector DELETING and may have recorded no intent: see to it that they get recorded."""
+        org_id, connector_id = str(payload["orgId"]), str(payload["connectorId"])
+        task = spawn_in_request(
+            self._record_owed_delete(connector_name, org_id, connector_id, payload.get("initiatedBy")), name=f"owed_delete_{connector_id}",
+        )
         _storage_release_tasks.add(task)
         task.add_done_callback(_storage_release_tasks.discard)
 
-    async def _record_owed_delete(self, org_id: str, connector_id: str, initiated_by: str | None) -> None:
-        """Record the intent of a connector that is DELETING without one, once the store takes it. Without an intent nothing
-        finishes that delete once the event's redeliveries are used up, and nobody can ask for another."""
+    async def _record_owed_delete(self, connector_name: str, org_id: str, connector_id: str, initiated_by: str | None) -> None:
+        """Record the intents of a connector that is DELETING without them, once the store takes them. Without the
+        storage-release intent nothing finishes that delete once the event's redeliveries are used up, and nobody can ask for
+        another. It is written last: the finisher acts on it, and the graph rows must not go before the others are there."""
         for delay in _OWED_DELETE_RETRY_SECONDS:
             await asyncio.sleep(delay)
             try:
@@ -2101,6 +2105,12 @@ class EventService:
                     return
                 config_service = self.app_container.config_service()
                 if await read_pending_storage_release(config_service, org_id, connector_id) is None:
+                    await record_pending_entity_cleanup(
+                        config_service, org_id=org_id, connector_id=connector_id, connector_name=connector_name,
+                    )
+                    await record_pending_late_write_sweep(
+                        config_service, self.graph_provider, org_id=org_id, connector_id=connector_id,
+                    )
                     await record_pending_storage_release(
                         config_service, org_id=org_id, connector_id=connector_id, **intent_fields(app, initiated_by),
                     )
@@ -2149,7 +2159,7 @@ class EventService:
             await lease.aclose()
             self.logger.info("Connector delete left to the finisher that is resuming it | org=%s connector=%s", org_id, connector_id)
             # The holder may have been unreadable and no finisher: a delete event that died before it recorded an intent.
-            self._owe_the_delete(org_id, connector_id, payload.get("initiatedBy"))
+            self._owe_the_delete(connector_name, payload)
             return False
         try:
             # Stop any sync before deleting the data underneath it.
@@ -2230,17 +2240,16 @@ class EventService:
             )
 
             # The pushed files are the connector's own data and go with it, BEFORE the graph rows: once those are gone nothing could say
-            # whose files they were. A removal that fails fails the delete here (logged), which puts the connector back from DELETING so the
-            # delete can be asked for again, instead of leaving files on the server that no connector owns.
+            # whose files they were. A removal that fails fails the delete here (logged). It may have taken some of the files, and put back the
+            # connector could no longer read them, so it stays DELETING: a redelivery, or the finisher, removes the rest.
             if payload.get("connectorType") == LOCAL_REPO_CONNECTOR_NAME:
                 if owner_id is None:
                     # The read above may have failed (it is only a convenience for other connectors): here a failed read aborts the delete, since
                     # without the owner the files cannot be found. A record that really has no owner is answered by a search on the connector id.
                     owner_id = ((await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)) or {}).get("createdBy")
+                may_be_part_deleted = True
                 if not await remove_mirror(self.app_container.config_service(), self.logger, org_id, owner_id, connector_id):
                     raise RuntimeError(f"the pushed files of connector {connector_id} could not be removed")
-                # Put back now, the connector could no longer read its files.
-                may_be_part_deleted = True
 
             # shortcut: an indexing run already past the DELETING hold can still write its record's replay set
             # during the graph delete; that handful of keys lives out its 7-day TTL.
@@ -2356,7 +2365,7 @@ class EventService:
                 # store says none did. With this attempt's own intent on record the finisher completes the delete either way.
                 may_be_part_deleted = intent_recorded or await self._earlier_delete_stopped(org_id, connector_id) is not False
                 if may_be_part_deleted and not intent_recorded:
-                    self._owe_the_delete(org_id, connector_id, payload.get("initiatedBy"))
+                    self._owe_the_delete(connector_name, payload)
             if may_be_part_deleted:
                 self.logger.warning(
                     f"Connector {connector_id} may be partly deleted; it is not put back and its delete is retried"
@@ -2386,7 +2395,7 @@ class EventService:
                         "Storage release intent not read | org=%s connector=%s error=%s", org_id, connector_id, type(read_err).__name__,
                     )
                     intent = None
-                await self.graph_provider.batch_upsert_nodes(
+                restored = await self.graph_provider.batch_upsert_nodes(
                     [{
                         "id": connector_id,
                         "status": None,
@@ -2395,6 +2404,9 @@ class EventService:
                     }],
                     CollectionNames.APPS.value
                 )
+                if restored is False:
+                    # ArangoDB answers a refused write so. The intent stays: the finisher completes the delete.
+                    raise RuntimeError("the graph store refused the write")
                 reverted = True
                 self.logger.info(f"Reverted status for connector {connector_id}")
                 if intent is not None and not await clear_pending_storage_release(
