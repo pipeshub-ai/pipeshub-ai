@@ -84,6 +84,33 @@ describe('a viewer’s file permission syncs', () => {
     expect(execute.callCount).to.equal(8)
   })
 
+  it('a store that does not say whose the files are holds a view for a part of its budget only', async () => {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const never = new Promise<never>(() => undefined)
+    const rows = sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').returns(never)
+    const holding = sinon.stub(getConversationRepository(), 'listOwnedChatsHolding').returns(never)
+    const sent: Array<[string, number | undefined]> = []
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: { uri: string; timeoutMs?: number }) {
+      sent.push([this.uri.split('/').at(-2)!, this.timeoutMs])
+      return { statusCode: 200, data: {}, msg: '' } as never
+    })
+    const access = new RecordPermissionChatContentAccess()
+
+    for (const over of [{}, { earlierOwnerIds: ['eeeeeeeeeeeeeeeeeeeeeeee'], viewerId: 'aaaaaaaaaaaaaaaaaaaaaaaa' }]) {
+      sent.length = 0
+      let done = false
+      const viewed = access.viewed(view(over)).then(() => { done = true })
+      await clock.tickAsync(999)
+      expect(sent).to.deep.equal([])
+      await clock.tickAsync(3)
+      expect(done, 'the view goes on').to.equal(true)
+      // Not known whose they are: no attachment is asked for, and the made files get what is left of the budget.
+      expect(sent).to.deep.equal([['artifacts', 2000]])
+      await viewed
+    }
+    expect([rows.callCount, holding.callCount]).to.deep.equal([2, 1])
+  })
+
   it("the owner's own view sends nothing", async () => {
     const execute = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {}, msg: '' } as never)
     await new RecordPermissionChatContentAccess().viewed(view({ viewerId: 'aaaaaaaaaaaaaaaaaaaaaaaa' }))
