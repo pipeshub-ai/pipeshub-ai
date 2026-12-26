@@ -629,6 +629,16 @@ function stampQuestionOnRow(row: ThreadMessageLike, question: NonNullable<Messag
 }
 
 /** A resume row only completes the card when a later bot_response has text. */
+/**
+ * The card `row` asked last was closed by its person's next question. Said on the row, as for a card a typed reply
+ * closed, and on the call in its steps: a reader who does not get another person's steps has only the row.
+ */
+function markRepliedInChat(row: ThreadMessageLike, question: NonNullable<MessagePart['question']>): void {
+  const asked = (row.metadata?.custom as { persistedAskUserQuestion?: AskUserQuestionPayload } | undefined)?.persistedAskUserQuestion;
+  mergeRowCustom(row, { persistedAskUserQuestion: { ...(asked ?? question.payload), repliedInChat: true } });
+  stampQuestionOnRow(row, question);
+}
+
 function hasFollowUpAfterResume(
   messages: ConversationMessage[],
   resumeIndex: number,
@@ -1123,7 +1133,7 @@ export function loadHistoricalMessages(
               },
             },
           });
-          if (repliedInChat) stampQuestionOnRow(last, repliedInChat);
+          if (repliedInChat) markRepliedInChat(last, repliedInChat);
           continue;
         }
       }
@@ -1163,7 +1173,7 @@ export function loadHistoricalMessages(
           },
         },
       });
-      if (repliedInChat) stampQuestionOnRow(result[result.length - 1], repliedInChat);
+      if (repliedInChat) markRepliedInChat(result[result.length - 1], repliedInChat);
       pendingTurnCustom = null;
       continue;
     }

@@ -418,6 +418,30 @@ describe('loadHistoricalMessages', () => {
     expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
   });
 
+  it('says on the row that a card was replied to in the chat, also to a reader who gets none of its steps', () => {
+    const closes = vi.spyOn(chatExtension.history, 'questionClosesCard').mockImplementation((question) => question._id === 'later');
+    const payload = { name: 'ask_user_question', questions: [{ uuid: 'q1', question: 'Which region?', options: ['EU', 'US'] }] };
+    const asked = [
+      message({ _id: 'q', messageType: 'user_query', content: 'ask me question' }),
+      message({ _id: 't', messageType: 'tool_call', tools: [{ toolName: 'ask_user_question', toolResult: payload }] } as Partial<ConversationMessage>),
+      message({ _id: 'a1', messageType: 'bot_response', content: '', parts: [{ type: 'text', content: '' }] } as Partial<ConversationMessage>),
+    ];
+    const later = message({ _id: 'later', messageType: 'user_query', content: 'hiii' });
+    const row = (messages: ConversationMessage[]) => loadHistoricalMessages(messages).messages.find((m) => m.id === 'a1')?.metadata?.custom;
+
+    expect(row([...asked, later])?.persistedAskUserQuestion).toMatchObject({ repliedInChat: true });
+    // Answered by a pick first: the next question closes nothing.
+    const picked = row([
+      ...asked,
+      message({ _id: 'sel', messageType: 'user_query', content: 'User selections:\n1. "Which region?" → EU' }),
+      message({ _id: 'a2', messageType: 'bot_response', content: 'Booked for EU.' }),
+      later,
+    ]);
+    expect((picked?.persistedAskUserQuestion as { repliedInChat?: boolean }).repliedInChat).toBeUndefined();
+    expect(picked?.persistedAskUserQuestionAnswers).toBeDefined();
+    closes.mockRestore();
+  });
+
   it('keeps an earlier unanswered card visible when a later card becomes pending', () => {
     const first = {
       name: 'ask_user_question',

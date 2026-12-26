@@ -173,6 +173,10 @@ export interface ChatExtension {
   };
   send: {
     /** `true` when the send was taken over (held for later); nothing is streamed now. */
+    /** A run of this chat goes on that the slot does not stream: one the page follows another way. */
+    runGoing(slot: ChatSlot): boolean;
+    /** The question card is put to the person at this screen. */
+    asksViewer(card: PendingAskUserQuestion): boolean;
     hold(ctx: ChatSendContext): boolean;
     /** Request fields for a composer send. */
     requestFields(slot: ChatSlot, message: ThreadMessageLike, ctx: { isAgent: boolean }): Partial<StreamChatRequest>;
@@ -322,6 +326,8 @@ export const defaultChatExtension: ChatExtension = {
     newMessageFields: () => NO_FIELDS,
     handoffCustom: () => NO_FIELDS,
   },
+    runGoing: () => false,
+    asksViewer: () => true,
   history: {
     loadOptions: () => NO_FIELDS,
     detailFields: () => NO_FIELDS,
