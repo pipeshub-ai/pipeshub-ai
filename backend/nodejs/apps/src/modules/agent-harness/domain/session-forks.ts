@@ -62,6 +62,8 @@ export interface EarlierPart {
   messageSeq?: number;
   /** `user_input`: who added the message, when the copy's owner did not. */
   askedBy?: string;
+  /** `user_input`: its files, only on a message the copy's owner added. */
+  attachments?: unknown[];
 }
 
 /** A source conversation message as the fork reads it (tool rows, reasoning and the like left behind). */
@@ -151,15 +153,20 @@ function withoutSendersOwn(
   };
 }
 
-/** An answer's earlier replies as the copy keeps them: another person's messages as they are given, with who asked. */
+/**
+ * An answer's earlier replies as the copy keeps them: the forker's own messages whole, another person's as they are
+ * given, without their files and with who asked.
+ */
 function earlierFor(
   message: ForkSourceMessage,
   forkerId: string,
   ownerId: string,
 ): EarlierPart[] | undefined {
   const sender = message.senderId ?? ownerId;
-  return message.earlier?.map(({ othersContent, ...part }) => ({
+  return message.earlier?.map(({ othersContent, attachments, ...part }) => ({
     ...part,
+    ...(attachments !== undefined &&
+      (part.askedBy ?? sender) === forkerId && { attachments }),
     ...(part.type === 'user_input' &&
       sender !== forkerId && {
         content: othersContent ?? '',

@@ -1101,6 +1101,7 @@ export function describeSessionForkContract<Tx>(
       const id = (): string => new Types.ObjectId().toString();
       const whole = { recordIds: ['rec-A'], complete: true, callsCounted: true };
       const QUOTE = 'Quoted excerpt:\n"""\nQUOTED WORDS\n"""\n\n';
+      const FILES = [{ recordId: 'rec-FILE', recordName: 'FILE NAME' }];
 
       /** Alice's turn, to which she added a message that quotes an answer; `sourcesRead` is what its run read. */
       const answered = async (sourcesRead?: object, over: Record<string, unknown> = {}): Promise<Scenario> => {
@@ -1122,7 +1123,7 @@ export function describeSessionForkContract<Tx>(
                   { type: 'text', content: 'NARRATION' },
                   { type: 'tool_call', toolName: 'search', status: 'completed', runId: 'run-1' },
                   { type: 'text', content: 'THE STORY', runId: 'run-1' },
-                  { type: 'user_input', content: `${QUOTE}Now say quince`, messageSeq: 1, runId: 'run-1', attachments: [{ recordId: 'rec-FILE', recordName: 'FILE NAME' }], ...over },
+                  { type: 'user_input', content: `${QUOTE}Now say quince`, messageSeq: 1, runId: 'run-1', attachments: FILES, ...over },
                   { type: 'text', content: 'quince', isFinal: true, runId: 'run-1' },
                 ],
                 ...(sourcesRead !== undefined && { sourcesRead }),
@@ -1138,12 +1139,12 @@ export function describeSessionForkContract<Tx>(
         (await world.backend.messages((await forkAs(world, s, who)).sessionId))[1]!;
       const last = { type: 'text', content: 'quince', isFinal: true };
 
-      it("the asker's own copy holds them, with the message as she wrote it, whatever is known of what the run read", async () => {
+      it("the asker's own copy holds them, with the message and its files as she sent it, whatever is known of what the run read", async () => {
         for (const list of [undefined, whole]) {
           const s = await answered(list);
           expect((await answerFor(s, s.alice)).parts).to.deep.equal([
             { type: 'text', content: 'THE STORY' },
-            { type: 'user_input', content: `${QUOTE}Now say quince`, messageSeq: 1 },
+            { type: 'user_input', content: `${QUOTE}Now say quince`, messageSeq: 1, attachments: FILES },
             last,
           ]);
         }
@@ -1176,6 +1177,9 @@ export function describeSessionForkContract<Tx>(
         const first = id();
         const s = await answered(whole, { askedBy: first });
         expect((await answerFor(s, s.bob)).parts?.[1]).to.deep.include({ askedBy: first });
+        const own = (await answerFor(s, s.alice)).parts?.[1];
+        expect(own).to.deep.include({ askedBy: first });
+        expect(own, 'nor does its file go along, whoever owns the answer').to.not.have.property('attachments');
       });
     });
 

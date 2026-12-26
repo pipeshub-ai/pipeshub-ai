@@ -121,6 +121,9 @@ function earlierOf(message: Json): ForkSourceMessage['earlier'] {
         messageSeq: part['messageSeq'],
       }),
       ...(typeof part['askedBy'] === 'string' && { askedBy: part['askedBy'] }),
+      ...(Array.isArray(part['attachments']) && {
+        attachments: part['attachments'] as unknown[],
+      }),
     };
   });
   return earlier.length > 0 ? earlier : undefined;
