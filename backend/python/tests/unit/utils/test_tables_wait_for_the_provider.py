@@ -277,8 +277,8 @@ async def test_a_record_whose_retry_would_pay_twice_keeps_its_plain_text(
 async def test_with_storing_off_the_record_waits_only_until_it_has_paid_for_an_answer(
     error: Callable[[], Exception], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``PAID_CACHE_WRITE`` is off by default: a retry finds nothing of what this run paid for."""
-    monkeypatch.delenv("PAID_CACHE_WRITE")
+    """With ``PAID_CACHE_WRITE`` off a retry finds nothing of what this run paid for."""
+    monkeypatch.setenv("PAID_CACHE_WRITE", "off")
     grids = [_grid(1), _grid(2)]
     with _record(), pytest.raises(RecordMustWait):
         await table_enrichment.enrich_tables(_failing_from(1, error), grids, logger=LOG, max_concurrent=1)  # type: ignore[arg-type]
@@ -326,7 +326,7 @@ async def test_an_unreadable_reply_whose_correction_is_not_served_is_not_bought_
     error: Callable[[], Exception], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With storing off nothing of the first reply is kept: the table gets plain text instead of a second bill for it."""
-    monkeypatch.delenv("PAID_CACHE_WRITE")
+    monkeypatch.setenv("PAID_CACHE_WRITE", "off")
 
     class _Unreadable(_Down):
         async def ainvoke(self, messages: list, **kw: object) -> object:

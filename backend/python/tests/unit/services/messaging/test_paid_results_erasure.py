@@ -196,7 +196,7 @@ async def test_a_refresh_on_a_storage_without_the_cutoff_route_purges_without_a_
     store: MemoryResultStore, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No purge-cutoff route (an earlier storage release), paid-result writes off: no ``before``, never ``before=0``."""
-    monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
+    monkeypatch.setenv("PAID_CACHE_WRITE", "off")
     async def no_route(org: str, rec: str) -> None:
         return None
 

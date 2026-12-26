@@ -51,7 +51,7 @@ async def test_lists_every_record_in_pages_trashed_included(monkeypatch: pytest.
 @pytest.mark.asyncio
 async def test_writes_off_still_lists_every_id_and_every_page_forgets_its_replay_set(monkeypatch: pytest.MonkeyPatch, redis: Any) -> None:  # noqa: ANN401
     # The ids also name the records whose conversation text goes, whatever the paid-result switch.
-    monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
+    monkeypatch.setenv("PAID_CACHE_WRITE", "off")
     monkeypatch.setattr(mod, "PAGE_SIZE", 2)
     await _indexed(redis, "a", "b", "c", "other-connector")
     graph = _Graph(["a", "b", "c"])
@@ -93,32 +93,31 @@ async def test_a_failed_listing_does_not_raise(monkeypatch: pytest.MonkeyPatch) 
     assert await mod.connector_record_ids(graph, MagicMock(), MagicMock(), "o1", "kb1") == []
 
 
-async def test_with_writes_off_nothing_is_purged(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
-    cache = MagicMock(purge_records=AsyncMock())
+async def test_results_stored_before_storing_was_switched_off_go_with_the_connector(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAID_CACHE_WRITE", "off")
+    cache = MagicMock(delete_records=AsyncMock(return_value={"a": None}))
     monkeypatch.setattr(mod.paid_cache_access, "paid_cache_for", lambda *_a, **_k: cache)
-    graph = MagicMock(get_existing_keys=AsyncMock(return_value=set()))
+    graph = MagicMock(get_existing_keys=AsyncMock(return_value={"b"}))
     await mod.purge_paid_results(MagicMock(), MagicMock(), "o1", ["a"])
-    await mod.purge_paid_results_of_gone(graph, MagicMock(), MagicMock(), "o1", ["a"])
-    cache.purge_records.assert_not_awaited()
-    graph.get_existing_keys.assert_not_awaited()
+    await mod.purge_paid_results_of_gone(graph, MagicMock(), MagicMock(), "o1", ["a", "b"])
+    assert [c.args for c in cache.delete_records.await_args_list] == [("o1", ["a"]), ("o1", ["a"])]
 
 
 async def test_purge_hands_the_ids_to_the_cache_and_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PAID_CACHE_WRITE", "on")
-    cache = MagicMock(purge_records=AsyncMock(return_value={"a": None, "b": OSError("x")}))
+    cache = MagicMock(delete_records=AsyncMock(return_value={"a": None, "b": OSError("x")}))
     monkeypatch.setattr(mod.paid_cache_access, "paid_cache_for", lambda *_a, **_k: cache)
     logger = MagicMock()
     await mod.purge_paid_results(MagicMock(), logger, "o1", ["a", "b"])
-    cache.purge_records.assert_awaited_once_with("o1", ["a", "b"])
+    cache.delete_records.assert_awaited_once_with("o1", ["a", "b"])
     logger.warning.assert_called_once()
 
-    cache.purge_records = AsyncMock(side_effect=RuntimeError("storage down"))
+    cache.delete_records = AsyncMock(side_effect=RuntimeError("storage down"))
     await mod.purge_paid_results(MagicMock(), logger, "o1", ["a"])
 
-    cache.purge_records = AsyncMock()
+    cache.delete_records = AsyncMock()
     await mod.purge_paid_results(MagicMock(), logger, "o1", [])
-    cache.purge_records.assert_not_awaited()
+    cache.delete_records.assert_not_awaited()
 
 
 @pytest.mark.asyncio
