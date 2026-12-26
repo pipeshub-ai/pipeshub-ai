@@ -83,6 +83,7 @@ from app.connectors.services.late_write_sweep import record_pending_late_write_s
 from app.connectors.services.paid_results_cleanup import connector_record_ids
 from app.connectors.services.reindex_force import forced_by_user, user_forced_intent_id
 from app.connectors.services.storage_release import (
+    read_pending_storage_release,
     record_pending_storage_release,
     release_connector_storage,
 )
@@ -98,7 +99,7 @@ from app.connectors.sources.localKB.handlers.delete_lease import (
     hold_delete_lease,
 )
 from app.containers.connector import ConnectorAppContainer
-from app.core.org_context import spawn_detached
+from app.core.org_context import spawn_detached, spawn_in_request
 from app.edition_services import (
     get_data_entities_processor_cls,
     sync_executor_enabled,
@@ -326,6 +327,9 @@ _storage_release_tasks: set[asyncio.Task] = set()
 # restart. The other writer is a single-document write; short waits clear it.
 _LOCK_RELEASE_RETRIES = 4
 _LOCK_RELEASE_RETRY_DELAY = 0.1
+
+# How long after each other a connector left DELETING without an intent has one recorded (``_record_owed_delete``).
+_OWED_DELETE_RETRY_SECONDS = (5.0, 30.0, 120.0, 600.0, 1800.0)
 
 
 # The most record ids one reindex event may name (the file-type re-queue sends a page of them).
@@ -2067,6 +2071,31 @@ class EventService:
             self.logger.warning("Delete lease not read | connector=%s error=%s", connector_id, type(e).__name__)
             return False
 
+    def _owe_the_delete(self, org_id: str, connector_id: str, initiated_by: str | None) -> None:
+        """This event leaves the connector DELETING and may have recorded no intent: see to it that one gets recorded."""
+        task = spawn_in_request(self._record_owed_delete(org_id, connector_id, initiated_by), name=f"owed_delete_{connector_id}")
+        _storage_release_tasks.add(task)
+        task.add_done_callback(_storage_release_tasks.discard)
+
+    async def _record_owed_delete(self, org_id: str, connector_id: str, initiated_by: str | None) -> None:
+        """Record the intent of a connector that is DELETING without one, once the store takes it. Without an intent nothing
+        finishes that delete once the event's redeliveries are used up, and nobody can ask for another."""
+        for delay in _OWED_DELETE_RETRY_SECONDS:
+            await asyncio.sleep(delay)
+            try:
+                app = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+                if app is None or app.get("status") != "DELETING" or held_by_another_org(app, org_id):
+                    return
+                config_service = self.app_container.config_service()
+                if await read_pending_storage_release(config_service, org_id, connector_id) is None:
+                    await record_pending_storage_release(
+                        config_service, org_id=org_id, connector_id=connector_id, **intent_fields(app, initiated_by),
+                    )
+                return
+            except Exception as e:
+                self.logger.warning("Delete intent not recorded yet | org=%s connector=%s error=%s", org_id, connector_id, type(e).__name__)
+        self.logger.error("Connector stays DELETING and nothing will finish it | org=%s connector=%s", org_id, connector_id)
+
     async def _handle_delete(self, connector_name: str, payload: dict[str, Any]) -> bool:
         """
         Handle the async connector deletion event.
@@ -2098,6 +2127,8 @@ class EventService:
         )):
             await lease.aclose()
             self.logger.info("Connector delete left to the finisher that is resuming it | org=%s connector=%s", org_id, connector_id)
+            # The holder may have been unreadable and no finisher: a delete event that died before it recorded an intent.
+            self._owe_the_delete(org_id, connector_id, payload.get("initiatedBy"))
             return False
         try:
             # Stop any sync before deleting the data underneath it.
