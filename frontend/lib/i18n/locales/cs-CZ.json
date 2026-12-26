@@ -6574,7 +6574,8 @@
         "turnedOff": "E-maily vypnuty",
         "turnedOn": "E-maily zapnuty",
         "deleted": "Nastavení SMTP smazáno",
-        "actionFailed": "Nastavení SMTP se nepodařilo aktualizovat. Zkuste to znovu."
+        "actionFailed": "Nastavení SMTP se nepodařilo aktualizovat. Zkuste to znovu.",
+        "needsOtherSignIn": "Nejprve přidejte jiný způsob přihlášení"
       },
       "fields": {
         "host": "SMTP hostitel *",
@@ -12551,6 +12552,8 @@
     "unsupportedMediaType": "Tento typ souboru nebo obsahu není podporován.",
     "notImplemented": "Server to zatím nepodporuje.",
     "uploadFailed": "Nahrání se nepodařilo. Zkuste to prosím znovu, a pokud se to nedaří, obraťte se na správce.",
+    "appSessionRenewed": "Vaše relace byla obnovena, proto se nic neodeslalo. Zkuste to prosím znovu.",
+    "appSessionSignInAgain": "S vaší současnou relací to nelze provést. Odhlaste se, znovu se přihlaste a zkuste to znovu.",
     "stream": {
       "sessionExpired": "Vaše relace vypršela. Přihlaste se znovu, abyste mohli pokračovat.",
       "forbidden": "K tomuto nemáte přístup. Pokud ho potřebujete, požádejte správce pracovního prostoru.",

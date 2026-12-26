@@ -868,7 +868,7 @@ async def test_a_related_item_there_was_no_room_for_is_neither_cited_nor_named()
     asked = {row.id for row in (*view.rows, *view.related)}
     graph.get_records_by_record_ids = AsyncMock(side_effect=lambda ids, _org: [{"_key": i, "recordName": i} for i in ids])
     module = "app.agents.actions.knowledge_graph.knowledge_graph"
-    tool.state[RESULT_CAP_STATE] = 2_600
+    tool.state[RESULT_CAP_STATE] = 1_500
     with patch(f"{module}.GraphNavigator.navigate", AsyncMock(return_value=view)), \
             patch(f"{module}.navigation_nameable_ids", AsyncMock(return_value=(None, asked, asked))), \
             patch(f"{module}.keep_row_summaries_inside_connection", AsyncMock()), \

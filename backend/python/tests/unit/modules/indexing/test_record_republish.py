@@ -62,6 +62,10 @@ def test_pushed_records_are_eligible() -> None:
         ("pushed but trashed", _row(isDeleted=True), "NOT_STARTED", False),
         ("indexing", _row(), "IN_PROGRESS", False),
         ("connector record", {"origin": "CONNECTOR"}, "QUEUED", True),
+        ("connector record, not internal", {"origin": "CONNECTOR", "isInternal": False}, "NOT_STARTED", True),
+        ("connector's internal folder", {"origin": "CONNECTOR", "isInternal": True}, "NOT_STARTED", False),
+        ("connector's internal folder, queued", {"origin": "CONNECTOR", "isInternal": True}, "QUEUED", False),
+        ("internal push", _row(isInternal=True), "NOT_STARTED", True),
     ]
     for label, row, status, expected in rows:
         assert republish_eligible(row, status) == (expected, False), label
