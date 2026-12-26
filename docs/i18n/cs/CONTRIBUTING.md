@@ -131,26 +131,26 @@ Spusťte Redis, Qdrant, Neo4j a MongoDB. Hesla a klíče musí odpovídat výše
 **Redis** (konfigurační KV a Redis Streams jako sběrnice událostí):
 
 ```bash
-docker run -d --name redis --restart always -p 6379:6379 redis:7.4.12-bookworm
+docker run -d --name redis --restart always -p 127.0.0.1:6379:6379 redis:7.4.12-bookworm
 ```
 
 **Qdrant** (vektory). API klíč musí odpovídat `QDRANT_API_KEY` v `.env`:
 
 ```bash
-docker run -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.20.2
+docker run -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.20.2
 ```
 
 **Neo4j** (graf). Heslo musí odpovídat `NEO4J_PASSWORD` v `.env`. Místo kontejneru lze použít i Neo4j Desktop; Bolt zůstává na `localhost:7687`.
 
 ```bash
-docker run -d --name neo4j --restart always -p 7474:7474 -p 7687:7687 \
+docker run -d --name neo4j --restart always -p 127.0.0.1:7474:7474 -p 127.0.0.1:7687:7687 \
   -e NEO4J_AUTH=neo4j/your_neo4j_password neo4j:5.26.0
 ```
 
 **MongoDB** (relace a metadata). Uživatelské jméno a heslo musí odpovídat `MONGO_URI` v `.env`:
 
 ```bash
-docker run -d --name mongodb --restart always -p 27017:27017 \
+docker run -d --name mongodb --restart always -p 127.0.0.1:27017:27017 \
   -e MONGO_INITDB_ROOT_USERNAME=admin \
   -e MONGO_INITDB_ROOT_PASSWORD=password \
   mongo:8.0.17

@@ -68,12 +68,12 @@ brew install mariadb-connector-c # Add to path
 
 **Redis:**
 ```bash
-docker run -d --name redis --restart always -p 6379:6379 redis:7.4.12-bookworm
+docker run -d --name redis --restart always -p 127.0.0.1:6379:6379 redis:7.4.12-bookworm
 ```
 
 **Qdrant:** (l'API Key deve corrispondere a .env)
 ```bash
-docker run -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.20.2
+docker run -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.20.2
 ```
 
 **Server ETCD:**
@@ -81,7 +81,7 @@ docker run -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_sec
 
 Bash:
 ```bash
-docker run -d --name etcd-server --restart always -p 2379:2379 -p 2380:2380 quay.io/coreos/etcd:v3.5.17 /usr/local/bin/etcd \
+docker run -d --name etcd-server --restart always -p 127.0.0.1:2379:2379 -p 127.0.0.1:2380:2380 quay.io/coreos/etcd:v3.5.17 /usr/local/bin/etcd \
   --name etcd0 \
   --data-dir /etcd-data \
   --listen-client-urls http://0.0.0.0:2379 \
@@ -92,7 +92,7 @@ docker run -d --name etcd-server --restart always -p 2379:2379 -p 2380:2380 quay
 Powershell:
 ```powershell
 docker run -d --name etcd-server --restart always `
-  -p 2379:2379 -p 2380:2380 `
+  -p 127.0.0.1:2379:2379 -p 127.0.0.1:2380:2380 `
   quay.io/coreos/etcd:v3.5.17 /usr/local/bin/etcd `
   --name etcd0 `
   --data-dir /etcd-data `
@@ -103,7 +103,7 @@ docker run -d --name etcd-server --restart always `
 
 **ArangoDB:** (la password deve corrispondere a .env)
 ```bash
-docker run -e ARANGO_ROOT_PASSWORD=your_password -p 8529:8529 --name arango --restart always -d arangodb:3.12.4
+docker run -e ARANGO_ROOT_PASSWORD=your_password -p 127.0.0.1:8529:8529 --name arango --restart always -d arangodb:3.12.4
 ```
 
 **Neo4j Desktop (al posto di ArangoDB):** PipesHub può usare **Neo4j** come database a grafo (`DATA_STORE=neo4j`) al posto di ArangoDB. È utile se preferisci una GUI locale e non vuoi il container ArangoDB.
@@ -128,7 +128,7 @@ Per uno stack completo in Docker con Neo4j invece di ArangoDB, vedi `docker-comp
 
 Bash:
 ```bash
-docker run -d --name mongodb --restart always -p 27017:27017 \
+docker run -d --name mongodb --restart always -p 127.0.0.1:27017:27017 \
   -e MONGO_INITDB_ROOT_USERNAME=admin \
   -e MONGO_INITDB_ROOT_PASSWORD=password \
   mongo:8.0.17
@@ -136,7 +136,7 @@ docker run -d --name mongodb --restart always -p 27017:27017 \
 
 Powershell:
 ```powershell
-docker run -d --name mongodb --restart always -p 27017:27017 `
+docker run -d --name mongodb --restart always -p 127.0.0.1:27017:27017 `
   -e MONGO_INITDB_ROOT_USERNAME=admin `
   -e MONGO_INITDB_ROOT_PASSWORD=password `
   mongo:8.0.17
@@ -146,7 +146,7 @@ docker run -d --name mongodb --restart always -p 27017:27017 `
 
 Bash:
 ```bash
-docker run -d --name zookeeper --restart always -p 2181:2181 \
+docker run -d --name zookeeper --restart always -p 127.0.0.1:2181:2181 \
   -e ZOOKEEPER_CLIENT_PORT=2181 \
   -e ZOOKEEPER_TICK_TIME=2000 \
   confluentinc/cp-zookeeper:7.9.0
@@ -154,7 +154,7 @@ docker run -d --name zookeeper --restart always -p 2181:2181 \
 
 Powershell:
 ```powershell
-docker run -d --name zookeeper --restart always -p 2181:2181 `
+docker run -d --name zookeeper --restart always -p 127.0.0.1:2181:2181 `
   -e ZOOKEEPER_CLIENT_PORT=2181 `
   -e ZOOKEEPER_TICK_TIME=2000 `
   confluentinc/cp-zookeeper:7.9.0
@@ -165,7 +165,7 @@ docker run -d --name zookeeper --restart always -p 2181:2181 `
 
 Bash:
 ```bash
-docker run -d --name kafka --restart always --link zookeeper:zookeeper -p 9092:9092 \
+docker run -d --name kafka --restart always --link zookeeper:zookeeper -p 127.0.0.1:9092:9092 \
   -e KAFKA_BROKER_ID=1 \
   -e KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181 \
   -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://localhost:9092 \
@@ -177,7 +177,7 @@ docker run -d --name kafka --restart always --link zookeeper:zookeeper -p 9092:9
 
 Powershell:
 ```powershell
-docker run -d --name kafka --restart always --link zookeeper:zookeeper -p 9092:9092 `
+docker run -d --name kafka --restart always --link zookeeper:zookeeper -p 127.0.0.1:9092:9092 `
   -e KAFKA_BROKER_ID=1 `
   -e KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181 `
   -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://localhost:9092 `
