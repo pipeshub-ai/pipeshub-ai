@@ -1488,32 +1488,100 @@ class GoogleDriveWorkspacePermissionsMixin:
             raise RuntimeError(f"Who can read the sharing of shared drive {drive_id} is unknown: a group was not listed")
         return None
 
-    @staticmethod
-    def _moved_between_drives(metadata: dict, existing_record: Record | None) -> bool:
-        """Moved into its shared drive from another one. A My Drive item shared with the reader is filed under no group
-        on their pass, which is not a move."""
-        drive_id = metadata.get("driveId")
-        return bool(drive_id) and existing_record is not None and (
-            existing_record.external_record_group_id not in (None, drive_id)
-        )
+    async def _parents_as_drive_manager(self, metadata: dict) -> list[str] | None:
+        """The item's folder as a member of its shared drive who is shown it sees it (Managers first), for a reader Drive
+        leaves ``parents`` out for. None when it is not a drive of this Workspace or no one asked is shown it. Any other
+        failure raises, so the item is read again rather than placed on a guess."""
+        file_id, drive_id = metadata.get("id"), metadata.get("driveId")
+        if metadata.get("parents") or drive_id not in self._listed_shared_drive_ids or await self._copies_no_source_access():
+            return None
+        async with self._manager_read_locks.setdefault((file_id, "parents"), asyncio.Lock()):
+            if file_id not in self._manager_parents:
+                self._manager_parents[file_id] = await self._ask_managers_for_parents(file_id, drive_id)
+        return self._manager_parents[file_id]
 
-    async def _folder_is_unknown(
-        self, metadata: dict, file_record: FileRecord, existing_record: Record | None
-    ) -> bool:
-        """Whether a shared drive item's place is not known: the reader is not shown its folder (Drive leaves out
-        ``parents``) and none is stored. In a drive of this Workspace, one stored as inheriting without a folder sits
-        at the drive's root."""
-        if not metadata.get("driveId") or metadata.get("parents") or file_record.parent_external_record_id:
+    async def _ask_managers_for_parents(self, file_id: str, drive_id: str) -> list[str] | None:
+        by_email = {u.email.lower(): u for u in self.synced_users if u.email and u.is_active}
+        askable = [email for email in await self._drive_sharing_readers(drive_id) if email in by_email]
+        for email in askable[:MAX_IMPERSONATION_CANDIDATES]:
+            source = self._manager_sources.get(email)
+            if source is None:
+                source = self._manager_sources[email] = await self._build_user_drive_data_source(by_email[email])
+            try:
+                seen = await source.files_get(fileId=file_id, supportsAllDrives=True, fields="driveId,parents")
+            except HttpError as e:
+                if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
+                    continue
+                raise
+            if seen.get("parents") and seen.get("driveId") == drive_id:
+                return list(seen["parents"])
+        return None
+
+    async def _moved_between_drives(self, metadata: dict, existing_record: Record | None) -> bool:
+        """Moved into its shared drive from another drive. A record a grantee stored is filed under no group: when the
+        reader is not shown its folder, one stored under a folder that is not stored in this drive counts as moved."""
+        drive_id = metadata.get("driveId")
+        if not drive_id or existing_record is None:
             return False
-        if metadata["driveId"] not in self._listed_shared_drive_ids and (
-            await self._admin_sees_drive(metadata["driveId"]) is not True
+        if existing_record.external_record_group_id is not None:
+            return existing_record.external_record_group_id != drive_id
+        if metadata.get("parents") or not existing_record.parent_external_record_id:
+            return False
+        folder = await self.data_entities_processor.get_record_by_external_id(
+            connector_id=self.connector_id, external_record_id=existing_record.parent_external_record_id
+        )
+        return folder is None or folder.external_record_group_id != drive_id
+
+    async def _folder_is_unknown(self, metadata: dict, existing_record: Record | None, user_email: str | None) -> bool:
+        """Whether a shared drive item's place is not known: the reader is not shown its folder (Drive leaves out
+        ``parents``) and what is stored does not tell. One stored as inheriting without a folder sits at the drive's
+        root, but a stand-in made for a child was never placed there. A member of the drive is shown every folder but
+        those behind a limited one, so what is stored holds for them only below a limited folder; for anyone else a
+        hidden folder says nothing about it."""
+        drive_id = metadata.get("driveId")
+        if not drive_id or metadata.get("parents"):
+            return False
+        if existing_record is None or existing_record.is_placeholder is True:
+            return True
+        if await self._moved_between_drives(metadata, existing_record):
+            return True
+        if (
+            not await self._copies_no_source_access()
+            and await self._reads_as_drive_member(drive_id, user_email)
+            and not await self._stored_below_limited_folder(existing_record)
         ):
             return True
-        return self._moved_between_drives(metadata, existing_record) or not (
+        return not existing_record.parent_external_record_id and not (
             await self.data_entities_processor.inheritance_when_unreadable(
-                CollectionNames.RECORDS.value, existing_record.id if existing_record else None
+                CollectionNames.RECORDS.value, existing_record.id
             )
         )
+
+    async def _reads_as_drive_member(self, drive_id: str, user_email: str | None) -> bool:
+        """Whether the reader is a member of the item's drive: by its member list, or, for another organization's drive,
+        because their own drive listing has it this run."""
+        if not user_email:
+            return False
+        if drive_id in self._listed_shared_drive_ids or await self._admin_sees_drive(drive_id) is True:
+            return await self._is_drive_member(drive_id, user_email)
+        return (drive_id, user_email.lower()) in self._foreign_drives_reached
+
+    async def _stored_below_limited_folder(self, record: Record) -> bool:
+        """Whether a folder above the record, as stored, does not inherit. A stand-in's place is not known."""
+        folder_id, seen = record.parent_external_record_id, set()
+        while folder_id and folder_id not in seen:
+            seen.add(folder_id)
+            folder = await self.data_entities_processor.get_record_by_external_id(
+                connector_id=self.connector_id, external_record_id=folder_id
+            )
+            if folder is None or folder.is_placeholder is True:
+                return False
+            if not await self.data_entities_processor.inheritance_when_unreadable(
+                CollectionNames.RECORDS.value, folder.id
+            ):
+                return True
+            folder_id = folder.parent_external_record_id
+        return False
 
     async def _read_item_access(
         self,
@@ -1524,6 +1592,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         user_email: str,
         drive_data_source: GoogleDriveDataSource | None,
         owner_emails: set[str],
+        *,
+        folder_unknown: bool = False,
     ) -> tuple[list[Permission], list[str], bool, bool, bool]:
         """An item's grants as Drive lists them, for ``_process_drive_item``: (the grants, the synced people given it
         on the item itself, whether the grants are the item's list, whether the record changed, whether its metadata
@@ -1571,8 +1641,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 and await self._note_foreign_folder_limited(item_drive_id, str(file_id), limited=limited_access)
             ):
                 self._foreign_limited_folders.add((item_drive_id, str(file_id)))
-            moved_between_drives = self._moved_between_drives(metadata, existing_record)
-            folder_unknown = await self._folder_is_unknown(metadata, file_record, existing_record)
+            moved_between_drives = await self._moved_between_drives(metadata, existing_record)
             read_as = {
                 "inherited_permissions_disabled": limited_access,
                 "inherits_from_drive": not item_drive_id or file_record.external_record_group_id == item_drive_id,
@@ -1655,8 +1724,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                         )
                 elif member_reads_through_drive:
                     file_record.inherit_permissions = True
-                elif moved_between_drives:
-                    # What it inherited in the old drive says nothing of the new one.
+                elif moved_between_drives or folder_unknown:
+                    # What it inherited where it was stored says nothing of where it is now.
                     file_record.inherit_permissions = False
                 else:
                     file_record.inherit_permissions = await self.data_entities_processor.inheritance_when_unreadable(

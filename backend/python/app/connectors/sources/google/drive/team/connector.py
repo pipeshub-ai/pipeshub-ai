@@ -577,6 +577,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._manager_sources: dict[str, GoogleDriveDataSource] = {}
         # (item id, None for a member of its drive, else the reader): the item's list read as a Manager, this run.
         self._manager_reads: dict[tuple[str, str | None], tuple | None] = {}
+        # Per run: item id -> its folder as a drive member who is shown it sees it; None when nobody asked is.
+        self._manager_parents: dict[str, list[str] | None] = {}
         self._manager_read_locks: dict[tuple[str, str | None], asyncio.Lock] = {}
         # This run: drives listed again once (STAND_IN_CLEANUP_SYNC_POINT_KEY), and per drive the folders that turned
         # limited (every limited folder of a drive listed again once).
@@ -607,6 +609,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._foreign_drives_lock = asyncio.Lock()
         # Foreign drives already written this run: one write per run keeps a full sync from unlinking them.
         self._foreign_drives_written: set[str] = set()
+        # Per run: (drive id, email) of each foreign drive a user's own drive listing has.
+        self._foreign_drives_reached: set[tuple[str, str]] = set()
         # Per run: (drive id, folder id) of each foreign drive's folder that turned limited this run, whose members'
         # own grants below it are checked with Google (`_check_foreign_limited_subtrees`).
         self._foreign_limited_folders: set[tuple[str, str]] = set()
@@ -923,6 +927,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._drive_managers = {}
         self._manager_sources = {}
         self._manager_reads = {}
+        self._manager_parents = {}
         self._manager_read_locks = {}
         self._upgrade_drives = set()
         self._limited_subtrees = {}
@@ -954,6 +959,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._group_members_cache = {}
         self._deployment_emails = None
         self._foreign_drives_written = set()
+        self._foreign_drives_reached = set()
         self._foreign_limited_folders = set()
         self._leaver_cleanup_failed = set()
         self._foreign_drive_confirmed = {}
@@ -4322,6 +4328,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 external_record_id=file_id
             )
 
+            if parents := await self._parents_as_drive_manager(metadata):
+                metadata = {**metadata, "parents": parents}
+
             # Detect changes
             is_new = existing_record is None
             is_updated = False
@@ -4441,7 +4450,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     and self._pass_drive_ids_filter(grant_drive_id)
                 )
                 file_record.external_record_group_id = grant_drive_id if keeps_its_drive else None
-                if keeps_its_drive and parent_external_record_id == grant_drive_id:
+                if grant_drive_id and parent_external_record_id == grant_drive_id:
                     file_record.parent_external_record_id = None
                     file_record.parent_record_type = None
 
@@ -4449,14 +4458,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             in_its_shared_drive = bool(item_shared_drive_id) and (
                 file_record.external_record_group_id == item_shared_drive_id
             )
-            moved_between_drives = self._moved_between_drives(metadata, existing_record)
+            folder_unknown = await self._folder_is_unknown(metadata, existing_record, user_email)
             if (
                 (is_shared_with_me or item_shared_drive_id)
                 and existing_record is not None
                 and not metadata.get("parents")
-                # The old drive's folder is not its parent any more: kept, its inherit edge would leave the old
-                # drive's members reading it.
-                and not moved_between_drives
+                # The stored folder is not known to be its parent any more: kept, its inherit edge would leave the
+                # people of the old place reading it.
+                and not folder_unknown
             ):
                 # Drive leaves out `parents` when the grantee cannot see the folder; that
                 # is not a move to the drive's root, and writing it as one dropped the
@@ -4483,7 +4492,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             (
                 new_permissions, individually_shared_emails, permissions_changed, access_updated, access_metadata_changed,
             ) = await self._read_item_access(
-                file_id, metadata, file_record, existing_record, user_email, drive_data_source, owner_emails
+                file_id, metadata, file_record, existing_record, user_email, drive_data_source, owner_emails,
+                folder_unknown=folder_unknown,
             )
             is_updated = is_updated or access_updated
             metadata_changed = metadata_changed or access_metadata_changed
@@ -5849,6 +5859,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             drive_id = drive.get("id")
             if drive_id and self._pass_drive_ids_filter(drive_id) and await self._is_foreign_drive(drive_id):
                 reached[drive_id] = drive.get("name") or drive_id
+                self._foreign_drives_reached.add((drive_id, email))
         await self._reconcile_foreign_drives(email, reached, user.source_user_id)
 
     async def _is_foreign_drive(self, drive_id: str) -> bool:

@@ -2262,14 +2262,17 @@ class TestForeignSharedDrive:
 
     @pytest.mark.parametrize(
         ("drive", "stored_in", "inherits"),
-        [("0APG", None, False), ("own-drive", None, False), ("own-drive", "0OLD", False), ("own-drive", "own-drive", True)],
-        ids=["foreign", "own-new", "own-moved-in", "own-stored-at-the-root"],
+        [("0APG", None, False), ("0APG", "0APG", True), ("own-drive", None, False), ("own-drive", "0OLD", False),
+         ("own-drive", "own-drive", True)],
+        ids=["foreign-new", "foreign-stored-at-the-root", "own-new", "own-moved-in", "own-stored-at-the-root"],
     )
     async def test_a_readable_item_with_a_hidden_unknown_folder_does_not_inherit(
         self, connector, drive, stored_in, inherits
     ) -> None:
-        """Hung off the drive's group it could skip a limited folder above it; one stored at the root has none."""
+        """Hung off the drive's group it could skip a limited folder above it; one stored at the root has none, and a
+        reader who is not a member is never shown that."""
         self._store(connector)
+        connector._is_drive_member = AsyncMock(return_value=False)
         batch = DrivePermissionBatch(
             [Permission(email="w@example.com", type=PermissionType.WRITE, entity_type=EntityType.USER)],
             saw_permission_details=True,
@@ -2292,6 +2295,86 @@ class TestForeignSharedDrive:
 
         assert result.record.inherit_permissions is inherits
         assert connector._fetch_permissions.await_args.kwargs["keep_managers"] is not inherits
+
+    @pytest.mark.parametrize("readable", [True, False], ids=["sharing-read", "sharing-not-read"])
+    @pytest.mark.parametrize("drive", ["own-drive", "0APG"], ids=["own", "foreign"])
+    @pytest.mark.parametrize(
+        ("group", "parent", "stand_in", "member", "folder", "inherits"),
+        [
+            ("drive", None, True, False, None, False),
+            ("drive", None, False, True, None, False),
+            ("drive", "folder-F", False, True, None, False),
+            ("drive", "folder-L", False, True, "folder-L", True),
+            ("drive", "folder-F", False, False, "folder-F", True),
+            (None, "my-folder", False, False, None, False),
+        ],
+        ids=["a-stand-in", "a-member-item-at-the-root", "a-member-item-in-an-open-folder", "a-member-item-below-a-limited-folder",
+             "not-a-member", "stored-from-my-drive"],
+    )
+    async def test_with_its_folder_hidden_a_stored_item_keeps_its_place_only_when_the_reader_does_not_contradict_it(
+        self, connector, group, parent, stand_in, member, folder, inherits, drive, readable
+    ) -> None:
+        """A member of the drive is shown every folder but those behind a limited one."""
+        self._store(connector)
+        if member:
+            await connector._note_foreign_drives_reached(self._user("viewer@example.com"), [self.FOREIGN])
+        records = {
+            "file-1": MagicMock(id="rec-1", external_record_group_id=drive if group else None, record_name="test.txt",
+                                parent_external_record_id=parent, parent_record_type=parent and RecordType.FILE,
+                                is_placeholder=stand_in),
+            "folder-F": MagicMock(id="rec-F", external_record_group_id=drive, parent_external_record_id=None,
+                                  is_placeholder=False),
+            "folder-L": MagicMock(id="rec-L", external_record_group_id=drive, parent_external_record_id=None,
+                                  is_placeholder=False),
+            "my-folder": MagicMock(id="rec-M", external_record_group_id="bobs-drive", parent_external_record_id=None,
+                                   is_placeholder=False),
+        }
+        metadata = self._viewer_item(connector, parents=["x"], records=records)
+        del metadata["parents"]
+        metadata["driveId"], metadata["capabilities"] = drive, {"canShare": readable}
+        if readable:
+            connector._fetch_permissions = AsyncMock(return_value=(
+                DrivePermissionBatch(
+                    [Permission(email="viewer@example.com", type=PermissionType.WRITE, entity_type=EntityType.USER)],
+                    saw_permission_details=True,
+                ), False, [],
+            ))
+        connector._drive_sharing_readers = AsyncMock(return_value=[])
+        connector._permissions_as_drive_manager = AsyncMock(return_value=None)
+        connector._is_drive_member = AsyncMock(return_value=member)
+        connector._drive_role_of = AsyncMock(return_value=PermissionType.READ.value)
+        connector._drop_grants_the_drive_keeps_out = AsyncMock()
+        connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(
+            side_effect=lambda _c, record_id: record_id not in (None, "rec-L")
+        )
+
+        result = await connector._process_drive_item(
+            metadata=metadata, user_id="u1", user_email="viewer@example.com", drive_id=drive, is_shared_drive=True
+        )
+
+        assert result.record.parent_external_record_id == folder
+        assert result.record.inherit_permissions is inherits
+
+    @pytest.mark.parametrize(("shown", "folder"), [(["folder-L"], "folder-L"), (["own-drive"], None)], ids=["moved", "root"])
+    async def test_a_hidden_folder_is_asked_of_a_manager_once_and_the_item_is_placed_there(self, connector, shown, folder) -> None:
+        stored = MagicMock(id="rec-1", external_record_group_id="own-drive", parent_external_record_id="folder-F",
+                           parent_record_type=RecordType.FILE, record_name="test.txt", is_placeholder=False)
+        metadata = self._own_drive_viewer(connector, stored, inherits=True)
+        connector.synced_users = [self._user("content@example.com"), self._user("manager@example.com")]
+        connector._drive_sharing_readers = AsyncMock(return_value=["content@example.com", "manager@example.com"])
+        cut_out = MagicMock(files_get=AsyncMock(return_value={"driveId": "own-drive"}))
+        manager = MagicMock(files_get=AsyncMock(return_value={"driveId": "own-drive", "parents": shown}))
+        connector._manager_sources = {"content@example.com": cut_out, "manager@example.com": manager}
+
+        for _ in range(2):
+            result = await connector._process_drive_item(
+                metadata=metadata, user_id="u1", user_email="viewer@example.com", drive_id="own-drive", is_shared_drive=True
+            )
+            assert result.record.parent_external_record_id == folder
+            assert result.record.inherit_permissions is True
+
+        cut_out.files_get.assert_awaited_once()
+        manager.files_get.assert_awaited_once()
 
     async def test_a_new_item_of_an_own_drive_with_a_hidden_folder_keeps_the_viewers_own_grant(self, connector) -> None:
         metadata = self._own_drive_viewer(connector, None, inherits=False)

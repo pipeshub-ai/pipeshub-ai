@@ -241,7 +241,7 @@ class Sim:
             for email in people or self.people:
                 google, here = self.world.can_open(file_id, email), await self.opens(email, file_id)
                 if google != here:
-                    out.append(f"{'LEAK' if here else 'LOST'} {email.split('@')[0]} {file_id}")
+                    out.append(f"{'EXTRA' if here else 'LOST'} {email.split('@')[0]} {file_id}")
         return sorted(out)
 
 
@@ -386,7 +386,7 @@ async def test_a_file_moved_below_a_limited_folder_of_another_drive(sim: Sim, ta
     for _ in range(2):
         await sim.sync()
         # In an own drive no synced Manager can list, a member's share below a limited folder is not told apart from
-        # their membership (the connector's documented shortcut, the same without a move): lost, never leaked.
+        # their membership (the connector's documented shortcut, the same without a move): lost, never extra.
         assert await sim.wrong() in ([], ["LOST alice mv"] if target == "own" else [])
 
 
@@ -694,7 +694,7 @@ async def test_a_new_item_below_a_hidden_folder_while_the_drives_standing_is_unk
             return None
         m.setattr(GoogleDriveTeamConnector, "_shared_drive_exists", unknown)
         await sim.sync()
-    assert [w for w in await sim.wrong() if w.startswith("LEAK")] == []
+    assert [w for w in await sim.wrong() if w.startswith("EXTRA")] == []
     await sim.sync()
     assert await sim.wrong() == []
 
@@ -731,9 +731,9 @@ async def test_a_leavers_cleanup_goes_on_past_a_file_whose_check_fails(sim: Sim,
         m.setattr(GoogleDriveTeamConnector, "_leaver_still_opens", first_fails)
         await sim.sync()
         assert sim.incomplete
-        assert await sim.wrong() == [f"LEAK bob {stuck[0]}"]
+        assert await sim.wrong() == [f"EXTRA bob {stuck[0]}"]
         await sim.sync()
-        assert await sim.wrong() == [f"LEAK bob {stuck[0]}"]
+        assert await sim.wrong() == [f"EXTRA bob {stuck[0]}"]
     await sim.sync()
     assert await sim.wrong() == []
 
