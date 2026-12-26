@@ -284,6 +284,26 @@ describe('Etcd3DistributedKeyValueStore', () => {
       expect(callback.calledOnce).to.be.true;
       expect(callback.firstCall.args[0]).to.be.null;
     });
+
+    it('watches again when etcd ends the watch, and passes on what the key holds by then', async () => {
+      const seen: Array<string | null> = [];
+      const ended = mockWatchBuilder.getKeyBuilder().getWatcher();
+      const again = new MockWatcher();
+      const passedOn = new Promise<void>((resolve) => {
+        void store.watchKey('watched', (value) => {
+          seen.push(value);
+          resolve();
+        }).then(() => {
+          mockWatchBuilder.getKeyBuilder().create.resolves(again);
+          mockGetBuilder.setBufferVal(Buffer.from('changed meanwhile'));
+          ended.emit('error', new Error('Watcher canceled: required revision has been compacted'));
+        });
+      });
+      await passedOn;
+      again.emit('put', { value: Buffer.from('later') });
+
+      expect(seen).to.deep.equal(['changed meanwhile', 'later']);
+    });
   });
 
   // ---- listKeysInDirectory --------------------------------------
