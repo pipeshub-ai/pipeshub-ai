@@ -142,7 +142,7 @@ async def test_a_service_agent_holds_up_what_its_published_version_searches(
     _attach(graph, "collection", "sa-bound")
     if opens:
         graph.let_open("svc", "collection")
-    await AgentVersionStore(graph).publish("org-1", "sa-bound", graph.nodes[AGENTS]["sa-bound"], published_by=None)
+    await AgentVersionStore(graph).publish("org-1", "sa-bound", await graph.get_agent("sa-bound", "org-1"), published_by=None)
     graph.nodes[AGENTS]["sa-bound"]["serviceAccountUserId"] = account_now
     assert (await _delete(graph, "collection", monkeypatch))[0] == status
 
@@ -158,7 +158,7 @@ async def test_a_service_agent_holds_up_what_an_earlier_version_searches(graph, 
     agent, versions = graph.nodes[AGENTS]["sa-bound"], AgentVersionStore(graph)
     for account in ("u-svc", "u-last"):
         agent["serviceAccountUserId"] = account
-        await versions.publish("org-1", "sa-bound", agent, published_by=None)
+        await versions.publish("org-1", "sa-bound", await graph.get_agent("sa-bound", "org-1"), published_by=None)
     assert (await _delete(graph, "collection", monkeypatch))[0] == status
 
 
@@ -276,7 +276,7 @@ async def test_a_version_without_the_collection_does_not_count(graph, monkeypatc
     graph.add_node(USERS_COLL, {"_key": "k-last", "userId": "u-last", "orgId": "org-1", "kind": "service"})
     graph.let_open("svc", "collection")
     agent, versions = graph.nodes[AGENTS]["sa-bound"], AgentVersionStore(graph)
-    await versions.publish("org-1", "sa-bound", agent, published_by=None)
+    await versions.publish("org-1", "sa-bound", await graph.get_agent("sa-bound", "org-1"), published_by=None)
     agent["serviceAccountUserId"] = "u-last"
     _attach(graph, "collection", "sa-bound")
     assert (await _delete(graph, "collection", monkeypatch))[0] == 202
