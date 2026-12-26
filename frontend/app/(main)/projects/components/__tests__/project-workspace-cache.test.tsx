@@ -30,12 +30,14 @@ vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false, useIsBel
 vi.mock('@/lib/hooks/use-can-hover', () => ({ useCanHover: () => true }));
 vi.mock('../settings-panel', () => ({
   // Stands in for the Tools card: toggles one tool the way the real card does.
-  ProjectSettingsPanel: ({ onSaveInstructions, onToolsChange, onConnectorsChange }: {
+  ProjectSettingsPanel: ({ onStartEditInstructions, onSaveInstructions, onToolsChange, onConnectorsChange }: {
+    onStartEditInstructions: () => void;
     onSaveInstructions: () => void;
     onToolsChange: (update: (tools: string[]) => string[]) => void;
     onConnectorsChange: (patch: object) => void;
   }) => (
     <>
+      <button type="button" onClick={onStartEditInstructions}>Edit instructions</button>
       <button type="button" onClick={onSaveInstructions}>Save instructions</button>
       <button type="button" onClick={() => onToolsChange((tools) => [...tools, 'jira.search'])}>Add Jira</button>
       <button type="button" onClick={() => onToolsChange((tools) => tools.filter((tool) => tool !== 'hidden-1'))}>Untick a tool</button>
@@ -389,6 +391,21 @@ describe('a refused project change', () => {
       tools: ['slack.send'],
       knowledgeScope: { apps: ['app-now'] },
     });
+  });
+
+  it('editing starts from the instructions somebody else saved since the page opened', async () => {
+    const reader = readCache();
+    await renderWorkspace();
+    h.update.mockRejectedValueOnce({ type: 'CONFLICT', statusCode: 409, message: 'Changed.' });
+    h.get.mockResolvedValue({ ...PROJECT, instructions: 'Answer in German.' });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Jira' }));
+    await waitFor(() => expect(reader.result.current?.instructions).toBe('Answer in German.'));
+
+    h.update.mockResolvedValue({ ...PROJECT, instructions: 'Answer in German.' });
+    fireEvent.click(screen.getByRole('button', { name: 'Edit instructions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save instructions' }));
+
+    await waitFor(() => expect(h.update).toHaveBeenLastCalledWith('p1', { instructions: 'Answer in German.' }));
   });
 
   it('of two reloads the one asked for last stays, whichever answers first', async () => {

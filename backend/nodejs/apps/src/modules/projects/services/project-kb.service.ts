@@ -326,25 +326,24 @@ export class ProjectKnowledgeBaseService {
 
     const drop = (): Promise<void> =>
       this.dropUnlinkedKb(appConfig, headers, projectId, kbId);
-    let won: ProjectDto | null;
-    try {
-      won = await getProjectRepository().claimLinkedKb(
+    const claim = (): Promise<ProjectDto | null> =>
+      getProjectRepository().claimLinkedKb(
         projectId,
         previousKbId,
         kbId,
         project,
       );
-    } catch (error) {
-      await drop();
-      throw error;
-    }
+    // A claim that failed may be stored with only its answer lost, and others may be uploading into the collection by
+    // now. A second one waits for the first and says what is stored; when it fails too, the collection stays.
+    const won = await claim().catch(claim);
 
     if (!won) {
+      const winner = await getProjectRepository().getLive(projectId);
+      const winnerKbId = winner?.linkedKnowledgeBaseId;
+      if (winnerKbId === kbId) return kbId;
       // Someone else linked a KB first, or the sharing changed. Delete the
       // orphan and defer to whatever the winner actually set.
       await drop();
-      const winner = await getProjectRepository().getLive(projectId);
-      const winnerKbId = winner?.linkedKnowledgeBaseId;
       if (winnerKbId && winnerKbId !== previousKbId) return winnerKbId;
       if (winner && !sameSharing(winner, project)) {
         throw new ProjectSharingChangedError();
@@ -788,6 +787,65 @@ export class ProjectKnowledgeBaseService {
         );
       }
     }
+    await this.giveToThoseNamedMeanwhile(
+      appConfig,
+      headers,
+      projectId,
+      kbId,
+      people,
+      requests[0]?.teamIds ?? [],
+    );
+  }
+
+  /**
+   * Of those whose access was just taken back, the ones a save stored meanwhile: that save found the access there and gave
+   * none. Noted first, as every grant, so that one the project doesn't give later is taken away. Doesn't throw.
+   */
+  private static async giveToThoseNamedMeanwhile(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    projectId: string,
+    kbId: string,
+    userIds: string[],
+    teamIds: string[],
+  ): Promise<void> {
+    if (userIds.length + teamIds.length === 0) return;
+    try {
+      const stored = await getProjectRepository().getLive(projectId);
+      if (!stored || stored.linkedKnowledgeBaseId !== kbId) return;
+      const now = memberGrantBuckets(stored);
+      const named = (ids: string[]): string[] =>
+        userIds.filter((id) => ids.includes(id));
+      await this.grantUsers(
+        appConfig,
+        headers,
+        projectId,
+        kbId,
+        named(now.viewerUserIds),
+        'READER',
+      );
+      await this.grantUsers(
+        appConfig,
+        headers,
+        projectId,
+        kbId,
+        named(now.editorUserIds),
+        'WRITER',
+      );
+      for (const [id, level] of now.teams) {
+        if (!teamIds.includes(id)) continue;
+        await this.grantTeam(appConfig, headers, projectId, kbId, id, level);
+      }
+    } catch (error) {
+      logger.error(
+        'Access to project files that a save gave meanwhile could not be given again',
+        {
+          projectId,
+          knowledgeBaseId: kbId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+    }
   }
 
   /** After a failure that may have left more access than the project gives. Doesn't throw: that failure is the answer. */
@@ -865,6 +923,8 @@ export class ProjectKnowledgeBaseService {
   private static readonly levelledTeams = new Set<string>();
   /** The project page waits for it, so it is short. */
   private static readonly TEAM_LEVEL_TIMEOUT_MS = 3_000;
+  /** The most the connectors service takes in one request (`ProjectFilesTeamLevelRequest`). */
+  private static readonly TEAMS_A_REQUEST = 500;
 
   /**
    * Gives a team that the stored project says may edit what it is due, where its
@@ -956,21 +1016,27 @@ export class ProjectKnowledgeBaseService {
       { orgId, scopes: [TokenScopes.PROJECT_FILES_LEVEL] },
       '1m',
     );
-    const response = await executeConnectorCommand<{ changedTeams?: string[] }>(
-      `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/internal/team-level`,
-      HttpMethod.POST,
-      { authorization: `Bearer ${token}` },
-      { teamIds, role },
-      { timeoutMs: this.TEAM_LEVEL_TIMEOUT_MS, retries: 1 },
-    );
-    if (response.statusCode !== 200) {
-      throw handleBackendError(
-        response,
-        'update team access to project files',
-        { credential: 'service' },
+    const changed: string[] = [];
+    for (let i = 0; i < teamIds.length; i += this.TEAMS_A_REQUEST) {
+      const response = await executeConnectorCommand<{
+        changedTeams?: string[];
+      }>(
+        `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/internal/team-level`,
+        HttpMethod.POST,
+        { authorization: `Bearer ${token}` },
+        { teamIds: teamIds.slice(i, i + this.TEAMS_A_REQUEST), role },
+        { timeoutMs: this.TEAM_LEVEL_TIMEOUT_MS, retries: 1 },
       );
+      if (response.statusCode !== 200) {
+        throw handleBackendError(
+          response,
+          'update team access to project files',
+          { credential: 'service' },
+        );
+      }
+      changed.push(...(response.data?.changedTeams ?? []));
     }
-    return response.data?.changedTeams ?? [];
+    return changed;
   }
 
   /** Owners whose projects' grants were checked since this server started. */
@@ -1066,7 +1132,7 @@ export class ProjectKnowledgeBaseService {
     const response = await executeConnectorCommand(
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
       HttpMethod.DELETE,
-      headers,
+      grantHeaders(appConfig, headers),
       { ...body, byProject: true },
       { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },
     );

@@ -614,14 +614,32 @@ def test_a_token_limited_to_other_collections_does_not_read_who_has_access(monke
     kb_svc.list_kb_permissions.assert_not_awaited()
 
 
-@pytest.mark.parametrize(("sent", "by_project"), [({}, False), ({"byProject": True}, True), ({"byProject": "yes"}, False)])
-def test_a_removal_is_the_projects_only_when_it_says_so(sent, by_project) -> None:
+@pytest.mark.parametrize(("user", "sent", "by_project"), [
+    (None, {}, False), (None, {"byProject": "yes"}, False), (_service("project-files:grant", userId="user1"), {"byProject": True}, True)])
+def test_a_removal_is_the_projects_only_with_its_service_token(user, sent, by_project) -> None:
     method, path, body, service_method = TestProjectScopeOnlyOnProjectKb.CALLS[2][:4]
-    app, kb_svc, _k = _make_app()
+    app, kb_svc, _k = _make_app(user=user)
     called = AsyncMock(return_value=TestProjectScopeOnlyOnProjectKb.OK[service_method])
     setattr(kb_svc, service_method, called)
     assert TestClient(app).request(method, path, json={**body, **sent}).status_code == 200
-    assert called.await_args.kwargs["by_project"] is by_project
+    assert (called.await_args.kwargs["by_project"], called.await_args.kwargs["requester_id"]) == (by_project, "user1")
+
+
+@pytest.mark.parametrize(("user", "sent"), [
+    (None, {"byProject": True}),
+    (_oauth("project:write"), {"byProject": True}),
+    (_service("project-files:grant", userId="user1"), {}),
+    (_service("project-files:grant"), {"byProject": True}),
+    (_service("principal:erase", userId="user1"), {"byProject": True}),
+])
+def test_no_other_removal_is_the_projects(user, sent) -> None:
+    app, kb_svc, _k = _make_app(user=user)
+    app.state.graph_provider.get_document = AsyncMock(return_value={"id": "kb1", "orgId": "org1", "isHidden": True})
+    kb_svc.remove_kb_permission = AsyncMock()
+    with org_context.for_org("org1", job="test"):
+        answer = TestClient(app).request("DELETE", "/api/v1/kb/kb1/permissions", json={"userIds": ["u1"], "teamIds": [], **sent})
+    assert answer.status_code == 403
+    kb_svc.remove_kb_permission.assert_not_awaited()
 
 
 class TestProjectFilesTeamLevel:

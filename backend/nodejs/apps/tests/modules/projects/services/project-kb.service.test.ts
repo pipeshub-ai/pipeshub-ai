@@ -465,19 +465,48 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(drop.calledTwice).to.equal(true);
     });
 
-    it('removes the new collection when linking it fails', async () => {
-      sinon.stub(Project, 'findOne').resolves(makeProject());
-      sinon.stub(Project, 'findOneAndUpdate').rejects(new Error('store down'));
-      exec.withArgs(`${KB_URL}/`, HttpMethod.POST).resolves(respond(201, { id: 'kb-orphan' }));
-      const drop = exec.withArgs(`${KB_URL}/kb-orphan`, HttpMethod.DELETE).resolves(respond(200));
+    describe('when the answer to linking it is lost', () => {
+      const open = () => ProjectKnowledgeBaseService.ensureLinkedKb(appConfig, HEADERS, ORG_ID, PROJECT_ID);
+      let link: sinon.SinonStub;
+      let drop: sinon.SinonStub;
 
-      await expectRejection(
-        ProjectKnowledgeBaseService.ensureLinkedKb(appConfig, HEADERS, ORG_ID, PROJECT_ID),
-        Error,
-        /store down/,
-      );
+      beforeEach(() => {
+        sinon.stub(Project, 'findOne').resolves(makeProject());
+        link = sinon.stub(Project, 'findOneAndUpdate');
+        link.onFirstCall().rejects(new Error('answer lost'));
+        exec.withArgs(`${KB_URL}/`, HttpMethod.POST).resolves(respond(201, { id: 'kb-new' }));
+        drop = exec.withArgs(`${KB_URL}/kb-new`, HttpMethod.DELETE).resolves(respond(200));
+      });
 
-      expect(drop.calledOnce).to.equal(true);
+      it('keeps the collection that was linked all the same', async () => {
+        link.onSecondCall().callsFake((async () => {
+          (Project.findOne as unknown as sinon.SinonStub).resolves(makeProject({ linkedKnowledgeBaseId: 'kb-new' }));
+          return null;
+        }) as never);
+        expect(await open()).to.equal('kb-new');
+        expect(drop.called).to.equal(false);
+      });
+
+      it('links it when it was not', async () => {
+        link.onSecondCall().resolves(makeProject({ linkedKnowledgeBaseId: 'kb-new' }));
+        expect(await open()).to.equal('kb-new');
+        expect(drop.called).to.equal(false);
+      });
+
+      it('removes it when another one was linked', async () => {
+        link.onSecondCall().callsFake((async () => {
+          (Project.findOne as unknown as sinon.SinonStub).resolves(makeProject({ linkedKnowledgeBaseId: 'kb-other' }));
+          return null;
+        }) as never);
+        expect(await open()).to.equal('kb-other');
+        expect(drop.calledOnce).to.equal(true);
+      });
+
+      it('keeps it when that can not be found out: somebody may be uploading into it', async () => {
+        link.rejects(new Error('store down'));
+        await expectRejection(open(), Error, /store down/);
+        expect(drop.called).to.equal(false);
+      });
     });
 
     it('does not require a follow-up permission grant after a successful create', async () => {
@@ -868,6 +897,35 @@ describe('ProjectKnowledgeBaseService', () => {
 
       expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER', [added.id]: 'READER' }, teams: [] });
     });
+
+    for (const onlyOne of [false, true])
+      it(`gives those it took back from their access again when a save named them meanwhile${onlyOne ? ', and only them' : ''}`, async () => {
+        const [added, other] = [userMember('editor'), userMember('viewer')];
+        const team = teamMember('viewer');
+        stored = project({ members: [added.member, other.member, team.member] });
+        // The project no longer names them when the sync fails; a save names them again while they are taken off.
+        const failing = () => {
+          stored = project();
+          exec.withArgs(permissionsUrl(KB), HttpMethod.GET).resolves(respond(500));
+          after = {
+            method: HttpMethod.DELETE,
+            run: () => { stored = project({ members: onlyOne ? [added.member] : [added.member, team.member, other.member] }); },
+          };
+        };
+        let grants = 0;
+        const count = () => {
+          grants += 1;
+          if (grants === 3) failing();
+          else after = { method: HttpMethod.POST, run: count };
+        };
+        after = { method: HttpMethod.POST, run: count };
+
+        await expectRejection(sync(), ServiceUnavailableError);
+
+        expect(state()).to.deep.equal(onlyOne
+          ? { users: { [OWNER_ID]: 'OWNER', [added.id]: 'WRITER' }, teams: [] }
+          : { users: { [OWNER_ID]: 'OWNER', [added.id]: 'WRITER', [other.id]: 'READER' }, teams: [team.id] });
+      });
 
     it('takes back a raised role from a person removed meanwhile, and leaves it when the project cannot be read', async () => {
       const raised = userMember('editor');
@@ -1727,6 +1785,25 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(grants.get('t')).to.equal('WRITER');
     });
 
+    it('opening a project with very many teams asks for at most 500 at once', async () => {
+      const ids = Array.from({ length: 501 }, (_, i) => `t${i}`);
+      ids.forEach((id) => grants.set(id, null));
+      stored = project(...ids.map((id) => team(id, 'editor')));
+      await open();
+      expect(sent().map((c) => c.args[3].teamIds.length)).to.deep.equal([500, 1]);
+      expect([...grants.values()].every((level) => level === 'WRITER')).to.equal(true);
+
+      // None may edit any more by the time they are raised: all are lowered again.
+      (ProjectKnowledgeBaseService as any).levelledTeams.clear();
+      ids.forEach((id) => grants.set(id, null));
+      after = { uri: levelUrl, run: () => { stored = project(...ids.map((id) => team(id, 'viewer'))); } };
+      exec.resetHistory();
+      await open();
+      expect(sent().map((c) => [c.args[3].role, c.args[3].teamIds.length]))
+        .to.deep.equal([['WRITER', 500], ['WRITER', 1], ['READER', 500], ['READER', 1]]);
+      expect([...grants.values()].every((level) => level === 'READER')).to.equal(true);
+    });
+
     it('raises a team again that was lowered while it runs', async () => {
       const saves = [project(team('t', 'viewer')), project(team('t', 'editor'))];
       const next = () => {
@@ -1917,10 +1994,12 @@ describe('ProjectKnowledgeBaseService', () => {
       );
 
       expect(exec.calledOnce).to.equal(true);
+      // As the project's own, for the signed-in user.
+      expect(claimsOf(exec.firstCall.args[2])).to.deep.include({ orgId: ORG_ID, userId: OWNER_ID, scopes: ['project-files:grant'] });
       expect(exec.firstCall.args).to.deep.equal([
         permissionsUrl('kb-1'),
         HttpMethod.DELETE,
-        HEADERS,
+        exec.firstCall.args[2],
         { userIds: [principalId], teamIds: [], byProject: true },
         { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },
       ]);
@@ -1985,10 +2064,12 @@ describe('ProjectKnowledgeBaseService', () => {
       );
 
       expect(exec.calledOnce).to.equal(true);
+      // As the project's own, for the signed-in user.
+      expect(claimsOf(exec.firstCall.args[2])).to.deep.include({ orgId: ORG_ID, userId: OWNER_ID, scopes: ['project-files:grant'] });
       expect(exec.firstCall.args).to.deep.equal([
         permissionsUrl('kb-1'),
         HttpMethod.DELETE,
-        HEADERS,
+        exec.firstCall.args[2],
         { userIds: [], teamIds: [`all_${ORG_ID}`], byProject: true },
         { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },
       ]);
