@@ -54,6 +54,7 @@ from app.services.paid_cache.store import (
     PurgeCutoffNoMarker,
     VersionedBytes,
 )
+from app.services.redis.connection_provider_factory import default_redis_mode
 
 T = TypeVar("T")
 
@@ -83,6 +84,10 @@ def enabled() -> bool:
     return os.getenv("PAID_CACHE", "on").strip().lower() not in ("off", "0", "false", "no")
 
 
+class DeleteMarkersNotSet(ConnectionError):
+    """The records' results were purged, but no shared delete marker stops a parse still running from storing more."""
+
+
 class RefreshPurgeInProgress(ConnectionError):
     """Another delivery of the same refresh is purging and has not finished: transient, the broker redelivers it."""
 
@@ -107,10 +112,14 @@ class PurgeCutoffUnavailable(ConnectionError):
 
 
 def writes_enabled() -> bool:
-    """``PAID_CACHE_WRITE=true`` lets the cache store results and manifests; off by default for the release that
-    first ships it, so a record a consumer of the previous release deletes (which purges nothing) never leaves a
-    stored result behind. Reads and the purge are always on."""
-    return os.getenv("PAID_CACHE_WRITE", "off").strip().lower() in ("1", "true", "yes", "on")
+    """The cache stores results and manifests unless ``PAID_CACHE_WRITE=off``. Reads and the purge are always on.
+
+    Without a Redis server (``REDIS_MODE`` postgres or inprocess) only an explicit ``true`` turns it on: the delete marker
+    then stays in one process, so the parsing service could store text of a record deleted while it was being parsed."""
+    value = os.getenv("PAID_CACHE_WRITE", "").strip().lower()
+    if value in ("on", "1", "true", "yes"):
+        return True
+    return value not in ("off", "0", "false", "no") and default_redis_mode() not in ("postgres", "inprocess")
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +146,8 @@ class ResultStore:
     async def purge_org(self, org_id: str) -> None: ...
 
 
+#: Delete markers set at a time by a connector or knowledge base delete.
+MARKS_AT_ONCE = 50
 #: How long a record's refresh marker read stays good for the bumped objects it is compared with.
 MARKER_CACHE_S = 30.0
 
@@ -434,6 +445,28 @@ class PaidResultCache:
         if valid:
             outcomes.update(await self._store.purge_records(org_id, valid))
         return outcomes
+
+    async def delete_records(self, org_id: str, record_ids: Sequence[str]) -> dict[str, BaseException | None]:
+        """``delete_record`` for the records a connector or knowledge base delete removed: the markers first, so a parse
+        still running for one stores nothing more, then the purge, which goes on when the markers cannot be set. The ids
+        then get ``DeleteMarkersNotSet`` though they were purged: a parse still running may store again, so the caller
+        repeats them."""
+        unfenced: DeleteMarkersNotSet | None = None
+        try:
+            backend = await self._backend()
+            now = str(int(wall_clock() * 1000))
+            valid = [r for r in record_ids if valid_record_id(r)]
+            for i in range(0, len(valid), MARKS_AT_ONCE):
+                await asyncio.gather(*(backend.mark(deleted_name(org_id, r), DELETED_TTL_MS, now) for r in valid[i:i + MARKS_AT_ONCE]))
+            if getattr(backend, "degraded", False):
+                raise ConnectionError("the shared store of the delete markers is unavailable")
+            if not getattr(backend, "shared", False):
+                self.logger.warning("Paid-result delete markers of %d record(s) reached this process only: a parse still running for one can store a result", len(record_ids))
+        except Exception as exc:
+            unfenced = DeleteMarkersNotSet("the delete markers were not set")
+            unfenced.__cause__ = exc
+        outcomes = await self.purge_records(org_id, record_ids)
+        return {r: error or unfenced for r, error in outcomes.items()}
 
     async def purge_cutoff(self, org_id: str, record_id: str, *, require_marker: bool = False) -> int | None:
         """The store's clock now (ms): the cutoff for one refresh purge, taken once so that every DELETE of it agrees.
@@ -1095,6 +1128,9 @@ class NullPaidResultCache:
         return None
 
     async def purge_records(self, org_id: str, record_ids: Sequence[str]) -> dict[str, BaseException | None]:
+        return dict.fromkeys(record_ids)
+
+    async def delete_records(self, org_id: str, record_ids: Sequence[str]) -> dict[str, BaseException | None]:
         return dict.fromkeys(record_ids)
 
     async def read_markers(self, org_id: str, record_id: str) -> tuple[str | None, str | None] | None:

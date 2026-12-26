@@ -179,7 +179,7 @@ describe('E7 HarnessArtifactEraser', () => {
     const calls = capture({ statusCode: 200, data: { attachments: 1, blobs: 2, refused: 1 } });
     const report = await new HarnessArtifactEraser(() => config).eraseAttachments('org-1', [
       { recordId: 'rec-1', ownerId: 'user-1' },
-      { recordId: 'rec-2', ownerId: 'user-2' },
+      { recordId: 'rec-2', ownerId: 'user-2', onlyIfRecorded: true },
     ]);
     // An older query service answers no `unrecorded` or `removed`: nothing counted, nothing to mark (QA15G-7).
     expect(report).to.deep.equal({ attachments: 1, blobs: 2, refused: 1, unrecorded: 0, removed: [] });
@@ -188,7 +188,7 @@ describe('E7 HarnessArtifactEraser', () => {
     expect(JSON.parse(call.body)).to.deep.equal({
       attachments: [
         { recordId: 'rec-1', ownerId: 'user-1' },
-        { recordId: 'rec-2', ownerId: 'user-2' },
+        { recordId: 'rec-2', ownerId: 'user-2', onlyIfRecorded: true },
       ],
     });
     const authorization = Object.entries(call.headers).find(([name]) => name.toLowerCase() === 'authorization')![1];

@@ -13,6 +13,7 @@ import {
 import { validateEnvFlags } from './libs/utils/env-flags';
 import { validateAgentHarnessEnvironment } from './modules/agent-harness/config';
 import { enforceStoreAuth, StoreAuthRefused } from './libs/config/store-auth';
+import { SecretKeyRingError } from './libs/encryptor/secret-key-ring';
 import { DataEditionRefused } from './libs/config/data-edition';
 import { StoreRecordRefused } from './libs/config/store-record';
 import axios from 'axios';
@@ -75,7 +76,8 @@ process.on('SIGINT', () => shutdown.signal('SIGINT'));
     if (
       error instanceof StoreAuthRefused ||
       error instanceof DataEditionRefused ||
-      error instanceof StoreRecordRefused
+      error instanceof StoreRecordRefused ||
+      error instanceof SecretKeyRingError
     )
       logger.error(error.message);
     else logger.error('Failed to start application:', error);

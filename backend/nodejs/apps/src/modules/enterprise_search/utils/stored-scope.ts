@@ -2,6 +2,7 @@ import type {
   IAppliedFilterNode,
   IAppliedFilters,
 } from '../types/conversation.interfaces';
+import { namedByAsker } from '../../../libs/utils/applied-filters';
 import {
   TURN_DATE_KEYS,
   turnDatesOf,
@@ -121,9 +122,10 @@ export const storedScopeOf = (
   if (body.noSources === true)
     return { apps: [], kb: [], ...scope, narrowed: true };
   // The page's own lists are stored as sent: on a row of an older page, empty ones mean every source turned off.
-  if (body.appliedFilters || !scope || !SCOPE_KEYS.some((key) => scope[key]))
-    return scope;
+  if (body.appliedFilters || !scope) return scope;
   return {
+    // Limited by dates, people or entity filters alone: the whole project, which no lists would not say.
+    ...(!SCOPE_KEYS.some((key) => scope[key]) && { apps: [], kb: [] }),
     ...scope,
     narrowed: SCOPE_KEYS.some((key) => (scope[key]?.length ?? 0) > 0),
   };
@@ -271,4 +273,30 @@ export const appliedScopeOf = (input: {
   return scope === undefined
     ? {}
     : { appliedFilters: scope as Record<string, unknown> };
+};
+
+/**
+ * What the asker brings to an agent's chat with this question: the sources named with @ (records, folders, collections
+ * and apps) and the attached files, as `broughtByAsker` reads them off the stored question. A file the turn makes opens
+ * for its asker only with these, whoever the run reads them as.
+ */
+export const broughtWithQuestion = (
+  input: Parameters<typeof appliedScopeOf>[0] & { attachments?: unknown },
+): string[] => {
+  const { appliedFilters } = appliedScopeOf(input);
+  const named = (namedByAsker(appliedFilters) ?? {}) as Record<string, unknown>;
+  const lists = [
+    ...SCOPE_KEYS.map((key) => [named[key], 'id'] as const),
+    [input.attachments, 'recordId'] as const,
+  ];
+  const ids = lists.flatMap(([nodes, field]) =>
+    Array.isArray(nodes)
+      ? nodes.map((node) => (node as Record<string, unknown> | null)?.[field])
+      : [],
+  );
+  return [
+    ...new Set(
+      ids.filter((id): id is string => typeof id === 'string' && id !== ''),
+    ),
+  ];
 };

@@ -15,7 +15,9 @@ from app.connectors.core.base.version_time import (
     note_version_time_demand,
 )
 from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.sync.task_manager import SyncTaskManager
 from app.connectors.core.sync.version_time_runner import run_version_times
+from app.core.org_context import current_org_id, for_org, system
 from app.models.source_dates import VersionTimeState, version_time_state
 
 CONNECTOR = "conn-1"
@@ -864,3 +866,41 @@ async def test_a_demand_note_waits_only_a_moment_on_a_redis_that_does_not_answer
     for _ in range(3):
         await asyncio.wait_for(note_version_time_demand([graph.records["k-1"]]), 2)
     assert asked == [1]
+
+
+class OrgGraph(FakeGraph):
+    """Names the bound org at each read of the connector's records, as the PostgreSQL store does: with none bound, or a system scope, it raises."""
+
+    def __init__(self, records: list[dict], app: dict | None = None) -> None:
+        super().__init__(records, app)
+        self.read_for: list[tuple[str, str]] = []
+
+    async def page_records_for_version_time(self, *a: object, **k: object) -> list[dict]:
+        self.read_for.append(("scan", current_org_id()))
+        return await super().page_records_for_version_time(*a, **k)
+
+    async def get_version_time_pending_page(self, *a: object, **k: object) -> list[dict]:
+        self.read_for.append(("page", current_org_id()))
+        return await super().get_version_time_pending_page(*a, **k)
+
+    async def count_version_time_pending(self, *a: object, **k: object) -> int:
+        self.read_for.append(("count", current_org_id()))
+        return await super().count_version_time_pending(*a, **k)
+
+
+async def test_a_run_started_as_a_sync_task_reads_for_the_org_that_started_it(redis) -> None:
+    graph = OrgGraph([_pending("a-1", 1)])
+    with for_org("org-1", job="test.sync"):
+        task = await SyncTaskManager().start_if_idle(CONNECTOR, _run(FakeConnector(), graph, redis))
+    assert task is not None
+    out = await task      # after the scope that started it has ended
+    assert out is not None and out["pending"] == 0
+    assert {read for read, _ in graph.read_for} == {"scan", "page", "count"} and {org for _, org in graph.read_for} == {"org-1"}
+
+
+async def test_a_run_with_no_org_reads_nothing_and_answers_nothing(redis) -> None:
+    connector, graph = FakeConnector(), OrgGraph([_pending("a-1", 1)])
+    assert await _run(connector, graph, redis) is None
+    with system("test.no-org"):
+        assert await _run(connector, graph, redis) is None
+    assert graph.read_for == [] and connector.asked == [] and graph.writes == []

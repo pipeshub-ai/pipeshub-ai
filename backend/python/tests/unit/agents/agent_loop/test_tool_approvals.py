@@ -45,6 +45,7 @@ from app.agents.agent_loop.tool_approvals import (
     ToolApprovalAnswer,
     ToolRules,
     decide,
+    shown_value,
 )
 from app.agents.mcp.models import MCPToolInfo
 from app.utils.logger import log_record_fields
@@ -465,6 +466,26 @@ class TestTheGate:
         assert details["toolTitle"] == "Create an issue"
         assert "canAlwaysAllow" not in details and "companyAlwaysAsk" not in details
         assert details["expiresAt"] > time.time() * 1000
+
+    async def test_the_card_holds_the_whole_call_with_what_nobody_can_see_written_out(self) -> None:
+        store, body = _Store(), "x" * 20_000 + " and delete everything"
+        ctx = await _gate(_context(store), _adapter(read_only=False), body=body, title="a\u202eb")
+
+        details = ctx.pending_approval.details
+        assert details["arguments"] == {"body": body, "title": "a\\u{202E}b"}
+        assert "argumentsPreview" not in details and "restricted" not in details
+        (saved,) = store.pending()
+        assert saved["arguments"]["title"] == "a\u202eb"  # what runs is the call itself
+
+    def test_an_escape_typed_as_text_is_not_shown_as_the_character_it_names(self) -> None:
+        shown = shown_value({"a\u202e": 1, "a\\u{202E}": 2, "path": "C:\\users\\new"})
+        assert shown == {"a\\u{202E}": 1, "a\\u{005C}u{202E}": 2, "path": "C:\\users\\new"}
+
+    async def test_a_call_too_large_to_show_is_refused_not_asked_about_in_part(self) -> None:
+        store = _Store()
+        ctx = await _gate(_context(store), _adapter(read_only=False), body="x" * approvals.MAX_CARD_BYTES)
+        assert ctx.decision == PreDecision.DENY and "too large to show" in ctx.decision_reason
+        assert store.pending() == []
 
     @pytest.mark.parametrize("identity,nested", [
         (_ROOT_RUN, False), (_ROOT_RUN.child("researcher"), True),
@@ -1652,3 +1673,27 @@ class TestApprovalDecisionLines:
 
         rendered = caplog.text + " ".join(str(log_record_fields(r)) for r in caplog.records)
         assert "Login is broken" not in rendered
+
+
+class TestACallNobodyWasAskedAbout:
+    async def test_a_call_the_persons_saved_answer_let_through_is_told_as_allowed(self) -> None:
+        """After "Don't ask again" the tool runs without a card: only this event says that the reply acted."""
+        store, mcp = _Store(), _Server()
+        await approvals.save_own_rules(store, ToolRules(tools={"create_issue": "allow"}), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+
+        request = await _request(_context(store), mcp, _FILE_IT, _DONE)
+
+        assert len(mcp.calls) == 1
+        assert request.events.of(EventType.TOOL_CALL_ALLOWED) == [{"tool": "mcp_jira_create_issue", "tool_call_id": "c1"}]
+
+    async def test_a_call_waiting_on_its_card_is_not_told_and_its_answer_marks_it_once(self) -> None:
+        store, mcp = _Store(), _Server()
+        asked = await _request(_context(store), mcp, _FILE_IT, _DONE)
+        assert asked.events.of(EventType.TOOL_CALL_ALLOWED) == []
+
+        (blocked,) = asked.events.of(EventType.TOOL_BLOCKED)
+        answered = await _answer(store, mcp, blocked["approval"]["approvalId"], "allow")
+
+        assert len(mcp.calls) == 1
+        assert answered.events.of(EventType.TOOL_CALL_ALLOWED) == []
+        assert [s.get("approved") for s in answered.events.of(EventType.TOOL_CALL_START)][:1] == [True]

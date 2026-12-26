@@ -20,8 +20,20 @@ from typing import TYPE_CHECKING, Final
 
 from harness_core.journal.types import NewEvent
 from harness_core.logs import HarnessLog
-from harness_core.provenance.rules import ProvenanceRule, ResultFacts, require_rules
-from harness_core.provenance.types import ResultProvenance, WebPage
+from harness_core.provenance.rules import (
+    CONNECTOR_FAILED,
+    CONNECTOR_REFUSED,
+    CONNECTOR_RULE,
+    ProvenanceRule,
+    ResultFacts,
+    require_rules,
+)
+from harness_core.provenance.types import (
+    ResultProvenance,
+    WebPage,
+    encodable,
+    recordable,
+)
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
@@ -29,6 +41,7 @@ if TYPE_CHECKING:
     from harness_core.effects.types import ToolExecution
 
 PROVENANCE_EVENT: Final = "x.pipeshub.provenance.recorded"
+_MAX_TOOL_ID: Final = 512
 # A result of a tool nobody declared (registered mid-run with no rule): fail closed.
 UNDECLARED: Final = ResultProvenance("unknown", "first_party", ())
 
@@ -143,14 +156,20 @@ class ProvenanceStamp:
         provenance: ResultProvenance | None = None,
     ) -> NewEvent:
         """``provenance``: what an earlier call decided for this same result (a run's cached read, C7.14), recorded
-        unchanged instead of decided again."""
+        unchanged instead of decided again. The record holds only what the event can (``recordable``): one it refused
+        would fail the whole commit."""
         rule = self._rule(name)
         decided = provenance if provenance is not None else self.provenance(name, execution)
+        named = rule.name if rule is not None else "undeclared"
+        if rule is CONNECTOR_RULE and execution.status != "ok":
+            # A call a hook refused has no error code: it never went out.
+            named = CONNECTOR_FAILED if execution.error_code is not None else CONNECTOR_REFUSED
         data: dict[str, JsonValue] = {
             "invocationId": invocation_id,
-            "toolId": tool_id,
-            "rule": rule.name if rule is not None else "undeclared",
-            "provenance": decided.to_wire(),
+            # An id the event cannot hold is left empty, as for a call the catalog could not describe.
+            "toolId": tool_id if len(tool_id) <= _MAX_TOOL_ID and encodable(tool_id) else "",
+            "rule": named,
+            "provenance": recordable(decided).to_wire(),
         }
         return NewEvent(PROVENANCE_EVENT, data, critical=False)
 

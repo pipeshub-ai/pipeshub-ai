@@ -129,6 +129,7 @@
       "quarantined": "This run kept failing and was stopped. Send your message again to try once more.",
       "capabilityLost": "A tool or connection this agent needs is no longer available. Try again; if it keeps happening, ask your admin.",
       "modelNoLongerConfigured": "The AI model this conversation was using is no longer set up. Send your message again to continue on a current model, or ask your admin to check AI Models.",
+      "historyChanged": "An earlier answer in this chat is no longer available to you, so this task stopped. Send your message again to run it without that answer.",
       "engineUnavailable": "This agent's coding engine can't run on this deployment right now. Nothing was done. Ask your admin.",
       "mcpUnavailable": "MCP servers can't be reached right now. Try again in a minute; if it keeps happening, ask your admin.",
       "mcpToolWithdrawn_one": "{{servers}} no longer offers a tool this task was using, so the task stopped. Send your message again to continue without it, or ask your admin to review the app's tools.",
@@ -1202,6 +1203,7 @@
     "regenerate": "Regenerate",
     "answerHidden": {
       "lost": "This answer is hidden because it used a source you no longer have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it, or ask again to get an answer from what you can open now.",
+      "sourceDeleted": "This answer is hidden because the assistant read a source for it that was deleted since. Ask again to get an answer from what you can open now.",
       "lostReader": "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.",
       "notTheirs": {
         "personal": "This answer is hidden because it was made with the access of the person who asked, which you don't have.",
@@ -1247,10 +1249,11 @@
     "agentSidebarLabel": "Agent",
     "agentNameLoading": "Loading…",
     "sharedAgentChat": "Shared agent chat",
-    "sharedAgentChatNotice": "People you share this chat with can read it, but they cannot open the agent unless you share the agent with them too.",
-    "sharedChatNotice": "People see an answer only if they can open every source it used.",
+    "sharedAgentChatNotice": "People you share this chat with can read it, but they cannot open the agent unless you share the agent with them too. An answer stays hidden from them if the agent read files only you can open.",
+    "sharedChatNotice": "People see an answer only if they can open everything the assistant read for it, even files the answer doesn't show. If it read files only you can open, the answer stays hidden from them.",
     "moreAgents": "More agents",
     "agentHeaderMenuAria": "Agent options",
+    "composerFilterToolsNote": "Filters don't limit your connected apps and MCP servers. Answers can still use what they return.",
     "agentMenuNewChat": "New chat",
     "agentMenuAllChats": "All chats",
     "newAgent": "New agent",
@@ -1685,7 +1688,22 @@
         "noProjects": "You don't have any projects yet",
         "removeOption": "No project",
         "moving": "Moving…",
-        "moveFailed": "Failed to move conversation"
+        "moveFailed": "Failed to move conversation",
+        "checkingReaders": "Checking who can read this chat…",
+        "readersUnknown": "Couldn't check who can read this chat. If the people in its current project can read it, everyone who can open {{project}} will be able to as well.",
+        "staysPrivate": "This chat stays private. People in {{project}} can read it only if you've shared it with them.",
+        "opensToProject": "Everyone who can open {{project}} will be able to read this chat.",
+        "opensToOrganization": "Anyone in your organization can open {{project}}, so everyone will be able to read this chat."
+      },
+      "chatAccess": {
+        "label": "People in {{project}}",
+        "labelUnnamed": "People in this project",
+        "private": "No access",
+        "project": "Can view",
+        "privateHint": "They can read this chat only if you share it with them.",
+        "projectHint": "Everyone who can open the project can read this chat.",
+        "loadFailed": "Couldn't check whether people in the project can read this chat. Close this panel and open it again.",
+        "saveFailed": "Couldn't change who can read this chat"
       },
       "deleteDialog": {
         "title": "Delete this project?",
@@ -1889,6 +1907,7 @@
       "failed": "Couldn't add this to the running task. Send it again when the task finishes.",
       "send": "Add to the running task",
       "you": "You added",
+      "asker": "Added by the person who asked",
       "notTaken": "The task ended before it could use this message."
     },
     "continuePrivately": {
@@ -2020,7 +2039,7 @@
     "mentionYourApps": "Your apps",
     "mentionCollections": "Collections",
     "sourceUnavailable": "A source you can't open",
-    "notSentChatChanged": "Your question wasn't sent, because the chat changed in the meantime. Ask it again in the chat it belongs to.",
+    "notSentChatChanged": "Your question wasn't sent, because the chat changed or another answer started in the meantime. Ask it again in the chat it belongs to.",
     "nothingOpen": {
       "picked": "You can't open any of the sources this chat is limited to. Choose other sources, or remove these to ask in everything you can open.",
       "question": "You can't open any of the sources this question was asked in. Choose other sources, then ask again."
@@ -2045,6 +2064,7 @@
       "downloadFile": "Download {{name}}"
     },
     "deleteChatArtifactsNote": "Files the assistant created in this chat will be deleted too.",
+    "deleteChatSkillsNote": "Skills the assistant saved or changed in this chat may be deleted too, also for the people they're shared with.",
     "sourcesSettingUp": "Still being set up: {{sources}}. Answers may not include everything there yet.",
     "noResultsFor": "No results found for “{{query}}”",
     "matchedByName": "Matched by name",
@@ -2480,11 +2500,11 @@
         "removeUserOAuthAppsOne": "They created 1 OAuth app. It will move to you, so people who connected through it stay connected.",
         "removeUserOAuthAppsMany": "They created {{count}} OAuth apps. They will move to you, so people who connected through them stay connected.",
         "removeUserThisOrg": "this organisation",
-        "removeUserErases": "Their private chats, uploaded files, workspaces, code sandboxes and engine sign-ins are erased. This can't be undone.",
-        "removeUserSharedChats": "Chats they shared with others are not erased. They move to an admin, so the people they were shared with keep them.",
+        "removeUserErases": "Their connected accounts, schedules and memories are deleted now. This can't be undone. Their chats and uploaded files may be kept.",
+        "removeUserSharedChats": "Chats they shared with others are not erased.",
         "removeUserTeams": "If they are a team's only active owner, an admin becomes its owner.",
-        "removeUserDeleteData": "Also delete their data",
-        "removeUserDeleteDataHint": "Knowledge bases, agents, templates, skills and projects only they could reach are deleted when the account is purged, instead of moving to you. Anything shared with others still moves to an admin.",
+        "removeUserDeleteData": "Don't move their private items to an admin",
+        "removeUserDeleteDataHint": "Collections, agents, templates, skills and projects only they could reach stay with the removed account. They are deleted later only if your server is set to delete removed people's data. Anything shared with others still moves to an admin.",
         "removeButton": "Remove",
         "cancelButton": "Cancel",
         "removeSuccess": "User removed successfully",
@@ -2609,6 +2629,8 @@
         "alreadyMembersSkipped_other": "{{count}} addresses already belong to members, so no invites were sent to them.",
         "noSeatsTitle": "Not everyone was invited",
         "noSeatsDescription": "There was no free seat for the addresses still listed. Once users are removed or seats are added, send again.",
+        "noSeatsForDescription": "There was no free seat for these addresses: {{emails}}. Once users are removed or seats are added, send again.",
+        "notRestoredDescription": "These people could not be brought back just now: {{emails}}. Send again in a moment.",
         "alreadyMembersTitle": "Already members — no invites sent",
         "alreadyMembersDescription_one": "This address already belongs to an active member.",
         "alreadyMembersDescription_other": "Every address already belongs to an active member.",
@@ -2646,7 +2668,7 @@
         "andMore_other": "and {{count}} more",
         "removeConfirmTitle_one": "Remove {{count}} user?",
         "removeConfirmTitle_other": "Remove {{count}} users?",
-        "removeConfirmErases": "The private chats, uploaded files, workspaces, code sandboxes and engine sign-ins of the people you picked are erased. This can't be undone.",
+        "removeConfirmErases": "Their connected accounts, schedules and memories are deleted now. This can't be undone. Their chats and uploaded files may be kept.",
         "cancelConfirmTitle_one": "Cancel {{count}} invite?",
         "cancelConfirmTitle_other": "Cancel {{count}} invites?",
         "cancelConfirmMessage": "The people you picked can no longer join with the invite they got."
@@ -5056,6 +5078,14 @@
             "message": "Private spaces sync only with the access confirmed on an earlier sync, and only for {{days}} days after it was confirmed. Private spaces never synced, or confirmed longer ago, are skipped, and the page hierarchy is not available. Open spaces are not affected. A full sync, including one started by changing the filters, ends this for private spaces until Drupal Wiki lists their members again.",
             "message_dated": "Private spaces sync only with the access confirmed on an earlier sync, and only for {{days}} days after it was confirmed. Private spaces never synced, or confirmed longer ago, are skipped, and the page hierarchy is not available. Open spaces are not affected. A full sync, including one started by changing the filters, ends this for private spaces until Drupal Wiki lists their members again. The oldest access in use was confirmed on {{confirmedOn}}."
           },
+          "access_limit_kept": {
+            "title": "Access could not be brought back",
+            "message": "Access to this connector's content stays limited. Some people may not be able to open content here that they can open in the source. The last full sync could not confirm all content and access with the source. Run a full sync again. If this message comes back, check that the connector's account can read everything it syncs, including groups and roles."
+          },
+          "access_limit_held": {
+            "title": "Access could not be brought back",
+            "message": "Access to this connector's content stays limited. Some people may not be able to open content here that they can open in the source. The last full sync could not confirm who has access to some of it. Groups and roles: {{groups}}. Folders, channels and spaces: {{places}}. Files and other items: {{items}}. Check that the connector's account can read them and their members, then run a full sync again."
+          },
           "folder_filter_unmatched": {
             "title": "Folder pattern matched nothing",
             "message": "No folder this connector syncs matches {{values}}, so nothing is synced for it. Check the spelling in the Folders filter.",
@@ -5994,7 +6024,8 @@
         "turnedOff": "Email turned off",
         "turnedOn": "Email turned on",
         "deleted": "SMTP settings deleted",
-        "actionFailed": "Couldn't update the SMTP settings. Try again."
+        "actionFailed": "Couldn't update the SMTP settings. Try again.",
+        "needsOtherSignIn": "Add another way to sign in first"
       },
       "fields": {
         "host": "SMTP host *",
@@ -8854,6 +8885,7 @@
     },
     "team": "Team",
     "teamsNoRoles": "Teams do not have roles",
+    "teamRolesNote": "People who own or can edit the team can edit this collection too. Other team members can view it.",
     "invite": "Invite to Pipeshub",
     "searchPlaceholderTeams": "Emails, teams or names (separated by commas)",
     "searchPlaceholderUsers": "Emails or names (separated by commas)",
@@ -12066,15 +12098,15 @@
     "memberRestoring": "Access to some company sources is being restored, so your results may be incomplete for now.",
     "connector": {
       "affected": "Will be limited",
-      "affectedTooltip": "This connector copies access from its source, which needs a license key. Without one, from {{date}} only the person who created it can see its content. Nothing is deleted.",
-      "affectedTooltipKeyLater": "Your license key starts on {{start}}, after the upgrade grace ends on {{date}}. In between, only the person who created this connector can see its content. Nothing is deleted.",
-      "affectedTooltipKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. From {{date}}, when the upgrade grace ends, only the person who created this connector can see its content. Nothing is deleted.",
+      "affectedTooltip": "This connector copies access from its source, which needs a license key. Without one, from {{date}} only the person who created it can see its content. Nothing is deleted. Creators keep only what they could already open.",
+      "affectedTooltipKeyLater": "Your license key starts on {{start}}, after the upgrade grace ends on {{date}}. In between, only the person who created this connector can see its content. Nothing is deleted. Creators keep only what they could already open.",
+      "affectedTooltipKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. From {{date}}, when the upgrade grace ends, only the person who created this connector can see its content. Nothing is deleted. Creators keep only what they could already open.",
       "limited": "Limited",
-      "limitedTooltip": "No license key allows permission sync, so only the person who created this connector can see its content. Install a key to restore access. Nothing was deleted.",
+      "limitedTooltip": "No license key allows permission sync, so only the person who created this connector can see its content. Install a key to restore access. Nothing was deleted. Creators keep only what they could already open.",
       "restoring": "Restoring access",
       "restoringTooltip": "A license key is in place. Access comes back when this connector's full sync finishes."
     },
-    "graceKeyStartsLater": "Your license key starts on {{start}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. If the grace ends first, only the people who created them can see their content until the key starts.",
+    "graceKeyStartsLater": "Your license key starts on {{start}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. If the grace ends first, only the people who created them can see their content until the key starts. Creators keep only what they could already open.",
     "graceKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, they'll be limited to the people who created them, even once the key starts. Nothing is deleted.",
     "graceKeyEnded": "Your license key ended on {{ended}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "openLicensePage": "Open license settings",
@@ -12105,6 +12137,8 @@
     "unsupportedMediaType": "This type of file or content is not supported.",
     "notImplemented": "The server does not support this yet.",
     "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.",
+    "appSessionRenewed": "Your session was renewed, so this was not sent. Please try again.",
+    "appSessionSignInAgain": "This could not be done with your current session. Sign out, sign in again, then try again.",
     "stream": {
       "sessionExpired": "Your session has expired. Sign in again to continue.",
       "forbidden": "You don't have access to this. Ask a workspace admin if you need it.",

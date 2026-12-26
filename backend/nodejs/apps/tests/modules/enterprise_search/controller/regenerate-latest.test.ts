@@ -4,13 +4,14 @@ import sinon from 'sinon'
 import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
 import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, settle } from './chat-test-harness'
-import { AGENT_KEY, ORG, OWNER, appConfig, finalAnswer, seedConversation } from './streaming-flows'
+import { AGENT_KEY, ORG, OWNER, Flow, appConfig, finalAnswer, flows, seedConversation, sendAgain, startStream } from './streaming-flows'
 import { turnDeps } from '../helpers/turn-deps'
 import { withOwnerGrant } from '../helpers/conversation-grant'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { inRequestOrg } from '../../../helpers/request-org-context'
+import { FOREIGN_TURN_STUB } from '../../../../src/modules/agent-harness/domain/session-audience'
 
 /** The answer a regenerate targets is the newest answer, then its question, however many rows came after them. */
 
@@ -176,7 +177,9 @@ describe('regenerate the latest answer', () => {
             const sent = w.ai.streamCalls[0]?.body as { query: string; filters: Record<string, unknown>; previousConversations: Array<{ content: string }> }
             expect(sent.query).to.equal(edit ?? 'And for contractors?')
             expect(sent.filters.kb).to.deep.equal(['kb-open'])
-            expect(sent.previousConversations.map((turn) => turn.content)).to.include('What was first?')
+            // Everything before it was said while the chat was the earlier owner's: another person's turns, so placeholders only.
+            expect(sent.previousConversations.map((turn) => turn.content)).to.deep.equal([FOREIGN_TURN_STUB, FOREIGN_TURN_STUB])
+            expect(JSON.stringify(sent.previousConversations)).to.not.contain('What was first?').and.not.contain('Their answer.')
             // The access check itself asks about the closed source by its id; nothing else is sent it.
             const isAccessCheck = (url: string) => url.endsWith('/api/v1/chat/records/access')
             for (const call of w.ai.calls) {
@@ -315,4 +318,43 @@ describe('regenerate the latest answer', () => {
       })
     })
   }
+})
+
+describe('regenerate: what the asker brought with the question', () => {
+  beforeEach(() => registerAppUpstreams(appConfig))
+  afterEach(() => {
+    registerUpstreams({})
+    sinon.restore()
+  })
+
+  /** What the AI service is sent for a first turn, and for the regenerate of its answer. */
+  async function sentTwice(ordinary: string, regenerated: string) {
+    const named = (name: string) => flows.find((f) => f.name === name) as Flow
+    const body = {
+      query: 'Summarise it',
+      appliedFilters: { records: [{ id: 'r1', name: 'Plan', nodeType: 'file', mentioned: true }, { id: 'r2', name: 'Picked', nodeType: 'file' }] },
+      attachments: [{ recordId: 'up', recordName: 'notes.pdf', mimeType: 'application/pdf' }],
+    }
+    const first = named(ordinary)
+    const run = await startStream({ ...first, prepare: (store) => ({ ...first.prepare(store), body }) })
+    run.ai.send('RUN_FINISHED', finalAnswer('Done.'))
+    run.ai.finish()
+    await run.res.ended
+    await settle()
+    const params = { ...run.prepared.params, conversationId: String(run.conversation()._id), messageId: String(run.answer()?._id) }
+    const again = sendAgain(named(regenerated), { ...run, prepared: { params, body: {} } })
+    await again.done
+    await settle()
+    const sent = run.ai.calls.filter((call) => /\/chat\/stream$/.test(call.url)).map((call) => call.body)
+    expect(sent, JSON.stringify(again.res.eventsOf('RUN_ERROR'))).to.have.length(2)
+    return sent.map((payload) => payload.askerSources)
+  }
+
+  it("an agent's turn asked again tells what its question brought, as the first one did", async () => {
+    expect(await sentTwice('streamAgentConversation', 'regenerateAgentAnswers')).to.deep.equal([['r1', 'up'], ['r1', 'up']])
+  })
+
+  it("an assistant's turn tells nothing of it, asked again too", async () => {
+    expect(await sentTwice('streamChat', 'regenerateAnswers')).to.deep.equal([undefined, undefined])
+  })
 })

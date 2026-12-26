@@ -11,7 +11,10 @@ from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.app_visibility import cypher_app_served
 from app.services.graph_db.common.org_scope import cypher_app_in_org
 from app.services.graph_db.interface.graph_db_provider import GATE_GRANTEE_SCAN_MAX
-from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.graph_db.neo4j.neo4j_provider import (
+    Neo4jProvider,
+    _cypher_links_count,
+)
 
 
 @pytest.mark.parametrize("org", ["$org_id", "gateOrg"])
@@ -23,7 +26,7 @@ def test_neo4j_admits_the_same_apps_whichever_side_it_reads(org: str) -> None:
     assert cypher.count(edge_test) == 3, "each way of reading the grants must test the edge the same way"
     # The App's own test (org, limit, served) is dear to plan: once, after the arms, and before anything is called gated.
     arms, after = first.split("AS kh_heldIds")
-    app_tests = (cypher_app_in_org("gatedApp", org), "gatedApp.accessLimit IS NULL", cypher_app_served("gatedApp"))
+    app_tests = (cypher_app_in_org("gatedApp", org), _cypher_links_count("gatedApp", "u"), cypher_app_served("gatedApp"))
     admission = after[:after.index("AS gatedApps")]
     assert "gatedApp.id IN kh_heldIds" in admission
     for test in app_tests:

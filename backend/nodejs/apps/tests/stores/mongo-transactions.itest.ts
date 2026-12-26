@@ -26,14 +26,21 @@ import {
   saveUserEnsuringAdminCap,
   saveUserEnsuringOrgRetainsAdmin,
 } from '../../src/modules/user_management/services/user-admin.service';
+import { UserGroups } from '../../src/modules/user_management/schema/userGroup.schema';
+import { clearEarlierPassword, endEarlierAccess, handOverProjects, leaveGroups } from '../../src/modules/user_management/services/user-lifecycle.service';
 import sinon from 'sinon';
 import { Logger } from '../../src/libs/services/logger.service';
 import { BadRequestError, ServiceUnavailableError } from '../../src/libs/errors/http.errors';
+import { getCredentialRepository } from '../../src/libs/repositories/credential';
+import { getProjectRepository } from '../../src/libs/repositories/project';
+import { setSessionFamilyRepository } from '../../src/libs/repositories/session-family';
+import { asRequestUser } from '../helpers/request-org-context';
+import { MongoGroupRepository } from '../../src/libs/repositories/group/mongo';
 import { setUserRepository, type UserRepository } from '../../src/libs/repositories/user';
 import { MongoUserRepository, adminLeaseTiming } from '../../src/libs/repositories/user/mongo';
 import { MongoOrgRepository } from '../../src/libs/repositories/org/mongo';
 import { adminInviter, withoutSideStores } from './admin-invite-race';
-import { deleteRace, gate, parkAfter, waitUntil, type DeleteOutcome, type DeleteRace } from './admin-delete-race';
+import { deleteRace, gate, parkAfter, waitUntil, withGroupStore, type DeleteOutcome, type DeleteRace } from './admin-delete-race';
 import { createRace, type CreateOutcome, type CreateRace } from './admin-create-race';
 import { USER_PROMOTED_DURING_DELETE } from '../../src/modules/user_management/controller/users.controller';
 
@@ -755,6 +762,241 @@ describe('MongoDB code paths against a real MongoDB', function () {
       expect(await adminCount(orgId)).to.equal(1);
     });
 
+    it('an heir demoted and removed right after the removal takes nothing over: the projects go to the admin who stays', async () => {
+      const orgId = await newOrg();
+      const a = String((await newUser(orgId, 'admin'))._id);
+      const b = String((await newUser(orgId, 'admin'))._id);
+      const u = String((await newUser(orgId, 'member'))._id);
+      const project = await getProjectRepository().create(orgId, u, { name: 'Handed over', tools: [] });
+      const users = new MongoUserRepository();
+      const park = parkAfter(users, 'markDeleted');
+      const del = race.start(orgId, a, u);
+      await del.parked;
+      del.release();
+      await park.reached;
+      await saveUserEnsuringOrgRetainsAdmin(orgId, a, { role: 'member' }, rsAvailable);
+      await users.markDeleted(orgId, a);
+      park.release();
+      expect((await del.done).status).to.equal('deleted');
+      expect((await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id)))?.userId).to.equal(b);
+      expect((await users.getAny(orgId, u))?.purge).to.include({ heirUserId: b });
+    });
+
+    it('an heir who is an admin no longer when the projects move gets none; the next delete hands them to the admin who stays', async () => {
+      const orgId = await newOrg();
+      const a = String((await newUser(orgId, 'admin'))._id);
+      const b = String((await newUser(orgId, 'admin'))._id);
+      const u = String((await newUser(orgId, 'member'))._id);
+      const project = await getProjectRepository().create(orgId, u, { name: 'Handed over', tools: [] });
+      const ownerNow = async () => (await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id)))?.userId;
+      const users = new MongoUserRepository();
+      const park = parkAfter(users, 'holdLiveAdmin', 'before');
+      const del = race.start(orgId, a, u);
+      await del.parked;
+      del.release();
+      await park.reached;
+      await saveUserEnsuringOrgRetainsAdmin(orgId, a, { role: 'member' }, rsAvailable);
+      await users.markDeleted(orgId, a);
+      park.release();
+      const outcome = await del.done;
+      expect(outcome.status).to.equal('refused');
+      expect((outcome as { error: unknown }).error).to.be.instanceOf(ServiceUnavailableError);
+      expect(await ownerNow()).to.equal(u);
+
+      const again = race.start(orgId, b, u);
+      again.release();
+      expect((await again.done).status).to.equal('deleted');
+      expect(await ownerNow()).to.equal(b);
+      expect((await users.getAny(orgId, u))?.purge).to.include({ heirUserId: b });
+    });
+
+    it('a person restored between the look at them and the move of their projects keeps the projects', async () => {
+      const orgId = await newOrg();
+      const a = String((await newUser(orgId, 'admin'))._id);
+      const u = await newUser(orgId, 'member');
+      const project = await getProjectRepository().create(orgId, String(u._id), { name: 'Kept', tools: [] });
+      const users = new MongoUserRepository();
+      const park = parkAfter(users, 'holdLiveAdmin');
+      const del = race.start(orgId, a, String(u._id));
+      await del.parked;
+      del.release();
+      await park.reached;
+      expect(await users.restoreByEmails(orgId, [u.email])).to.have.length(1);
+      park.release();
+      expect((await del.done).status).to.equal('deleted');
+      expect((await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id)))?.userId).to.equal(String(u._id));
+      expect(await users.getAny(orgId, String(u._id))).to.include({ isDeleted: false });
+    });
+
+    it('a person removed before the time was stored leaves their groups while they are removed, and only then', () => withGroupStore(new MongoGroupRepository(), async () => {
+      const users = new MongoUserRepository();
+      const org = await newOrg();
+      const u = await newUser(org, 'member');
+      const id = String(u._id);
+      await Users.updateOne({ _id: u._id }, { $set: { isDeleted: true, deletedBy: id }, $unset: { deletedAt: '' } });
+      const group = await UserGroups.create({ orgId: org, name: 'Left behind', type: 'custom', users: [id] });
+      const memberOf = () => UserGroups.countDocuments({ _id: group._id, users: id });
+      const removed = (await users.getAny(org, id))!;
+      expect(removed.deletedAt).to.equal(undefined);
+      await asRequestUser({ orgId: org }, () => leaveGroups(removed, rsAvailable));
+      expect(await memberOf()).to.equal(0);
+
+      await UserGroups.updateOne({ _id: group._id }, { $push: { users: id } });
+      await users.restoreByEmails(org, [u.email]);
+      const again = await asRequestUser({ orgId: org }, () => leaveGroups(removed, rsAvailable)).then(() => 'left', () => 'refused');
+      expect([again, await memberOf()]).to.deep.equal(['refused', 1]);
+    }));
+
+    it('a password saved after another invite restored the person stays when a slower invite ends their earlier access', async () => {
+      const orgId = await newOrg();
+      const a = String((await newUser(orgId, 'admin'))._id);
+      const u = await newUser(orgId, 'member');
+      const id = String(u._id);
+      const users = new MongoUserRepository();
+      const credentials = getCredentialRepository();
+      const password = async () => (await credentials.find(id, orgId))?.hashedPassword;
+      await credentials.savePassword(id, orgId, 'hash-before', '10.0.0.1');
+      await asRequestUser({ orgId }, () => users.markDeleted(orgId, id, { deletedBy: a }));
+      const removed = (await users.getAny(orgId, id))!;
+      const reached = gate();
+      const released = gate();
+      setSessionFamilyRepository({
+        revokeForUser: async () => {
+          reached.open();
+          await released.opened;
+          return 0;
+        },
+      } as never);
+      try {
+        const slower = asRequestUser({ orgId }, () => endEarlierAccess(removed, rsAvailable));
+        await reached.opened;
+        await users.restoreByEmails(orgId, [u.email]);
+        await credentials.savePassword(id, orgId, 'hash-after', '10.0.0.1');
+        released.open();
+        await slower;
+        expect(await password()).to.equal('hash-after');
+
+        // With nobody else about, the earlier one goes.
+        await asRequestUser({ orgId }, () => users.markDeleted(orgId, id, { deletedBy: a }));
+        await asRequestUser({ orgId }, async () => endEarlierAccess((await users.getAny(orgId, id))!, rsAvailable));
+        expect(await password()).to.equal(undefined);
+      } finally {
+        released.open();
+        setSessionFamilyRepository();
+      }
+    });
+
+    it('a password saved after a restore stays when a delete had just seen the account removed', async () => {
+      const orgId = await newOrg();
+      const u = await newUser(orgId, 'member');
+      const id = String(u._id);
+      const users = new MongoUserRepository();
+      const credentials = getCredentialRepository();
+      await credentials.savePassword(id, orgId, 'hash-before', '10.0.0.1');
+      const removed = (await asRequestUser({ orgId }, () => users.markDeleted(orgId, id)))!;
+      const park = parkAfter(users, 'getAny');
+      const clearing = asRequestUser({ orgId }, () => clearEarlierPassword(removed));
+      await park.reached;
+      await users.restoreByEmails(orgId, [u.email]);
+      await credentials.savePassword(id, orgId, 'hash-after', '10.0.0.1');
+      park.release();
+      await clearing;
+      expect((await credentials.find(id, orgId))?.hashedPassword).to.equal('hash-after');
+    });
+
+    it('two deletes that hand over at the same time: neither writes over what the other one stored', async () => {
+      const users = new MongoUserRepository();
+      const org = await newOrg();
+      const a = String((await newUser(org, 'admin'))._id);
+      const u = String((await newUser(org, 'member'))._id);
+      const make = (name: string) => asRequestUser({ orgId: org }, () => getProjectRepository().create(org, u, { name, tools: [] }));
+      const [p, q] = [await make('Both know it'), await make('One found it later')];
+      await asRequestUser({ orgId: org }, () => getProjectRepository().upsertMembers(p._id, [{ principalId: a, principalType: 'user', role: 'editor' }], u));
+      const planned = { heirUserId: a, handedOverProjects: [p._id], heirProjectRoles: [{ projectId: p._id, role: 'editor' as const }] };
+      const removed = (await asRequestUser({ orgId: org }, () => users.markDeleted(org, u, planned)))!;
+      const later = { ...removed, purge: { ...planned, handedOverProjects: [p._id, q._id] } };
+      // The heir leaves the project before it moves: the first move finds no role of theirs, and the second, which read an
+      // earlier state, does not bring it back.
+      await asRequestUser({ orgId: org }, () => getProjectRepository().removeMember(p._id, a, 'user'));
+      // Without transactions they can still meet between the read and the write: there, one after the other.
+      const both = [() => handOverProjects(later, rsAvailable), () => handOverProjects(removed, rsAvailable)];
+      await asRequestUser({ orgId: org }, async () => {
+        if (rsAvailable) await Promise.all(both.map((run) => run()));
+        else for (const run of both) await run();
+      });
+      await asRequestUser({ orgId: org }, () => handOverProjects(removed, rsAvailable));
+      const purge = (await asRequestUser({ orgId: org }, () => users.getAny(org, u)))?.purge;
+      expect(purge?.handedOverProjects).to.have.members([p._id, q._id]);
+      expect(purge?.heirProjectRoles ?? []).to.deep.equal([]);
+      for (const { _id } of [p, q]) expect((await asRequestUser({ orgId: org }, () => getProjectRepository().getLive(_id)))?.userId).to.equal(a);
+    });
+
+    if (rsAvailable) {
+      it('a demotion of the heir waits while the projects move to them', async () => {
+        const orgId = await newOrg();
+        const a = String((await newUser(orgId, 'admin'))._id);
+        await newUser(orgId, 'admin');
+        const u = String((await newUser(orgId, 'member'))._id);
+        const project = await getProjectRepository().create(orgId, u, { name: 'Handed over', tools: [] });
+        // A write to an account another transaction holds is refused at once here, and the demotion tries again.
+        let refused = 0;
+        const users = new MongoUserRepository();
+        const update = users.updateProfile.bind(users);
+        users.updateProfile = (...args) => update(...args).catch((error: unknown) => {
+          refused += 1;
+          throw error;
+        });
+        const park = parkAfter(users, 'holdLiveAdmin');
+        const del = race.start(orgId, a, u);
+        await del.parked;
+        del.release();
+        await park.reached;
+        let demoted = false;
+        const demoting = saveUserEnsuringOrgRetainsAdmin(orgId, a, { role: 'member' }, rsAvailable).then(() => {
+          demoted = true;
+        });
+        try {
+          await waitUntil('the demotion is refused the held account, or is done', async () => refused > 0 || demoted);
+          expect(demoted, 'the demotion finished before the projects moved').to.equal(false);
+        } finally {
+          park.release();
+          await demoting;
+        }
+        expect((await del.done).status).to.equal('deleted');
+        expect((await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id)))?.userId).to.equal(a);
+      });
+
+      it('a removal from the projects that fails half way removes from none', async () => {
+        const orgId = await newOrg();
+        const [owner, u] = [String(new mongoose.Types.ObjectId()), String(new mongoose.Types.ObjectId())];
+        const project = await getProjectRepository().create(orgId, owner, { name: 'Shared', tools: [] });
+        await asRequestUser({ orgId }, () => getProjectRepository().upsertMembers(project._id, [{ principalId: u, principalType: 'user', role: 'editor' }], owner));
+        const failed = await new MongoUnitOfWork(rsAvailable)
+          .run(async (tx) => {
+            expect(await getProjectRepository().removeUserFromAll(orgId, u, undefined, tx)).to.deep.equal([project._id]);
+            throw new Error('stopped');
+          })
+          .catch((error: Error) => error.message);
+        expect(failed).to.equal('stopped');
+        const kept = await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id));
+        expect(kept?.members.map((m) => m.principalId)).to.deep.equal([u]);
+      });
+
+      it('a move of projects that fails half way moves none', async () => {
+        const orgId = await newOrg();
+        const [u, heir] = [String(new mongoose.Types.ObjectId()), String(new mongoose.Types.ObjectId())];
+        const project = await getProjectRepository().create(orgId, u, { name: 'Kept', tools: [] });
+        const failed = await new MongoUnitOfWork(rsAvailable)
+          .run(async (tx) => {
+            expect(await getProjectRepository().transferOwner(orgId, u, heir, undefined, undefined, tx)).to.deep.equal([project._id]);
+            throw new Error('stopped');
+          })
+          .catch((error: Error) => error.message);
+        expect(failed).to.equal('stopped');
+        expect((await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id)))?.userId).to.equal(u);
+      });
+    }
+
     /** Removes `target` to the end while an admin invite of `email` is parked after `method`; returns what the invite answered. */
     const removeDuringAdminInvite = async (
       orgId: string, a: string, target: string, email: string, method: 'listByEmails' | 'restoreByEmails',
@@ -800,6 +1042,7 @@ describe('MongoDB code paths against a real MongoDB', function () {
         const real = new MongoUserRepository();
         const written = gate();
         const commit = gate();
+        let tries = 0;
         setUserRepository(new Proxy(real, {
           get: (t, k: keyof UserRepository) => (k === 'updateProfile'
             ? async (...args: Parameters<UserRepository['updateProfile']>) => {
@@ -808,7 +1051,10 @@ describe('MongoDB code paths against a real MongoDB', function () {
               await commit.opened; // still inside the transaction
               return saved;
             }
-            : (t[k] as (...x: unknown[]) => unknown).bind(t)),
+            : (...args: unknown[]) => {
+              if (k === 'markDeleted') tries += 1;
+              return (t[k] as (...x: unknown[]) => unknown).apply(t, args);
+            }),
         }) as UserRepository);
         const del = race.start(orgId, a, u);
         await del.parked;
@@ -818,12 +1064,9 @@ describe('MongoDB code paths against a real MongoDB', function () {
           await written.opened;
           del.release();
           void del.done.then(() => { settled = true; });
-          // The removal reached the server and is held there by the open transaction.
-          const admin = mongo.getConnection().getClient().db('admin');
-          await waitUntil('the removal is in flight', async () => (await admin.aggregate([
-            { $currentOp: { allUsers: true } },
-            { $match: { 'command.findAndModify': 'users', 'command.query._id': new mongoose.Types.ObjectId(u) } },
-          ]).toArray()).length > 0);
+          // The removal is a transaction of its own: the store turns it away while the other one is open, and it is tried
+          // again after a pause. A second try shows the first one reached the store.
+          await waitUntil('the removal is tried again', async () => tries > 1);
           expect(settled, 'the removal finished before the promotion committed').to.equal(false);
         } finally {
           commit.open();

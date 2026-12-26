@@ -276,7 +276,7 @@ async def test_a_failed_listing_in_a_full_sync_keeps_the_containers_stored_perio
 
     await _keep(processor, sync_point)
 
-    processor.note_kept_records.assert_called_once_with("conn-1", ["rec-1"])
+    processor.note_kept_records.assert_called_once_with("conn-1", ["rec-1"], access_read=True)
     assert remembered_work_period_ids(sync_point.data) == {"jira-version-1"}
 
 

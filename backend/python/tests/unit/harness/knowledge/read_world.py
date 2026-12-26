@@ -60,7 +60,7 @@ class KnowledgeReads(InMemoryRecordAccess):
     async def get_record_by_id(self, record_id: str, transaction: str | None = None) -> Record | None:
         return self.typed.get(record_id)
 
-    async def get_typed_records_batch(self, record_ids: list[str]) -> dict[str, Record]:
+    async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict[str, Record]:
         return {rid: self.typed[rid] for rid in record_ids if rid in self.typed}
 
     async def get_record_by_external_id(

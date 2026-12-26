@@ -130,6 +130,7 @@
       "quarantined": "Esta ejecución falló repetidamente y se detuvo. Envía tu mensaje de nuevo para volver a intentarlo.",
       "capabilityLost": "Una herramienta o conexión que necesita este agente ya no está disponible. Inténtalo de nuevo; si sigue ocurriendo, consulta a tu administrador.",
       "modelNoLongerConfigured": "El modelo de IA que usaba esta conversación ya no está configurado. Vuelve a enviar tu mensaje para continuar con un modelo actual o pide a tu administrador que revise los modelos de IA.",
+      "historyChanged": "Una respuesta anterior de este chat ya no está disponible para ti, así que esta tarea se detuvo. Vuelve a enviar tu mensaje para ejecutarla sin esa respuesta.",
       "engineUnavailable": "El motor de código de este agente no puede ejecutarse ahora en esta instalación. No se hizo nada. Consulta a tu administrador.",
       "mcpUnavailable": "No se puede conectar con los servidores MCP en este momento. Vuelve a intentarlo en un minuto; si sigue ocurriendo, consulta a tu administrador.",
       "mcpToolWithdrawn_one": "{{servers}} ya no ofrece una herramienta que usaba esta tarea, así que la tarea se detuvo. Envía tu mensaje de nuevo para continuar sin ella o pide a tu administrador que revise las herramientas de la aplicación.",
@@ -1219,6 +1220,7 @@
     "regenerate": "Regenerar",
     "answerHidden": {
       "lost": "Esta respuesta está oculta porque usó una fuente a la que ya no tienes acceso, por ejemplo un conector o un archivo cuyo uso compartido cambió. Pide acceso a tu administrador si lo necesitas, o vuelve a preguntar para obtener una respuesta con lo que puedes abrir ahora.",
+      "sourceDeleted": "Esta respuesta está oculta porque el asistente leyó para ella una fuente que se eliminó después. Pregunta de nuevo para obtener una respuesta con lo que puedes abrir ahora.",
       "lostReader": "Esta respuesta está oculta porque usó una fuente a la que no tienes acceso, por ejemplo un conector o un archivo cuyo uso compartido cambió. Pide acceso a tu administrador si lo necesitas.",
       "notTheirs": {
         "personal": "Esta respuesta está oculta porque se creó con el acceso de la persona que preguntó, y tú no lo tienes.",
@@ -1265,10 +1267,11 @@
     "agentSidebarLabel": "Agente",
     "agentNameLoading": "Cargando…",
     "sharedAgentChat": "Chat de agente compartido",
-    "sharedAgentChatNotice": "Las personas con las que compartas este chat podrán leerlo, pero no podrán abrir el agente a menos que también compartas el agente con ellas.",
-    "sharedChatNotice": "Las personas solo ven una respuesta si pueden abrir todas las fuentes que utilizó.",
+    "sharedAgentChatNotice": "Las personas con las que compartas este chat podrán leerlo, pero no podrán abrir el agente a menos que también compartas el agente con ellas. Una respuesta queda oculta para ellas si el agente leyó archivos que solo tú puedes abrir.",
+    "sharedChatNotice": "Las personas solo ven una respuesta si pueden abrir todo lo que el asistente leyó para ella, incluso archivos que la respuesta no muestra. Si leyó archivos que solo tú puedes abrir, la respuesta queda oculta para ellas.",
     "moreAgents": "Más agentes",
     "agentHeaderMenuAria": "Opciones del agente",
+    "composerFilterToolsNote": "Los filtros no limitan tus aplicaciones conectadas ni tus servidores MCP. Las respuestas pueden seguir usando lo que devuelven.",
     "agentMenuNewChat": "Nuevo chat",
     "agentMenuAllChats": "Todos los chats",
     "newAgent": "Nuevo agente",
@@ -1670,7 +1673,22 @@
         "noProjects": "Aún no tienes ningún proyecto",
         "removeOption": "Sin proyecto",
         "moving": "Moviendo…",
-        "moveFailed": "No se ha podido mover la conversación"
+        "moveFailed": "No se ha podido mover la conversación",
+        "checkingReaders": "Comprobando quién puede leer este chat…",
+        "readersUnknown": "No se pudo comprobar quién puede leer este chat. Si las personas de su proyecto actual pueden leerlo, también podrá hacerlo cualquiera que pueda abrir {{project}}.",
+        "staysPrivate": "Este chat sigue siendo privado. Las personas de {{project}} solo pueden leerlo si lo has compartido con ellas.",
+        "opensToProject": "Cualquiera que pueda abrir {{project}} podrá leer este chat.",
+        "opensToOrganization": "Cualquier persona de tu organización puede abrir {{project}}, así que todas podrán leer este chat."
+      },
+      "chatAccess": {
+        "label": "Personas de {{project}}",
+        "labelUnnamed": "Personas de este proyecto",
+        "private": "Sin acceso",
+        "project": "Puede ver",
+        "privateHint": "Solo pueden leer este chat si lo compartes con ellas.",
+        "projectHint": "Cualquiera que pueda abrir el proyecto puede leer este chat.",
+        "loadFailed": "No se pudo comprobar si las personas del proyecto pueden leer este chat. Cierra este panel y vuelve a abrirlo.",
+        "saveFailed": "No se pudo cambiar quién puede leer este chat"
       },
       "deleteDialog": {
         "title": "¿Eliminar este proyecto?",
@@ -1915,6 +1933,7 @@
       "failed": "No se pudo añadir a la tarea en curso. Envíalo de nuevo cuando termine la tarea.",
       "send": "Añadir a la tarea en curso",
       "you": "Has añadido",
+      "asker": "Añadido por quien preguntó",
       "notTaken": "La tarea terminó antes de poder usar este mensaje."
     },
     "continuePrivately": {
@@ -2047,7 +2066,7 @@
     "mentionYourApps": "Sus aplicaciones",
     "mentionCollections": "Colecciones",
     "sourceUnavailable": "Una fuente que no puedes abrir",
-    "notSentChatChanged": "Tu pregunta no se ha enviado porque el chat ha cambiado mientras tanto. Vuelve a hacerla en el chat al que pertenece.",
+    "notSentChatChanged": "Tu pregunta no se ha enviado porque el chat ha cambiado o ha empezado otra respuesta mientras tanto. Vuelve a hacerla en el chat al que pertenece.",
     "nothingOpen": {
       "picked": "No puedes abrir ninguna de las fuentes a las que se limita este chat. Elige otras fuentes o quita estas para preguntar en todo lo que puedes abrir.",
       "question": "No puedes abrir ninguna de las fuentes en las que se hizo esta pregunta. Elige otras fuentes y vuelve a preguntar."
@@ -2073,6 +2092,7 @@
       "downloadFile": "Descargar {{name}}"
     },
     "deleteChatArtifactsNote": "Los archivos que el asistente creó en este chat también se eliminarán.",
+    "deleteChatSkillsNote": "Las habilidades que el asistente guardó o cambió en este chat también pueden eliminarse, incluso para las personas con quienes se comparten.",
     "sourcesSettingUp": "Aún se están configurando: {{sources}}. Puede que las respuestas todavía no incluyan todo lo de estas fuentes.",
     "noResultsFor": "No se encontraron resultados para «{{query}}»",
     "matchedByName": "Coincidencias por nombre",
@@ -2527,11 +2547,11 @@
         "removeUserOAuthAppsOne": "Esta persona creó 1 aplicación OAuth. Pasará a ser suya, para que quienes se conectaron con ella sigan conectados.",
         "removeUserOAuthAppsMany": "Esta persona creó {{count}} aplicaciones OAuth. Pasarán a ser suyas, para que quienes se conectaron con ellas sigan conectados.",
         "removeUserThisOrg": "esta organización",
-        "removeUserErases": "Se borran sus chats privados, archivos subidos, espacios de trabajo, entornos aislados de código e inicios de sesión de motores. No se puede deshacer.",
-        "removeUserSharedChats": "Los chats que compartió con otras personas no se borran. Pasan a un administrador, así quienes los recibieron los conservan.",
+        "removeUserErases": "Sus cuentas conectadas, programaciones y recuerdos se eliminan ahora. No se puede deshacer. Es posible que sus chats y archivos subidos se conserven.",
+        "removeUserSharedChats": "Los chats que compartió con otras personas no se borran.",
         "removeUserTeams": "Si es la única persona propietaria activa de un equipo, un administrador pasa a ser su propietario.",
-        "removeUserDeleteData": "Eliminar también sus datos",
-        "removeUserDeleteDataHint": "Las bases de conocimiento, agentes, plantillas, habilidades y proyectos a los que solo esa persona tenía acceso se eliminan cuando se purga la cuenta, en lugar de pasar a ti. Lo que haya compartido con otros sigue pasando a un administrador.",
+        "removeUserDeleteData": "No pasar sus elementos privados a un administrador",
+        "removeUserDeleteDataHint": "Las colecciones, agentes, plantillas, habilidades y proyectos a los que solo esa persona tenía acceso se quedan en la cuenta quitada. Se eliminan más adelante solo si tu servidor está configurado para eliminar los datos de las personas quitadas. Lo que haya compartido con otros sigue pasando a un administrador.",
         "removeButton": "Eliminar",
         "cancelButton": "Cancelar",
         "removeSuccess": "Usuario eliminado exitosamente",
@@ -2659,6 +2679,8 @@
         "alreadyMembersSkipped_other": "{{count}} direcciones ya pertenecen a miembros, así que no se les enviaron invitaciones.",
         "noSeatsTitle": "No se invitó a todos",
         "noSeatsDescription": "No había plazas libres para las direcciones que siguen en la lista. Cuando se eliminen usuarios o se añadan plazas, vuelve a enviar.",
+        "noSeatsForDescription": "No había plazas libres para estas direcciones: {{emails}}. Cuando se eliminen usuarios o se añadan plazas, vuelve a enviar.",
+        "notRestoredDescription": "No se pudo recuperar a estas personas en este momento: {{emails}}. Vuelve a enviar dentro de un momento.",
         "alreadyMembersTitle": "Ya son miembros: no se enviaron invitaciones",
         "alreadyMembersDescription_one": "Esta dirección ya pertenece a un miembro activo.",
         "alreadyMembersDescription_many": "Todas las direcciones ya pertenecen a miembros activos.",
@@ -2707,7 +2729,7 @@
         "removeConfirmTitle_one": "¿Quitar {{count}} usuario?",
         "removeConfirmTitle_many": "¿Quitar {{count}} usuarios?",
         "removeConfirmTitle_other": "¿Quitar {{count}} usuarios?",
-        "removeConfirmErases": "Se borran los chats privados, archivos subidos, espacios de trabajo, entornos aislados de código e inicios de sesión de motores de las personas seleccionadas. No se puede deshacer.",
+        "removeConfirmErases": "Las cuentas conectadas, programaciones y recuerdos de las personas seleccionadas se eliminan ahora. No se puede deshacer. Es posible que sus chats y archivos subidos se conserven.",
         "cancelConfirmTitle_one": "¿Cancelar {{count}} invitación?",
         "cancelConfirmTitle_many": "¿Cancelar {{count}} invitaciones?",
         "cancelConfirmTitle_other": "¿Cancelar {{count}} invitaciones?",
@@ -5126,6 +5148,14 @@
             "message": "Los espacios privados solo se sincronizan con el acceso confirmado en una sincronización anterior, y solo durante {{days}} días después de confirmarse. Los espacios privados nunca sincronizados, o confirmados hace más tiempo, se omiten y la jerarquía de páginas no está disponible. Los espacios abiertos no se ven afectados. Una sincronización completa, incluida la que se inicia al cambiar los filtros, pone fin a esto para los espacios privados hasta que Drupal Wiki vuelva a listar sus miembros.",
             "message_dated": "Los espacios privados solo se sincronizan con el acceso confirmado en una sincronización anterior, y solo durante {{days}} días después de confirmarse. Los espacios privados nunca sincronizados, o confirmados hace más tiempo, se omiten y la jerarquía de páginas no está disponible. Los espacios abiertos no se ven afectados. Una sincronización completa, incluida la que se inicia al cambiar los filtros, pone fin a esto para los espacios privados hasta que Drupal Wiki vuelva a listar sus miembros. El acceso más antiguo en uso se confirmó el {{confirmedOn}}."
           },
+          "access_limit_kept": {
+            "title": "No se pudo restaurar el acceso",
+            "message": "El acceso al contenido de este conector sigue limitado. Es posible que algunas personas no puedan abrir aquí contenido que sí pueden abrir en la fuente. La última sincronización completa no pudo confirmar todo el contenido y los accesos con la fuente. Ejecuta de nuevo una sincronización completa. Si este mensaje vuelve a aparecer, comprueba que la cuenta del conector pueda leer todo lo que sincroniza, incluidos grupos y roles."
+          },
+          "access_limit_held": {
+            "title": "No se pudo restaurar el acceso",
+            "message": "El acceso al contenido de este conector sigue limitado. Es posible que algunas personas no puedan abrir aquí contenido que sí pueden abrir en la fuente. La última sincronización completa no pudo confirmar quién tiene acceso a una parte. Grupos y roles: {{groups}}. Carpetas, canales y espacios: {{places}}. Archivos y otros elementos: {{items}}. Comprueba que la cuenta del conector pueda leerlos, incluidos sus miembros, y ejecuta de nuevo una sincronización completa."
+          },
           "folder_filter_unmatched": {
             "title": "El patrón de carpeta no coincidió con nada",
             "message": "Ninguna carpeta que sincroniza este conector coincide con {{values}}, así que no se sincroniza nada por él. Revisa la ortografía en el filtro Folders.",
@@ -6077,7 +6107,8 @@
         "turnedOff": "Correo desactivado",
         "turnedOn": "Correo activado",
         "deleted": "Configuración SMTP eliminada",
-        "actionFailed": "No se pudo actualizar la configuración SMTP. Inténtalo de nuevo."
+        "actionFailed": "No se pudo actualizar la configuración SMTP. Inténtalo de nuevo.",
+        "needsOtherSignIn": "Primero añade otra forma de iniciar sesión"
       },
       "fields": {
         "host": "Host SMTP *",
@@ -8864,6 +8895,7 @@
     },
     "team": "Equipo",
     "teamsNoRoles": "Los equipos no tienen roles",
+    "teamRolesNote": "Quien es propietario del equipo o puede editarlo también puede editar esta colección. Los demás miembros del equipo pueden verla.",
     "invite": "Invitar a Pipeshub",
     "memberCount_many": "{{count}} de miembros",
     "searchPlaceholderTeams": "Correos, equipos o nombres (separados por comas)",
@@ -12279,15 +12311,15 @@
     "memberRestoring": "Se está restaurando el acceso a algunos orígenes de la empresa, así que por ahora tus resultados pueden estar incompletos.",
     "connector": {
       "affected": "Se limitará",
-      "affectedTooltip": "Este conector copia los accesos de su origen, lo que requiere una clave de licencia. Sin ella, a partir del {{date}} solo la persona que lo creó podrá ver su contenido. No se elimina nada.",
-      "affectedTooltipKeyLater": "Tu clave de licencia empieza el {{start}}, después de que termine el periodo de gracia de la actualización el {{date}}. Entre ambas fechas, solo la persona que creó este conector podrá ver su contenido. No se elimina nada.",
-      "affectedTooltipKeyWithoutSync": "Tu clave de licencia empieza el {{start}}, pero no incluye copiar los accesos de los orígenes. A partir del {{date}}, cuando termina el periodo de gracia de la actualización, solo la persona que creó este conector podrá ver su contenido. No se elimina nada.",
+      "affectedTooltip": "Este conector copia los accesos de su origen, lo que requiere una clave de licencia. Sin ella, a partir del {{date}} solo la persona que lo creó podrá ver su contenido. No se elimina nada. Los creadores conservan solo lo que ya podían abrir.",
+      "affectedTooltipKeyLater": "Tu clave de licencia empieza el {{start}}, después de que termine el periodo de gracia de la actualización el {{date}}. Entre ambas fechas, solo la persona que creó este conector podrá ver su contenido. No se elimina nada. Los creadores conservan solo lo que ya podían abrir.",
+      "affectedTooltipKeyWithoutSync": "Tu clave de licencia empieza el {{start}}, pero no incluye copiar los accesos de los orígenes. A partir del {{date}}, cuando termina el periodo de gracia de la actualización, solo la persona que creó este conector podrá ver su contenido. No se elimina nada. Los creadores conservan solo lo que ya podían abrir.",
       "limited": "Limitado",
-      "limitedTooltip": "Ninguna clave de licencia permite la sincronización de permisos, así que solo la persona que creó este conector puede ver su contenido. Instala una clave para restaurar el acceso. No se ha eliminado nada.",
+      "limitedTooltip": "Ninguna clave de licencia permite la sincronización de permisos, así que solo la persona que creó este conector puede ver su contenido. Instala una clave para restaurar el acceso. No se ha eliminado nada. Los creadores conservan solo lo que ya podían abrir.",
       "restoring": "Restaurando el acceso",
       "restoringTooltip": "Hay una clave de licencia instalada. El acceso volverá cuando termine la sincronización completa de este conector."
     },
-    "graceKeyStartsLater": "Tu clave de licencia empieza el {{start}}. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Si el periodo de gracia termina antes, solo las personas que los crearon podrán ver su contenido hasta que empiece la clave.",
+    "graceKeyStartsLater": "Tu clave de licencia empieza el {{start}}. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Si el periodo de gracia termina antes, solo las personas que los crearon podrán ver su contenido hasta que empiece la clave. Los creadores conservan solo lo que ya podían abrir.",
     "graceKeyWithoutSync": "Tu clave de licencia empieza el {{start}}, pero no incluye copiar los accesos de los orígenes. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, quedarán limitados a las personas que los crearon, también cuando empiece la clave. No se elimina nada.",
     "graceKeyEnded": "Tu clave de licencia terminó el {{ended}}. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "openLicensePage": "Abrir la configuración de la licencia",
@@ -12319,6 +12351,8 @@
     "unsupportedMediaType": "Este tipo de archivo o contenido no es compatible.",
     "notImplemented": "El servidor aún no admite esta acción.",
     "uploadFailed": "La subida no se completó. Inténtalo de nuevo y, si sigue fallando, contacta con tu administrador.",
+    "appSessionRenewed": "Tu sesión se ha renovado, por lo que no se ha enviado. Vuelve a intentarlo.",
+    "appSessionSignInAgain": "No se ha podido hacer con tu sesión actual. Cierra sesión, vuelve a iniciarla e inténtalo de nuevo.",
     "stream": {
       "sessionExpired": "Tu sesión ha caducado. Vuelve a iniciar sesión para continuar.",
       "forbidden": "No tienes acceso a esto. Pídeselo a un administrador del espacio de trabajo si lo necesitas.",

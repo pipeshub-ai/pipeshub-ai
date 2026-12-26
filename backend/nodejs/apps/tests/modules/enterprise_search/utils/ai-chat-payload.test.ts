@@ -50,6 +50,16 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       })
     })
 
+    it("tells an agent's turn what its asker brought with the question, and only such a turn", () => {
+      const body = { query: 'q', appliedFilters: { records: [{ id: 'r1', mentioned: true }, { id: 'r2' }] }, attachments: [{ recordId: 'up' }] }
+      const sent = (target: Parameters<typeof buildAiChatRequest>[0], turn: Record<string, unknown>) =>
+        buildAiChatRequest(target, turn, context()).payload
+      const agent = { kind: 'agent' as const, agentKey: 'k' }
+      expect(sent(agent, body).askerSources).to.deep.equal(['r1', 'up'])
+      expect(sent(agent, { query: 'q' })).not.to.have.property('askerSources')
+      expect(sent({ kind: 'assistant' }, body)).not.to.have.property('askerSources')
+    })
+
     it('limits every turn to recordIds through filters.records', () => {
       const body = { query: 'q', recordIds: ['r1', 'r2'], filters: { apps: ['a1'], records: ['r2', 'r0'] } }
       for (const isNewConversation of [true, false]) {
@@ -200,6 +210,25 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       expect(payload.tools).to.deep.equal(['jira.search'])
     })
 
+    it('a project turn with every tool turned off has none, for the assistant and for an agent', () => {
+      sinon.stub(ProjectService, 'buildContext').returns({
+        projectId: 'p1',
+        knowledgeScope: { apps: ['app-1'], kb: [] },
+        tools: ['jira.search'],
+        linkedKnowledgeBaseId: null,
+      } as never)
+      for (const target of [{ kind: 'assistant' }, { kind: 'agent', agentKey: 'a1' }] as const) {
+        const turn = (body: Record<string, unknown>) =>
+          buildAiChatRequest(target, { query: 'q', chatMode: 'agent', ...body }, context({ project: {} as never })).payload
+
+        expect(turn({ tools: [] }).tools).to.deep.equal([])
+        // The sources are a choice of their own.
+        expect(turn({ tools: [] }).filters).to.deep.include({ apps: ['app-1'] })
+        // No list sent is nothing turned off.
+        expect(turn({}).tools).to.deep.equal(['jira.search'])
+      }
+    })
+
     it('a project turn with every source turned off searches only the project\'s own files', () => {
       sinon.stub(ProjectService, 'buildContext').returns({
         projectId: 'p1',
@@ -232,6 +261,21 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       // Asked in a project the chat has left since: none stays none.
       expect(strict({ kind: 'assistant' }, {}, { noSources: true, appliedFilters: { apps: [], kb: [], narrowed: true } })).to.equal(true)
       expect(strict({ kind: 'assistant' }, {}, { filters: { strictScope: true } }), 'asked for in the filters').to.equal(true)
+    })
+
+    it('asked of no source without a loaded project, the lists are sent empty: one left out is every source to the agent', () => {
+      const filters = (body: object, more: Record<string, unknown> = {}, target: Parameters<typeof buildAiChatRequest>[0] = { kind: 'assistant' }) =>
+        buildAiChatRequest(target, { query: 'q', noSources: true, ...body }, context(more)).payload.filters
+      const none = { apps: [], kb: [] }
+      // A tool declined in a chat whose picked sources can't be opened: the page leaves empty filters out.
+      const narrowed = { appliedFilters: { ...none, narrowed: true } }
+
+      expect(filters({ ...narrowed, chatMode: 'agent' })).to.deep.equal(none)
+      expect(filters(narrowed)).to.deep.equal(none)
+      expect(filters(narrowed, {}, { kind: 'agent', agentKey: 'a1' })).to.deep.equal(none)
+      expect(filters({ ...narrowed, filters: { people: [{ ids: ['p-1'] }] } })).to.deep.equal({ ...none, people: [{ ids: ['p-1'] }] })
+      expect(filters({ chatMode: 'agent' }, { inProject: true }), 'its project is not loaded').to.deep.equal(none)
+      expect(filters({ chatMode: 'agent' }) ?? {}, 'ignored for any other question').to.not.have.property('apps')
     })
   })
 })

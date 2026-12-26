@@ -16,7 +16,7 @@ import {
   fetchConnectorInstanceSummary,
 } from '../../tokens_manager/utils/connector.utils';
 import { AppConfig } from '../../tokens_manager/config/config';
-import { connectionLimitOf } from '../../enterprise_search/utils/viewer-redaction';
+import { connectionLimitOf } from '../../../libs/utils/connection-limit';
 
 const validateConnectorAccess = async (
   req: AuthenticatedUserRequest,

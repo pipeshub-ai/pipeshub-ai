@@ -40,7 +40,7 @@ export interface CitationViewer {
   sessionId?: string;
   runId?: string;
   requestId?: string;
-  surface: 'stream' | 'conversation' | 'admission' | 'memory';
+  surface: 'stream' | 'conversation' | 'admission' | 'approval' | 'memory';
   /** How long this view's check may take: a read's own budget. The authority's when not given. */
   timeoutMs?: number;
 }
@@ -77,6 +77,20 @@ const DECISION_OF: Record<SourceStatus, CitationDecision> = {
   denied: 'denied',
   unresolved: 'unverifiable',
 };
+
+/**
+ * Told, with the reason, when a check could not be made: for a caller that must not read that as "does not pass". One
+ * whose answer is for good throws from it.
+ */
+export type CheckUnavailable = (reason: string) => void;
+
+/** Reasons a check was not made that trying again does not change. */
+export const NEVER_SETTLED: ReadonlySet<string> = new Set([
+  'not_configured',
+  'no_credential',
+  'no_identity',
+  'too_deep',
+]);
 
 /** The suffix of a per-kind count field: `liveUnverifiable`, `indexedAllowed`. */
 const KIND_FIELD: Record<keyof Tally, string> = {
@@ -115,6 +129,7 @@ export class SharedCitationService {
   async decide(
     viewer: CitationViewer,
     sources: Iterable<CheckedSource>,
+    unavailable: CheckUnavailable = () => undefined,
   ): Promise<CitationAccess> {
     const distinct = new Map<string, CheckedSource>();
     for (const source of sources) {
@@ -135,6 +150,7 @@ export class SharedCitationService {
           choice: 'hide_record_citations',
         }),
       );
+      unavailable(statuses);
       return CitationAccess.denyRecords(true);
     }
     const decisions = new Map<string, CitationDecision>();
@@ -168,14 +184,17 @@ export class SharedCitationService {
    * source readable with the viewer's own credential, in one batch over every
    * label. Nothing is remembered between calls, so a revoked permission is
    * seen by the next one. Fails closed: when the check cannot be made no turn
-   * passes, and the failure is logged once.
+   * passes, `unavailable` is told, and the failure is logged once.
    */
   async passingTurns(
     viewer: CitationViewer,
     turns: readonly LabelledTurn[],
+    unavailable: CheckUnavailable = () => undefined,
   ): Promise<Set<string>> {
     const checked = await this.checkTurns(viewer, turns, 'stub_turns');
-    return checked instanceof Set ? checked : new Set();
+    if (checked instanceof Set) return checked;
+    unavailable(checked.unavailable);
+    return new Set();
   }
 
   /**
@@ -242,12 +261,14 @@ export class SharedCitationService {
    * viewer wrote it or may open the conversation it was learned in now; one learned in no conversation passes for its
    * author alone. Callers pass only turns the viewer did not write: an actor always sees their own answers. Fails
    * closed: when the memories cannot be checked, no answer that names one passes, and the failure is logged once.
+   * `unavailable` as in `decide`.
    */
   async passingAnswers(
     viewer: CitationViewer,
     turns: readonly LabelledTurn[],
+    unavailable: CheckUnavailable = () => undefined,
   ): Promise<Set<string>> {
-    const passed = await this.passingTurns(viewer, turns);
+    const passed = await this.passingTurns(viewer, turns, unavailable);
     const holding = turns.filter(
       (turn) => passed.has(turn.id) && (turn.label?.memories?.length ?? 0) > 0,
     );
@@ -271,6 +292,7 @@ export class SharedCitationService {
           choice: 'stub_turns',
         }),
       );
+      unavailable(failing);
       for (const turn of holding) passed.delete(turn.id);
       return passed;
     }
@@ -328,7 +350,8 @@ export class SharedCitationService {
       return error instanceof Error ? error.name : 'unavailable';
     }
     // The memories' own sources, in one batch with the viewer's credential; a failed check passes none.
-    const sourcesPass = await this.passingTurns(viewer, labelled);
+    const sourcesPass = await this.checkTurns(viewer, labelled, 'stub_turns');
+    if (!(sourcesPass instanceof Set)) return sourcesPass.unavailable;
     for (const { id } of labelled) if (!sourcesPass.has(id)) failingIds.add(id);
     // A held memory fails when it, or any memory its label carries, fails.
     const fails = (id: string, seen: Set<string>): boolean => {

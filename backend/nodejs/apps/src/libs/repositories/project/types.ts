@@ -15,7 +15,7 @@ import type {
 } from '../../../modules/projects/types/project.interfaces';
 import type { Tx } from '../uow';
 
-export type { ProjectDto };
+export type { ProjectDto, ProjectMemberRole };
 
 export interface NewProject {
   name: string;
@@ -80,11 +80,14 @@ export interface ProjectRepository {
   /**
    * Writes the patch on the live project; null when there is none. With `expected`, only while each field in it still
    * holds what the caller read, and a ConflictError otherwise: of two saves that read the same lists, one is told.
+   * `bumpAcl` moves the access version (`bumpAclVersion`) in the same write, so neither is stored without the other; a
+   * store that keeps none (`refusesAclVersions`) is not asked for it.
    */
   update(
     id: string,
     patch: ProjectPatch,
     expected?: ProjectPatch,
+    bumpAcl?: boolean,
   ): Promise<ProjectDto | null>;
   /**
    * Pins or unpins the project in one person's own list; atomic, so two people
@@ -122,17 +125,21 @@ export interface ProjectRepository {
   /**
    * Adds the members, or changes the role of those already listed. The owner is
    * implicit and never stored as a member. Null when there is no live project.
+   * `onlyNew` leaves those already listed as they are. With `ownerUserId`, only while that person owns the project.
    */
   upsertMembers(
     id: string,
     members: ProjectMemberInput[],
     addedBy: string,
+    opts?: { onlyNew?: boolean; ownerUserId?: string; tx?: Tx },
   ): Promise<ProjectDto | null>;
   removeMember(
     id: string,
     principalId: string,
     principalType: ProjectPrincipalType,
   ): Promise<ProjectDto | null>;
+  /** Live projects of this organisation, or those of them in `onlyIds`, that have a linked collection, by id. */
+  listWithLinkedKb(orgId: string, onlyIds?: string[]): Promise<ProjectDto[]>;
   /** Live projects of this organisation that list the person as a member and have a linked collection. */
   listWithLinkedKbForMember(
     orgId: string,
@@ -146,6 +153,7 @@ export interface ProjectRepository {
     orgId: string,
     userId: string,
     onRemoved?: (projectId: string) => void,
+    tx?: Tx,
   ): Promise<string[]>;
   /**
    * Moves the access version of the projects, which cached access decisions are keyed on. Only an access policy that keeps
@@ -157,6 +165,7 @@ export interface ProjectRepository {
   /**
    * Makes `toUserId` the owner of every live project `fromUserId` owns (dropping their own member row), or of those of
    * them in `onlyIds`; returns the ids. No write starts once `signal` has aborted (it rejects with its reason then).
+   * In `tx` when given. `onMemberDropped` gets each member row of the new owner that the move itself removed.
    */
   transferOwner(
     orgId: string,
@@ -164,6 +173,8 @@ export interface ProjectRepository {
     toUserId: string,
     onlyIds?: string[],
     signal?: AbortSignal,
+    tx?: Tx,
+    onMemberDropped?: (projectId: string, role: ProjectMemberRole) => void,
   ): Promise<string[]>;
   /**
    * Ids of live projects the person owns, belongs to (directly or through one of
@@ -182,11 +193,31 @@ export interface ProjectRepository {
   touchActivity(id: string): Promise<void>;
   /**
    * Links a collection only while the project still holds `previousKbId`
-   * (null for none); null when another caller linked one first.
+   * (null for none) and, with `sharedAs`, is live and shared as in that read;
+   * null when another caller linked one first or the sharing changed.
    */
   claimLinkedKb(
     id: string,
     previousKbId: string | null,
     kbId: string,
+    sharedAs?: ProjectDto,
   ): Promise<ProjectDto | null>;
+  /**
+   * Whether the project's file collection may give more than the project does (`project-access-mark.ts`): null when it was
+   * never checked, '' when it was and nothing was given since. Undefined when there is no live project. Kept apart from
+   * `ProjectDto`, so no answer carries it.
+   */
+  accessMark(id: string): Promise<string | null | undefined>;
+  /** Stores another mark while the live project still holds `from`; false otherwise. Changes nothing else of the project. */
+  moveAccessMark(id: string, from: string | null, to: string): Promise<boolean>;
+  /**
+   * Live projects with a collection to check, in id order after `afterId`: those never checked, or those with a mark, but
+   * for `wait:<time in ms>:…` with a time to come.
+   */
+  listAccessToCheck(
+    orgId: string,
+    neverChecked: boolean,
+    limit: number,
+    afterId?: string,
+  ): Promise<Array<{ projectId: string; mark: string | null }>>;
 }
