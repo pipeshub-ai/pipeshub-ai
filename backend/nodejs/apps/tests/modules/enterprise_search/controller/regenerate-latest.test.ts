@@ -11,6 +11,7 @@ import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { inRequestOrg } from '../../../helpers/request-org-context'
+import { FOREIGN_TURN_STUB } from '../../../../src/modules/agent-harness/domain/session-audience'
 
 /** The answer a regenerate targets is the newest answer, then its question, however many rows came after them. */
 
@@ -176,7 +177,9 @@ describe('regenerate the latest answer', () => {
             const sent = w.ai.streamCalls[0]?.body as { query: string; filters: Record<string, unknown>; previousConversations: Array<{ content: string }> }
             expect(sent.query).to.equal(edit ?? 'And for contractors?')
             expect(sent.filters.kb).to.deep.equal(['kb-open'])
-            expect(sent.previousConversations.map((turn) => turn.content)).to.include('What was first?')
+            // Everything before it was said while the chat was the earlier owner's: another person's turns, so placeholders only.
+            expect(sent.previousConversations.map((turn) => turn.content)).to.deep.equal([FOREIGN_TURN_STUB, FOREIGN_TURN_STUB])
+            expect(JSON.stringify(sent.previousConversations)).to.not.contain('What was first?').and.not.contain('Their answer.')
             // The access check itself asks about the closed source by its id; nothing else is sent it.
             const isAccessCheck = (url: string) => url.endsWith('/api/v1/chat/records/access')
             for (const call of w.ai.calls) {

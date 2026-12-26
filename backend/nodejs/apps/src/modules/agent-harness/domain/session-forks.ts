@@ -6,7 +6,11 @@
  * every other one (SS2's rule), so the fork never shows more than its owner
  * could already read. Pure, with opaque ids.
  */
-import { sourcesGivenToOthers, type SourcesGiven } from './sources-given';
+import {
+  allBehind,
+  sourcesGivenToOthers,
+  type SourcesGiven,
+} from './sources-given';
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
@@ -15,7 +19,7 @@ import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
 import { allItRead, filesBehindEarlier } from './sources-read';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
-import { PART_AUTHOR_FIELD } from './memory-parts';
+import { PART_AUTHOR_FIELD, saysNobody } from './memory-parts';
 
 /** The messages a turn keeps: its question and its final answer. */
 export type ForkMessageType = 'user_query' | 'bot_response';
@@ -202,15 +206,17 @@ const earlierOfAnswer = (index: string): string => `${EARLIER}${index}`;
 export const answerOfChecked = (id: string): string =>
   id.startsWith(EARLIER) ? id.slice(EARLIER.length) : id;
 
-/** Every record an answer's earlier replies may repeat; undefined when that is not known in full. */
-function behindEarlier(message: ForkSourceMessage): string[] | undefined {
-  const read = allItRead(message.fields.sourcesRead);
+/** `known` with the files the answer's earlier replies came after; undefined when either is not known in full. */
+function withEarlierFiles(
+  message: ForkSourceMessage,
+  known: string[] | undefined,
+): string[] | undefined {
   const files = filesBehindEarlier(
     (message.earlier ?? []).filter((part) => part.type === 'user_input'),
   );
-  return read === undefined || files === undefined
+  return known === undefined || files === undefined
     ? undefined
-    : [...new Set([...read, ...files])];
+    : [...new Set([...known, ...files])];
 }
 
 /**
@@ -222,7 +228,9 @@ function withFilesBehind(
   message: ForkSourceMessage,
   withEarlier: boolean,
 ): ForkedMessageFields {
-  const recordIds = withEarlier ? behindEarlier(message) : undefined;
+  const recordIds = withEarlier
+    ? withEarlierFiles(message, allItRead(message.fields.sourcesRead))
+    : undefined;
   return recordIds === undefined || message.earlier === undefined
     ? fields
     : {
@@ -232,9 +240,9 @@ function withFilesBehind(
 }
 
 /**
- * Other participants' answers whose run replied before its last reply, each with what that run read, and the files of
- * the messages it replied to, as a label to check. An answer whose list does not name all of it has none, and is copied
- * with its last reply.
+ * Other participants' answers whose run replied before its last reply, each with what that run read and was given, and
+ * the files of the messages it replied to, as a label to check. An answer whose lists do not name all of it has none, and
+ * is copied with its last reply.
  */
 export function foreignEarlier(
   messages: readonly ForkSourceMessage[],
@@ -246,7 +254,7 @@ export function foreignEarlier(
       message.messageType === 'bot_response' &&
       (message.senderId ?? ownerId) !== forkerId &&
       message.earlier !== undefined
-        ? behindEarlier(message)
+        ? withEarlierFiles(message, allBehind(message.fields))
         : undefined;
     return ids === undefined
       ? []
@@ -268,8 +276,9 @@ export function foreignEarlier(
 /**
  * A copied turn keeps who said it for the parts registry only (`metadata.partAuthorId`): the copy is the same part as
  * the original, the fork owner's memory never takes another member's as theirs, and erasing that member reaches it. An
- * older copy that names nobody stays so: whose words it holds is not known. The fields a reader is judged by (`senderId`,
- * `authorUserId`, `requestedBy`) stay unset, so the forker still reads the copy as a turn of their own conversation.
+ * older copy that names nobody is noted as nobody's (null): whose words it holds is not known. The fields a reader is
+ * judged by (`senderId`, `authorUserId`, `requestedBy`) stay unset, so the forker still reads the copy as a turn of their
+ * own conversation.
  */
 const recordedAuthor = (fields: ForkedMessageFields): string | undefined => {
   const value = fields.metadata?.[PART_AUTHOR_FIELD];
@@ -281,13 +290,11 @@ function withPartAuthor(
   authorId: string | undefined,
 ): ForkedMessageFields {
   // An author already recorded (a hand-over) stays: the conversation's owner then is not who said it.
-  const saidBy = recordedAuthor(fields) ?? authorId;
-  return saidBy === undefined
-    ? fields
-    : {
-        ...fields,
-        metadata: { ...fields.metadata, [PART_AUTHOR_FIELD]: saidBy },
-      };
+  const saidBy = recordedAuthor(fields) ?? authorId ?? null;
+  return {
+    ...fields,
+    metadata: { ...fields.metadata, [PART_AUTHOR_FIELD]: saidBy },
+  };
 }
 
 /**
@@ -299,7 +306,7 @@ const saidByOf = (
   ownerId: string,
 ): string | undefined =>
   message.copied === true
-    ? message.messageType === 'user_query'
+    ? message.messageType === 'user_query' || saysNobody(message.fields)
       ? undefined
       : (message.senderId ?? undefined)
     : (message.senderId ?? ownerId);

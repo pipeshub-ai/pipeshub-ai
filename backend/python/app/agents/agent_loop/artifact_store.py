@@ -26,8 +26,10 @@ from app.agents.agent_loop.artifact_provenance import (
     note_artifact_inputs,
     record_output_provenance,
     request_provenance,
+    state_of,
 )
 from app.models.entities import ArtifactType, ArtifactVisibility
+from app.modules.agents.context.told_files import told_files_in
 from app.utils.citations import rewrite_request_refs
 
 if TYPE_CHECKING:
@@ -136,7 +138,8 @@ class RegistryBackedStore:
             return result
         try:
             # An id only: a name is not looked up here.
-            metadata = await self._registry.resolve(actor=self._actor, ref=artifact_id)
+            told = told_files_in(state_of(self._holder)) if self._holder is not None else None
+            metadata = await self._registry.resolve(actor=self._actor, ref=artifact_id, told=told)
             raw = await self._registry.get_content(
                 actor=self._actor, artifact_id=artifact_id, version=metadata.version,
             )

@@ -21,6 +21,8 @@ export interface MemoryFilter {
   runId?: string;
   /** Only memories no accepted correction replaced (`supersededBy` null), so replaced ones never use up `limit`. */
   current?: true;
+  /** Only memories learned from no source (`learnedFromNothing`), so ones a run is never given unasked never use up `limit`. */
+  fromNothing?: true;
   /**
    * `session` memories only of this conversation; null keeps none of them, while omitting it keeps every
    * conversation's. Pass null, never undefined, for a run with no conversation. Other scopes are unaffected.

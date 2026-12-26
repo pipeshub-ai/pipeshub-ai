@@ -31,7 +31,7 @@ from app.services.vector_db.strategy import (
     RecordContext,
 )
 from tests.support.config_double import bridge_cas
-from tests.support.log_capture import failure_line
+from tests.support.log_capture import assert_text_free, failure_line
 
 
 def _make_config_service(*, down: bool = False):
@@ -1424,6 +1424,35 @@ class TestAKeptEntryRebuildFailureAndRetry:
         failure_line(
             caplog.records, "vector.manifest.entry_rebuild_failed", "unavailable", logging.WARNING, "SENTINEL-7", "10.0.0.9"
         )
+        assert_text_free(caplog.records, "SENTINEL-7", "10.0.0.9")  # nor in any other line of the same listing
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("cause", "error_class", "level"),
+        [
+            ("our-bug", "internal", logging.ERROR),
+            ("grpc-unavailable", "unavailable", logging.WARNING),
+        ],
+        ids=["our-bug", "qdrant-grpc-unavailable"],
+    )
+    async def test_a_failed_rebuild_logs_at_its_failure_class_level(self, caplog, cause, error_class, level) -> None:
+        if cause == "our-bug":
+            cause = TypeError("a bug of ours at 10.0.0.9 SENTINEL-8")
+        else:
+            grpc = pytest.importorskip("grpc")
+            cause = grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, details="connect to 10.0.0.9:6334 SENTINEL-8")
+        config = _make_config_service()
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", {"name": "records", "embedding_model": self.MODEL})
+        vdb = _make_vdb(exists=True, dimension=1024)
+        vdb.get_collection_info.side_effect = cause
+        registry = _make_registry(vector_db_service=vdb, config_service=config)
+        registry._logger = logging.getLogger("test.registry.kept_rebuild_level")
+
+        with caplog.at_level(logging.DEBUG, logger="test.registry.kept_rebuild_level"):
+            await registry.list_managed_collections(fresh=True)
+
+        failure_line(caplog.records, "vector.manifest.entry_rebuild_failed", error_class, level, "SENTINEL-8", "10.0.0.9")
+        assert_text_free(caplog.records, "SENTINEL-8", "10.0.0.9")
 
     @pytest.mark.asyncio
     async def test_after_a_rebuild_a_new_damaged_value_is_rebuilt_without_waiting(self) -> None:

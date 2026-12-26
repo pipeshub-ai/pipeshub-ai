@@ -14,8 +14,9 @@ export class HttpError extends BaseError {
 
 /**
  * A 4xx that normal operation produces, such as the loser of a claim race. The
- * domain has already logged the decision with its reason, so the error
- * middleware records it at info instead of as an error with a stack.
+ * domain has already logged the decision with its reason, or there is none to
+ * log (a route this build does not offer), so the error middleware records it
+ * at info instead of as an error with a stack.
  */
 export class ExpectedRefusalError extends HttpError {}
 

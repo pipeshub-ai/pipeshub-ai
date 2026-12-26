@@ -2038,7 +2038,7 @@
     "mentionYourApps": "Ihre Apps",
     "mentionCollections": "Sammlungen",
     "sourceUnavailable": "Eine Quelle, die du nicht öffnen kannst",
-    "notSentChatChanged": "Deine Frage wurde nicht gesendet, weil sich der Chat inzwischen geändert hat. Stell sie noch einmal in dem Chat, zu dem sie gehört.",
+    "notSentChatChanged": "Deine Frage wurde nicht gesendet, weil sich der Chat inzwischen geändert hat oder eine andere Antwort begonnen hat. Stell sie noch einmal in dem Chat, zu dem sie gehört.",
     "nothingOpen": {
       "picked": "Du kannst keine der Quellen öffnen, auf die dieser Chat beschränkt ist. Wähle andere Quellen aus oder entferne diese, um in allem zu fragen, was du öffnen kannst.",
       "question": "Du kannst keine der Quellen öffnen, in denen diese Frage gestellt wurde. Wähle andere Quellen aus und frag dann noch einmal."
@@ -2628,6 +2628,8 @@
         "alreadyMembersSkipped_other": "{{count}} Adressen gehören bereits Mitgliedern, daher wurden keine Einladungen gesendet.",
         "noSeatsTitle": "Nicht alle wurden eingeladen",
         "noSeatsDescription": "Für die noch aufgeführten Adressen war kein Platz frei. Senden Sie erneut, sobald Benutzer entfernt oder Plätze hinzugefügt wurden.",
+        "noSeatsForDescription": "Für diese Adressen war kein Platz frei: {{emails}}. Senden Sie erneut, sobald Benutzer entfernt oder Plätze hinzugefügt wurden.",
+        "notRestoredDescription": "Diese Personen konnten gerade nicht wiederhergestellt werden: {{emails}}. Senden Sie in Kürze erneut.",
         "alreadyMembersTitle": "Bereits Mitglieder – keine Einladungen gesendet",
         "alreadyMembersDescription_one": "Diese Adresse gehört bereits einem aktiven Mitglied.",
         "alreadyMembersDescription_other": "Jede Adresse gehört bereits einem aktiven Mitglied.",

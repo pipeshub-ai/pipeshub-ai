@@ -65,6 +65,7 @@ class Crawl4AIServerFetcher:
         if data.get("success") is False or not result.get("success"):
             # Not the server's own reason: it can quote the URL, query string and all.
             raise UpstreamError(f"{NAME} could not read {redact_url(url)}", source=self.id)
+        # `url` is the address asked for; only `redirected_url` says where the page was read.
         final = str(result.get("redirected_url") or result.get("url") or url)
         await ensure_final_allowed(url, final, allow_hop)
         # `status_code` is the first hop's (a 302 for a redirect); the page read is the last one.

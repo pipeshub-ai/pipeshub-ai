@@ -145,7 +145,8 @@ jobs:
           NEO4J_BIG_IT_URI: bolt://localhost:17904
           NEO4J_IT_PASSWORD: ensure-it-pass
         run: |
-          pytest tests/integration/graph_db/test_connector_enumeration_memory.py -m "integration and perf" \
+          # -rP prints the figures each passed test measured, so a run can be read against its budgets.
+          pytest tests/integration/graph_db/test_connector_enumeration_memory.py -m "integration and perf" -rP \
             --timeout=1500 --junitxml="$RUNNER_TEMP/enumeration-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/enumeration-junit.xml" --min-tests 8
 

@@ -43,6 +43,7 @@ import {
   othersReferencesFor,
   referenceIdsOf,
   sourceIdsOf,
+  turnLabelMayLack,
   withoutOthersSteps,
 } from './viewer-redaction';
 import type { SourcesForCopier } from '../../agent-harness/ports/session-forks';
@@ -52,6 +53,7 @@ import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import {
   PART_AUTHOR_FIELD,
   PART_MESSAGE_TYPES,
+  saysNobody,
 } from '../../agent-harness/domain/memory-parts';
 import {
   harnessVersionOf,
@@ -397,21 +399,21 @@ function withOwnAuthor(
 
 /**
  * The copy of a turn keeps who said it, for the memory parts registry only (`metadata.partAuthorId`): the fields a
- * reader is judged by name the copier or nobody. An author already recorded (a hand-over, a copy of a copy) stays.
+ * reader is judged by name the copier or nobody. An author already recorded (a hand-over, a copy of a copy) stays. Null:
+ * who said it is not known, so the copy is nobody's.
  */
 function withPartAuthor(
   message: IMessage,
   saidBy: string | undefined,
 ): IMessage {
   if (
-    saidBy === undefined ||
     message.metadata?.partAuthorId != null ||
     !PART_MESSAGE_TYPES.includes(message.messageType)
   )
     return message;
   return {
     ...message,
-    metadata: { ...message.metadata, [PART_AUTHOR_FIELD]: saidBy },
+    metadata: { ...message.metadata, [PART_AUTHOR_FIELD]: saidBy ?? null },
   };
 }
 
@@ -426,7 +428,8 @@ export const saidByOf = (
   ownerId: string | undefined,
 ): string | undefined => {
   const copied = (row as { copied?: unknown }).copied === true;
-  if (copied && row.messageType === 'user_query') return undefined;
+  if (copied && (row.messageType === 'user_query' || saysNobody(row)))
+    return undefined;
   return rowAuthorOf(
     row,
     idOfValue(row.senderId) ?? (copied ? undefined : ownerId),
@@ -1192,8 +1195,8 @@ const copyOf = (
   row: MessageRow,
   authorId: string | undefined,
   saidBy: string | undefined,
-): NewMessage =>
-  withPartAuthor(
+): NewMessage => {
+  const copy = withPartAuthor(
     withOwnAuthor(
       withExpiredApprovals(
         stripMessageForCopy(row.dto as unknown as Record<string, unknown>),
@@ -1202,7 +1205,13 @@ const copyOf = (
       row.dto,
     ),
     saidBy,
-  ) as unknown as NewMessage;
+  );
+  // A row that does not say whose it is reads as the chat owner's unless it is marked as a copy (`registrationOf`).
+  return (PART_MESSAGE_TYPES.includes(copy.messageType) &&
+  copy.metadata?.partAuthorId == null
+    ? { ...copy, copied: true }
+    : copy) as unknown as NewMessage;
+};
 
 /** Whose a row of the caller's chat is, as its Compare branch copies it and a question is asked again. */
 export const compareAskerOf = (
@@ -1211,6 +1220,18 @@ export const compareAskerOf = (
 ): string | undefined =>
   // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
   rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId);
+
+/** `row` without its run's label where the steps of the row it stands for used what that does not name: the copy may have lost them. */
+const withoutShortLabel = (
+  row: MessageRow,
+  stored: object | undefined,
+): MessageRow => {
+  if (stored !== undefined && !turnLabelMayLack(stored)) return row;
+  const { label: _label, ...dto } = row.dto as typeof row.dto & {
+    label?: unknown;
+  };
+  return { ...row, dto: dto as typeof row.dto };
+};
 
 /**
  * A row of the caller's chat as its Compare branch copies it. The chat is theirs and shared with nobody now, but
@@ -1378,7 +1399,9 @@ export async function createCompareBranch(
     }
     const copied = (
       await compareRowsFor(source, thread, ownerId, { userId, orgId }, identity)
-    ).map(compareCopyOf(ownerId, userId));
+    )
+      .map((row, i) => withoutShortLabel(row, thread[i]?.dto))
+      .map(compareCopyOf(ownerId, userId));
     for (let at = 0; at < copied.length; at += FORK_COPY_BATCH_SIZE) {
       const batch = copied.slice(at, at + FORK_COPY_BATCH_SIZE);
       await repo.appendMessages(conversation._id, orgId, batch, unit);

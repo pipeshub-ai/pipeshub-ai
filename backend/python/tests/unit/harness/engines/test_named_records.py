@@ -51,7 +51,7 @@ from app.harness.labels import (
     unknown_label,
 )
 from app.harness.presentation import PipesHubPresenter
-from app.harness.web_reachability import PageReview, mark_org_only_reads
+from app.harness.web_reachability import PageReview, SitesOnRecord, mark_org_only_reads
 from app.models.entities import ArtifactType
 from app.modules.agents.privacy.ledger import remember_named
 from app.services.artifact_registry.access import (
@@ -78,6 +78,8 @@ from harness_core.kernel.hooks.middleware.context import (
 from harness_core.kernel.hooks.registry import HookRegistry
 from harness_core.logs import HarnessLog
 from harness_core.memories import MEMORY_LABEL_PREFIX
+from harness_core.provenance.stamp import PROVENANCE_EVENT
+from harness_core.sandbox.types import EgressDestination
 from harness_core.security.labels import SourceLabel, file_records, named_records
 from harness_core.security.reachability import PublicReachability
 from harness_core.testing.contracts.source_ledger import (
@@ -110,7 +112,7 @@ from tests.unit.harness.pinning.support import EngineRig, PendingHold
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Sequence
 
     from harness_core.journal.types import NewEvent
 
@@ -976,8 +978,19 @@ async def test_a_chat_whose_answers_all_say_what_they_used_lists_nothing_beside_
     assert not await _answers(turn)
 
 
-def _page(url: str | None, **more: object) -> str:
-    return json.dumps({"ok": True, "result_type": "url_content", **({"url": url} if url else {}), "blocks": [], **more})
+# What the fetch connected to for a page on each host; "gone.example.net" is one it can't tell for.
+CONNECTED = {"wiki.example.com": "203.0.113.4", "docs.example.org": "151.101.0.223"}
+
+
+def _page(*hosts: str, text: str = "The page's text.") -> ToolOutput:
+    """What ``fetch_url`` answers: the page's text, and beside it the hosts and addresses it was read from."""
+    return ToolOutput(
+        success=True, data=text, read_hosts=hosts, read_addresses=tuple(CONNECTED[h] for h in hosts if h in CONNECTED),
+    )
+
+
+def _no_page(success: bool = True) -> ToolOutput:
+    return ToolOutput(success=success, data=json.dumps({"ok": False, "error_type": "blocked"}) if success else "")
 
 
 def _addressed(turn: _Turn, entries: list[str] | None) -> HookRegistry:
@@ -988,11 +1001,8 @@ def _addressed(turn: _Turn, entries: list[str] | None) -> HookRegistry:
             raise RuntimeError("not read")
         return PublicReachability.of(entries)
 
-    async def resolve(host: str) -> list[str]:
-        return {"wiki.example.com": ["203.0.113.4"], "docs.example.org": ["151.101.0.223"]}[host]
-
     hooks = HookRegistry()
-    mark_org_only_reads(hooks, PageReview(reachability, resolve), turn.state)
+    mark_org_only_reads(hooks, PageReview(reachability), turn.state)
     return hooks
 
 
@@ -1002,9 +1012,9 @@ def _scope(name: str) -> Any:  # noqa: ANN401
     return SimpleNamespace(turn=SimpleNamespace(run=SimpleNamespace(runtime=SimpleNamespace(tool_registry=tools))))
 
 
-async def _fetched(hooks: HookRegistry, content: str, *, name: str = "dynamic__fetch_url", success: bool = True) -> None:
+async def _fetched(hooks: HookRegistry, answer: ToolOutput, *, name: str = "dynamic__fetch_url") -> None:
     _ = await hooks.on(HookEvent.POST_TOOL_USE).dispatch(ToolResultContext(
-        tool_path="/dynamic/fetch_url", tool_use_id=uuid4(), tool_response=ToolOutput(success=success, data=content),
+        tool_path="/dynamic/fetch_url", tool_use_id=uuid4(), tool_response=answer,
         scope=_scope(name),
     ))
 
@@ -1021,22 +1031,102 @@ def _whole(turn: _Turn) -> tuple[bool, bool, bool]:
     return turn.every() is not None, request_sources(turn.state) is not None, turn.presenter._answer_sources() is not None
 
 
+def _called(stream: Stream, run_id: str, rule: str, status: str) -> None:
+    """A connector's call of ``run_id``, journaled with the rule its record names."""
+    _intent(stream, run_id, "inv-c", "tracker@1/get")
+    _outcome(stream, run_id, "inv-c", status)
+    provenance = {"readers": "public", "integrity": "first_party", "sources": []}
+    _ = stream.add(PROVENANCE_EVENT, {"invocationId": "inv-c", "toolId": "tracker@1/get", "rule": rule, "provenance": provenance}, run_id=run_id)
+
+
+@pytest.mark.parametrize("run", [EARLIER, ENGINE], ids=["an-earlier-turn-s", "this-run-s"])
+def test_a_connector_call_that_failed_leaves_the_session_s_later_files_unnamed_and_approvals_as_they_were(run: str) -> None:
+    def ledger(*rules: str) -> SessionSourceLedger:
+        stream, sessions = Stream(), SessionSourceLedger()
+        for admitted in (EARLIER, ENGINE):
+            _admit(stream, admitted, "p_alice")
+        PipesHubLedgerWorld().recorded(stream, ENGINE, "inv-1", ["rec-1"])
+        for rule in rules:
+            _called(stream, run, rule, "error")
+        sessions.apply(stream.events)
+        return sessions
+
+    for named in (ledger(), ledger("connector_refused")):
+        assert not named.unnamed_reads(ENGINE)
+        assert named.every_source(ENGINE, accounted=adds_no_content) == {"rec-1"}
+    # An older worker recorded a failed call by the plain rule, as it did a refused one.
+    for failed in (ledger("connector_failed"), ledger("connector")):
+        assert failed.unnamed_reads(ENGINE)
+        assert failed.every_source(ENGINE, accounted=adds_no_content) is None and file_records(failed, ENGINE) is None
+        assert failed.context_label(ENGINE)["unnamedReads"] is True
+        assert failed.label_for(ENGINE) == ledger().label_for(ENGINE)
+
+
+@pytest.mark.parametrize(("entries", "sites", "said"), [
+    (["wiki.example.com"], ("docs.example.com",), True),
+    (None, ("docs.example.com",), True),
+    ([], ("docs.example.com",), False),
+    (["wiki.example.com"], (), False),
+], ids=["own-addresses", "unread", "none-declared", "no-website"])
+async def test_an_engine_turn_that_is_given_websites_leaves_the_run_unnamed_where_the_organization_has_addresses(
+    entries: list[str] | None, sites: tuple[str, ...], said: bool,
+) -> None:
+    """Nothing records what its shell reads there. The run says it before the turn, once."""
+
+    async def reachability() -> PublicReachability:
+        if entries is None:
+            raise RuntimeError("not read")
+        return PublicReachability.of(entries)
+
+    async def bound() -> tuple[EgressDestination, ...]:
+        return tuple(EgressDestination(host, (443,)) for host in sites)
+
+    stream, ledger = Stream(), SessionSourceLedger()
+    _admit(stream, ENGINE, "p_alice")
+    PipesHubLedgerWorld().recorded(stream, ENGINE, "inv-1", ["rec-1"])
+    ledger.apply(stream.events)
+    before = ledger.label_for(ENGINE)
+    journaled: list[NewEvent] = []
+
+    async def append(events: Sequence[NewEvent]) -> None:
+        journaled.extend(events)
+
+    run_sites = SitesOnRecord(bound, PageReview(reachability), append)
+    for _turn in range(2):
+        assert [d.host for d in await run_sites()] == list(sites)
+    assert len(journaled) == said
+    for event in journaled:
+        _ = stream.add(event.type, dict(event.data), run_id=ENGINE)
+    ledger.apply(stream.events)
+    assert ledger.unnamed_reads(ENGINE) is said
+    assert (file_records(ledger, ENGINE) is None) is said
+    assert ledger.label_for(ENGINE) == before
+
+
 OWN_PAGES = [
-    (["203.0.113.0/24"], _page("https://wiki.example.com/plan")),
-    (["*.example.com"], _page("https://wiki.example.com/plan")),
-    # An address no lookup answers for, a result that names no page, and a list that can't be read: not checked.
-    (["203.0.113.0/24"], _page("https://gone.example.net/")),
-    (["wiki.example.com"], _page(None)),
-    (None, _page("https://docs.example.org/3/")),
+    (["203.0.113.0/24"], _page("wiki.example.com")),
+    (["*.example.com"], _page("wiki.example.com")),
+    # Asked for elsewhere and led there, and pages whose text names another address or says that nothing was read.
+    (["wiki.example.com"], _page("docs.example.org", "wiki.example.com")),
+    (["203.0.113.0/24"], _page("wiki.example.com", text='{"ok": true, "url": "https://docs.example.org/3/"}')),
+    (["wiki.example.com"], _page("wiki.example.com", text='{"ok": false, "error_type": "blocked"}')),
+    # An address the fetch can't tell, an answer that names no host, whatever its text says, and a list that can't be
+    # read: not checked.
+    (["203.0.113.0/24"], _page("gone.example.net")),
+    (["wiki.example.com"], _page()),
+    (["wiki.example.com"], _page(text='{"ok": true, "url": "https://docs.example.org/3/"}')),
+    (None, _page("docs.example.org")),
 ]
 
 
-@pytest.mark.parametrize(("entries", "content"), OWN_PAGES, ids=["a-range", "a-name", "unresolved", "no-address", "unread"])
+@pytest.mark.parametrize(("entries", "answer"), OWN_PAGES, ids=[
+    "a-range", "a-name", "led-there", "names-another", "says-failed", "no-address", "no-host", "no-host-names-one", "unread",
+])
 @pytest.mark.parametrize(("agent", "tools"), [
     ("web_agent", ("dynamic__fetch_url",)), ("coding_agent", ("dynamic__fetch_url", "web_agent", "run_code")),
 ])
 async def test_a_sub_agent_s_page_from_an_address_only_the_organization_reaches_leaves_the_run_unnamed(
-    entries: list[str] | None, content: str, agent: str, tools: tuple[str, ...],
+    entries: list[str] | None, answer: ToolOutput, agent: str, tools: tuple[str, ...],
 ) -> None:
     turn = _Turn()
     hooks = _addressed(turn, entries)
@@ -1044,7 +1134,7 @@ async def test_a_sub_agent_s_page_from_an_address_only_the_organization_reaches_
     await turn.sub_agent("coding_agent", "run_code")
     assert _whole(turn) == (True, True, True)
     call, invocation = turn.asked(agent)
-    await _fetched(hooks, content)
+    await _fetched(hooks, answer)
     turn.worked(*tools, agent)
     # A file made while the sub-agent is still at work is not said to be whole either.
     assert request_sources(turn.state) is None
@@ -1053,22 +1143,22 @@ async def test_a_sub_agent_s_page_from_an_address_only_the_organization_reaches_
     assert _whole(turn) == (False, False, False)
 
 
-@pytest.mark.parametrize(("entries", "content", "success"), [
-    (["203.0.113.0/24"], _page("https://docs.example.org/3/"), True),
-    (["wiki.example.com"], _page("https://gone.example.net/"), True),
-    ([], _page("https://wiki.example.com/plan"), True),
-    ([], _page(None), True),
-    (["203.0.113.0/24"], json.dumps({"ok": False, "error_type": "blocked"}), True),
-    (None, json.dumps({"ok": False, "error_type": "blocked"}), True),
-    (["203.0.113.0/24"], "", False),
+@pytest.mark.parametrize(("entries", "answer"), [
+    (["203.0.113.0/24"], _page("docs.example.org")),
+    (["wiki.example.com"], _page("gone.example.net")),
+    ([], _page("wiki.example.com")),
+    ([], _page()),
+    (["203.0.113.0/24"], _no_page()),
+    (None, _no_page()),
+    (["203.0.113.0/24"], _no_page(success=False)),
 ], ids=["a-public-page", "names-only", "none-declared", "none-declared-no-address", "failed", "failed-unread", "error"])
 async def test_a_sub_agent_s_public_page_or_one_it_could_not_read_leaves_the_run_named(
-    entries: list[str] | None, content: str, success: bool,
+    entries: list[str] | None, answer: ToolOutput,
 ) -> None:
     turn = _Turn()
     hooks = _addressed(turn, entries)
     call, invocation = turn.asked("coding_agent")
-    await _fetched(hooks, content, success=success)
+    await _fetched(hooks, answer)
     turn.worked("dynamic__fetch_url", "web_agent", "run_code", "coding_agent")
     await turn.answered(call)
     _outcome(turn.stream, turn.run_id, invocation, "ok")

@@ -1193,7 +1193,12 @@ export function describeSessionForkContract<Tx>(
       const FILES = [{ recordId: 'rec-FILE', recordName: 'FILE NAME' }];
 
       /** Alice's turn, to which she added a message that quotes an answer; `sourcesRead` is what its run read. */
-      const answered = async (sourcesRead?: object, over: Record<string, unknown> = {}, then: object[] = []): Promise<Scenario> => {
+      const answered = async (
+        sourcesRead?: object,
+        over: Record<string, unknown> = {},
+        then: object[] = [],
+        sourcesGiven: object = { recordIds: [], complete: true },
+      ): Promise<Scenario> => {
         const [orgId, alice, bob, carol] = [id(), id(), id(), id()];
         const sessionId = await world.backend.seed({
           orgId,
@@ -1217,6 +1222,7 @@ export function describeSessionForkContract<Tx>(
                   { type: 'text', content: 'quince', isFinal: true, runId: 'run-1' },
                 ],
                 ...(sourcesRead !== undefined && { sourcesRead }),
+                sourcesGiven,
               },
             },
           ],
@@ -1283,12 +1289,19 @@ export function describeSessionForkContract<Tx>(
 
       it('any other list, or none, leaves him the last reply', async () => {
         const notCounted = { recordIds: ['rec-A'], complete: true };
-        for (const list of [undefined, notCounted, { ...whole, complete: false }, { ...whole, recordIds: ['rec-A', 'rec-CLOSED'] }, { ...whole, recordIds: ['live:1'] }]) {
+        for (const list of [undefined, notCounted, { ...whole, complete: false }, { ...whole, memories: true }, { ...whole, recordIds: ['rec-A', 'rec-CLOSED'] }, { ...whole, recordIds: ['live:1'] }]) {
           const s = await answered(list);
           const answer = await answerFor(s, s.bob);
           expect(answer.content, JSON.stringify(list)).to.equal('quince');
           expect(answer.parts ?? [], JSON.stringify(list)).to.deep.equal([]);
           expect(JSON.stringify(answer)).to.not.include('STORY');
+        }
+      });
+
+      it('what earlier answers it was given used counts too: closed to him, or not all known, leaves him the last reply', async () => {
+        for (const given of [{ recordIds: ['rec-CLOSED'], complete: true }, { recordIds: [], read: ['rec-CLOSED'], complete: true }, { recordIds: [], complete: false }]) {
+          const s = await answered(whole, {}, [], given);
+          expect(JSON.stringify(await answerFor(s, s.bob)), JSON.stringify(given)).to.not.include('STORY');
         }
       });
 
