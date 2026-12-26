@@ -126,7 +126,7 @@ from app.modules.indexing.record_diagnostics import WriteKind, aql_parts
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.named_entities.graph_ops import NamedEntityGraphMixin
 from app.modules.pipeline import parser_identity
-from app.modules.retrieval.record_types import family_type_sets
+from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
     APP_SCHEMA_GENERATION,
@@ -27686,7 +27686,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         prelude = ""
         if "containers" in pushed:
             groups = CollectionNames.RECORD_GROUPS.value
-            hierarchy = '["PARENT_CHILD", "ATTACHMENT"]'
+            hierarchy = "@containment"
+            bind_vars["containment"] = containment_param()
             expanded = []
             for i, clause in enumerate(pushed["containers"]):
                 bind_vars[f"containers_{i}"] = list(clause)
@@ -27925,7 +27926,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
     # attachments) from the roots and those, each record visited once a start,
     # never entering a record of a type outside @record_types; then every record
     # that contains each walked record, so a record reached from several parents
-    # keeps each edge. Shallowest first, so a
+    # keeps each edge, and a parent over both relations is one edge. Shallowest first, so a
     # walk cut at its cap keeps the records nearest the roots. Bounded by @limit records
     # and @parents_per_node parents a record.
     @classmethod
@@ -27961,7 +27962,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             LET parents = (FOR pv, pe IN 1..1 INBOUND id {CollectionNames.NODE_RELATIONS.value}
                 FILTER pe.relationshipType IN @containment
                     AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", pv)
-                LIMIT @parents_per_node RETURN pv._key)
+                COLLECT parent = pv._key
+                LIMIT @parents_per_node RETURN parent)
             RETURN {{id: key, connectorId, parents,
                      linkedFrom: linked[* FILTER CURRENT.key == key RETURN CURRENT.parent]}}"""
 
@@ -28232,7 +28234,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 entity_vars[f"ent_{i}"], entity_vars[f"ent_{i}_type"] = str(entity["id"]), str(entity["type"])
                 named.append(f"({condition}) ? {{type: @ent_{i}_type, id: @ent_{i}}} : null")
         hydration = self._record_query_hydration(pushdown.get("facts") or {}, entity_vars)
-        parents = (f"\n                LET parentIds = {hierarchy_fragments_for(Dialect.AQL).parent_ids('r', 'families', 'containment', admitted=admitted)}"
+        parents = (f"\n                LET parentIds = {hierarchy_fragments_for(Dialect.AQL).parent_ids('r', 'families', 'containment', 'content_types', admitted=admitted)}"
                    if (pushdown.get("facts") or {}).get("parents") else "")
         rows = await self.execute_query(
             f"""
@@ -28244,7 +28246,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             """,
             bind_vars={
                 **entity_vars,
-                **({"families": family_type_sets(), "containment": containment_param()} if parents else {}),
+                **({"families": family_type_sets(), "content_types": sorted(CONTENT_TYPES),
+                    "containment": containment_param()} if parents else {}),
                 "org_id": org_id,
                 "record_ids": list(dict.fromkeys(record_ids)),
                 "person_edges": list(PERSON_EDGES),

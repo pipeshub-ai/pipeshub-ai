@@ -13,7 +13,9 @@ What "within" means depends on the root:
 - a work record (an epic, a story, a project, an iteration, a release): the
   membership its connector declared for that record type (``membership``), or
   the record-type registry's fallback when it declared none. A root with
-  neither is refused rather than walked to a zero.
+  neither is refused rather than walked to a zero. The walk follows
+  attachments too, and stays off a work record's attached files only because
+  it enters work types alone and files are the only attached records.
 
 ``{"field": "parent", "in": [ids]}`` runs as this condition at depth 1, so the
 two always give the same records. The roots are read through the access check,

@@ -48,6 +48,7 @@ from app.models.entities import (
     CommentRecord,
     DealRecord,
     FileRecord,
+    MailRecord,
     Person,
     ProjectRecord,
     PullRequestRecord,
@@ -1753,6 +1754,8 @@ def _drive_record(g: Graph, name: str, kind: str) -> Record:
     if kind == "ticket":
         return TicketRecord(**base, record_type=RecordType.TICKET, status="OPEN", type="TASK",
                             state_category=state_category_of("OPEN", None))
+    if kind == "mail":
+        return MailRecord(**base, record_type=RecordType.MAIL, subject=f"{name} subject")
     return FileRecord(**base, record_type=RecordType.FILE, is_file=kind == "file")
 
 
@@ -1879,27 +1882,38 @@ PAGE_TREE: dict[str, tuple[str | None, tuple[str, ...], str, bool]] = {
 
 
 async def _seed_page_tree(g: Graph) -> None:
+    await _seed_contained(g, {n: (kind, readable) for n, (_, _, kind, readable) in PAGE_TREE.items()},
+                          [(carrier, n, rel) for n, (carrier, rels, _, _) in PAGE_TREE.items() if carrier
+                           for rel in rels])
+
+
+async def _seed_contained(g: Graph, records: dict[str, tuple[str, bool]],
+                          contains: list[tuple[str, str, str]]) -> None:
+    """The drive, then ``records`` (name -> (kind, readable)) in its group and the (carrier, record, relation)
+    edges ``contains``."""
     await _seed_drive(g)
     graph, group = g.graph, g.gid("inside-drive")
-    await graph.batch_upsert_records([_drive_record(g, n, kind) for n, (_, _, kind, _) in PAGE_TREE.items()])
+    await graph.batch_upsert_records([_drive_record(g, n, kind) for n, (kind, _) in records.items()])
     R, G = C.RECORDS.value, C.RECORD_GROUPS.value
 
     def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
         return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
                 "createdAtTimestamp": 1, **attrs}
 
-    belongs = [(_drive_id(g, n), R, group, G) for n in PAGE_TREE]
+    belongs = [(_drive_id(g, n), R, group, G) for n in records]
     await graph.batch_create_edges(
-        [edge(p, pc, c, cc, relationshipType="PARENT_CHILD") for c, cc, p, pc in belongs]
-        + [edge(_drive_id(g, carrier), R, _drive_id(g, n), R, relationshipType=rel)
-           for n, (carrier, rels, _, _) in PAGE_TREE.items() if carrier for rel in rels],
-        C.NODE_RELATIONS.value,
+        [edge(p, pc, c, cc, relationshipType="PARENT_CHILD") for c, cc, p, pc in belongs], C.NODE_RELATIONS.value,
+    )
+    # This writer keys an edge on its relation too, so a record under both relations keeps two edges; Neo4j's
+    # batch_create_edges would fold them into one by their ends.
+    await graph.batch_upsert_node_relations(
+        [edge(_drive_id(g, carrier), R, _drive_id(g, n), R, relationshipType=rel) for carrier, n, rel in contains],
     )
     await graph.batch_create_edges([edge(c, cc, p, pc) for c, cc, p, pc in belongs], C.BELONGS_TO.value)
     await graph.batch_create_edges([edge(c, cc, p, pc) for c, cc, p, pc in belongs], C.INHERIT_PERMISSIONS.value)
     await graph.batch_create_edges([
         edge(g.nid("ann"), C.USERS.value, _drive_id(g, n), R, type="USER", role="READER")
-        for n, (_, _, _, readable) in PAGE_TREE.items() if readable
+        for n, (_, readable) in records.items() if readable
     ], C.PERMISSION.value)
 
 
@@ -1931,9 +1945,73 @@ async def test_the_walk_reaches_attachments_and_the_engine_drops_what_ann_cannot
         g.org, connector_ids=[_drive_app(g)], pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
     )
     prefix = f"{g.org}-inside-"
-    walked = {(e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk}
+    walked = sorted((e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk)
     # Access aside the walk holds every contained record, the one ann cannot open too: the engine prunes it.
-    assert walked == {("Pa1", "P"), ("Pa2", "P"), ("Ph", "P"), ("Pc", "P"), ("Pca", "Pc")}
+    # Pa1 sits under P over both relations and is one edge.
+    assert walked == sorted([("Pa1", "P"), ("Pa2", "P"), ("Ph", "P"), ("Pc", "P"), ("Pca", "Pc")])
+
+
+async def _walk_rows(g: Graph, root: str) -> list[tuple[str, str]]:
+    """The store's own walk statement from ``root``, one level, as the (child, parent) rows it returns."""
+    from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
+    from app.services.graph_db.common.containment import containment_param
+
+    prefix = f"{g.org}-inside-"
+    params = {"org_id": g.org, "record_types": sorted(CONTENT_RECORD_TYPES), "containment": containment_param(),
+              "links": [], "limit": 100}
+    if isinstance(g.graph, Neo4jProvider):
+        rows = await g.graph.client.execute_query(Neo4jProvider._WALK_LEVEL,
+                                                  parameters={**params, "frontier": [_drive_id(g, root)]})
+        return sorted((r["id"].removeprefix(prefix), r["parent"].removeprefix(prefix)) for r in rows)
+    rows = await g.graph.execute_query(g.graph._walk_query("any"), bind_vars={
+        **params, "roots": [_drive_id(g, root)], "levels": 1, "root_children": True, "parents_per_node": 20})
+    return sorted((r["id"].removeprefix(prefix), p.removeprefix(prefix)) for r in rows for p in r["parents"])
+
+
+async def _relations_between(g: Graph, carrier: str, record: str) -> list[str]:
+    a, b = _drive_id(g, carrier), _drive_id(g, record)
+    if isinstance(g.graph, Neo4jProvider):
+        rows = await g.graph.client.execute_query(
+            "MATCH (:Record {id: $a})-[r:NODE_RELATION]->(:Record {id: $b}) RETURN r.relationshipType AS t",
+            parameters={"a": a, "b": b})
+    else:
+        rows = await g.graph.execute_query(
+            f"FOR e IN {C.NODE_RELATIONS.value} FILTER e._from == @a AND e._to == @b RETURN {{t: e.relationshipType}}",
+            bind_vars={"a": f"{C.RECORDS.value}/{a}", "b": f"{C.RECORDS.value}/{b}"})
+    return sorted(r["t"] for r in rows)
+
+
+async def test_a_record_under_both_relations_is_one_walk_row_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_page_tree(g)
+    assert await _relations_between(g, "P", "Pa1") == ["ATTACHMENT", "PARENT_CHILD"]
+    # Neo4j's level read and ArangoDB's parents read each return Pa1 once, not once per relation.
+    assert await _walk_rows(g, "P") == sorted([("Pa1", "P"), ("Pa2", "P"), ("Ph", "P"), ("Pc", "P")])
+
+
+# Every file under its carrier over both relations, and Qd under Q and under Qc: a diamond.
+DIAMOND = {"Q": "page", "Qc": "page", "Qf1": "file", "Qf2": "file", "Qd": "file"}
+DIAMOND_EDGES = [("Q", "Qc", "PARENT_CHILD"),
+                 *((carrier, f, rel) for carrier, f in (("Q", "Qf1"), ("Q", "Qf2"), ("Q", "Qd"), ("Qc", "Qd"))
+                   for rel in ("PARENT_CHILD", "ATTACHMENT"))]
+
+
+async def test_a_tree_under_both_relations_with_a_diamond_is_not_capped_on_every_backend(seeded: Graph) -> None:
+    from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
+
+    g = seeded
+    await _seed_contained(g, {n: (kind, True) for n, kind in DIAMOND.items()}, DIAMOND_EDGES)
+    assert await _relations_between(g, "Qc", "Qd") == ["ATTACHMENT", "PARENT_CHILD"]
+    # Four records below Q, so a bound of four holds them all, Qd's two parents included.
+    pushed = Pushdown(walk={"ids": [_drive_id(g, "Q")], "link_relations": [], "depth": WALK_DEPTH, "max_nodes": 4,
+                            "record_types": sorted(CONTENT_RECORD_TYPES)})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[_drive_app(g)], pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-inside-"
+    walked = sorted((e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk)
+    assert walked == sorted([("Qc", "Q"), ("Qf1", "Q"), ("Qf2", "Q"), ("Qd", "Q"), ("Qd", "Qc")])
+    assert found.walk_capped is False
 
 
 @pytest.mark.usefixtures("default_extensions")
@@ -1942,12 +2020,13 @@ async def test_an_attachments_parent_is_its_page_on_every_backend(seeded: Graph)
 
     g = seeded
     await _seed_page_tree(g)
-    admitted = AdmittedIds.for_system_job(g.org, [_drive_id(g, n) for n in ("Pa2", "Pca", "Pc", "P")])
+    admitted = AdmittedIds.for_system_job(g.org, [_drive_id(g, n) for n in ("Pa1", "Pa2", "Pca", "Pc", "P")])
     rows = await g.graph.get_record_query_rows(g.org, admitted=admitted,
                                                pushdown=Pushdown(facts=PushedFacts(parents=True)), timeout_seconds=30)
     prefix = f"{g.org}-inside-"
-    parents = {r["_key"].removeprefix(prefix): sorted({p.removeprefix(prefix) for p in r["parentIds"]}) for r in rows}
-    assert parents == {"Pa2": ["P"], "Pca": ["Pc"], "Pc": ["P"], "P": []}
+    parents = {r["_key"].removeprefix(prefix): [p.removeprefix(prefix) for p in r["parentIds"]] for r in rows}
+    # Pa1 sits under P over both relations: one parent entry.
+    assert parents == {"Pa1": ["P"], "Pa2": ["P"], "Pca": ["Pc"], "Pc": ["P"], "P": []}
 
     by_parent, result = await _inside_where(g, [{"field": "parent", "in": [_drive_id(g, "P")]}])
     assert (by_parent, result.total) == ({"Pa1", "Pa2", "Pc"}, 3)
@@ -1958,6 +2037,28 @@ async def test_an_attachments_parent_is_its_page_on_every_backend(seeded: Graph)
     groups = {grp.key.removeprefix(prefix): (grp.label, grp.count) for grp in grouped.groups}
     assert groups["P"] == ("P title", 3) and groups["Pc"] == ("Pc title", 1)
     assert all(u.label == policy.NO_READABLE_PARENT for u in grouped.unassigned)
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_a_mails_attachment_has_the_mail_for_parent_and_a_tickets_file_none_on_every_backend(
+    seeded: Graph,
+) -> None:
+    g = seeded
+    # A mail is in no record family; a ticket is work, so its file is not content inside it.
+    await _seed_contained(g, {"M": ("mail", True), "Ma": ("file", True), "T": ("ticket", True), "Tf": ("file", True)},
+                          [("M", "Ma", "ATTACHMENT"), ("T", "Tf", "ATTACHMENT")])
+    admitted = AdmittedIds.for_system_job(g.org, [_drive_id(g, n) for n in ("Ma", "Tf")])
+    rows = await g.graph.get_record_query_rows(g.org, admitted=admitted,
+                                               pushdown=Pushdown(facts=PushedFacts(parents=True)), timeout_seconds=30)
+    prefix = f"{g.org}-inside-"
+    assert {r["_key"].removeprefix(prefix): [p.removeprefix(prefix) for p in r["parentIds"]] for r in rows} == {
+        "Ma": ["M"], "Tf": []}
+    # The parent read and the walk agree: Ma is in the mail and has a parent, Tf is in neither.
+    by_parent, _ = await _inside_where(g, [{"field": "parent", "in": [_drive_id(g, "M")]}])
+    assert by_parent == {"Ma"}
+    files = {"field": "record_type", "in": ["FILE"]}
+    orphans, _ = await _inside_where(g, [files, {"field": "parent", "missing": True}])
+    assert "Ma" not in orphans and "Tf" in orphans
 
 
 async def _inside_where(g: Graph, where: list[dict[str, Any]], **kw: Any) -> Any:  # noqa: ANN401
@@ -2285,6 +2386,49 @@ async def test_inside_a_work_record_counts_its_open_sub_items_on_every_backend(s
     assert any(policy.DEPTH_SENTENCE in n for n in deep.notes)
     by_parent = await _ask_walk_world(g, [{"field": "parent", "in": [_walk_id(g, "R")]}])
     assert (_short(g, by_parent), by_parent.total) == ({"A1", "A2"}, 2)
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_a_work_root_neither_counts_nor_walks_through_its_attached_file_on_every_backend(seeded: Graph) -> None:
+    from app.modules.retrieval.record_types import Family, types_in
+
+    g = seeded
+    await _seed_walk(g)
+    # W carries a file Wf (attached) that has a ticket Wt of its own, and has a sub-item Wc.
+    extra = {"W": NodeSpec("ticket"), "Wf": NodeSpec("file"), "Wt": NodeSpec("ticket"), "Wc": NodeSpec("ticket")}
+    await g.graph.batch_upsert_records([_walk_record(g, n, spec) for n, spec in extra.items()])
+    R = C.RECORDS.value
+
+    def edge(a: str, b: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"from_id": _walk_id(g, a), "from_collection": R, "to_id": _walk_id(g, b), "to_collection": R,
+                "createdAtTimestamp": 1, **attrs}
+
+    group = g.gid("walk-tracker")
+    await g.graph.batch_create_edges(
+        [edge("W", "Wf", relationshipType="ATTACHMENT"), edge("Wf", "Wt", relationshipType="PARENT_CHILD"),
+         edge("W", "Wc", relationshipType="PARENT_CHILD")]
+        + [{"from_id": group, "from_collection": C.RECORD_GROUPS.value, "to_id": _walk_id(g, n), "to_collection": R,
+            "createdAtTimestamp": 1, "relationshipType": "PARENT_CHILD"} for n in extra],
+        C.NODE_RELATIONS.value,
+    )
+    belongs = [{"from_id": _walk_id(g, n), "from_collection": R, "to_id": group,
+                "to_collection": C.RECORD_GROUPS.value, "createdAtTimestamp": 1} for n in extra]
+    await g.graph.batch_create_edges(belongs, C.BELONGS_TO.value)
+    await g.graph.batch_create_edges(belongs, C.INHERIT_PERMISSIONS.value)
+    await g.graph.batch_create_edges([
+        {"from_id": g.nid("ann"), "from_collection": C.USERS.value, "to_id": _walk_id(g, n), "to_collection": R,
+         "createdAtTimestamp": 1, "type": "USER", "role": "READER"} for n in extra
+    ], C.PERMISSION.value)
+
+    pushed = Pushdown(walk={"ids": [_walk_id(g, "W")], "link_relations": [], "depth": WALK_DEPTH,
+                            "record_types": sorted(types_in(Family.WORK))})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=list(_walk_apps(g)), pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-walk-"
+    assert [(e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk] == [("Wc", "W")]
+    result = await _ask_walk_world(g, [{"inside": {"id": _walk_id(g, "W")}}])
+    assert (_short(g, result), result.total) == ({"Wc"}, 1)
 
 
 @pytest.mark.usefixtures("default_extensions")

@@ -485,8 +485,9 @@ the records they contain (`CONTAINMENT_RELATIONS` in
 `graph_db/common/containment.py`: PARENT_CHILD children and ATTACHMENT files,
 bound as a query parameter) into `record_types`, one level past `depth`, at most
 `scan_cap` records. The walk itself comes back as `RecordCandidates.walk`,
-`WalkEdge(id, parent_id, connector_id)` for every edge between walked
-records, with `walk_capped` when the cap stopped it. Neo4j walks level by
+`WalkEdge(id, parent_id, connector_id)` for every (record, parent) pair
+between walked records, one for a pair joined by both relations, with
+`walk_capped` when the cap stopped it. Neo4j walks level by
 level, never a variable-length path (a diamond costs one read per level);
 ArangoDB runs one breadth-first traversal with PRUNE. Neither decides
 access: the engine prunes the walk.
@@ -798,9 +799,12 @@ connector ids only (`context.app_ids`). A failed read fails the query: read
 as "undeclared", an outage would change which mechanism answers. Until
 connectors write declarations every connector reads as undeclared.
 
-**The `parent` field** (`Store.PARENT`): the record of its own family that
-contains it over the same relations the walk follows (a child's parent, an
-attachment's page or mail), read with the row as ids only (`parentIds`, at most
+**The `parent` field** (`Store.PARENT`): the record that contains it over the
+same relations the walk follows (a child's parent, an attachment's page or
+mail) and that `inside` would reach it from: a parent of its own family, or,
+for a content record, a parent of no family (a mail, a message). A ticket's
+attached file has no parent, as `inside` on the ticket does not count it. Read
+with the row as ids only (`parentIds`, each parent once, at most
 `PARENTS_PER_ROW`), then admitted. A parent the asker cannot open reads as no
 parent. The recall check admits a possible match's parent the same way, and
 the record index never stores the field: one index document serves every

@@ -362,18 +362,20 @@ def test_the_parent_read_takes_the_proof(dialect: str) -> None:
     from app.services.graph_db.common import record_query_fragments as fragments
 
     builder = fragments.hierarchy_fragments_for(fragments.Dialect(dialect))
-    text = builder.parent_ids("rec", "families", "containment", admitted=AdmittedIds.for_system_job("o", ["r1"]))
+    text = builder.parent_ids("rec", "families", "containment", "content",
+                              admitted=AdmittedIds.for_system_job("o", ["r1"]))
     # The relations arrive as the bound parameter, never spelled into the text.
     assert "containment" in text and str(fragments.PARENTS_PER_ROW) in text
     assert "PARENT_CHILD" not in text and "ATTACHMENT" not in text
     with pytest.raises(TypeError, match="AdmittedIds"):
-        builder.parent_ids("rec", "families", "containment", admitted=("r1",))  # type: ignore[arg-type]
+        builder.parent_ids("rec", "families", "containment", "content", admitted=("r1",))  # type: ignore[arg-type]
     proof = AdmittedIds.for_system_job("o", ["r1"])
-    for alias, param, relations in (("rec) RETURN rec //", "families", "containment"),
-                                    ("rec", "families) RETURN 1 //", "containment"),
-                                    ("rec", "families", "x OR true")):
+    for alias, param, relations, content in (("rec) RETURN rec //", "families", "containment", "content"),
+                                             ("rec", "families) RETURN 1 //", "containment", "content"),
+                                             ("rec", "families", "x OR true", "content"),
+                                             ("rec", "families", "containment", "content OR true")):
         with pytest.raises(ValueError, match="plain identifier"):
-            builder.parent_ids(alias, param, relations, admitted=proof)
+            builder.parent_ids(alias, param, relations, content, admitted=proof)
 
 
 def test_postgresql_builds_the_family_predicate_but_serves_no_walk_yet() -> None:

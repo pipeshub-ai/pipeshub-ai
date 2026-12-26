@@ -26,15 +26,15 @@ _SCANNED = (_APP / "services" / "graph_db", _APP / "modules" / "retrieval")
 _PAIR = re.compile(r"""["']PARENT_CHILD["']\s*,\s*["']ATTACHMENT["']|["']ATTACHMENT["']\s*,\s*["']PARENT_CHILD["']""")
 _RELATION = re.compile(r"PARENT_CHILD|ATTACHMENT")
 
-# Spelled pairs left in query text, per file, when the shared constant was added. A file may only go down;
-# a new file starts at zero. Lower a number when a query moves to the parameter.
+# Spelled pairs left in query text, per file. Each count must equal its ceiling: a query moved to the parameter
+# lowers the number in the same change, so a stale ceiling never leaves room for a new pair. A new file starts at zero.
 _SPELLED_PAIRS_CEILING = {
-    "services/graph_db/arango/arango_http_provider.py": 35,
+    "services/graph_db/arango/arango_http_provider.py": 34,
     "services/graph_db/arango/permission_scopes.py": 1,
     "services/graph_db/arango/permission_stamps.py": 2,
     "services/graph_db/interface/graph_db_provider.py": 3,
     "services/graph_db/neo4j/kh_scope.py": 6,
-    "services/graph_db/neo4j/neo4j_provider.py": 62,
+    "services/graph_db/neo4j/neo4j_provider.py": 61,
     "services/graph_db/neo4j/permission_scopes.py": 1,
     "services/graph_db/neo4j/permission_stamps.py": 1,
     "services/graph_db/postgres/hierarchy.py": 13,
@@ -71,9 +71,13 @@ def test_a_relation_outside_the_set_never_reaches_a_query(relation: str) -> None
         containment_param(("PARENT_CHILD", relation))
 
 
-def test_no_file_spells_more_pairs_than_it_did() -> None:
-    grown = {path: n for path, n in _spelled_pairs().items() if n > _SPELLED_PAIRS_CEILING.get(path, 0)}
+def test_each_file_spells_exactly_its_ceiling() -> None:
+    found = _spelled_pairs()
+    grown = {path: n for path, n in found.items() if n > _SPELLED_PAIRS_CEILING.get(path, 0)}
     assert not grown, f"spell the relations through containment.CONTAINMENT_RELATIONS instead: {grown}"
+    stale = {path: (found.get(path, 0), ceiling) for path, ceiling in _SPELLED_PAIRS_CEILING.items()
+             if found.get(path, 0) != ceiling}
+    assert not stale, f"lower each ceiling to the count it now has (found, ceiling): {stale}"
 
 
 def test_the_record_query_modules_spell_no_relation() -> None:
@@ -83,22 +87,44 @@ def test_the_record_query_modules_spell_no_relation() -> None:
     assert not hasattr(record_query_rows, "WALK_RELATION")
 
 
-@pytest.mark.parametrize(("module", "names"), [
-    ("app.services.graph_db.neo4j.neo4j_provider", ("Neo4jProvider._WALK_LEVEL", "Neo4jProvider._walk_first_level",
-                                                     "Neo4jProvider._record_query_walk")),
-    ("app.services.graph_db.arango.arango_http_provider", ("ArangoHTTPProvider._walk_query",
-                                                            "ArangoHTTPProvider._record_query_walk")),
+def _record_query_code(owner: type) -> dict[str, str]:
+    """The source of every ``_record_query*`` member of ``owner`` and its bases, by name."""
+    out = {}
+    for klass in owner.__mro__:
+        for name, member in vars(klass).items():
+            if not name.startswith("_record_query") or name in out:
+                continue
+            function = getattr(member, "__func__", member)
+            if callable(function):
+                out[name] = inspect.getsource(function)
+    return out
+
+
+@pytest.mark.parametrize(("module", "owner", "builder", "walks"), [
+    ("app.services.graph_db.neo4j.neo4j_provider", "Neo4jProvider", "_record_query_cypher",
+     ("_WALK_LEVEL", "_walk_first_level")),
+    ("app.services.graph_db.arango.arango_http_provider", "ArangoHTTPProvider", "_record_query_aql",
+     ("_walk_query",)),
 ])
-def test_each_store_walk_binds_the_set(module: str, names: tuple[str, ...]) -> None:
+def test_each_store_record_query_binds_the_set(module: str, owner: str, builder: str, walks: tuple[str, ...]) -> None:
     import importlib
 
-    mod = importlib.import_module(module)
-    texts = []
-    for name in names:
-        owner, attr = name.split(".")
-        value = inspect.getattr_static(getattr(mod, owner), attr)
+    klass = getattr(importlib.import_module(module), owner)
+    code = _record_query_code(klass)
+    assert {"_record_query_walk", builder} <= code.keys()
+    for name in walks:
+        value = inspect.getattr_static(klass, name)
         value = getattr(value, "__func__", value)
-        texts.append(value if isinstance(value, str) else inspect.getsource(value))
-    joined = "\n".join(texts)
-    assert not _RELATION.search(joined), "a walk spells a relation instead of binding the containment set"
-    assert "containment" in joined
+        code[name] = value if isinstance(value, str) else inspect.getsource(value)
+    spelled = sorted(name for name, text in code.items() if _RELATION.search(text))
+    assert not spelled, f"bind containment.containment_param() instead of spelling a relation: {spelled}"
+    assert "containment" in code["_record_query_walk"] and "containment" in code[builder]
+
+
+def test_the_navigator_reads_the_shared_set() -> None:
+    from app.agents.actions.knowledge_graph import navigator
+
+    # Its "Related" section lists every relation that is not containment, so a copy of the set could drift.
+    assert navigator.CONTAINMENT_RELATIONS is CONTAINMENT_RELATIONS
+    assert "_CONTAINMENT_RELATIONS" not in vars(navigator)
+    assert set(navigator._CROSS_REF_RELATIONS) == {r.value for r in RecordRelations} - set(CONTAINMENT_RELATIONS)

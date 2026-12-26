@@ -85,8 +85,8 @@ class PushedFacts(TypedDict, total=False):
     organizations: list[str]
     all_organizations: bool
     links: list[str]
-    # Each row carries ``parentIds``: the records of its own family that contain it (a child's parent, an
-    # attachment's carrier), which the engine admits.
+    # Each row carries ``parentIds``: the records that contain it and that ``inside`` would reach it from (a
+    # child's parent, an attachment's page or mail), which the engine admits.
     parents: bool
 
 
