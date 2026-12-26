@@ -37,7 +37,7 @@ const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { CHAT_STREAM_ERROR_MESSAGES } = await import('@/lib/api/stream-errors');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { markSentFromQueue, queueOf, queuedItem } = await import('../utils/queued-send');
-const { loadDraft } = await import('../utils/composer-draft');
+const { loadDraft, loadDraftFields, saveDraft } = await import('../utils/composer-draft');
 
 const fetchMock = vi.fn<typeof fetch>();
 const initialState = useChatStore.getState();
@@ -579,6 +579,26 @@ describe('a session that ends as a question goes', () => {
     await pass(0);
     signOut();
     expect(draft()).toBe('And Q4?');
+  });
+
+  it('puts it before what was typed since, quote and all, also when the box saves that only as it goes', async () => {
+    const key = `pipeshub-chat-draft:u1:-:${CONV}`;
+    const slotId = openChat();
+    fetchMock.mockImplementationOnce(() => new Promise(() => {}));
+    void streamMessageForSlot(slotId, Q, request());
+    await pass(0);
+    const quote = { excerpt: 'the SLA is 99.9%', truncated: true };
+    saveDraft(key, 'and the ye', quote);
+    signOut();
+    expect(draft()).toBe(`${Q}\nand the ye`);
+    // The box goes with the session, and saves its own text on the way.
+    saveDraft(key, 'and the year before?', quote);
+    await pass(10);
+    expect(loadDraftFields(key)).toEqual({
+      text: `${Q}\nand the year before?`,
+      quotedExcerpt: quote.excerpt,
+      quotedExcerptTruncated: true,
+    });
   });
 
   it('keeps nothing of one the server has', async () => {

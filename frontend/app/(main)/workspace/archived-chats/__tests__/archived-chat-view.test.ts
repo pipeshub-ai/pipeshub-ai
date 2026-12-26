@@ -69,6 +69,14 @@ describe('a row only the chat extension knows', () => {
     expect(pairs.map((p) => p.author)).toEqual([null, 'Ann Lee', null, undefined]);
   });
 
+  it('a question somebody else asked has their name, with no extension to say it', () => {
+    const [pair] = buildMessagePairs([{ ...rows[0]!, authorUserId: 'ann' }] as ConversationMessage[], {
+      me: 'me',
+      names: new Map([['ann', 'Ann Lee']]),
+    });
+    expect(pair?.author).toBe('Ann Lee');
+  });
+
   it('is not shown where no extension knows it', () => {
     vi.spyOn(chatExtension.history, 'mapRow').mockReturnValue(undefined);
     expect(buildMessagePairs(rows).map((p) => p.key)).toEqual(['q1']);

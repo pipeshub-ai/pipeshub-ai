@@ -4974,6 +4974,27 @@ describe('ChatInput — quote selected text', () => {
     expect(composer().value).toBe('line 7\nhalf a follow-up');
   });
 
+  it('takes a message that came back to a chat opened during an edit into the box there', () => {
+    useAuthStore.setState({ user: { id: 'u1' } });
+    const store = useChatStore.getState();
+    const [first, second] = ['conv-1', 'conv-2'].map((convId) => {
+      const slotId = store.createSlot(convId);
+      store.updateSlot(slotId, { isInitialized: true });
+      return slotId;
+    });
+    store.setActiveSlot(first);
+    renderInput({ persistDraft: true });
+    type('half a follow-up');
+    act(() => {
+      useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
+    });
+    act(() => useChatStore.getState().updateSlot(second, { composerRestore: 'did not go' }));
+    act(() => useChatStore.getState().setActiveSlot(second));
+    expect(composer().value).toBe('did not go');
+    expect(useChatStore.getState().slots[second].composerRestore).toBeNull();
+    useAuthStore.setState({ user: null });
+  });
+
   it('restores a stored quote when editing that question', () => {
     const store = useChatStore.getState();
     const slotId = store.createSlot('conv-1');

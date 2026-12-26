@@ -65,6 +65,11 @@ export async function takeUnreadAtStart(): Promise<NotificationListResponse | nu
   return kept && Date.now() < kept.until ? kept.page : null;
 }
 
+/** The line dropped: a notice from then on is not in that page, and nobody is told of it. */
+export function forgetUnreadAtStart(): void {
+  atStart = null;
+}
+
 /** Another person signed in, or the tests start over. */
 export function resetCatchUp(): void {
   newestSeenAt = null;
@@ -73,6 +78,4 @@ export function resetCatchUp(): void {
 }
 
 // Another org with the app open: these are the last one's notices.
-onSessionEnd(() => {
-  atStart = null;
-});
+onSessionEnd(forgetUnreadAtStart);

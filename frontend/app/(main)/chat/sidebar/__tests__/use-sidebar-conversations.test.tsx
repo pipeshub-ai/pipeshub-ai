@@ -363,6 +363,19 @@ describe('every pin of a list reaches the rail, with five unpinned chats under t
       expect(useChatStore.getState().sharedPagination?.hasNextPage).toBe(false);
       expect(useChatStore.getState().pagination?.hasNextPage).toBe(false);
     });
+
+    it('a number of rows that fills no page is read as whole pages, so the next page leaves none out', async () => {
+      readRailFirst.mockImplementationOnce((_source, read) => read()).mockImplementationOnce((_source, read) => read(25));
+      const shared = pagedList(32, 6);
+      fetchConversations.mockImplementation((n: number, limit: number, opts: { source: string }) =>
+        opts.source === 'shared' ? shared(n, limit) : Promise.resolve({ conversations: [], pagination: PAGINATION }),
+      );
+
+      await loadSidebarConversations();
+
+      expect(limits()).toEqual(['owned 1/10', 'shared 1/30', 'shared 4/10']);
+      expect(useChatStore.getState().sharedConversations).toHaveLength(38);
+    });
   });
 
   it('a list that is all pins reads to its end', async () => {

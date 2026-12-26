@@ -64,7 +64,7 @@ import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
 import { noteDateRefusal } from './utils/date-refusal';
 import { purgeJustClosedChat } from './utils/purge-temporary-chat';
-import { clearDraft, loadDraft, saveDraft } from './utils/composer-draft';
+import { clearDraft, keepUnsent, loadDraft } from './utils/composer-draft';
 import { draftKeyOfSlot } from './utils/draft-key-of-slot';
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { noteQuestionsSentHere } from './utils/restore-applied-filters';
@@ -1326,11 +1326,14 @@ export async function streamMessageForSlot(
   const draftKey =
     options?.resumeAskUserQuestion || options?.reuseRowId || chatExtension.slot.hostOf(slot) ? null : draftKeyOfSlot(slot);
   const keepAsDraft = () => {
-    if (draftKey) saveDraft(draftKey, query);
+    if (draftKey) keepUnsent(draftKey, query);
   };
   const stopKeeping = onSessionEnd(({ refetch }) => {
     stopKeeping();
-    if (!refetch) keepAsDraft();
+    if (refetch) return;
+    keepAsDraft();
+    // Again once the box, which goes with the session, has saved what it held.
+    setTimeout(keepAsDraft);
   });
   let sendSettled = false;
   const settleSend = (outcome: SendAttempt<true>): boolean => {

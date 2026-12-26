@@ -28,14 +28,14 @@ describe('sharedGet', () => {
     get.mockReset();
     let late: (value: unknown) => void = () => {};
     get.mockReturnValueOnce(new Promise((resolve) => (late = resolve)));
-    void sharedGet('/api/v1/org');
+    const last = sharedGet('/api/v1/org');
     clearSessionCache();
 
     let answer: (value: unknown) => void = () => {};
     get.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     const next = sharedGet('/api/v1/org');
     late({ data: { name: 'First org' } });
-    await Promise.resolve();
+    await last;
     const another = sharedGet('/api/v1/org');
     answer({ data: { name: 'Second org' } });
 

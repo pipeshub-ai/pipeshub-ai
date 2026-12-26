@@ -386,9 +386,12 @@ describe('the box', () => {
     expect(box.current.text).toBe('my\nmy draft\n\na queued question');
   });
 
-  it('leaves the draft of a box just put up alone: what the slot kept may be another box\u2019s', () => {
+  it.each([
+    ['a question that did not go stands before it', 'did not go', 'did not go\nstored'],
+    ['the same draft, which the slot kept too, stands there once', 'stored', 'stored'],
+  ])('a box just put up shows the stored draft of its chat: %s', (_what, kept, shows) => {
     const slotId = streamingChat();
-    useChatStore.getState().updateSlot(slotId, { composerRestore: 'kept' });
+    useChatStore.getState().updateSlot(slotId, { composerRestore: kept });
     const { result } = renderHook(() => {
       const [text, setText] = useState('');
       // As the composer does: its stored draft comes in the same commit, before what the slot kept.
@@ -396,7 +399,7 @@ describe('the box', () => {
       useQueuedSendComposer(slotId, text, useGiveBack(text, setText, false));
       return text;
     });
-    expect(result.current).toBe('stored');
+    expect(result.current).toBe(shows);
     expect(slot(slotId).composerRestore).toBeNull();
   });
 });

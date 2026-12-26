@@ -59,10 +59,10 @@ export function formatConversationDateForSearch(createdAt: string, updatedAt: st
 }
 
 // Code, as the page reads it. A block: its fence starts a line (after the indent or `>` it stands at), and the same fence
-// alone on a line ends it, else the text does. Or a span: between as many backticks, on one line. A number in it is an
-// index, never a citation, and a star is code.
+// alone on a line ends it, else the end of the quote it is in, or of the text. Or a span: between as many backticks, on
+// one line. A number in it is an index, never a citation, and a star is code.
 const CODE =
-  /^([ \t>]*)(`{3,}(?![^\n]*`)|~{3,})[^\n]*(?:\n(?![ \t>]*\2[`~]*[ \t]*$)[^\n]*)*(?:\n[ \t>]*\2[`~]*[ \t]*$)?|(?<!`)(`+)(?!`)([^\n]*?[^`\n])\3(?!`)/gm;
+  /^(?=[ \t]*(>)?)([ \t>]*)((`|~)\4{2,})(?!(?<=`)[^\n]*`)[^\n]*(?:\n(?=[ \t]*\1)(?![ \t>]*\3\4*[ \t]*$)[^\n]*)*(?:\n(?=[ \t]*\1)[ \t>]*\3\4*[ \t]*$)?|(?<!`)(`+)(?!`)([^\n]*?[^`\n])\5(?!`)/gm;
 
 /** What `CODE` finds: the text of a block or span, then a block's indent and fence, or a span's backticks and words. */
 type Code = [text: string, indent?: string, fence?: string, ticks?: string, span?: string];
@@ -70,7 +70,10 @@ type Code = [text: string, indent?: string, fence?: string, ticks?: string, span
 /** `text` with `change` made to the words outside its code; `code` says what becomes of a block or span (itself). */
 export function outsideCode(text: string, change: (words: string) => string, code = (...[block]: Code): string => block): string {
   const held: string[] = [];
-  const words = text.replace(CODE, (...found) => `\u0001${held.push(code(...(found.slice(0, 5) as Code))) - 1}\u0001`);
+  const words = text.replace(
+    CODE,
+    (block, _quote, indent, fence, _sign, ticks, span) => `\u0001${held.push(code(block, indent, fence, ticks, span)) - 1}\u0001`,
+  );
   return change(words).replace(/\u0001(\d+)\u0001/g, (_place, i: string) => held[Number(i)]);
 }
 
@@ -79,7 +82,7 @@ function codeText(...[block, indent = '', fence, ticks = '', span = '']: Code): 
   if (fence === undefined) return ticks.length > 1 ? span.trim() : span;
   const lines = block.split('\n').slice(1);
   const last = lines.at(-1)?.replace(/[ \t\r>]/g, '') ?? '';
-  if (last.startsWith(fence) && /^[`~]+$/.test(last)) lines.pop();
+  if (last.startsWith(fence) && last === fence[0].repeat(last.length)) lines.pop();
   return lines
     .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
     .join('\n')

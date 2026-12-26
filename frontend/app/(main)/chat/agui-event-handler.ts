@@ -730,6 +730,22 @@ function toolProgressText(snapshot: Record<string, unknown>): string {
 }
 
 /**
+ * How many characters of `copy`, `most` at the most, come after the words `text` ends with. The two differ further up,
+ * where a citation was numbered: the place from which the most of their ends agree is it. None does: `most`.
+ */
+function wordsAhead(copy: string, text: string, most: number): number {
+  const theirs = Array.from(copy);
+  const ours = Array.from(text);
+  let best = { ahead: Math.max(0, most), same: 0 };
+  for (let ahead = 0; ahead <= most; ahead += 1) {
+    let same = 0;
+    while (same < ours.length && theirs.at(-1 - ahead - same) === ours.at(-1 - same)) same += 1;
+    if (same > best.same) best = { ahead, same };
+  }
+  return best.ahead;
+}
+
+/**
  * Builds an `onEvent` callback for `streamSSERequest` that translates AG-UI
  * frames into the existing `StreamMessageCallbacks`. Pass `tracking` so the
  * caller can detect "stream ended without RUN_FINISHED" the same way the
@@ -1020,10 +1036,13 @@ export function createAGUIEventHandler(
         const behind =
           writing && state.rawLength !== rawTextReceived && copy.length < textBuffer.length && textBuffer.startsWith(copy);
         if (normalizationCurrent && !behind) {
-          // The two numbers part where the relay takes something out (a tag, a Windows line end). Where the copy goes on
-          // from what stands here, its own words say how far ahead it is, beside those it was ahead with already.
-          const more = copy.startsWith(textBuffer) ? Math.max(0, tidiedUpTo - rawTextReceived) + Array.from(copy.slice(textBuffer.length)).length : null;
-          resetText(copy, more === null ? state.rawLength : rawTextReceived + more);
+          // The two numbers part where the relay takes something out (a tag, a Windows line end), so the copy's own words
+          // say how far ahead it is, beside those it was ahead with already.
+          const shownTo = Math.max(tidiedUpTo, rawTextReceived);
+          const more = copy.startsWith(textBuffer)
+            ? Array.from(copy.slice(textBuffer.length)).length
+            : wordsAhead(copy, textBuffer, state.rawLength - shownTo);
+          resetText(copy, shownTo + more);
         }
         callbacks.onChunk?.({
           chunk: '',

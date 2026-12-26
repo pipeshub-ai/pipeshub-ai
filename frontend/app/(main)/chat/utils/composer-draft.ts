@@ -129,6 +129,10 @@ function pruneDrafts(storage: Storage, now: number): void {
   }
 }
 
+/** `lines` stand in `text` as they are, not as part of a longer line. */
+export const holds = (text: string, lines: string): boolean => `\n${text}\n`.includes(`\n${lines}\n`);
+export const onLines = (...texts: string[]): string => texts.filter(Boolean).join('\n');
+
 /** Empty text and no excerpt removes the draft. Over-long text is left unsaved. */
 export function saveDraft(key: string, text: string, quote?: DraftQuote): void {
   if (areChatDraftWritesBlocked()) return;
@@ -154,4 +158,11 @@ export function saveDraft(key: string, text: string, quote?: DraftQuote): void {
   } catch {
     // a failed save only means the draft is not kept
   }
+}
+
+/** A message that did not go is in the draft again, once, before what was typed since. */
+export function keepUnsent(key: string, message: string): void {
+  const { text, quotedExcerpt, quotedExcerptTruncated } = loadDraftFields(key);
+  if (holds(text, message)) return;
+  saveDraft(key, onLines(message, text), { excerpt: quotedExcerpt, truncated: quotedExcerptTruncated });
 }

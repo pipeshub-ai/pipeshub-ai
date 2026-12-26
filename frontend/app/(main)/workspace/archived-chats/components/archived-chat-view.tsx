@@ -39,8 +39,9 @@ const writerIdOf = (msg: ConversationMessage): string | undefined => {
 function writerOf(msg: ConversationMessage, { me, names }: Writers): string | null | undefined {
   const id = writerIdOf(msg);
   if (id !== undefined && id === me) return null;
-  const { author = id !== undefined && names.has(id) ? { userId: id, displayName: names.get(id) } : undefined } = msg as { author?: unknown };
-  return author === undefined ? undefined : chatExtension.answer.questionAuthorName({ author } as RowCustom) ?? undefined;
+  const { author } = msg as { author?: unknown };
+  if (author === undefined) return id === undefined ? undefined : names.get(id);
+  return chatExtension.answer.questionAuthorName({ author } as RowCustom) ?? undefined;
 }
 
 /** Looks up the people who wrote in the chat; without an answer they stay unnamed. */

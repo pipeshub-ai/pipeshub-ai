@@ -25,6 +25,8 @@ let loadedVersion = -1;
 let ownedReadWithProjects: boolean | null = null;
 /** When (`performance.now()`) the rows on screen were asked for, per list: a change heard of before that is in them. */
 const askedAt: Record<SidebarList, number> = { owned: -Infinity, shared: -Infinity };
+/** When the last rail left before it had read a change it had heard of: rows asked for by then may lack it. */
+let behindAt = -Infinity;
 
 /** Longest the first read of Your chats waits for the feature flags before going with Projects off. */
 const FLAGS_WAIT_MS = 3000;
@@ -51,7 +53,7 @@ function listenForListChanges(): void {
     accepts: () => true,
     reread: (_changed, at) => rereadListsFrom(at),
     leftBehind: () => {
-      loadedVersion = -1;
+      behindAt = performance.now();
     },
   });
 }
@@ -92,7 +94,8 @@ export function sidebarListsAreFresh(now = Date.now()): boolean {
   return (
     conversationsLoadedAt !== null &&
     now - conversationsLoadedAt < SIDEBAR_LISTS_STALE_MS &&
-    loadedVersion === conversationsVersion
+    loadedVersion === conversationsVersion &&
+    SIDEBAR_LISTS.every((list) => askedAt[list] > behindAt)
   );
 }
 
@@ -117,7 +120,9 @@ function railPart<P extends { hasNextPage: boolean }>(conversations: Conversatio
  */
 async function readRailList(source: SidebarList, options: Omit<FetchConversationsOptions, 'source'>, first = false) {
   const asked = performance.now();
-  const readPage = (limit: number = SIDEBAR_CONVERSATIONS_PAGE_SIZE) => ChatApi.fetchConversations(1, limit, { source, ...options });
+  // In whole pages, as the pages after it are counted.
+  const readPage = (limit = 1) =>
+    ChatApi.fetchConversations(1, Math.ceil(limit / SIDEBAR_CONVERSATIONS_PAGE_SIZE) * SIDEBAR_CONVERSATIONS_PAGE_SIZE, { source, ...options });
   const answer = await (first && chatSlots.readRailFirst ? chatSlots.readRailFirst(source, readPage) : readPage());
   let { conversations, pagination } = railPart(answer.conversations, answer.pagination);
   const listed = new Set(conversations.map((c) => c.id));
@@ -379,6 +384,7 @@ function forgetLoads(): void {
   loadedVersion = -1;
   ownedReadWithProjects = null;
   for (const list of SIDEBAR_LISTS) askedAt[list] = -Infinity;
+  behindAt = -Infinity;
   nextFocusLoadAt = 0;
   for (const flight of Object.values(listFlights)) {
     flight.promise = null;

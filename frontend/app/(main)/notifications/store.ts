@@ -136,7 +136,8 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 
   setAllUnread: (rows) =>
     set((state) => ({
-      unreadCount: new Set([...rows, ...state.notifications].flatMap((n) => (n.status === 'unread' ? [n._id] : []))).size,
+      // One read here while `rows` were on their way counts as it stands here.
+      unreadCount: dedupeAppend(state.notifications, [...rows]).filter((n) => n.status === 'unread').length,
       statsLoaded: true,
     })),
 

@@ -39,6 +39,16 @@ describe('stripMarkdownAndCitations', () => {
     expect(stripMarkdownAndCitations('Three ticks alone ``` say **nothing** [1].')).toBe('Three ticks alone ``` say nothing.');
   });
 
+  it('ends code in a quote with the quote, whether its fence closes or not', () => {
+    expect(stripMarkdownAndCitations('> ~~~js\n> x[1]\n\nOutside **bold** [1].')).toBe('x[1]\n\nOutside bold.');
+    expect(stripMarkdownAndCitations('> ```\n> x[1]\n> ```\n> Said **so** [1].')).toBe('x[1]\n> Said so.');
+  });
+
+  it('ends a block only with its own sign: a line of both is code', () => {
+    expect(stripMarkdownAndCitations('~~~\n~~~```')).toBe('~~~```');
+    expect(stripMarkdownAndCitations('```\na[1]\n```~~~\nb[2]\n`````\nThen [3].')).toBe('a[1]\n```~~~\nb[2]\nThen.');
+  });
+
   it('reads a span between as many backticks as it opens with', () => {
     expect(stripMarkdownAndCitations('Type ``a`b[1]`` or `` `x[2]` `` [3].')).toBe('Type a`b[1] or `x[2]`.');
   });

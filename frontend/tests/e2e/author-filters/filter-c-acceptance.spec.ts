@@ -490,10 +490,10 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
     await page.goto('/chat');
     const box = page.locator('textarea').last();
     await expect(box).toBeVisible();
-    await page.waitForTimeout(800); // let the page's own start-up requests finish
+    await box.click();
+    await page.waitForTimeout(800); // let the requests of the page's start and of the first click finish
     const requests: string[] = [];
     page.on('request', (r) => { if (new URL(r.url()).pathname.startsWith('/api/')) requests.push(`${r.method()} ${new URL(r.url()).pathname}`); });
-    await box.click();
     await box.pressSequentially('#road');
     await page.waitForTimeout(500);
     await expect(page.getByRole('option')).toHaveCount(0);

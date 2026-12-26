@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { logoutAndRedirect } from '@/config';
 import { renderHook } from '@testing-library/react';
 import { useNotificationSocket } from '../websocket-manager';
-import { resetCatchUp } from '../catch-up';
+import { resetCatchUp, takeUnreadAtStart } from '../catch-up';
 import { useNotificationStore } from '../store';
 import type { NotificationListItem } from '../api';
 import { useToastStore } from '@/lib/store/toast-store';
@@ -202,6 +202,38 @@ describe('useNotificationSocket', () => {
       await connected;
       expect(getStatsMock).not.toHaveBeenCalled();
       expect(useNotificationStore.getState()).toMatchObject({ unreadCount: 3, statsLoaded: true });
+    });
+
+    it('keeps that page for the chat the app opens on only while the line holds: what comes after a drop is not in it', async () => {
+      renderHook(() => {
+        useNotificationSocket();
+      });
+      unreadPage([row('a', '2026-10-22T13:00:00.000Z')]);
+      await connectEvent();
+      socketHandlers.get('disconnect')?.('transport close');
+      expect(await takeUnreadAtStart()).toBeNull();
+    });
+
+    it.each([
+      ['read here', () => {}, 0],
+      ['counted', () => useNotificationStore.getState().setStats({ unreadCount: 0, readCount: 9, archivedCount: 0 }), 1],
+    ])('what was %s while that page was on its way stands: the page is older', async (_what, meanwhile, statsRead) => {
+      const known = row('b', '2026-10-22T13:30:00.000Z');
+      useNotificationStore.setState({ notifications: [{ ...known, status: 'read' }], unreadCount: 0, statsLoaded: false });
+      renderHook(() => {
+        useNotificationSocket();
+      });
+      let answer: () => void = () => {};
+      const others = statsRead ? [row('a', '2026-10-22T13:00:00.000Z')] : [];
+      listMock.mockImplementationOnce(
+        () => new Promise((resolve) => (answer = () => resolve({ notifications: [known, ...others], cursor: null, hasMore: false }))),
+      );
+      const connected = connectEvent();
+      meanwhile();
+      answer();
+      await connected;
+      expect(useNotificationStore.getState().unreadCount).toBe(0);
+      expect(getStatsMock).toHaveBeenCalledTimes(statsRead);
     });
 
     it('asks for them when more is unread than the page holds', async () => {

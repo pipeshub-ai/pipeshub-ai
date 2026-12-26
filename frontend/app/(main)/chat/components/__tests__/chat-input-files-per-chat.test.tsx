@@ -546,6 +546,24 @@ describe('ChatInput: files, signing out and an extension that moves them', () =>
     expect(chip('big.pdf')).toBeNull();
   });
 
+  it('of a message refused only after the sign-out never come back: the next person has the box by then', async () => {
+    let refuse!: () => void;
+    const onSend = vi.fn(() => new Promise<boolean>((resolve) => (refuse = () => resolve(false))));
+    const first = renderBox({ onSend });
+    await pick(pdf('salary.pdf'));
+    type('Is this right?');
+    await enter();
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    act(() => clearSessionCache());
+    first.unmount();
+    act(() => useAuthStore.setState({ user: { id: 'u2' } } as never));
+    renderBox();
+    await act(async () => refuse());
+    expect(chip('salary.pdf')).toBeNull();
+    expect(composer().value).toBe('');
+  });
+
   it('taken out of one box and given to another by the extension, an upload that ended in between is not lost', async () => {
     const plain = chatSlots.useComposerInput;
     let files: { list: UploadedFile[]; set(next: UploadedFile[]): void } | undefined;

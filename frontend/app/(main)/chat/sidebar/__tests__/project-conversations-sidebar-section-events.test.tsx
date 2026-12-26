@@ -476,6 +476,32 @@ describe('project rail: a chat changed section somewhere else', () => {
     expect(listCalls() - before, 'only the first connect').toBe(2);
   });
 
+  it('left before that read, with its first load still out: that load lands with the rows of before, and the next rail reads again', async () => {
+    pageOpens();
+    fakeSocket.connected = false;
+    const rows = world();
+    serve(rows);
+    const read = h.listConversations.getMockImplementation()!;
+    const answers: Array<() => void> = [];
+    h.listConversations.mockImplementation(async (...args: unknown[]) => {
+      const page = await read(...args);
+      await new Promise<void>((answer) => answers.push(answer));
+      return page;
+    });
+    const rail = renderRail();
+    await waitFor(() => expect(answers).toHaveLength(2));
+    rows[0]!.isShared = true;
+    fakeSocket.connected = true;
+    await socketEmits('connect');
+    rail.unmount();
+    await act(async () => answers.splice(0).forEach((answer) => answer()));
+
+    h.listConversations.mockImplementation(read);
+    renderRail();
+    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']));
+    act(() => void document.dispatchEvent(new Event('pointerdown')));
+  });
+
   it('that read, while it waits for the page to open, is covered by the read for an event', async () => {
     pageOpens();
     fakeSocket.connected = false;

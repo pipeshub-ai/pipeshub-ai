@@ -87,6 +87,7 @@ import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
 import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
 import { isToastActive, toast } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { captureSession } from '@/lib/api/session-cache';
 import { checkUploadReady, uploadKnownReady } from '@/lib/api/upload-readiness';
 import { canSteerSlot, steerRunningTask, untilSlotIdle } from '@/chat/steering';
 import { requestExtrasOf } from '@/chat/utils/request-extras-of';
@@ -913,13 +914,20 @@ export function ChatInput({
     [composerInput.classicOnly, plusMenuCapabilities],
   );
   // What the reader was writing when an edit or a regeneration took the box.
-  const draftBeforeActionRef = useRef<{ text: string; mentions: MentionNode[]; quote: string | null; quoteTruncated: boolean } | null>(null);
-  // A text given back joins the reader's own text, which waits while the box holds a question being edited.
+  const draftBeforeActionRef = useRef<{
+    slotId: string | null;
+    text: string;
+    mentions: MentionNode[];
+    quote: string | null;
+    quoteTruncated: boolean;
+  } | null>(null);
+  // A text given back joins the reader's own text, which waits while the box holds a question being edited. A chat
+  // opened during the edit takes its own in the box: the edit is over there, and what waited stays with its chat.
   const joinOwnText = useCallback((change: (held: string) => string) => {
     const waiting = isActionMode ? draftBeforeActionRef.current : null;
-    if (waiting) draftBeforeActionRef.current = { ...waiting, text: change(waiting.text) };
+    if (waiting?.slotId === activeSlotId) draftBeforeActionRef.current = { ...waiting, text: change(waiting.text) };
     else setMessage(change);
-  }, [isActionMode]);
+  }, [isActionMode, activeSlotId]);
   const takeFilesBack = useCallback(
     (refs: AttachmentRef[]) => setFilesIn(chatFilesKey, (held) => [...refs.map(chipForStoredFile), ...held]),
     [chatFilesKey],
@@ -1630,8 +1638,8 @@ export function ChatInput({
   // as { messageId, text: question }).
   const stashDraftBeforeAction = useCallback(() => {
     if (activeMessageAction) return;
-    draftBeforeActionRef.current = { text: message, mentions, quote: quotedExcerpt, quoteTruncated: quotedExcerptTruncated };
-  }, [activeMessageAction, mentions, message, quotedExcerpt, quotedExcerptTruncated]);
+    draftBeforeActionRef.current = { slotId: activeSlotId, text: message, mentions, quote: quotedExcerpt, quoteTruncated: quotedExcerptTruncated };
+  }, [activeMessageAction, activeSlotId, mentions, message, quotedExcerpt, quotedExcerptTruncated]);
 
   /** The action is over, sent or not: what the reader was writing before it is back in the box, or nothing. */
   const putBackDraft = useCallback(() => {
@@ -2077,6 +2085,7 @@ export function ChatInput({
       // flight.
       const sentText = message;
       const sentFrom = draft.markSent();
+      const sameSession = captureSession();
       const text = stripMentionPads(resolved.text, inBox);
       const question = quotedExcerpt ? formatQuotedSelection(quotedExcerpt, text) : text;
       const files = refs.length > 0 ? refs : undefined;
@@ -2086,7 +2095,8 @@ export function ChatInput({
       const putBack = () => {
         const quote = { excerpt: quotedExcerpt, truncated: quotedExcerptTruncated };
         if (draft.unmarkSent(sentText, sentFrom, quote)) setMessage((typedSince) => draft.withPutBack(typedSince, sentText, sentFrom));
-        setUploadedFiles((held) => [...sentFiles, ...held]);
+        // Signed out meanwhile: the box may be the next person's by now.
+        if (sameSession()) setUploadedFiles((held) => [...sentFiles, ...held]);
       };
       // A fourth argument only when there is something extra, so a caller sees the usual three-argument call.
       const sending = resolved.extra ? onSend(question, files, nodes, resolved.extra) : onSend(question, files, nodes);

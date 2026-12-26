@@ -9,7 +9,7 @@ import {
 import { logoutAndRedirect, useAuthStore, notificationExtension } from '@/config';
 import { useNotificationStore } from './store';
 import { NotificationsApi, type NotificationListItem } from './api';
-import { isCatchUpPrimed, keepUnreadAtStart, noteSeen, resetCatchUp, takeMissed } from './catch-up';
+import { forgetUnreadAtStart, isCatchUpPrimed, keepUnreadAtStart, noteSeen, resetCatchUp, takeMissed } from './catch-up';
 import { popUpChatShared } from './chat-shared';
 import { useReadOpenedChatNotices } from './read-with-chat';
 
@@ -17,7 +17,7 @@ import { useReadOpenedChatNotices } from './read-with-chat';
  * On every (re)connect: the counts, the open panel's list, and the unread notices pushed while the socket was down,
  * which get what their push would have given them (`onMissedNotifications`). The first connect after a load or
  * sign-in hands the unread page to `onUnreadAtStart` instead: what came while no tab was open. When that page holds all
- * there is, it is the count too, the only one shown, and nothing more is asked.
+ * there is, it is the count too, the only one shown, and nothing more is asked, unless the counts were read meanwhile.
  */
 async function catchUpOnConnect(): Promise<void> {
   const { isPanelOpen, setInitialPage, setStats, setAllUnread, mergeMissed } = useNotificationStore.getState();
@@ -27,7 +27,7 @@ async function catchUpOnConnect(): Promise<void> {
   const first = !isCatchUpPrimed();
   const missed = takeMissed(unread.notifications);
   if (missed.length > 0) mergeMissed(missed);
-  const allUnread = first && !unread.hasMore;
+  const allUnread = first && !unread.hasMore && !useNotificationStore.getState().statsLoaded;
   const [stats, page] = await Promise.all([
     allUnread ? null : NotificationsApi.getStats(),
     isPanelOpen ? NotificationsApi.list() : Promise.resolve(null),
@@ -103,6 +103,7 @@ export function useNotificationSocket(): void {
     };
 
     sock.on('connect', onConnect);
+    sock.on('disconnect', forgetUnreadAtStart);
     sock.on('newNotification', onNew);
     sock.on('force_logout', onForceLogout);
 
@@ -112,6 +113,7 @@ export function useNotificationSocket(): void {
 
     return () => {
       sock.off('connect', onConnect);
+      sock.off('disconnect', forgetUnreadAtStart);
       sock.off('newNotification', onNew);
       sock.off('force_logout', onForceLogout);
       disconnectNotificationSocket();

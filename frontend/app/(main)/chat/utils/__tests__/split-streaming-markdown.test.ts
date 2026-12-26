@@ -153,6 +153,14 @@ describe('splitMarkdownBlocks — safe for the finished answer too', () => {
     expect(blocks[1].trim()).toBe('After.');
   });
 
+  it('never splits inside a comment, whose lists and blank lines are not shown', () => {
+    const hidden = '<!--\n- hidden\n* still hidden\n\nand this\n-->';
+    expect(splitMarkdownBlocks(hidden)).toEqual([hidden]);
+    expect(splitMarkdownBlocks(`${hidden}\n\nOutside.\n\n<!-- one line -->\n\nMore.`)).toHaveLength(4);
+    // Named in a sentence it is no comment, and holds nothing open.
+    expect(splitMarkdownBlocks('A comment starts with `<!--`.\n\nNext.')).toHaveLength(2);
+  });
+
   it('is not held open by generics in code, an autolink or a void tag', () => {
     const content = ['Use `List<String>` here, see <https://example.com>.<br>', '', 'Next.'].join('\n');
     expect(splitMarkdownBlocks(content)).toHaveLength(2);

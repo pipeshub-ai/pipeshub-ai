@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { chatExtension } from '@/config';
 import { useChatStore } from '@/app/(main)/chat/store';
 import type { AttachmentRef } from '@/app/(main)/chat/types';
+import { holds, onLines } from '@/app/(main)/chat/utils/composer-draft';
 
 /** `toEdit`: the person took it back to change it. */
 type GiveText = (text: string, toEdit?: boolean) => void;
@@ -46,9 +47,6 @@ function useRestoredText(
 }
 
 const opensWith = (text: string, lines: string): boolean => text === lines || text.startsWith(`${lines}\n`);
-/** `lines` stand in `text` as they are, not as part of a longer line. */
-const holds = (text: string, lines: string): boolean => `\n${text}\n`.includes(`\n${lines}\n`);
-const onLines = (...texts: string[]): string => texts.filter(Boolean).join('\n');
 
 /**
  * Puts a text given back in the box beside what it holds: on a line of its own, after what came back before it and
@@ -64,28 +62,18 @@ export function useGiveBack(
   // What came back and still opens the box.
   const back = useRef('');
   const typing = useRef(focused);
-  const commits = useRef(0);
   useEffect(() => {
     if (!opensWith(text, back.current)) back.current = '';
     typing.current = focused;
-    commits.current += 1;
   });
-  useEffect(
-    () => () => {
-      commits.current = 0;
-    },
-    [],
-  );
 
   return useCallback((given: string, toEdit = false) => {
     const before = back.current;
     const next = typing.current && !toEdit ? '\n' : '';
-    // A box just put up shows its chat's stored draft: what the slot kept of a box before it is that draft, or another's.
-    const alone = commits.current <= 1;
     change((held) => {
       // The box's own draft, kept twice when the box was torn down.
       if (held && holds(given, held)) return given;
-      if (holds(held, given) || (held && alone)) return held;
+      if (holds(held, given)) return held;
       const earlier = opensWith(held, before) ? before : '';
       const since = held.slice(earlier.length).replace(/^\n/, '');
       return onLines(earlier, given, since) + (since ? '' : next);

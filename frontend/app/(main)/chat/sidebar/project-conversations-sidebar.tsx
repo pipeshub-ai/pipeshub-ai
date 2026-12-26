@@ -161,6 +161,8 @@ interface ProjectConversationsSidebarProps {
 /** Loads numbered as they start, and the one whose rows the rail has: a load older than that is dropped when it lands. */
 let projectRailLoads = 0;
 let projectRailShownLoad = 0;
+/** The newest load asked for when a rail left before it had read a change it had heard of: its rows may lack it. */
+let projectRailBehindLoad = 0;
 /** The read-over slots (see `readOverSlots`) of the last project rail shown, kept with its cached rows. */
 let projectRailReadOver: { projectId: string; userId: string | null; slots: ReadonlyMap<string, string> } | null = null;
 
@@ -297,7 +299,7 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
         projectId,
         userId,
         lists: { shared, own },
-        loadedAt: Date.now(),
+        loadedAt: loadNo > projectRailBehindLoad ? Date.now() : 0,
         versions: `${state.conversationsVersion}:${state.projectsVersion}`,
       });
       setListGone(false);
@@ -327,6 +329,7 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
       listenForSectionChanges({
         accepts: (change) => change.projectId === projectId,
         leftBehind: () => {
+          projectRailBehindLoad = projectRailLoads;
           const kept = cachedProjectRail(projectId);
           if (kept) useChatStore.getState().setProjectRail({ ...kept, loadedAt: 0 });
         },

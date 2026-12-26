@@ -376,5 +376,29 @@ describe('main rail: a chat moved into or out of a project, or shared with the u
       expect(reads()).toBe(4);
       expect(ownedIds()).toEqual(['Plain 1']);
     });
+
+    it('also when its first load was still out as it was left, and lands after that with the rows of before', async () => {
+      const answers: Array<() => void> = [];
+      const serve = h.fetchConversations.getMockImplementation()!;
+      h.fetchConversations.mockImplementation(async (...args: unknown[]) => {
+        const read = await serve(...args);
+        await new Promise<void>((answer) => answers.push(answer));
+        return read;
+      });
+      const rail = renderHook(({ enabled }) => useSidebarConversations(enabled), { initialProps: { enabled: true } });
+      await wait(10);
+      owned = ['Plain 1'];
+      await emit('connect');
+      await wait(10);
+      rail.rerender({ enabled: false });
+      await wait(10);
+      await act(async () => answers.splice(0).forEach((answer) => answer()));
+      expect(ownedIds()).toEqual(['Plain 1', 'Moving']);
+
+      h.fetchConversations.mockImplementation(serve);
+      rail.rerender({ enabled: true });
+      await wait(10);
+      expect(ownedIds()).toEqual(['Plain 1']);
+    });
   });
 });

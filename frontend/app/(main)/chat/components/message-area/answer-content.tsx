@@ -1504,8 +1504,9 @@ const TablePlaceContext = React.createContext<TablePlace | null>(null);
 
 type AnswerComponents = ReturnType<typeof createMarkdownComponents>;
 type ListProps = React.PropsWithChildren<{ className?: string; start?: number; node?: { position?: { start: { offset?: number } } } }>;
-/** The list that is the block, not one inside an item of it. */
+/** The list or table that is the block, not one inside an item of it. */
 const isBlock = (node: ListProps['node']) => node?.position?.start.offset === 0;
+type TableProps = React.PropsWithChildren<{ node?: TableNode & ListProps['node'] }>;
 
 function Rest() {
   return <>{React.useContext(RestOfBlock)}</>;
@@ -1518,28 +1519,28 @@ function withRest(components: AnswerComponents): AnswerComponents {
     ...components,
     ul: ({ children, node, ...props }: ListProps) => <List {...props}>{children}{isBlock(node) && <Rest />}</List>,
     ol: ({ children, node, ...props }: ListProps) => <Numbered {...props}>{children}{isBlock(node) && <Rest />}</Numbered>,
-    table: function FirstOfTable({ children, node }: { children?: React.ReactNode; node?: TableNode }) {
+    table: function FirstOfTable({ children, node }: TableProps) {
       const place = React.useContext(TablePlaceContext);
-      return <Table node={node} later={place?.nodes}>{children}<Rest /></Table>;
+      return isBlock(node) ? <Table node={node} later={place?.nodes}>{children}<Rest /></Table> : <Table node={node}>{children}</Table>;
     },
   };
 }
 
 /** `components` for the later parts: their items or rows alone. */
 function restAlone(components: AnswerComponents): AnswerComponents {
-  const { ul: List, ol: Numbered } = components;
+  const { ul: List, ol: Numbered, table: Table, thead: Head } = components;
   return {
     ...components,
     ul: ({ children, node, ...props }: ListProps) => (isBlock(node) ? <>{children}</> : <List {...props}>{children}</List>),
     ol: ({ children, node, ...props }: ListProps) => (isBlock(node) ? <>{children}</> : <Numbered {...props}>{children}</Numbered>),
-    table: function RestOfTable({ children, node }: { children?: React.ReactNode; node?: TableNode }) {
+    table: function RestOfTable({ children, node }: TableProps) {
       const place = React.useContext(TablePlaceContext);
       useEffect(() => {
-        if (place) place.nodes.current[place.index] = node;
+        if (place && isBlock(node)) place.nodes.current[place.index] = node;
       }, [place, node]);
-      return <>{children}</>;
+      return isBlock(node) ? <>{children}</> : <Table node={node}>{children}</Table>;
     },
-    thead: () => null,
+    thead: ({ children, node }: ListProps) => (isBlock(node) ? null : <Head>{children}</Head>),
   };
 }
 

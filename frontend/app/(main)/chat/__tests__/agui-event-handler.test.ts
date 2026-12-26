@@ -1521,6 +1521,22 @@ describe('createAGUIEventHandler — citations show once, numbered', () => {
     expect(shown(spies)).toBe('or not to to be');
   });
 
+  it.each([
+    ['level with it', '10', '0', '100'],
+    ['ahead of it', '10', ' days', '10 days'],
+  ])('and so where a citation was numbered in the same step, with the copy %s', (_where, came, next, whole) => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    const numbered = 'Cost [1](https://h/record/r1/preview#blockIndex=0)\n';
+    handle(frame('TEXT_MESSAGE_START'));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: `Cost [source](ref1)\n${came}` }));
+    // The server counts the Windows line end as two characters; the relay sent one.
+    const copy = next === '0' ? came : `${came}${next}`;
+    handle(tidied(`${numbered}${copy}`, `Cost [source](ref1)\r\n${copy}`.length, [{ chunkIndex: 1 }]));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: next }));
+    expect(shown(spies)).toBe(`${numbered}${whole}`);
+  });
+
   it('keeps a copy that still hides a word which could begin the confidence line from taking back what stands there', () => {
     const { callbacks, spies } = makeCallbacks();
     const handle = createAGUIEventHandler(callbacks);

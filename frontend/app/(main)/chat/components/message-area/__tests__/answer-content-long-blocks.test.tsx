@@ -72,6 +72,8 @@ const ANSWERS: Record<string, string> = {
   'items spaced apart': many(70, (i) => `- ${words(9, i)}`, '\n\n'),
   'items of which one stands apart': `${many(60, (i) => `- ${words(9, i)}`)}\n\n- ${words(5)}\n- ${words(5)}`,
   'a list with code inside': many(70, (i) => `- Run this ${i}:\n  \`\`\`sh\n  make step-${i}\n\n  - not an item\n  \`\`\``),
+  'a list with tables inside': many(30, (i) => `- **Step ${i}** ${words(5, i)}\n  | A | B |\n  |---|---|\n  | ${words(3, i)} | ${i} |\n  | ${words(2, i)} | ${i} |`),
+  'a numbered list with tables inside, spaced apart': many(30, (i) => `${i}. **Step ${i}**\n\n    | A | B |\n    |---|---|\n    | ${words(3, i)} | ${i} |\n    | ${words(2, i)} | ${i} |`, '\n\n'),
   'a list and what follows it': `${many(80, (i) => `- ${words(9, i)}`)}\n\nThat is all, ${words(6)}.`,
   'a list that another one follows': `${many(60, (i) => `- ${words(9, i)}`)}\n* ${words(9)}\n* ${words(9)}`,
   'a to-do list': many(80, (i) => `- [${i % 2 ? 'x' : ' '}] ${words(8, i)}`),
@@ -91,14 +93,14 @@ describe('a long list or table, drawn in parts', () => {
   });
 
   it('is drawn in parts at all', () => {
-    for (const name of ['a list', 'a numbered list with lists inside', 'a list with paragraphs, spaced apart', 'a list with code inside', 'a table']) {
+    for (const name of ['a list', 'a numbered list with lists inside', 'a list with paragraphs, spaced apart', 'a list with code inside', 'a list with tables inside', 'a numbered list with tables inside, spaced apart', 'a table']) {
       parts.most = 0;
       drawn(ANSWERS[name], true);
       expect({ name, inParts: parts.most > 1 }).toEqual({ name, inParts: true });
     }
   });
 
-  it.each(['a numbered list with lists inside', 'a numbered list whose lists stand too far left from 10 on', 'a list with paragraphs, spaced apart', 'a list with code inside', 'a table'])(
+  it.each(['a numbered list with lists inside', 'a numbered list whose lists stand too far left from 10 on', 'a list with paragraphs, spaced apart', 'a list with code inside', 'a list with tables inside', 'a table'])(
     '%s: looks the same wherever the writing has got to',
     (name) => {
       const answer = ANSWERS[name];
@@ -139,6 +141,21 @@ describe('a long list or table, drawn in parts', () => {
     expect(csv.rows).toHaveLength(91);
     expect(csv.rows[0]).toEqual(['Nr', 'Name', 'Note']);
     expect(csv.rows.slice(1).map((row) => Number(row[0]))).toEqual(Array.from({ length: 90 }, (_, i) => i + 1));
+  });
+
+  it('saves a table inside a long list as its own rows alone', () => {
+    parts.on = true;
+    render(
+      <Theme>
+        <AnswerContent content={ANSWERS['a list with tables inside']} citationMaps={MAPS} />
+      </Theme>,
+    );
+    const buttons = screen.getAllByRole('button', { name: /csv/i });
+    expect(buttons).toHaveLength(30);
+    for (const [i, button] of [...buttons.entries()].filter(([i]) => i % 29 === 0)) {
+      button.click();
+      expect(csv.rows).toEqual([['A', 'B'], [words(3, i + 1), String(i + 1)], [words(2, i + 1), String(i + 1)]]);
+    }
   });
 });
 
