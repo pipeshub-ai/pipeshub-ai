@@ -17014,13 +17014,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             """.replace("__TEAM_GRANT_ROLE__", _TEAM_GRANT_ROLE_CYPHER).replace(
                 "__KB_EDGE_OK__", _kb_edge_role_ok("kbPerm"))
 
+            # Seconds to plan. The app list travels in a map, as in `_kh_query`, so that one cached plan serves users
+            # with any number of apps. The share types stay a plain list: their number never changes.
             access_results = await self.client.execute_query(
-                access_query,
+                self._kh_lists_in_map(access_query, ("user_apps_ids",)),
                 parameters={
                     "user_key": user_key,
                     "record_id": record_id,
                     "org_id": org_id,
-                    "user_apps_ids": user_apps_ids,
+                    self._KH_LISTS: {"user_apps_ids": user_apps_ids},
                     "kb_connector_name": Connectors.KNOWLEDGE_BASE.value,
                     "org_share_types": list(ORG_SHARE_PERMISSION_TYPES),
                 },
@@ -24831,12 +24833,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         *,
         transaction: str | None = None,
     ) -> list[str]:
-        rows = await self.client.execute_query(
+        # Costly to plan, as `_kh_v3_connector_grant_scopes` is: through `_kh_query`, so that the plan is kept.
+        rows = await self._kh_query(
             f"""{self._kh_v3_connector_grants_cypher()}
             RETURN [c IN kh_all | c.id] AS granted
             """,
             parameters={"user_key": user_key, "connector_id": connector_id},
-            txn_id=transaction, plain=True,
+            txn_id=transaction,
         )
         return list(dict.fromkeys(g for g in ((rows or [{}])[0].get("granted") or []) if g))
 
@@ -25370,7 +25373,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         holders, _ = await self._kh_v3_cross_read(user_key, apps, None, with_ids=False)
         if not holders:
             return holders, {}
-        rows = await self.client.execute_query(
+        rows = await self._kh_query(
             f"""
             UNWIND $others AS app
             // Bounded per connector before collecting, as `_kh_v3_cross_read`: a connector holds at most the bound + 1 ids.
@@ -25385,7 +25388,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             }}
             RETURN app, ids
             """,
-            parameters={"holders": holders, "others": apps, "limit": self._KH_CROSS_MAX + 1}, plain=True,
+            parameters={"holders": holders, "others": apps, "limit": self._KH_CROSS_MAX + 1},
         )
         return holders, {r["app"]: list(r["ids"] or []) for r in rows or []}
 
@@ -25393,8 +25396,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         self, user_key: str, others: list[str], transaction: str | None, *, with_ids: bool = True,
     ) -> tuple[list[list[str | None]], list[str]]:
         """The viewer's holders, ``[holder, the one connector its grants count in, or None for any]``, and (``with_ids``) the first
-        ``_KH_CROSS_MAX`` + 1 ids, in id order, of the live records and groups of ``others`` they hold a grant on."""
-        rows = await self.client.execute_query(
+        ``_KH_CROSS_MAX`` + 1 ids, in id order, of the live records and groups of ``others`` they hold a grant on. Both statements go
+        through ``_kh_query``, as the listing's others do: a listing or an opened record waits for them, so their plans are kept."""
+        rows = await self._kh_query(
             f"""
             MATCH (u:User {{id: $user_key}})
             OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(kh_b:Group|Role|Teams)
@@ -25412,7 +25416,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             }}
             RETURN u.id AS user, kh_badges AS badges, kh_orgs AS orgs, kh_linked AS linked
             """,
-            parameters={"user_key": user_key}, txn_id=transaction, plain=True,
+            parameters={"user_key": user_key}, txn_id=transaction,
         )
         row = (rows or [{}])[0]
         if not row.get("user"):
@@ -25424,7 +25428,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         holders += [[holder, connector] for connector, holder in row.get("linked") or [] if connector and holder]
         if not with_ids:
             return holders, []
-        granted = await self.client.execute_query(
+        granted = await self._kh_query(
             f"""
             UNWIND $holders AS kh_h
             // a SourceAccount is named sourceAccounts/<id> (_kh_holder_key): the label is matched with the id
@@ -25441,7 +25445,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             RETURN collect(id) AS ids
             """,
             parameters={"holders": holders, "others": others, "limit": self._KH_CROSS_MAX + 1},
-            txn_id=transaction, plain=True,
+            txn_id=transaction,
         )
         return holders, list((granted or [{}])[0].get("ids") or [])
 
@@ -28648,9 +28652,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         return samples
 
     async def kh_warm_flat_reads(self, user_key: str, app_id: str) -> None:
-        """See the interface: the grants of a flat listing, one text for every user and connector. The keeper has no request
-        deadline, so the wait is bounded here as a request's is; past it the planning goes on and the browses are not held up."""
-        await asyncio.wait_for(self._kh_v3_connector_grant_scopes(user_key, app_id, None), self._KH_PLAN_WAIT_S)
+        """See the interface: the grants of a flat listing, from the App and from a folder or record group below it, each one
+        text for every user and connector. The keeper has no request deadline, so the wait for both is bounded here as a
+        request's is; past it the planning goes on and the browses are not held up."""
+        async def reads() -> None:
+            # One after the other, so that the warm-up takes one planner thread.
+            await self._kh_v3_connector_grant_scopes(user_key, app_id, None)
+            await self.get_knowledge_hub_connector_grants(user_key, current_org_id(), app_id)
+        await asyncio.wait_for(reads(), self._KH_PLAN_WAIT_S)
 
     async def kh_scope_restamp_stale(self, org_id: str) -> list[dict[str, Any]]:
         """Stamp every connector of the org without a fresh stamp of this version, one by one, when the listing is enabled.

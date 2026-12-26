@@ -1,6 +1,7 @@
-"""The grants read of a flat Knowledge listing keeps its plan, as the listing's other statements do.
+"""The grants reads of a flat Knowledge listing keep their plans, as the listing's other statements do: the one from an App,
+and the one from a folder or record group below it.
 
-A flat listing asks it for several connectors at once. Sent straight to the client, every copy could wait on a plan of its
+A flat listing asks the first for several connectors at once. Sent straight to the client, every copy could wait on a plan of its
 own; through ``_kh_query`` one request plans the text, the others wait for that plan, and the plan keeper keeps it young.
 """
 
@@ -9,6 +10,7 @@ import logging
 
 import pytest
 
+from app.core.org_context import for_org
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 ROW = {"granted": [["r1", "s1"], ["g1", None], ["r1", "s2"], [None, None]], "stampedAt": 5, "generation": 2, "fresh": True}
@@ -61,15 +63,47 @@ async def test_connectors_asked_at_once_wait_for_one_plan(monkeypatch: pytest.Mo
 
 @pytest.mark.asyncio
 async def test_the_warm_up_plans_the_text_a_listing_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    p, client = provider(monkeypatch)
+    p, client = provider(monkeypatch, {**ROW, "granted": []})  # the two reads shape a grant differently
     client.release.set()
-    await p.kh_warm_flat_reads("u1", "app-1")
-    _, planned = p._kh_plans()
-    assert len(planned) == 1 and len(p._kh_statements()) == 1  # planned, and known to the plan refresh
-    await p._kh_v3_connector_grant_scopes("u2", "app-2", None)
-    assert len(planned) == 1 and len(p._kh_statements()) == 1  # another user's listing finds that plan
-    planning, warmed, listed = [c["query"] for c in client.calls]
-    assert " EXPLAIN " in planning and warmed == listed
+    with for_org("org-1", job="test"):
+        await p.kh_warm_flat_reads("u1", "app-1")
+        _, planned = p._kh_plans()
+        assert len(planned) == 2 and len(p._kh_statements()) == 2  # planned, and known to the plan refresh
+        await p._kh_v3_connector_grant_scopes("u2", "app-2", None)  # a listing from the App
+        await p.get_knowledge_hub_connector_grants("u2", "org-1", "app-2")  # one from a folder or record group
+    assert len(planned) == 2 and len(p._kh_statements()) == 2  # another user's listing finds those plans
+    app_plan, app_warmed, below_plan, below_warmed, app_listed, below_listed = [c["query"] for c in client.calls]
+    assert " EXPLAIN " in app_plan and app_warmed == app_listed
+    assert " EXPLAIN " in below_plan and below_warmed == below_listed
+    assert app_listed != below_listed
+
+
+@pytest.mark.asyncio
+async def test_the_grants_below_an_app_wait_for_one_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    p, client = provider(monkeypatch, {"granted": ["r1", "g1", "r1", None]})
+    with for_org("org-1", job="test"):
+        reads = [asyncio.create_task(p.get_knowledge_hub_connector_grants("u1", "org-1", f"app-{i}")) for i in range(3)]
+        await client.sent.wait()
+        for _ in range(20):  # every other read gets its turn on the loop
+            await asyncio.sleep(0)
+        assert len(client.calls) == 1  # one copy plans; the others wait
+        client.release.set()
+        assert await asyncio.gather(*reads) == [["r1", "g1"]] * 3
+    planning, *own = [c["query"] for c in client.calls]
+    assert len(own) == 3 and len(set(own)) == 1 and own[0].startswith("CYPHER replan=skip ")
+    assert planning == own[0].replace("CYPHER replan=skip ", "CYPHER replan=skip EXPLAIN ", 1)
+    assert {c["parameters"]["connector_id"] for c in client.calls} == {"app-0", "app-1", "app-2"}  # each reads its own
+
+
+@pytest.mark.asyncio
+async def test_the_grants_below_an_app_run_in_the_callers_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    p, client = provider(monkeypatch, {"granted": ["r1"]})
+    client.release.set()
+    with for_org("org-1", job="test"):
+        assert await p.get_knowledge_hub_connector_grants("u1", "org-1", "app-1", transaction="txn-1") == ["r1"]
+    [call] = client.calls
+    assert call["txn_id"] == "txn-1" and call["plain"] is True
+    assert call["parameters"] == {"user_key": "u1", "connector_id": "app-1"}
 
 
 @pytest.mark.asyncio
