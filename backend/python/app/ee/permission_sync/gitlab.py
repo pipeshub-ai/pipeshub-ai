@@ -102,6 +102,8 @@ class _Ticket:
     # The wanted grant behind each wanted edge, for a ticket whose stored grants may only be added to.
     wanted_by_edge: dict[tuple[str, str], Permission] = field(default_factory=dict)
     lookup_failed: bool = False
+    # Only the token's own account could not be looked up: its grant is held, everybody else's is still checked.
+    own_lookup_failed: bool = False
     add_only: bool = False
     # On a ticket that may only gain grants: the grants of ids it names who no longer read the project.
     left: list[Permission] = field(default_factory=list)
@@ -519,12 +521,17 @@ class GitLabProjectsPermissionsMixin:
                         resolved[user_id] = e
                 found = resolved[user_id]
                 if isinstance(found, Exception):
-                    ticket.lookup_failed = True
+                    if user_id in mine:
+                        ticket.own_lookup_failed = True
+                    else:
+                        ticket.lookup_failed = True
                 elif found is NOT_THEIRS:
                     ticket.add_only = True
                 elif found is not None and user_id in active:
                     ticket.wanted.append(found)
             for user_id in mine:
+                if isinstance(resolved.get(user_id), Exception):
+                    continue
                 # The token's own account loses the addresses GitLab showed for it before and shows no more. While the
                 # members are unread it loses every one: it is the one holder such a ticket can be given back, on the next
                 # run with members. So it does once it has left the project. By address: with no member listed, its link
@@ -555,7 +562,7 @@ class GitLabProjectsPermissionsMixin:
                         ticket.left_principals.add(self._account_node(user_id))
         await self._resolve_left_principals(tickets)
 
-        kept = [t for t in tickets if t.lookup_failed or t.unmappable]
+        kept = [t for t in tickets if t.lookup_failed or t.own_lookup_failed or t.unmappable]
         if kept:
             log_event(
                 self.logger, "gitlab.confidential.rejudge_kept", level=logging.WARNING,

@@ -361,6 +361,41 @@ async def test_a_failed_leaver_lookup_keeps_the_ticket_and_is_reported_then_retr
     assert "bob@example.com" not in grants(db, key) and "carol@example.com" in grants(db, key), grants(db, key)
 
 
+async def test_a_failed_lookup_of_the_token_account_does_not_keep_a_leavers_grant(harness, gitlab, db) -> None:
+    """An administrator's token reads the project without a membership, so only the re-check looks its account up. Only
+    that account's own grant waits for a run that can."""
+    db.accounts_in_graph = True
+    build_acme(gitlab)
+    guest_token(gitlab, "bot@example.com")
+    gitlab.add_user(OWNER_GL, "owner", email="owner@example.com")  # the creator has an account of their own
+    gitlab.projects[WEB].members[OWNER_GL] = REPORTER
+    gitlab.add_issue(WEB, 7, "Finding", "2026-09-07T10:00:00Z", confidential=True, author=BOT, assignees=[BOB])
+    gitlab.add_issue(WEB, 90, "Later work", "2026-09-30T10:00:00Z", author=ALICE)
+    await runs(harness, 1)
+    gitlab.users[BOT].is_admin = True
+    del gitlab.projects[WEB].members[BOT]
+    await runs(harness, 1)
+    key = issue_key(7)
+    assert {"bot@example.com", "bob@example.com"} <= grants(db, key), grants(db, key)
+    real = db.get_user_by_source_id
+
+    async def bot_fails(source_user_id, connector_id, **kw) -> object:
+        if str(source_user_id) == str(BOT):
+            raise ConnectionError("graph unavailable")
+        return await real(source_user_id, connector_id, **kw)
+
+    db.get_user_by_source_id = bot_fails
+    del gitlab.projects[WEB].members[BOB]
+    connector = (await runs(harness, 1))[0]
+    assert "bob@example.com" not in grants(db, key), grants(db, key)
+    assert "bot@example.com" in grants(db, key), "its own grant is held"
+    assert any("could not be worked out" in p for p in connector.sync_problems), connector.sync_problems
+    db.get_user_by_source_id = real
+    connector = (await runs(harness, 1))[0]
+    assert "bot@example.com" in grants(db, key), grants(db, key)
+    assert not any("could not be worked out" in p for p in connector.sync_problems), connector.sync_problems
+
+
 async def _second_token_ticket(harness, gitlab, db, assignees: list[int]) -> str:
     gitlab.add_issue(WEB, 8, "Second finding", "2026-10-02T10:00:00Z", confidential=True, author=BOT,
                      assignees=assignees)
