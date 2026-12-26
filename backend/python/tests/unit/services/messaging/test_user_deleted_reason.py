@@ -171,16 +171,19 @@ async def test_failed_transfer_raises_for_redelivery(steps: dict[str, AsyncMock]
         await _service()._handle_user_deleted(_event(reason="delete", heirUserId="admin1"))
 
 
-@pytest.mark.parametrize(("kind", "deletes"), [("service", 1), ("human", 0)])
-async def test_an_heir_removed_or_switched_off_leaves_the_hand_over_to_the_purge(
-    steps: dict[str, AsyncMock], kind: str, deletes: int,
+@pytest.mark.parametrize(("kind", "deletes", "gets"), [("service", 1, "everything"), ("human", 0, "project files")])
+async def test_an_heir_removed_or_switched_off_leaves_a_persons_hand_over_to_the_purge(
+    steps: dict[str, AsyncMock], kind: str, deletes: int, gets: str,
 ) -> None:
-    steps["transfer_user_ownership"].side_effect = HeirNotActiveError("off")
+    """All but the files of the projects the heir has by now. A service account keeps nothing: its name, and with it its
+    graph user, may be used again before the purge."""
+    steps["transfer_user_ownership"].side_effect = [HeirNotActiveError("off"), TransferResult(heir_key="hk", kbs=1)]
     svc = _service()
     svc.graph_provider.get_document = AsyncMock(return_value={"_key": "uk", "kind": kind})
     # Handled, so it is not delivered again: another delivery would find the same heir.
     assert await svc._handle_user_deleted(_event(reason="delete", heirUserId="admin1")) is True
-    steps["transfer_skill_author"].assert_not_called()
+    assert [c.kwargs.get("also_to_inactive") for c in steps["transfer_user_ownership"].await_args_list] == [None, gets]
+    assert steps["transfer_skill_author"].await_count == deletes
     steps["erase_skill_author"].assert_not_called()
     shares = [c for c in svc.graph_provider.delete_edges_from.await_args_list if c.args[:3] == ("uk", "users", "permission")]
     assert len(shares) == deletes

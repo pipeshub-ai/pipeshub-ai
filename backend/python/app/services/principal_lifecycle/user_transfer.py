@@ -9,7 +9,7 @@ is on the graph interface, so the same steps run on every graph store.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
@@ -199,6 +199,7 @@ async def transfer_user_ownership(
     dry_run: bool = False,
     record: RecordMoves | None = None,
     only_shared: bool = False,
+    also_to_inactive: Literal["everything", "project files"] | None = None,
 ) -> TransferResult:
     """Moves the user's knowledge bases (created by ``user_id``), agents and templates (created by ``user_key``).
     Without ``user_key`` (no graph user is known) only the knowledge bases move. A team they alone owned gets the heir as
@@ -210,14 +211,17 @@ async def transfer_user_ownership(
     before anything does, so a restore can give it back.
 
     An heir who can't use the account raises ``HeirNotActiveError`` before anything is recorded or moved: what they got
-    would be out of everyone's reach, and go with their own purge.
+    would be out of everyone's reach, and go with their own purge. ``also_to_inactive`` names what such an heir gets all
+    the same; an heir who can act gets everything.
     """
     heir = await graph.get_user_by_user_id(heir_user_id, raise_on_error=True, org_id=org_id)
     heir_key = _key(heir or {})
     if not heir_key:
         raise HeirNotFoundError(f"heir {heir_user_id} has no graph user")
-    if not _can_act(heir):
+    can_act = _can_act(heir)
+    if not can_act and also_to_inactive is None:
         raise HeirNotActiveError(f"heir {heir_user_id} is removed or switched off")
+    files_only = not can_act and also_to_inactive == "project files"
     result = TransferResult(heir_key=heir_key)
 
     kbs = await graph.get_nodes_by_filters(
@@ -229,6 +233,8 @@ async def transfer_user_ownership(
     templates = await graph.get_nodes_by_filters(
         CollectionNames.AGENT_TEMPLATES.value, {"createdBy": user_key}, raise_on_error=True,
     ) if user_key else []
+    if files_only:
+        kbs, agents, templates = [kb for kb in kbs if kb.get("isHidden") is True], [], []
     if only_shared:
         kbs, agents, templates = [
             [d for d in docs if _key(d) in keep]
@@ -239,7 +245,7 @@ async def transfer_user_ownership(
             ]
         ]
     # Whatever the admin chose for the data: a team is its members', and someone has to be able to manage it.
-    teams = await _teams_left_without_owner(graph, org_id, user_key, heir_key) if user_key else []
+    teams = await _teams_left_without_owner(graph, org_id, user_key, heir_key) if user_key and not files_only else []
     if dry_run:
         result.teams = len(teams)
         result.kbs, result.agents, result.templates = len(kbs), len(agents), len(templates)

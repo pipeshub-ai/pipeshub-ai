@@ -306,6 +306,23 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(linkStub.called).to.equal(false);
     });
 
+    it('keeps the linked KB when it exists but the caller has no role on it yet', async () => {
+      sinon.stub(Project, 'findOne').resolves(makeProject({ linkedKnowledgeBaseId: 'kb-1' }));
+      const linkStub = sinon.stub(Project, 'findOneAndUpdate');
+      exec.withArgs(`${KB_URL}/kb-1`, HttpMethod.GET).resolves(respond(404));
+      // What the create answers for a KB that is still there. A create that does not name it would go through.
+      exec.withArgs(`${KB_URL}/`, HttpMethod.POST).callsFake(async (...args: unknown[]) =>
+        (args[3] as { replacesId?: string }).replacesId === 'kb-1' ? respond(409, { detail: 'still there' }) : respond(201, { id: 'kb-new' }));
+
+      await expectRejection(
+        ProjectKnowledgeBaseService.ensureLinkedKb(appConfig, HEADERS, ORG_ID, PROJECT_ID),
+        ConflictError,
+        /still there/,
+      );
+
+      expect(linkStub.called).to.equal(false);
+    });
+
     it('self-heals a stale link: recreates on 404 and guards the swap on the stale id', async () => {
       sinon.stub(Project, 'findOne').resolves(makeProject({ linkedKnowledgeBaseId: 'kb-gone' }));
       const linkStub = sinon

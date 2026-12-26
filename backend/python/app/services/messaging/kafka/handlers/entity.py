@@ -3,6 +3,7 @@ import inspect
 import logging
 import time
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from uuid import uuid4
@@ -1154,16 +1155,27 @@ class EntityEventService(BaseEventService):
             # The admin chose to delete their data: only what someone else reaches moves now; the purge deletes the
             # rest (skills included), so a restore inside the grace window still finds it all.
             delete_data = payload.get("deleteData") is True
+            user = await self.graph_provider.get_document(user_key, CollectionNames.USERS.value, raise_on_error=True)
+            is_service = (user or {}).get("kind") == "service"
+            transfer = partial(
+                transfer_user_ownership, self.graph_provider, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir,
+                record=record if heir_key else None, only_shared=delete_data,
+            )
+            passed_on = True
             try:
-                moved = await transfer_user_ownership(
-                    self.graph_provider, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir,
-                    record=record if heir_key else None, only_shared=delete_data,
-                )
+                moved = await transfer()
             except HeirNotActiveError:
-                # Another delivery would find the same. What the user owned stays theirs: a restore finds it, and the
-                # purge, which chooses an heir again, moves it.
-                self.logger.warning("Deleted user %s: nothing passed on, the heir is removed or switched off", user_key)
-            else:
+                # Another delivery would find the same. The person's projects are the heir's already, and their files
+                # belong with them. What else the person owned stays theirs: a restore finds it, and the purge, which
+                # chooses an heir again, moves it. A service account's name can be used again before that, on the same
+                # graph user, so nothing may stay with it.
+                moved = await transfer(also_to_inactive="everything" if is_service else "project files")
+                passed_on = is_service
+                self.logger.warning(
+                    "Deleted user %s: the heir is removed or switched off: %s passed on", user_key,
+                    "everything" if is_service else f"only {moved.kbs} project collection(s)",
+                )
+            if passed_on:
                 skills, reassigned = (0, 0) if delete_data else await transfer_skill_author(
                     self.graph_provider, org_id, [user_key, user_id], moved.heir_key, record=record,
                 )
@@ -1175,8 +1187,7 @@ class EntityEventService(BaseEventService):
                 )
             # A person comes back with what was shared with them. A service account made again under the same name is a
             # new one on the same graph user, so nothing shared with the old one may be left on it.
-            user = await self.graph_provider.get_document(user_key, CollectionNames.USERS.value, raise_on_error=True)
-            if (user or {}).get("kind") == "service":
+            if is_service:
                 async with self.graph_data_store.transaction() as tx_store:
                     await tx_store.delete_edges_from(user_key, CollectionNames.USERS.value, CollectionNames.PERMISSION.value)
                 await notify_principals_changed(org_id)
