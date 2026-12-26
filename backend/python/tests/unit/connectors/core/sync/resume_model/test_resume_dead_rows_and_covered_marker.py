@@ -1,4 +1,4 @@
-"""Boot resume, round 13: which dead rows are resumed (and when), the covered-row marker, and the boot reference of always-owed rows.
+"""Boot resume: which dead rows are resumed (and when), the covered-row marker, and the boot reference of always-owed rows.
 
 The real phase functions and the real PostgreSQL claim store over the fake server on a virtual clock (``tests/support/resume_world.py``).
 A row is rewritten before the pods boot (``rows_patch``); a run is alive while it is in ``World.running`` (it holds the sync lease)."""
@@ -15,7 +15,7 @@ from app.connectors.core.sync.resume_claim import PgResumeClaimStore
 from tests.support.resume_fake_pg import FakePg
 from tests.support.resume_world import World, run_virtual
 
-LOG = logging.getLogger("round13")
+LOG = logging.getLogger("dead_rows_and_covered_marker")
 
 
 def _world_run(rows_patch: dict, *, boot_delay: float = 0.0, webhook: set | None = None, pods: int = 1, stagger: float = 0.0,
@@ -68,7 +68,7 @@ def _world_run(rows_patch: dict, *, boot_delay: float = 0.0, webhook: set | None
     return run_virtual(go)
 
 
-# --- QA-G24-64: a row left SYNCING by a killed pod is resumed as soon as no run holds its lease ----------------------------------
+# --- a row left SYNCING by a killed pod is resumed as soon as no run holds its lease ----------------------------------
 
 
 @pytest.mark.parametrize("dead_for_s", [60, 600, 1700])
@@ -144,7 +144,7 @@ def test_a_connector_that_ran_to_the_end_inside_the_window_is_not_run_again() ->
     assert not runs["c000"], (runs, pub)
 
 
-# --- QA-G24-65: the covered-row marker --------------------------------------------------------------------------------------------
+# --- the covered-row marker --------------------------------------------------------------------------------------------
 
 
 def test_a_row_served_long_before_the_first_pods_phase_b_reaches_it_is_not_run_again_by_a_pod_booting_after_the_window() -> None:
@@ -156,7 +156,7 @@ def test_a_row_served_long_before_the_first_pods_phase_b_reaches_it_is_not_run_a
     assert len(runs["c039"]) == 1, runs["c039"]
 
 
-# --- QA-G24-66: rows an earlier run of this very process served -------------------------------------------------------------------
+# --- rows an earlier run of this very process served -------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("skew", [0.0, -300.0, 300.0])
