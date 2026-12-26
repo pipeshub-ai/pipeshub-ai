@@ -1368,7 +1368,8 @@ STUB
   done
 )
 
-# A store moved to the operator's server is said once, in the run that moves it. The whole installer against a stub.
+# A store on the operator's server is said on every launch while the bundled volume is still here: whether an earlier launch
+# already used the server cannot be told after --stop or --print-env-only. The whole installer against a stub.
 (
   work="$TMP_ROOT/moved-stores"; mkdir -p "$work/bin"
   cp "$INNER_INSTALLER" "$work/install.sh"
@@ -1378,7 +1379,6 @@ STUB
 #!/usr/bin/env bash
 case "$*" in
   "compose version --short") echo 2.34.0 ;;
-  ps*"service=pipeshub-ai"*"config_files"*) [[ -z "${APP_FILES:-}" ]] || echo "$APP_FILES" ;;
   "volume inspect"*) [[ " ${VOLUMES:-} " == *" ${*: -1} "* ]] || exit 1 ;;
 esac
 exit 0
@@ -1389,20 +1389,28 @@ STUB
     (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" PIPESHUB_UPDATE_HELPER=off PIPESHUB_GVISOR=skip PIPESHUB_IMAGE_VERIFY=off HEALTH_WAIT_SECS=1 "${@:2}" bash ./install.sh --upgrade --yes 2>&1 </dev/null); }
 
   both=docker-compose.external-mongodb.yml:docker-compose.external-redis.yml
-  said() { printf '%s' "$out" | grep -c 'its data is not moved'; }
-  out="$(launch $both VOLUMES="testproj_mongodb_data testproj_redis_data" APP_FILES=/x/docker-compose.yml)"
+  said() { printf '%s' "$out" | grep -c 'none of it was copied'; }
+  out="$(launch $both VOLUMES="testproj_mongodb_data testproj_redis_data")"
   check "moving MongoDB says which volume keeps the data" "$out" "testproj_mongodb_data"
-  check "and that an empty server has no accounts" "$out" "the first account created is its administrator"
-  check "and what protects that sign-up" "$out" "asks for PIPESHUB_SETUP_TOKEN, except on images of release 1.3.0 and earlier"
+  check "and that an empty server has no accounts" "$out" "the first account created on it is its administrator"
+  check "and what protects that sign-up" "$out" "asks for PIPESHUB_SETUP_TOKEN, except on releases 1.3.0 and earlier"
+  check "and how to end the note" "$out" "docker compose -p testproj rm -sf mongodb && docker volume rm testproj_mongodb_data"
   check_exact "Redis is said too" "$(said)" "2"
-  out="$(launch $both VOLUMES="testproj_mongodb_data testproj_redis_data" APP_FILES=/x/docker-compose.yml,/x/docker-compose.external-mongodb.yml,/x/docker-compose.external-redis.yml)"
-  check_exact "a later run says nothing" "$(said)" "0"
-  out="$(launch $both VOLUMES="testproj_mongodb_data")"
-  check_exact "nor does one with no app container and the files already saved" "$(said)" "0"
-  out="$(launch $both VOLUMES=)"
-  check_exact "nor a new install, with no bundled volume" "$(said)" "0"
-  out="$(launch '' VOLUMES="testproj_mongodb_data" PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-mongodb.yml)"
-  check_exact "a file first named on this run, with no app container, is said" "$(said)" "1"
+  again() { (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" PIPESHUB_UPDATE_HELPER=off PIPESHUB_GVISOR=skip PIPESHUB_IMAGE_VERIFY=off HEALTH_WAIT_SECS=1 VOLUMES=testproj_mongodb_data "$@" 2>&1 </dev/null); }
+  out="$(again bash ./install.sh --upgrade --yes)"
+  check_exact "a second launch says it again" "$(said)" "1"
+  again bash ./install.sh --stop >/dev/null
+  out="$(again bash ./install.sh --upgrade --yes)"
+  check_exact "so does the launch after --stop" "$(said)" "1"
+  launch '' >/dev/null
+  out="$(again env PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-mongodb.yml bash ./install.sh --upgrade --yes --print-env-only)"
+  check_exact "--print-env-only launches nothing and says nothing" "$(said)" "0"
+  out="$(again bash ./install.sh --upgrade --yes)"
+  check_exact "the launch after it does" "$(said)" "1"
+  out="$(again env VOLUMES= bash ./install.sh --upgrade --yes)"
+  check_exact "with the volume removed, or a new install, nothing is said" "$(said)" "0"
+  out="$(launch '' VOLUMES="testproj_mongodb_data")"
+  check_exact "nor about a bundled store in use" "$(said)" "0"
 )
 
 # Only the HTTPS proxy's removal takes HTTPS away, and a Redis repair is for the bundled one.

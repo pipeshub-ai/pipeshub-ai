@@ -1339,21 +1339,17 @@ no_broker_override() { pg_only_override || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" 
 # the installer's maintenance of it, even with its old volume still there.
 external_store_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *"docker-compose.external-$1.yml"* ]]; } # args: store
 
-# Said in the run that moves a store to the operator's server: nothing is copied, and the bundled volume stays. The
-# files the app container was created from tell which run that is; with no container, the list .env had before this one.
+# Said on every launch while a store is on the operator's server and its bundled volume is still here: nothing is copied.
+# Not only in the run that moves it: .env naming the file is no sign of an earlier launch (--print-env-only saves it and
+# launches nothing, --stop leaves no container to ask). Removing the volume ends it.
 warn_moved_stores() {
-  local files pair store volume
-  files="$(docker ps -a --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=pipeshub-ai" \
-    --format '{{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null | sed -n 1p)" || files=""
-  [[ -n "$files" ]] || files="$_saved_overrides"
+  local pair store volume
   for pair in mongodb:mongodb_data redis:redis_data qdrant:qdrant_storage neo4j:neo4j_data; do
     store="${pair%%:*}" volume="${PROJECT_NAME}_${pair#*:}"
-    external_store_override "$store" && [[ "$files" != *"docker-compose.external-${store}.yml"* ]] \
-      && volume_exists "$volume" || continue
-    warn "${store} now comes from your server and its data is not moved: the bundled data stays in the volume ${volume}."
+    external_store_override "$store" && volume_exists "$volume" || continue
+    warn "${store} is on your server; the bundled data is still in the volume ${volume}, and none of it was copied. This note ends when you delete that old data, once you are sure you no longer need it: docker compose -p ${PROJECT_NAME} rm -sf ${store} && docker volume rm ${volume}"
     [[ "$store" != mongodb ]] \
-      || warn "Accounts are in MongoDB: on an empty server PipesHub starts empty and the first account created is its administrator. Creating it asks for PIPESHUB_SETUP_TOKEN, except on images of release 1.3.0 and earlier, where anyone who reaches the sign-up page can."
+      || warn "Accounts are in MongoDB: if PipesHub comes up empty, the first account created on it is its administrator. Creating it asks for PIPESHUB_SETUP_TOKEN, except on releases 1.3.0 and earlier, where anyone who reaches the sign-up page can."
   done
 }
 
