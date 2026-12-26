@@ -252,9 +252,9 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
           content: m.content,
           citations: (m.citations ?? []).map((data) => ({ citationId: store.addCitation(data) })),
           fields: {
-            ...(typeof m.extra?.['confidence'] === 'string' && { confidence: m.extra['confidence'] }),
-            ...(m.extra?.['appliedFilters'] !== undefined && { appliedFilters: m.extra['appliedFilters'] as Record<string, unknown> }),
-            ...(m.extra?.['sourcesRead'] !== undefined && { sourcesRead: m.extra['sourcesRead'] }),
+            ...(typeof m.extra?.['confidence'] === 'string' ? { confidence: m.extra['confidence'] } : {}),
+            ...(m.extra?.['appliedFilters'] !== undefined ? { appliedFilters: m.extra['appliedFilters'] as Record<string, unknown> } : {}),
+            ...(m.extra?.['sourcesRead'] !== undefined ? { sourcesRead: m.extra['sourcesRead'] } : {}),
           },
           earlier: sourceMessage({ messageType: m.messageType, content: m.content, ...m.extra }).earlier,
           ...(m.extra !== undefined ? { extra: m.extra } : {}),
