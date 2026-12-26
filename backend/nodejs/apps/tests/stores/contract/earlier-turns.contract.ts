@@ -28,6 +28,8 @@ const appConfig = { aiBackend: 'http://ai.test', jwtSecret: 'test-jwt-secret', s
 export interface EarlierTurnsFixture {
   repo: ConversationRepository;
   newId: () => string;
+  /** Whether a failed unit of work is rolled back: not on a MongoDB without a replica set. */
+  transactional: boolean;
 }
 
 const ASKS = ['follow-up', 'regenerate', 'edit'] as const;
@@ -464,7 +466,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         for (const all of Object.values(await readBy(chat, [OWN]))) expect(all).to.include(NEW);
       });
 
-      it(`an edit that ${what}, whose answer cannot be stored, changes nothing`, async () => {
+      it(`an edit that ${what}, whose answer cannot be stored, changes nothing`, async function () {
+        if (!fx.transactional) return this.skip();
         const chat = await chatWith([...before]);
         const run = await ask(chat, 'regenerate', edit);
         // The last write of the unit fails once; what records the failure after it goes through.
@@ -524,7 +527,9 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       const what = card ? 'a card turn asked again with an edit' : 'an edit';
       const edit = { query: 'the edited question', attachments: [FILE] };
 
-      it(`${what}, whose unit is run a second time after a collision, is stored as if it had run once`, async () => {
+      it(`${what}, whose unit is run a second time after a collision, is stored as if it had run once`, async function () {
+        // Without transactions a unit is never run again.
+        if (!fx.transactional) return this.skip();
         const [once, twice] = [await chatWith([], { card }), await chatWith([], { card })];
         await (await ask(once, 'regenerate', edit)).finish('RUN_FINISHED', answer(NEW));
         const run = await ask(twice, 'regenerate', edit);
@@ -545,7 +550,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       expect((await chat.rows()).map((row) => row.content)).to.deep.equal(['start', 'the edited question', NEW]);
     });
 
-    it('a card turn asked again, whose answer cannot be stored, keeps its question, its card and its answer', async () => {
+    it('a card turn asked again, whose answer cannot be stored, keeps its question, its card and its answer', async function () {
+      if (!fx.transactional) return this.skip();
       const chat = await chatWith([], { card: true });
       const before = await shape(chat);
       const run = await ask(chat, 'regenerate', { query: 'the edited question' });
@@ -555,6 +561,48 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       expect(patch.callCount).to.be.greaterThan(1);
       expect(await shape(chat)).to.deep.equal(before);
     });
+
+    for (const card of [undefined, true] as const)
+      for (const [what, before, after] of [...EDITS, ['changes its words alone', [FILE], undefined]] as const) {
+        const edit = { query: 'the edited question', ...(after && { attachments: [...after] }) };
+        const turn = card ? 'a card turn' : 'a question';
+
+        it(`${turn} asked again with an edit that ${what} is as it was when the store refuses the new answer`, async () => {
+          const chat = await chatWith([...before], { card });
+          const stored = async () => (await shape(chat)).map(({ type, content, files }) => ({ type, content, files }));
+          const was = await stored();
+          const title = await titleOf(chat);
+          const run = await ask(chat, 'regenerate', edit);
+          const replace = repo.replaceMessage.bind(repo);
+          const refused = sinon.stub(repo, 'replaceMessage').callsFake((id, org, row, ...rest) =>
+            row.content === NEW ? Promise.reject(new Error('the store went away')) : replace(id, org, row, ...rest),
+          );
+          await run.finish('RUN_FINISHED', answer(NEW));
+          expect(refused.called).to.equal(true);
+          expect(await stored()).to.deep.equal(was);
+          expect(await titleOf(chat)).to.equal(title);
+          expect(await chat.status()).to.equal('Failed');
+        });
+
+        it(`${turn} asked again with an edit that ${what} loses neither its words, its files nor its card when the store refuses the new words`, async () => {
+          const chat = await chatWith([...before], { card });
+          const stored = async () => (await shape(chat)).map(({ type, content, files }) => ({ type, content, files }));
+          const was = await stored();
+          const run = await ask(chat, 'regenerate', edit);
+          const rewrite = repo.updateUserQueryContent.bind(repo);
+          const refused = sinon.stub(repo, 'updateUserQueryContent').callsFake((id, org, session, content, ...rest) =>
+            content === edit.query ? Promise.reject(new Error('the store went away')) : rewrite(id, org, session, content, ...rest),
+          );
+          await run.finish('RUN_FINISHED', answer(NEW));
+          expect(refused.called).to.equal(true);
+          expect(await chat.status()).to.equal('Failed');
+          if (fx.transactional) return void expect(await stored()).to.deep.equal(was);
+          // One after the other: the new answer is there, beside a question that names every file either answer used.
+          const asked = was.findIndex((row) => row.content === 'the last asked');
+          const files = [...new Set([...before, ...(after ?? [])].map((f) => f.recordId))];
+          expect(await stored()).to.deep.equal(was.map((row, i) => ({ ...row, ...(i === asked && { files }), ...(i === was.length - 1 && { content: NEW }) })));
+        });
+      }
 
     for (const card of [undefined, true] as const)
       for (const [ends, failed] of [['answer', undefined], ['partial answer', true]] as const)
