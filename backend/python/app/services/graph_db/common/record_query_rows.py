@@ -49,7 +49,7 @@ CLASSIFICATION_UNDECIDED: tuple[str, ...] = CLASSIFICATION_PENDING + CLASSIFICAT
 
 __all__ = [
     "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "pushed_list_property", "ORGANIZATION_EDGES", "PERSON_EDGES",
-    "WALK_EDGES_PER_NODE", "WALK_PARENTS_PER_RECORD", "WALK_RELATION", "CandidateKey", "RecordCandidates", "Seed", "WalkEdge",
+    "WALK_EDGES_PER_NODE", "WALK_PARENTS_PER_RECORD", "CandidateKey", "RecordCandidates", "Seed", "WalkEdge",
     "bounded_walk", "walk_levels", "with_walked_records", "classification_failed", "classification_pending", "classified_entities", "has_searchable_text", "matches_nothing", "never_has_text",
     "record_query_seed",
 ]
@@ -101,8 +101,8 @@ class CandidateKey(NamedTuple):
 
 class WalkEdge(NamedTuple):
     """A record a ``walk`` reached and one record directly above it in
-    the walk: its PARENT_CHILD parent, or the root it is a member of over a
-    link. A record with several parents in the walk has an edge for each."""
+    the walk: the record that contains it (its parent, or the record an
+    attachment hangs off), or the root it is a member of over a link. A record with several parents in the walk has an edge for each."""
 
     id: str
     parent_id: str
@@ -123,9 +123,6 @@ class RecordCandidates:
     walk_capped: bool = False
 
 
-# The node relation a walk follows; attachments and every other relation stay
-# out, as do records of a type the walk does not enter.
-WALK_RELATION = "PARENT_CHILD"
 # Edges a walk reads per node it may keep: a diamond reaches one
 # record from several parents, and each edge counts against the bound.
 WALK_EDGES_PER_NODE = 2

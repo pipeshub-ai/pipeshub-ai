@@ -475,6 +475,10 @@ EXEMPT: dict[str, str] = {
         "a run's view of the worker's memory index (memory v2 B1), not a store: IndexPacketSearch wraps MemorySearch, whose "
         "scenarios MemorySearchContract runs on the in-memory store and on Qdrant, OpenSearch, Redis and pgvector"
     ),
+    "harness_core.memories.passage_recall.PassageRanker": (
+        "a run's view of the reranker search would use for the org (memory v2 B2), not a store: SearchRanker is its one "
+        "adapter, tested in test_memory_packet_node.py, over IReranker, whose clients have their own tests"
+    ),
     "harness_core.sandbox.ports.ReportsGvisorRelease": (
         "an optional capability of a SandboxBroker (GVREL), not a store: the Docker, remote, failover and fake brokers "
         "answer it from the release the installer recorded; test_gvisor_release_floor.py runs each against the engine "

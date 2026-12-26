@@ -160,16 +160,43 @@ class TestGrants:
             return provider.check_access(user, org, node_ids=["r1"], **more)
 
         async def turn() -> None:
-            checks = asyncio.gather(check(), check(), check())
-            await settle(reading.wait())  # the read starts after each of the three has asked for it
+            with turn_memo.one_call():
+                checks = asyncio.gather(check(), check(), check())
+                await settle(reading.wait())  # the read starts after each of the three has asked for it
+                release.set()
+                await settle(checks)
+                assert provider.get_knowledge_hub_access_v3.await_count == 1
+                await check()
+                assert provider.get_knowledge_hub_access_v3.await_count == 2
+                # Another person, another organization, a transaction and a time limit each read their own.
+                await asyncio.gather(check(), check("u2"), check(org="org2"), check(transaction="t1"), check(timeout=5.0))
+                assert provider.get_knowledge_hub_access_v3.await_count == 7
+
+        await _in_turn(turn)
+
+    async def test_a_check_outside_a_tool_call_never_joins_a_read_that_began_before_it(self) -> None:
+        provider = _provider()
+        provider.client.execute_query = AsyncMock(return_value=[])
+        reading, release = asyncio.Event(), asyncio.Event()
+
+        async def read(**_: object) -> dict:
+            if not reading.is_set():
+                reading.set()
+                await release.wait()
+            return {"grantee_ids": ["u1"], "gated_app_ids": [], "by_connector": {}}
+
+        provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=read)
+
+        def check() -> Awaitable[object]:
+            return provider.check_access("u1", "org1", node_ids=["r1"])
+
+        async def turn() -> None:
+            first = asyncio.create_task(check())
+            await settle(reading.wait())
+            await settle(asyncio.create_task(check()))  # access may have changed since the first began to read
+            assert not first.done() and provider.get_knowledge_hub_access_v3.await_count == 2
             release.set()
-            await settle(checks)
-            assert provider.get_knowledge_hub_access_v3.await_count == 1
-            await check()
-            assert provider.get_knowledge_hub_access_v3.await_count == 2
-            # Another person, another organization, a transaction and a time limit each read their own.
-            await asyncio.gather(check(), check("u2"), check(org="org2"), check(transaction="t1"), check(timeout=5.0))
-            assert provider.get_knowledge_hub_access_v3.await_count == 7
+            await settle(first)
 
         await _in_turn(turn)
 
@@ -188,7 +215,7 @@ class TestGrants:
         provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=read)
 
         async def tool_call(seconds: float) -> None:
-            with call_deadline(seconds):
+            with call_deadline(seconds), turn_memo.one_call():
                 await asyncio.gather(*(provider.check_access("u1", "org1", node_ids=["r1"]) for _ in range(2)))
 
         async def turn() -> None:
@@ -241,16 +268,17 @@ class TestGrants:
         provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=read)
 
         async def turn() -> None:
-            checks = [asyncio.create_task(provider.check_access("u1", "org1", node_ids=["r1"])) for _ in range(2)]
-            await settle(reading.wait())
-            await asyncio.sleep(0)
-            checks[0].cancel()
-            await asyncio.gather(checks[0], return_exceptions=True)
-            await asyncio.sleep(0)
-            assert not ended.is_set()
-            checks[1].cancel()
-            await settle(ended.wait())
-            await asyncio.gather(*checks, return_exceptions=True)
+            with turn_memo.one_call():
+                checks = [asyncio.create_task(provider.check_access("u1", "org1", node_ids=["r1"])) for _ in range(2)]
+                await settle(reading.wait())
+                await asyncio.sleep(0)
+                checks[0].cancel()
+                await asyncio.gather(checks[0], return_exceptions=True)
+                await asyncio.sleep(0)
+                assert not ended.is_set()
+                checks[1].cancel()
+                await settle(ended.wait())
+                await asyncio.gather(*checks, return_exceptions=True)
             assert provider.get_knowledge_hub_access_v3.call_count == 1 and not turn_memo._running
 
         await _in_turn(turn)

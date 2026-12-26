@@ -110,6 +110,9 @@ RECORD_PROPERTIES = frozenset({
     # A scanned PDF's layered copy for viewing: written only where the OCR text layer runs (the Private AI modes, behind
     # a release switch that is off by default), so with it off a record still validates against the previous schema.
     "ocrLayerDocumentId", "ocrLayerRev",
+    # Whether the content is live at its source: accepted from this release, written only behind
+    # content_state.CONTENT_STATE_WRITE, which is off, so a record still validates against the previous schema.
+    "contentState",
 })
 
 
