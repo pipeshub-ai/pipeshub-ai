@@ -85,7 +85,7 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
                 out[flag] = value
         if incomplete:
             out["narrowingIncomplete"] = True
-        # No chunk has a readable record: with storage lost anywhere, that is an outage, not "nothing found" (SEC-184).
+        # No chunk has a readable record: with storage lost anywhere, that is an outage, not "nothing found".
         return storage_outage(out) if outage else out
     seen: set[Any] = set()
     hits: list[dict[str, Any]] = []

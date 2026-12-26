@@ -1,5 +1,5 @@
 /**
- * MEM-V2-CIT-3b (QA-CIT3b2-4/5/8): the `recordIndexed` consumer is a work queue in a group of its own on every broker,
+ * MEM-V2-CIT-3b: the `recordIndexed` consumer is a work queue in a group of its own on every broker,
  * with the notification consumer's 120 s liveness, and on Kafka a handler that throws (a park the store refused) is
  * never committed: the message comes again.
  */

@@ -255,7 +255,7 @@ async def test_the_open_manifest_exists_before_the_first_object_and_is_flushed_e
     assert len(json.loads(store.files[(ORG, REC, "manifests/r1/parse.open.json")][0])["keys"]) == 61  # 30 s passed
 
 
-# -- QA-S7a-1: revisions are ordered by what the writer wrote in the manifest, not by the storage write time ----------
+# -- revisions are ordered by what the writer wrote in the manifest, not by the storage write time ----------
 
 class _WholeSecondStore(MemoryResultStore):
     """Azure and AWS S3 report a listing's ``LastModified`` in whole seconds."""

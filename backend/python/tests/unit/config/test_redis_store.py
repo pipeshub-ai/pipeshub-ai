@@ -78,7 +78,7 @@ class TestKeyHelpers:
         assert store._build_key("key") == "custom:key"
 
     def test_build_key_applies_redis_key_namespace(self, monkeypatch):
-        """REDIS_KEY_NAMESPACE (R9) is applied inside this explicit key
+        """REDIS_KEY_NAMESPACE is applied inside this explicit key
         builder -- never as a client-level ioredis-style prefix."""
         monkeypatch.setenv("REDIS_KEY_NAMESPACE", "tenant-a")
         store = _make_store()
@@ -91,7 +91,7 @@ class TestKeyHelpers:
 
     def test_invalidation_channel_is_namespaced(self, monkeypatch):
         """Two deployments sharing one Redis/MemoryDB endpoint must not
-        invalidate each other's caches (R9)."""
+        invalidate each other's caches."""
         monkeypatch.setenv("REDIS_KEY_NAMESPACE", "tenant-a")
         store = _make_store()
         assert store._invalidation_channel() == "tenant-a:pipeshub:cache:invalidate"

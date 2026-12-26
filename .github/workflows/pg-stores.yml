@@ -166,7 +166,7 @@ jobs:
           --allow "SS1 participant events on PostgreSQL (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer::PE-10: a recorder that succeeds commits the share with its event, in the same unit"
           --allow "continue privately (SS3): postgres::FK-3, AT-1: Bob forks Alice's shared session: his turns copied, hers stubbed, nothing of hers anywhere"
           --allow "postgres memory, in-memory collaborators::a chat open to its project, shared with nobody: its owner's personal memories stay out, as in a shared one"
-          --allow "shadow reads over the saved-search contract (/usr/lib/postgresql/${{ matrix.pg }}/bin) delete::QA-CIT3b-4: "
+          --allow "shadow reads over the saved-search contract (/usr/lib/postgresql/${{ matrix.pg }}/bin) delete::delete drops the rows in the caller's unit: a unit that fails keeps the hits and their rows"
           --allow "shadow reads over the saved-search contract (/usr/lib/postgresql/${{ matrix.pg }}/bin) delete::CIT-3b: "
 
       # Checked on its own: its cases exist only for the versions in PG_TEST_BINS, so without it the file registers none, and the
