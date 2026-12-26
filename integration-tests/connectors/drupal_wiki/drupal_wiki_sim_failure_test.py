@@ -6,7 +6,9 @@ Drupal Wiki on the simulator – a sync that cannot read is not a success, and r
 
 A sync whose reads were refused or failed must end with lastSyncOutcome "failed" (or, if the connector read everything
 in the end, match the wiki), never "succeeded" with something missing, and must leave behind what it could not confirm:
-every record stays and nobody reads what the wiki does not let them read. Once the wiki answers again, the next sync
+every record stays and nobody reads what the wiki does not let them read. One refusal is an answer: a group the wiki
+refuses (403) while it still answers the token has no readable members, so the run succeeds and the group gives nobody a
+read until it can be read again. Once the wiki answers again, the next sync
 must match it. Every injected fault must fire, or the test proves nothing.
 
 The endpoints the sync calls (the keys of the simulator's ``/_sim/calls``; GraphQL is one path, told apart by order: the
@@ -17,13 +19,13 @@ member queries of the private spaces come first, then one page tree per space):
   TC-DWSIM-FAIL-000  The sync's endpoints are exactly the ones the matrix below covers (compared with ``/_sim/calls``)
   TC-DWSIM-FAIL-001  Every endpoint x {401, 403, 429, 503, dropped connection, truncated body, a body of another shape},
                      failing for the whole run, at its first request: not succeeded, nothing lost, nothing over-shared,
-                     and the next clean sync matches the wiki
+                     and the next clean sync matches the wiki. A group refused with 403 is the exception above
   TC-DWSIM-FAIL-002  The same in the middle of a listing (the wiki lists three rows a page, the first window is read)
                      for user, group, space and page listings
   TC-DWSIM-FAIL-003  A fault that passes (a few failures, then answers): the sync either read everything and matches the
                      wiki, or did not succeed and removed nothing
   TC-DWSIM-FAIL-004  A full sync that fails after some pages were read removes nothing and over-shares nothing
-  TC-DWSIM-FAIL-006  An attachment listed without an id [#5799: fails the run; today it is stored as attachment:None]
+  TC-DWSIM-FAIL-006  An attachment listed without an id fails the run; it is not stored
   TC-DWSIM-FAIL-005  A listing that ends early: ``last`` missing on a page that is not the last, and a listing that
                      never says ``last`` (ends on an empty page)
 """
@@ -31,7 +33,7 @@ member queries of the private spaces come first, then one page tree per space):
 import re
 
 import pytest
-from connectors.drupal_wiki.sim_instances import ALICE, LEADERSHIP_SPACE
+from connectors.drupal_wiki.sim_instances import ALICE, LEADERSHIP_SPACE, PERSONAL_EMAIL
 from connectors.drupal_wiki.sim_world import DrupalWorld, succeeded
 
 API = "/api/rest/scope/api"
@@ -128,12 +130,19 @@ class TestDrupalWikiSimFailure:
         before = await w.holdings()
         for kind in KINDS:
             if (endpoint, kind) == ("attachment", "shape"):
-                continue    # TC-DWSIM-FAIL-006 below: the connector stores what the wiki sent
+                continue    # TC-DWSIM-FAIL-006 below
             await _change_the_wiki(w, f"{endpoint} answered {kind}")
             w.faults(rule(endpoint, kind))
             outcome = await w.sync()
             w.clear_faults()
             label = f"{endpoint} {kind}"
+            if (endpoint, kind) == ("group_detail", "403"):
+                assert succeeded(outcome), f"a sync whose groups the wiki refused to show ended {outcome}"
+                # Leadership is the one space of the seed a person reads through a group alone.
+                lost = {PERSONAL_EMAIL: {"page:501", "page:502"}}
+                assert lost[PERSONAL_EMAIL] <= before[PERSONAL_EMAIL], "the group gave no read, so losing it proves nothing"
+                before = await w.assert_kept_not_overshared(before, f"after a sync whose {label} failed", withdrawn=lost)
+                continue
             assert not succeeded(outcome), f"a sync whose {label} read failed for the whole run reported success"
             before = await w.assert_kept_not_overshared(before, f"after a sync whose {label} failed")
         assert succeeded(await w.sync())
@@ -186,8 +195,6 @@ class TestDrupalWikiSimFailure:
         assert succeeded(await w.sync(full=True))
         await w.assert_matches_source("after the clean full sync")
 
-    @pytest.mark.xfail(strict=True, reason="an attachment listed without an id is stored as attachment:None and the run "
-                                           "succeeds; open pull request #5799 fails the run instead")
     async def test_tc_dwsim_fail_006_an_attachment_listed_without_an_id(self, drupal_world: DrupalWorld) -> None:
         w = drupal_world
         assert succeeded(await w.start())
@@ -197,7 +204,10 @@ class TestDrupalWikiSimFailure:
         outcome = await w.sync()
         w.clear_faults()
         assert not succeeded(outcome), "a sync that listed attachments without ids reported success"
-        await w.assert_kept_not_overshared(before, "after attachments were listed without ids")
+        held = await w.assert_kept_not_overshared(before, "after attachments were listed without ids")
+        assert "attachment:None" not in held["records"], "an attachment without an id was stored"
+        assert succeeded(await w.sync())
+        await w.assert_matches_source("after the attachments were listed with their ids again")
 
     async def test_tc_dwsim_fail_005_a_listing_that_ends_early_or_never(self, drupal_world: DrupalWorld) -> None:
         w = drupal_world

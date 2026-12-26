@@ -1,4 +1,4 @@
-"""Fixtures for tests against a real Redis Cluster (Phase 6, R17).
+"""Fixtures for tests against a real Redis Cluster (Phase 6).
 
 Needs the 3-master cluster from
 `deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml`:
