@@ -15,6 +15,7 @@ from app.services.graph_db.postgres.kg import backfill as bf
 from app.services.graph_db.postgres.kg import bootstrap, catchup, drainer, restamp
 from app.services.graph_db.postgres.kg.drainer import drain_org
 from app.services.graph_db.postgres.kg.locks import lock_apps
+from tests.support.log_capture import failure_line
 
 from .kg_fresh import differences
 from .pg_support import new_org
@@ -82,6 +83,18 @@ async def test_a_connector_copied_again_takes_its_own_rows_written_before_it_sta
     assert await waiting(pg_db, org) == [("app1", ("3:f1",))]
     await drain_org(pg_db, org)
     assert await log_rows(p, org) == 0 and not await differences(p, org)
+
+
+async def test_a_request_to_take_a_connector_off_the_readers_outlasts_a_catch_up(pg_db) -> None:
+    p, org = await copied(pg_db)
+    await update_node(p, org, "records", "f2", recordName="a")
+
+    async def ask(tx) -> None:
+        await tx.execute("/* pipeshub:test.demote */ INSERT INTO kg.graph_changes (org_id, app_id, ends) VALUES ($1, 'app1', ARRAY['3:@demote'])", org)
+    with ctx(org):
+        await pg_db.run(ask, write=True)
+    assert await catchup.catch_up(pg_db, org, {"app1"}) == 1
+    assert await waiting(pg_db, org) == [("app1", ("3:@demote",))]
 
 
 async def test_only_a_log_past_replaying_is_caught_up_with(pg_db, monkeypatch) -> None:
@@ -222,7 +235,8 @@ async def test_a_connector_whose_page_fails_holds_up_no_other(pg_db, monkeypatch
     with pytest.raises(RuntimeError):                    # once nothing but the failing page is left
         await drain_org(pg_db, org)
     assert [a for a, _ in await waiting(pg_db, org)] == ["app1"]
-    assert {x.levelno for x in caplog.records if x.name == drainer.__name__} == {logging.WARNING}      # it is tried again: no error
+    failure_line(caplog.records, "graph.provider.step_failed", "internal", logging.WARNING, "kept reaching connectors")      # it is tried again: no error
+    assert not [x for x in caplog.records if x.levelno >= logging.ERROR]
     monkeypatch.setattr(drainer, "project", real)
     await drain_org(pg_db, org)
     assert await log_rows(p, org) == 0 and not await differences(p, org)

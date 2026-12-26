@@ -72,7 +72,9 @@ GONE_PRINCIPALS = """/* pipeshub:kg.catchup_gone */ SELECT k.coll, k.id FROM kg.
 APPLESS = """/* pipeshub:kg.catchup_appless */ SELECT r.sk AS at, ($3::text[])[r.coll] AS coll, r.id FROM kg.records r WHERE r.org_id = $1 AND r.app_sk IS NULL AND r.sk > $2 ORDER BY r.sk LIMIT $4"""
 APPLESS_NODES = """/* pipeshub:kg.catchup_appless_nodes */ SELECT max(n.id) AS last, array_agg(n.id) FILTER (WHERE coalesce(n.doc->>'connectorId', '') = '') AS ids
     FROM (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2 AND n.id > $3 ORDER BY n.id LIMIT $4) n"""
-COVERED = """/* pipeshub:kg.catchup_covered */ SELECT id, pg_visible_in_snapshot(txid, $3::text::pg_snapshot) AND app_id = ANY($4::text[]) AS covered FROM kg.graph_changes WHERE org_id = $1 AND id > $2 ORDER BY id LIMIT $5"""
+# A request to take a connector off the readers (``net.MARKER``) is no change: it stays for the worker that acts on it.
+COVERED = """/* pipeshub:kg.catchup_covered */ SELECT id, pg_visible_in_snapshot(txid, $3::text::pg_snapshot) AND app_id = ANY($4::text[]) AND NOT (ends @> ARRAY['3:@demote']::text[]) AS covered
+    FROM kg.graph_changes WHERE org_id = $1 AND id > $2 ORDER BY id LIMIT $5"""
 
 
 def _ctx(org: str) -> OrgContext:
