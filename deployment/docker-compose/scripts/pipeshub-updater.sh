@@ -238,6 +238,9 @@ lock() { # args: [owner pid] (default: this run, and the lock goes when it exits
     rmdir "$claim"
   fi
   own_lock "$pid" || return 1
+  # A lock taken as root goes to the folder's owner, or their next run could not take it over.
+  [[ "$(id -u)" != 0 ]] \
+    || chown -R "$(stat -c '%u:%g' "$COMPOSE_DIR" 2>/dev/null || stat -f '%u:%g' "$COMPOSE_DIR")" "$LOCK_DIR" 2>/dev/null || true
   [[ -n "${1:-}" ]] || trap 'if own_lock "$$"; then rm -rf "$LOCK_DIR"; fi' EXIT
 }
 

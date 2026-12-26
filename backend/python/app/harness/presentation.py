@@ -35,7 +35,7 @@ from app.harness import step_display
 from app.harness.assembly.code_task import CODE_TASK, RESULT_PRESENTED
 from app.harness.assembly.plan import PLAN_TOOL
 from app.harness.citations import EVENT as CITATIONS_EVENT
-from app.harness.citations import TELEMETRY_EVENT
+from app.harness.citations import TELEMETRY_EVENT, citations_event
 from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from app.harness.grounding import GROUNDING_CARD_KEY
 from app.harness.labels import label_wire, own_work
@@ -218,6 +218,8 @@ class PipesHubPresenter:
     # ---- events ----
 
     def _event(self, event_type: str, data: dict[str, Any]) -> NewEvent | None:
+        if event_type == CITATIONS_EVENT:
+            return citations_event(data, log=self._log)
         model = cast("type[BaseModel]", EVENT_MODELS[event_type])
         data_model = cast("type[BaseModel]", model.model_fields["data"].annotation)
         clean = json.loads(json.dumps(data, default=str))
@@ -659,6 +661,7 @@ class PipesHubPresenter:
             "citations": list(completion.get("citations") or []),
             "confidence": completion.get("confidence"),
         }
+        _shown_once(data, ending)
         for key in ("answerMatchType", "errorCode"):
             if completion.get(key):
                 data[key] = str(completion[key])
@@ -820,6 +823,16 @@ def _joined_texts(ending: RunEnding) -> list[str]:
             joined.append(text)
         continues = truncated and not tools
     return joined
+
+
+def _shown_once(data: dict[str, Any], ending: RunEnding) -> None:
+    """The text part that first said ``ending.answer_holds`` is emptied: the final answer says it."""
+    if ending.answer_holds is None:
+        return
+    said, parts = ending.answer_holds.strip(), data["partTexts"]
+    for index, text in enumerate(_joined_texts(ending)[: len(parts) - 1]):
+        if text.strip() == said:
+            parts[index] = ""
 
 
 def _message_followed_answer(ending: RunEnding) -> bool:

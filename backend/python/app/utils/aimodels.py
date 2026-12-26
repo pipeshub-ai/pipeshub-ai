@@ -40,6 +40,13 @@ from app.services.model_identity.transport.client_paths import (
     OPENAI_ROOT_CLIENTS,
     OWN_CLIENTS,
 )
+from app.utils.cloud_identity import (
+    AUTH_METHOD_FIELD,
+    azure_async_token_provider,
+    azure_token_provider,
+    google_application_default_credentials,
+    uses_server_identity,
+)
 from app.utils.embedding_server_client import get_embedding_server_embeddings
 from app.utils.env_utils import env_int
 from app.utils.error_class import error_text
@@ -554,6 +561,9 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
             "location": configuration.get("location"),
             "identityForwarding": settings_from_config({"configuration": configuration}).fingerprint,
         }
+        # Added only when saved, so an entry without it hashes as before.
+        if configuration.get(AUTH_METHOD_FIELD):
+            entry[AUTH_METHOD_FIELD] = configuration[AUTH_METHOD_FIELD]
         # Which guards the client carries and whether the image provider may be built in a Private mode. Added only
         # when declared, so an entry without it hashes as before and an install does not see its config as changed.
         if cfg.get("locality") is not None:
@@ -864,6 +874,44 @@ def _create_vertex_credentials(service_account_json: str) -> Any:
         raise ModelSettingsError(_VERTEX_KEY_FILE_INVALID) from e
 
 
+def _vertex_credentials(configuration: Mapping[str, Any]) -> Any:  # noqa: ANN401
+    """The credentials a Vertex AI model signs in with: its saved service account key, or, only when the model is set
+    to, this server's application default credentials (``vetted_model_configuration`` has checked it may)."""
+    keyless = uses_server_identity(LLMProvider.VERTEX_AI.value, configuration)
+    sa_json = configuration.get("serviceAccountJson")
+    if not keyless and not sa_json:
+        raise ModelSettingsError(
+            "Vertex AI requires a service account JSON. "
+            "Please upload a valid service account JSON key file."
+        )
+    if not configuration.get("project"):
+        raise ModelSettingsError(
+            "Vertex AI requires a GCP Project ID. "
+            "Please provide the Google Cloud project that hosts Vertex AI."
+        )
+    return google_application_default_credentials() if keyless else _create_vertex_credentials(sa_json)
+
+
+def _azure_openai_auth_kwargs(configuration: Mapping[str, Any]) -> dict[str, Any]:
+    """How the Azure OpenAI SDK signs in: the saved API key, or this server's Entra identity when the model says so."""
+    if not uses_server_identity(LLMProvider.AZURE_OPENAI.value, configuration):
+        return {"api_key": configuration["apiKey"]}
+    endpoint = configuration.get("endpoint")
+    return {
+        "azure_ad_token_provider": azure_token_provider(endpoint),
+        "azure_ad_async_token_provider": azure_async_token_provider(endpoint),
+    }
+
+
+def _send_only_own_azure_credentials(model: _SdkModel, sdk_clients: tuple[str, ...], api_key: str) -> _SdkModel:
+    """Keep this server's Azure OpenAI environment variables out of a model's requests. ``api_key``: "" when keyless."""
+    from harness_core.models.transports.azure_openai import only_own_credentials
+
+    for sdk_client in sdk_clients:
+        only_own_credentials(attrgetter(sdk_client)(model), api_key)
+    return model
+
+
 _VERTEX_LOCATION = re.compile(r"[a-z0-9-]+")
 
 
@@ -1050,6 +1098,13 @@ def vetted_model_configuration(
     key field pass unchanged.
     """
     result = dict(configuration)
+    if uses_server_identity(provider, result):
+        if model_config is None or not _ambient_cloud_credentials_allowed(model_config):
+            raise CredentialsRequiredError("This model cannot use the server's identity. Save a key for it.")
+        # A key left over from before the change is dropped, so nothing can fall back to it.
+        result.pop("apiKey", None)
+        result.pop("serviceAccountJson", None)
+        return result
     if provider in NON_KEY_PROVIDERS:
         return result
     key = result.get("apiKey")
@@ -1198,7 +1253,7 @@ def _get_embedding_model_impl(
 
         kwargs = dict(
             model=model_name,
-            api_key=configuration['apiKey'],
+            **_azure_openai_auth_kwargs(configuration),
             api_version=AZURE_EMBEDDING_API_VERSION,
             azure_endpoint=configuration['endpoint'],
         )
@@ -1207,7 +1262,10 @@ def _get_embedding_model_impl(
             kwargs["azure_deployment"] = deployment_name
         _set_embedding_dimensions_kwarg(kwargs, dimensions)
         _set_openai_client_limits_kwargs(kwargs, provider, configuration.get('endpoint'))
-        return _guard_clients(AzureOpenAIEmbeddings(**kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
+        model = _send_only_own_azure_credentials(
+            AzureOpenAIEmbeddings(**kwargs), _OPENAI_RESOURCE_CLIENTS, kwargs.get("api_key", ""),
+        )
+        return _guard_clients(model, _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.COHERE.value:
         from langchain_cohere import CohereEmbeddings
@@ -1408,19 +1466,8 @@ def _get_embedding_model_impl(
     elif provider == EmbeddingProvider.VERTEX_AI.value:
         from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
-        sa_json = configuration.get("serviceAccountJson")
-        if not sa_json:
-            raise ModelSettingsError(
-                "Vertex AI requires a service account JSON. "
-                "Please upload a valid service account JSON key file."
-            )
-        project = configuration.get("project")
-        if not project:
-            raise ModelSettingsError(
-                "Vertex AI requires a GCP Project ID. "
-                "Please provide the Google Cloud project that hosts Vertex AI."
-            )
-        creds = _create_vertex_credentials(sa_json)
+        creds = _vertex_credentials(configuration)
+        project = configuration["project"]
         vertex_emb_kwargs: Dict[str, Any] = dict(
             model=model_name,
             project=project,
@@ -2722,7 +2769,7 @@ def _get_generator_model_impl(
 
         temperature = _default_temperature(configuration, config, model_name, provider=provider)
         azure_openai_kwargs: Dict[str, Any] = dict(
-            api_key=configuration["apiKey"],
+            **_azure_openai_auth_kwargs(configuration),
             azure_endpoint=configuration["endpoint"],
             api_version=AzureOpenAILLM.AZURE_OPENAI_VERSION.value,
             temperature=temperature,
@@ -2736,7 +2783,10 @@ def _get_generator_model_impl(
                 reasoning_effort, config, provider=provider, model_name=model_name, api_mode=api_mode,
             )
         )
-        return _guard_clients(AzureChatOpenAI(**azure_openai_kwargs), _OPENAI_ROOT_CLIENTS, configuration.get("endpoint"))
+        model = _send_only_own_azure_credentials(
+            AzureChatOpenAI(**azure_openai_kwargs), _OPENAI_ROOT_CLIENTS, azure_openai_kwargs.get("api_key", ""),
+        )
+        return _guard_clients(model, _OPENAI_ROOT_CLIENTS, configuration.get("endpoint"))
 
     elif provider == LLMProvider.COHERE.value:
         from langchain_cohere import ChatCohere
@@ -2993,19 +3043,8 @@ def _get_generator_model_impl(
     elif provider == LLMProvider.VERTEX_AI.value:
         from langchain_google_genai import ChatGoogleGenerativeAI
 
-        sa_json = configuration.get("serviceAccountJson")
-        if not sa_json:
-            raise ModelSettingsError(
-                "Vertex AI requires a service account JSON. "
-                "Please upload a valid service account JSON key file."
-            )
-        project = configuration.get("project")
-        if not project:
-            raise ModelSettingsError(
-                "Vertex AI requires a GCP Project ID. "
-                "Please provide the Google Cloud project that hosts Vertex AI."
-            )
-        creds = _create_vertex_credentials(sa_json)
+        creds = _vertex_credentials(configuration)
+        project = configuration["project"]
         temperature = _default_temperature(configuration, config, model_name, provider=provider)
         vertex_llm_kwargs: Dict[str, Any] = dict(
             model=model_name,
@@ -3038,11 +3077,15 @@ async def get_generator_model_async(
     """Async-safe wrapper around :func:`get_generator_model`.
 
     Most providers construct their LangChain model object with no I/O, so they
-    run inline.  AWS Bedrock is the exception: ``_create_bedrock_client`` may
+    run inline.  AWS Bedrock is one exception: ``_create_bedrock_client`` may
     hit the EC2 IMDS or ECS task-role metadata endpoint to resolve credentials
-    when no explicit keys are supplied, which would block the event loop.
+    when no explicit keys are supplied, which would block the event loop. A
+    Vertex AI model signing in with this server's identity is the other.
     """
-    if provider == LLMProvider.AWS_BEDROCK.value:
+    if provider == LLMProvider.AWS_BEDROCK.value or (
+        provider == LLMProvider.VERTEX_AI.value
+        and uses_server_identity(provider, config.get("configuration") or {})
+    ):
         return await asyncio.to_thread(
             get_generator_model, provider, config, model_name, reasoning_effort, sdk_retries
         )

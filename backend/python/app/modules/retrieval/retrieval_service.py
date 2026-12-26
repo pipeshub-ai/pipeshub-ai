@@ -163,7 +163,11 @@ from app.services.vector_db.const.const import (
     RECORD_GROUP_IDS_FIELD,
     ROOT_RECORD_GROUP_IDS_FIELD,
 )
-from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
+from app.services.vector_db.embedder_fingerprint import (
+    REPAIR_COMMAND,
+    EmbedderLabelMissingError,
+    EmbedderMismatchError,
+)
 from app.services.vector_db.errors import ExactSearchRefused
 from app.services.vector_db.filters import FilterTooLarge
 from app.services.vector_db.interface.vector_db import IVectorDBService
@@ -214,6 +218,7 @@ from app.utils.logging_fields import log_event
 from app.utils.query_instruction import instruct_query
 from app.utils.stage_timer import nested_spans, span, spanned
 from app.utils.user_lookup import get_caller_user
+from harness_core.deadline import extra_s
 from harness_core.knowledge.publications import (
     Publication,
     ScopeInputs,
@@ -250,6 +255,7 @@ class _PublicationScope:
 DEFAULT_SEARCH_LIMIT = 20
 #: Seconds one search may spend running chunked narrowing (the chunks after the first are skipped past it, and the answer says it may be incomplete).
 _NARROWING_REQUEST_SECONDS = 30.0
+NOTICE_GATE_SECONDS = 1.0      # the most a search waits to learn which connectors a notice may name
 
 
 class _ChunkSink(dict):
@@ -626,6 +632,13 @@ RECORD_SCOPE_TOO_LARGE_MESSAGE = (
 EMBEDDER_MISMATCH_MESSAGE = (
     "Search can't run because the knowledge base was indexed with a different embedding model than the one now "
     "configured. An admin can switch back to that model, or reindex."
+)
+# The index's entry names no model on an install held to a Private mode (EmbedderLabelMissingError): its vectors are usually
+# the configured model's (the label was lost), but an index adopted from before models were recorded can be another model's.
+# Allowlisted by the Node gateway like the messages above; the repair command is named in the admin log line only.
+EMBEDDER_LABEL_MISSING_MESSAGE = (
+    "Search is paused because the search index is missing its embedding-model label. An admin can restore it; "
+    "if the index was built with another embedding model, switch back to that model or reindex."
 )
 _SEARCH_INDEX_FAILURE_MESSAGES = {
     SearchFailureKind.TIMEOUT: SEARCH_INDEX_TIMEOUT_MESSAGE,
@@ -1500,6 +1513,10 @@ class RetrievalService:
         notice_apps = await self._notice_apps(
             await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
         )
+        if use_containers and access_status.notices(notice_apps, empty=True):
+            # The containers can be a few searches old (kept for the turn): name only what this person reaches now.
+            reached = await self._notice_app_ids(None, user, org_id, filters)
+            notice_apps = [a for a in notice_apps if str(a.get("id") or a.get("_key")) in reached]
 
         def nothing_found(message: str, status: Status = Status.ACCESSIBLE_RECORDS_NOT_FOUND) -> Scope:
             response = self._create_empty_response(message, status)
@@ -2857,6 +2874,10 @@ class RetrievalService:
             # The Redis index is still reading the documents already in it (after a restart or an upgrade): a search that leaves points out
             # by a field it is still filling would drop matches silently, so it is refused, with the answer the not-ready scope gives.
             return self._create_empty_response(CODE_SCOPE_NOT_READY_MESSAGE, Status.CODE_VECTOR_SCOPE_NOT_READY)
+        except EmbedderLabelMissingError as exc:
+            log_event(self.logger, "search.embedder_label_missing", level=logging.ERROR, collection=exc.collection,
+                      repair_command=REPAIR_COMMAND)
+            return self._create_empty_response(EMBEDDER_LABEL_MISSING_MESSAGE, Status.SEARCH_INDEX_UNAVAILABLE)
         except EmbedderMismatchError:
             self.logger.error("search.embedder_mismatch", extra={"org_id": org_id})
             return self._create_empty_response(EMBEDDER_MISMATCH_MESSAGE, Status.SEARCH_INDEX_UNAVAILABLE)
@@ -4172,7 +4193,8 @@ class RetrievalService:
         self, containers: "AccessibleContainers | None", user: dict[str, Any] | None, org_id: str, filters: dict[str, Any] | None,
     ) -> frozenset[str]:
         """The connectors a notice may be about: those the containers reach, or, on the record-id path, those this person is gated into
-        (the one connector gate), narrowed to the connectors the request is scoped to. Never a connector outside their reach."""
+        (the one connector gate), narrowed to the connectors the request is scoped to. Never a connector outside their reach. A gate
+        that is not read in ``NOTICE_GATE_SECONDS`` names none: a notice is an extra, and the search does not wait for it."""
         if filters and filters.get(STRICT_SCOPE_FILTER_KEY) and requested_scope_ids(filters) is None:
             # A project chat with nothing selected searches nothing, so no connector was reached: say nothing about any.
             return frozenset()
@@ -4182,7 +4204,8 @@ class RetrievalService:
         if not user_key:
             return frozenset()
         try:
-            gated = frozenset((await self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id)).get("gated_app_ids") or ())
+            async with asyncio.timeout(extra_s(NOTICE_GATE_SECONDS)):
+                gated = frozenset((await self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id)).get("gated_app_ids") or ())
         except Exception as exc:
             log_failure(self.logger, "search.notice_gate_failed", exc, include_error_text=False)
             return frozenset()

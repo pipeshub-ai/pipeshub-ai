@@ -5,9 +5,9 @@ Real-store results are compared against ``allowed`` and ``readable_people``; ``s
 
 from __future__ import annotations
 
-import contextlib
 from typing import TYPE_CHECKING, Protocol
 
+from app.core.org_context import for_org
 from tests.unit.modules.retrieval.people_world import (
     PERSON_TO_RECORD_EDGES,
     ROLE_TO_EDGE,
@@ -162,9 +162,9 @@ async def seed_into(
 ) -> None:
     """Write ``world`` through ``batch_upsert_nodes``, ``batch_create_edges`` and ``batch_create_entity_relations``.
 
-    ``org_scope(org_id)`` is a context manager for stores that bind writes to an org (the PostgreSQL provider); others need none.
+    ``org_scope(org_id)`` is a context manager for stores that bind writes to an org (the PostgreSQL provider); the default binds it as a job does.
     """
-    scope = org_scope or (lambda _org: contextlib.nullcontext())
+    scope = org_scope or (lambda org: for_org(org, job="people-oracle"))
     # Every org's nodes first: an edge may end in another org's node, and stores that match existing ends drop it otherwise.
     for org in world.orgs:
         mine = {i: r for i, r in world.records.items() if r["org"] == org}

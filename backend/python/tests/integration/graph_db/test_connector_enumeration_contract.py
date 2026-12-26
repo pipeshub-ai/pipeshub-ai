@@ -47,7 +47,7 @@ class World:
     children: dict[str, list[str]] = field(default_factory=dict)  # parent key -> child keys (inheritance)
     grants: list[str] = field(default_factory=list)  # keys the user is granted, directly or through the group
     qualifies: set[str] = field(default_factory=set)  # record keys a search may return
-    deleted: set[str] = field(default_factory=set)  # record keys in the trash: the walk does not go on below them
+    deleted: set[str] = field(default_factory=set)  # record keys the walk neither returns nor goes below
 
     @property
     def app(self) -> str:
@@ -64,14 +64,14 @@ class World:
         self.nodes.append((coll, key, props))
 
     def inherit(self, child: str, parent: str, child_coll: str = "records", parent_coll: str = "records") -> None:
+        """Both edges a connector's save writes: the walk takes a child only when the hierarchy edge is there too."""
         self.edges.append(("inheritPermissions", (child_coll, child), (parent_coll, parent), {}))
-        # the hierarchy edge beside it, as a connector writes it: the walk goes down only where check_access can climb back up
         self.edges.append(("nodeRelations", (parent_coll, parent), (child_coll, child), {"relationshipType": "PARENT_CHILD"}))
         self.children.setdefault(parent, []).append(child)
 
     def expected(self, depth: int = ACCESS_WALK_MAX_DEPTH) -> dict[str, str]:
-        """vrid -> record id of every qualifying record within ``depth`` inheritance steps below a granted node, never through a deleted
-        one (check_access does not climb through it, so the walk does not go down into it)."""
+        """vrid -> record id of every qualifying record within ``depth`` inheritance steps below a granted node, none of them through a
+        deleted record."""
         seen, level = set(self.grants), list(self.grants)
         for _ in range(depth):
             level = [c for p in level for c in self.children.get(p, ()) if c not in seen and c not in self.deleted]
@@ -81,8 +81,7 @@ class World:
 
 def build_world(seed: int, *, group_roots: bool = False, shared: bool = True, below_deleted: bool = True) -> World:
     """A random world; with ``group_roots`` every granted root is a record group (the shape every connector writes); without
-    ``shared`` no record has two parents and there is no cycle; without ``below_deleted`` a deleted record has no children
-    (PostgreSQL does not walk through one, as Neo4j and ArangoDB do)."""
+    ``shared`` no record has two parents and there is no cycle; without ``below_deleted`` a deleted record has no children."""
     rnd = random.Random(seed)
     w = World()
     p = w.run
@@ -295,8 +294,9 @@ class TestNeo4jEnumerationContract(_Contract):
             while not stop.is_set():
                 for key in movable:
                     await provider.client.execute_query(
-                        "MATCH (r:Record {id: $k})-[e:INHERIT_PERMISSIONS]->() DELETE e "
-                        "WITH r MATCH (p {id: $p}) CREATE (r)-[:INHERIT_PERMISSIONS]->(p)",
+                        "MATCH (r:Record {id: $k}) OPTIONAL MATCH (r)-[e:INHERIT_PERMISSIONS]->() OPTIONAL MATCH (r)<-[h:NODE_RELATION]-() "
+                        "DELETE e, h WITH DISTINCT r MATCH (p {id: $p}) "
+                        "CREATE (r)-[:INHERIT_PERMISSIONS]->(p), (p)-[:NODE_RELATION {relationshipType: 'PARENT_CHILD'}]->(r)",
                         parameters={"k": key, "p": parents[flip % 2]},
                     )
                 flip += 1
@@ -310,7 +310,7 @@ class TestNeo4jEnumerationContract(_Contract):
             await task
             provider._enumeration_bounds = type(provider)._enumeration_bounds
         try:
-            # The App `check_access` climbs to; the world's hierarchy edges are the ones it was seeded with (the churn does not touch them).
+            # The rest of what `check_access` reads: the App, the user's grant on it, and its edge to every root.
             q = provider.client.execute_query
             await q("CREATE (:App {id: $a, type: 'CONNECTOR', isActive: true, orgId: $o, itRun: $r})", parameters={"a": w.app, "o": ORG, "r": w.run})
             await q("MATCH (u:User {id: $u}), (a:App {id: $a}) CREATE (u)-[:PERMISSION {type: 'USER', role: 'READER'}]->(a)", parameters={"u": f"{w.run}-u", "a": w.app})
@@ -354,7 +354,7 @@ def _still_reachable(w: World, key: str, moving: set[str]) -> bool:
         node = stack.pop()
         if node in w.grants:
             return True
-        if node in seen or node in moving:
+        if node in seen or node in moving or node in w.deleted:
             continue
         seen.add(node)
         stack += parents.get(node, [])

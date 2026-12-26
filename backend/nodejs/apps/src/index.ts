@@ -1,5 +1,7 @@
 import 'reflect-metadata';
 import { config } from 'dotenv';
+// Before anything that loads .env: it reads what Node started with.
+import { assertNativeProxySupport } from './libs/http/proxy-agent';
 import { applyStoreUmbrella } from './libs/config/storeUmbrella';
 import { enforceTlsFloor } from './libs/config/store-tls';
 import { checkStartup } from './edition';
@@ -12,6 +14,7 @@ import { validateEnvFlags } from './libs/utils/env-flags';
 import { validateAgentHarnessEnvironment } from './modules/agent-harness/config';
 import { enforceStoreAuth, StoreAuthRefused } from './libs/config/store-auth';
 import { DataEditionRefused } from './libs/config/data-edition';
+import { StoreRecordRefused } from './libs/config/store-record';
 import axios from 'axios';
 import axiosRetry from 'axios-retry';
 import { installUpstreamLogging } from './libs/http/upstream-call';
@@ -22,6 +25,7 @@ config({ quiet: true });
 enforceTlsFloor();
 applyStoreUmbrella();
 checkStartup();
+assertNativeProxySupport();
 // The imports above created the logger before .env was loaded.
 Logger.applyEnv();
 // Every default-instance axios call, each retry included, writes its upstream.call.end line.
@@ -70,7 +74,8 @@ process.on('SIGINT', () => shutdown.signal('SIGINT'));
     // The refusal is the operator's instructions: log it as text, not as an error object's fields.
     if (
       error instanceof StoreAuthRefused ||
-      error instanceof DataEditionRefused
+      error instanceof DataEditionRefused ||
+      error instanceof StoreRecordRefused
     )
       logger.error(error.message);
     else logger.error('Failed to start application:', error);

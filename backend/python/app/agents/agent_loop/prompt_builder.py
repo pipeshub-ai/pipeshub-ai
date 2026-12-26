@@ -242,6 +242,12 @@ _LOOP_CONTROL_RULE = (
     "the goal is satisfied or sources are exhausted. When `stale_rounds ≥ 2` or `step` approaches "
     "`MAX`, deliver your best answer with what you have, naming any gap.\n"
 )
+# The durable loop: no step count; its own note says when few rounds are left.
+_LOOP_CONTROL_RULE_NO_STEPS = (
+    "- **Loop control**: each tool result ends with `[loop: stale_rounds=K]`. Keep calling tools until the goal is "
+    "satisfied or sources are exhausted. When `stale_rounds ≥ 2`, deliver your best answer with what you have, "
+    "naming any gap.\n"
+)
 # Sources change between two questions of a chat; without knowledge there is nothing to search again.
 _FRESH_FACT_RULE = " Search again before repeating a fact from an earlier answer."
 _OPERATING_RULES = """
@@ -891,8 +897,10 @@ class PipesHubPromptBuilder:
     stay in sync between prompt assembly and tool execution.
     """
 
-    def __init__(self, context: AgentContext) -> None:
+    def __init__(self, context: AgentContext, *, step_footer: bool = True) -> None:
         self._context = context
+        # The classic loop's tool results carry ``step N/MAX``; the durable loop's carry ``stale_rounds`` alone.
+        self._step_footer = step_footer
         # Rendered once per request: without a client-supplied time it reads
         # the clock, and a prompt that changes every turn is never cached.
         self._time_context: str | None = None
@@ -992,7 +1000,7 @@ class PipesHubPromptBuilder:
         )
         tpl.set("operating_rules", _OPERATING_RULES.format(
             capability_question_rule=capability_rule,
-            loop_control_rule=_LOOP_CONTROL_RULE,
+            loop_control_rule=_LOOP_CONTROL_RULE if self._step_footer else _LOOP_CONTROL_RULE_NO_STEPS,
             fresh_fact_rule=_FRESH_FACT_RULE if surfaces.has_knowledge or surfaces.retrieval is not None else "",
             context_note_rule=CONTEXT_NOTE_RULE,
             org_scope_rule=_org_scope_rule(catalog) if self._context.send_user_info else "",
@@ -1096,7 +1104,7 @@ class PipesHubPromptBuilder:
         model_profile = self._context.model_profile
         if model_profile.inject_traces():
             from app.agents.agent_loop.prompt_traces import traces_text
-            tpl.set("worked_traces", traces_text())
+            tpl.set("worked_traces", traces_text(step_footer=self._step_footer))
         else:
             tpl.set("worked_traces", None)
 

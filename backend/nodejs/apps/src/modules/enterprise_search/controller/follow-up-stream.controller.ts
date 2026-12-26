@@ -193,6 +193,8 @@ export const followUpStream = (
       const context = await followUpContext(req, turn, deps);
       if (givesEarlierResults(context.previousConversations))
         pump.markEarlierResults();
+      if (context.sourcesGiven !== undefined)
+        pump.markSourcesGiven(context.sourcesGiven);
       const aiRequest = buildAiChatRequest(
         responder.target,
         aiRequestBody(body, attachments, turn.run),
@@ -208,6 +210,7 @@ export const followUpStream = (
             ...context.aiPayload,
           },
           project: context.project,
+          inProject: turn.conversation.projectId != null,
           guestAgent: responder.respondingAgentKey !== undefined,
           measurementFrames:
             body.includeRetrievalContext === true &&
