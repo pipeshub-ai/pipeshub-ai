@@ -723,6 +723,154 @@ class TestBoto3Errors:
         except ImportError:
             pytest.skip("botocore not available")
 
+    @pytest.mark.parametrize(
+        ("code", "operation"),
+        [
+            ("RequestTimeout", "GetObject"),
+            ("RequestTimeoutException", "InvokeModel"),
+            ("PriorRequestNotComplete", "PutBucketPolicy"),
+            ("Throttling", "AssumeRole"),
+            ("ThrottlingException", "InvokeModel"),
+            ("ThrottledException", "InvokeModel"),
+            ("RequestThrottled", "GetObject"),
+            ("RequestThrottledException", "AssumeRole"),
+            ("TooManyRequestsException", "InvokeModel"),
+            ("ProvisionedThroughputExceededException", "Query"),
+            ("TransactionInProgressException", "ExecuteStatement"),
+            ("RequestLimitExceeded", "DescribeInstances"),
+            ("BandwidthLimitExceeded", "GetObject"),
+            ("SlowDown", "PutObject"),
+            ("EC2ThrottledException", "DescribeVolumes"),
+            ("IDPCommunicationError", "AssumeRoleWithWebIdentity"),
+        ],
+    )
+    def test_boto_client_error_http_400_retryable_codes_are_transient(
+        self, code: str, operation: str,
+    ) -> None:
+        """AWS throttling and socket-timeout ClientErrors with HTTP 400 must retry."""
+        from botocore.exceptions import ClientError
+
+        exc = ClientError(
+            error_response={
+                "Error": {"Code": code, "Message": "Transient AWS condition"},
+                "ResponseMetadata": {"HTTPStatusCode": 400},
+            },
+            operation_name=operation,
+        )
+        assert extract_status_code(exc) == 400
+        assert MessageErrorClassifier.classify_by_exception(exc) == MessageErrorType.TRANSIENT
+        assert (
+            MessageErrorClassifier.classify_by_exception(
+                raised_from(IndexingError("Indexing step failed"), exc)
+            )
+            == MessageErrorType.TRANSIENT
+        )
+        # Processor's plain DocumentProcessingError catch-all must also treat AWS outages as transient.
+        assert (
+            MessageErrorClassifier.classify_by_exception(
+                raised_from(DocumentProcessingError("Failed to process document"), exc)
+            )
+            == MessageErrorType.TRANSIENT
+        )
+
+    @pytest.mark.parametrize(
+        ("code", "status", "operation"),
+        [
+            ("ValidationException", 400, "InvokeModel"),
+            ("ExpiredTokenException", 400, "AssumeRole"),
+            ("MalformedPolicyDocument", 400, "AssumeRole"),
+            ("LimitExceededException", 400, "CreateSecret"),
+            ("AccessDeniedException", 403, "InvokeModel"),
+            ("AccessDenied", 403, "GetObject"),
+            ("NoSuchKey", 404, "GetObject"),
+            ("ResourceNotFoundException", 404, "InvokeModel"),
+        ],
+    )
+    def test_boto_client_error_non_retryable_codes_stay_terminal(
+        self, code: str, status: int, operation: str,
+    ) -> None:
+        """Non-retryable AWS ClientErrors (validation, auth, hard quota, not-found) stay terminal."""
+        from botocore.exceptions import ClientError
+
+        exc = ClientError(
+            error_response={
+                "Error": {"Code": code, "Message": "Permanent AWS refusal"},
+                "ResponseMetadata": {"HTTPStatusCode": status},
+            },
+            operation_name=operation,
+        )
+        assert MessageErrorClassifier.classify_by_exception(exc) == MessageErrorType.TERMINAL
+        assert (
+            MessageErrorClassifier.classify_by_exception(
+                raised_from(DocumentProcessingError("Failed to process document"), exc)
+            )
+            == MessageErrorType.TERMINAL
+        )
+
+    def test_boto_throttle_under_deliberate_verdict_or_context_stays_terminal(self) -> None:
+        """NonRetryableError, DocumentProcessingError subclasses, and implicit __context__ stay terminal."""
+        from botocore.exceptions import ClientError
+
+        from app.exceptions.indexing_exceptions import ProviderRateLimitedTooLongError
+        from app.exceptions.non_retryable import NonRetryableError
+
+        throttle = ClientError(
+            error_response={
+                "Error": {"Code": "Throttling", "Message": "Rate exceeded"},
+                "ResponseMetadata": {"HTTPStatusCode": 400},
+            },
+            operation_name="AssumeRole",
+        )
+        assert (
+            MessageErrorClassifier.classify_by_exception(
+                raised_from(NonRetryableError("stop"), throttle)
+            )
+            == MessageErrorType.TERMINAL
+        )
+        assert (
+            MessageErrorClassifier.classify_by_exception(
+                raised_from(ProviderRateLimitedTooLongError("rate limited too long"), throttle)
+            )
+            == MessageErrorType.TERMINAL
+        )
+        try:
+            try:
+                raise throttle
+            except ClientError:
+                raise DocumentProcessingError("fallback parser rejected file")  # noqa: B904
+        except DocumentProcessingError as context_only:
+            assert MessageErrorClassifier.classify_by_exception(context_only) == MessageErrorType.TERMINAL
+
+    def test_boto_client_config_errors_are_terminal(self) -> None:
+        """PartialCredentialsError and ParamValidationError cannot succeed on redelivery."""
+        from botocore.exceptions import ParamValidationError, PartialCredentialsError
+
+        partial = PartialCredentialsError(provider="env", cred_var="AWS_SECRET_ACCESS_KEY")
+        invalid_param = ParamValidationError(report="Invalid type for parameter Bucket")
+        assert MessageErrorClassifier.classify_by_exception(partial) == MessageErrorType.TERMINAL
+        assert MessageErrorClassifier.classify_by_exception(invalid_param) == MessageErrorType.TERMINAL
+
+    def test_boto_http_client_transport_errors_are_transient(self) -> None:
+        """ConnectionClosedError, ReadTimeoutError and ConnectTimeoutError retry even under Processor catch-all."""
+        from botocore.exceptions import (
+            ConnectionClosedError,
+            ConnectTimeoutError,
+            ReadTimeoutError,
+        )
+
+        for err in (
+            ConnectionClosedError(endpoint_url="https://s3.amazonaws.com"),
+            ReadTimeoutError(endpoint_url="https://bedrock-runtime.us-east-1.amazonaws.com"),
+            ConnectTimeoutError(endpoint_url="https://sts.amazonaws.com"),
+        ):
+            assert MessageErrorClassifier.classify_by_exception(err) == MessageErrorType.TRANSIENT
+            assert (
+                MessageErrorClassifier.classify_by_exception(
+                    raised_from(DocumentProcessingError("Failed to process document"), err)
+                )
+                == MessageErrorType.TRANSIENT
+            )
+
 
 class TestRootCauseExtraction:
     """Test the _get_root_cause helper function."""
