@@ -98,7 +98,8 @@ export class SessionService {
   ): Promise<void> {
     const credential = await getCredentialRepository().find(userId, orgId);
     const count = credential?.wrongCredentialCount ?? 0;
-    // Only while the count still reads this and the account is not locked: attempts made meanwhile stay counted.
+    // Only while the count still reads this and the account is not locked, as at every finished sign-in: an attempt made
+    // meanwhile changes the count and stays counted (unless another was given back in the same moment).
     if (count > 0) {
       await getCredentialRepository().releaseAttempt(userId, orgId, count);
     }

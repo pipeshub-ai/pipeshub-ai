@@ -921,8 +921,6 @@ export class UserAccountController {
         ipAddress,
       );
       onPasswordSaved?.({ hadPassword: !!userCredentialData?.hashedPassword });
-      if (provenByMail)
-        await getCredentialRepository().clearBlock(userId, orgId);
 
       await getActivityRepository().record({
         orgId: orgId,
@@ -930,6 +928,9 @@ export class UserAccountController {
         activityType: PASSWORD_CHANGED,
         ipAddress: ipAddress,
       });
+      // Last: the record above ends the earlier sessions, and the link is spent, so a failure here must not skip it.
+      if (provenByMail)
+        await getCredentialRepository().clearBlock(userId, orgId);
 
       return { statusCode: 200, data: 'password updated' };
     } catch (error) {

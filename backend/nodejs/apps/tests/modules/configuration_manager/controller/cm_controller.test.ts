@@ -5776,6 +5776,25 @@ describe('ConfigurationManager Controller', () => {
       expect(await saved(setGoogleAuthConfig, '/services/auth/google', { clientId: 'g', enableJit: false }, true)).to.equal(false)
     })
 
+    it('keeps the just-in-time choice another save made while this one was being written', async () => {
+      const record = (enableJit: boolean) => `encrypted:${JSON.stringify({ clientId: 'old', tenantId: 'old', enableJit })}`
+      for (const [handlerOf, path] of [[setGoogleAuthConfig, '/services/auth/google'], [setMicrosoftAuthConfig, '/services/auth/microsoft']] as const) {
+        mockEncService.encrypt.resetHistory()
+        let stored = record(true)
+        const compareAndSet = sinon.stub().callsFake(async (_key: string, expected: string) => {
+          // The first write loses to a save that switched it off.
+          if (compareAndSet.callCount === 1) stored = record(false)
+          return expected === stored
+        })
+        const kvs = createMockKeyValueStore({ get: sinon.stub().callsFake(async (p: string) => (p === path ? stored : null)), compareAndSet })
+        const next = createMockNext()
+        await handlerOf(kvs)(createMockRequest({ body: { clientId: 'new', tenantId: 't' } }), createMockResponse(), next)
+        expect(next.called).to.be.false
+        expect(compareAndSet.callCount).to.equal(2)
+        expect(JSON.parse(mockEncService.encrypt.lastCall.args[0]).enableJit).to.equal(false)
+      }
+    })
+
     it('leaves just-in-time sign-up off for Microsoft when the admin does not say', async () => {
       const kvs = createMockKeyValueStore()
       const handler = setMicrosoftAuthConfig(kvs)

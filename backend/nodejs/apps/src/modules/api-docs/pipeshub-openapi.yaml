@@ -25665,8 +25665,7 @@ components:
           type: boolean
           description: |
             Enable Just-In-Time (JIT) user provisioning on first sign-in: whoever the provider app admits
-            becomes a member. Off unless it is asked for.
-          default: false
+            becomes a member. Left out, the stored choice is kept; for a new configuration it is off.
     GoogleAuthConfig:
       type: object
       description: |
@@ -32448,7 +32447,7 @@ components:
           example: "https://login.microsoftonline.com/common"
         enableJit:
           type: boolean
-          description: Just-In-Time user provisioning; `false` when the request left it out
+          description: Just-In-Time user provisioning; the earlier choice when the request left it out, `false` for a new configuration
     StoredGoogleAuthConfig:
       type: object
       description: |
@@ -32461,7 +32460,7 @@ components:
           example: "123456789-abc.apps.googleusercontent.com"
         enableJit:
           type: boolean
-          description: Just-In-Time user provisioning; `false` when the request left it out
+          description: Just-In-Time user provisioning; the earlier choice when the request left it out, `false` for a new configuration
     NavigateDateQuery:
       type: string
       description: |

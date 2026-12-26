@@ -2048,21 +2048,25 @@ export const setMicrosoftAuthConfig =
         keyValueStoreService,
         configPaths.auth.microsoft,
       );
-      await replaceConfig(
+      await updateConfig<StoredConfig>(
         keyValueStoreService,
         configCipher(),
         configPaths.auth.microsoft,
-        {
+        // The choice comes from the record this write is checked against, so a concurrent save's choice is not lost.
+        async (stored) => ({
           clientId,
           tenantId,
           authority,
           enableJit:
             enableJit ??
-            (await storedJit(
-              async () =>
-                (await readMicrosoftAuthConfig(keyValueStoreService)).config,
-            )),
-        },
+            (stored?.clientId
+              ? stored.enableJit === true
+              : await storedJit(
+                  async () =>
+                    (await readMicrosoftAuthConfig(keyValueStoreService))
+                      .config,
+                )),
+        }),
       );
 
       if (await changed())
@@ -2126,23 +2130,15 @@ export const setGoogleAuthConfig =
         keyValueStoreService,
         configPaths.auth.google,
       );
-      await replaceConfig(
+      await updateConfig<StoredConfig>(
         keyValueStoreService,
         configCipher(),
         configPaths.auth.google,
-        {
+        // From the record this write is checked against; off for a new one, as for Microsoft (storedJit).
+        (stored) => ({
           clientId,
-          enableJit:
-            enableJit ??
-            (await storedJit(async () => {
-              const stored = await keyValueStoreService.get<string>(
-                configPaths.auth.google,
-              );
-              return stored
-                ? (JSON.parse(configCipher().decrypt(stored)) as unknown)
-                : null;
-            })),
-        },
+          enableJit: enableJit ?? stored?.enableJit === true,
+        }),
       );
 
       if (await changed())
