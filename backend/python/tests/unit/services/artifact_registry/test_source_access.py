@@ -1740,7 +1740,7 @@ async def _read_as_record(world: World, report: str, way: str, version: int) -> 
         versions=details.get("versions") or [], content_hash=details["contentHash"],
     )
 
-    async def buffer(*, route: str, token: str) -> dict:
+    async def buffer(*, route: str, **_: object) -> dict:
         index = route.partition("?version=")[2]
         return {"data": await world.blob.get_buffer(ORG, document, int(index) if index else None)}
 
@@ -1827,6 +1827,51 @@ async def test_a_version_found_again_is_not_compared_with_a_later_one(world: Wor
             else:
                 assert await _read_as_record(world, report, way, 1) == b"v1"
             assert await world.content(report, version=3) == b"v3"
+
+
+async def _page_link(world: World, report: str) -> dict[str, Any]:
+    """What the agent's link tool answers its reader about the file, the record read as the providers give it."""
+    record = world.graph.nodes[RECORDS][report]
+    world.graph.get_record_by_id = AsyncMock(return_value=SimpleNamespace(
+        id=report, org_id=ORG, record_name=record["recordName"], record_type=RecordType.ARTIFACT, version=record["version"],
+        origin=OriginTypes.UPLOAD, external_record_id=record["externalRecordId"], mime_type=record["mimeType"],
+    ))
+    manager = ArtifactManager({
+        "org_id": ORG, "user_id": "maker", "conversation_id": CHAT, "graph_provider": world.graph, "blob_store": world.blob,
+    })  # type: ignore[arg-type]
+    manager._registry = lambda: world.registry  # type: ignore[method-assign]
+    with patch("app.agents.actions.knowledge_graph.ops.scope.ids_outside_scope", AsyncMock(return_value=set())):
+        link = await manager.get_record_download_url(report)
+    assert link.success, link
+    return json.loads(link.data)
+
+
+async def test_the_page_link_names_the_version_the_person_can_open(world: World) -> None:
+    report = await _two_versions(world)
+    name = world.graph.nodes[RECORDS][report]["recordName"]
+    newest = await _page_link(world, report)
+    assert (newest["file_name"], newest["mime_type"]) == (name, "text/x-of-v2")
+    world.lose()
+    older = await _page_link(world, report)
+    assert older["download_url"] == f"https://app.example/record/{report}"
+    assert (older["file_name"], older["mime_type"]) == (name, "text/markdown")
+    assert "x-of-v2" not in json.dumps(older)
+    # A version from before types were kept: by the name, never the newest one's.
+    stored = world.graph.nodes[ARTIFACTS][report]
+    entries = [{k: v for k, v in e.items() if k != "mimeType"} for e in json.loads(stored["versions"])]
+    with patch.dict(stored, {"versions": json.dumps(entries)}):
+        assert (await _page_link(world, report))["mime_type"] == "text/markdown"
+    # What the version is called can't be read: the link alone.
+    with patch.object(world.registry, "resolve", AsyncMock(side_effect=ConnectionError("graph down"))):
+        unknown = await _page_link(world, report)
+    assert unknown["success"] and not {"file_name", "mime_type"} & set(unknown)
+
+
+async def test_the_page_link_does_not_say_the_name_of_a_first_version_that_is_closed(world: World) -> None:
+    report = await _renamed(world)
+    assert (await _page_link(world, report))["file_name"] == NAMED
+    world.lose()
+    assert (await _page_link(world, report))["file_name"] == NEUTRAL
 
 
 async def test_a_file_read_as_a_record_has_the_type_of_the_version_served(world: World) -> None:
