@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import TYPE_CHECKING, Dict, List, NamedTuple, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Union
 from urllib.parse import quote
 
 from qdrant_client import AsyncQdrantClient  # type: ignore
@@ -130,6 +130,7 @@ from app.services.vector_db.qdrant.memory_sizing import (
 from app.services.vector_db.qdrant.utils import (
     ACORN_MIN_SERVER,
     MAX_HNSW_EF_CONSTRUCT,
+    SCOPED_IDF_MIN_SERVER,
     QdrantUtils,
     env_number,
 )
@@ -273,6 +274,17 @@ def _required_server(config: CollectionConfig) -> Optional[tuple[tuple[int, int,
     if config.tiers.configured():
         needs.append((_TIERS_SINCE, "memory tiers"))
     return max(needs) if needs else None
+
+
+# Values the filters of one batch may list: Qdrant refuses a request over 32 MB, and a record id takes about 40 bytes.
+_MAX_BATCH_FILTER_VALUES = 400_000
+
+
+def _filter_values(leg: Any) -> int:  # noqa: ANN401
+    """The listed values a leg sends: its filter's, twice when the filter is its IDF corpus too."""
+    conditions = getattr(leg.filter, "must", None) or []
+    listed = sum(len(getattr(getattr(c, "match", None), "any", None) or ()) for c in conditions)
+    return listed * (2 if getattr(leg.params, "idf", None) is not None else 1)
 
 
 # A collection the operator chose no layout for gets the balanced one (TurboQuant 2-bit pinned, graph cached) where
@@ -1766,17 +1778,17 @@ class QdrantService(IVectorDBService):
         dense = any(req.dense_query is not None for req in requests)
         quantization = await self._dense_quantization(collection_name) if dense else None
         acorn = await self._acorn_on() if dense else False
-        legs = [QdrantUtils.search_request_to_qdrant(req, quantization, acorn=acorn) for req in requests]
+        scoped_idf = False
+        if any(req.sparse_query is not None and (req.filter is not None or req.scope_filter is not None) for req in requests):
+            version = await self._server_version()
+            scoped_idf = version is not None and version >= SCOPED_IDF_MIN_SERVER
+        legs = [
+            QdrantUtils.search_request_to_qdrant(req, quantization, acorn=acorn, scoped_idf=scoped_idf)
+            for req in requests
+        ]
         # One round trip for every leg of every request, fused here, then one for the payloads.
         flat = [leg for request_legs in legs for leg in request_legs]
-        raw_results = (
-            await self.client.query_batch_points(  # type: ignore
-                collection_name=collection_name,
-                requests=flat,
-            )
-            if flat
-            else []
-        )
+        raw_results = await self._query_legs(collection_name, flat) if flat else []
         answers = [list(r.points) for r in raw_results]
         await self._read_boundary_ties(collection_name, requests, legs, flat, answers)
         position = iter(answers)
@@ -1797,6 +1809,16 @@ class QdrantService(IVectorDBService):
                 ]
             )
         return results
+
+    async def _query_legs(self, collection_name: str, legs: list[Any]) -> list[Any]:
+        """The legs' answers, in one call; one call per leg when their filters together could pass Qdrant's request size."""
+        if len(legs) > 1 and sum(map(_filter_values, legs)) > _MAX_BATCH_FILTER_VALUES:
+            answers = await asyncio.gather(*(
+                self.client.query_batch_points(collection_name=collection_name, requests=[leg])  # type: ignore
+                for leg in legs
+            ))
+            return [answer for batch in answers for answer in batch]
+        return await self.client.query_batch_points(collection_name=collection_name, requests=legs)  # type: ignore
 
     async def _read_boundary_ties(
         self,
@@ -1826,10 +1848,7 @@ class QdrantService(IVectorDBService):
                 return
             for i in deeper:
                 flat[i] = flat[i].model_copy(update={"limit": min(flat[i].limit * 2, MAX_TIE_READ)})
-            more = await self.client.query_batch_points(  # type: ignore
-                collection_name=collection_name,
-                requests=[flat[i] for i in deeper],
-            )
+            more = await self._query_legs(collection_name, [flat[i] for i in deeper])
             for i, result in zip(deeper, more):
                 answers[i] = list(result.points)
 

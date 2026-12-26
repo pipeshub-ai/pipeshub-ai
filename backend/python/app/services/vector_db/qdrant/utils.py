@@ -10,6 +10,7 @@ from qdrant_client.http.models import (  # type: ignore
     Batch,
     FieldCondition,
     Filter,
+    IdfCorpusParams,
     IsEmptyCondition,
     MatchAny,
     MatchExcept,
@@ -69,6 +70,8 @@ MAX_HNSW_EF_CONSTRUCT = 4096
 # nothing (measured on a 40k-point benchmark).
 ACORN_MIN_SERVER = (1, 16, 0)
 ACORN_MAX_SELECTIVITY = 0.7
+# The first release that counts a term's document frequency over a filter's points instead of the whole collection.
+SCOPED_IDF_MIN_SERVER = (1, 19, 0)
 
 
 def env_number(name: str, default: float, minimum: float, maximum: float, cast: type) -> float:
@@ -448,12 +451,15 @@ class QdrantUtils:
 
     @staticmethod
     def search_request_to_qdrant(
-        req: HybridSearchRequest, quantization: Optional[DenseQuantization] = None, *, acorn: bool = False
+        req: HybridSearchRequest, quantization: Optional[DenseQuantization] = None, *, acorn: bool = False,
+        scoped_idf: bool = False,
     ) -> list[QueryRequest]:
         """The request's legs (dense, then sparse) as Qdrant queries without payloads; fused by ``fuse_legs``.
 
         ``quantization`` is the collection's, which sets the dense leg's rescore defaults; ``acorn`` is whether the
-        server takes ACORN on the dense leg.
+        server takes ACORN on the dense leg. ``scoped_idf`` is whether it takes an IDF corpus on the sparse leg
+        (``SCOPED_IDF_MIN_SERVER``): term rarity is then counted over the points the filter admits, so points outside it
+        do not move the scores.
         """
         qdrant_filter = (
             QdrantUtils.filter_expression_to_qdrant(req.filter)
@@ -490,6 +496,10 @@ class QdrantUtils:
                     )),
                     using="sparse",
                     limit=req.limit * 2 + TIE_MARGIN,
+                    params=(
+                        SearchParams(idf=IdfCorpusParams(corpus=qdrant_filter))
+                        if scoped_idf and qdrant_filter is not None else None
+                    ),
                     filter=qdrant_filter,
                     with_payload=False,
                 )

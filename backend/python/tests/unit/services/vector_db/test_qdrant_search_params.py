@@ -11,6 +11,8 @@ pytest.importorskip("qdrant_client", reason="qdrant_client not installed")
 
 from app.services.vector_db.models import (
     CollectionConfig,
+    FieldCondition,
+    FilterExpression,
     HNSWConfig,
     HybridSearchRequest,
     SparseVector,
@@ -445,3 +447,37 @@ async def test_connect_is_not_held_by_a_hanging_version_read(monkeypatch, caplog
     with caplog.at_level(logging.INFO, logger="qdrant_service"):
         await asyncio.wait_for(svc.connect(), timeout=2)
     assert logged_line(caplog.records, logging.WARNING, "vector_db.qdrant.acorn_off").server_version == "unknown"
+
+
+def _scoped_request(ids: list[str]) -> HybridSearchRequest:
+    return HybridSearchRequest(
+        dense_query=[0.1], sparse_query=SparseVector(indices=[1], values=[1.0]), limit=1,
+        filter=FilterExpression(must=[FieldCondition(key="metadata.virtualRecordId", values=ids)]),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version,sent", [("1.18.9", False), ("1.19.0", True), ("1.20.2", True), (None, False)])
+async def test_term_rarity_is_counted_over_the_filter_from_1_19(version, sent) -> None:
+    svc = _versioned(version, legs=2)
+    await svc.query_nearest_points("c", [_scoped_request(["a"])])
+    _dense, sparse = svc.client.query_batch_points.call_args.kwargs["requests"]
+    if sent:
+        assert sparse.filter is not None and sparse.params.idf.corpus == sparse.filter
+    else:
+        assert sparse.params is None
+
+
+@pytest.mark.asyncio
+async def test_legs_too_long_for_one_request_are_sent_apart(monkeypatch) -> None:
+    svc = _versioned("1.20.2", legs=2)
+    together = await svc.query_nearest_points("c", [_scoped_request(["a", "b"])])
+    assert svc.client.query_batch_points.await_count == 1
+
+    # Two ids: once in the dense leg, twice in the sparse one (its filter and its IDF corpus).
+    monkeypatch.setattr(qdrant_module, "_MAX_BATCH_FILTER_VALUES", 5)
+    svc = _versioned("1.20.2", legs=2)
+    by_leg = {leg: svc.client.query_batch_points.return_value[i:i + 1] for i, leg in enumerate(("dense", "sparse"))}
+    svc.client.query_batch_points = AsyncMock(side_effect=lambda *, collection_name, requests: by_leg[requests[0].using])
+    assert await svc.query_nearest_points("c", [_scoped_request(["a", "b"])]) == together
+    assert svc.client.query_batch_points.await_count == 2
