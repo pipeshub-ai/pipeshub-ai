@@ -87,7 +87,7 @@ async def test_the_total_is_the_number_of_rows_the_pages_list(pg_db, monkeypatch
                     want, _, _ = await walk(p, org, 7, **kw)
                     for inline, asked in ((True, False), (False, True), (False, False)):
                         with monkeypatch.context() as m, ctx(org):
-                            _long(m, COUNT_CAP=5, **({} if inline else {"EXACT_INLINE": 0}))      # up to four rows of a world are the access check's to decide
+                            _long(m, COUNT_CAP=5, COUNT_QUICK_S=60, **({} if inline else {"EXACT_INLINE": 0}))      # up to four rows of a world are the access check's to decide
                             page = await p.get_knowledge_hub_connector_page_v3(**asks(org, **kw), limit=3, exact_total=asked)
                         case, capped = (at, order, f, inline, asked, page["total"], len(want)), bool(page.get("totalCapped"))
                         assert [r["id"] for r in page["rows"]] == want[:3], case

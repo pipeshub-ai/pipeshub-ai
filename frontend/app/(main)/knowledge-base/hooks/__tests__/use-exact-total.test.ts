@@ -73,6 +73,15 @@ describe('useExactTotal', () => {
     expect(show).not.toHaveBeenCalled();
   });
 
+  it('forgets the kept total once a page answers an exact one', async () => {
+    const { answers, page } = setup();
+    page({});
+    await act(async () => answers[0].resolve(counted(500_000)));
+    page({}, { ...atLeast, totalItems: 900, totalCapped: false, exactTotalAvailable: false });
+    expect(page({ cursor: 'p2' })).toBe(atLeast);
+    expect(answers).toHaveLength(2);
+  });
+
   it('keeps "at least" when the total cannot be told, and does not ask on every page', async () => {
     const { answers, show, page } = setup();
     page({});

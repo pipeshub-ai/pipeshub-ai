@@ -38,12 +38,12 @@ export function useExactTotal() {
   ): Pagination => {
     const asked = { ...params, cursor: undefined, page: undefined, limit: 1, include: 'exactTotal' };
     const listing = JSON.stringify([place, asked]);
-    const exact = !!pagination && !pagination.totalCapped; // the count under way has nothing to add, and could be older
+    const exact = !!pagination && !pagination.totalCapped; // a count under way, or kept, has nothing to add, and could be older
     if (asking.current && (exact || asking.current.listing !== listing)) {
       asking.current.controller.abort();
       asking.current = null;
     }
-    if (kept.current?.listing !== listing || Date.now() - kept.current.at > KEPT_MS) kept.current = null;
+    if (exact || kept.current?.listing !== listing || Date.now() - kept.current.at > KEPT_MS) kept.current = null;
     if (!pagination?.totalCapped || !pagination.exactTotalAvailable) return pagination;
 
     const first = !params.cursor && !params.page && !quiet;
