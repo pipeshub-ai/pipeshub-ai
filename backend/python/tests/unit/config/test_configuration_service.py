@@ -8,7 +8,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.configuration_service import NO_CHANGE, ConfigConflict, ConfigurationService
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigConflict,
+    ConfigurationService,
+)
 from app.config.constants.service import config_node_constants
 from tests.support.log_capture import assert_text_free
 
