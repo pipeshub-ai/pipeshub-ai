@@ -115,6 +115,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
                 await c.repo_scope.remove_empty_orgs(set())
             return
 
+        c.progress.set_units("repository", 0, len(repos))
         failed_repos: list[str] = []
         for repo in repos:
             c.run_state.raise_if_rejected()
@@ -130,6 +131,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
                 error_class.log_skipped_failure(
                     self.logger, "github.repo_failed", e, repo=getattr(repo, "full_name", "?"), repo_id=getattr(repo, "id", "?"),
                 )
+            c.progress.advance_units("repository")
 
         c.run_state.raise_if_rejected()
         if self._unlistable_repos:

@@ -24,6 +24,7 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from app import platform_events
+from app.agents.actions.knowledge_graph.location import LOCATION_GROUP_IDS_KEY
 from app.config.configuration_service import (
     ConfigStoreUnavailable,
     ConfigurationService,
@@ -49,7 +50,12 @@ from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.service import KnowledgePublications, PublishedMap
 from app.models.blocks import GroupType
-from app.models.entities import substitute_user_email
+from app.models.entities import (
+    hides_web_url,
+    learn_app_types,
+    stored_link_fields,
+    substitute_user_email,
+)
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
 from app.modules.retrieval import degraded_notice, search_trace
@@ -74,6 +80,7 @@ from app.modules.retrieval.lexical_search import (
 )
 from app.modules.retrieval.narrowing_chunks import (
     candidate_virtual_ids,
+    is_storage_outage,
     join_flags,
     merge_chunk_responses,
 )
@@ -156,7 +163,12 @@ from app.services.vector_db.const.const import (
     RECORD_GROUP_IDS_FIELD,
     ROOT_RECORD_GROUP_IDS_FIELD,
 )
-from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
+from app.services.vector_db.embedder_fingerprint import (
+    REPAIR_COMMAND,
+    EmbedderLabelMissingError,
+    EmbedderMismatchError,
+)
+from app.services.vector_db.errors import ExactSearchRefused
 from app.services.vector_db.filters import FilterTooLarge
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
@@ -556,6 +568,8 @@ class _QueryPlan:
     # Under an evidence plan the record-id searches fetch past the page and cut it after the access check, so the
     # page holds that many readable passages however many denied ones ranked above them.
     fill_after_check: bool = False
+    # Every vector request of this search is exact (``HybridSearchRequest.exact``).
+    exact: bool = False
 
     def incomplete_notice(self) -> str | None:
         if self.failed_collections:
@@ -608,9 +622,21 @@ SEARCH_INDEX_UNREACHABLE_MESSAGE = (
 FILTER_TOO_LARGE_MESSAGE = (
     "This search covers too many records to filter at once. Narrow it: choose fewer sources or add a filter."
 )
+# The same refusal on the record-scoped path, whose filter lists every record in the search's scope (SEARCH_CONTAINER_FILTER).
+RECORD_SCOPE_TOO_LARGE_MESSAGE = (
+    "This search covers more records than the search index takes in one record-scoped search, so no results are shown. "
+    "Narrow it (choose fewer sources or add a filter), or ask an admin to set SEARCH_CONTAINER_FILTER=on."
+)
 EMBEDDER_MISMATCH_MESSAGE = (
     "Search can't run because the knowledge base was indexed with a different embedding model than the one now "
     "configured. An admin can switch back to that model, or reindex."
+)
+# The index's entry names no model on an install held to a Private mode (EmbedderLabelMissingError): its vectors are usually
+# the configured model's (the label was lost), but an index adopted from before models were recorded can be another model's.
+# Allowlisted by the Node gateway like the messages above; the repair command is named in the admin log line only.
+EMBEDDER_LABEL_MISSING_MESSAGE = (
+    "Search is paused because the search index is missing its embedding-model label. An admin can restore it; "
+    "if the index was built with another embedding model, switch back to that model or reindex."
 )
 _SEARCH_INDEX_FAILURE_MESSAGES = {
     SearchFailureKind.TIMEOUT: SEARCH_INDEX_TIMEOUT_MESSAGE,
@@ -648,15 +674,16 @@ SEARCH_DEGRADED_MESSAGE = (
 )
 # ... or part of it could not run in full for another reason (the word search failed or hit its row cap, the candidates could not be counted, or a reason
 # this service does not know).
+SEARCH_EXACT_REFUSED_MESSAGE = "These records hold more passages than one exact search scans; narrow the filter."
 SEARCH_PARTIAL_MESSAGE = (
     "Part of this search could not run in full, so this search may have missed documents."
 )
 # ... or storage could not say whether a matching document's stored text exists (its mapping could not be read), so that document is left out.
-SEARCH_STORAGE_UNAVAILABLE_MESSAGE = (
-    "Some matching documents could not be read just now, so they are left out and this search may have "
-    "missed documents."
-)
-_STORAGE_UNAVAILABLE = "storage_unavailable"
+SEARCH_STORAGE_UNAVAILABLE_MESSAGE = degraded_notice.STORAGE_INCOMPLETE_MESSAGE
+# Every matching document was left out for that reason: nothing could be read, which is an outage, not "nothing matched". Like the
+# other 503 messages, the Node gateway allowlists it (READER_WRITTEN_MESSAGES in backend/nodejs/apps/src/libs/errors/reader-friendly.ts).
+SEARCH_STORAGE_OUTAGE_MESSAGE = degraded_notice.STORAGE_OUTAGE_MESSAGE
+_STORAGE_UNAVAILABLE = degraded_notice.STORAGE_UNAVAILABLE
 _OUT_OF_TIME_REASONS = frozenset({"timeout", "admission", "overload"})
 # Flagged but complete: with the bit index off pgvector reads exactly (or the index with a deeper rerank), and misses nothing a full search finds.
 _COMPLETE_DEGRADED_REASONS = frozenset({"quantization"})
@@ -1793,6 +1820,7 @@ class RetrievalService:
         code_vector_scope: str | None = None,
         evidence_for: str | None = None,
         *,
+        exact: bool = False,
         hosted_rerank: bool = True,
     ) -> dict[str, Any]:
         """Perform semantic search on records the given user may access (graph permission checks).
@@ -1808,6 +1836,11 @@ class RetrievalService:
         search, so only its record-summary point can match (every other record is searched as before).
         ``"units"`` or None changes nothing. It only narrows: access is decided as it always was.
 
+        ``exact``: every vector request scans the points its filter admits exactly (``HybridSearchRequest.exact``), so the dense order
+        depends only on those points and the query. For a search narrowed to a set of virtual records small enough for the store's exact
+        scan (``IVectorDBService.exact_search_max_points``); a store that cannot scan them exactly answers with an error, never
+        approximately.
+
         ``evidence_for``: the question the results will be evidence for (the chat path). In a Private mode the
         search then returns the first stage's readable passages and, under ``evidencePlan``, how the context
         builder is to rerank and cut them; elsewhere it changes nothing.
@@ -1822,8 +1855,8 @@ class RetrievalService:
         opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id,
                 "people_self_user_id": people_self_user_id, "scope_flights": scope_flights,
                 "code_vector_scope": code_vector_scope,
-                # Only when set, so a search without it makes the calls it always made.
-                **({"evidence_for": evidence_for} if evidence_for else {}),
+                # Only when set, so a search without them makes the calls it always made.
+                **({"evidence_for": evidence_for} if evidence_for else {}), **({"exact": True} if exact else {}),
                 **({} if hosted_rerank else {"hosted_rerank": False})}
         deadline = started + _NARROWING_REQUEST_SECONDS
         # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
@@ -1888,6 +1921,9 @@ class RetrievalService:
             )
         except asyncio.TimeoutError:
             return {**merged, "narrowingIncomplete": True}
+        if is_storage_outage(final):
+            # The fusing search could read none of its matches: the chunks' answer stands, said to be incomplete.
+            return join_flags(merged, final)
         if final.get("status") != Status.SUCCESS.value:
             return join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
         return join_flags(final, merged)
@@ -1908,6 +1944,7 @@ class RetrievalService:
         scope_flights: ScopeFlights | None = None,
         code_vector_scope: str | None = None,
         evidence_for: str | None = None,
+        exact: bool = False,
         hosted_rerank: bool = True,
         _narrowing: VectorNarrowing | None = None,
         _chunk_sink: dict[str, Any] | None = None,
@@ -1976,7 +2013,7 @@ class RetrievalService:
                 list(scope.narrowed_tool_vrids) if scope.narrowed_tool_vrids is not None else None
             )
             memo_key = scope.memo_key
-            plan = _QueryPlan()
+            plan = _QueryPlan(exact=exact)
             plan.fill_after_check = evidence_plan is not None
             plan.access_apps = notice_apps
             plan.access_notices = access_status.notices(notice_apps)
@@ -1995,6 +2032,8 @@ class RetrievalService:
                     # as nothing matching.
                     response["message"] = f"{incomplete} {message}"
                     response["searchIncomplete"] = incomplete
+                if _STORAGE_UNAVAILABLE in plan.degraded_reasons:
+                    response[degraded_notice.STORAGE_INCOMPLETE_FLAG] = True
                 if plan.degraded:
                     response["searchDegraded"] = True
                 if plan.narrowing_incomplete:
@@ -2322,6 +2361,8 @@ class RetrievalService:
                 await attach_connector_instance_names(
                     self.graph_provider, fetched_records, connection_sources_of(filter_groups)
                 )
+                # The link rule reads each record's app; every link of this answer is decided after this.
+                await learn_app_types(self.graph_provider, [r.get("connectorId") for r in fetched_records if r])
 
             record_id_to_record_map = {}
             for r in fetched_records:
@@ -2358,6 +2399,8 @@ class RetrievalService:
             unreadable_record_ids: set[str] = set()
             new_type_results = []
             final_search_results = []
+            # Of those, the records storage could not say about (unknown, not gone): a page with none readable is an outage.
+            storage_unknown_record_ids: set[str] = set()
             for idx, result in enumerate(search_results):
                 if not result or not isinstance(result, dict):
                     continue
@@ -2380,11 +2423,16 @@ class RetrievalService:
                         result["metadata"]["connectorId"] = record.get("connectorId", None)
                         result["metadata"]["connectorInstanceName"] = record.get("connectorInstanceName")
                         result["metadata"]["kbId"] = record.get("kbId", None)
-                        weburl = record.get("webUrl")
+                        # A link the record hides, or one that may name folders, is the record's page, for every reader.
+                        link = stored_link_fields(record, record_id)
+                        weburl = link["webUrl"]
+                        if link["hideWeburl"]:
+                            # The shared record keeps its own hide flag: later readers apply the same rule to it.
+                            record["webUrl"] = weburl
                         result["metadata"]["webUrl"] = weburl
                         result["metadata"]["recordName"] = record.get("recordName")
                         result["metadata"]["previewRenderable"] = record.get("previewRenderable", True)
-                        result["metadata"]["hideWeburl"] = record.get("hideWeburl", False)
+                        result["metadata"]["hideWeburl"] = link["hideWeburl"]
 
                         mime_type = record.get("mimeType")
                         if not mime_type:
@@ -2436,6 +2484,7 @@ class RetrievalService:
                                                     include_error_text=False, record_id=record_id)
                                         virtual_record_id_to_record[virtual_id] = None
                                         unreadable_record_ids.add(record_id)
+                                        storage_unknown_record_ids.add(record_id)
                                         plan.degraded = True
                                         plan.degraded_reasons.add(_STORAGE_UNAVAILABLE)
                                         degraded_notice.note(_STORAGE_UNAVAILABLE)
@@ -2521,6 +2570,8 @@ class RetrievalService:
                     mail_record_ids_to_fetch, CollectionNames.MAILS.value
                 )
 
+            location_groups: dict[str, list[str]] = {}
+
             async def fetch_locations() -> dict[str, str]:
                 """Resolve permission-aware Location trails for retrieved records.
 
@@ -2555,6 +2606,7 @@ class RetrievalService:
                         connection_limit=limit_scope,
                         trails_out=display_trails,
                         failed_out=display_failed,
+                        shown_groups=location_groups,
                     )
                     self.logger.debug(
                         "fetch_locations: %d/%d trails resolved",
@@ -2593,7 +2645,8 @@ class RetrievalService:
                     weburl = mail.get("webUrl")
                     fallback_mimetype = "text/html"
 
-                if weburl:
+                if weburl and not hides_web_url(record.get("hideWeburl"), record.get("connectorName"),
+                                                record.get("connectorId")):
                     resolved_weburl = substitute_user_email(
                         weburl, user_email, record.get("connectorName")
                     )
@@ -2620,6 +2673,8 @@ class RetrievalService:
                     rid = vr_entry.get("_key")
                     if rid and rid in locations_map:
                         vr_entry["location"] = locations_map[rid]
+                        if location_groups.get(rid):
+                            vr_entry[LOCATION_GROUP_IDS_KEY] = location_groups[rid]
 
             # OPTIMIZATION: Get full record documents from Arango using list comprehension
             records = [
@@ -2743,13 +2798,22 @@ class RetrievalService:
             for result in search_results:
                 first_seen.setdefault((result.get("metadata") or {}).get("recordId"), len(first_seen))
             records.sort(key=lambda rec: (first_seen.get(rec.get("_key"), len(first_seen)), str(rec.get("_key"))))
+            if storage_unknown_record_ids and not search_results and not records:
+                # Nothing readable is left and storage could not say about some of it: an outage, never "nothing matched".
+                # The flags let a merge of chunked answers keep the other chunks' results (narrowing_chunks).
+                outage = self._create_empty_response(SEARCH_STORAGE_OUTAGE_MESSAGE, Status.STORAGE_UNAVAILABLE)
+                outage.update(searchIncomplete=SEARCH_STORAGE_UNAVAILABLE_MESSAGE, searchDegraded=True, storageIncomplete=True)
+                return outage
             if search_results or records:
                 response_data = {
                     "searchResults": search_results,
                     "records": records,
                     "status": Status.SUCCESS.value,
                     "status_code": 200,
-                    "message": "Query processed successfully. Relevant records retrieved.",
+                    "message": (
+                        SEARCH_STORAGE_UNAVAILABLE_MESSAGE if storage_unknown_record_ids
+                        else "Query processed successfully. Relevant records retrieved."
+                    ),
                     "virtual_to_record_map": virtual_to_record_map,
                 }
                 if evidence_plan is not None:
@@ -2761,6 +2825,8 @@ class RetrievalService:
                 incomplete = plan.incomplete_notice()
                 if incomplete:
                     response_data["searchIncomplete"] = incomplete
+                if _STORAGE_UNAVAILABLE in plan.degraded_reasons:
+                    response_data[degraded_notice.STORAGE_INCOMPLETE_FLAG] = True
                 if plan.degraded:
                     response_data["searchDegraded"] = True
                 if plan.narrowing_incomplete:
@@ -2788,6 +2854,8 @@ class RetrievalService:
             )
         except FilterTooLarge as exc:
             log_event(self.logger, "search.filter_too_large", level=logging.WARNING, store=exc.store, values=exc.count, cap=exc.cap)
+            if not SEARCH_CONTAINER_FILTER:
+                return self._create_empty_response(RECORD_SCOPE_TOO_LARGE_MESSAGE, Status.RECORD_SCOPE_TOO_LARGE)
             return self._create_empty_response(FILTER_TOO_LARGE_MESSAGE, Status.INVALID_FILTER)
         except FilterFieldNotIndexed as exc:
             if "metadata_unitKind" not in exc.fields:      # any other missing field is the failure it always was
@@ -2800,6 +2868,10 @@ class RetrievalService:
             # The Redis index is still reading the documents already in it (after a restart or an upgrade): a search that leaves points out
             # by a field it is still filling would drop matches silently, so it is refused, with the answer the not-ready scope gives.
             return self._create_empty_response(CODE_SCOPE_NOT_READY_MESSAGE, Status.CODE_VECTOR_SCOPE_NOT_READY)
+        except EmbedderLabelMissingError as exc:
+            log_event(self.logger, "search.embedder_label_missing", level=logging.ERROR, collection=exc.collection,
+                      repair_command=REPAIR_COMMAND)
+            return self._create_empty_response(EMBEDDER_LABEL_MISSING_MESSAGE, Status.SEARCH_INDEX_UNAVAILABLE)
         except EmbedderMismatchError:
             self.logger.error("search.embedder_mismatch", extra={"org_id": org_id})
             return self._create_empty_response(EMBEDDER_MISMATCH_MESSAGE, Status.SEARCH_INDEX_UNAVAILABLE)
@@ -2816,6 +2888,10 @@ class RetrievalService:
         except QueryEmbeddingRateLimitedError as e:
             log_failure(self.logger, "search.failed", e, include_error_text=False)
             return self._create_empty_response(EMBEDDING_RATE_LIMITED_MESSAGE, Status.EMBEDDING_RATE_LIMITED)
+        except ExactSearchRefused as e:
+            # A caller that asked for an exact search falls back to its own answer: a refusal, not a server fault.
+            self.logger.info("search.exact_refused", extra={"org_id": org_id, "reason": e.reason})
+            return {**self._create_empty_response(SEARCH_EXACT_REFUSED_MESSAGE, Status.ERROR), "exactRefused": e.reason}
         except QueryEmbeddingRefusedError as e:
             # The provider's own error is logged, so the line keeps its type; its text is the provider's body.
             log_failure(self.logger, "search.failed", e.__cause__ or e, include_error_text=False)
@@ -3727,6 +3803,18 @@ class RetrievalService:
         self._store_chunks[key] = (time.monotonic(), sum(counts))
         return self._store_chunks[key][1]
 
+    async def count_record_points(self, org_id: str, user_id: str, virtual_record_ids: Sequence[str]) -> int:
+        """The points of ``virtual_record_ids`` in every collection this org's search reads: what an exact search narrowed to them would
+        scan. The ids are ones the caller already admitted; a store that cannot count raises."""
+        if not virtual_record_ids:
+            return 0
+        collections = await self._resolve_search_collections(org_id, user_id)
+        flt = await self.vector_db_service.filter_collection(
+            must={"orgId": org_id, "virtualRecordId": list(dict.fromkeys(virtual_record_ids))},
+        )
+        counts = await asyncio.gather(*(self.vector_db_service.count_points(name, flt) for name in collections))
+        return sum(counts)
+
     @_announced("lexical")
     @search_trace.traced_call
     async def search_lexical(
@@ -3807,14 +3895,15 @@ class RetrievalService:
             )
             searched_collections = len(per_collection) + failed_collections
             for j, i in enumerate(sent):
-                # Judged per collection: merging dedupes chunks across them, and
-                # a merged list shorter than the limit can hide one that was full.
-                capped[i] = any(len(results[j]) >= limit for _name, results in per_collection)
                 batches[i] = merge_collection_results(
                     [CollectionResults(collection_name=name, results=results[j]) for name, results in per_collection],
                     limit,
                     self._result_merger,
                 )
+                # Judged per collection (merging dedupes chunks across them, and a merged list shorter than the limit
+                # can hide one that was full) and on the merge, which trims collections none of them full to the limit.
+                capped[i] = (any(len(results[j]) >= limit for _name, results in per_collection)
+                             or len(batches[i]) >= limit)
 
         returned = {
             vid
@@ -4365,6 +4454,7 @@ class RetrievalService:
                 fusion_method=FusionMethod.RRF,
                 scope_filter=_SHADOW_SCOPE_FILTER.get() or (plan.scope_filter if plan is not None else None),
                 with_payload=_SEARCH_PAYLOAD_FIELDS,
+                exact=plan is not None and plan.exact,
             )
             for query, dense_embedding, sparse_embedding in zip(
                 queries, dense_query_embeddings, sparse_query_embeddings
@@ -4513,8 +4603,9 @@ class RetrievalService:
         # the other collections' answer would leave its code units out silently, so the refusal reaches the caller. When every collection fails, the all-failed rule below decides which error is reported.
         if failures and len(failures) < len(collections):
             for failure in failures:
-                # A refused filter is not an outage either: the other collections' answer would leave its records out.
-                if _is_symbol_scope_not_ready(failure) or isinstance(failure, FilterTooLarge):
+                # A refused filter is not an outage either: the other collections' answer would leave its records out. An exact search
+                # answered by the other collections alone would rank part of the admitted points as if it were all.
+                if _is_symbol_scope_not_ready(failure) or isinstance(failure, (FilterTooLarge, ExactSearchRefused)):
                     raise failure
         if failures and len(failures) == len(collections):
             # A store that timed out everywhere reads differently from a bug;
@@ -4542,6 +4633,7 @@ class RetrievalService:
             Status.EMPTY_RESPONSE: 200,  # OK but no results found
             Status.PERMISSION_CHECK_UNAVAILABLE: 503,  # graph could not adjudicate
             Status.INVALID_FILTER: 422,  # the gateway passes the message through on a 422
+            Status.RECORD_SCOPE_TOO_LARGE: 422,
             Status.SEARCH_INDEX_UNAVAILABLE: 503,  # vector store timed out or unreachable
             # 503 so every caller that reads a failed search by its status code keeps doing so, and the gateway
             # passes the message through.
@@ -4553,6 +4645,7 @@ class RetrievalService:
             Status.SELECTION_EMPTY: 404,
             Status.CODE_VECTOR_SCOPE_NOT_READY: 422,  # the message says what to do; the gateway passes it through
             Status.SEARCH_TIMED_OUT: 503,
+            Status.STORAGE_UNAVAILABLE: 503,
         }
 
         status_code = status_code_mapping.get(status, 500)  # Default to 500 for unknown status

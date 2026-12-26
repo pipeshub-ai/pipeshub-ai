@@ -58,7 +58,12 @@ from app.exceptions.graph_db_exceptions import (
     is_out_of_memory,
     listing_busy,
 )
-from app.models.entities import RecordType, shown_weburl, substitute_user_email
+from app.models.entities import (
+    RecordType,
+    answered_link,
+    learn_app_types,
+    substitute_user_email,
+)
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.retrieval.result_provenance import people_view, read_people
 from app.modules.retrieval.selection_scope import NamedNode
@@ -845,6 +850,7 @@ class KnowledgeHubService:
         """The listing rows of a provider page as response items: collection roles, the item, its people and the viewer's own web address. One place, so a row the listing
         builds anywhere is the row ``get_nodes`` builds."""
         await self._stamp_collection_roles(rows, user_key, org_id)
+        await learn_app_types(self.graph_provider, [row.get("connectorId") for row in rows])
         items = [self._doc_to_node_item(row) for row in rows]
         await self.attach_people(items, org_id, user_key)
         user_email = user.get('email')
@@ -1581,6 +1587,7 @@ class KnowledgeHubService:
                 "nodeType": node.node_type,
                 "origin": "COLLECTION" if node.in_collection else "CONNECTOR",
                 "connector": doc.get("connectorName"),
+                "connectorName": doc.get("connectorName"),
                 "connectorId": doc.get("connectorId"),
                 "recordType": doc.get("recordType"),
                 "recordGroupType": doc.get("groupType"),
@@ -1594,13 +1601,15 @@ class KnowledgeHubService:
                 "sizeInBytes": doc.get("sizeInBytes"),
                 "mimeType": doc.get("mimeType"),
                 "extension": doc.get("extension"),
-                "webUrl": shown_weburl(doc),
+                "webUrl": doc.get("webUrl"),
+                "hideWeburl": doc.get("hideWeburl"),
                 # A container opens whether or not it holds anything; a file is
                 # listed without the extra read that would tell.
                 "hasChildren": node.node_type in ("recordGroup", "folder"),
             })
         if user and user.get("_key"):
             await self._stamp_collection_roles(rows, user["_key"], org_id)
+        await learn_app_types(self.graph_provider, [row.get("connectorId") for row in rows])
         items = [self._doc_to_node_item(row) for row in rows]
         for item, extra in zip(items, extras, strict=True):
             # Set after the row is built, and never over a field the row has: a node cannot change what the listing says of it.
@@ -1655,6 +1664,18 @@ class KnowledgeHubService:
             view = people_view(people.get(item.id), viewer)
             item.author = PersonRef(**view["author"]) if view["author"] else None
             item.lastModifiedBy = PersonRef(**view["lastModifiedBy"]) if view["lastModifiedBy"] else None
+
+    @staticmethod
+    def _shown_web_url(doc: dict[str, Any], doc_id: str, node_type: NodeType) -> str | None:
+        """A node's link: none when it hides it; for a source whose links spell folders, a record's own page (none for
+        a group); an App's own page, which the listing builds from its id and no source ever stores."""
+        if node_type == NodeType.APP:
+            url = doc.get('webUrl')
+            return url if isinstance(url, str) and url == f"/app/{doc_id}" else None
+        return answered_link(
+            doc.get('webUrl'), doc.get('hideWeburl'), doc.get('connectorName'), doc_id or None,
+            connector_id=doc.get('connectorId'), is_record=node_type in (NodeType.RECORD, NodeType.FOLDER),
+        )
 
     def _doc_to_node_item(self, doc: dict[str, Any]) -> NodeItem:
         """Convert a database document to a NodeItem"""
@@ -1724,7 +1745,7 @@ class KnowledgeHubService:
             sizeInBytes=doc.get('sizeInBytes'),
             mimeType=doc.get('mimeType'),
             extension=doc.get('extension'),
-            webUrl=doc.get('webUrl'),
+            webUrl=self._shown_web_url(doc, doc_id, node_type),
             hasChildren=doc.get('hasChildren', False),
             previewRenderable=doc.get('previewRenderable'),
             permission=permission,

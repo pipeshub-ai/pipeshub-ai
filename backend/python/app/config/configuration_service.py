@@ -920,6 +920,7 @@ class ConfigurationService:
 
     async def create_config_if_absent(
         self, key: str, value: str | int | float | bool | dict | list, *, ttl_seconds: int | None = None,
+        keep_in_cache: bool = True,
     ) -> bool:
         """Atomically create ``key`` only if it does not already exist.
 
@@ -932,12 +933,17 @@ class ConfigurationService:
 
         ``ttl_seconds`` makes the store expire the key (Redis ``EX``, an etcd
         lease), which is what lets it serve as a lock a crashed holder can't keep.
+        ``keep_in_cache``: see `get_config`.
         """
         check_key_name(key)
         created = await self.store.create_key(key, value, overwrite=False, ttl=ttl_seconds)
         if created:
             with self._cache_lock:
-                self._remember(key, value)
+                if keep_in_cache:
+                    self._remember(key, value)
+                else:
+                    self._bump(key)
+                    self.cache.pop(key, None)
             self.logger.info("Created config key %s (was absent)", key)
             await self._publish_cache_invalidation(key)
         else:

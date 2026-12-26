@@ -29,15 +29,15 @@ export function unitsAreAtomic(rsAvailable: boolean): boolean {
 }
 
 /** The newest revisions of each schema branch this code needs. */
-const CONVERSATION_EPOCH = 20;
+const CONVERSATION_EPOCH = 21;
 const CONTENT_EPOCH = 4;
-// conversation_0005-0020 (message labels, answer shares, chat lifecycle, citation references, unavailable tools, authorship and removal, answer closures, temporary chats, record references, redacted records, content revisions, memory switch, share seams, redaction version, agent chats in projects index, own chats in a project) and platform_data_0012 (notification dedupe key) are read by this code
+// conversation_0005-0021 (message labels, answer shares, chat lifecycle, citation references, unavailable tools, authorship and removal, answer closures, temporary chats, record references, redacted records, content revisions, memory switch, share seams, redaction version, agent chats in projects index, own chats in a project, citation verifications) and platform_data_0012 (notification dedupe key) are read by this code
 const PLATFORM_DATA_EPOCH = 12;
 const IDENTITY_EPOCH = 6;
 const OAUTH_EPOCH = 6;
 const INTEGRATIONS_EPOCH = 3;
 /** The harness branch (`backend/db/versions/harness`): every harness and control-plane store's tables. */
-const HARNESS_EPOCH = 16;
+const HARNESS_EPOCH = 18;
 const IDENTITY_REPOSITORIES = [
   'identity',
   'credential',
@@ -87,7 +87,9 @@ export function schemaRequirements(): SchemaRequirements {
       : {}),
     // The harness has no per-store fallback to Mongo: its tables are needed whenever the document store is PostgreSQL.
     harness: { requires: HARNESS_EPOCH, code: HARNESS_EPOCH },
-    ...(onPg('conversation') || onPg('semantic-search')
+    ...(onPg('conversation') ||
+    onPg('semantic-search') ||
+    onPg('citation-verification')
       ? {
           conversation: {
             requires: CONVERSATION_EPOCH,

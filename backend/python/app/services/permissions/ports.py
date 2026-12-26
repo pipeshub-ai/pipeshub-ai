@@ -124,6 +124,9 @@ class StampApp:
     has_group_level: bool
 
 
+#: How far up one `closure_step` reads (hierarchy levels, and record-group chain links): a deeper ancestry costs another round trip.
+CLOSURE_DEPTH = 50
+
 #: How deep `subtree_vrids` walks; a subtree with anything below this depth is refused (`ViewerScopesUnavailable`), not cut.
 SUBTREE_DEPTH = 200
 
@@ -138,6 +141,14 @@ class StampGraph(Protocol):
         needs the app node: a record whose route to the app is not in `nodes` is refused, not stamped."""
         ...
 
+    async def closure_step(self, org_id: str, ids: frozenset[str]) -> tuple[dict[str, StampNode], dict[str, StampApp]]:
+        """`nodes` of `ids` and of their ancestors, in one read: every hierarchy ancestor (up to `CLOSURE_DEPTH` levels), the record groups of
+        those (BELONGS_TO), their group chains and the hierarchy ancestors of those groups, all of this organisation. With them, the app facts
+        (`app`) of every returned record's connector, by connector id. It may return more nodes than the closure, never a node of another
+        organisation; what it leaves out (a deeper or more tangled ancestry) the caller reads with another call. So a closure costs one round
+        trip whatever its depth, and whatever the number of ids."""
+        ...
+
     async def record_page(self, org_id: str, app_id: str, after: str | None, limit: int) -> list[str]:
         """Up to `limit` record ids of the app, ordered, strictly after `after` (deleted ones included). A failed read raises."""
         ...
@@ -147,4 +158,9 @@ class StampGraph(Protocol):
         ATTACHMENT; every edge of the path must be one, so a record reached only through a link edge such as SIBLING is not in the subtree), in no
         particular order. A restriction, a move or a delete reaches the descendants. Ids that do not exist in this organisation add nothing. A failed
         read raises, and so does a subtree deeper than `SUBTREE_DEPTH` (200); the caller must then treat the whole connector as reached: a record that deep would never be hidden by an answer cut short."""
+        ...
+
+    async def subtree_records(self, org_id: str, ids: Sequence[str]) -> list[str]:
+        """The record ids of the same subtree as `subtree_vrids` (one walk, the same edges, depth and errors), every record whether or not it
+        has a virtual record: the record index holds a document for a record that was never indexed into search."""
         ...

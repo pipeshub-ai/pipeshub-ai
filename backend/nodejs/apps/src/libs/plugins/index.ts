@@ -85,6 +85,11 @@ export function pluginRouters(): readonly PluginRouter[] {
   return host.httpRouters();
 }
 
+/** Runs the plug-ins' route hooks alone, for the route inventory; `startPlugins` runs them otherwise. */
+export function buildPluginRoutes(): Promise<PluginFailure[]> {
+  return host.buildRoutes();
+}
+
 export function startPlugins(): Promise<PluginFailure[]> {
   return host.start();
 }

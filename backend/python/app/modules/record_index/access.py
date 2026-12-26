@@ -44,6 +44,9 @@ class AccessOutcome:
     skipped: set[str] = field(default_factory=set[str])
     #: Records written ``legacy`` (refused by the stamp rules, or a read failed): hidden from index reads.
     legacy: set[str] = field(default_factory=set[str])
+    #: Of ``legacy``, those no rule refused: a read failed, or the record moved between two reads. Their refusal is not a
+    #: decision, so it must not be stored as one: they stay where the sweep reads them again.
+    undecided: set[str] = field(default_factory=set[str])
 
 
 def _payload(connector_id: str, groups: Sequence[str], root: str | None, fields: ScopeFields) -> dict[str, Any]:
@@ -81,7 +84,7 @@ async def resolve_access(
     memberships: dict[str, RecordMembership] = {}
     for key, rec, edges in zip(keys, records, edge_lists):
         if isinstance(edges, BaseException):
-            out.legacy.add(key)
+            out.undecided.add(key)
             memberships[key] = await record_membership(graph_provider, rec, (), root_cache)
             continue
         memberships[key] = await record_membership(graph_provider, rec, edges, root_cache)
@@ -102,12 +105,12 @@ async def resolve_access(
         except Exception as exc:
             logger.warning("record index %s: scope fields not computed for %d records of %s (%s); written legacy",
                            correlation_id, len(ids), app_id, type(exc).__name__)
-            out.legacy.update(ids)
+            out.undecided.update(ids)
             continue
         for rid in ids:
             p = projections.get(rid)
             if p is None:
-                out.legacy.add(rid)
+                out.undecided.add(rid)
             elif p.skipped:
                 out.skipped.add(rid)
             else:
@@ -115,7 +118,7 @@ async def resolve_access(
                 if p.refused or not p.fields.exact:
                     out.legacy.add(rid)
                 elif p.fields.stamp is Stamp.CONTAINER and _moved(memberships[rid], p):
-                    out.legacy.add(rid)
+                    out.undecided.add(rid)
                     moved += 1
     if moved:
         logger.info("record index %s: %d records changed groups or root while their access was read; written legacy",
@@ -124,8 +127,10 @@ async def resolve_access(
     for key, m in memberships.items():
         if key in out.skipped:
             continue
-        fields = ScopeFields.legacy() if key in out.legacy or not m.root_resolved else stamps.get(key, ScopeFields.legacy())
         if not m.root_resolved:
+            out.undecided.add(key)
+        fields = ScopeFields.legacy() if key in out.legacy or key in out.undecided else stamps.get(key, ScopeFields.legacy())
+        if key in out.undecided:
             out.legacy.add(key)
         out.payloads[key] = _payload(m.connector_id or "", m.record_group_ids, m.root_record_group_id, fields)
     logger.debug("record index %s: access for %d records (%d legacy, %d skipped)",
