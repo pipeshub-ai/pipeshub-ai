@@ -342,7 +342,7 @@ async function giveBackHeirRole(
           projectId,
           [{ principalId: heirUserId, principalType: 'user', role }],
           userId,
-          { onlyNew: true, tx },
+          { onlyNew: true, ownerUserId: userId, tx },
         );
     });
   } catch (error) {

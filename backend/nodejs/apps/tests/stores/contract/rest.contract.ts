@@ -296,6 +296,17 @@ export function describeRemainingContract(
       expect(none.total).to.equal(0);
     });
 
+    it('upsertMembers with ownerUserId writes nothing once the project is someone else\'s', async () => {
+      const [org, owner, next, u] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+      const p = await projects.create(org, owner, { ...base, name: 'Passed on' });
+      const add = () => projects.upsertMembers(p._id, [{ principalId: u, principalType: 'user', role: 'editor' }], owner, { ownerUserId: owner });
+      await projects.transferOwner(org, owner, next, [p._id]);
+      expect(await add()).to.equal(null);
+      expect((await projects.getLive(p._id))?.members).to.deep.equal([]);
+      await projects.transferOwner(org, next, owner, [p._id]);
+      expect((await add())?.members.map((m) => m.principalId)).to.deep.equal([u]);
+    });
+
     it('upsertMembers with onlyNew adds who is missing and leaves the role of who is there', async () => {
       const [org, owner, there, missing] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
       const p = await projects.create(org, owner, { ...base, name: 'Onlynew' });

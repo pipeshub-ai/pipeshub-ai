@@ -489,6 +489,7 @@ from app.services.graph_db.user_email_identity import (
     STUB_EDGE_COLLECTIONS,
     STUB_EDGE_IDENTITY_FIELDS,
     VERIFIED_EMAIL_WRITE_COLLECTIONS,
+    EmailPeerChangedError,
     GraphUserEmailConflictError,
     classify_email_peer,
     connector_ids_of_users,
@@ -11266,10 +11267,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 transaction=txn,
             )
             await self.commit_transaction(txn)
-        except BaseException:  # a cancellation too: the open transaction holds its locks and a connection
+        except BaseException as failure:  # a cancellation too: the open transaction holds its locks and a connection
             try:
                 await self.rollback_transaction(txn)
             except Exception as rollback_error:  # a failed commit may have closed it already; what went wrong first counts
+                if isinstance(failure, EmailPeerChangedError):  # read again at once: that would meet this one's locks
+                    raise
                 error_class.log_failure(
                     self.logger, "graph.provider.step_failed", rollback_error, include_error_text=False,
                     op="apply_verified_user_email", step="rollback",
