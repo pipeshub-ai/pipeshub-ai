@@ -960,6 +960,31 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(((lost[0] as PromiseRejectedResult).reason as Error).message).to.match(/still being generated/);
     });
 
+    it("reserveRun takes an access policy's condition in place of the kind, as the lookup does: only the owner's own live chat still", async () => {
+      const org = fx.newId(), user = fx.newId(), other = fx.newId(), otherOrg = fx.newId();
+      const asAgent = { status: 'Complete', sessionType: 'agent', agentKey: 'ag', conversationSource: 'agent_chat' } as const;
+      const s = await open(org, user, asAgent);
+      const lookup = { editionFilter: { sessionType: 'agent' } };
+      if (!fx.editionPolicies) {
+        await Promise.resolve().then(() => repo.reserveRun(CHAT, s._id, actor(org, user), 10, lookup)).then(
+          () => expect.fail('expected a refusal'),
+          (e: Error) => expect(e.message).to.match(/not supported/),
+        );
+        return;
+      }
+      expect(await repo.reserveRun(CHAT, s._id, actor(org, user), 10), "the route's own kind").to.equal(null);
+      // Neither for another person nor from another organization, whatever the condition names.
+      const wide = { editionFilter: { ...lookup.editionFilter, orgId: org, userId: user } };
+      expect(await repo.reserveRun(CHAT, s._id, actor(org, other), 10, wide), 'not the owner').to.equal(null);
+      expect(await asOrg(otherOrg, user, () => repo.reserveRun(CHAT, s._id, actor(otherOrg, user), 10, wide)), 'another org').to.equal(null);
+      const run = await repo.reserveRun(CHAT, s._id, actor(org, user), 10, lookup);
+      expect(run).to.include({ sessionId: s._id, previousStatus: 'Complete' });
+      await repo.releaseRun(run!);
+      const gone = await open(org, user, asAgent);
+      expect(await repo.softDeleteByOwner(org, user, Date.now(), [s._id])).to.equal(1);
+      expect(await repo.reserveRun(CHAT, gone._id, actor(org, user), 10, { editionFilter: { ...lookup.editionFilter, isDeleted: true } }), 'deleted').to.equal(null);
+    });
+
     it('releaseRun only acts for its own run; touchRun refreshes only the matching run', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user, { status: 'Complete' });

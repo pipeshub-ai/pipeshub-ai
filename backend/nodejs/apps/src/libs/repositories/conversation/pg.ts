@@ -2850,7 +2850,9 @@ export class PgConversationRepository
     id: string,
     actor: SessionActor,
     settleMs: number = ACTIVE_RUN_SETTLE_MS,
+    lookup: Pick<SessionLookup, 'editionFilter'> = {},
   ): Promise<RunReservation | null> {
+    refuseEditionFilter(lookup.editionFilter);
     const oid = oidOf(id);
     if (!oid) return null;
     const deadline = Date.now() + settleMs;
