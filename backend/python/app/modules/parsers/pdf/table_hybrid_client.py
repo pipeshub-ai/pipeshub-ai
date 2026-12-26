@@ -89,23 +89,28 @@ class TableStructureClient:
             return BatchOutcome("timeout")
         except httpx.HTTPError:
             return BatchOutcome("error")
-        code = resp.status_code
-        if code == 429:
-            return BatchOutcome("deadline" if _error_code(resp) == "deadline" else "service_busy", status_code=code)
-        if code == 422:
-            return BatchOutcome("invalid_input", status_code=code)
-        if code in (404, 405):
-            return BatchOutcome("unsupported", status_code=code)
-        if code == 409:
-            return BatchOutcome("mode_fast" if _error_code(resp) == "mode_not_supported" else "unsupported", status_code=code)
-        if code in UNAUTHORIZED_STATUSES:
-            return BatchOutcome("unauthorized", status_code=code)
-        if code != 200:
-            return BatchOutcome("error", status_code=code)
-        try:
-            return BatchOutcome("ok", TableResponse.model_validate(resp.json()), code)
-        except (ValueError, ValidationError):
-            return BatchOutcome("error", status_code=code)
+        return outcome_of(resp)
+
+
+def outcome_of(resp: httpx.Response) -> BatchOutcome:
+    """The outcome of one ``/table-structure`` answer, the same for the async and the sync client."""
+    code = resp.status_code
+    if code == 429:
+        return BatchOutcome("deadline" if _error_code(resp) == "deadline" else "service_busy", status_code=code)
+    if code == 422:
+        return BatchOutcome("invalid_input", status_code=code)
+    if code in (404, 405):
+        return BatchOutcome("unsupported", status_code=code)
+    if code == 409:
+        return BatchOutcome("mode_fast" if _error_code(resp) == "mode_not_supported" else "unsupported", status_code=code)
+    if code in UNAUTHORIZED_STATUSES:
+        return BatchOutcome("unauthorized", status_code=code)
+    if code != 200:
+        return BatchOutcome("error", status_code=code)
+    try:
+        return BatchOutcome("ok", TableResponse.model_validate(resp.json()), code)
+    except (ValueError, ValidationError):
+        return BatchOutcome("error", status_code=code)
 
 
 def _error_code(resp: httpx.Response) -> str | None:
