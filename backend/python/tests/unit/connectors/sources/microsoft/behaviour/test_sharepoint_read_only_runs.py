@@ -42,10 +42,10 @@ from test_sharepoint_online_sync_behaviour import (  # noqa: F401  (fixtures)
     stored_nodes,
 )
 
+import app.connectors.sources.microsoft.sharepoint_online.connector as sharepoint_connector
 from app.connectors.sources.microsoft.common.account_check import (
     UNCONFIRMED_SYNCS_BEFORE_CLOSE,
 )
-import app.connectors.sources.microsoft.sharepoint_online.connector as sharepoint_connector
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     GRAPH_PERMISSION_SYNC_POINT_KEY,
     PERMISSION_MODEL_SYNC_POINT_KEY,

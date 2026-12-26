@@ -1270,10 +1270,8 @@ class TestGrantedFullReadProof:
         connector.notify_and_wait = AsyncMock(side_effect=[{
             "sent": NotificationOutcome.SENT, "failed": NotificationOutcome.FAILED, "cancelled": asyncio.CancelledError(),
         }[notice]])
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await connector._report_missing_graph_permission()
-        except asyncio.CancelledError:
-            pass
         connector.notify_and_wait = AsyncMock(return_value=NotificationOutcome.SENT)
         connector.credential = _credential(GRANTED)
         assert await self._check(connector) is False
