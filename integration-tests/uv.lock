@@ -166,6 +166,7 @@ dependencies = [
     { name = "pypdfium2" },
     { name = "pysbd" },
     { name = "pysmb" },
+    { name = "pysocks" },
     { name = "python-arango" },
     { name = "python-docx" },
     { name = "python-dotenv" },
@@ -363,6 +364,7 @@ requires-dist = [
     { name = "pyright", marker = "extra == 'dev'" },
     { name = "pysbd", specifier = "==0.3.4" },
     { name = "pysmb", specifier = "==1.2.15" },
+    { name = "pysocks", specifier = "==1.7.1" },
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "pytest-asyncio", marker = "extra == 'dev'" },
     { name = "pytest-cov", marker = "extra == 'dev'" },
@@ -7423,6 +7425,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/9d/84/f5158ec04fdd813aa4f8df229a5f6319f20c6a555adb3967a33d69e24347/pysmb-1.2.15.tar.gz", hash = "sha256:1c12eb0e251152e80b4bde5d816b33cab14d04b261b5f790cb4a5d9fd9653881", size = 1182126, upload-time = "2026-08-08T10:33:42.683Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/12/4a/5683a2244e7d8235612217936b33cd1ccded87371606afe4436b09cdc0b3/pysmb-1.2.15-py3-none-any.whl", hash = "sha256:f8459400dfcc9f1ec691936fc57d794803c4240516c27cb196024333f4947d7a", size = 85631, upload-time = "2026-08-08T10:33:40.522Z" },
+]
+
+[[package]]
+name = "pysocks"
+version = "1.7.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/bd/11/293dd436aea955d45fc4e8a35b6ae7270f5b8e00b53cf6c024c83b657a11/PySocks-1.7.1.tar.gz", hash = "sha256:3f8804571ebe159c380ac6de37643bb4685970655d3bba243530d6558b799aa0", size = 284429, upload-time = "2019-09-20T02:07:35.714Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8d/59/b4572118e098ac8e46e399a1dd0f2d85403ce8bbaad9ec79373ed6badaf9/PySocks-1.7.1-py3-none-any.whl", hash = "sha256:2725bd0a9925919b9b51739eea5f9e2bae91e83288108a9ad338b2e3a4435ee5", size = 16725, upload-time = "2019-09-20T02:06:22.938Z" },
 ]
 
 [[package]]
