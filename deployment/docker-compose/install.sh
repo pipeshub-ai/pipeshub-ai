@@ -370,12 +370,32 @@ write_env_file() {
   return 1
 }
 
-version_lines() { # args: .env -> the settings that say which image runs
-  local key
-  for key in IMAGE_TAG PIPESHUB_APP_PINNED; do
-    { sed -n "s/^${key}=//p" "$1" 2>/dev/null || true; } | tail -1 | tr -d '\r\042\047'
-    echo
-  done | tr '\n' ' '
+version_tag() { # args: .env -> the release or channel it names
+  { sed -n 's/^IMAGE_TAG=//p' "$1" 2>/dev/null || true; } | tail -1 | tr -d '\r\042\047'
+}
+saved_line() { # args: .env key -> the line that sets it, as written ("" when none does)
+  { grep "^${2}=" "$1" 2>/dev/null || true; } | tail -1
+}
+# Puts the image digests back as they were: a pin names one release, so it goes back with the files and the tag of a
+# run that started nothing. args: .env app-line sandbox-line (as saved_line printed them)
+put_pins_back() {
+  local env="$1" key line
+  [[ -f "$env" ]] || return 0
+  for key in PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED; do
+    line="$2"; shift
+    [[ "$(saved_line "$env" "$key")" != "$line" ]] || continue
+    LINE="$line" awk -v key="${key}=" '
+      index($0, key) == 1 { if (!done && ENVIRON["LINE"] != "") print ENVIRON["LINE"]; done = 1; next }
+      { print }
+      END { if (!done && ENVIRON["LINE"] != "") print ENVIRON["LINE"] }' "$env" | write_env_file "$env" || return 1
+  done
+}
+# The one folder name a release's files are kept under. A branch has "/" in its name, and nothing here may name the
+# folder itself or the one above it.
+kept_name() { # args: release or ref
+  local name="${1//\//_}"
+  case "$name" in ""|.|..) name=previous ;; esac
+  printf '%s' "$name"
 }
 
 # The files about to be replaced, copied aside whole before the first of them changes: built beside the set's name and
@@ -409,31 +429,45 @@ swap_is_live() { # args: install-folder
 # args: install-folder old-release kept-folder-name started-mark-name env-backup-name-or-empty file...
 begin_swap() {
   local dir="$1" old="$2" keep="$3" mark="$4" env="$5" journal="$1/.pipeshub-swap"; shift 5
-  { printf 'old=%s\nkeep=%s\nmark=%s\nenv=%s\nwas=%s\n' "$old" "$keep" "$mark" "$env" "$(version_lines "$dir/.env")"
+  { printf 'old=%s\nkeep=%s\nmark=%s\nenv=%s\nwas=%s\n' "$old" "$keep" "$mark" "$env" "$(version_tag "$dir/.env")"
+    printf 'app_pin=%s\nsandbox_pin=%s\n' "$(saved_line "$dir/.env" PIPESHUB_APP_PINNED)" "$(saved_line "$dir/.env" PIPESHUB_SANDBOX_PINNED)"
     printf 'owner=%s\nowner_since=%s\n' "$$" "$(proc_started "$$")"
     [[ $# -eq 0 ]] || printf 'file=%s\n' "$@"; } >"$journal.new" && mv -f "$journal.new" "$journal"
 }
 
 # 0 when a replacement that was cut off has been undone. The new files stay when the new version had started, or .env
-# already names it (the pair is then whole); a rollback that was cut off before starting is undone with its .env.
+# already names it; otherwise the old files and image digests come back. A rollback that was cut off before starting is
+# undone with its whole .env.
 finish_cut_swap() { # args: install-folder
-  local dir="$1" journal="$1/.pipeshub-swap" key val old="" keep="" mark="" env="" was="" file from
+  local dir="$1" journal="$1/.pipeshub-swap" line key val old="" keep="" mark="" env="" was="" app_pin="" sandbox_pin=""
+  local file from bad=false
   local -a files=()
   [[ -f "$journal" ]] || return 1
   ! swap_is_live "$dir" || return 1
-  while IFS='=' read -r key val; do
+  while IFS= read -r line; do
+    key="${line%%=*}"; val="${line#*=}"
     case "$key" in
       old) old="$val" ;; keep) keep="$val" ;; mark) mark="$val" ;; env) env="$val" ;; was) was="$val" ;; file) files+=("$val") ;;
+      app_pin) app_pin="$val" ;; sandbox_pin) sandbox_pin="$val" ;;
     esac
   done <"$journal"
-  [[ -n "$old" && -n "$mark" && "$old$keep$mark$env" != */* ]] \
-    || die "${journal} is damaged, so the files here may be of two releases. Copy one release's deployment/docker-compose files here, then remove it."
-  if [[ ! -e "$dir/$mark" ]] && { [[ -n "$env" ]] || [[ "$(version_lines "$dir/.env")" == "$was" ]]; }; then
+  # old is a release or a branch and is only ever written into the marker; every other value is a path in this folder.
+  [[ -n "$old" && -n "$mark" ]] || bad=true
+  for val in "$keep" "$mark" "$env"; do
+    case "$val" in */*|.|..) bad=true ;; esac
+  done
+  for file in ${files[@]+"${files[@]}"}; do
+    case "/$file/" in //*|*/../*) bad=true ;; esac
+  done
+  ! $bad || die "${journal} is damaged, so the files here may be of two releases. Copy one release's deployment/docker-compose files here, then remove it."
+  if [[ ! -e "$dir/$mark" ]] && { [[ -n "$env" ]] || [[ "$(version_tag "$dir/.env")" == "$was" ]]; }; then
     from="$dir/.pipeshub-releases/$keep"
     [[ ${#files[@]} -eq 0 || ( -n "$keep" && -d "$from" ) ]] \
       || die "An upgrade was cut off and the files it replaced are not in ${from}. Copy one release's files here, then remove ${journal}."
     if [[ -n "$env" && -f "$dir/$env" ]]; then
       write_env_file "$dir/.env" <"$dir/$env" || die "Could not put ${dir}/.env back; the earlier one is ${dir}/${env}."
+    elif [[ -z "$env" ]]; then
+      put_pins_back "$dir/.env" "$app_pin" "$sandbox_pin" || die "Could not put the image digests back in ${dir}/.env."
     fi
     for file in ${files[@]+"${files[@]}"}; do
       if [[ -f "$from/$file" ]]; then
@@ -4272,7 +4306,7 @@ update_release_files() {
   [[ -f "$RELEASE_MARKER" && -f "$ENV_FILE" && -z "${PIPESHUB_KEEP_FILES:-}" ]] || return 0
   # Whoever is replacing the files now has chosen them.
   ! swap_is_live "$SCRIPT_DIR" || return 0
-  local want="${CLI_VERSION:-${PIPESHUB_VERSION:-}}" ref old keep file tag pin rc=0 mark
+  local want="${CLI_VERSION:-${PIPESHUB_VERSION:-}}" ref old keep file tag app_pin sandbox_pin rc=0 mark
   if [[ -z "$want" ]]; then
     $FLAG_UPGRADE || return 0
     # A pinned release stays on its image, so on its files too.
@@ -4313,7 +4347,7 @@ update_release_files() {
     (pull_before_change "$want" "${pull_args[@]}") \
       || { rm -rf "${_RELEASE_STAGE:?}"; die "Nothing was changed."; }
   fi
-  keep="${RELEASES_DIR}/${old//\//_}"
+  keep="${RELEASES_DIR}/$(kept_name "$old")"
   keep_release "$keep" "$SCRIPT_DIR" "${_RELEASE_FILES[@]}" \
     || { rm -rf "${_RELEASE_STAGE:?}"; die "Cannot keep a copy of the files of ${old}. Nothing was changed."; }
   keep_edited_files "$SCRIPT_DIR" "${RELEASES_DIR}/edited-$(date -u +%Y%m%dT%H%M%SZ)" "${_RELEASE_FILES[@]}" \
@@ -4342,12 +4376,14 @@ update_release_files() {
   success "Files of ${ref} are in place; the ones of ${old} are kept in ${keep}."
 
   tag="$(_saved_env_val IMAGE_TAG)"
-  pin="$(_saved_env_val PIPESHUB_APP_PINNED)"
+  app_pin="$(saved_line "$ENV_FILE" PIPESHUB_APP_PINNED)"; sandbox_pin="$(saved_line "$ENV_FILE" PIPESHUB_SANDBOX_PINNED)"
   (cd "$INVOKED_DIR" && PIPESHUB_KEEP_FILES=1 PIPESHUB_STARTED_MARK="$mark" \
     bash "${SCRIPT_DIR}/install.sh" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}) || rc=$?
   # A run that stopped before it started anything leaves the old image running, so the old files go back with it.
-  if (( rc != 0 )) && [[ ! -e "$mark" && "$(_saved_env_val IMAGE_TAG)" == "$tag" && "$(_saved_env_val PIPESHUB_APP_PINNED)" == "$pin" ]]; then
-    if restore_release "$keep" "$old"; then warn "Nothing was started, so the files of ${old} are back."
+  if (( rc != 0 )) && [[ ! -e "$mark" && "$(_saved_env_val IMAGE_TAG)" == "$tag" ]]; then
+    if restore_release "$keep" "$old"; then
+      put_pins_back "$ENV_FILE" "$app_pin" "$sandbox_pin" || warn "Could not put the image digests back in ${ENV_FILE}."
+      warn "Nothing was started, so the files of ${old} are back."
     else warn "Could not put every file back; they are in ${keep}."; fi
   fi
   # The child's word is checked: the files of $ref and the version asked for, or this was not an upgrade.
@@ -7770,9 +7806,14 @@ prepare_local_model_server() {
   fi
 }
 
-# Tells a run that replaced the files (install.sh, rollback.sh) that something of the new version has run, so the old
-# files must not go back under it.
-mark_started() { [[ -z "${PIPESHUB_STARTED_MARK:-}" ]] || : >"$PIPESHUB_STARTED_MARK"; }
+# Called before the first thing of the new version runs: a Qdrant storage upgrade, which has no way back, or the
+# containers. .env names that version first, so a run that stops from here on leaves the new files and the new tag, and
+# the next ./install.sh finishes it. Then tells a run that replaced the files (install.sh, rollback.sh) not to put the
+# old ones back.
+mark_started() {
+  persist_requested_image_source
+  [[ -z "${PIPESHUB_STARTED_MARK:-}" ]] || : >"$PIPESHUB_STARTED_MARK"
+}
 
 # The one-click upgrade folders exist before Compose mounts them, owned by whoever runs this, not created by Docker as root.
 compose_up()        { mkdir -p "${SCRIPT_DIR}/updates/inbox" "${SCRIPT_DIR}/updates/outbox"
@@ -8347,9 +8388,10 @@ else
   # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
   preflight_gvisor_engines
+  # While the app still runs, which says what it is on; a storage upgrade stops it.
+  record_previous_image
   upgrade_qdrant_storage
   prepare_mongo_for_launch
-  record_previous_image
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi

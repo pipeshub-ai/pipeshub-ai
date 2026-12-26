@@ -34,6 +34,37 @@ BIN="$TMP_ROOT/bin"; mkdir -p "$BIN"
 cat >"$BIN/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "docker $*" >>"${DOCKER_LOG:-/dev/null}"
+# QVOL: a folder standing for a Qdrant volume an earlier release wrote, so the installer walks it up. Q_FAIL names the
+# step that fails: stop, marker, copy, baseline, clear or open:<release>. Q_CUT names one where the installer is
+# killed instead, and Q_CUT_ALL=1 kills the run that started it too.
+q_step() { # args: step
+  if [[ "${Q_CUT:-}" == "$1" ]]; then
+    [[ "${Q_CUT_ALL:-}" != 1 ]] || kill -9 "$(ps -o ppid= -p "$PPID" | tr -d ' ')"
+    kill -9 "$PPID"; exit 1
+  fi
+  [[ "${Q_FAIL:-}" != "$1" ]] || exit 1
+}
+if [[ -n "${QVOL:-}" ]]; then
+  last="${!#}"
+  case " $* " in
+    *" config --images qdrant "*) echo "qdrant/qdrant:v1.20.2"; exit 0 ;;
+    " volume inspect "*_qdrant_storage*|" image inspect qdrant/"*) exit 0 ;;
+    *" stop pipeshub-ai qdrant "*) q_step stop; exit 0 ;;
+    " run -d "*) v="${*: -2:1}"; q_step "open:${v##*:v}"; exit 0 ;;
+    *" --entrypoint du "*) printf '10\t/qdrant/storage\n'; exit 0 ;;
+    *" --entrypoint tar "*) q_step copy; echo copy; exit 0 ;;
+    *" --entrypoint rm "*) q_step clear; rm -f "$QVOL/${last##*/}"; exit 0 ;;
+    *" --entrypoint sh "*":/qdrant/storage:ro "*) [[ ! -f "$QVOL/${last##*/}" ]] || cat "$QVOL/${last##*/}"; exit 0 ;;
+    *" --entrypoint sh "*)
+      case "${last##*/}" in *qdrant-version) [[ -e "$QVOL/${last##*/}" ]] || q_step marker ;; *upgrade-baseline) q_step baseline ;; esac
+      printf '%s\n' "${*: -2:1}" >"$QVOL/${last##*/}"; exit 0 ;;
+    " inspect -f {{.State.Running}} "*) echo true; exit 0 ;;
+    *" exec -T qdrant cat "*) cat "$QVOL/${last##*/}" 2>/dev/null; exit 0 ;;
+    " exec "*"-qdrant-upgrade "*" GET /readyz "*) printf 'HTTP/1.0 200 OK\r\n'; exit 0 ;;
+    " exec "*"-qdrant-upgrade "*" GET /collections "*) printf 'HTTP/1.0 200 OK\r\n\r\n{"result":{"collections":[]},"status":"ok"}'; exit 0 ;;
+    " exec "*"-qdrant-upgrade "*) echo none; exit 0 ;;
+  esac
+fi
 case "${1:-} ${2:-}" in
   "--version "*) echo "Docker version 27.0.0"; exit 0 ;;
   "compose version") echo "2.34.0"; exit 0 ;;
@@ -811,7 +842,15 @@ check_exact "the engine-only path writes it before it restarts the app" "$(val "
 
 echo "== The one-line upgrade of an install made by a released installer =="
 real="$TMP_ROOT/real-release"; mkdir -p "$real"; cp -R "$COMPOSE_DIR/." "$real/"; rm -rf "$real/tests"
-if git -C "$COMPOSE_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+released_tags_missing() { # args: repository-folder -> the release tags this test installs from that it lacks
+  local tag missing=""
+  for tag in v1.0.0 v1.2.0 v1.3.0; do
+    git -C "$1" rev-parse -q --verify "refs/tags/${tag}^{commit}" >/dev/null 2>&1 || missing="$missing $tag"
+  done
+  printf '%s' "${missing# }"
+}
+MISSING_TAGS="$(released_tags_missing "$COMPOSE_DIR")"
+if [[ -z "$MISSING_TAGS" ]]; then
   for ref in v1.0.0 v1.2.0 v1.3.0 origin/main; do
     work="$TMP_ROOT/real-${ref//\//_}"; new_install "$work/pipeshub" 1.0.0-slim; cp "$ROOT_INSTALLER" "$work/install.sh"
     while IFS= read -r f; do
@@ -827,16 +866,112 @@ if git -C "$COMPOSE_DIR" rev-parse --git-dir >/dev/null 2>&1; then
     refute "$ref: nothing is taken for a cut-off run" "$out" "was cut off"
   done
 else
-  fail "the released installers need a git checkout with its tags"
+  fail "release tags missing from this checkout: ${MISSING_TAGS}. Fetch them: git fetch origin tag v1.0.0 tag v1.2.0 tag v1.3.0 (in CI, check out with fetch-depth: 0)"
+fi
+git init -q "$TMP_ROOT/no-tags"
+check_exact "a checkout without the release tags is told which" "$(released_tags_missing "$TMP_ROOT/no-tags")" "v1.0.0 v1.2.0 v1.3.0"
+
+echo "== A storage upgrade that stops part way leaves one release, which the next run finishes or keeps =="
+# Where the new files must be left (the storage was opened by a newer Qdrant, which the old files cannot run) and where
+# the old ones must be back.
+upgrade_of() { # args: kind(one-line|self) dir -> an install on 1.0.0-slim, then `upgrade` moves it to 9.9.9-slim
+  local f
+  if [[ "$1" == one-line ]]; then
+    new_install "$2/pipeshub" 1.0.0-slim; cp "$ROOT_INSTALLER" "$2/install.sh"; grep -v PINNED "$2/pipeshub/.env" >"$2/e" && mv "$2/e" "$2/pipeshub/.env"
+    while IFS= read -r f; do
+      case "$f" in tests/*) continue ;; esac
+      mkdir -p "$2/pipeshub/$(dirname "$f")"; git -C "$COMPOSE_DIR" show "v1.3.0:./$f" >"$2/pipeshub/$f"
+    done < <(git -C "$COMPOSE_DIR" ls-tree -r --name-only v1.3.0 .)
+  else
+    new_install "$2/pipeshub" 1.0.0-slim; echo v1.0.0 >"$2/pipeshub/.pipeshub-release"; echo "# files 1.0.0" >>"$2/pipeshub/docker-compose.yml"
+  fi
+  mkdir -p "$2/qvol"
+}
+upgrade() { # args: kind dir
+  if [[ "$1" == one-line ]]; then TREE="$real" HEALTHY=1 wrapper "$2" --upgrade --version 9.9.9-slim --yes
+  else RELEASE_TREE="$real" HEALTHY=1 run_in "$2/pipeshub" --upgrade --version 9.9.9-slim --yes; fi
+}
+pair_of() { # args: dir -> which files are in place, the tag and the pin
+  local files=old
+  ! cmp -s "$1/pipeshub/docker-compose.yml" "$COMPOSE_DIR/docker-compose.yml" || files=new
+  printf '%s %s %s' "$files" "$(val "$1/pipeshub" IMAGE_TAG)" "$(val "$1/pipeshub" PIPESHUB_APP_PINNED)"
+}
+storage_case() { # args: kind old|new name env-assignments...
+  local kind="$1" want="$2" name="$3" work="$TMP_ROOT/walk-$1-$3" was; shift 3
+  upgrade_of "$kind" "$work"; was="$(pair_of "$work")"
+  local setting
+  for setting in "$@"; do export "${setting?}"; done
+  QVOL="$work/qvol" QDRANT_STEP_READY_SECS=20 upgrade "$kind" "$work"
+  for setting in "$@"; do unset "${setting%%=*}"; done
+  [[ "$rc" -ne 0 ]] && pass "$kind, $name: the upgrade fails" || fail "$kind, $name: the upgrade fails"
+  # A run that was killed with its parent is put right by the next one.
+  if [[ " $* " != *Q_CUT_ALL* ]]; then
+    if [[ "$want" == old ]]; then check_exact "$kind, $name: the old files, tag and digest are back" "$(pair_of "$work")" "$was"
+    else check_exact "$kind, $name: the new files and their tag stay together" "$(pair_of "$work" | cut -d' ' -f1-2)" "new 9.9.9-slim"; fi
+  fi
+  if [[ "$want" == new ]]; then
+    QVOL="$work/qvol" HEALTHY=1 run_in "$work/pipeshub" --yes
+    check_exact "$kind, $name: a plain run finishes it" \
+      "$rc $(pair_of "$work" | cut -d' ' -f1-2) $(cat "$work/qvol/.pipeshub-qdrant-opened" 2>/dev/null)" "0 new 9.9.9-slim 1.20.2"
+    check "$kind, $name: and starts it" "$(cat "$DOCKER_LOG")" " up -d"
+  elif [[ " $* " == *Q_CUT_ALL* ]]; then
+    # --print-env-only goes no further than undoing the cut upgrade and reading the files.
+    HEALTHY=1 run_in "$work/pipeshub" --print-env-only --yes
+    check_exact "$kind, $name: the next run puts the old files, tag and digest back" "$(pair_of "$work")" "$was"
+  else
+    QVOL="$work/qvol" upgrade "$kind" "$work"
+    check_exact "$kind, $name: the upgrade then succeeds" "$rc $(pair_of "$work" | cut -d' ' -f1-2)" "0 new 9.9.9-slim"
+  fi
+}
+if [[ -z "$MISSING_TAGS" ]]; then
+  # Every step through ./install.sh, which restores for itself; the one-line installer has its own restore, so one step
+  # of each side there. The killed runs go through both.
+  for step in stop marker copy open:1.15.5 baseline; do storage_case self old "$step" "Q_FAIL=$step"; done
+  for step in open:1.16.3 open:1.17.1 open:1.18.3 open:1.19.2 open:1.20.2 clear; do storage_case self new "$step" "Q_FAIL=$step"; done
+  storage_case self new up UP_FAILS=1
+  storage_case one-line old copy Q_FAIL=copy
+  storage_case one-line new open:1.18.3 Q_FAIL=open:1.18.3
+  for kind in one-line self; do
+    storage_case "$kind" old "killed at baseline" Q_CUT=baseline
+    storage_case "$kind" new "killed at open:1.18.3" Q_CUT=open:1.18.3
+    storage_case "$kind" old "all killed at baseline" Q_CUT=baseline Q_CUT_ALL=1
+    storage_case "$kind" new "all killed at open:1.18.3" Q_CUT=open:1.18.3 Q_CUT_ALL=1
+  done
 fi
 
+echo "== A recorded branch name, and a journal that points outside the folder =="
+cut_swap() { # args: dir key=value... -> a replacement cut off: new compose file in place, the old one kept
+  local dir="$1"; shift; new_install "$dir" 1.0.0; mkdir -p "$dir/.pipeshub-releases/feat_x"; cp "$COMPOSE_DIR/rollback.sh" "$dir/"
+  echo "# old compose" >"$dir/.pipeshub-releases/feat_x/docker-compose.yml"
+  printf '%s\n' old=feat/x keep=feat_x mark=.pipeshub-started.1 env= was=1.0.0 \
+    "app_pin=PIPESHUB_APP_PINNED=$(val "$dir" PIPESHUB_APP_PINNED)" "sandbox_pin=PIPESHUB_SANDBOX_PINNED=$(val "$dir" PIPESHUB_SANDBOX_PINNED)" \
+    owner=999999 owner_since= file=docker-compose.yml "$@" >"$dir/.pipeshub-swap"
+}
+for script in inner one-line rollback; do
+  work="$TMP_ROOT/branch-$script"; cut_swap "$work"
+  case "$script" in
+    inner) HEALTHY=1 run_in "$work" --print-env-only --yes ;;
+    one-line) cp "$ROOT_INSTALLER" "$TMP_ROOT/one-line.sh"; rc=0; out="$(PIPESHUB_DIR="$work" LATEST="" bash "$TMP_ROOT/one-line.sh" --yes </dev/null 2>&1)" || rc=$? ;;
+    rollback) rc=0; out="$(cd "$work" && bash ./rollback.sh --dry-run 1.0.0 </dev/null 2>&1)" || rc=$? ;;
+  esac
+  check_exact "$script: a cut-off replacement of a branch install is undone" \
+    "$(cat "$work/docker-compose.yml") $(cat "$work/.pipeshub-release" 2>/dev/null)" "# old compose feat/x"
+done
+for bad in keep=.. keep=a/b mark=../m env=../e file=../outside file=/etc/outside file=a/../../outside; do
+  work="$TMP_ROOT/bad-journal"; rm -rf "${work:?}"; cut_swap "$work" "$bad"; : >"$TMP_ROOT/outside"
+  HEALTHY=1 run_in "$work" --print-env-only --yes
+  check "a journal with $bad is refused" "$rc:$out" "is damaged"
+done
+eval "$(sed -n '/^kept_name()/,/^}/p' "$INSTALLER")"
+check_exact "a branch's files are kept in one folder" "$(kept_name feat/a/b) $(kept_name ..) $(kept_name .)" "feat_a_b previous previous"
+
 echo "== A swap whose owner still runs is nobody else's to undo =="
-eval "$(sed -n '/^version_lines()/,/^}/p' "$INSTALLER")"
+eval "$(sed -n '/^version_tag()/,/^}/p;/^saved_line()/,/^}/p' "$INSTALLER")"
 live_swap() { # args: dir owner-pid -> new files in place, the old ones kept, the journal of an unfinished swap
   new_install "$1" 1.0.0; mkdir -p "$1/.pipeshub-releases/v1.0.0"; echo "# old compose" >"$1/.pipeshub-releases/v1.0.0/docker-compose.yml"
   echo v9.9.9 >"$1/.pipeshub-release"
-  printf 'old=v1.0.0\nkeep=v1.0.0\nmark=.pipeshub-started.1\nenv=\nwas=%s\nowner=%s\nowner_since=%s\nfile=docker-compose.yml\n' \
-    "$(version_lines "$1/.env")" "$2" \
+  printf 'old=v1.0.0\nkeep=v1.0.0\nmark=.pipeshub-started.1\nenv=\nwas=%s\napp_pin=%s\nowner=%s\nowner_since=%s\nfile=docker-compose.yml\n' \
+    "$(version_tag "$1/.env")" "$(saved_line "$1/.env" PIPESHUB_APP_PINNED)" "$2" \
     "$(LC_ALL=C TZ=UTC ps -o lstart= -p "$2" 2>/dev/null | tr -s ' ')" >"$1/.pipeshub-swap"
 }
 work="$TMP_ROOT/live"; live_swap "$work" $$

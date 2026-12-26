@@ -3418,7 +3418,7 @@ else fail "--upgrade --build --enable-engines checks the build it asked for ($sr
 saves="$(awk '/^  upgrade_qdrant_storage$/{q=NR} /^  prepare_mongo_for_launch$/{m=NR} /^  persist_requested_image_source$/ && q {print ((q<m && m<NR) ? "after" : "before"); q=m=0}' "$INNER_INSTALLER" | sort | uniq -c | tr -s ' ')"
 check_exact "both launch branches save the source after the refusals" "$saves" " 2 after"
 calls="$(grep -c '^ *persist_requested_image_source$' "$INNER_INSTALLER")"
-check_exact "and only there and in --print-env-only" "$calls" "3"
+check_exact "and only there, in --print-env-only and as something of the new version starts" "$calls" "4"
 check "the switch survives the summary's re-read of .env" \
   "$(grep -A2 '^# Source .env so all variables are available for display' "$INNER_INSTALLER" | tail -1)" "export_requested_image_source"
 pin_at="$(grep -n 'export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
@@ -4559,7 +4559,7 @@ exec "%s/docker/bin/docker" "$@"
     >"$work/old-compose/docker"
   chmod +x "$work/old-compose/docker"
   ec=0; out="$(PATH="$work/old-compose:$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
-    bash "$work/install.sh" --yes --print-env-only </dev/null 2>&1)" || ec=$?
+    bash "$work/install.sh" --upgrade --yes --print-env-only </dev/null 2>&1)" || ec=$?
   [[ "$ec" -ne 0 ]] && pass "Compose below the release's minimum stops the install" || fail "Compose below the release's minimum stops the install"
   check "naming the minimum" "$out" "Docker Compose 2.28.9 cannot read the docker-compose.yml of v9.9.9: $(sed -n 's/^MIN_COMPOSE="\(.*\)"$/\1/p' "$INNER_INSTALLER") or later is required"
   check_exact "and leaves every file of the running install as it was" "$(live_state)" "$before"
@@ -4585,7 +4585,7 @@ exec "%s/docker/bin/docker" "$@"
     chmod +x "$work/nosock/docker" "$work/nosock/sudo"
     : >"$work/sudo.log"
     ec=0; out="$(PATH="$work/nosock:$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
-      bash "$work/install.sh" --yes --print-env-only </dev/null 2>&1)" || ec=$?
+      bash "$work/install.sh" --upgrade --yes --print-env-only </dev/null 2>&1)" || ec=$?
     [[ "$ec" -ne 0 ]] && pass "root's older Compose stops the install although this user's is new enough" \
       || fail "root's older Compose stops the install although this user's is new enough"
     check "reading it through sudo" "$(cat "$work/sudo.log")" "sudo docker compose version --short"
