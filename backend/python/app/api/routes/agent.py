@@ -3287,6 +3287,7 @@ async def _resolve_toolset_configs(
     """
     from app.agents.constants.toolset_constants import get_toolset_config_path
     from app.harness.credentials.tool_credentials import toolset_reference
+    from app.modules.agents.readiness import TOOLSET_SCOPE_PERSONAL, held_sign_in
 
     async def _fetch_toolset_config(toolset: dict) -> tuple[dict, Any]:
         """Return (toolset, config_or_None) without raising.
@@ -3299,7 +3300,7 @@ async def _resolve_toolset_configs(
         toolset_name = toolset.get("name", "")
         lookup_key = instance_id
         if lookup_key in bound:
-            return toolset, {"isAuthenticated": True}
+            return toolset, await held_sign_in(config_service, lookup_key, executing_user_id, agent_owned=is_service_account)
         # `get_assistant_agent` already read this exact etcd path
         # (`/services/toolsets/{instanceId}/{userId}`) for the assistant
         # agent — reuse it rather than issuing the same read per toolset.
@@ -3339,7 +3340,9 @@ async def _resolve_toolset_configs(
             # Use instanceId as the toolset_configs key so downstream code
             # (_build_tool_to_toolset_map) can look it up correctly.
             # A reference only: the record is resolved by handle when a client is created (P2.4a).
-            toolset_configs[lookup_key] = toolset_reference(lookup_key, credential_lookup_id)
+            toolset_configs[lookup_key] = toolset_reference(
+                lookup_key, credential_lookup_id, personal=config.get("scope") == TOOLSET_SCOPE_PERSONAL,
+            )
             configured_toolsets.append(toolset)
         elif config:
             # Config saved but authentication not completed (e.g. OAuth flow pending)
