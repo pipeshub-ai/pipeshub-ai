@@ -226,8 +226,12 @@ export class TelemetryService implements ITelemetryService {
         const next: MetricsConfig = { ...(current ?? {}) };
         let changed = false;
         for (const [key, makeDefault] of defaults) {
-          const stored = next[key];
-          if (stored == null || stored.trim() === '') {
+          // An older config may hold a boolean or a number here, not a string.
+          const stored: unknown = next[key];
+          if (
+            stored == null ||
+            (typeof stored === 'string' && stored.trim() === '')
+          ) {
             next[key] = makeDefault();
             config[key] = next[key];
             changed = true;

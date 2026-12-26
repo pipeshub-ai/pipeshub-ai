@@ -7,7 +7,7 @@ import { Box, Flex, Switch, Text } from '@radix-ui/themes';
 import { SWR_POLICY } from '@/lib/api/swr-cache';
 import { SettingsSection } from '../../components';
 import type { GeneralPageSettings } from '../general-page-settings';
-import { METRICS_KEY, MetricsApi } from './api';
+import { METRICS_KEY, MetricsApi, storedSwitch } from './api';
 
 const NO_ORG_FIELDS: Readonly<Record<string, unknown>> = {};
 
@@ -27,13 +27,17 @@ export function useGeneralDataCollection(active: boolean): GeneralPageSettings {
   const [seeded, setSeeded] = useState(false);
   const [checked, setChecked] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [unknown, setUnknown] = useState(false);
 
   // Seeded once per visit: a later refresh (after Save) must not replace what is being edited.
   useEffect(() => {
     if (seeded || !metrics) return;
-    const on = metrics.enableMetricCollection === 'true';
+    const stored = storedSwitch(metrics);
+    // An unknown value stands as on, so the switch never claims nothing is sent and can be turned off.
+    const on = stored !== 'off';
     setChecked(on);
     setSaved(on);
+    setUnknown(stored === 'unknown');
     setSeeded(true);
   }, [seeded, metrics]);
 
@@ -42,8 +46,10 @@ export function useGeneralDataCollection(active: boolean): GeneralPageSettings {
   const telemetryEnabled = Boolean(metrics) && metrics?.telemetryEnabled !== false;
 
   const save = useCallback(async () => {
-    if (checked !== saved) await MetricsApi.toggleMetricsCollection(checked);
+    if (checked === saved) return;
+    await MetricsApi.toggleMetricsCollection(checked);
     setSaved(checked);
+    setUnknown(false);
   }, [checked, saved]);
   const discard = useCallback(() => setChecked(saved), [saved]);
   const retry = useCallback(() => {
@@ -63,6 +69,16 @@ export function useGeneralDataCollection(active: boolean): GeneralPageSettings {
       }
     >
       <Box style={{ padding: 'var(--space-4) var(--space-5)' }}>
+        {/* By the saved switch: collection follows what was saved, not an unsaved toggle. */}
+        {saved && (
+          <Text
+            size="2"
+            weight="medium"
+            style={{ color: 'var(--accent-11)', display: 'block', marginBottom: 'var(--space-3)' }}
+          >
+            {t(unknown ? 'workspace.general.dataCollectionUnknown' : 'workspace.general.dataCollectionActive')}
+          </Text>
+        )}
         <Text size="2" style={{ color: 'var(--slate-11)', display: 'block', marginBottom: 'var(--space-3)' }}>
           {t('workspace.general.dataCollectionDescription')}
         </Text>

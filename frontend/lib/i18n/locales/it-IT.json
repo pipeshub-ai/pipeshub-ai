@@ -4176,6 +4176,8 @@
       "dataCollection": "Impostazioni di raccolta dati",
       "enableDataCollection": "Attiva",
       "dataCollectionDescription": "PipesHub raccoglie ed elabora informazioni personali per diverse finalità aziendali.",
+      "dataCollectionActive": "I dati di utilizzo vengono raccolti e inviati al server delle metriche configurato. Disattiva questa opzione per interromperla.",
+      "dataCollectionUnknown": "Non è stato possibile determinare l'impostazione salvata, quindi i dati di utilizzo potrebbero essere raccolti. Disattiva questa opzione e salva per interrompere la raccolta.",
       "dataCollectionReason1": "Per fornire assistenza clienti e supporto per i nostri prodotti",
       "dataCollectionReason2": "Per inviare comunicazioni di marketing",
       "dataCollectionReason3": "Per gestire la tua iscrizione a newsletter o altri aggiornamenti",

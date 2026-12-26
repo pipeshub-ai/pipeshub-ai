@@ -3982,6 +3982,8 @@
       "dataCollection": "Data collection settings",
       "enableDataCollection": "Enable",
       "dataCollectionDescription": "PipesHub collects and processes personal information for a variety of business purposes.",
+      "dataCollectionActive": "Usage data is being collected and sent to the configured metrics server. Turn this off to stop it.",
+      "dataCollectionUnknown": "The saved setting could not be determined, so usage data may be being collected. Turn this off and save to stop it.",
       "dataCollectionReason1": "To provide customer service and support for our products",
       "dataCollectionReason2": "To send marketing communications",
       "dataCollectionReason3": "To manage your subscription to newsletters or other updates",
