@@ -54,11 +54,11 @@ def markdown_blocks(markdown: str) -> list[TextBlock]:
     return [TextBlock(content=block) for block in blocks]
 
 
-def markdown_page(url: str, markdown: str, title: str, fetched_by: str) -> WebPage:
+def markdown_page(url: str, markdown: str, title: str, fetched_by: str, *, landed: bool = False) -> WebPage:
     blocks = markdown_blocks(markdown or "")
     if not blocks:
         raise NoText(f"No readable content could be extracted from {url}", source=fetched_by)
     if not title:
         heading = _HEADING.search(markdown)
         title = heading.group(1).strip() if heading else ""
-    return WebPage(url=url, title=plain_title(title)[:300], blocks=tuple(blocks), fetched_by=fetched_by)
+    return WebPage(url=url, title=plain_title(title)[:300], blocks=tuple(blocks), fetched_by=fetched_by, landed=landed)

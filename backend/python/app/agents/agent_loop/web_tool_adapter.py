@@ -274,7 +274,10 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
 
 def _read_hosts(asked: object, payload: dict[str, Any], ref_mapper: "CitationRefMapper | None") -> tuple[str, ...]:
     """The hosts a page was read from: the address the call asked for (a citation ref stands for its link) and the
-    page's own after any redirect. Empty when either cannot be read, so nothing is concluded from half of it."""
+    page's own after any redirect. Empty when either cannot be read, or the reader did not say where it landed, so
+    nothing is concluded from half of it."""
+    if payload.get("landing_unknown"):
+        return ()
     hosts: list[str] = []
     for url in (resolve_tiny_ref_url(asked, ref_mapper) if isinstance(asked, str) else None, payload.get("url")):
         try:

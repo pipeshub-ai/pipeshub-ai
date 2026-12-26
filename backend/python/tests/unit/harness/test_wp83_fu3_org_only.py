@@ -233,24 +233,25 @@ OPEN = "https://docs.python.org/3/"
 class _Reader:
     """The web fetch service: ``pages`` by the address asked for, each with the address that answered."""
 
-    def __init__(self, pages: dict[str, tuple[str, str]]) -> None:
+    def __init__(self, pages: dict[str, tuple[str, str]], landed: bool = True) -> None:
         self._pages = pages
+        self._landed = landed
 
     async def fetch(self, url: str, _caller: object) -> Any:  # noqa: ANN401
         if url not in self._pages:
             raise InvalidUrl("No such page.")
         final, text = self._pages[url]
-        page = WebPage(url=final, title="A page", blocks=(TextBlock(content=text),), fetched_by="builtin")
+        page = WebPage(url=final, title="A page", blocks=(TextBlock(content=text),), fetched_by="builtin", landed=self._landed)
         return SimpleNamespace(value=page, served_by="builtin")
 
 
-async def _read(way: str, asked: str, pages: dict[str, tuple[str, str]], entries: list[str], refs: Any = None) -> Any:  # noqa: ANN401
+async def _read(way: str, asked: str, pages: dict[str, tuple[str, str]], entries: list[str], refs: Any = None, landed: bool = True) -> Any:  # noqa: ANN401
     """One ``fetch_url`` call through the run's port or the Tool Gateway's catalog, with the real tool, adapter,
     citation journal and review: the execution and the provenance recorded with it."""
     context = make_context()
     if refs is not None:
         context.tool_state["citation_ref_mapper"] = refs
-    adapter = WebToolAdapter(create_fetch_url_tool(cast(Any, _Reader(pages)), cast(Any, None), refs), "dynamic", "fetch_url", context)
+    adapter = WebToolAdapter(create_fetch_url_tool(cast(Any, _Reader(pages, landed)), cast(Any, None), refs), "dynamic", "fetch_url", context)
     registry = ToolRegistry()
     registry.register_tool(adapter)
     effects = {adapter.name: classify_tool_effect(adapter.name, adapter.tags)}
@@ -308,6 +309,14 @@ async def test_a_page_is_reviewed_by_the_addresses_it_was_fetched_from(
     done, provenance = await _read(way, asked, {asked: (final, text)}, ORG_ONLY)
     assert done.status == "ok" and text.split("\n")[0][:9] in str(done.content)
     assert (provenance["readers"], provenance["integrity"]) == (readers, "external")
+
+
+@pytest.mark.parametrize("way", ["port", "gateway"])
+async def test_a_page_whose_reader_does_not_say_where_it_landed_is_public_only_when_nothing_is_declared(way: str) -> None:
+    pages = {OPEN: (OPEN, "The tutorial.")}
+    for entries, readers in ((ORG_ONLY, "unknown"), ([], "public")):
+        done, provenance = await _read(way, OPEN, pages, entries, landed=False)
+        assert done.status == "ok" and provenance["readers"] == readers
 
 
 @pytest.mark.parametrize("way", ["port", "gateway"])

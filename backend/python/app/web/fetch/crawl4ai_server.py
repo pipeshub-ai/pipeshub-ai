@@ -65,6 +65,7 @@ class Crawl4AIServerFetcher:
         if data.get("success") is False or not result.get("success"):
             # Not the server's own reason: it can quote the URL, query string and all.
             raise UpstreamError(f"{NAME} could not read {redact_url(url)}", source=self.id)
+        # `url` is the address asked for; only `redirected_url` says where the page was read.
         final = str(result.get("redirected_url") or result.get("url") or url)
         await ensure_final_allowed(url, final, allow_hop)
         # `status_code` is the first hop's (a 302 for a redirect); the page read is the last one.
@@ -73,7 +74,10 @@ class Crawl4AIServerFetcher:
         if isinstance(status, int):
             check_page_status(FetchedBody(final, status, None, b""))
         metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
-        return markdown_page(final, _markdown(result.get("markdown")), str(metadata.get("title") or ""), self.id)
+        return markdown_page(
+            final, _markdown(result.get("markdown")), str(metadata.get("title") or ""), self.id,
+            landed=bool(result.get("redirected_url")),
+        )
 
     async def probe(self, deadline: Deadline) -> None:
         """Refuses a server too old to be safe, or one that answers without a token."""
