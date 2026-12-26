@@ -2353,8 +2353,8 @@ class TestIndexingSwitchesReachUnchangedRecords:
 
 class TestTheFreshnessBound:
     """A site PipesHub cannot read keeps its access only inside two re-scan intervals from the start of
-    the last run that confirmed every item; a chosen site Graph answers 403 or 404 for is withdrawn at once. The
-    first sync stores Eng and Ops and confirms them."""
+    the last run that confirmed every item. A chosen site Graph answers 403 for loses it at once and stays stored; one
+    it answers 404 for is deleted. The first sync stores Eng and Ops and confirms them."""
 
     @pytest.fixture(autouse=True)
     def hourly(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2417,8 +2417,17 @@ class TestTheFreshnessBound:
         with contextlib.suppress(SharePointSyncIncomplete):  # the run may fail; what it keeps is the point
             await synced.run_sync()
 
-        assert OPS_ID in removed and f"{RECORD_GROUPS}/{OPS_ID}" not in stored_nodes(db)
-        assert f"{RECORDS}/i1" in stored_nodes(db)
+        assert OPS_ID not in removed
+        self.assert_ops_closed(db)
+        assert db.inherit_edges["i1"] is True
+
+    @staticmethod
+    def assert_ops_closed(db) -> None:
+        """Ops with its library and file is stored, and nobody reaches it."""
+        assert {f"{RECORD_GROUPS}/{OPS_ID}", f"{RECORD_GROUPS}/{OPS_DRIVE}", f"{RECORDS}/o1"} <= stored_nodes(db)
+        for group_id in (OPS_ID, OPS_DRIVE):
+            assert not db.record_groups[group_id].inherit_permissions and db.record_group_permissions[group_id] == []
+        assert (db.inherit_edges["o1"], db.record_permissions["o1"]) == (False, [])
 
     async def test_a_run_that_could_not_read_a_site_confirms_nothing(self, synced, api, checkpoints) -> None:
         self.ops_unreadable(api, 429)
@@ -2430,7 +2439,7 @@ class TestTheFreshnessBound:
         assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before
 
     @pytest.mark.parametrize("status", [403, 404])
-    async def test_a_chosen_site_answering_403_or_404_is_withdrawn_at_once(
+    async def test_a_chosen_site_answering_403_loses_its_access_and_one_answering_404_is_deleted(
         self, synced, api, db, removed, status: int
     ) -> None:
         synced.config_service.config["filters"] = {"sync": {"values": {
@@ -2441,13 +2450,32 @@ class TestTheFreshnessBound:
 
         await synced.run_sync()
 
-        assert OPS_ID in removed and f"{RECORD_GROUPS}/{OPS_ID}" not in stored_nodes(db)
+        assert (OPS_ID in removed) is (status == 404)
+        if status == 403:
+            self.assert_ops_closed(db)
+        else:
+            assert f"{RECORD_GROUPS}/{OPS_ID}" not in stored_nodes(db)
         assert f"{RECORDS}/i1" in stored_nodes(db)
+
+    async def test_a_chosen_site_has_its_access_back_once_it_reads(self, synced, api, db) -> None:
+        synced.config_service.config["filters"] = {"sync": {"values": {
+            "site_ids": {"operator": "in", "value": [SITE_ID, OPS_ID], "type": "multiselect"},
+        }}}
+        api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(403, "accessDenied"))
+        await synced.run_sync()
+        self.assert_ops_closed(db)
+
+        serve_eng_and_ops(api)
+        await synced.run_sync()
+
+        assert db.record_group_permissions[OPS_ID] and db.record_groups[OPS_DRIVE].inherit_permissions
+        assert db.inherit_edges["o1"] is True
 
     async def test_a_site_taken_out_of_the_filter_goes_while_another_chosen_site_is_unread(
         self, synced, api, db, removed
     ) -> None:
-        """In [Eng, a site that times out]; Ops was taken out and its grant withdrawn."""
+        """In [Eng, a site that times out]; Ops was taken out and its grant withdrawn. The filter holds, so Ops is not
+        removed yet; it cannot be read either, so its access goes."""
         unread = f"{SP_HOST},{'7' * 32},{'8' * 32}"
         synced.config_service.config["filters"] = {"sync": {"values": {
             "site_ids": {"operator": "in", "value": [SITE_ID, unread], "type": "multiselect"},
@@ -2458,7 +2486,8 @@ class TestTheFreshnessBound:
         with contextlib.suppress(SharePointSyncIncomplete):  # the run may fail; what it keeps is the point
             await synced.run_sync()
 
-        assert OPS_ID in removed and f"{RECORD_GROUPS}/{OPS_ID}" not in stored_nodes(db)
+        assert OPS_ID not in removed
+        self.assert_ops_closed(db)
 
     @pytest.mark.parametrize(("hours", "members"), [(1.5, ["ana@contoso.com"]), (2.5, [])])
     async def test_a_site_group_whose_members_fail_to_read_keeps_them_only_inside_the_bound(

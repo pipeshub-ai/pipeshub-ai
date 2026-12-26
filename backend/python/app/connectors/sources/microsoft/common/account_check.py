@@ -394,10 +394,13 @@ class GroupMemberGrace:
         await self._save()
 
     def _state(self) -> dict[str, str]:
-        state = {"streaks": json.dumps(self.streaks or {}, sort_keys=True), "pending_notice": json.dumps(sorted(self.pending))}
-        if self.not_found:
-            state["not_found"] = json.dumps(sorted(self.not_found))
-        return state
+        # Every field every time, empty ones too: the store merges a write into the stored point, so a field left out
+        # keeps its old value, and a group once answered 404 for would stay one 404 short of deleted for good.
+        return {
+            "streaks": json.dumps(self.streaks or {}, sort_keys=True),
+            "pending_notice": json.dumps(sorted(self.pending)),
+            "not_found": json.dumps(sorted(self.not_found)),
+        }
 
     async def _save(self) -> bool:
         """Whether the sync point holds this state now."""

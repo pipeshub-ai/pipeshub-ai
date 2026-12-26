@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -55,6 +56,7 @@ from app.connectors.core.registry.folder_id_scope import (
     ScopeOutcome,
 )
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    PERMISSION_RESCAN_SYNC_POINT_KEY,
     SharePointConnector,
 )
 from app.connectors.sources.microsoft.sharepoint_online.folder_scope import (
@@ -855,6 +857,39 @@ class TestMoves:
         await sync(connector)
         assert {"y", "y1", "y2"} <= stored(db)
         assert token(checkpoints) == "d2"
+
+    @pytest.mark.parametrize(("hours", "kept"), [(1.5, True), (2.5, False)])
+    async def test_a_stored_file_under_a_new_folder_that_cannot_be_processed_keeps_its_access_only_inside_the_bound(
+        self, connector: SharePointConnector, library: Library, db: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
+        hours: float, kept: bool,
+    ) -> None:
+        monkeypatch.delenv("SHAREPOINT_PERMISSION_RESCAN_HOURS", raising=False)
+        # Delta reports sharing changes, so a run past the bound still reads the changes alone.
+        monkeypatch.setattr(connector, "_full_read_due", AsyncMock(return_value=False))
+        set_filter(connector, EXCLUDED)
+        await sync(connector)
+        assert db.inherit_edges["t1"] is True
+        moved = folder("y", "Sub", children=2)
+        library.items["y"] = moved
+        library.serve("y", read_of(moved))
+        library.items["t1"] = file("t1", "top.pdf", "y")  # stored at the top, now in the folder
+        library.changes["d1"] = ([moved], "d2")
+        process = connector._process_drive_item
+
+        async def fail_t1(item: Any, *args: object, **kwargs: object) -> Any:  # noqa: ANN401
+            if item.id == "t1":
+                raise RuntimeError("cannot be mapped")
+            return await process(item, *args, **kwargs)
+
+        connector._process_drive_item = fail_t1
+        await connector.drive_delta_sync_point.update_sync_point(PERMISSION_RESCAN_SYNC_POINT_KEY, sync_point_data={
+            "at": int(time.time() * 1000 - hours * 3_600_000), "keepOnFullSync": True})
+
+        with pytest.raises(SharePointSyncIncomplete):
+            await sync(connector)
+
+        assert "t1" in stored(db)
+        assert db.inherit_edges["t1"] is kept
 
     async def test_a_new_folder_is_listed_folder_by_folder_and_an_excluded_one_in_it_is_not(
         self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401

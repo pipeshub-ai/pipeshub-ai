@@ -3,12 +3,14 @@
 The rule, for a file, a folder, a page, a list item, a library and a site, with a changed eTag or not:
 - permissions read: they replace what is stored;
 - not read, inside the freshness bound: what is stored stays;
-- not read, past the bound: the access goes, whatever stopped the read.
+- not read, past the bound: the access goes, whatever stopped the read. The item stays stored, and what is below a
+  library or site keeps the access read of it.
 """
 
 from __future__ import annotations
 
 import contextlib
+import logging
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -39,6 +41,7 @@ from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
 )
 from app.models.entities import RecordType, SharePointListItemRecord
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.log_capture import assert_not_logged
 
 if TYPE_CHECKING:
     from app.connectors.sources.microsoft.sharepoint_online.connector import (
@@ -122,6 +125,10 @@ def access_of(db, external_id: str) -> tuple[bool, list[Permission]]:
     return db.inherit_edges[external_id], db.record_permissions.get(external_id, [])
 
 
+def group_access(db, group_id: str) -> tuple[bool, list[Permission]]:
+    return bool(db.record_groups[group_id].inherit_permissions), db.record_group_permissions.get(group_id, [])
+
+
 def expected(*, readable: bool, hours: float) -> tuple[bool, list[Permission]]:
     if readable:
         return False, [GRANT]
@@ -141,13 +148,14 @@ async def test_an_item_the_run_reached(
     answer_access(synced, monkeypatch, target, readable=readable)
     await confirmed_hours_ago(synced, hours)
     caplog.clear()
+    caplog.set_level(logging.DEBUG)
 
     if run == "sync":
         with contextlib.suppress(SharePointSyncIncomplete):  # unread permissions fail the run; what it keeps is the point
             await synced.run_sync()
     else:
         await synced.reindex_records([db.records[target]])
-        assert "Error checking" not in caplog.text
+        assert_not_logged(caplog.records, "Error checking")
 
     assert access_of(db, target) == expected(readable=readable, hours=hours)
     assert db.inherit_edges["i2"] is True, "an item it read keeps its access"
@@ -219,9 +227,15 @@ async def test_a_site_or_library_whose_own_permissions_cannot_be_read(
 
     monkeypatch.setattr(synced, "_get_site_permissions", of_site)
     monkeypatch.setattr(synced, "_get_library_access", of_library)
+    own = IDS["file"] if part == "library" else IDS["page"]
+    answer_access(synced, monkeypatch, own, readable=True)
+    before = group_access(db, group_id)
+    assert before != (False, [])
     await confirmed_hours_ago(synced, hours)
 
     with contextlib.suppress(SharePointSyncIncomplete):
         await synced.run_sync()
 
-    assert (f"{RECORD_GROUPS}/{group_id}" in stored_nodes(db)) is (hours == INSIDE), part
+    assert {f"{RECORD_GROUPS}/{group_id}", f"{RECORDS}/i1", f"{RECORDS}/pg1"} <= stored_nodes(db), "kept, not deleted"
+    assert group_access(db, group_id) == (before if hours == INSIDE else (False, []))
+    assert access_of(db, own) == (False, [GRANT]), "what is below keeps the access read of it"

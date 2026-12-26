@@ -665,7 +665,7 @@ class TestGetDocumentLibraryOptions:
         c.sync_filters = FilterCollection.from_dict({SyncFilterKey.DRIVE_IDS.value: {
             'operator': 'in', 'type': 'multiselect', 'value': ['contoso.sharepoint.com/sites/test/sitepages']}})
         c._list_site_drives = AsyncMock(return_value=[drive])
-        c._remove_deleted_libraries = AsyncMock()
+        c._remove_deleted_libraries = AsyncMock(return_value=[])
         c._remove_filtered_out = AsyncMock()
         c._process_drive_delta = MagicMock()
 

@@ -59,7 +59,7 @@ from app.models.entities import AppUser
 from app.models.permission import PermissionType
 from app.services.notification.types import NotificationOutcome, NotificationSeverity
 from app.utils.error_class import classify_error, level_for
-from tests.support.log_capture import assert_not_logged_mock
+from tests.support.log_capture import assert_not_logged_mock, logged_line
 
 
 class _Refused(Exception):
@@ -1222,16 +1222,20 @@ class TestGrantedFullReadProof:
         }
         assert await connector._full_read_due(graph_missing=False) is (not trusted)
 
-    async def test_a_marker_that_is_not_a_document_reads_everything_and_says_so(self) -> None:
+    async def test_a_marker_that_is_not_a_document_reads_everything_and_says_so(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         connector = self._connector()
+        connector.logger = logging.getLogger("sharepoint-marker")
         real = connector.drive_delta_sync_point.read_sync_point
 
         async def read(key: str) -> object:
             return ["junk"] if key == GRAPH_PERMISSION_SYNC_POINT_KEY else await real(key)
 
         connector.drive_delta_sync_point.read_sync_point = read
-        assert await connector._full_read_due(graph_missing=False) is True
-        assert any("not readable" in str(c.args[0]) for c in connector.logger.warning.call_args_list)
+        with caplog.at_level(logging.WARNING):
+            assert await connector._full_read_due(graph_missing=False) is True
+        logged_line(caplog.records, logging.WARNING, "not readable")
 
     @pytest.mark.parametrize(("full_read", "graph_missing"), [
         (False, False), (True, None), (True, True), (False, None), (False, True),
@@ -1279,15 +1283,16 @@ class TestGrantedFullReadProof:
         await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=False)
         assert await connector._full_read_due(graph_missing=False) is False
 
-    async def test_a_loss_saved_at_the_run_s_end_says_when_it_could_not_be(self) -> None:
+    async def test_a_loss_saved_at_the_run_s_end_says_when_it_could_not_be(self, caplog: pytest.LogCaptureFixture) -> None:
         connector = self._connector()
+        connector.logger = logging.getLogger("sharepoint-loss")
         connector.credential = _credential(NOT_GRANTED)
         _refuse(connector, {GRAPH_PERMISSION_SYNC_POINT_KEY, PERMISSION_MODEL_SYNC_POINT_KEY})
-        with pytest.raises(RuntimeError):
-            await connector._report_missing_graph_permission()
-        await connector._resave_missing_graph_permission()
-        errors = [str(c.args[0]) for c in connector.logger.error.call_args_list]
-        assert len(errors) == 2 and all("Could not save" in e for e in errors), errors
+        for save in (connector._report_missing_graph_permission, connector._resave_missing_graph_permission):
+            caplog.clear()
+            with caplog.at_level(logging.ERROR), contextlib.suppress(RuntimeError):
+                await save()
+            logged_line(caplog.records, logging.ERROR, "Could not save")
         assert connector._graph_missing_unsaved is True
 
 
@@ -1415,15 +1420,16 @@ class TestSitesSelected:
         connector.client.sites.get.assert_not_awaited()
 
     @pytest.mark.parametrize("status", [403, 404])
-    async def test_a_chosen_site_answering_403_or_404_is_withdrawn_at_once(self, status: int) -> None:
-        """Its grant was withdrawn (Sites.Selected), or it is gone: a definite answer, not a failed read."""
+    async def test_a_chosen_site_answering_403_or_404_is_a_definite_answer(self, status: int) -> None:
+        """Its grant was withdrawn (Sites.Selected), so its access goes, or it is gone: not a failed read."""
         connector = _selected_sites_connector({_SITE_A: _site(_SITE_A, "pilot"), _SITE_B: _GraphError(status)},
                                               _SITE_A, _SITE_B)
 
         sites = await connector._get_all_sites()
 
         assert [s.id for s in sites] == [_SITE_A]
-        assert connector._withdrawn_site_ids == {_SITE_B}
+        assert connector._withdrawn_site_ids == ({_SITE_B} if status == 403 else set())
+        assert connector._gone_site_ids == ({_SITE_B} if status == 404 else set())
         assert connector._unread_site_ids == set()
         assert connector._discovery_complete is True
         assert _SITE_B not in connector._discovered_site_ids
@@ -1569,11 +1575,12 @@ class TestSitesTheDiscoveryDidNotFind:
         assert connector._unread_site_ids == {_SITE_C}
         connector.data_entities_processor.on_record_group_deleted.assert_not_awaited()
 
-    async def test_a_withdrawn_site_loses_its_records_and_delta_tokens(self) -> None:
+    async def test_a_site_gone_at_the_source_loses_its_records_and_delta_tokens(self) -> None:
         connector = _known_sites_connector((), {}, True)
         connector._forget_site = AsyncMock()
+        connector._gone_site_ids = {_SITE_B}
 
-        await connector._withdraw_sites({_SITE_B})
+        await connector._delete_gone_sites()
 
         connector.data_entities_processor.on_record_group_deleted.assert_awaited_once_with(_SITE_B, "conn-sp-1")
         connector._forget_site.assert_awaited_once_with(_SITE_B)

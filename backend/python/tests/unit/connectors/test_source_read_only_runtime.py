@@ -52,12 +52,18 @@ from tests.support.log_capture import assert_not_logged_mock
 from tests.support.read_only_census import (
     ClientCensus,
     assert_every_client_refuses_writes,
+    without_proxy_env,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
 GRAPH = "https://graph.microsoft.com/v1.0"
+
+
+@pytest.fixture(autouse=True)
+def no_machine_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    without_proxy_env(monkeypatch)
 
 
 class _Credential:

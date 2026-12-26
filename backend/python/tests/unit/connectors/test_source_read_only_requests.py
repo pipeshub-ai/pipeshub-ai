@@ -29,8 +29,14 @@ from app.sources.client.http.read_only import (
     reads_only,
 )
 from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
+from tests.support.read_only_census import without_proxy_env
 
 GRAPH = "https://graph.microsoft.com/v1.0"
+
+
+@pytest.fixture(autouse=True)
+def no_machine_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    without_proxy_env(monkeypatch)
 
 
 class _Cred:

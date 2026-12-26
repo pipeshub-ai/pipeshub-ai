@@ -29,6 +29,7 @@ from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SyncHealth,
 )
 from app.services.notification.types import NotificationOutcome
+from tests.support.log_capture import logged_line
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
     stub_source_accounts,
 )
@@ -47,7 +48,8 @@ class _SyncPoint:
         return dict(self.data.get(key, {}))
 
     async def update_sync_point(self, key: str, sync_point_data: dict[str, Any]) -> None:
-        self.data[key] = dict(sync_point_data)
+        # As the stores do: a write is merged into the stored point, and a field written as None goes.
+        self.data[key] = {k: v for k, v in {**self.data.get(key, {}), **sync_point_data}.items() if v is not None}
 
 
 def _odata(code: int) -> ODataError:
@@ -690,7 +692,7 @@ async def test_an_unreadable_list_of_owed_notices_keeps_every_closed_group_owed(
         await w.sync()
     assert w.c._health.complete is False, "never delivered, so not settled"
     assert "g1" in json.loads(w.c.user_sync_point.data[GROUP_CHECK_KEY]["pending_notice"])
-    assert sum("owed group notices could not be read" in r.getMessage() for r in caplog.records) == 1
+    logged_line(caplog.records, logging.WARNING, "owed group notices could not be read")
 
 
 def _group_reads(w: SharePoint, answers: list[object]) -> None:
@@ -744,6 +746,21 @@ async def test_one_404_on_a_closed_group_keeps_its_count_and_its_owed_notice() -
 
 
 @pytest.mark.asyncio
+async def test_a_404_a_read_and_another_404_are_not_two_in_a_row() -> None:
+    """The read between them clears the stored 404: the second one is again a first, and the group's count and owed
+    close notice stay."""
+    w = _Bounded(full=False, stale=False)
+    await _closed_and_off_the_change_page(w)
+    _group_reads(w, [_odata(404), _group("g1"), _odata(404)])
+    for _ in range(3):
+        w.c._health = SyncHealth()
+        await w.sync()
+        assert w.c._health.complete is False
+        streaks, pending = _state(w)
+        assert streaks.get("g1", 0) >= N and pending == ["g1"]
+
+
+@pytest.mark.asyncio
 async def test_two_404s_in_a_row_on_a_closed_group_confirm_it_is_gone(caplog: pytest.LogCaptureFixture) -> None:
     """Its owed close notice goes with it, at WARNING: a group that still exists but answered 404 twice in a row keeps
     no access (fails closed), and an operator can see that its close was never told."""
@@ -756,6 +773,5 @@ async def test_two_404s_in_a_row_on_a_closed_group_confirm_it_is_gone(caplog: py
         await w.sync()
     streaks, pending = _state(w)
     assert "g1" not in streaks and pending == [], "gone: its count and owed notice go with it"
-    lost = [r for r in caplog.records if r.levelno == logging.WARNING and "g1" in r.getMessage()]
-    assert len(lost) == 1 and "notice" in lost[0].getMessage(), [r.getMessage() for r in caplog.records]
+    logged_line(caplog.records, logging.WARNING, "g1", "notice")
 

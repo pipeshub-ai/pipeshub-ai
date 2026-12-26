@@ -833,6 +833,24 @@ class TestAHeldSiteFilterLastsOnlyInsideTheBound:
 
         assert checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"] >= began
 
+    async def test_a_run_that_could_not_remove_a_site_does_not_restart_the_bound(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
+    ) -> None:
+        """The filter is applied once all it leaves out is gone, not when its removal was tried."""
+        delta_pages(api, {"d1": page([], delta_link=delta_url("d1"))})
+        set_filters(synced, site_ids=sites("in", SITE_ID))
+        TestARemovalTheStoreLeftUndone.refuse_once(db, monkeypatch, OPS_ID)
+        await filter_applied_hours_ago(synced, 1.5)
+        applied = checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"]
+
+        with pytest.raises(SharePointSyncIncomplete):
+            await synced.run_sync()
+        assert checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"] == applied
+
+        await synced.run_sync()
+        assert OPS_ID not in db.record_groups
+        assert checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"] > applied
+
     async def test_the_admin_is_told_how_long_the_hold_lasts(self, synced: Any, db: Any, checkpoints: Any) -> None:  # noqa: ANN401
         set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
 

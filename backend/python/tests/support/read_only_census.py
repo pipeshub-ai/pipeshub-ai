@@ -141,3 +141,10 @@ def module_level_clients(prefixes: Iterable[str]) -> list[str]:
         if module is not None and name.startswith(prefixes)
         for attr, value in list(vars(module).items()) if isinstance(value, CLIENT_TYPES)
     ]
+
+
+def without_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Clients built after this go to the network the test put in place, not to a proxy the machine is set up with."""
+    for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)

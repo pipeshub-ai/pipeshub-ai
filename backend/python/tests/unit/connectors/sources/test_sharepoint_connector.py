@@ -1759,6 +1759,8 @@ class TestRunIncrementalSync:
         connector._stored_record_groups = AsyncMock(return_value={"drive-1": None})
         connector._stored_pages = AsyncMock(return_value=[])
         connector._forget_library = AsyncMock()
+        connector._withdraw_group_access = AsyncMock()
+        connector._withdraw_records_access = AsyncMock()
 
         # A site that could not be synced makes the run fail, after it notified the user.
         with patch(
@@ -1768,9 +1770,11 @@ class TestRunIncrementalSync:
             await connector.run_incremental_sync()
         connector.notify.assert_awaited_once()
         assert connector.full_sync_coverage().complete is False
-        # Never confirmed, so past the freshness bound: the library it did not read goes, and the site, whose own
-        # permissions were read, stays.
-        connector.data_entities_processor.on_record_group_deleted.assert_awaited_once_with("drive-1", connector.connector_id)
+        # Never confirmed, so past the freshness bound: the library it did not read stays stored without its access,
+        # and the site, whose own permissions were read, keeps its own.
+        connector.data_entities_processor.on_record_group_deleted.assert_not_awaited()
+        connector._withdraw_group_access.assert_awaited_once_with("drive-1")
+        connector._withdraw_records_access.assert_awaited_once_with("drive-1", set())
 
     @pytest.mark.asyncio
     async def test_incremental_sync_outer_error(self):

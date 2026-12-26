@@ -40,12 +40,18 @@ from tests.support.read_only_census import (
     ClientCensus,
     assert_every_client_refuses_writes,
     module_level_clients,
+    without_proxy_env,
 )
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
 GRAPH = "https://graph.microsoft.com/v1.0"
+
+
+@pytest.fixture(autouse=True)
+def no_machine_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    without_proxy_env(monkeypatch)
 
 
 class _Cred:

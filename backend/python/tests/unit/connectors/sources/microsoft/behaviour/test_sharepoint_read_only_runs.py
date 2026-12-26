@@ -8,6 +8,7 @@ confirmation stamped in the future.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 from datetime import datetime, timezone
@@ -17,12 +18,15 @@ import httpx
 import pytest
 from kiota_abstractions.method import Method
 from kiota_abstractions.request_information import RequestInformation
-from ms_graph_fakes import _StubAdapter
+from ms_graph_fakes import _StubAdapter, json_response
 from msgraph.generated.models.drive_item import DriveItem
+from sharepoint_behaviour_fakes import LIST_ID, SITE_URL
 from test_sharepoint_online_sync_behaviour import (  # noqa: F401  (fixtures)
     DRIVE_ID,
+    GROUPS_DELTA,
     OPS_DRIVE,
     OPS_ID,
+    OPS_REST,
     PAGES,
     RECORD_GROUPS,
     RECORDS,
@@ -30,16 +34,20 @@ from test_sharepoint_online_sync_behaviour import (  # noqa: F401  (fixtures)
     api,
     connector,
     delta_pages,
+    delta_path,
     delta_url,
     drive_path,
+    drive_payload,
     file_item,
     graph_error,
+    groups_delta_url,
     page,
     root_item,
     serve_eng_and_ops,
     serve_group,
     site_page,
     stored_nodes,
+    user_member,
 )
 
 import app.connectors.sources.microsoft.sharepoint_online.connector as sharepoint_connector
@@ -102,6 +110,11 @@ async def synced(connector, api, db) -> SharePointConnector:  # noqa: F811
     serve_eng_and_ops(api)
     await connector.run_sync()
     return connector
+
+
+def is_open(db, group_id: str) -> bool:
+    """Whether a stored site or library has a grant or inherits one."""
+    return bool(db.record_groups[group_id].inherit_permissions or db.record_group_permissions.get(group_id))
 
 
 def plant_in_run(sp: SharePointConnector, monkeypatch: pytest.MonkeyPatch, plant: str) -> None:
@@ -199,9 +212,13 @@ class TestTheRunLevelBound:
         with contextlib.suppress(SharePointSyncIncomplete):  # the run fails; what it keeps is the point
             await synced.run_sync()
 
-        nodes = stored_nodes(db)
-        assert (f"{RECORD_GROUPS}/{OPS_DRIVE}" in nodes) is kept
-        assert f"{RECORD_GROUPS}/{OPS_ID}" in nodes, "the site's own access was read"
+        assert {f"{RECORD_GROUPS}/{OPS_DRIVE}", f"{RECORDS}/o1"} <= stored_nodes(db), "kept, not deleted"
+        assert (is_open(db, OPS_DRIVE), db.inherit_edges["o1"]) == (kept, kept)
+        assert is_open(db, OPS_ID), "the site's own access was read"
+
+        serve_eng_and_ops(api)  # the libraries list again: their access comes back with them
+        await synced.run_sync()
+        assert is_open(db, OPS_DRIVE) and db.inherit_edges["o1"]
 
     @pytest.mark.parametrize(("hours", "kept"), [(1.5, True), (2.5, False)])
     async def test_a_failed_pages_listing_withdraws_the_pages_and_leaves_the_libraries_read(
@@ -276,9 +293,24 @@ class TestTheRunLevelBound:
         with contextlib.suppress(SharePointSyncIncomplete):
             await synced.run_sync()
 
-        nodes = stored_nodes(db)
-        assert f"{RECORD_GROUPS}/{DRIVE_ID}" not in nodes
-        assert {f"{RECORD_GROUPS}/{SITE_ID}", f"{RECORD_GROUPS}/{OPS_ID}", f"{RECORD_GROUPS}/{OPS_DRIVE}"} <= nodes
+        assert {f"{RECORD_GROUPS}/{DRIVE_ID}", f"{RECORDS}/i1", f"{RECORDS}/i2"} <= stored_nodes(db), "kept, not deleted"
+        assert is_open(db, DRIVE_ID), "the library's own access was read"
+        assert (db.inherit_edges["i1"], db.inherit_edges["i2"], db.inherit_edges["o1"]) == (False, False, True)
+
+    async def test_a_library_whose_listing_fails_partway_keeps_the_access_of_the_items_it_read(
+        self, synced, api, db  # noqa: F811
+    ) -> None:
+        delta_pages(api, {
+            None: page([root_item(), file_item("i1", "plan.pdf")], next_link=delta_url("p2")),
+            "p2": graph_error(503, "serviceNotAvailable"),
+        })
+        await confirmed_hours_ago(synced, 2.5)
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await synced.run_sync()
+
+        assert {f"{RECORDS}/i1", f"{RECORDS}/i2"} <= stored_nodes(db)
+        assert (db.inherit_edges["i1"], db.inherit_edges["i2"]) == (True, False)
 
     async def test_a_confirmation_stamped_in_the_future_is_past_the_bound(self, synced, api, db) -> None:  # noqa: F811
         """Stamped by a clock 3 h fast, or read after the clock was set back: it proves nothing."""
@@ -289,20 +321,32 @@ class TestTheRunLevelBound:
         with contextlib.suppress(SharePointSyncIncomplete):  # the run fails; what it keeps is the point
             await synced.run_sync()
 
-        assert f"{RECORD_GROUPS}/{OPS_ID}" not in stored_nodes(db)
-        assert f"{RECORDS}/i1" in stored_nodes(db)
+        assert {f"{RECORD_GROUPS}/{OPS_ID}", f"{RECORD_GROUPS}/{OPS_DRIVE}", f"{RECORDS}/o1"} <= stored_nodes(db)
+        assert (is_open(db, OPS_ID), is_open(db, OPS_DRIVE), db.inherit_edges["o1"]) == (False, False, False)
+        assert db.inherit_edges["i1"] is True
 
-    async def test_a_site_whose_withdrawal_did_not_remove_it_leaves_the_run_unconfirmed(
-        self, synced, api, checkpoints, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_a_site_whose_withdrawal_did_not_go_through_leaves_the_run_unconfirmed(
+        self, synced, api, checkpoints, monkeypatch: pytest.MonkeyPatch, status: int  # noqa: F811
     ) -> None:
-        """A chosen site answering 403 is withdrawn; when the store keeps it (the delete failed), its grants remain."""
+        """A chosen site answering 403 loses its access, one answering 404 is deleted; a store that refuses either
+        write leaves its grants."""
         synced.config_service.config["filters"] = {"sync": {"values": {
             "site_ids": {"operator": "in", "value": [SITE_ID, OPS_ID], "type": "multiselect"},
         }}}
-        api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(403, "accessDenied"))
+        api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(status, "accessDenied"))
         await confirmed_hours_ago(synced, 1.5)
         before = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"]
-        monkeypatch.setattr(synced.data_entities_processor, "on_record_group_deleted", AsyncMock(return_value=False))
+        db = synced.data_entities_processor
+        write = db.on_new_record_groups
+
+        async def refuse_ops(groups: list) -> None:
+            if any(group.external_group_id == OPS_ID for group, _ in groups):
+                raise RuntimeError("store refused")
+            await write(groups)
+
+        monkeypatch.setattr(db, "on_new_record_groups", refuse_ops)
+        monkeypatch.setattr(db, "on_record_group_deleted", AsyncMock(return_value=False))
 
         with pytest.raises(SharePointSyncIncomplete):
             await synced.run_sync()
@@ -326,14 +370,149 @@ class TestALibraryTheListingLeftOutThatCannotBeProbed:
 
         assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before
 
-    async def test_past_the_bound_it_is_withdrawn(self, synced, unprobed, db) -> None:
-        assert f"{RECORD_GROUPS}/{OPS_DRIVE}" in stored_nodes(db)
+    async def test_past_the_bound_it_loses_its_access_and_stays_stored(self, synced, unprobed, db) -> None:
+        assert is_open(db, OPS_DRIVE) and db.inherit_edges["o1"]
         await confirmed_hours_ago(synced, 2.5)
 
         with contextlib.suppress(SharePointSyncIncomplete):
             await synced.run_sync()
 
-        assert f"{RECORD_GROUPS}/{OPS_DRIVE}" not in stored_nodes(db)
+        assert {f"{RECORD_GROUPS}/{OPS_DRIVE}", f"{RECORDS}/o1"} <= stored_nodes(db)
+        assert (is_open(db, OPS_DRIVE), db.inherit_edges["o1"]) == (False, False)
+
+
+class TestALibraryTheListingLeftOutThatGraphStillHas:
+    async def test_it_is_read_like_a_listed_one(self, synced, api, db, checkpoints) -> None:  # noqa: F811
+        """Kept without being read, its stored access would count as confirmed: o1's readers changed meanwhile."""
+        api.on("GET", drive_path(OPS_ID), page([]))
+        ids = {"listId": LIST_ID, "siteUrl": SITE_URL}
+        api.on("GET", f"/v1.0/drives/{OPS_DRIVE}", {**drive_payload(OPS_DRIVE, "Ops Docs"), "sharePointIds": ids})
+        # The answer to a library read is what the items' access is written from: o1 now has its own, with no reader.
+        original = synced._drive_item_access
+
+        async def own_access(item: object, *args: object) -> object:
+            return (False, []) if item.id == "o1" else await original(item, *args)
+
+        synced._drive_item_access = own_access
+        await confirmed_hours_ago(synced, 1.5)
+        before = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"]
+
+        await synced.run_sync()
+
+        assert f"{RECORDS}/o1" in stored_nodes(db)
+        assert db.inherit_edges["o1"] is False
+        assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] > before, "read, so confirmed"
+
+
+class TestAFullListingCutShort:
+    async def test_the_next_run_lists_in_full_and_reads_what_the_listing_left_out(
+        self, synced, api, db, checkpoints, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        """The run stops after a page of a full listing. Going on from that page, the next run would not know that the
+        listing left i-old out (shared with fewer people now), and would confirm it unread."""
+        monkeypatch.setattr(synced, "_report_missing_graph_permission", AsyncMock(return_value=False))
+        api.on("GET", f"/v1.0/sites/{SITE_ID}/drives/{OPS_DRIVE}/root/delta", page([], delta_link=delta_url("o2", OPS_DRIVE)))
+        first = page([root_item(), file_item("i1", "plan.pdf")], next_link=delta_url("p2"))
+        last = page([file_item("i2", "budget.pdf")], delta_link=delta_url("d2"))
+        reads: list[str] = []
+
+        def stopped(_request: httpx.Request) -> httpx.Response:
+            reads.append("p2")
+            raise asyncio.CancelledError
+
+        def delta(request: httpx.Request) -> httpx.Response:
+            token = api.query(request).get("token")
+            return json_response(first) if token is None else stopped(request) if not reads else json_response(last)
+
+        api.on("GET", delta_path(), delta)
+        await synced._forget_library(SITE_ID, DRIVE_ID)  # this run lists the library in full
+        await confirmed_hours_ago(synced, 0.5)
+        with pytest.raises(asyncio.CancelledError):
+            await synced.run_sync()
+
+        probe = f"/v1.0/drives/{DRIVE_ID}/items/i-old"
+        probed = len(api.calls("GET", probe))
+        await synced.run_sync()
+
+        assert len(api.calls("GET", probe)) > probed, "the file the listing leaves out is read"
+
+
+class TestEntraGroupsPastTheBound:
+    """Two Entra groups under their object ids: ``GROUP`` still exists, ``GONE`` was deleted since the last run."""
+
+    GROUP, GONE = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+    ANA = ["ana@contoso.com"]
+
+    @pytest.fixture
+    async def grouped(self, connector, api, db) -> SharePointConnector:  # noqa: F811
+        serve_eng_and_ops(api)
+        for group_id in (self.GROUP, self.GONE):
+            serve_group(api, group_id, [user_member("u1", "ana@contoso.com")])
+        api.on("GET", "/v1.0/groups", page([{"id": i, "displayName": i} for i in (self.GROUP, self.GONE)]))
+        await connector.run_sync()
+        assert db.user_groups[self.GROUP] == db.user_groups[self.GONE] == self.ANA
+        api.on("GET", "/v1.0/groups", page([{"id": self.GROUP, "displayName": "Eng"}]))
+        api.on("GET", f"/v1.0/groups/{self.GONE}", graph_error(404, "Request_ResourceNotFound"))
+        return connector
+
+    @staticmethod
+    async def run(sp: SharePointConnector, hours: float) -> None:
+        await confirmed_hours_ago(sp, hours)
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await sp.run_sync()
+
+    @pytest.mark.parametrize(("hours", "members"), [(1.5, ANA), (2.5, [])])
+    async def test_groups_that_cannot_be_enumerated_keep_their_members_only_inside_the_bound(
+        self, grouped, api, db, hours: float, members: list[str]  # noqa: F811
+    ) -> None:
+        for path in (GROUPS_DELTA, "/v1.0/groups"):
+            api.on("GET", path, graph_error(503, "serviceNotAvailable"))
+        await self.run(grouped, hours)
+        assert (db.user_groups[self.GROUP], db.user_groups[self.GONE]) == (members, members)
+
+        # Listed again: every group is read, though no change of it is reported.
+        api.on("GET", GROUPS_DELTA, page([], delta_link=groups_delta_url("D2")))
+        api.on("GET", "/v1.0/groups", page([{"id": self.GROUP, "displayName": "Eng"}]))
+        await self.run(grouped, hours + 0.1)
+        assert db.user_groups[self.GROUP] == self.ANA
+
+    @pytest.mark.parametrize(("hours", "gone"), [(1.5, ANA), (2.5, [])])
+    async def test_past_the_bound_a_failed_change_read_withdraws_only_the_groups_no_longer_listed(
+        self, grouped, api, db, hours: float, gone: list[str]  # noqa: F811
+    ) -> None:
+        """The other groups are each read, so a change-feed outage does not take their members' access."""
+        api.on("GET", GROUPS_DELTA, graph_error(503, "serviceNotAvailable"))
+        await self.run(grouped, hours)
+        assert (db.user_groups[self.GROUP], db.user_groups[self.GONE]) == (self.ANA, gone)
+
+    async def test_with_no_saved_position_a_deleted_group_is_looked_up(self, grouped, db, checkpoints) -> None:
+        """No position was saved (its read failed on the run before), so no change read reports the deletion."""
+        for key in [k for k in checkpoints.sync_points if k.endswith("organization/org-1")]:
+            del checkpoints.sync_points[key]
+        await self.run(grouped, 1.5)
+        assert self.GONE not in db.user_groups and db.user_groups[self.GROUP] == self.ANA
+
+    @pytest.mark.parametrize(("hours", "kept"), [(1.5, True), (2.5, False)])
+    async def test_a_site_whose_groups_cannot_be_listed(self, grouped, api, db, hours: float, kept: bool) -> None:  # noqa: F811
+        ops, eng = f"{OPS_ID}-6", f"{SITE_ID}-5"
+        assert db.user_groups[ops] == db.user_groups[eng] == self.ANA
+        api.on("GET", f"{OPS_REST}/sitegroups", graph_error(503, "serviceNotAvailable"))
+        await self.run(grouped, hours)
+        assert (db.user_groups[ops], db.user_groups[eng]) == (self.ANA if kept else [], self.ANA)
+
+    @pytest.mark.parametrize(("hours", "kept"), [(1.5, True), (2.5, False)])
+    async def test_groups_not_read_while_the_disabled_accounts_are_unknown(
+        self, grouped, db, monkeypatch: pytest.MonkeyPatch, hours: float, kept: bool
+    ) -> None:
+        original = grouped._sync_users
+
+        async def untrusted() -> None:
+            await original()
+            grouped._disabled_set_unknown = True
+
+        monkeypatch.setattr(grouped, "_sync_users", untrusted)
+        await self.run(grouped, hours)
+        assert [db.user_groups[i] for i in (self.GROUP, f"{OPS_ID}-6")] == ([self.ANA] * 2 if kept else [[], []])
 
 
 class TestARecordTheListingLeftOutThatCannotBeProbed:
