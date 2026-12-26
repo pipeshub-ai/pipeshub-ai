@@ -863,8 +863,8 @@ class TestAttemptEach:
 
 
 class TestGrpcStatus:
-    """Qdrant's default transport is gRPC: a status is classed as the HTTP status it stands for, so one store's outage
-    is the same class whichever wire it came over."""
+    """Qdrant's default transport is gRPC: a status is classed as the HTTP status it stands for, so a store's outage is
+    classed as it would be over HTTP."""
 
     @pytest.mark.parametrize(
         ("code", "cls"),

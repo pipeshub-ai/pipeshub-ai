@@ -191,8 +191,8 @@ except Exception as e:
   A broker or store driver's own connection or timeout error (aiokafka, redis-py, asyncpg; none of them is a builtin
   `ConnectionError`) is `unavailable` or `timeout`, so `retry_later` accepts it. A refused Redis password or ACL stays `internal`, even when
   raised while reconnecting (redis-py derives some of those from its `ConnectionError`). A gRPC error (Qdrant's default
-  transport) is classed by its status, as the HTTP status it stands for: `UNAVAILABLE` and `CANCELLED` (the other side's;
-  our own cancellation is `asyncio.CancelledError`) are `unavailable`, `DEADLINE_EXCEEDED` is `timeout`. A refused key
+  transport) is classed by its status, as the HTTP status it stands for: `UNAVAILABLE` and `CANCELLED` (over grpc.aio, Qdrant's
+  transport, our own cancellation is `asyncio.CancelledError`, so a `CANCELLED` is the other side's) are `unavailable`, `DEADLINE_EXCEEDED` is `timeout`. A refused key
   or permission (`UNAUTHENTICATED`, `PERMISSION_DENIED`) stays `internal`, as a refused Redis password does.
   Domain codes (`ParseErrorCode`, `MCPFailureReason`) go in their own field (`code=`, `reason=`).
 - **Levels** (`level_for(error_class)`): `internal` and `misconfigured` → ERROR, `cancelled` → INFO, every other class → WARNING.

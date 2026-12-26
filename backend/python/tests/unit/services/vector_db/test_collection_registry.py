@@ -1472,7 +1472,7 @@ class TestAKeptEntryRebuildFailureAndRetry:
 
 class TestTheAdoptionProbeFailureLine:
     @pytest.mark.asyncio
-    async def test_one_text_free_line_a_minute_however_often_the_manifest_is_listed(self, caplog) -> None:
+    async def test_one_text_free_line_for_repeated_listings_of_an_empty_manifest(self, caplog) -> None:
         vdb = _make_vdb()
         vdb.get_collection_info.side_effect = ConnectionError("vector store at 10.0.0.9 refused SENTINEL-9")
         registry = _make_registry(vector_db_service=vdb, config_service=_make_config_service())  # an empty manifest
