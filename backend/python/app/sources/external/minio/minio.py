@@ -12,6 +12,7 @@ from botocore.exceptions import ClientError, SSLError
 
 from app.sources.client.minio.minio import MinIOClient
 from app.sources.client.s3.s3 import S3Response
+from app.utils.outbound_proxy import botocore_verify
 
 # S3's wording for these names the signing algorithm, not what the admin has to change.
 _ACTIONABLE_ERRORS = {
@@ -78,7 +79,7 @@ class MinIODataSource:
         """
         return {
             'endpoint_url': self._endpoint_url,
-            'verify': self._verify_ssl,
+            'verify': botocore_verify(self._verify_ssl),
             # The connection's address policy: every connection goes to an address the guard
             # checked, and every request and redirect hop is checked. Merged with the session's
             # default config (the retry budget).

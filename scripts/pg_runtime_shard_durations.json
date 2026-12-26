@@ -3823,12 +3823,12 @@
   "tests/integration/graph_db/postgres/test_source_account_writers.py::test_credentials_moved_to_another_account_remove_the_link_and_what_it_read": 4.14,
   "tests/integration/graph_db/postgres/test_source_account_writers.py::test_the_linked_account_lookup_answers_only_for_this_connectors_account_under_its_key": 1.21,
   "tests/integration/graph_db/postgres/test_source_account_writers.py::test_the_linked_account_id_is_read_from_the_source_account_the_sign_in_names": 1.06,
+  "tests/integration/graph_db/postgres/test_outside_account_read_order.py::test_the_account_seen_later_keeps_the_address_in_either_order[present_first]": 7.8,
+  "tests/integration/graph_db/postgres/test_outside_account_read_order.py::test_the_account_seen_later_keeps_the_address_in_either_order[past_first]": 2.13,
   "tests/integration/graph_db/postgres/test_conditional_writes.py::test_begin_licence_refuses_a_live_run_and_records_the_catch_up_on_its_row": 0.6,
   "tests/integration/graph_db/postgres/test_resume_catch_up_consumer.py::test_a_licence_consumed_by_another_process_is_not_begun_on_a_live_run[other_process]": 6.0,
   "tests/integration/graph_db/postgres/test_resume_catch_up_consumer.py::test_a_licence_consumed_by_another_process_is_not_begun_on_a_live_run[same_process]": 0.5,
   "tests/integration/graph_db/postgres/test_resume_catch_up_consumer.py::test_a_licence_is_begun_on_a_run_whose_heartbeat_is_a_whole_stale_window_old": 0.5,
-  "tests/integration/graph_db/postgres/test_resume_catch_up_consumer.py::test_a_licence_over_the_run_its_publisher_judged_dead_is_begun_and_over_no_other": 0.6,
-  "tests/integration/graph_db/postgres/test_outside_account_read_order.py::test_the_account_seen_later_keeps_the_address_in_either_order[present_first]": 7.8,
-  "tests/integration/graph_db/postgres/test_outside_account_read_order.py::test_the_account_seen_later_keeps_the_address_in_either_order[past_first]": 2.13
+  "tests/integration/graph_db/postgres/test_resume_catch_up_consumer.py::test_a_licence_over_the_run_its_publisher_judged_dead_is_begun_and_over_no_other": 0.6
  }
 }
