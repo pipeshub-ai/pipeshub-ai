@@ -151,11 +151,17 @@ class _StubWords:
 
     def __init__(self, data: dict[str, Any]) -> None:
         self._data = data
-        self._room = STUB_WORDS_MAX_BYTES - sum(_size(block[SEARCHABLE_WORDS_KEY]) for block in self._holders())
+        self._room = STUB_WORDS_MAX_BYTES - sum(_size(block[SEARCHABLE_WORDS_KEY]) for _, block in self._holders())
 
-    def _holders(self) -> list[dict[str, Any]]:
+    def _holders(self) -> list[tuple[int, dict[str, Any]]]:
         blocks = self._data.get("finalResults")
-        return [b for b in blocks or () if isinstance(b, dict) and SEARCHABLE_WORDS_KEY in b]
+        return [(i, b) for i, b in enumerate(blocks or ()) if isinstance(b, dict) and SEARCHABLE_WORDS_KEY in b]
+
+    def _take(self, at: int, block: dict[str, Any]) -> int:
+        """The block at ``at`` without its words, as a copy: a restored stub is the run's own. The bytes that freed."""
+        rest = {key: value for key, value in block.items() if key != SEARCHABLE_WORDS_KEY}
+        self._data["finalResults"][at] = rest
+        return _size(block) - _size(rest)
 
     def cut_down(self, field: str, entry: dict[str, Any]) -> dict[str, Any]:
         """``_cut_down``, with the entry's words when it is a block, they fit and the stub is still the smaller."""
@@ -173,14 +179,18 @@ class _StubWords:
             self._room -= size
         return worded
 
+    def hold(self) -> None:
+        """Takes the oldest words out until the rest fit: stubs of several deltas, each within the bound, come together
+        in what a resumed run or a child exports."""
+        for at, block in self._holders():
+            if self._room >= 0:
+                return
+            self._room += _size(block[SEARCHABLE_WORDS_KEY])
+            _ = self._take(at, block)
+
     def drop(self) -> int:
         """Takes every block's words out; the bytes that freed."""
-        freed = 0
-        for block in self._holders():
-            before = _size(block)
-            del block[SEARCHABLE_WORDS_KEY]
-            freed += before - _size(block)
-        return freed
+        return sum(self._take(at, block) for at, block in self._holders())
 
 
 class _LeftOut:
@@ -500,6 +510,7 @@ def _any_id(entry: dict[str, Any]) -> str | None:
 
 def bound_delta(data: dict[str, Any], *, log: HarnessLog, call_id: str | None = None) -> None:
     """``data`` held to ``DELTA_MAX_ITEMS`` and ``DELTA_MAX_BYTES`` in place, logged whenever it was over."""
+    _StubWords(data).hold()
     trimmed_items = _bound_items(data)
     if trimmed_items:
         log.warning(

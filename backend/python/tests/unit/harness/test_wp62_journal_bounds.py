@@ -560,13 +560,13 @@ def _restored(data: dict[str, Any]) -> dict[str, Any]:
 
 def test_a_subject_only_a_trimmed_blocks_text_names_is_found_as_it_was_before_the_restore() -> None:
     from app.harness.citations import TRIMMED_KEY, bound_delta
-    from app.harness.grounding import HIT_TEXT_MAX_CHARS, assess, hits_from_state
+    from app.harness.grounding import assess, hits_from_state
 
     said = "The Orion Migrations start in May. "
     blocks = [_block(f"b{i}", _MIB, recordName=f"Notes {i}") for i in range(5)]
-    blocks[4]["content"] = said + "filler " * _MIB
+    blocks[4]["content"] = said + "filler " * (_MIB // 7)
     # Past what a live hit is matched on: found in neither state.
-    blocks[3]["content"] = "filler " * HIT_TEXT_MAX_CHARS + "Zephyr rollout"
+    blocks[3]["content"] = "filler " * (_MIB // 7) + "Zephyr rollout"
     live = hits_from_state({"final_results": blocks})
     data: dict[str, Any] = {"finalResults": blocks}
     bound_delta(data, log=MagicMock())
@@ -605,3 +605,27 @@ def test_the_words_of_trimmed_blocks_are_bounded_and_go_before_any_source_does()
     assert after == len(canonical_json(crowded)) <= DELTA_MAX_BYTES
     assert len(crowded["finalResults"]) == 1100 and all(b.get(TRIMMED_KEY) for b in crowded["finalResults"])
     assert held(crowded) == []
+
+
+def test_the_words_of_several_deltas_are_held_to_one_bound_when_exported_together() -> None:
+    from app.harness.citations import STUB_WORDS_MAX_BYTES, STUBS_STATE_KEY
+    from app.harness.grounding import SEARCHABLE_WORDS_KEY
+
+    words = " ".join(f"w{j}" for j in range(1000))
+    stubs = [
+        {"metadata": {"recordId": f"b{i}", "connector": "DRIVE"}, "trimmed": True, SEARCHABLE_WORDS_KEY: f"n{i} {words}"}
+        for i in range(2 * STUB_WORDS_MAX_BYTES // len(words))
+    ]
+    context = _context([], {})
+    context.tool_state["final_results"] = [_block("live", 100)]
+    context.tool_state[STUBS_STATE_KEY] = {"finalResults": stubs}
+
+    exported = CitationJournal(context).cited(lambda whole: whole)
+
+    assert exported is not None
+    blocks: Any = exported["finalResults"]
+    assert len(blocks) == len(stubs) + 1 and blocks[0]["content"], "every source, and the live excerpt"
+    kept = [b[SEARCHABLE_WORDS_KEY] for b in blocks if SEARCHABLE_WORDS_KEY in b]
+    assert 0 < sum(len(canonical_json(w)) for w in kept) <= STUB_WORDS_MAX_BYTES
+    assert kept[-1] == stubs[-1][SEARCHABLE_WORDS_KEY], "the newest keep theirs"
+    assert all(SEARCHABLE_WORDS_KEY in s for s in stubs), "the run's own state keeps them all"
