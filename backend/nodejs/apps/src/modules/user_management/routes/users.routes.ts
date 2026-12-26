@@ -72,7 +72,6 @@ import {
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { emailCheck } from '../../../libs/utils/zod-formats';
 import { addChatPanelRoutes } from './chat-panel.routes';
-<<<<<<< HEAD
 import { acceptsIngestToken } from '../../../libs/middlewares/ingest-token';
 import { isCustomSourcesEnabled } from '../../custom_source/feature';
 import {
@@ -80,9 +79,7 @@ import {
   answerAddresses,
 } from '../services/push-addresses.service';
 import { confirmHold, listHolds } from '../services/push-holds.service';
-=======
 import { SCREEN_LANGUAGES } from '../constants/constants';
->>>>>>> 15d84adea7 (feat(users): save a person's screen language on their account)
 
 const UserIdUrlParams = z.object({
   id: z.string().regex(/^[a-fA-F0-9]{24}$/, 'Invalid UserId'),
