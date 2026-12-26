@@ -1,3 +1,5 @@
+import { figureReader } from './process-markdown-content';
+
 /**
  * Repairs incomplete / unterminated markdown content that arrives mid-stream
  * via SSE so that `ReactMarkdown + remark-gfm` always receives valid input.
@@ -274,10 +276,11 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
 
 /**
  * The words a citation link leaves in the sentence once the server makes it a badge: its label, unless that is
- * generic or repeats what was just written before it (and any badges after that). Mirrors `kept_citation_link_text`.
+ * generic (a figure of the sentence is not) or repeats what was just written before it (and any badges after that).
+ * Mirrors `kept_citation_link_text`.
  */
-function keptLabel(label: string, written: string): string {
-  if (isGenericCitationLabel(label)) return '';
+function keptLabel(label: string, written: string, isFigure: boolean): string {
+  if (!isFigure && isGenericCitationLabel(label)) return '';
   const kept = label.trim();
   const echo = new RegExp(`(?<!\\w)${escapeRegExp(kept)}(?:\\]\\([^)]*\\))?\\s*(?:\\[\\d+\\]\\([^)]*\\)\\s*)*$`, 'i');
   return echo.test(written.slice(-(kept.length + 2000))) ? '' : kept;
@@ -302,6 +305,7 @@ interface Marker {
  */
 export function settledAnswerText(text: string, settledLength: number): string {
   const links = scanLinks(text);
+  const isFigure = figureReader(text);
   const markers: Marker[] = [];
   let cutAt = text.length;
   for (const link of links) {
@@ -320,7 +324,10 @@ export function settledAnswerText(text: string, settledLength: number): string {
   let pos = 0;
   for (const marker of markers) {
     written += text.slice(pos, marker.link.start);
-    if (!marker.numbered) marker.kept = keptLabel(marker.link.label, written);
+    if (!marker.numbered) {
+      const { label, target } = marker.link;
+      marker.kept = keptLabel(label, written, isFigure(label, target ?? ''));
+    }
     const last = runs[runs.length - 1]?.at(-1);
     const gap = last ? text.slice(last.link.end, marker.link.start) : null;
     if (last && !marker.kept && gap !== null && /^[ \t]*(?:\n[ \t]*)?$/.test(gap)) runs[runs.length - 1].push(marker);

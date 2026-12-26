@@ -43,3 +43,18 @@ async def test_the_raised_message_carries_neither_the_driver_text_nor_an_externa
         await _provider(backend, exc).get_records_by_connector_external_ids("jira-1", [EXTERNAL_ID, "PROJ-2"])
     assert raised.value.__cause__ is exc
     assert DRIVER_TEXT not in str(raised.value) and EXTERNAL_ID not in str(raised.value)
+
+
+async def test_arango_seeks_each_id_on_its_own() -> None:
+    """``x IN @list`` keeps one of the values ArangoDB sorts as equal (an accented letter and its two-character form), so an id would be
+    answered as not stored; one seek an id answers what the single read does."""
+    p = _provider("arango", RuntimeError("unused"))
+    p.http_client.execute_aql = AsyncMock(return_value=[])
+    ids = ["caf\u00e9.py", "cafe\u0301.py"]
+    with bind(OrgContext("org-1", None, "job", "job:test", "t")):
+        assert await p.get_records_by_connector_external_ids("jira-1", ids) == {}
+    call = p.http_client.execute_aql.await_args
+    query = " ".join(call.args[0].split())
+    assert "FOR external_id IN @external_ids FOR doc IN records FILTER doc.externalRecordId == external_id" in query
+    assert "doc.connectorId == @connector_id" in query
+    assert call.kwargs["bind_vars"]["external_ids"] == ids

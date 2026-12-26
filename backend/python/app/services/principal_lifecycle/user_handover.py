@@ -71,14 +71,15 @@ async def record_handover(
     def add(current: Any) -> dict[str, Any]:  # noqa: ANN401
         # Merged into the record as stored, so a hand-over recorded meanwhile keeps its items.
         kept = current.get("items", []) if isinstance(current, dict) and current.get("heirKey") == heir_key else []
-        # A redelivery finds the heir as the owner the first run made them: what that run read of their role stands.
+        # A redelivery finds the heir as the owner the first run made them: what that run read of their role stands. Any
+        # other role is the heir's own, and may have changed since an item that was given back was recorded.
         first = {(i.get("c"), i.get("id")): i.get("heirRole") for i in kept}
         return {
             "heirUserId": heir_user_id,
             "heirKey": heir_key,
             **({_THEIRS: current[_THEIRS]} if isinstance(current, dict) and _THEIRS in current else {}),
             "items": [i for i in kept if (i.get("c"), i.get("id")) not in new_ids]
-            + [{**i, "heirRole": first.get((i["c"], i["id"]), i.get("heirRole"))} for i in items],
+            + [{**i, "heirRole": first.get((i["c"], i["id"]), "OWNER") if i.get("heirRole") == "OWNER" else i.get("heirRole")} for i in items],
         }
 
     try:
@@ -158,8 +159,8 @@ async def give_back_handover(
     user_id: str,
     user_key: str,
 ) -> int:
-    """A restored user gets back each recorded item the heir still holds unchanged; the record then goes. Returns how
-    many came back."""
+    """A restored user gets back each recorded item the heir still holds unchanged; the items then leave the record.
+    Returns how many came back."""
     record = await config_service.get_config(handover_key(org_id, user_id), use_cache=False)
     if not isinstance(record, dict) or not record.get("heirKey"):
         return 0
@@ -199,16 +200,14 @@ async def give_back_handover(
         update["updatedAtTimestamp"] = now if now > held else held + 1
         await graph.update_node(key, collection, update)
         given += 1
-    if theirs is None:
-        await forget_handover(config_service, org_id, user_id)
-    else:
-        def rest(current: Any) -> Any:  # noqa: ANN401
-            # A record that went meanwhile (the user was erased) stays gone.
-            if not isinstance(current, dict) or _THEIRS not in current:
-                return NO_CHANGE
-            # What another removal recorded meanwhile is for the next restore.
-            left = [i for i in current.get("items") or [] if i not in (record.get("items") or [])]
-            return {**current, "items": left} if left else {_THEIRS: current[_THEIRS]}
 
-        await config_service.update_config(handover_key(org_id, user_id), rest, keep_in_cache=False)
+    def rest(current: Any) -> Any:  # noqa: ANN401
+        # A record that went meanwhile (the user was erased) stays gone.
+        if not isinstance(current, dict):
+            return NO_CHANGE
+        # What another removal recorded meanwhile is for the next restore.
+        left = [i for i in current.get("items") or [] if i not in (record.get("items") or [])]
+        return {**current, "items": left} if left else {k: v for k, v in current.items() if k == _THEIRS}
+
+    await config_service.update_config(handover_key(org_id, user_id), rest, keep_in_cache=False)
     return given

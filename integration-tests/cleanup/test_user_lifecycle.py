@@ -80,7 +80,7 @@ def _create_agent(user: SecondUser, *, service: bool) -> str:
     if service:
         body["isServiceAccount"] = True
     resp = _as(user, "POST", "/api/v1/agents/create", json=body)
-    assert resp.status_code == 200, f"creating an agent as {user.email}: {resp.status_code} {resp.text[:300]}"
+    assert resp.status_code == 201, f"creating an agent as {user.email}: {resp.status_code} {resp.text[:300]}"
     agent = resp.json().get("agent") or {}
     key = str(agent.get("_key") or agent.get("agentKey") or "")
     assert key, f"the agent create answered no key: {resp.text[:300]}"
