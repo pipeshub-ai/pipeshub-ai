@@ -568,7 +568,8 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   (`OUTAGE_ERROR_AFTER_MS`, about as long as a Python consume loop takes to escalate), with `down_ms`. A success ends the
   outage; the next one alerts again (`libs/utils/outage-level.ts`). The Redis client's `ready` event ends its outage at once;
   when no `ready` came, 30 seconds without a failure also ends it. The checks and loops see each success, so a check run only
-  every 30 seconds or more still adds its failures up to one outage.
+  every 30 seconds or more still adds its failures up to one outage. The crawling worker and the connector schedule sweep write
+  only the first WARNING and the one ERROR of a lost connection to their job store; any other error of theirs is ERROR each time.
 - **The janitor** (`libs/services/janitor/runner.ts`) tries a failed task again on a later tick. `Janitor tick failed`,
   `Janitor batch failed; it resumes from its cursor` and `Janitor task skipped: the data retention settings could not be read`
   are at `levelFor(error_class)`, with `task`, `error_class`, `error` and, for the settings store, `reason` (`timeout` or
@@ -905,7 +906,7 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `image_generation.failed` | `log_failure` policy | `provider`, `model`, `mode` (`generate`, `edit`) |
 | `skill_index.embed_failed` | `log_failure` policy | `step` (`skill`, `bulk`, `query`), `count`, `total`; keyword search is used |
 | `entity_index.upsert_failed` | `log_failure` policy | `batch_start`, `count` |
-| `search.failed` | `log_failure` policy | the search's catch-all (a refused query embedding lands here) |
+| `search.failed` | `log_failure` policy | the search's catch-all (a query embedding that was refused or could not be served lands here) |
 | `parse.drain_answered` | WARNING for a parse cut at the deadline, INFO for one refused because the service was already stopping | the parsing service answered `/api/v1/parse` with the marked 503 (`X-Parsing-Draining: 1`, code `PARSE_DRAINING`) because it is stopping; `outcome` (`drained`, `refused_while_stopping`), `answer_seconds` (`PARSING_DRAIN_ANSWER_SECONDS`, on a cut parse). The indexing service sends the file again once and spends no attempt for it |
 | `parse.failed` | `log_failure` policy | `provider`, `parse_ms`; the parsing service's catch-all. An error VLM OCR already logged (no page read) keeps this line at its level, without a second stack |
 | `parse.refused_memory` | WARNING for `full` (at most one per 30 s), ERROR for `never_fits` (at most one per 10 min; throttled apart from the warning, so a warning never hides the terminal error) | `reason` (`full`, `never_fits`, `host_short` when only the host's memory shortfall keeps a quiet pod from holding it, or `make_way` for a request that gives way to one that has waited longer), `footprint_bytes` or `limit_bytes`, `min_limit_bytes`; the parsing service's memory guard refused a parse (429 or terminal 422). No file name, content or org id |

@@ -32,7 +32,7 @@ import type {
 } from '../../../modules/enterprise_search/types/conversation.interfaces';
 import type { Tx } from '../uow';
 import { withTiebreak } from '../sort';
-import { MESSAGE_LABEL_FIELDS } from './message-label-fields';
+import { MESSAGE_LABEL_FIELDS, STEP_KEYS } from './message-label-fields';
 import * as answerShares from './answer-shares/mongo';
 import * as rows from './row-writer/mongo';
 import * as durableRows from './durable-rows/mongo';
@@ -103,6 +103,7 @@ import type {
   PartVersionDto,
   SessionStateDto,
   MessageLabelRow,
+  RunStepsRow,
   MessageRow,
   NewCitation,
   NewMessage,
@@ -584,6 +585,16 @@ const named = async (
 
 /** The fields a label is read with: every name a row may store is one of them. */
 const LABEL_READ_FIELDS = MESSAGE_LABEL_FIELDS.join(' ');
+
+/** What `listStepsOfRuns` reads: of a step, what `STEP_KEYS` names; below its sub-steps, all of it. */
+const STEP_READ_FIELDS = [
+  'runId',
+  'removedAt',
+  'sourcesRead',
+  ...STEP_KEYS.map((key) => `parts.${key}`),
+  ...STEP_KEYS.map((key) => `parts.parts.${key}`),
+  'parts.parts.parts',
+].join(' ');
 
 /** Rows read with `LABEL_READ_FIELDS`, as `withTheirOwners` names them. */
 const labelRows = async (
@@ -3037,6 +3048,43 @@ export class MongoConversationRepository implements ConversationRepository {
       .lean()
       .exec();
     return labelRows(rows, orgId);
+  }
+
+  async listStepsOfRuns(
+    orgId: string,
+    sessionId: string,
+    runIds: string[],
+  ): Promise<RunStepsRow[]> {
+    if (
+      runIds.length === 0 ||
+      !mongoose.isValidObjectId(orgId) ||
+      !mongoose.isValidObjectId(sessionId)
+    )
+      return [];
+    const rows = await ChatSessionMessage.find(
+      asQueryFilter<IChatSessionMessageDocument>({
+        orgId: oid(orgId),
+        sessionId: oid(sessionId),
+        messageType: { $in: ['bot_response', 'error'] },
+        runId: { $in: runIds },
+      }),
+    )
+      .select(STEP_READ_FIELDS)
+      .lean<
+        Array<{
+          runId: string;
+          removedAt?: Date | null;
+          parts?: unknown[];
+          sourcesRead?: unknown;
+        }>
+      >()
+      .exec();
+    return rows.map(({ runId, removedAt, parts, sourcesRead }) => ({
+      runId,
+      removed: removedAt != null,
+      ...(parts != null && { parts }),
+      ...(sourcesRead != null && { sourcesRead }),
+    }));
   }
 
   async findOpeningMessage(

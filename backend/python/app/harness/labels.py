@@ -55,6 +55,8 @@ from harness_core.kernel.fold import FoldIncompatible, fold_run
 from harness_core.memories import MEMORY_LABEL_PREFIX
 from harness_core.memories.packet import PACKET_SLOT, gave_passages
 from harness_core.provenance.ledger import ProvenanceFact, ProvenanceLedger
+from harness_core.provenance.rules import is_failed_connector_call
+from harness_core.provenance.stamp import PROVENANCE_EVENT
 from harness_core.provenance.types import (
     NO_ATTRIBUTES,
     NO_CONTENT,
@@ -1044,12 +1046,13 @@ class SessionSourceLedger:
     def unnamed_reads(self, run_id: str) -> bool:
         """``MissesReads``: whether a run of this session asked for a child, whose reads are in its own stream, or the
         run began with, or loaded, what such a session wrote, or a worker that could not mark what no id names took part
-        in it (``MARKS_UNNAMED``). For the sources of a file alone: the flow rule goes by ``label_for``, which counts a
-        child as Node does."""
+        in it (``MARKS_UNNAMED``), or a connector's call failed. For the
+        sources of a file alone: the flow rule goes by ``label_for``, which counts a child as Node does."""
         del run_id
         events = [event for run in self.provenance.runs for event in self.provenance.events_of(run)]
         return self._inherited_unnamed or _unmarked_attempts(events) or any(
             event.type == "child.spawned"
+            or (event.type == PROVENANCE_EVENT and is_failed_connector_call(event.data))
             or (event.type in (CITATIONS_EVENT, MEMORY_RECALLED_EVENT) and brought_unnamed_reads(event.data))
             for event in events
         )

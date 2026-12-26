@@ -11356,7 +11356,9 @@ class IGraphDBProvider(ABC):
         ``pushdown`` (``record_query.pushdown.Pushdown``), where a condition
         only classification satisfies also passes a record not classified
         yet (``record_query_rows.classification_pending``). The scan stops at
-        ``scan_cap`` candidates and ``capped`` says it did. One query per call:
+        ``scan_cap`` candidates and ``capped`` says more were left: a scope of
+        exactly ``scan_cap`` is not capped, so a caller that rescans a capped
+        scan with a bigger cap never reads a whole scope twice. One query per call:
         the keys come back ordered as entity candidates are (newest first,
         then id), each with the timestamp it is ordered by.
 

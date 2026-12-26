@@ -481,7 +481,8 @@ timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
   counts. Search keeps its own searchable gate.
 - Every pushed-down condition is evaluated inside the query.
 - One query per call, run once per record query: at most `scan_cap` rows
-  are read (`capped` says the cap was hit) and returned as keys only,
+  are kept (the query reads one more, so `capped` says candidates were left
+  past the cap, never only that the scope fills it) and returned as keys only,
   `CandidateKey(id, sort_ts)`, in the entity candidate order (newest first by
   `sort_ts`, then id). The scan is never re-run per window, so its cost is
   linear in the cap. The engine reads a capped scan again, with the cap

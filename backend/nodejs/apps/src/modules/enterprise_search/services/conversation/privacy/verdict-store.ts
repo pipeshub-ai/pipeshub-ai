@@ -12,8 +12,11 @@ import type { ICacheService } from '../../../../../libs/services/cache/cacheServ
  * `unchecked` one is kept for a few seconds, so a failing check is not asked again on every read.
  */
 
-/** Bumped whenever the reader rule or one of its leaf checks changes, so no verdict an older rule made is served. */
-export const READER_REV = 11;
+/**
+ * Bumped whenever the reader rule or one of its leaf checks changes, so no verdict an older rule made is served. 12
+ * judges by an answer's own steps and list beside its label, and by whose a row of a failed run is.
+ */
+export const READER_REV = 12;
 
 export type StoredVerdictKind =
   'visible' | 'consented' | 'hidden' | 'unchecked';

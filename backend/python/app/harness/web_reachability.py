@@ -34,12 +34,14 @@ if TYPE_CHECKING:
 
     from pydantic import JsonValue
 
+    from harness_core.journal.types import NewEvent
     from harness_core.kernel.hooks.middleware.context import (
         ToolCallContext,
         ToolResultContext,
     )
     from harness_core.kernel.hooks.middleware.pipeline import Next
     from harness_core.kernel.hooks.registry import HookRegistry
+    from harness_core.sandbox.types import EgressDestination
 
 # The page fetch under the names a run's port and the Tool Gateway call it by (``tool_sources.WEB_TOOLS``).
 PAGE_FETCH_NAMES: Final = frozenset({"dynamic__fetch_url", "fetch_url"})
@@ -155,4 +157,27 @@ def mark_org_only_reads(hooks: HookRegistry, review: PageReview, state: dict[str
     hooks.on(HookEvent.PRE_TOOL_USE).use(_RUN_CODE, code)
 
 
-__all__ = ["ORG_ONLY_PAGE", "PAGE_FETCH_NAMES", "PageReview", "mark_org_only_reads", "page_url"]
+@dataclass
+class SitesOnRecord:
+    """An engine run's allowed websites (``RunSites``) as each turn binds them. What its shell reads there is in no
+    result the run records, so while the org declares any address only it reaches, or its list can't be read, the run
+    says that not all it reads is named (``call_said``), before the turn that can reach a site starts. What approvals go
+    by is unchanged."""
+
+    sites: Callable[[], Awaitable[tuple[EgressDestination, ...]]]
+    review: PageReview
+    append: Callable[[Sequence[NewEvent]], Awaitable[None]]
+    _said: bool = field(default=False, init=False)
+
+    async def __call__(self) -> tuple[EgressDestination, ...]:
+        from app.harness.citations import citations_event
+        from app.harness.labels import call_said
+
+        bound = await self.sites()
+        if bound and not self._said and (await self.review.reach()).declares:
+            await self.append([citations_event({"skillLabels": [call_said("websites", named=False)]}, log=self.review.log)])
+            self._said = True
+        return bound
+
+
+__all__ = ["ORG_ONLY_PAGE", "PAGE_FETCH_NAMES", "PageReview", "SitesOnRecord", "mark_org_only_reads", "page_url"]

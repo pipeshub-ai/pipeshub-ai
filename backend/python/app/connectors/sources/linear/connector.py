@@ -50,6 +50,7 @@ from app.connectors.core.base.connector.failure_notices import (
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
+    ReindexSuperseded,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
@@ -6055,6 +6056,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                         updated_records.append((updated_record, permissions))
                     else:
                         non_updated_records.append(record)
+                except ReindexSuperseded:
+                    raise
                 except Exception as e:
                     if self._stops_the_sync(e):
                         stopped = e  # the records checked so far are still stored
@@ -6170,6 +6173,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 self.logger.warning(f"Unsupported record type for reindex: {record.record_type}")
                 return None
 
+        except ReindexSuperseded:
+            raise
         except Exception as e:
             if self._stops_the_sync(e):
                 raise
@@ -6245,6 +6250,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
             return (ticket_record, permissions)
 
+        except ReindexSuperseded:
+            raise
         except Exception as e:
             if self._stops_the_sync(e):
                 raise
