@@ -1,8 +1,11 @@
 """Tests for app.config.providers.redis.redis_store — RedisDistributedKeyValueStore."""
 
 import asyncio
+import contextlib
 import json
+import logging
 import threading
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch, PropertyMock
 
 import pytest
@@ -421,6 +424,125 @@ class TestClose:
         mock.close = AsyncMock(side_effect=Exception("close error"))
         # Should not raise
         await store.close()
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _loop_in_another_thread() -> Iterator[tuple[asyncio.AbstractEventLoop, threading.Thread]]:
+        loop = asyncio.new_event_loop()
+        thread = threading.Thread(target=loop.run_forever, daemon=True)
+        thread.start()
+        running = threading.Event()
+        loop.call_soon_threadsafe(running.set)
+        assert running.wait(5)
+        try:
+            yield loop, thread
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(5)
+            loop.close()
+
+    @pytest.mark.asyncio
+    async def test_a_client_of_another_running_loop_is_closed_on_that_loop(self) -> None:
+        store = _make_store()
+        closed_on = []
+
+        async def close() -> None:
+            closed_on.append(asyncio.get_running_loop())
+
+        with self._loop_in_another_thread() as (loop, thread):
+            store._clients[thread.ident] = (MagicMock(close=close), loop)
+            await store.close()
+            assert closed_on == [loop]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("in_cleanup", [False, True])
+    async def test_a_close_the_other_loop_cancels_does_not_end_the_callers_close(self, in_cleanup: bool) -> None:
+        store = _make_store()
+
+        async def close() -> None:
+            asyncio.current_task().cancel()
+            await asyncio.sleep(0)
+
+        with self._loop_in_another_thread() as (loop, thread):
+            store._clients[thread.ident] = (MagicMock(close=close), loop)
+            own = _mock_client(store)
+
+            async def caller() -> None:
+                try:
+                    if in_cleanup:  # already cancelled once when it closes the store
+                        asyncio.current_task().cancel()
+                        await asyncio.sleep(0)
+                finally:
+                    await store.close()
+
+            await asyncio.gather(asyncio.create_task(caller()), return_exceptions=True)
+        own.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_cancellation_pending_when_the_close_starts_is_not_swallowed(self) -> None:
+        store = _make_store()
+
+        async def close() -> None:
+            await asyncio.sleep(0)
+
+        async def caller() -> None:
+            asyncio.current_task().cancel()
+            await store.close()
+
+        with self._loop_in_another_thread() as (loop, thread):
+            store._clients[thread.ident] = (MagicMock(close=close), loop)
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.create_task(caller())
+            await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(asyncio.sleep(0.01), loop))  # let it end there
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_caller_stays_cancelled(self) -> None:
+        store = _make_store()
+        started, ended = threading.Event(), threading.Event()
+
+        async def close() -> None:
+            started.set()
+            try:
+                await asyncio.sleep(60)
+            finally:
+                ended.set()
+
+        with self._loop_in_another_thread() as (loop, thread):
+            store._clients[thread.ident] = (MagicMock(close=close), loop)
+            closing = asyncio.create_task(store.close())
+            assert await asyncio.to_thread(started.wait, 5)
+            closing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await closing
+            assert await asyncio.to_thread(ended.wait, 5), "the close on the other loop is cancelled too"
+
+    @pytest.mark.asyncio
+    async def test_a_client_whose_loop_has_stopped_is_dropped_without_a_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        store = _make_store()
+        loop = asyncio.new_event_loop()
+        loop.close()
+        client = MagicMock(close=AsyncMock(side_effect=RuntimeError("Event loop is closed")))
+        store._clients[1] = (client, loop)
+        with caplog.at_level(logging.WARNING):
+            await store.close()
+        client.close.assert_not_called()
+        assert store._clients == {} and not caplog.records
+
+    @pytest.mark.asyncio
+    async def test_a_busy_loop_does_not_hold_up_the_close_and_the_other_clients_are_still_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.config.providers.redis.redis_store._CLOSE_ELSEWHERE_TIMEOUT_S", 0.05)
+        store = _make_store()
+        release = threading.Event()
+        with self._loop_in_another_thread() as (loop, thread):
+            loop.call_soon_threadsafe(release.wait, 10)
+            store._clients[thread.ident] = (MagicMock(close=AsyncMock()), loop)
+            own = _mock_client(store)
+            try:
+                await asyncio.wait_for(store.close(), 5)
+                assert not release.is_set()
+            finally:
+                release.set()
+        own.close.assert_awaited_once()
 
 
 class TestClientProperty:
