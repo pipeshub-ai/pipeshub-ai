@@ -18,7 +18,11 @@ from app.api.middlewares.auth import connection_limit
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
 from app.core.org_context import org_of
-from app.modules.agents.knowledge_scope import _narrowed_to, _without_titles
+from app.modules.agents.knowledge_scope import (
+    _narrowed_to,
+    _without_titles,
+    source_reach,
+)
 from app.modules.agents.service.errors import InvalidRequestError
 from app.utils.user_lookup import read_or_503
 
@@ -134,7 +138,9 @@ async def knowledge_to_save(
         if ids and ids <= lying.get(source, set()) and not ids & (sent.get(source) or frozenset())
     }
     if restores_version:
-        changed = [s for s in kept if s not in sent or sent[s] != had[s]]
+        # The record groups and the records apart: the same id in the other list reaches something else.
+        now, before = source_reach(incoming.values()), source_reach(stored.values())
+        changed = [s for s in kept if s not in now or now[s] != before[s]]
         added = [s for s, reach in sent.items() if s not in kept and not covered(s, reach)]
         if changed or added:
             raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CANNOT_RESTORE_VERSION_MESSAGE)

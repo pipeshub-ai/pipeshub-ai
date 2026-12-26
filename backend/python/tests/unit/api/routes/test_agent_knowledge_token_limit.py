@@ -331,6 +331,16 @@ def test_a_limited_token_restores_only_a_version_that_changes_nothing_outside_it
     assert _stored(graph) == SAVED
 
 
+@pytest.mark.parametrize("source", [OUT_FOLDERS, PART])
+def test_a_limited_token_restores_no_version_that_reads_an_id_outside_its_limit_as_another_kind(graph: InMemoryGraph, source: str) -> None:
+    _call(_client(graph, None), "GET", f"{AGENT}/versions")  # version 1 names the folders as records
+    ids = SAVED[source]["records"]
+    _save(graph, source, {"recordGroups": ids})
+    assert _refused(graph, "POST", f"{AGENT}/versions/1/rollback", {}) == (403, {"detail": CANNOT_RESTORE_VERSION_MESSAGE})
+    _save(graph, source, {"records": ids[::-1]})  # the same reach, written in another order
+    _call(_client(graph), "POST", f"{AGENT}/versions/1/rollback")
+
+
 def test_an_import_binds_a_source_outside_the_limit_as_one_that_does_not_exist(graph: InMemoryGraph) -> None:
     exported = _call(_client(graph, None), "GET", f"{AGENT}/export?version=draft")["agent"]
     source = {"type": "SLACK", "scope": "whole", "limitedItems": 0}
