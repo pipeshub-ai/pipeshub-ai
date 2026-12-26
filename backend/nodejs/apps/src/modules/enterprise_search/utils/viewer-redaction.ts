@@ -32,6 +32,7 @@
  * views' `viewOthersRow`, given the row as this view leaves it (by default nothing
  * more); any steps it gives back are cut again.
  */
+import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { withheldCitation } from '../../agent-harness/projection/citation-access';
 import { sharedNotFound } from '../../agent-harness/projection/audiences';
@@ -62,6 +63,7 @@ import {
 } from '../../../libs/context/request-context';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
+import { writerOf } from '../../../libs/repositories/conversation/chat-files';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
   cardStubsOf,
@@ -364,6 +366,7 @@ const askAccess = async (
     knowledgeLimit?: KnowledgeLimitClaim;
     include?: ['provenance'];
     connectionLimit?: ConnectionLimit;
+    includePlaceholders?: true;
   },
   deadline: number,
 ): Promise<AccessAnswer> => {
@@ -467,6 +470,9 @@ const askAccess = async (
  * the query service answers by the read's deadline less a margin, without
  * provenance if that is all the time allows. A failed or slow pass leaves
  * provenance out. A record settled as unreadable is not asked.
+ *
+ * With `placeholders`, a placeholder folder the viewer may browse counts as readable (what a
+ * source picker offers); `known` must then not be shared with a check made without it.
  */
 export const readableRecordIds = async (
   appConfig: AppConfig,
@@ -476,6 +482,7 @@ export const readableRecordIds = async (
   known: Readable = newReadable(),
   timeoutMs = 15000,
   opts: { provenance?: boolean } = {},
+  placeholders = false,
 ): Promise<Readable> => {
   // Checks of one read run side by side (a page's own and the rows before it): an id one of them is asking already
   // is not asked again; the other waits for its answer, but no longer than its own deadline.
@@ -509,6 +516,7 @@ export const readableRecordIds = async (
     known,
     timeoutMs,
     opts,
+    placeholders,
   );
   for (const k of mine) pending.set(k, asking);
   try {
@@ -554,6 +562,7 @@ const askReadable = async (
   known: Readable,
   timeoutMs: number,
   opts: { provenance?: boolean },
+  placeholders: boolean,
 ): Promise<Readable> => {
   const unsettled = known.unsettled ?? new Set<string>();
   known.unsettled = unsettled;
@@ -622,6 +631,7 @@ const askReadable = async (
       knowledgeLimit?: KnowledgeLimitClaim;
       include?: ['provenance'];
       connectionLimit?: ConnectionLimit;
+      includePlaceholders?: true;
     }> = [];
     const count = Math.max(
       Math.ceil(askIds.length / ACCESS_CHECK_BATCH),
@@ -638,6 +648,7 @@ const askReadable = async (
           (n + 1) * ACCESS_CHECK_URL_BATCH,
         ),
         ...(knowledgeLimit !== undefined && { knowledgeLimit }),
+        ...(placeholders && { includePlaceholders: true }),
         ...(opts.provenance === true && {
           include: ['provenance'] as ['provenance'],
           ...(viewer.connectionLimit && {
@@ -769,6 +780,12 @@ interface RefEntry {
 interface PartEntry {
   type?: string;
   isFinal?: boolean;
+  content?: unknown;
+  /** Which message added to the run this part shows (`IMessagePart.messageSeq`). */
+  messageSeq?: number;
+  /** An answer a failed run gave before a message it then took (`IMessagePart.keptAnswer`). */
+  keptAnswer?: boolean;
+  answerHidden?: HiddenMarker;
   notFound?: unknown;
   runId?: string;
   parentRunId?: string;
@@ -805,11 +822,12 @@ export interface ViewerMessage {
   referenceData?: Array<RefEntry | null>;
   appliedFilters?: object;
 }
-/** Whose turn a message is: its sender's, or the conversation's owner's when it names none. */
+/** Whose turn a message is: whoever it names (`writerOf`), or the conversation's owner's when it names none. */
 export const messageActor = (message: unknown, owner: string): string => {
   // An ObjectId as Mongo stores it, or its hex string.
-  const sender = (message as ViewerMessage | null)?.senderId;
-  return sender === undefined || sender === null ? owner : sender.toString();
+  return message === null || typeof message !== 'object'
+    ? owner
+    : (writerOf(message) ?? owner);
 };
 export interface ViewerSearch {
   userId?: unknown;
@@ -828,6 +846,9 @@ const FILTER_LISTS = ['apps', 'kb', 'recordGroups', 'records', 'recordsExact'];
 
 const refMeta = (e: RefEntry): string | undefined =>
   e.metadata instanceof Map ? e.metadata.get('recordId') : e.metadata?.recordId;
+/** The PipesHub record a reference names; '' when it names none. */
+const refRecordId = (e: RefEntry | null): string =>
+  e?.recordId ?? (e && refMeta(e)) ?? '';
 const refId = (e: RefEntry): string | undefined =>
   e.recordId ?? refMeta(e) ?? e.id;
 /**
@@ -847,7 +868,7 @@ const refVisible = (
     if (id !== undefined && id !== '') return ok(id);
     return (e.name ?? '') === '' && (e.webUrl ?? '') === '';
   }
-  const recordId = e.recordId ?? refMeta(e) ?? '';
+  const recordId = refRecordId(e);
   if (recordId !== '') return ok(recordId);
   return (e.webUrl ?? '') !== '' && okUrl(e.webUrl);
 };
@@ -861,6 +882,44 @@ const filterLists = (f: object | undefined): Array<[string, RefEntry[]]> =>
       ? [[k, (f as Record<string, RefEntry[]>)[k]] as [string, RefEntry[]]]
       : [],
   );
+/** The ids of the sources a message was asked with, whatever kind each is. */
+export const sourceIdsOf = (filters: object | undefined): string[] =>
+  filterLists(filters).flatMap(([, l]) => l.flatMap(refIds));
+/**
+ * Another person's `appliedFilters` as someone who did not send the message may see them, on the page and in a copy
+ * of their own: without the people, and each source `ok` does not name as readable without its name and id. One a view
+ * already replaced keeps what it says and is worded like the rest: a copy is shown as its owner's own, chips by name.
+ */
+export const othersFiltersFor = <F extends object>(
+  filters: F,
+  actor: string,
+  viewerId: string,
+  ok: (id?: string) => boolean,
+): F => ({
+  ...appliedFiltersFor(filters, actor, viewerId),
+  ...Object.fromEntries(
+    filterLists(filters).map(([k, l]) => [
+      k,
+      l.map((e) =>
+        !refVisible(e, ok)
+          ? restrictedRef()
+          : isMarker(e)
+            ? { ...restrictedRef(), ...e }
+            : e,
+      ),
+    ]),
+  ),
+});
+/** What another person's question refers to, for someone who did not send it: each reference `ok` does not name goes without its name, id and link. */
+export const othersReferencesFor = (
+  references: ReadonlyArray<object | null>,
+  ok: (id?: string) => boolean,
+): Array<object | null> =>
+  references.map((e) => (refVisible(e, ok, () => false) ? e : restrictedRef()));
+/** The ids of the records references name, as `othersReferencesFor` reads them: never the id a source gave an item. */
+export const referenceIdsOf = (
+  references: ReadonlyArray<object | null>,
+): string[] => references.flatMap((e: RefEntry | null) => refRecordId(e) || []);
 /** A source a view already replaced because the reader can't open it: it names something unreadable, with no id left. */
 const isMarker = (e: RefEntry | null): boolean => e?.redacted === true;
 
@@ -1070,13 +1129,8 @@ type HiddenMarker = typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED;
 const isAnswer = (m: ViewerMessage): boolean =>
   m.messageType === 'bot_response' || m.messageType === 'error';
 /** A question that opens a turn; `User selections:` and `Tool approval:` are replies to a card of the same turn. */
-export const startsTurn = (m: ViewerMessage): boolean => {
-  if (m.messageType !== 'user_query') return false;
-  const text = (m.content ?? '').trimStart();
-  return (
-    !text.startsWith('User selections:') && !text.startsWith('Tool approval:')
-  );
-};
+export const startsTurn = (m: ViewerMessage): boolean =>
+  m.messageType === 'user_query' && opensTurnText(m.content);
 
 /** `value` without `keys`, when it is a plain object; anything else as it is. */
 const withoutKeys = (value: unknown, keys: readonly string[]): unknown => {
@@ -1110,13 +1164,35 @@ const withoutRunIds = (
   return view;
 };
 
+const isKeptAnswer = (part: PartEntry | null): boolean =>
+  part?.type === 'text' &&
+  part.keptAnswer === true &&
+  typeof part.content === 'string' &&
+  part.content !== '';
+
+const hiddenText = (marker: HiddenMarker): string =>
+  marker === ANSWER_LOST ? ANSWER_LOST_TEXT : ANSWER_UNCONFIRMED_TEXT;
+
+/** A kept answer withheld as a hidden answer is; any other part as it is. */
+const withheldPart = (
+  part: PartEntry | null,
+  marker: HiddenMarker,
+): PartEntry | null =>
+  part !== null && isKeptAnswer(part)
+    ? {
+        ...part,
+        content: hiddenText(marker),
+        answerHidden: { ...marker },
+      }
+    : part;
+
 /** What the hidden answer keeps: who, when and which message, never what was said. */
 const hiddenAnswer = (
   m: object,
   marker: typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED,
 ): Record<string, unknown> => ({
   ...m,
-  content: marker === ANSWER_LOST ? ANSWER_LOST_TEXT : ANSWER_UNCONFIRMED_TEXT,
+  content: hiddenText(marker),
   citations: [],
   attachments: [],
   referenceData: [],
@@ -1218,10 +1294,38 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       : undefined;
   };
 
-  // What another person's run read, cited or not: the answer may state any of it (`SourcesRead`).
-  const readOf = (m: M): { ids: string[]; unknown: boolean } => {
-    if (!isAnswer(m) || !judgedWhole(m)) return { ids: [], unknown: false };
-    const stored = (m as { sourcesRead?: unknown }).sourcesRead;
+  // The viewer's own answer to the question that opened its turn, when that is another person's: its run was given none of
+  // the picks and references the viewer can't open (`questionAskedAgain`). Only a row that names its asker and that
+  // question says so; a copy's answers were made for someone else.
+  const openedBy = new Map<M, M>();
+  messages.reduce<M | undefined>((opener, m) => {
+    if (startsTurn(m)) return m;
+    if (opener !== undefined) openedBy.set(m, opener);
+    return opener;
+  }, undefined);
+  const isAskedAgain = (m: M): boolean => {
+    const row = m as {
+      copied?: unknown;
+      requestedBy?: unknown;
+      inReplyTo?: unknown;
+    };
+    const question = openedBy.get(m);
+    return (
+      isAnswer(m) &&
+      !judgedWhole(m) &&
+      row.copied !== true &&
+      idOfValue(row.requestedBy) === viewer.userId &&
+      question !== undefined &&
+      isOthers(question) &&
+      idOfValue(row.inReplyTo) !== undefined &&
+      idOfValue(row.inReplyTo) === idOfValue(question._id)
+    );
+  };
+  const storedReadOf = (m: M): unknown =>
+    (m as { sourcesRead?: unknown }).sourcesRead;
+  // What a row's run read, cited or not: its text may state any of it (`SourcesRead`).
+  const readBy = (m: M): { ids: string[]; unknown: boolean } => {
+    const stored = storedReadOf(m);
     if (stored === undefined || stored === null)
       return { ids: [], unknown: false };
     const read = parseSourcesRead(stored);
@@ -1232,8 +1336,29 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     );
     return {
       ids: read.recordIds.filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX)),
-      unknown: live || !read.complete,
+      // The asker's own live reads are theirs, as their live citations are.
+      unknown: (live && judgedWhole(m)) || !read.complete,
     };
+  };
+  const readOf = (m: M): { ids: string[]; unknown: boolean } =>
+    isAnswer(m) && judgedWhole(m) ? readBy(m) : { ids: [], unknown: false };
+  // The asker's own run that ended without citations keeps answers it gave before: they are judged by what the run read.
+  // An answer's text a redaction emptied has nothing to judge, and a row judged whole already is.
+  const keptReadOf = (m: M): { ids: string[]; unknown: boolean } =>
+    !judgedWhole(m) && (m.parts ?? []).some(isKeptAnswer)
+      ? readBy(m)
+      : { ids: [], unknown: false };
+
+  // All that the run of such an answer read; undefined when the row doesn't say it for certain.
+  const readAgain = (m: M): string[] | undefined => {
+    const read = isAskedAgain(m)
+      ? parseSourcesRead(storedReadOf(m))
+      : undefined;
+    return read?.complete === true &&
+      read.asAgent !== true &&
+      !read.recordIds.some((id) => id.startsWith(LIVE_RECORD_ID_PREFIX))
+      ? read.recordIds
+      : undefined;
   };
 
   // A deleted record whose redaction finished everywhere removed the answer that used it (`sourceRemoved`): that is
@@ -1273,13 +1398,15 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     viewer,
     checked.flatMap((m) => [
       ...readOf(m).ids,
+      ...(readAgain(m) ?? []),
+      ...keptReadOf(m).ids,
       ...(decided(m) ? [] : (m.citations ?? []).map(recordIdOf)),
       ...(m.attachments ?? []).map((a) => a?.recordId),
       ...(m.referenceData ?? []).flatMap((e) => {
         const id = e?.recordId ?? (e ? refMeta(e) : undefined);
         return id === undefined || id === '' ? [] : [id];
       }),
-      ...filterLists(m.appliedFilters).flatMap(([, l]) => l.flatMap(refIds)),
+      ...sourceIdsOf(m.appliedFilters),
     ]) as string[],
     checked.flatMap((m) => [
       ...(m.referenceData ?? []).map((e) => e?.webUrl ?? ''),
@@ -1395,6 +1522,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         ),
       ]),
     );
+  // The same as `turnDeps`, without what another person's question that opened the turn picked and referred to; its files count.
+  const againDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
+    { ids: [], urls: [], denied: false },
+  ];
   let turn = 0;
   const addTo = (
     into: typeof turnDeps,
@@ -1412,6 +1543,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       turnDeps[turn] = { ids: [], urls: [], denied: false };
       namedDeps[turn] = { ids: [], urls: [], denied: false };
       ownDeps[turn] = { ids: [], urls: [], denied: false };
+      againDeps[turn] = { ids: [], urls: [], denied: false };
     }
     if (m.messageType === 'user_query') {
       const all = usedBy(m);
@@ -1420,6 +1552,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         appliedFilters: withoutDeleted(namedByAsker(m.appliedFilters)),
       });
       addTo(turnDeps, all);
+      addTo(
+        againDeps,
+        startsTurn(m) && isOthers(m)
+          ? usedBy({ ...m, appliedFilters: undefined, referenceData: [] })
+          : all,
+      );
       addTo(
         ownDeps,
         usedBy({ ...m, appliedFilters: withoutDeleted(m.appliedFilters) }),
@@ -1456,7 +1594,18 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const named =
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
     const askerDeps = judgedWhole(m) ? turnDeps : ownDeps;
-    const deps = (named ? namedDeps : askerDeps)[t];
+    const strict = judgedBy(m, own, (named ? namedDeps : askerDeps)[t]);
+    const read = strict === ANSWER_LOST ? readAgain(m) : undefined;
+    const again = againDeps[t];
+    return read === undefined || again === undefined
+      ? strict
+      : judgedBy(m, own, { ...again, ids: [...again.ids, ...read] });
+  };
+  const judgedBy = (
+    m: M,
+    own: ReturnType<typeof usedBy>,
+    deps: (typeof turnDeps)[number] | undefined,
+  ): HiddenMarker | null => {
     const ids = [...own.ids, ...(deps?.ids ?? [])];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
     // A settled denial hides the answer whatever else could not be checked.
@@ -1500,6 +1649,16 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     turnVerdict.set(0, ANSWER_UNCONFIRMED);
   if (opts.trailUnknown === true && !turnVerdict.has(turn))
     turnVerdict.set(turn, ANSWER_UNCONFIRMED);
+  const keptVerdict = (m: M): HiddenMarker | null => {
+    const { ids: read, unknown } = keptReadOf(m);
+    const asAgent = readForAsker(m);
+    const ids = read.filter((id) => asAgent?.has(id) !== true);
+    if (ids.some((id) => readable.asked.has(`i:${id}`) && !ok(id)))
+      return ANSWER_LOST;
+    const unverified =
+      unknown || ids.some((id) => !readable.asked.has(`i:${id}`));
+    return unverified && fresh?.(m) !== true ? ANSWER_UNCONFIRMED : null;
+  };
   // Another person's row, hidden or shown, names none of their runs.
   const hiddenFor = (m: M, v: HiddenMarker): M =>
     (isOthers(m) ? withoutRunIds(hiddenAnswer(m, v)) : hiddenAnswer(m, v)) as M;
@@ -1512,6 +1671,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (v !== undefined) return hiddenFor(m, v);
     }
     if (!isOthers(m)) {
+      const kept = keptVerdict(m);
+      if (kept !== null)
+        return {
+          ...m,
+          parts: (m.parts ?? []).map((p) => withheldPart(p, kept)),
+        };
       if (!m.citations) return m;
       return Object.assign({}, m, { citations: addProvenance(m.citations) });
     }
@@ -1534,22 +1699,13 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       view.referenceData = m.referenceData.map((e) =>
         refVisible(e, ok, okUrl) ? e : restrictedRef(),
       );
-    if (m.appliedFilters) {
-      const shown = appliedFiltersFor(
+    if (m.appliedFilters)
+      view.appliedFilters = othersFiltersFor(
         m.appliedFilters,
         ownerOf(m) ?? '',
         viewer.userId,
+        ok,
       );
-      view.appliedFilters = {
-        ...shown,
-        ...Object.fromEntries(
-          filterLists(m.appliedFilters).map(([k, l]) => [
-            k,
-            l.map((e) => (refVisible(e, ok) ? e : restrictedRef())),
-          ]),
-        ),
-      };
-    }
     // The views extension gets the row with its steps cut, and what it gives back is cut again: no extension shows
     // another person's steps.
     const viewed = conversationExtensions().views.viewOthersRow(

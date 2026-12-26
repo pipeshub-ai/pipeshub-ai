@@ -24,16 +24,33 @@ You need AWS credentials (`aws sts get-caller-identity` works) and a hostname. I
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1
 ```
 
-The app image is `pipeshubai/pipeshub-ai:0.10.0-slim`. Pass `--image` to use another public tag, such as `pipeshubai/pipeshub-ai:nightly`. A private image also needs a registry token. The token is stored only as a Kubernetes pull secret. It is not written into the chart and it is not printed.
+The app image is `pipeshubai/pipeshub-ai:0.10.0-slim`. Pass `--image` to use another public tag, such as `pipeshubai/pipeshub-ai:1.3.0-slim`. A private image also needs a registry token. The token is stored only as a Kubernetes pull secret. It is not written into the chart and it is not printed.
 
 ```bash
 PIPESHUB_DOCKER_TOKEN='...' ./deployment/helm/aws/deploy.sh \
   --domain pipeshub.example.com \
   --region us-east-1 \
-  --image myorg/pipeshub-ee:1.2.0
+  --image myorg/pipeshub-ai:1.2.0
 ```
 
 `--image` is `account/image` or `account/image:tag`. With no tag, the tag is `0.10.0-slim`. The Docker username defaults to that account. Pass `--docker-username` when the token belongs to a different user, such as a robot account for an organization image. Omit the token and `--image` to deploy the public image. Pass both again on later runs: a run without them switches back to the public image. Prefer `PIPESHUB_DOCKER_TOKEN` over `--docker-token` so the token is not saved in shell history.
+
+**Released images need one more setting.** No image published up to 1.3.0, the default included, reads the encryption
+key the way the chart sends it by default (`SECRET_KEY_FILE`). Those releases also write a log file under `/app` at
+start, which the read-only root filesystem of a new (hardened) install refuses. Before the command above, put both
+settings in a values file and point `PIPESHUB_EXTRA_VALUES` at it, on the first run and on every later one:
+
+```bash
+printf 'image:\n  capabilities: none\nsecurityContext:\n  readOnlyRootFilesystem: false\n' > pipeshub-released-image.yaml
+export PIPESHUB_EXTRA_VALUES="$PWD/pipeshub-released-image.yaml"
+```
+
+`PIPESHUB_EXTRA_VALUES` is one colon-separated list, and setting it again replaces it, so the commands further down
+that add a file list this one first.
+
+With it, code runs through a Docker daemon in a privileged container in each app pod rather than in the sandbox broker
+pod, and the agent harness is off. The chart README explains
+[`image.capabilities`](../../deployment/helm/pipeshub-ai/README.md#released-images-set-imagecapabilitiesnone).
 
 It shows a plan and asks once before creating anything; `--yes` skips the prompt. It then:
 
@@ -48,7 +65,7 @@ It shows a plan and asks once before creating anything; `--yes` skips the prompt
 9. Sets up daily EBS backups, kept 30 days (`--no-backups` to skip)
 10. Checks `https://<domain>/api/v1/health`
 
-When it finishes, it prints the S3 bucket name and region. Open the URL, create the admin account, and during onboarding, on the Storage step, choose S3 and enter that bucket and region. Leave the access keys empty. Do this before anyone uploads a file.
+When it finishes, it prints the S3 bucket name and region. Open the URL, create the admin account (see the [setup token](#setup-token)), and during onboarding, on the Storage step, choose S3 and enter that bucket and region. Leave the access keys empty. Do this before anyone uploads a file.
 
 Run one PipesHub install per cluster: the saved key, the IAM roles and the backup plan are named after the cluster.
 
@@ -79,7 +96,7 @@ To also delete that cluster's database disks, snapshots, S3 bucket, backup vault
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --purge --yes
 ```
 
-`--purge` implies `--destroy`. It deletes a disk only when the disk is detached and tagged for this cluster (`kubernetes.io/cluster/<name>=owned` and `pipeshub-backup=true`). It deletes only the default bucket `pipeshub-<cluster>-<account>-<region>`. A different `--bucket` is refused. The KMS key is kept so the next deploy can reuse it.
+`--purge` implies `--destroy`. It deletes a disk only when the disk is detached and tagged for this cluster (`kubernetes.io/cluster/<name>=owned` and `pipeshub-backup=true`). It deletes only the default bucket `pipeshub-<cluster>-<account>-<region>`. A different `--bucket` is refused. The KMS key is kept so the next deploy can reuse it. The saved `secret-key` can be restored for 30 days. A new deploy under the same cluster name stops until you restore it, and then offers to reuse it.
 
 The rest of this guide is the same install step by step, for when you want to run or review each part yourself.
 
@@ -206,7 +223,7 @@ The sandbox broker never gets the Redis password. It logs in as its own Redis us
 The password comes from `SANDBOX_BROKER_COMPONENT_KEY`: rotate that key and you create the user again.
 
 ```bash
-PIPESHUB_EXTRA_VALUES="$PWD/elasticache.yaml" ./deployment/helm/aws/deploy.sh \
+PIPESHUB_EXTRA_VALUES="$PWD/pipeshub-released-image.yaml:$PWD/elasticache.yaml" ./deployment/helm/aws/deploy.sh \
   --domain pipeshub.internal.example.com --region us-east-1 \
   --existing-cluster --cluster my-cluster --zone us-east-1a
 ```
@@ -237,7 +254,7 @@ export ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 You need:
 
 - An AWS account and a user or role that can create EKS, IAM roles, KMS keys, EBS volumes, S3 buckets, and load balancers
-- `aws` CLI v2, `kubectl`, `helm` 3.11 or newer (Helm 4 works), `eksctl` 0.200 or newer, `openssl`, `jq`
+- `aws` CLI v2, `kubectl`, `helm` 3.14 or newer (Helm 4 works), `eksctl` 0.200 or newer, `openssl`, `jq`
 - A domain name you can point at an Application Load Balancer
 - A clone of this repository. Run every command from its root
 
@@ -316,7 +333,7 @@ parsing:
   replicas: 3
   clientConcurrency: "6"   # replicas x maxConcurrent
 YAML
-PIPESHUB_EXTRA_VALUES="$PWD/parsing.yaml" ./deployment/helm/aws/deploy.sh \
+PIPESHUB_EXTRA_VALUES="$PWD/pipeshub-released-image.yaml:$PWD/parsing.yaml" ./deployment/helm/aws/deploy.sh \
   --domain pipeshub.example.com --region us-east-1
 ```
 
@@ -403,7 +420,7 @@ Verify: after a few minutes, `aws acm describe-certificate ... --query Certifica
 
 ## 5. Secrets
 
-`deployment/helm/aws/install.sh` creates the Kubernetes Secret `pipeshub-ai-secrets` on the first run and never overwrites it. The cluster's KMS key encrypts it at rest. It holds `secret-key`, `mongodb-username`, `mongodb-password`, `redis-password`, `neo4j-password`, and `qdrant-api-key`.
+`deployment/helm/aws/install.sh` creates the Kubernetes Secret `pipeshub-ai-secrets` on the first run and never overwrites it. The cluster's KMS key encrypts it at rest. It holds `secret-key`, `mongodb-username`, `mongodb-password`, `redis-password`, `neo4j-password`, `qdrant-api-key`, and `setup-token` (added by a later run if an older Secret lacks it).
 
 To keep these in AWS Secrets Manager instead, install External Secrets Operator, create a Secret with the same name and keys through it, and then run the installer. The installer reuses a Secret that already exists.
 
@@ -447,7 +464,11 @@ curl -s -o /dev/null -w '%{http_code}\n' "http://${PIPESHUB_HOST}/"
 
 Expect `200` from the first call and `301` from the second (HTTP redirects to HTTPS).
 
-Open `FRONTEND_PUBLIC_URL` in a browser and create the first admin account. Do this now. Until an admin exists, anyone who reaches the URL can create it.
+<a id="setup-token"></a>Open `FRONTEND_PUBLIC_URL` in a browser and create the first admin account. Releases up to 1.3.0, the default image included, do not ask for a setup token: until an admin exists, anyone who reaches the URL can create it. Later releases ask for the one-time setup token. Read it with:
+
+```bash
+kubectl get secret pipeshub-ai-secrets -n "$NAMESPACE" -o jsonpath='{.data.setup-token}' | base64 -d
+```
 
 ## 7. Check the databases
 
@@ -586,7 +607,7 @@ Only the dashboard is public by default. Add a second host on port 8088 only if 
 ```bash
 helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
   -n "$NAMESPACE" -f ./deployment/helm/pipeshub-ai/values-eks.yaml \
-  --reuse-values \
+  --reset-then-reuse-values \
   --set "ingress.hosts[0].host=${PIPESHUB_HOST}" \
   --set 'ingress.hosts[0].paths[0].path=/' \
   --set 'ingress.hosts[0].paths[0].pathType=Prefix' \
@@ -688,12 +709,22 @@ Set the new app and sandbox versions, then upgrade:
 ```bash
 helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
   -n "$NAMESPACE" -f ./deployment/helm/pipeshub-ai/values-eks.yaml \
-  --reuse-values \
+  --reset-then-reuse-values \
   --set image.tag=0.10.0-slim \
   --set config.sandboxDockerImage=pipeshubai/pipeshub-sandbox:0.8.0 \
   ${ALB_SSL_POLICY:+"--set-string=ingress.annotations.alb\.ingress\.kubernetes\.io/ssl-policy=${ALB_SSL_POLICY}"} \
   --wait --timeout 30m
 ```
+
+The command uses `--reset-then-reuse-values` (Helm 3.14 or later). It keeps the values `--reuse-values` keeps, described below, and also takes this chart's new defaults, which plain `--reuse-values` drops.
+
+A release installed with the two [released-image settings](#quick-install-one-command) keeps them through this command. When the new
+image's `ai.pipeshub.capabilities` label lists the capabilities, replace both by adding to the command
+`--set 'image.capabilities=sandbox-broker\,secret-key-file\,agent-harness'` (the label's value, each comma escaped) and,
+on a hardened release, `--set securityContext.readOnlyRootFilesystem=true`. Without them the key stays in an environment
+variable, code keeps running beside the app and the agent harness stays off. Also take `pipeshub-released-image.yaml` out
+of `PIPESHUB_EXTRA_VALUES`, or the next `deploy.sh` run sets them again. To go back to a release up to 1.3.0, pass
+`--set image.capabilities=none` and `--set securityContext.readOnlyRootFilesystem=false`.
 
 `--reuse-values` keeps the public URL, the ingress hosts, and the existing Secret, because `values-eks.yaml` does not set those. It does not keep a TLS policy you chose with `ALB_SSL_POLICY`: `values-eks.yaml` sets the default policy and wins over the stored value. Export the same `ALB_SSL_POLICY` before these commands and the line above passes it again; with it unset, the line adds nothing. Do not pass a new `secret-key`. Take an on-demand backup in AWS Backup first.
 
@@ -733,7 +764,7 @@ Keep the database disks:
 
 The command stops if `secret-key` is not saved as `<cluster>/secret-key` or differs from the saved copy, and prints how to save it.
 
-Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`. The key cannot be recovered afterwards:
+Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`. Secrets Manager can restore the key for 30 days; the script prints the command. Everything else is deleted at once:
 
 ```bash
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --purge --yes
@@ -744,7 +775,7 @@ The KMS key `alias/<cluster>-eks` is kept. Disks that are still attached are lef
 ## Security checklist
 
 - HTTP redirects to HTTPS. The ALB terminates TLS with an ACM certificate under the TLS policy `ELBSecurityPolicy-TLS13-1-2-Res-2021-06` (`values-eks.yaml`): TLS 1.3 preferred, TLS 1.2 only with ECDHE + AES-GCM ciphers. Without a policy AWS would accept TLS 1.0 and 1.1. For TLS 1.3 only, set `ALB_SSL_POLICY=ELBSecurityPolicy-TLS13-1-3-2021-06` before `install.sh`, which refuses a policy below TLS 1.2. Clients that cannot do TLS 1.2 with those ciphers can no longer connect. Add a WAFv2 web ACL with the `alb.ingress.kubernetes.io/wafv2-acl-arn` annotation if you want managed rules.
-- Create the first admin account right after install.
+- Create the first admin account right after install, and keep the setup token to yourself until then.
 - Node groups are in private subnets. IMDSv1 is off and pods cannot reach instance metadata. AWS access is only through the Pod Identity and IRSA roles in this guide.
 - Node IAM roles have no extra policies. The EBS driver, the load balancer controller, and S3 each use their own role.
 - EBS volumes and Kubernetes Secrets are encrypted with KMS. The S3 bucket is private, encrypted, and versioned.

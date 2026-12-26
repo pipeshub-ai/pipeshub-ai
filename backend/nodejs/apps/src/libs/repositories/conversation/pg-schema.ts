@@ -20,6 +20,8 @@ const FILTER_ITEM = [
   'extension',
   'mimeType',
   'mentioned',
+  'picked',
+  'redacted',
 ] as const;
 const FILTER_KEYS = [
   'apps',
@@ -109,6 +111,10 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'sourcesRead',
   ]);
   const v = isObj(m) ? m : {};
+  if (Array.isArray(v.filesPutBy))
+    out.filesPutBy = v.filesPutBy.map((f) =>
+      pick(f, ['recordId', 'userId', 'assumed']),
+    );
   if (isObj(v.errorStop))
     out.errorStop = pick(v.errorStop, ['scope', 'reason']);
   if (isObj(v.command)) {
@@ -131,7 +137,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
 }
 
 export const shapeReference = (r: unknown): Obj =>
-  pick(r, ['name', 'id', 'type', 'app', 'webUrl', 'metadata']);
+  pick(r, ['name', 'id', 'type', 'app', 'webUrl', 'metadata', 'redacted']);
 
 export const shapeTool = (t: unknown): Obj =>
   pick(t, ['toolName', 'toolResult']);

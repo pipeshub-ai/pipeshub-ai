@@ -68,6 +68,8 @@ import {
   type TurnSessionPatch,
   type NewMessage,
   type NewSessionError,
+  type QuestionFiles,
+  type QuestionWriter,
   type SessionActor,
   type SessionScope,
   type RunStateChange,
@@ -92,6 +94,7 @@ import {
   extensionRelays,
   PreviousToolResult,
   viewMessages,
+  viewWriters,
 } from '../services/conversation/conversation-extensions';
 import {
   LeaseHandle,
@@ -153,7 +156,10 @@ import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
-import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
+import {
+  parseSourcesRead,
+  type SourcesRead,
+} from '../../agent-harness/domain/sources-read';
 import { requestKnowledgeLimit } from '../../../libs/context/request-context';
 
 /** A citation as the AI service returns it with an answer. */
@@ -362,6 +368,8 @@ export interface RunFailureFields {
   errorStop?: { scope: string; reason: string };
   /** WP-89: the failure as the typed outcome an answered run carries. */
   runOutcome?: OutcomeView;
+  /** What the run's tools read, when the row keeps answers the run gave before it failed. */
+  sourcesRead?: SourcesRead;
 }
 
 /** What a classic turn's failure adds to its error message: its code, and the label the AI backend sent with it. */
@@ -392,6 +400,7 @@ export const buildAIFailureResponseMessage = (
       : {}),
     ...(run?.errorStop !== undefined ? { errorStop: run.errorStop } : {}),
     ...(run?.runOutcome !== undefined ? { runOutcome: run.runOutcome } : {}),
+    ...(run?.sourcesRead !== undefined ? { sourcesRead: run.sourcesRead } : {}),
     ...(label && { provenance: label }),
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -537,9 +546,10 @@ export const updateMessageById = async (
 
 /**
  * Rewrite a stored `user_query` row, used when the user edits the last question and regenerates its answer. Only
- * `content` changes, and `attachments` when the edit replaced them (omitted keeps the stored files); mentions and seq
+ * `content` changes, and the files when the edit replaced them (omitted keeps the stored ones); mentions and seq
  * stay as they were. Scoped to the conversation, so an id from anywhere else matches nothing. The row gets a fresh
- * change stamp, so a reader that already holds it learns of the edit.
+ * change stamp, so a reader that already holds it learns of the edit. `writer`: whose words these are, in a chat that
+ * was handed over.
  */
 export const updateUserQueryContent = (
   messageId: { toString(): string } | string,
@@ -547,15 +557,17 @@ export const updateUserQueryContent = (
   sessionId: { toString(): string } | string,
   orgId: { toString(): string } | string,
   tx?: Tx | null,
-  attachments?: IChatAttachmentRef[],
+  files?: QuestionFiles,
+  writer?: QuestionWriter,
 ): Promise<MessageDto | null> =>
   getConversationRepository().updateUserQueryContent(
     String(messageId),
     String(orgId),
     String(sessionId),
     content,
-    attachments,
+    files,
     tx ?? undefined,
+    writer,
   );
 
 export const hasAskUserQuestionTool = (msg: IMessage | undefined): boolean =>
@@ -663,6 +675,9 @@ export const getMessages = async (
     sort?: 1 | -1;
     /** A durable answer's label (P2.5a) is never read unless asked for by name: it names sources a reader may not see. */
     withLabels?: boolean;
+    /** See `ConversationRepository.listMessages`. */
+    withSenders?: boolean;
+    neverHandedOver?: boolean;
     /** More conditions on the rows (`ConversationDetailExtension.rowFilter`). */
     filter?: EditionRowFilter;
   },
@@ -677,6 +692,8 @@ export const getMessages = async (
       withCitations: options.populateCitations,
       order: options.sort === -1 ? 'desc' : 'asc',
       withLabels: options.withLabels,
+      withSenders: options.withSenders,
+      neverHandedOver: options.neverHandedOver,
       rowFilter: options.filter,
     },
     tx ?? undefined,
@@ -821,7 +838,10 @@ export const redactRunConversationFor = async (
         userId,
       ),
     }),
-    messages: await withShownProvenance(appConfig, viewer, rows, settled),
+    messages: viewWriters(
+      await withShownProvenance(appConfig, viewer, rows, settled),
+      userId,
+    ),
   };
 };
 
@@ -982,13 +1002,19 @@ export const conversationForViewer = async <C extends { messages?: unknown }>(
           ),
         }
       : judged;
-  return withViewerSources(
+  const sourced = await withViewerSources(
     shown,
     viewer,
     Array.isArray(conversation.messages)
       ? (conversation.messages as object[])
       : undefined,
   );
+  return Array.isArray(sourced.messages)
+    ? {
+        ...sourced,
+        messages: viewWriters(sourced.messages as object[], viewer.userId),
+      }
+    : sourced;
 };
 
 /** Who a turn's response frames are for: the run's requester, else the owner of a single-user chat. */
@@ -2511,13 +2537,14 @@ export const buildFiltersMetadata = (
         sortBy: {
           values: ['createdAt', 'messageType', 'content'],
           default: 'createdAt',
-          description: 'Field to sort messages by',
+          description:
+            'Field to sort the page by; createdAt keeps the stored order',
           current: sortOptions?.field || 'createdAt',
         },
         sortOrder: {
           values: ['asc', 'desc'],
           default: 'desc',
-          description: 'Sort order for messages',
+          description: 'Accepted, but it does not reorder the page',
           current: sortOptions?.direction === 1 ? 'asc' : 'desc',
         },
       },
@@ -2525,14 +2552,16 @@ export const buildFiltersMetadata = (
   };
 };
 
+/**
+ * `messages`, a page in stored order, as the client asked. By time is the stored order: a copy keeps its originals'
+ * times, but the stand-in for another person's turn has the copy's own, so their times can't be compared.
+ */
 export const sortMessages = (
   messages: IMessageDocument[],
   sortOptions: { field: keyof IMessage },
 ) => {
+  if (sortOptions.field === 'createdAt') return [...messages];
   return [...messages].sort((a, b) => {
-    if (sortOptions.field === 'createdAt') {
-      return (a.createdAt?.getTime() || 0) - (b.createdAt?.getTime() || 0);
-    }
     // A field may hold an object (e.g. `sourceRemoved`): compare its JSON, not "[object Object]".
     const text = (v: unknown): string =>
       typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v);
@@ -2669,6 +2698,7 @@ export const buildConversationResponse = (
     projectVisibility: conversation.projectVisibility,
     // Runs on the durable harness (LC2FIX): the chat's commands follow the session, not its latest answer.
     durable: conversation.harnessVersion === 'durable-v1',
+    isTemporary: conversation.isTemporary === true ? true : undefined,
     messages: viewMessages(messages, userId, ownerIdOf(conversation)).map(
       (message) => ({
         ...withoutLabelFields(message),

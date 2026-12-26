@@ -51,6 +51,7 @@ import {
 import { MongoUserRepository } from '../../../../src/libs/repositories/user/mongo';
 import { JitProvisioningService } from '../../../../src/modules/auth/services/jit-provisioning.service';
 import { UserController } from '../../../../src/modules/user_management/controller/users.controller';
+import { ProjectFileAccessService } from '../../../../src/modules/user_management/services/project-file-access.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -461,6 +462,7 @@ describe('licence seat limit', () => {
       } as never);
       setGroupRepository({ addToEveryone: async () => undefined } as never);
       setActivityRepository({ recordMany: async () => undefined } as never);
+      sinon.stub(ProjectFileAccessService, 'endForRestore').resolves();
     });
 
     afterEach(() => {
@@ -587,10 +589,15 @@ describe('licence seat limit', () => {
             rows
               .filter((u) => u.email === email && u.isDeleted)
               .map((u) => u._id),
-          deleteRemoved: async (_org: string, id: string) => {
-            const before = rows.length;
-            rows = rows.filter((u) => !(u._id === id && u.isDeleted));
-            return rows.length < before;
+          releaseRemovedAddress: async (
+            _org: string,
+            id: string,
+            _email: string,
+            to: string,
+          ) => {
+            const found = rows.find((u) => u._id === id && u.isDeleted);
+            if (found) found.email = to;
+            return found ?? null;
           },
         });
         setIdentityPort({

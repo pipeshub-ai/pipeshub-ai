@@ -246,7 +246,7 @@ dependencies = [
     # offline smoke on the new version.
     "playwright==1.64.1",
     "patchright==1.64.2",
-    "curl-cffi==0.16.3",
+    "curl-cffi==0.17.1",
     # "databricks-sdk>=0.85.0",
     "dependency-injector==4.49.1",
     # REDIS_MODE=postgres|inprocess: the in-process caches of a deployment without a Redis server
