@@ -5,21 +5,24 @@ import type {
 import { pageAsOf } from '../../../../modules/agent-harness/domain/memory-index';
 import { orgOrJobsUnit } from '../pg-documents/org-or-jobs';
 import { rowRegion, type PgKernelTx } from '../pg-documents/pg';
+import type { Tx } from '../../uow';
 
 const REASON = 'memory_index_feed';
 
 /**
  * `MemoryIndexFeed` over `harness.memory_index_feed`. A mark is one unit: the partition row's increment holds its row
  * lock to commit, so marks of one partition commit in sequence order and a reader that sees sequence `n` sees every
- * content marked at it. Every statement names `org_id`.
+ * content marked at it. A mark made inside a registry write's unit (its `tx`, or the unit open in this async context) is
+ * part of that unit. Every statement names `org_id`.
  */
-export class PgMemoryIndexFeed implements MemoryIndexFeed {
+export class PgMemoryIndexFeed implements MemoryIndexFeed<Tx> {
   private unit<T>(
     orgId: string,
     write: boolean,
     fn: (k: PgKernelTx) => Promise<T>,
+    tx?: Tx,
   ): Promise<T> {
-    return orgOrJobsUnit(undefined, orgId, REASON, { write }, fn);
+    return orgOrJobsUnit(tx, orgId, REASON, { write }, fn);
   }
 
   private async bump(
@@ -44,38 +47,49 @@ export class PgMemoryIndexFeed implements MemoryIndexFeed {
     orgId: string,
     partitionKey: string,
     contentKeys: readonly string[],
+    tx?: Tx,
   ): Promise<number> {
     if (contentKeys.length === 0) return this.seq(orgId, partitionKey);
-    return this.unit(orgId, true, async (k) => {
-      const seq = await this.bump(k, orgId, partitionKey, false);
-      await k.query(
-        `/* pipeshub:harness.memory_index_feed_mark */ INSERT INTO harness.memory_index_feed
+    return this.unit(
+      orgId,
+      true,
+      async (k) => {
+        const seq = await this.bump(k, orgId, partitionKey, false);
+        await k.query(
+          `/* pipeshub:harness.memory_index_feed_mark */ INSERT INTO harness.memory_index_feed
             (org_id, partition_key, content_key, seq, floor, region)
           SELECT $1, $2, key, $4, 0, $5 FROM unnest($3::text[]) AS u(key)
           ON CONFLICT (org_id, partition_key, content_key) DO UPDATE
             SET seq = GREATEST(harness.memory_index_feed.seq, EXCLUDED.seq)`,
-        [
-          orgId,
-          partitionKey,
-          [...new Set(contentKeys)].sort(),
-          seq,
-          rowRegion(),
-        ],
-      );
-      return seq;
-    });
+          [
+            orgId,
+            partitionKey,
+            [...new Set(contentKeys)].sort(),
+            seq,
+            rowRegion(),
+          ],
+        );
+        return seq;
+      },
+      tx,
+    );
   }
 
-  reset(orgId: string, partitionKey: string): Promise<number> {
-    return this.unit(orgId, true, async (k) => {
-      const seq = await this.bump(k, orgId, partitionKey, true);
-      await k.query(
-        `/* pipeshub:harness.memory_index_feed_reset */ DELETE FROM harness.memory_index_feed
+  reset(orgId: string, partitionKey: string, tx?: Tx): Promise<number> {
+    return this.unit(
+      orgId,
+      true,
+      async (k) => {
+        const seq = await this.bump(k, orgId, partitionKey, true);
+        await k.query(
+          `/* pipeshub:harness.memory_index_feed_reset */ DELETE FROM harness.memory_index_feed
           WHERE org_id = $1 AND partition_key = $2 AND content_key <> ''`,
-        [orgId, partitionKey],
-      );
-      return seq;
-    });
+          [orgId, partitionKey],
+        );
+        return seq;
+      },
+      tx,
+    );
   }
 
   seq(orgId: string, partitionKey: string): Promise<number> {

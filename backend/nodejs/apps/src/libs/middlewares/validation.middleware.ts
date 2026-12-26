@@ -94,7 +94,12 @@ async function parseRequest(
 export class ValidationMiddleware {
   // First modify the validation method to include headers
   static validate(schema: z.ZodObject, options: ValidatorOptions = {}) {
-    return async (req: Request, _res: Response, next: NextFunction) => {
+    // Named so the route inventory lists it as `validateRequest`.
+    return async function validateRequest(
+      req: Request,
+      _res: Response,
+      next: NextFunction,
+    ): Promise<void> {
       try {
         // Refuse oversized arrays before any schema walks them: a schema with no
         // `.max()` would record one issue per failing element.

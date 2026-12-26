@@ -2,6 +2,8 @@
 import importlib.util
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import psycopg
@@ -98,7 +100,7 @@ def test_released_heads_records_the_tree_heads(tmp_path):
     out = tmp_path / "released_heads.json"
     released_heads.write("v9.9.9", out)
     heads, _ = epoch_lint.expected_heads(locations.version_locations())
-    assert json.loads(out.read_text()) == {"release": "v9.9.9", "epochs": {b: e for b, (e, _) in heads.items()}}
+    assert json.loads(out.read_text()) == {"release": "v9.9.9", "epochs": {b: e for b, (e, _) in heads.items()}, "edited": []}   # the edits ship
     assert released_heads.check(out) == ""
     # a pre-release or hotfix tag names another release with the same heads
     out.write_text(json.dumps({**json.loads(out.read_text()), "release": "v9.9.10-rc.1"}))
@@ -107,6 +109,179 @@ def test_released_heads_records_the_tree_heads(tmp_path):
     stale["epochs"]["kernel"] -= 1
     out.write_text(json.dumps(stale))
     assert released_heads.check(out) != ""
+
+
+def test_release_tags_sort_by_semver():
+    tags = ["v1.10.0", "v1.3.0", "v1.3.0-rc.10", "v1.2.0", "v1.3.0-rc.2", "v1.3.0-beta"]
+    assert sorted(tags, key=released_heads.tag_order) == ["v1.2.0", "v1.3.0-beta", "v1.3.0-rc.2", "v1.3.0-rc.10", "v1.3.0", "v1.10.0"]
+
+
+def test_newest_tag_is_the_semver_newest_and_the_ci_step_asks_the_module():
+    """One ordering of tags: the CI step that picks which tags to fetch asks ``--newest-tag``, which ``check_release`` uses too."""
+    names = ["v1.3.0", "v1.4.0-alpha.10", "v1.4.0-alpha.beta", "nightly", "v1.4"]
+    assert released_heads.newest_tag(names) == "v1.4.0-alpha.beta"   # a numeric identifier sorts below an alphanumeric one
+    assert released_heads.newest_tag(["nightly"]) is None
+    run = subprocess.run([sys.executable, "-m", "db.released_heads", "--newest-tag"], input="\n".join(names) + "\n", text=True,
+                         capture_output=True, cwd=locations.BACKEND_DIR, check=True)
+    assert run.stdout == "v1.4.0-alpha.beta\n"
+    workflow = locations.BACKEND_DIR.parent / ".github" / "workflows" / "db-migrations.yml"
+    if workflow.is_file():
+        step = next(s for job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].values() for s in job["steps"]
+                    if "--check-release" in s.get("run", ""))
+        assert "--newest-tag" in step["run"] and "sort -V" not in step["run"]
+
+
+def _repo(tmp_path):
+    """A git repository at ``tmp_path`` with ``backend/db`` in it: (git, db dir)."""
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                        "-c", "tag.gpgsign=false", *args], check=True, capture_output=True)
+    git("init", "-q")
+    return git, tmp_path / "backend" / "db"
+
+
+def _write_rev(d: Path, branch: str, n: int, body: str = "") -> Path:
+    d.mkdir(parents=True, exist_ok=True)
+    down = f'"{branch}_{n - 1:04d}"' if n > 1 else "None"
+    (f := d / f"{n:04d}_x.py").write_text(f'revision = "{branch}_{n:04d}"\ndown_revision = {down}\n{body}')
+    return f
+
+
+def _recorded(db: Path, release: str, epochs: dict, edited=()) -> str:
+    (db / "released_heads.json").write_text(json.dumps({"release": release, "epochs": epochs, "edited": sorted(edited)}))
+    return released_heads.check_release(db)
+
+
+def test_check_release_compares_the_file_with_the_tags_it_names_and_the_newest(tmp_path):
+    """``--check-release``: the epochs are the heads of the release the file names and of the newest release tag, read from git."""
+    git, db = _repo(tmp_path)
+    branch = db / "versions" / "a"
+
+    def rev(n):
+        _write_rev(branch, "a", n)
+        git("add", ".")
+        git("commit", "-qm", f"a_{n:04d}")
+
+    rev(1)
+    git("tag", "v1.0.0")
+    assert _recorded(db, "v1.0.0", {"a": 1}) == ""
+    assert "v1.0.0 ships {'a': 1}" in _recorded(db, "v1.0.0", {"a": 2})
+    rev(2)
+    git("tag", "v1.1.0")
+    assert "v1.1.0 ships {'a': 2}" in _recorded(db, "v1.0.0", {"a": 1})      # the named release is honest, a newer one shipped since
+    assert "v1.1.0 ships {'a': 2}" in _recorded(db, "v1.1.0", {"a": 1})
+    assert _recorded(db, "v1.1.0", {"a": 2}) == ""
+    assert _recorded(db, "v1.2.0", {"a": 2}) == ""                            # written for a release not tagged yet: the release workflow checks its tree
+    assert "v1.0.5" in _recorded(db, "v1.0.5", {"a": 2})                     # older than the newest tag and not one
+    rev(3)
+    git("tag", "v1.2.0-rc.1")
+    assert "v1.2.0-rc.1 ships {'a': 3}" in _recorded(db, "v1.1.0", {"a": 2})
+    assert _recorded(db, "v1.2.0-rc.1", {"a": 3}) == ""
+
+
+def test_a_release_cut_on_another_branch_is_recorded_from_its_tag(tmp_path):
+    """A hotfix tagged on a release branch becomes the newest release: main's file, still naming the release main cut, fails the check
+    and says how to record the hotfix, and ``--from-tag`` writes the tag's own heads and the revisions main changed since."""
+    git, db = _repo(tmp_path)
+    a = db / "versions" / "a"
+    _write_rev(a, "a", 1)
+    git("add", ".")
+    git("commit", "-qm", "a_0001")
+    git("tag", "v1.0.0")
+    git("checkout", "-qb", "release/1.0")
+    _write_rev(a, "a", 2)
+    git("add", ".")
+    git("commit", "-qm", "hotfix")
+    git("tag", "v1.0.1")
+    git("checkout", "-q", "-")
+    git("checkout", "-q", "v1.0.1", "--", ".")           # main takes the hotfix revision, then edits a shipped one and adds its own
+    (one := a / "0001_x.py").write_text(one.read_text() + "ONLINE_INDEXES = []\n")
+    _write_rev(a, "a", 3)
+    assert "--from-tag v1.0.1" in _recorded(db, "v1.0.0", {"a": 1}, edited=["a_0001"])
+    released_heads.write_from_tag("v1.0.1", db)
+    assert json.loads((db / "released_heads.json").read_text()) == {"release": "v1.0.1", "epochs": {"a": 2}, "edited": ["a_0001"]}
+    assert released_heads.check_release(db) == ""
+
+
+def test_check_release_reads_the_branches_from_the_tags_own_tree(tmp_path):
+    """The branches a tag ships are its own: its versions/ directories and the extra locations its edition.py lists, even when
+    the checkout lists them no more."""
+    git, db = _repo(tmp_path)
+    edition = tmp_path / "backend" / "python" / "app" / "edition.py"
+    edition.parent.mkdir(parents=True)
+    edition.write_text('EXTRA_MIGRATION_LOCATIONS: list[str] = [\n    "db/extra/b",\n    "backend/db/extra/gone",\n]\n')
+    _write_rev(db / "versions" / "a", "a", 1)
+    _write_rev(db / "versions" / "c", "c", 1)
+    _write_rev(db / "extra" / "b", "b", 1)
+    git("add", ".")
+    git("commit", "-qm", "r")
+    git("tag", "v1.0.0")
+    edition.write_text("EXTRA_MIGRATION_LOCATIONS: list[str] = []\n")      # the checkout no longer lists b, nor has c
+    for f in [*(db / "versions" / "c").iterdir()]:
+        f.unlink()
+    (db / "versions" / "c").rmdir()
+    assert released_heads.tag_release("v1.0.0", db)[0] == {"a": 1, "b": 1, "c": 1}
+    assert "v1.0.0 ships {'a': 1, 'b': 1, 'c': 1}" in _recorded(db, "v1.0.0", {"a": 1})
+    assert _recorded(db, "v1.0.0", {"a": 1, "b": 1, "c": 1}, edited=["c_0001"]) == ""   # c's file is gone from the checkout
+    edition.unlink()
+    git("add", "-A")
+    git("commit", "-qm", "no edition file, no c")
+    git("tag", "v1.0.1")
+    assert released_heads.tag_release("v1.0.1", db)[0] == {"a": 1}
+    edition.write_text('EXTRA_MIGRATION_LOCATIONS = ["db/extra/" + "b"]\n')
+    git("add", ".")
+    git("commit", "-qm", "computed")
+    git("tag", "v1.0.2")
+    with pytest.raises(ValueError, match="EXTRA_MIGRATION_LOCATIONS"):    # a value only running the file would give: never guessed
+        released_heads.tag_release("v1.0.2", db)
+
+
+def test_check_release_holds_the_edited_list_to_the_revisions_that_differ_from_the_named_release(tmp_path):
+    """A revision the named release shipped is exempt from the lints only while it is that release's copy: ``edited`` lists the ones
+    changed since, and the check fails on one changed and unlisted, or listed and unchanged."""
+    git, db = _repo(tmp_path)
+    a = db / "versions" / "a"
+    one = _write_rev(a, "a", 1)
+    shipped = one.read_text()
+    two = _write_rev(a, "a", 2)
+    (sql := a / "0002_x.sql").write_text("SELECT 1;\n")
+    git("add", ".")
+    git("commit", "-qm", "r")
+    git("tag", "v1.0.0")
+    assert _recorded(db, "v1.0.0", {"a": 2}) == ""
+    assert "a_0002" in _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0002"])              # listed, unchanged: the list is stale
+    one.write_text(one.read_text() + "ONLINE_INDEXES = []\n")
+    assert "a_0001" in _recorded(db, "v1.0.0", {"a": 2})                                 # changed, not listed
+    assert _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0001"]) == ""
+    sql.write_text("SELECT 2;\n")
+    assert "a_0002" in _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0001"])              # a .sql counts as its revision
+    assert _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0001", "a_0002"]) == ""
+    one.write_text(shipped)
+    assert "a_0001" in _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0001", "a_0002"])    # back to the release's copy: stale again
+    (a / "0001_x.sql").write_text("SELECT 3;\n")
+    assert "a_0001" in _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0002"])              # a .sql added beside a shipped revision
+    _write_rev(a, "a", 3)
+    assert _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0001", "a_0002"]) == ""          # a new revision is not an edit
+    assert two.is_file()
+
+
+def test_lint_reads_a_released_revision_that_was_edited_since(tmp_path, monkeypatch):
+    """A released revision is exempt only while it is the release's copy: one ``released_heads.json`` lists as edited is linted."""
+    py = tmp_path / "0003_x.py"
+    py.write_text('revision = "graph_0003"\n' + _BUILD)
+    assert lint.lint_revision(py, {"graph": 3}) == []
+    assert lint.lint_revision(py, {"graph": 3}, {"graph_0003"})
+    sql = py.with_suffix(".sql")
+    sql.write_text("DO $$ BEGIN EXECUTE 'SELECT 1'; END $$;\n")
+    fmt = tmp_path / "0004_y.py"
+    fmt.write_text('revision = "graph_0004"\n\n\ndef upgrade():\n    op.execute(f"SELECT {n}")\n')
+    monkeypatch.setattr(lint, "_released", lambda: {"graph": 4})
+    assert not any("runs in the upgrade" in m for m in lint.lint_file(sql))
+    assert not any("formatted-sql" in m for m in lint.portable_ratchet([fmt], root_of=lambda f: None))
+    monkeypatch.setattr(lint, "_edited", lambda: frozenset({"graph_0003", "graph_0004"}))
+    assert any("runs in the upgrade" in m for m in lint.lint_file(sql))
+    assert any("formatted-sql" in m for m in lint.portable_ratchet([fmt], root_of=lambda f: None))
+    assert lint.main([str(py)]) == 1
 
 
 def test_shipped_branches_pass_both_lints():
@@ -314,11 +489,11 @@ def test_formatted_sql_fails_the_ratchet_beyond_its_baseline(tmp_path):
 def test_no_unshipped_revision_builds_sql_by_formatting_beyond_the_baseline():
     root = (Path(lint.__file__).parent / "versions").resolve()
     base = json.loads((root / lint.BASELINE).read_text())
-    released = lint._released()
+    released, edited = lint._released(), lint._edited()
     over = {}
     for f in sorted(root.glob("*/[0-9]*.py")):
         text = f.read_text(encoding="utf-8")
-        n = 0 if lint._shipped(text, released) else len(lint.formatted_sql(text))
+        n = 0 if lint._shipped(text, released, edited) else len(lint.formatted_sql(text))
         if n > (allowed := base.get(str(f.relative_to(root)), {}).get("formatted-sql", 0)):
             over[f.name] = (n, allowed)
     assert over == {}
@@ -704,7 +879,7 @@ def test_pooler_is_refused(monkeypatch):
 
 def test_schema_requirements_from_the_tree():
     from db import schema_requirements
-    assert schema_requirements.requirements(["kernel"]) == {"kernel": {"requires": 26, "code": 26}}
+    assert schema_requirements.requirements(["kernel"]) == {"kernel": {"requires": 27, "code": 27}}
     with pytest.raises(SystemExit):
         schema_requirements.requirements(["nope"])
 
@@ -1019,6 +1194,61 @@ def test_the_commit_check_gets_no_pid_when_the_last_attempt_never_connected(monk
     assert cfg.attributes.get("upgrade_pid") is None
 
 
+def _sql_deadlock():
+    """What a ``.sql`` revision (``run_sql``, the raw cursor) raises when it loses a deadlock: psycopg's own error."""
+    return psycopg.errors.DeadlockDetected("deadlock detected")
+
+
+def _wrapped_deadlock():
+    """What ``op.execute`` raises when it loses a deadlock: SQLAlchemy's OperationalError around psycopg's."""
+    from sqlalchemy.exc import OperationalError
+    return OperationalError("UPDATE probe.t1 SET id = id", {}, psycopg.errors.DeadlockDetected("deadlock detected"))
+
+
+def _raises(error):
+    def attempt(c):
+        c.attributes["upgrade_pid"] = c.attributes["sampling_pid"] = 101       # what env.py does when the attempt connects
+        raise error()
+    return attempt
+
+
+@pytest.mark.parametrize("error", [_sql_deadlock, _wrapped_deadlock], ids=["sql revision", "op.execute"])
+def test_a_lost_deadlock_rolls_the_attempt_back_and_is_retried_like_a_lock_timeout(monkeypatch, capsys, error):
+    """A deadlock the upgrade loses (40P01) aborts its transaction as a lock timeout does: the next attempt runs, and succeeds."""
+    calls = []
+    cfg = _fake_clock_run(monkeypatch, [_raises(error), calls.append], wait_s=30.0)
+    migrate._upgrade_with_retries(cfg, "heads")
+    assert len(calls) == 1 and "deadlock, retrying (1;" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("error", [_sql_deadlock, lambda: psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")],
+                         ids=["deadlock", "lock timeout"])
+def test_the_lock_time_harness_counts_the_runners_own_retry_line(monkeypatch, capsys, error):
+    """tests/upgrade_locks.py gates on these lines: a change to their wording must not turn the rule into a silent pass."""
+    from db.tests.upgrade_locks import retry_lines
+    cfg = _fake_clock_run(monkeypatch, [_raises(error), lambda c: None], wait_s=30.0)
+    migrate._upgrade_with_retries(cfg, "heads")
+    assert len(retry_lines(capsys.readouterr().out)) == 1
+
+
+def test_a_deadlock_lost_until_the_deadline_ends_the_run_with_the_lock_exit_code(monkeypatch):
+    """Every attempt lost a deadlock: the run stops at PG_MIGRATE_DDL_WAIT_S like a lock that stayed held, and the commit check has no
+    session to wait for (the last attempt rolled back)."""
+    cfg = _fake_clock_run(monkeypatch, [_raises(_sql_deadlock)] * 10, wait_s=3.0)
+    with pytest.raises(migrate.RunnerError) as excinfo:
+        migrate._upgrade_with_retries(cfg, "heads")
+    assert excinfo.value.code == migrate.EXIT_DDL_LOCK and cfg.attributes.get("upgrade_pid") is None
+    assert str(excinfo.value).startswith("a lock or a deadlock still stopped the upgrade after 3s (PG_MIGRATE_DDL_WAIT_S)"), excinfo.value
+
+
+def test_an_operational_error_that_is_neither_a_lock_timeout_nor_a_deadlock_is_not_retried(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    cfg = _fake_clock_run(monkeypatch, [_raises(lambda: OperationalError("SELECT 1", {}, psycopg.errors.QueryCanceled("canceling statement"))),
+                                        pytest.fail], wait_s=30.0)
+    with pytest.raises(OperationalError):
+        migrate._upgrade_with_retries(cfg, "heads")
+
+
 @pytest.mark.parametrize("installed", [True, False])
 def test_the_deadline_message_says_what_stays_by_the_path_the_upgrade_took(monkeypatch, installed):
     """An installed database's upgrade is one transaction: rolled back. On an empty database each revision commits on its own: the one that
@@ -1030,9 +1260,9 @@ def test_the_deadline_message_says_what_stays_by_the_path_the_upgrade_took(monke
         migrate._upgrade_with_retries(cfg, "heads")
     text = str(excinfo.value)
     if installed:
-        assert "a lock the upgrade needs" in text and "runs as one transaction and was rolled back" in text, text
+        assert "still stopped the upgrade after" in text and "runs as one transaction and was rolled back" in text, text
     else:
-        waiting = re.search(r"a lock revision (\w+_\d{4}) needs", text)
+        waiting = re.search(r"still stopped revision (\w+_\d{4}) after", text)
         assert waiting and waiting[1] != "kernel_0001" and f"those before {waiting[1]} stay applied" in text, text
         assert "rolled back" not in text, text
     env = (Path(lint.__file__).parent / "env.py").read_text()
@@ -1688,3 +1918,19 @@ def test_a_development_downgrade_retries_a_lock_timeout_to_the_deadline(monkeypa
     monkeypatch.setattr(migrate.command, "downgrade", downgrade)
     migrate.run(["downgrade", "kernel_0001"])
     assert calls == ["kernel_0001", "kernel_0001"]
+
+
+def test_the_link_keys_downgrade_drops_every_function_and_index_its_upgrade_adds(monkeypatch):
+    path = Path(__file__).resolve().parents[1] / "versions" / "graph" / "0050_link_keys.py"
+    spec = importlib.util.spec_from_file_location("link_keys_0050", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ran: list[str] = []
+    monkeypatch.setattr(module.op, "execute", ran.append, raising=False)
+
+    module.downgrade()
+
+    for name in module.FUNCTIONS:
+        assert f"DROP FUNCTION IF EXISTS graph.{name}(jsonb, int)" in ran
+    for ix in module.ONLINE_INDEXES:
+        assert f"DROP INDEX IF EXISTS graph.{ix['name']}" in ran

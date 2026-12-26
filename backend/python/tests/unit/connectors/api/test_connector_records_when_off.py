@@ -605,9 +605,13 @@ async def test_the_setting_takes_exactly_the_toggles_scope(scopes: list[str]) ->
 
     async def admitted(path: str, method: str) -> bool:
         from app.api.middlewares.auth import AuthRejected
-        from app.connectors.api.router import require_connector_not_locked
+        from app.connectors.api.router import (
+            keep_connector_inside_connection,
+            require_connector_not_locked,
+        )
 
-        checks = [c for c in _route_scope_checks(path, method) if c is not require_connector_not_locked]  # scopes only
+        not_scopes = (keep_connector_inside_connection, require_connector_not_locked)
+        checks = [c for c in _route_scope_checks(path, method) if c not in not_scopes]
         assert checks, path
         try:
             for check in checks:

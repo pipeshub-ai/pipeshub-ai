@@ -64,6 +64,8 @@ from app.services.vector_db.const.const import (
     SCOPE_KEYWORD_INDEXES,
 )
 from app.services.vector_db.errors import (
+    EXACT_BUSY,
+    ExactSearchRefused,
     OrgRequired,
     PartialResult,
     VectorsNotFetchable,
@@ -199,6 +201,9 @@ async def _all_or_cancel(*coros: Coroutine[Any, Any, _T]) -> list[_T]:
 # dialect 2 answers "Unknown field". Every FT.SEARCH / FT.AGGREGATE names it rather than depend on the server's DEFAULT_DIALECT.
 # Search queries are also checked against the schema (`_require_indexed`), so every path raises the same typed error.
 _DIALECT = ("DIALECT", "2")
+# Points one exact search scans (``exact_search_max_points``). Lower than the other stores: the brute-force leg's cost follows the
+# number of admitted records in its TAG union, and 40k points of short records took ~0.5 s on a laptop-sized node.
+EXACT_SEARCH_MAX_POINTS = 20_000
 # The KNN leg's distance, as its query names it; and the RRF constant the legs are fused with (the one FT.HYBRID was given).
 _KNN_DISTANCE = "__knn_distance"
 _RRF_CONSTANT = 60
@@ -487,6 +492,9 @@ class RedisVectorService(IVectorDBService):
         # `metadata_` prefix and RESP framing, per_point the key with a 64-character collection name and HSET framing
         per_dim = 2 if self._dense_dtype.upper() == "FLOAT16" else 4
         return WireCosts(per_point=320, dense_per_dim=per_dim, sparse_per_nnz=0, payload_factor=1.0, per_key=24, text_escaped=False, per_flush=0)
+
+    def exact_search_max_points(self) -> int:
+        return EXACT_SEARCH_MAX_POINTS
 
     def get_capabilities(self) -> VectorDBCapabilities:
         return _REDIS_CAPABILITIES
@@ -1641,7 +1649,9 @@ class RedisVectorService(IVectorDBService):
         # and a point's rank in a leg sets its fused score, so two copies of one corpus would answer differently.
         vec_bytes = vector_to_bytes(req.dense_query, self._dense_dtype)
         knn_filter = "*" if filter_query in ("", "*") else f"({filter_query})"      # the same filter as the lexical leg: org isolation on both
-        knn_query = f"{knn_filter}=>[KNN $k @dense_embedding $vec AS {_KNN_DISTANCE}]"
+        # ADHOC_BF: brute force over the points the filter admits, never the HNSW walk the engine may pick for a wide filter.
+        policy = " HYBRID_POLICY ADHOC_BF" if req.exact else ""
+        knn_query = f"{knn_filter}=>[KNN $k @dense_embedding $vec{policy} AS {_KNN_DISTANCE}]"
 
         async def _keys(leg: str, cmd: list[Any], field: str | None = None) -> list[tuple[str, float]]:
             try:
@@ -1665,6 +1675,10 @@ class RedisVectorService(IVectorDBService):
         depth = max(limit * 2, 20)
         pair = {"score": lambda p: p[1], "ident": lambda p: p[0]}
         answers = await _all_or_cancel(*(read_leg(fetch, depth, **pair) for fetch in fetches))
+        if req.exact and "dense" in cut:
+            # A cut brute-force leg ranked only part of the admitted points: no exact answer, so none (the lexical leg's cut
+            # leaves the dense order exact and is flagged as for any search).
+            raise ExactSearchRefused(f"exact search on {collection_name} was cut short ({cut['dense']})", reason=EXACT_BUSY)
         await self._confirm_complete_after_read(idx, search_query, filter_query)
         key_score_pairs = rrf([[key for key, _ in answer] for answer in answers], limit, _RRF_CONSTANT)
 
