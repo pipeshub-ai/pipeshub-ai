@@ -56,6 +56,7 @@ from app.connectors.core.base.sync_point.sync_point import (
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.core.sync.sync_runner import run_sync_task
+from app.connectors.sources.microsoft.common import outlook_folders
 from app.connectors.sources.microsoft.common.outlook_constants import OutlookSyncConfig
 from app.connectors.sources.microsoft.common.outlook_folders import (
     _request_mailbox,
@@ -70,6 +71,8 @@ from app.models.permission import EntityType, PermissionType
 from app.services.notification.types import NotificationType
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.models.entities import Record
 
 CONNECTOR_ID = "outlook-1"
@@ -316,22 +319,29 @@ def stored_by_type(db: OutlookRecordsDb, record_type: RecordType) -> dict[str, A
 
 
 class BusyMailbox:
-    """Answers like Outlook: four requests at once per mailbox, 429 to any above them."""
+    """Answers like Outlook: four requests at once per mailbox, 429 to any above them. ``hold`` keeps them unanswered."""
 
     def __init__(self, payload: dict[str, Any]) -> None:
         self.payload = payload
         self.in_flight = 0
         self.most = 0
-        self.reached = asyncio.Event()
+        self.full = asyncio.Event()
+        self.answering = asyncio.Event()
+        self.answering.set()
+
+    def hold(self) -> None:
+        self.answering.clear()
 
     async def __call__(self, _request: httpx.Request) -> httpx.Response:
         self.in_flight += 1
-        self.reached.set()
         self.most = max(self.most, self.in_flight)
+        if self.in_flight == 4:
+            self.full.set()
         try:
             if self.in_flight > 4:
                 return graph_error(429, "ApplicationThrottled", "Application is over its MailboxConcurrency limit.")
             await asyncio.sleep(0.01)
+            await self.answering.wait()
             return json_response(self.payload)
         finally:
             self.in_flight -= 1
@@ -344,7 +354,38 @@ class UnreadBody(httpx.AsyncByteStream):
         yield b"%PDF-1.7"
 
 
+def count_slot_requests(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The (app, mailbox) of every slot asked for, in order, the ones still waiting included."""
+    asked: list[tuple[str, str]] = []
+    take = outlook_folders._take_mailbox_slot
+
+    async def counted(app_id: str, mailbox: str) -> object:
+        asked.append((app_id, mailbox))
+        return await take(app_id, mailbox)
+
+    monkeypatch.setattr(outlook_folders, "_take_mailbox_slot", counted)
+    return asked
+
+
+async def until(reached: Callable[[], bool]) -> None:
+    async with asyncio.timeout(20):
+        while not reached():  # noqa: ASYNC110 - reads a plain list, which sets no event
+            await asyncio.sleep(0.005)
+
+
 class TestMailboxConcurrency:
+    async def test_the_app_is_one_whatever_the_case_of_its_client_id(self, connector, api, db, monkeypatch) -> None:
+        serve_delta(api, {None: page([message("m1", "Plan")], delta_link=delta_url("D1"))})
+        await connector.run_sync()
+        api.on("GET", "/v1.0/users/u-ana/messages/m1", message("m1", "Plan"))
+        asked = count_slot_requests(monkeypatch)
+
+        for app_id in ("AB12-cd", "ab12-CD"):
+            outlook_folders.cap_mailbox_calls(connector.external_client, app_id, connector.connector_id)
+            await connector.stream_record(db.records["m1"])
+
+        assert {app for app, _ in asked if app.lower() == "ab12-cd"} == {"ab12-cd"}
+
     async def test_streaming_many_mails_of_one_mailbox_stays_within_outlooks_limit(self, connector, api, db) -> None:
         serve_delta(api, {None: page([message("m1", "Plan")], delta_link=delta_url("D1"))})
         await connector.run_sync()
@@ -2191,16 +2232,24 @@ class TestOutlookPersonal:
         assert b"".join([chunk async for chunk in response.body_iterator]) == b"%PDF-1.7"
         assert 7 in backoff_sleeps
 
-    async def test_streaming_many_mails_stays_within_outlooks_limit_across_a_token_swap(self, personal, personal_api) -> None:
+    async def test_streaming_many_mails_stays_within_outlooks_limit_across_a_token_swap(self, personal, personal_api, monkeypatch) -> None:
         serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})
         await personal.run_sync()
         mailbox = BusyMailbox(message("m1", "Plan"))
         personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1", mailbox)
 
+        asked = count_slot_requests(monkeypatch)
+        mailbox.hold()
+
         first = [asyncio.create_task(personal.stream_record(self.db.records["m1"])) for _ in range(6)]
-        await asyncio.wait_for(mailbox.reached.wait(), 5)
+        await asyncio.wait_for(mailbox.full.wait(), 20)
         self.config_service.config["credentials"]["access_token"] = delegated_token(2)
-        responses = await asyncio.gather(*first, *(personal.stream_record(self.db.records["m1"]) for _ in range(6)))
+        second = [asyncio.create_task(personal.stream_record(self.db.records["m1"])) for _ in range(6)]
+        await until(lambda: len(asked) == 12)
+        await asyncio.sleep(0.05)
+        assert mailbox.in_flight == 4, "the new client's calls wait for the places the old client's still hold"
+        mailbox.answering.set()
+        responses = await asyncio.gather(*first, *second)
 
         assert [r.status_code for r in responses] == [200] * 12
         assert mailbox.most == 4

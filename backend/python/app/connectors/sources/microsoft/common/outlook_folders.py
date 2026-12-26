@@ -180,9 +180,12 @@ def cap_mailbox_calls(client: MSGraphClient, app_id: str, connector_id: str) -> 
 
     A call holds its slot from before it is paced until its body is read or closed, the SDK's retries
     included. ``app_id`` is the Microsoft app's client id: Outlook counts per app and mailbox.
-    Shortcut: the cap is per event loop, so several processes reading one mailbox can still exceed it
-    together; the SDK's retries and the indexer's deferral handle the 429 that follows.
+    Shortcuts: the cap is per event loop, and a mailbox read by its address (a shared one) counts apart from the
+    same mailbox read by its owner's object id, which only a wider directory permission could match up. So several
+    processes, or such a pair, can still exceed it together; the SDK's retries and the indexer's deferral handle
+    the 429 that follows.
     """
+    app_id = app_id.lower()  # a GUID, saved as each admin typed it
     http_client = _graph_http_session(client)
     send = http_client.send
     # The SDK reads the signed-in user's mail as /users/{oid}, open_graph_stream as /me: one mailbox.
