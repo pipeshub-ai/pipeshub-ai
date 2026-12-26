@@ -10397,9 +10397,11 @@ async def _build_and_store_connector(
             recorded = await connector_registry.update_connector_instance(
                 connector_id=connector_id,
                 updates=updates,
-                user_id=user_id,
+                # The connector's own state, so not judged by the rights of whoever needed it first: a reader who opens a
+                # file, or the indexer, may not edit the connector.
+                user_id=created_by,
                 org_id=org_id,
-                is_admin=is_admin,
+                is_admin=True,
                 raise_on_error=True,
                 unset=(ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT,),  # as the OAuth sign-in: no late notice of the old one
             )
