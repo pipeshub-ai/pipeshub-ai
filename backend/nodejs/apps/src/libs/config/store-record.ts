@@ -82,7 +82,8 @@ export const recordPath = (env: NodeJS.ProcessEnv): string =>
 export type StoreRecord =
   | { state: 'none' }
   | { state: 'unreadable'; why: string }
-  | { state: 'newer'; why: string }
+  /** `fields`: what it records, where its format is one this release reads. */
+  | { state: 'newer'; why: string; fields?: Map<string, string> }
   | { state: 'ok'; fields: Map<string, string> };
 
 export function readRecord(file: string): StoreRecord {
@@ -117,7 +118,11 @@ export function readRecord(file: string): StoreRecord {
   // lose its count of moves and a used code would work again. Anything else is damage.
   const later = bad.find((k) => /^[a-z][a-z0-9_-]*$/.test(fields.get(k) ?? ''));
   if (later)
-    return { state: 'newer', why: `${later}=${fields.get(later) ?? ''}` };
+    return {
+      state: 'newer',
+      why: `${later}=${fields.get(later) ?? ''}`,
+      fields,
+    };
   return bad.length
     ? { state: 'unreadable', why: `its ${bad[0]} value names no store` }
     : { state: 'ok', fields };
@@ -231,11 +236,19 @@ function setKind(
  * - `required`: the record says etcd. The start goes on only after a copy made now.
  * - `never`: the record names another store, or the code accepts Redis as it is. A copy would write over newer settings.
  * - `allowed`: nothing is recorded, so the application decides as it always has.
+ * A newer release's record still counts when it names another key-value store; one whose format this release does not
+ * read allows nothing.
  */
 export function etcdCopy(
   env: NodeJS.ProcessEnv,
 ): 'required' | 'never' | 'allowed' {
   const record = readRecord(recordPath(env));
+  if (record.state === 'newer') {
+    const was = record.fields?.get('key-value');
+    return record.fields && (was === undefined || was === 'etcd')
+      ? 'allowed'
+      : 'never';
+  }
   if (record.state !== 'ok') return 'allowed';
   const was = record.fields.get('key-value');
   if (was === undefined) return 'allowed';
@@ -270,13 +283,18 @@ export const etcdNotCopied = (env: NodeJS.ProcessEnv): StoreRecordRefused =>
 
 export const etcdCopiedEarlier = (
   env: NodeJS.ProcessEnv,
-  flagKey: string,
+  prefix: string,
 ): StoreRecordRefused =>
   etcdRefused(env, [
-    'This install keeps its configuration in etcd. Redis holds a copy made by an earlier start, so settings saved in etcd',
-    'since then are not in it. Nothing was copied now.',
-    `To copy etcd over Redis again, delete the Redis key ${flagKey} and start again.`,
+    `This install is recorded as keeping its configuration in etcd, but Redis (${prefix}) already holds a copy made by an`,
+    'earlier start. Nothing was copied now. If it has run on Redis since that copy, Redis is current: use the code below.',
+    'If it went back to etcd, settings saved there since are not in Redis.',
   ]);
+
+/** A damaged record is kept: rewritten from a start that had also lost a setting, it would record the wrong stores. */
+const unreadable = (file: string, why: string): string =>
+  `${file} cannot be read (${why}), so it was left as it is and the stores are not checked. ` +
+  'Make sure the store settings are the ones in use, then delete the file: the next start records them.';
 
 /** Compares the configuration with the record. Reads the record only: no store is opened. */
 export function checkStores(env: NodeJS.ProcessEnv): StoreCheck {
@@ -284,9 +302,7 @@ export function checkStores(env: NodeJS.ProcessEnv): StoreCheck {
   const record = readRecord(file);
   if (record.state === 'none') return {};
   if (record.state === 'unreadable')
-    return {
-      warning: `${file} cannot be read (${record.why}); the stores were not checked`,
-    };
+    return { warning: unreadable(file, record.why) };
   if (record.state === 'newer')
     return {
       warning: `${file} was written by a newer release (${record.why}); it is left as it is and the stores were not checked`,
@@ -342,6 +358,7 @@ export async function recordStores(
     if (!(await hasOrganisation())) return undefined;
     const record = readRecord(file);
     if (record.state === 'newer') return undefined;
+    if (record.state === 'unreadable') return unreadable(file, record.why);
     const fields =
       record.state === 'ok' ? record.fields : new Map<string, string>();
     const now = configuredStores(env);

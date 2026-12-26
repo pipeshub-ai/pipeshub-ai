@@ -14,6 +14,8 @@ import {
   readRecord,
   recordEtcdCopy,
   recordStores,
+  etcdCopy,
+  etcdCopiedEarlier,
 } from '../../../src/libs/config/store-record'
 import { loadConfigurationManagerConfig } from '../../../src/modules/configuration_manager/config/config'
 
@@ -245,7 +247,36 @@ describe('store record', () => {
       fs.rmSync(file())
       fs.mkdirSync(file())
       expect(checkStores(base()).warning).to.contain('cannot be read')
-      expect(await recordStores(base(), yes)).to.contain('could not be written')
+      expect(await recordStores(base(), yes)).to.contain('left as it is')
+    })
+
+    it('leaves an unreadable record untouched and says how to repair it', async () => {
+      const damaged = 'format=1\ndocuments=mongo\ngraph=ne'
+      fs.writeFileSync(file(), damaged)
+      // a start that also lost a setting must not record what it fell back to
+      const warning = await recordStores(base({ DATA_STORE: 'arangodb' }), yes)
+      expect(text()).to.equal(damaged)
+      expect(warning).to.contain('left as it is').and.contain('delete the file')
+      expect(checkStores(base()).warning).to.contain('delete the file')
+    })
+
+    for (const [name, record, expected] of [
+      ['a later store, key-value redis', 'format=1\nvectors=milvus\nkey-value=redis\n', 'never'],
+      ['a later key-value store', 'format=1\nkey-value=valkey\n', 'never'],
+      ['a later format', 'format=2\nkey-value=redis\n', 'never'],
+      ['a later store, key-value etcd', 'format=1\nvectors=milvus\nkey-value=etcd\n', 'allowed'],
+    ] as const)
+      it(`allows an etcd copy on ${name}: ${expected}`, () => {
+        fs.writeFileSync(file(), record)
+        expect(etcdCopy(base())).to.equal(expected)
+        expect(text()).to.equal(record)
+      })
+
+    it('never tells the operator to delete the completed flag', () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n')
+      const { message } = etcdCopiedEarlier(base(), 'pipeshub:kv:')
+      expect(message).to.not.match(/delete/i)
+      expect(message).to.contain('KV_STORE_TYPE=etcd').and.contain('PIPESHUB_STORES_CHANGE=move-')
     })
 
     it('leaves a newer format untouched', async () => {

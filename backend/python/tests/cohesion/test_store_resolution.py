@@ -12,9 +12,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.agents.agent_loop.cancellation import factory as cancellation_factory
 from app.config.providers import encrypted_store
 from app.services.graph_db import graph_db_provider_factory as graph_factory
 from app.services.vector_db import vector_db_provider_factory as vector_factory
+from app.utils.encryption.encryption_service import EncryptionService
 from tests.cohesion.support import REPO_ROOT
 
 RESOLUTION = json.loads((REPO_ROOT / "contracts" / "deployment" / "store-settings.json").read_text(encoding="utf-8"))[
@@ -44,7 +46,23 @@ def test_the_key_value_store(value: str | None, store: str, monkeypatch: pytest.
     monkeypatch.setattr(
         encrypted_store.KeyValueStoreFactory, "create_store", lambda **_: opened.append("postgres"),
     )
+    # the store takes the process's cipher, which this test's key and logger must not become
+    monkeypatch.setattr(EncryptionService, "_instance", None)
     cls(MagicMock())
+    assert opened == [store]
+
+
+@pytest.mark.parametrize(("value", "store"), _cases("KV_STORE_TYPE"))
+def test_the_cancel_signals_store(value: str | None, store: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set(monkeypatch, "KV_STORE_TYPE", value)
+    opened: list[str] = []
+    monkeypatch.setattr(
+        cancellation_factory.KeyValueStoreFactory,
+        "create_store",
+        lambda *, store_type, **_: opened.append(store_type.name.lower().removesuffix("3")),
+    )
+    monkeypatch.setattr(cancellation_factory, "etcd_store_config", lambda: object())
+    cancellation_factory._build_kv_store()
     assert opened == [store]
 
 

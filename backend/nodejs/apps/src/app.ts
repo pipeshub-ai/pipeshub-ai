@@ -215,7 +215,6 @@ import { CrawlingSchedulerService } from './modules/crawling_manager/services/cr
 import {
   checkAndMigrateIfNeeded,
   KVStoreMigrationService,
-  MIGRATION_FLAG_KEY,
 } from './libs/keyValueStore/migration/kvStoreMigration.service';
 import { StoreType } from './libs/keyValueStore/constants/KeyValueStoreType';
 import { createTeamsRouter } from './modules/user_management/routes/teams.routes';
@@ -1849,6 +1848,9 @@ export class Application {
           error: migrationResult.error,
           failedKeys: migrationResult.failedKeys,
         });
+        // the operator's to resolve, so it is shown as its own instructions, like the store record's refusal
+        if (migrationResult.conflicts)
+          throw new StoreRecordRefused(migrationResult.error ?? '');
         throw new Error(`KV store migration failed: ${migrationResult.error}`);
       }
     } else {
@@ -1869,7 +1871,7 @@ export class Application {
         throw earlier
           ? etcdCopiedEarlier(
               process.env,
-              `${migrationConfig.redis.keyPrefix}${MIGRATION_FLAG_KEY}`,
+              migrationConfig.redis.keyPrefix ?? 'pipeshub:kv:',
             )
           : etcdNotCopied(process.env);
       }

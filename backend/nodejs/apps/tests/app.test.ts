@@ -1859,6 +1859,26 @@ describe('Application', () => {
       expect(recorded()).to.contain('key-value=etcd');
     });
 
+    it('stops with the keys named where Redis differs from etcd, and records nothing', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, false);
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'migrate')
+        .resolves({
+          success: false,
+          migratedKeys: [],
+          failedKeys: [],
+          skippedKeys: [],
+          conflicts: ['/a'],
+          error: 'Redis already holds other values than etcd for /a',
+        });
+      let thrown: Error | undefined;
+      await started().catch((error: Error) => (thrown = error));
+      expect(thrown?.constructor.name).to.equal('StoreRecordRefused');
+      expect(thrown?.message).to.equal('Redis already holds other values than etcd for /a');
+      expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+    });
+
     it('records Redis once the copy succeeds', async () => {
       fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
       etcd(true, false);
@@ -1947,6 +1967,14 @@ describe('Application', () => {
       expect(message).to.contain('PIPESHUB_STORES_CHANGE=move-');
       expect(migrate.called).to.be.false;
       expect(recorded()).to.equal('format=1\nkey-value=postgres\n');
+    });
+
+    it('asks for the code where ETCD_URL was removed and the record says etcd', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(false, false);
+      delete process.env.ETCD_URL;
+      expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=move-');
+      expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
     });
 
     it('starts an install that never used etcd but has ETCD_URL', async () => {
