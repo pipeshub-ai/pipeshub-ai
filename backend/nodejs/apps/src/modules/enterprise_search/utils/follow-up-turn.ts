@@ -125,7 +125,7 @@ export async function appendPlainFollowUp(
   const authorUserId = idOf(input.userId);
   const userMessage = buildUserQueryMessage(
     body.query,
-    storedScopeOf(body),
+    storedScopeOf(body, conversation.projectId != null),
     body.chatMode,
     input.attachments,
     input.command,

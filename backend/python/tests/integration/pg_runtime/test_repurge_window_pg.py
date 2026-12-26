@@ -103,7 +103,7 @@ async def _timed_append(pg: PgWindowStore, org: str, rid: str) -> float:
 
 
 async def test_an_append_into_a_window_of_50k_rows_stays_fast_under_the_lock(stores, uid) -> None:
-    """R2-3: counting rows under the window lock cost 75 ms at 50k rows (RLS enforced). Nothing counts now.
+    """Counting rows under the window lock cost 75 ms at 50k rows (RLS enforced). Nothing counts now.
 
     The append into a window of 50k rows is timed against appends into an empty window, alternately in the same run, and the two
     medians are compared: a runner that is slow slows both, a cost that grows with the window slows only the first (75 ms against 2 ms). A
@@ -161,7 +161,7 @@ async def test_repair_ignores_an_open_row_older_than_the_ids_life_even_while_its
 
 
 async def test_the_seal_reads_the_frozen_rows_in_pages_and_outside_the_lock(stores, uid, monkeypatch) -> None:
-    """QA-G32a-4: at 250k rows the seal held the window lock for 0.94 s and added 229 MiB. The lock now covers only the
+    """At 250k rows the seal held the window lock for 0.94 s and added 229 MiB. The lock now covers only the
     verdict and the ``sealed`` write; the rows are read in pages after it is released."""
     a, b = stores
     org = f"org-{uid}"
