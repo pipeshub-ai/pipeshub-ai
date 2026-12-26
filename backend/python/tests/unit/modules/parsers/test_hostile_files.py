@@ -9,7 +9,7 @@ import re
 import time
 import tracemalloc
 import zipfile
-from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -28,6 +28,9 @@ from app.modules.parsers.yaml.template_dialect import (
 )
 from app.modules.parsers.yaml.yaml_parser import YAMLParser
 from app.services.parsing.interface import ParseError, UnreadableFileError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _SECONDS = 3.0  # each case below takes milliseconds; the patterns they replace took far longer than this
 

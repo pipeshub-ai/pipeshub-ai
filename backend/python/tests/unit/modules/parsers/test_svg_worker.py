@@ -11,9 +11,9 @@ import pytest
 from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.modules.parsers import parse_pool
 from app.modules.parsers.image_parser import svg_worker
-from app.utils import untrusted_process
 from app.modules.parsers.image_parser.image_parser import ImageParser
 from app.modules.parsers.image_parser.svg_core import check_svg_budget
+from app.utils import untrusted_process
 from tests.support.loop_clock import virtual_loop_time
 
 NS = 'xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"'
