@@ -269,7 +269,8 @@ interface ConvertOptions {
       }
   
       // --- Headings (# … ######) → *bold text* ---
-      const headingMatch = line.match(/^(#{1,6})\s+(.+?)(\s*#*\s*)$/);
+      // The lookarounds only skip ends the text can't have, so a long run of spaces or #s is read once.
+      const headingMatch = line.match(/^(#{1,6})(?:\s+(?!\s)(.|.+?(?<!\s)(?!(?<=#)#))\s*(?:#+\s*)?|(?=\s+$)\s+.\s*)$/);
       if (headingMatch) {
         transformed.push(placeholder(`*${(headingMatch[2] ?? "").trim()}*`));
         continue;
@@ -381,7 +382,7 @@ export function markdownToText(md: string): string {
   s = s.replace(/^(.+)\n[=-]{3,}\s*$/gm, "$1");
 
   // 10) ATX headings (# ...) — remove leading #'s
-  s = s.replace(/^\s{0,3}#{1,6}\s*(.*?)\s*#*\s*$/gm, "$1");
+  s = s.replace(/^\s{0,3}#{1,6}\s*(|.*?(?<!\s)(?!(?<=#)#))\s*(?:#+\s*)?$/gm, "$1");
 
   // 11) Blockquotes: remove leading '>'
   s = s.replace(/^\s{0,3}>\s?/gm, "");

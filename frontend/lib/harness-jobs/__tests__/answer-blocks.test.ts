@@ -68,4 +68,12 @@ describe('answer markdown into the design\'s answer blocks', () => {
     expect(repeatsProse(answerBlocks(long.slice(0, 220)), answerBlocks(long))).toBe(true);
     expect(repeatsProse(answerBlocks('# Title'), answerBlocks(long))).toBe(false);
   });
+
+  it('a heading loses its closing #s, and a long run of spaces inside one is read once', () => {
+    expect(answerBlocks('## Plan for C# ##  ')).toEqual([{ kind: 'heading', text: 'Plan for C#' }]);
+    const started = process.cpuUsage();
+    answerBlocks(`# a${' '.repeat(3_000)}x`);
+    const used = process.cpuUsage(started);
+    expect((used.user + used.system) / 1e6).toBeLessThan(3); // CPU seconds; it took over 5
+  });
 });
