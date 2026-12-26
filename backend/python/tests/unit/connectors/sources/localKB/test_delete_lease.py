@@ -122,3 +122,14 @@ async def test_a_store_that_fails_stops_only_an_exclusive_caller() -> None:
         assert ours is False
     async with hold_delete_lease(config, "c1", "an event", MagicMock()) as ours:
         assert ours is True
+
+
+@pytest.mark.asyncio
+async def test_a_lease_whose_holder_cannot_be_read_is_not_overwritten() -> None:
+    """It may be the finisher's: a delete event that ran beside it could put back a connector whose rows are going."""
+    config = Config()
+    config.kv[lease_key("c1")] = {"owner": f"{FINISHER_OWNER}1"}
+    config.get_config = AsyncMock(side_effect=RuntimeError("kv down"))
+    async with hold_delete_lease(config, "c1", "an event", MagicMock()) as ours:
+        assert ours is False
+    assert config.kv[lease_key("c1")] == {"owner": f"{FINISHER_OWNER}1"}

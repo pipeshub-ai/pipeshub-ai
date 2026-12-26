@@ -155,6 +155,20 @@ class TestAFailedDeleteAndTheFinisher:
         assert lease_key("c1") in leases.kv
 
     @pytest.mark.asyncio
+    async def test_a_delete_without_a_lease_does_not_put_back_what_the_finisher_is_deleting(self) -> None:
+        """The store did not take the lease, so the finisher could start beside this delete."""
+        svc = _service({"success": False, "partial": False, "error": "read failed"})
+        config = svc.app_container.config_service.return_value
+        leases = Leases(config)
+        config.create_config_if_absent = AsyncMock(side_effect=RuntimeError("kv down"))
+        leases.kv[lease_key("c1")] = {"owner": f"{FINISHER_OWNER}1"}
+        with patch(f"{MODULE}.record_pending_entity_cleanup", AsyncMock()), \
+                patch(f"{MODULE}.record_pending_storage_release", AsyncMock()), \
+                patch(f"{MODULE}.record_pending_late_write_sweep", AsyncMock()):
+            assert await _delete(svc, None) is False
+        svc.graph_provider.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_the_lease_goes_once_the_connector_is_back(self) -> None:
         svc = _service({"success": False, "error": "refused"})
         leases = Leases(svc.app_container.config_service.return_value)

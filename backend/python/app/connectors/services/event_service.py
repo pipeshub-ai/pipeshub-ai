@@ -93,7 +93,10 @@ from app.connectors.services.vector_cleanup_events import (
 )
 from app.connectors.sources.local_repo.cleanup import remove_mirror
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME
-from app.connectors.sources.localKB.handlers.delete_lease import hold_delete_lease
+from app.connectors.sources.localKB.handlers.delete_lease import (
+    finisher_holds,
+    hold_delete_lease,
+)
 from app.containers.connector import ConnectorAppContainer
 from app.core.org_context import spawn_detached
 from app.edition_services import (
@@ -2055,6 +2058,15 @@ class EventService:
         except Exception as e:
             self.logger.warning(f"Could not cancel the token refresh of connector {connector_id}: {e}")
 
+    async def _finisher_took_over(self, connector_id: str) -> bool:
+        """Whether the storage-release finisher is deleting this connector although this delete runs: the store did not take
+        this delete's lease, or lost it. False when it cannot be read: a connector left DELETING that nobody finishes is stuck."""
+        try:
+            return await finisher_holds(self.app_container.config_service(), connector_id)
+        except Exception as e:
+            self.logger.warning("Delete lease not read | connector=%s error=%s", connector_id, type(e).__name__)
+            return False
+
     async def _handle_delete(self, connector_name: str, payload: dict[str, Any]) -> bool:
         """
         Handle the async connector deletion event.
@@ -2292,6 +2304,11 @@ class EventService:
                 )
                 if app is None or held_by_another_org(app, org_id):
                     self.logger.warning(f"Connector {connector_id} is not in this org's graph; nothing to revert")
+                    return False
+                if await self._finisher_took_over(connector_id):
+                    self.logger.warning(
+                        "Connector not put back: the finisher is deleting it | org=%s connector=%s", org_id, connector_id,
+                    )
                     return False
                 await self.graph_provider.batch_upsert_nodes(
                     [{

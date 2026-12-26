@@ -50,9 +50,18 @@ async def lease_is_held(config_service: ConfigurationService, kb_id: str) -> boo
         return True
 
 
-async def _finisher_holds(config_service: ConfigurationService, kb_id: str) -> bool:
+async def finisher_holds(config_service: ConfigurationService, kb_id: str) -> bool:
+    """Whether the storage-release finisher holds the lease. Raises when the store cannot answer."""
     holder = await config_service.get_config(lease_key(kb_id), use_cache=False, raise_on_error=True)
     return isinstance(holder, dict) and str(holder.get("owner") or "").startswith(FINISHER_OWNER)
+
+
+async def _held_by_finisher(config_service: ConfigurationService, kb_id: str, logger: Logger) -> bool:
+    try:
+        return await finisher_holds(config_service, kb_id)
+    except Exception as e:
+        logger.warning("Holder of the delete lease not read; counted as the finisher | connector=%s error=%s", kb_id, type(e).__name__)
+        return True
 
 
 @contextlib.asynccontextmanager
@@ -69,13 +78,16 @@ async def hold_delete_lease(
 
     Yields whether the caller may go on. A finisher's lease is never overwritten, and with ``exclusive`` (the finisher
     itself) no lease is: a connector's delete event puts the connector back when it fails, so it and the finisher must
-    not both be at work. A store that does not answer stops only an ``exclusive`` caller."""
+    not both be at work. A lease that is held by who cannot be read counts as the finisher's. Any other delete's lease is
+    overwritten: a delete event that died leaves its own behind, and its redeliveries end before that expires. A store
+    that does not take the lease stops only an ``exclusive`` caller; a delete event asks again (``finisher_holds``)
+    before it puts the connector back."""
     value = {"owner": owner, "startedAt": int(time.time() * 1000)}
     task: asyncio.Task | None = None
     if config_service is not None:
         try:
             if not await config_service.create_config_if_absent(lease_key(kb_id), value, ttl_seconds=LEASE_TTL_SECONDS):
-                if exclusive or await _finisher_holds(config_service, kb_id):
+                if exclusive or await _held_by_finisher(config_service, kb_id, logger):
                     yield False
                     return
                 await config_service.set_config(lease_key(kb_id), value, ttl_seconds=LEASE_TTL_SECONDS)
