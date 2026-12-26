@@ -403,6 +403,15 @@ describe("the harness's checks of a person's own answers", () => {
         expect(checked).to.not.have.property('unchecked')
       })
 
+      it('not the answer that is asked again, nor what follows it: only the turns the new one is given', async () => {
+        readable = ['rec-1']
+        rows = shared()
+        expect((await check({ leaving: rows[3]!._id }))?.shownRuns).to.deep.equal(['run-2'])
+        expect((await check({ leaving: rows[1]!._id }))?.shownRuns).to.deep.equal([])
+        readable = []
+        expect((await check({ leaving: rows[5]!._id }))?.shownRuns).to.deep.equal(['run-4'])
+      })
+
       it('says so when the access service does not answer', async () => {
         accessStatus = 503
         rows = shared()

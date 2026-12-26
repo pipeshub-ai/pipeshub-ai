@@ -438,10 +438,14 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
         children: h.backend.childRuns!,
         journals: new JournalService(h.backend.payloads, testCipher()),
       });
-      for (const [carries, now, status] of [
-        [true, leavingOut('one'), 'failed'],
-        [true, OPEN, 'running'],
-        [false, leavingOut('one'), 'running'],
+      for (const [carries, now, status, isFirstClaim] of [
+        [true, leavingOut('one'), 'failed', false],
+        [true, OPEN, 'running', false],
+        [false, leavingOut('one'), 'running', false],
+        // Right after it was started: nothing was checked for it yet.
+        [true, leavingOut('one'), 'failed', true],
+        [true, OPEN, 'running', true],
+        [false, leavingOut('one'), 'running', true],
       ] as const) {
         h.setNow(START);
         const run = await working();
@@ -449,8 +453,9 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
           { orgId: run.orgId, runId: run.runId, workerId: run.workerId!, attemptId: run.attemptId!, fence: run.fence },
           { invocationId: 't1.0', goal: 'fix it', grants: {} },
         );
-        const child = await h.claim((await h.service.get(run.orgId, childRunId))!, 'worker-c', LEASE);
-        h.setNow(START + 2 * LEASE);
+        const queued = (await h.service.get(run.orgId, childRunId))!;
+        const child = isFirstClaim ? queued : await h.claim(queued, 'worker-c', LEASE);
+        if (!isFirstClaim) h.setNow(START + 2 * LEASE);
         await serviceWhere((subject) => {
           if (!carries || subject.run.runId !== childRunId) return subject;
           const spec = subject.pinned!.spec as { extensions?: Record<string, unknown> };
