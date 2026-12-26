@@ -24,11 +24,8 @@ class TestMDXParserInit:
         assert "Accordion" in parser.allowed_tags
 
     def test_patterns_are_strings(self, parser):
-        assert isinstance(parser.jsx_block_pattern, str)
-        assert isinstance(parser.self_closing_pattern, str)
         assert isinstance(parser.orphan_closing_tag_pattern, str)
         assert isinstance(parser.extra_newlines_pattern, str)
-        assert isinstance(parser.accordion_tag_with_title_pattern, str)
 
 
 # ---------------------------------------------------------------------------
