@@ -895,7 +895,7 @@ export function createHealthRouter(
       ) =>
         res.status === 'fulfilled' &&
         res.value.status === 200 &&
-        upStatuses.includes(res.value.data?.status);
+        upStatuses.some((up) => up === res.value.data?.status);
 
       const aiOk = isServiceHealthy(aiResp);
       // It answers 200 `degraded` while an optional part is down or syncs resume, and still serves.
