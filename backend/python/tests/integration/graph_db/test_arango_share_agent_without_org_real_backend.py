@@ -31,6 +31,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.arango_only, pytest.mark.time
 
 AGENTS, ORGS, USERS, P = (c.value for c in (CollectionNames.AGENT_INSTANCES, CollectionNames.ORGS, CollectionNames.USERS, CollectionNames.PERMISSION))
 
+OWN = "<own>"  # stands for the id of the agent's organization, which each test makes
+any_org = pytest.mark.parametrize("stored", [{}, {"orgId": ""}, {"orgId": OWN}], ids=["absent", "empty", "kept"])
+
 
 @dataclass
 class _World:
@@ -62,19 +65,21 @@ class _World:
         doc = {"_key": key, "name": "Helper", "description": "d", "startMessage": "s", "systemPrompt": "p", "instructions": None, "models": [],
                "tags": [], "webSearch": None, "isActive": True, "isServiceAccount": False, "sendUserContext": True, "createdBy": owner,
                "updatedBy": None, "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "isDeleted": False, **more}
+        if doc.get("orgId") == OWN:
+            doc["orgId"] = org
         await self.graph.http_client.execute_aql(f"INSERT @d INTO {AGENTS}", {"d": doc})
         await self.graph.http_client.execute_aql(f"INSERT @e INTO {P}", {"e": {
             "_from": f"{USERS}/{owner}", "_to": f"{AGENTS}/{key}", "role": "OWNER", "type": "USER", "createdAtTimestamp": 1, "updatedAtTimestamp": 1}})
         return key
 
-    async def share(self, agent: str, *, on: bool = True) -> None:
-        """The person of ``org`` turns sharing with the organization on or off, as the agent page does."""
+    async def share(self, agent: str, *, on: bool = True, **more: object) -> None:
+        """The person of ``org`` turns sharing with the organization on or off, as the agent page does; ``more`` is saved with it."""
         config = MagicMock()
         config.get_config = AsyncMock(return_value={})
         u = self.person(self.org)
         with for_org(self.org, job="share-agent-it"):
             await AgentService(self.graph, config, logging.getLogger("share-agent-it")).update(
-                AgentActor(user_key=u, user_id=f"id-{u}", org_id=self.org), agent, AgentPatch(share_with_org=on))
+                AgentActor(user_key=u, user_id=f"id-{u}", org_id=self.org), agent, AgentPatch(share_with_org=on, **more))
 
     def org_grant(self, agent: str) -> dict[str, object]:
         return {"from_id": self.org, "from_collection": ORGS, "to_id": agent, "to_collection": AGENTS, "type": "ORG", "role": "READER",
@@ -113,18 +118,19 @@ async def world() -> AsyncIterator[_World]:
         await graph.disconnect()
 
 
-@pytest.mark.parametrize("stored", [{}, {"orgId": ""}], ids=["absent", "empty"])
-async def test_an_agent_without_an_organization_is_shared_by_its_owner(world: _World, stored: dict[str, object]) -> None:
+@pytest.mark.parametrize("more", [{}, {"knowledge": []}], ids=["alone", "with-knowledge"])
+@any_org
+async def test_an_agent_is_shared_by_its_owner(world: _World, stored: dict[str, object], more: dict[str, object]) -> None:
     agent = await world.agent(world.org, **stored)
     before = await world.graph.http_client.execute_aql(f'RETURN DOCUMENT("{ORGS}", @k)._rev', {"k": world.org})
-    await world.share(agent)
+    await world.share(agent, **more)
     assert await world.shared_with(agent) == [world.org]
     # the grant was written under a lock: the organization's document was replaced by itself
     assert before != await world.graph.http_client.execute_aql(f'RETURN DOCUMENT("{ORGS}", @k)._rev', {"k": world.org})
 
 
-@pytest.mark.parametrize("stored", [{}, {"orgId": ""}], ids=["absent", "empty"])
-async def test_a_share_of_an_agent_without_an_organization_is_lowered_and_taken_back(world: _World, stored: dict[str, object]) -> None:
+@any_org
+async def test_a_share_is_lowered_and_taken_back(world: _World, stored: dict[str, object]) -> None:
     agent, owner, colleague = await world.agent(world.org, **stored), world.person(world.org), f"c-{world.org}"
     with for_org(world.org, job="share-agent-it"):
         await world.graph.batch_create_edges([{
@@ -139,8 +145,8 @@ async def test_a_share_of_an_agent_without_an_organization_is_lowered_and_taken_
     assert await world.shared_with(agent) == []
 
 
-@pytest.mark.parametrize("stored", [{}, {"orgId": ""}], ids=["absent", "empty"])
-async def test_a_shared_agent_without_an_organization_is_deleted_with_its_grants(world: _World, stored: dict[str, object]) -> None:
+@any_org
+async def test_a_shared_agent_is_deleted_with_its_grants(world: _World, stored: dict[str, object]) -> None:
     agent, owner = await world.agent(world.org, **stored), world.person(world.org)
     await world.share(agent)
     with for_org(world.org, job="share-agent-it"):
