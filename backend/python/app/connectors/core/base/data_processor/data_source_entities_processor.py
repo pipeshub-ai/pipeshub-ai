@@ -225,6 +225,7 @@ from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_errors import INDEXING_STOPPED
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -955,6 +956,7 @@ def _stored_view(row: StoredRow) -> SimpleNamespace:
     return SimpleNamespace(
         external_revision_id=row.revision, mime_type=row.mime, record_name=row.name, indexing_status=row.status,
         is_placeholder=row.placeholder, is_deleted=row.trashed, delete_source=delete_source,
+        reason=None,  # not in the row: a file stopped by hand counts as one to publish, and the save itself then leaves it stopped
     )
 
 
@@ -2994,6 +2996,8 @@ class DataSourceEntitiesProcessor:
         stored = existing_record.indexing_status
         if stored == ProgressStatus.QUEUED.value:
             return record.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value
+        if stored == ProgressStatus.AUTO_INDEX_OFF.value and existing_record.reason == INDEXING_STOPPED:
+            return True  # stopped by hand: a sync of the same content does not start it again
         return stored in INDEXING_OUTCOME_STATUSES or stored in INDEXING_PENDING_STATUSES
 
     @staticmethod

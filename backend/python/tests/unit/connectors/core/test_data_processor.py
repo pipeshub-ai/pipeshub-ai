@@ -26,6 +26,7 @@ from app.models.entities import (
     TicketRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.user_errors import INDEXING_STOPPED
 
 pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
 
@@ -768,6 +769,21 @@ class TestUnchangedRecordsAreNotRepublished:
 
         proc.messaging_producer.send_messages.assert_not_awaited()
         assert record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("revision", "status"), [("rev-1", ProgressStatus.AUTO_INDEX_OFF.value), ("rev-2", None)])
+    async def test_a_sync_starts_a_record_stopped_by_hand_again_only_when_its_content_changed(self, revision, status) -> None:
+        existing = self._existing("rev-1", ProgressStatus.AUTO_INDEX_OFF.value)
+        existing.reason = INDEXING_STOPPED
+        proc, _ = self._proc_with_existing(existing)
+        record = _make_record()
+        record.external_revision_id = revision
+
+        await proc.on_new_records([(record, [])])
+
+        assert proc.messaging_producer.send_messages.await_count == (0 if status else 1)
+        if status:
+            assert (record.indexing_status, record.reason) == (status, INDEXING_STOPPED)
 
     @pytest.mark.asyncio
     async def test_turning_indexing_on_still_backfills_auto_index_off_records(self):

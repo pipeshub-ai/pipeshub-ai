@@ -85,6 +85,7 @@ from app.modules.indexing.connector_off_events import (
     connector_gated_event,
     connector_state,
     gating_connector_id,
+    indexing_stopped,
     replay_candidate,
     replayed_delivery,
 )
@@ -3446,7 +3447,10 @@ class RecordEventHandler(BaseEventService):
             # A Force reindex the event is, or the record holds, was asked for and runs. A fields-only record costs
             # nothing: it is marked done below.
             asked_for = refresh_run is not None and (refresh_run.refresh or refresh_run.seen or refresh_run.intent_id)
-            if (
+            stopped = not parse_now and indexing_stopped(payload, record)
+            if stopped:
+                refresh_run = await self._end_request_unserved(record_id, refresh_run)
+            if stopped or (
                 not parse_now and not asked_for and record.get("recordType") not in FIELDS_ONLY_RECORD_TYPES
                 and auto_indexing_turned_off(
                     event_type, payload, record, held_for_manual=await self._parked_while_off_on_manual(record, payload),

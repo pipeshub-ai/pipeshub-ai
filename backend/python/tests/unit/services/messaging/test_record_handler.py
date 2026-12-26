@@ -49,7 +49,7 @@ from app.services.messaging.kafka.handlers.record import (
 )
 from app.services.vector_db.rebuild_state import PHASE_FAILED, PHASE_READY
 from app.utils import indexing_timing, user_errors
-from app.utils.user_errors import CONNECTOR_OFF
+from app.utils.user_errors import CONNECTOR_OFF, INDEXING_STOPPED
 from tests.support.platform_event_capture import event_calls
 from tests.support.record_handler import make_record_handler
 from tests.support.settle import settle
@@ -3096,6 +3096,14 @@ class TestConnectorActiveCheck:
         on_event.assert_not_called()
         # Its queued copies get their own turn: the finally block releases none from AUTO_INDEX_OFF.
         self.trigger_next.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("payload", [{"forceReindex": True}, {"refreshIntentId": "i1", "forceReindex": True}, {"firstUse": True}])
+    async def test_no_event_queued_before_a_record_was_stopped_by_hand_indexes_it(self, payload: dict) -> None:
+        on_event = await self._run_on_active_connector(
+            {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": INDEXING_STOPPED}, payload_fields=payload,
+        )
+        on_event.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_record_parked_while_its_connector_was_off_is_still_indexed(self) -> None:
