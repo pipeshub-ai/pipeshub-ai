@@ -1150,13 +1150,19 @@ def _link_endpoint_label(edge: dict, end: str) -> str | None:
 
 
 def _cypher_kh_tree_refresh(rel_types: str, *node_vars: str) -> str:
-    """Tree-label rewrites for the endpoints of edges just written or deleted, when
-    `rel_types` (a type or an `A|B` pattern) includes NODE_RELATION or
-    INHERIT_PERMISSIONS; empty otherwise. Both ends are rewritten: a deleted
-    inheritance edge changes its start, a deleted hierarchy edge its end."""
+    """Tree-label rewrites for the given endpoints of edges just written or deleted,
+    when `rel_types` (a type or an `A|B` pattern) includes NODE_RELATION or
+    INHERIT_PERMISSIONS; empty otherwise. An inheritance edge can change only its
+    start, a hierarchy edge only its end (`_kh_changed_end`)."""
     if not set(rel_types.split("|")) & set(_KH_TREE_TYPES):
         return ""
     return "\n            ".join(_cypher_kh_tree_state(v) for v in node_vars)
+
+
+def _kh_changed_end(rel_type: str, start: str, end: str) -> str:
+    """The one end whose tree state (`_cypher_kh_tree_state`) a `rel_type` edge from `start` to `end` can change: a node's state is read
+    from the hierarchy edges into it and the inheritance edges out of it. Rewriting the other end too only makes the statement longer to plan."""
+    return start if rel_type == Neo4jRelationshipType.INHERIT_PERMISSIONS.value else end
 
 
 def _in_lock_order(rows: list[dict], key: Callable[[dict], tuple[str, ...]]) -> list[dict]:
@@ -4463,7 +4469,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "{relationshipType: edge.props.relationshipType}]->(to)"
                     if is_link else f"MERGE (from)-[r:{relationship_type}]->(to)"
                 )
-                refresh = "" if is_link else _cypher_kh_tree_refresh(relationship_type, "from", "to")
+                refresh = "" if is_link else _cypher_kh_tree_refresh(relationship_type, _kh_changed_end(relationship_type, "from", "to"))
                 query = f"""
                 UNWIND $edges AS edge
                 MATCH (from:{from_label} {{id: edge.from_key}})
@@ -4517,8 +4523,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 return 0 if count_created else None
 
             relationship_type = edge_collection_to_relationship(collection)
-            # A hierarchy or inherit edge keeps its ends' tree state and its children order stamps, as batch_create_edges does.
-            refresh = _cypher_kh_tree_refresh(relationship_type, "from", "to")
+            # A hierarchy or inherit edge keeps the tree state of the end it changes and its children order stamps, as batch_create_edges does.
+            refresh = _cypher_kh_tree_refresh(relationship_type, _kh_changed_end(relationship_type, "from", "to"))
 
             for (from_label, to_label), group_edges in self._edges_by_labels(edges).items():
                 query = f"""
@@ -12870,7 +12876,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 ]
                 if not group:
                     continue
-                refresh = _cypher_kh_tree_refresh(rel_type, "from", "to")
+                refresh = _cypher_kh_tree_refresh(rel_type, _kh_changed_end(rel_type, "from", "to"))
                 if rel_type == Neo4jRelationshipType.RECORD_LINK.value:
                     # A link endpoint is a Record or a code Block, and the id indexes
                     # are per-label, so an unlabelled MATCH degrades to an

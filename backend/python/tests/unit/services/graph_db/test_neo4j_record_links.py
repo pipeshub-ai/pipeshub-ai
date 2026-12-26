@@ -67,6 +67,41 @@ class TestWritesRouteByType:
         assert len(queries) == 1 and "MERGE (from)-[r:RECORD_LINK " in queries[0][0]
 
 
+class TestAnEdgeWriteRefreshesTheEndItChanges:
+    """A node's listing labels are read from the hierarchy edges into it and the inheritance edges out of it, so one end of a written
+    edge can change. A rewrite of the other end does nothing but double the statement the server plans."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["batch_create_edges", "create_edges_if_absent"])
+    @pytest.mark.parametrize("count_created", [False, True], ids=["plain", "counted"])
+    @pytest.mark.parametrize(("collection", "relation_type", "changed", "unchanged"), [
+        (CollectionNames.INHERIT_PERMISSIONS.value, None, "from", "to"),
+        (CollectionNames.NODE_RELATIONS.value, "PARENT_CHILD", "to", "from"),
+    ], ids=["inheritance", "hierarchy"])
+    async def test_create(self, method, count_created, collection, relation_type, changed, unchanged) -> None:
+        provider, queries = _provider()
+        await getattr(provider, method)([_edge("b", relation_type)], collection, count_created=count_created)
+        (query, _params), = queries
+        assert query.count(f"CALL ({changed}) {{") == 1
+        assert f"CALL ({unchanged}) {{" not in query
+
+    @pytest.mark.asyncio
+    async def test_hierarchy_upsert(self) -> None:
+        provider, queries = _provider()
+        await provider.batch_upsert_node_relations([_edge("b", "PARENT_CHILD")])
+        (query, _params), = queries
+        assert query.count("CALL (to) {") == 1
+        assert "CALL (from) {" not in query
+
+    @pytest.mark.asyncio
+    async def test_an_edge_that_changes_no_label_refreshes_neither_end(self) -> None:
+        provider, queries = _provider()
+        await provider.batch_create_edges([_edge("b", None)], CollectionNames.BELONGS_TO.value)
+        await provider.batch_create_edges([_edge("b", "BLOCKS")], CollectionNames.NODE_RELATIONS.value)
+        assert len(queries) == 2
+        assert all("CALL (" not in query for query, _params in queries)
+
+
 class TestReadsCoverBoth:
     def test_node_relations_reads_cover_links(self) -> None:
         assert Neo4jProvider._rel_pattern(CollectionNames.NODE_RELATIONS.value) == "NODE_RELATION|RECORD_LINK"
