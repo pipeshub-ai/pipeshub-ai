@@ -284,9 +284,10 @@ async def test_a_permission_id_drive_did_not_give_does_not_stop_the_run_and_its_
     asked.assert_awaited_once()
 
 
-@pytest.mark.parametrize("listing", ["whole", "cut", "delegated admin's"])
+@pytest.mark.parametrize("listing", ["whole", "cut", "delegated admin's", "unreadable row", "row without an address"])
 async def test_an_account_a_whole_listing_no_longer_shows_is_not_waited_for(ws: Workspace, listing: str) -> None:
-    """Alice's account was deleted before its permissionId was read. A listing that may leave people out forgets nobody."""
+    """Alice's account was deleted before its permissionId was read. A listing that may leave people out, or that lists her
+    in a row that cannot be used, forgets nobody."""
     _asked_for_a_full_sync(ws)
     alice = ws.world.users[ALICE].user_id
     ws.records.reuse_address(CONNECTOR_ID, ALICE, alice)
@@ -298,8 +299,12 @@ async def test_an_account_a_whole_listing_no_longer_shows_is_not_waited_for(ws: 
 
     assert waiting() == [alice]
     ws.http.clear_faults()
-    ws.world.users.pop(ALICE)
-    ws.records.active_users = [u for u in ws.records.active_users if u.email != ALICE]
+    lost_row = {"unreadable row": {"name": "Alice"}, "row without an address": {"primaryEmail": ""}}.get(listing)
+    if lost_row:
+        ws.world.directory_rows[ALICE] = lost_row
+    else:
+        ws.world.users.pop(ALICE)
+        ws.records.active_users = [u for u in ws.records.active_users if u.email != ALICE]
     ws.world.cut_user_listing = set() if listing == "cut" else None
     ws.world.delegated_admin = listing == "delegated admin's"
     await ws.sync()

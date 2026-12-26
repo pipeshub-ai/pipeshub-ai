@@ -1252,7 +1252,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 self.logger, failure, f"Could not read the Drive permission id of user {user.source_user_id} at a re-used "
                 f"address; its shares are not written until it is read: {failure}")
         await accounts.note_other_ids(ids)
-        whole = listing_complete and self._user_listing is not None and not self._user_listing.is_cut
+        listing = self._user_listing
+        whole = listing_complete and listing is not None and not listing.is_cut and not listing.lost_rows
         await self._settle_unread_permission_ids(
             unread, {account for _, account, _ in ids},
             holders={u.source_user_id for u in users if u.email and u.source_user_id in accounts.holder_ids(u.email)}

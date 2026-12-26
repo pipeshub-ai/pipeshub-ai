@@ -210,6 +210,8 @@ class DriveWorld:
         self.domains_unreadable = False
         # When set, the user listing is cut: these people are left out of it.
         self.cut_user_listing: Optional[set[str]] = None
+        # What the directory answers instead of someone's usual fields: {"alice@example.com": {"primaryEmail": ""}}.
+        self.directory_rows: dict[str, dict[str, Any]] = {}
         # The admin the service account acts as is a delegated admin (isAdmin false): users.list answers it with
         # the users of the organizational units it manages only.
         self.delegated_admin = False
@@ -772,6 +774,7 @@ class DriveWorld:
             "id": u.user_id, "primaryEmail": u.email, "name": {"fullName": u.name}, "suspended": u.suspended,
             "creationTime": "2023-01-01T00:00:00.000Z", "aliases": sorted(a for a, e in self.aliases.items() if e == u.email),
             "isAdmin": u.email == self.admin_email and not self.delegated_admin,
+            **self.directory_rows.get(u.email, {}),
         }
 
     def _admin_users(self, req: ApiRequest) -> object:
