@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 import { isNativeId } from '../../../libs/repositories/ids';
 import { PAT_APP_CLIENT_ID_PREFIX } from '../../oauth_provider/constants/constants';
+import { hasKnowledgeLimit } from '../../oauth_provider/types/knowledge_limit';
 import { HarnessForbiddenError } from '../domain/errors';
 import type { PrincipalKind } from '../domain/principal';
 import { RunVia } from '../domain/run-spec';
@@ -21,11 +22,8 @@ export const identityString = (value: unknown): string | null => {
  * the harness's own routes refuse it.
  */
 export function knowledgeLimited(req: Request): boolean {
-  const user = (req as Request & { user?: Record<string, unknown> }).user;
-  // A personal access token's limit as stored now (null: none), or an OAuth
-  // app token's signed limit; the auth middleware sets one or the other.
-  return [user?.['knowledgeLimit'], user?.['oauthAppKnowledgeLimit']].some(
-    (limit) => typeof limit === 'object' && limit !== null,
+  return hasKnowledgeLimit(
+    (req as Request & { user?: Record<string, unknown> }).user,
   );
 }
 

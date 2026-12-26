@@ -32,10 +32,6 @@ const STILL_OPEN: Record<string, string> = {
   "POST /workspace/versions/:revision/restore":
     "sets the current version; the answer is its number",
   "PUT /coding-engine": "a setting of the conversation",
-  "GET /repository": "a setting of the conversation",
-  "PUT /repository": "a setting of the conversation",
-  "DELETE /repository": "a setting of the conversation",
-  "GET /sandbox": "settings of the sandbox",
   "DELETE /sandbox/kept": "ends a kept sandbox",
   "PUT /seen": "the person's mark; the answer is its time",
   "DELETE /grants/:grantId":

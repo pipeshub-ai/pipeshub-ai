@@ -117,6 +117,34 @@ describe('G2 the Inbox feed (ADR-INBOX-01)', () => {
     expect(pushed[0]![1]).to.include({ unread: 0, waiting: 3, working: 2 });
   });
 
+  it('a token limited to certain knowledge: notices of runs and workflows are neither listed, counted nor changed; the person keeps them', async () => {
+    const LIMITED: InboxViewer = { ...ANA, withoutRuns: true };
+    const { repo, feed } = world();
+    const ended = repo.seed(ANA, { createdAt: new Date(NOW - 10), type: 'AGENT_SCHEDULE_RUN_ENDED', title: 'Weekly report', message: 'The first lines of the answer', payload: { status: 'completed', scheduleId: 's-ana' } });
+    const finished = repo.seed(ANA, { createdAt: new Date(NOW - 20), type: 'AGENT_RUN_FINISHED', title: 'Report', payload: { conversationId: 'c9' } });
+    const archived = repo.seed(ANA, { createdAt: new Date(NOW - 30), type: 'AGENT_RUN_FINISHED', title: 'Old report', status: 'archived' });
+    const share = repo.seed(ANA, { createdAt: new Date(NOW - 40), type: 'chatShared', title: 'Jordan shared a chat with you' });
+
+    const page = await feed.feed(LIMITED, { view: 'inbox', filter: 'all', limit: 30 });
+    expect(page.items.map((i) => i.kind)).to.deep.equal(['share']);
+    expect(page.counts).to.include({ unread: 1, badge: 1 });
+    expect(await feed.counts(LIMITED)).to.deep.equal(page.counts);
+    expect((await feed.feed(LIMITED, { view: 'archived', filter: 'all', limit: 30 })).items).to.deep.equal([]);
+
+    expect((await feed.apply(LIMITED, 'read', { ids: [ended._id] })).counts).to.include({ unread: 1 });
+    await feed.apply(LIMITED, 'read', { conversationId: 'c9' });
+    await feed.apply(LIMITED, 'read', { all: true });
+    expect([ended, finished, share].map((r) => r.status)).to.deep.equal(['unread', 'unread', 'read']);
+    await feed.removeArchived(LIMITED, { all: true });
+    await feed.removeArchived(LIMITED, { ids: [archived._id] });
+    expect(archived.isDeleted).to.equal(false);
+
+    expect((await feed.feed(ANA, { view: 'inbox', filter: 'all', limit: 30 })).items).to.have.length(3);
+    expect(await feed.counts(ANA)).to.include({ unread: 2 });
+    expect((await feed.feed(ANA, { view: 'archived', filter: 'all', limit: 30 })).items).to.have.length(1);
+    expect(archived.status).to.equal('archived');
+  });
+
   it("IBX-F2: a person's feed holds only their own notices", async () => {
     const { repo, feed } = world();
     repo.seed(BEN, { createdAt: new Date(NOW), title: 'Ben only' });

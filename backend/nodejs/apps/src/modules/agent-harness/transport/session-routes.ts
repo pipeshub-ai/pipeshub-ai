@@ -645,6 +645,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/repository`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     controller.requireOwner,
     ValidationMiddleware.validate(
       isAgent ? sessionSandboxSchema : chatSessionSandboxSchema,
@@ -656,6 +657,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/repository`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireUnlimitedKnowledge,
     controller.requireOwner,
     ValidationMiddleware.validate(
       isAgent ? putSessionRepositorySchema : putChatSessionRepositorySchema,
@@ -667,6 +669,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/repository`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireUnlimitedKnowledge,
     controller.requireOwner,
     ValidationMiddleware.validate(
       isAgent ? sessionSandboxSchema : chatSessionSandboxSchema,
@@ -678,6 +681,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/sandbox`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     controller.requireOwner,
     ValidationMiddleware.validate(
       isAgent ? sessionSandboxSchema : chatSessionSandboxSchema,

@@ -36445,6 +36445,10 @@ paths:
         is returned to it without `message`, `redirectLink`, `dedupeKey` and the `payload` fields that name the
         chat, and without `title` where that is the chat's own title. The routes that mark
         one read or unread, or archive or unarchive it, answer with it in the same form.
+
+        A token limited to certain knowledge gets no notifications of agent runs, workflows and files made in chats or
+        runs (types starting with `AGENT_` or `ARTIFACT_`), they aren't in its counts, and the other notification routes
+        treat them as not found for it.
       operationId: listInAppNotifications
       security:
         - bearerAuth: []
@@ -52598,7 +52602,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: OAuth token carries neither the kb:read nor the connector:read scope
+          description: OAuth token carries neither the kb:read nor the connector:read scope, or the token is limited to certain knowledge
           content:
             application/json:
               schema:
@@ -52663,7 +52667,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: OAuth token carries neither the kb:read nor the connector:read scope
+          description: OAuth token carries neither the kb:read nor the connector:read scope, or the token is limited to certain knowledge
           content:
             application/json:
               schema:
@@ -52787,7 +52791,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: OAuth token carries neither the kb:read nor the connector:read scope
+          description: OAuth token carries neither the kb:read nor the connector:read scope, or the token is limited to certain knowledge
           content:
             application/json:
               schema:
@@ -52853,6 +52857,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `kb:read` or `connector:read` scope
+            - the token is limited to certain knowledge
             - the caller does not own the artifact
           content:
             application/json:
@@ -52923,6 +52928,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `kb:write` or `connector:write` scope
+            - the token is limited to certain knowledge
             - the caller does not own the artifact
             - the artifact may not be shared on; when the service names why, `error.code` carries it
           content:
@@ -52994,6 +53000,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `kb:write` or `connector:write` scope
+            - the token is limited to certain knowledge
             - the caller does not own the artifact
           content:
             application/json:
@@ -85693,6 +85700,7 @@ paths:
         Skill candidates surfaced by the learning loop, awaiting review before promotion into the catalog. UI-B4: a
         member sees the candidates learned from their own runs; an org admin sees every candidate of the org. Each names
         the agent and run it was learned from.
+        A token limited to certain knowledge gets none, and approving or rejecting one answers it 404.
       operationId: getPendingSkillCandidates
       security:
         - bearerAuth: []
@@ -98041,7 +98049,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionSandbox' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
 
   /conversations/{sessionId}/sandbox/kept:
@@ -98197,7 +98205,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionRepository' }
         '204': { description: The conversation has no repository }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
     put:
       tags: [Conversations]
@@ -98229,7 +98237,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionRepository' }
         '400': { description: "Invalid body, or not a GitHub repository URL (AGENT_HARNESS_REPOSITORY_NOT_GITHUB)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:chat }
+        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
         '409': { description: "AGENT_HARNESS_REPOSITORY_NEEDS_ENGINE (no coding engine), AGENT_HARNESS_REPOSITORY_TOOLSET_MISSING (not a signed-in GitHub connection the caller may use) or AGENT_HARNESS_REPOSITORY_LOCKED (the workspace holds another repository's clone)" }
         '503': { description: The toolset store or the conversation's workspace could not be read }
@@ -98248,7 +98256,7 @@ paths:
       responses:
         '204': { description: The conversation has no repository }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:chat }
+        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
         '409': { description: "The workspace holds the clone (AGENT_HARNESS_REPOSITORY_LOCKED)" }
 
@@ -99457,7 +99465,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionSandbox' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/sandbox/kept:
@@ -99619,7 +99627,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionRepository' }
         '204': { description: The conversation has no repository }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
     put:
       tags: [Agent Conversations]
@@ -99652,7 +99660,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionRepository' }
         '400': { description: "Invalid body, or not a GitHub repository URL (AGENT_HARNESS_REPOSITORY_NOT_GITHUB)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:execute }
+        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, the caller is not its owner, or no agent with this key that the caller may use (`Agent not found`)" }
         '409': { description: "AGENT_HARNESS_REPOSITORY_NEEDS_ENGINE (no coding engine), AGENT_HARNESS_REPOSITORY_TOOLSET_MISSING (not a signed-in GitHub connection the caller may use) or AGENT_HARNESS_REPOSITORY_LOCKED (the workspace holds another repository's clone)" }
         '503': { description: The toolset store or the conversation's workspace could not be read }
@@ -99672,7 +99680,7 @@ paths:
       responses:
         '204': { description: The conversation has no repository }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:execute }
+        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
         '409': { description: "The workspace holds the clone (AGENT_HARNESS_REPOSITORY_LOCKED)" }
 
@@ -101099,8 +101107,8 @@ paths:
         newest first: finished and unfinished runs they did not watch end, workflow runs, shares, mentions,
         connector news. Asks are on the first page only; `cursor` continues the notices. A source that could not
         answer is named in `partial` and nothing of it is guessed. The person is the token's; nothing in the
-        request can name another. A token limited to certain knowledge gets no approvals or questions of agent runs,
-        in the list or in the counts.
+        request can name another. A token limited to certain knowledge gets no approvals, questions or notices of
+        agent runs and workflows, in the list or in the counts.
       security:
         - bearerAuth: []
         - oauth2: [conversation:read]
@@ -101139,7 +101147,7 @@ paths:
       description: |
         G2: unread notices, asks waiting on the caller, and the badge (asks always; notices unless the caller paused
         them). The same body is pushed as the `inboxCount` event on the notification socket whenever it changes.
-        For a token limited to certain knowledge, approvals and questions of agent runs and working jobs are not counted.
+        For a token limited to certain knowledge, approvals, questions and notices of agent runs and workflows, and working jobs, are not counted.
       security:
         - bearerAuth: []
         - oauth2: [conversation:read]
@@ -101579,6 +101587,7 @@ paths:
         appears only if the caller may still read every record it was derived from (checked
         now, with the caller's own credential); the caller's own pending and proposed memories
         of unknown provenance are listed too (`labelComplete: false`) so they can be reviewed.
+        For a token limited to certain knowledge, a memory of unknown provenance is not listed and not found.
       security:
         - bearerAuth: []
         - oauth2: [user:read]

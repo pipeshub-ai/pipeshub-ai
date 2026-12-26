@@ -3,6 +3,7 @@ import { Notifications } from '../../../modules/notification/schema/notification
 import { retentionCutoff } from '../../../modules/notification/utils/notification-api.utils';
 import { toPlain } from '../plain';
 import { prepareNotification } from './dates';
+import { RUN_NOTICE_TYPES } from './types';
 import type {
   InsertNewResult,
   NewNotification,
@@ -26,7 +27,12 @@ function retentionFilter(
     isDeleted: false,
     createdAt: { $gte: retentionCutoff() },
     // a scheduled notification is invisible to every read and change until its time
-    $and: [{ $or: [{ visibleAt: null }, { visibleAt: { $lte: new Date() } }] }],
+    $and: [
+      { $or: [{ visibleAt: null }, { visibleAt: { $lte: new Date() } }] },
+      ...(scope.withoutRuns
+        ? [{ type: { $not: new RegExp(RUN_NOTICE_TYPES) } }]
+        : []),
+    ],
     ...(notificationStatus
       ? { status: notificationStatus }
       : includeArchived
