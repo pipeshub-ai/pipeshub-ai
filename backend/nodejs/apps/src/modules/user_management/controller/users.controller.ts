@@ -174,9 +174,13 @@ import {
   handOverUserApps,
   revokeUserAccess,
   revokeUserSessions,
+  undoHandOver,
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
-import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
+import {
+  ProjectFileAccessService,
+  type TakenAccess,
+} from '../services/project-file-access.service';
 import { withoutHiddenEmail } from '../utils/hide-email';
 import { minuteBucket } from '../../notification/registry/audiences';
 import { notify } from '../../notification/registry/notifier';
@@ -2025,29 +2029,6 @@ export class UserController {
     );
   }
 
-  /**
-   * The deleted user's KB permission on each project they are a member of. It waits on the connectors service, so
-   * the delete runs it before it changes anything of its own; the memberships are pulled later
-   * (`ProjectService.removeUserFromAllProjects`), so a failed revocation leaves them for the retry to find.
-   */
-  protected async revokeDeletedUserProjectAccess(
-    req: AuthenticatedUserRequest,
-    orgId: string,
-    userId: string,
-  ): Promise<void> {
-    const projectsWithLinkedKb =
-      await ProjectService.findProjectsWithLinkedKbForUser(orgId, userId);
-    for (const project of projectsWithLinkedKb) {
-      await ProjectKnowledgeBaseService.revokePrincipalPermission(
-        this.config,
-        req.headers as Record<string, string>,
-        project,
-        userId,
-        'user',
-      );
-    }
-  }
-
   private async handOverConversations(
     orgId: string,
     userId: string,
@@ -2068,6 +2049,8 @@ export class UserController {
     res: Response,
     next: NextFunction,
   ): Promise<void> {
+    // Gives back what has been taken or moved so far, for a failure after it.
+    let undo: (() => Promise<void>) | undefined;
     try {
       if (!req.user) {
         throw new UnauthorizedError('Unauthorized to delete the user');
@@ -2143,7 +2126,16 @@ export class UserController {
 
       // The steps that wait on the connectors service come next, before anything of theirs changes: when that service
       // is down or hung the delete fails here and the account is left as it was, not live and half stripped.
-      await this.revokeDeletedUserProjectAccess(req, orgId, userId);
+      // Their own access to project files; on a service token, as the administrator may have no say over a project.
+      let taken: TakenAccess[] | undefined;
+      const { config } = this;
+      undo = () =>
+        ProjectFileAccessService.giveBack(config, orgId, userId, taken);
+      taken = await ProjectFileAccessService.endForRemoval(
+        config,
+        orgId,
+        userId,
+      );
       // Their own toolset and MCP instances (main #4324) with the sign-ins and rules stored for them.
       await this.personalInstances?.eraseUser(orgId, userId);
 
@@ -2154,17 +2146,16 @@ export class UserController {
       await getGroupRepository().removeFromAll(orgId, userId);
 
       // Tokens, PATs and delegation grants end; owned OAuth apps and projects move to the heir.
-      const { heirUserId, handedOverProjects } = await deactivateUser(
-        orgId,
-        userId,
-        {
-          actorUserId: idOf(actorIdRaw),
-          reason: 'delete',
-          deleteData,
-        },
-      );
-
-      await ProjectService.removeUserFromAllProjects(orgId, userId);
+      const handOver = await deactivateUser(orgId, userId, {
+        actorUserId: idOf(actorIdRaw),
+        reason: 'delete',
+        deleteData,
+      });
+      undo = async () => {
+        await undoHandOver(orgId, userId, handOver);
+        await ProjectFileAccessService.giveBack(config, orgId, userId, taken);
+      };
+      const { heirUserId, handedOverProjects } = handOver;
 
       // Before the user is marked deleted, so a failed erasure leaves the
       // user deletable and a retry reaches the keys again.
@@ -2206,6 +2197,18 @@ export class UserController {
           'not_member',
         );
       }
+      // Theirs to get back by a restore from here on.
+      undo = undefined;
+      // Only now, as nothing puts them back in a project when a removal fails. Left in one, a removed account cannot use it.
+      try {
+        await ProjectService.removeUserFromAllProjects(orgId, userId);
+      } catch (error) {
+        this.logger.error('A removed account is still listed in projects', {
+          orgId,
+          userId,
+          error,
+        });
+      }
       auditUserChange('user.delete', userId);
       emitPlatformEvent('user.removed', { orgId, userId });
       void notify(USER_REMOVED, {
@@ -2238,6 +2241,7 @@ export class UserController {
 
       res.json({ message: 'User deleted successfully', ...deletedUserFields });
     } catch (error) {
+      await undo?.();
       auditUserRefusal('user.delete', error, {
         target: req.params.id as string,
         targetIsUser: true,
@@ -2890,6 +2894,7 @@ export class UserController {
     const foundGroups = hasGroups
       ? await foundGroupIds(groupIds, (id) => groups.get(orgId, id))
       : new Set<string>();
+    const readAt = Date.now();
     const found = (await users.listByEmails(orgId, emails)).filter(
       (user) => user.kind !== 'service',
     );
@@ -2951,6 +2956,18 @@ export class UserController {
     // Its erasure has started: restoring it now would race the purge (the restore also skips such an account).
     if (deletedUsers.some((user) => user.purge?.requestedAt !== undefined)) {
       throw new ConflictError(USER_BEING_PURGED);
+    }
+
+    // Access to project files that an earlier removal left them. For all of them before any comes back: when one fails,
+    // nobody is restored and the invite can be sent again.
+    for (const removed of deletedUsers) {
+      await ProjectFileAccessService.endForRestore(
+        this.config,
+        orgId,
+        removed._id,
+        removed.purge,
+        readAt,
+      );
     }
 
     if (deletedUsers.length > 0) {

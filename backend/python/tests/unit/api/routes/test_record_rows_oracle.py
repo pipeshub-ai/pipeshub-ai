@@ -37,13 +37,17 @@ SEEDS = [0, 1, 2, _FRESH]
 
 @pytest.mark.parametrize("seed", SEEDS)
 async def test_rows_total_and_groups_equal_the_oracle(seed: int) -> None:
-    world = random_world(random.Random(seed))
-    graph = RowsGraph(world)
+    rng = random.Random(seed)
     checked = 0
-    for user in world.users():
-        for body in bodies(graph):
-            checked += await assert_matches_oracle(graph, user, body)
-    assert checked > 0, f"seed {seed}: hollow world, nothing readable"
+    for _ in range(20):  # in about one world in seven no user can read anything: it is checked too, then another is drawn
+        world = random_world(rng)
+        graph = RowsGraph(world)
+        for user in world.users():
+            for body in bodies(graph):
+                checked += await assert_matches_oracle(graph, user, body)
+        if checked:
+            break
+    assert checked > 0, f"seed {seed}: hollow worlds, nothing readable"
 
 
 @pytest.mark.parametrize("size", [100, 1_000])

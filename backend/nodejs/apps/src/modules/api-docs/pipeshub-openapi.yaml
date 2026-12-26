@@ -1000,6 +1000,27 @@ components:
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
   schemas:
+    ProjectAccessTaken:
+      type: object
+      description: A user's own access to one project file collection.
+      additionalProperties: false
+      required:
+        - id
+        - role
+        - listed
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        role:
+          type: string
+          nullable: true
+          pattern: '^[A-Z]{1,32}$'
+          description: The role of the user's grant; null for none.
+        listed:
+          type: boolean
+          description: Whether the user was a member of the collection.
     LicenseView:
       type: object
       nullable: true
@@ -42272,12 +42293,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The connectors service refused the server's own token when the user's access to project files was to
+            end. The user was not deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             The deletion could not be recorded, so the user was not deleted. Safe to retry:
             "We couldn't delete this user just now. They are still a member; please try
             again in a moment." If the write timed out it may still have been saved, in
             which case the user's existing sessions have ended and they sign in again.
+
+            Also when the user's access to project files could not be ended: "We couldn't update this person's
+            access to project files just now. Please try again in a moment." The user was not deleted.
           content:
             application/json:
               schema:
@@ -43022,7 +43054,8 @@ paths:
         '502':
           description: |
             The email settings could not be read (`smtpConfigCheck`): the configuration service failed or
-            refused the server's own token.
+            refused the server's own token. Also when the connectors service refused that token as a removed
+            account was to be restored; no account was restored then.
           content:
             application/json:
               schema:
@@ -43030,6 +43063,9 @@ paths:
         '503':
           description: |
             The configuration service is unavailable while the email settings are read (`smtpConfigCheck`, with `Retry-After`).
+
+            The access of a removed account to project files could not be checked: "We couldn't update this person's
+            access to project files just now. Please try again in a moment." No account was restored.
 
             On a MongoDB without a replica set, where admin-role changes take turns: "Another administrator change
             for this organisation is in progress. Try again in a moment." No account was restored, created or
@@ -61083,6 +61119,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            Answered before the stream opens when the chat is continued by the MCP server's chat tool
+            and none of the sources it was limited to can be opened any more
+            (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
+            may have been removed, or you may no longer have access to them.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           $ref: '#/components/responses/SetupRequired'
         '500':
@@ -68561,6 +68607,16 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            Answered before the stream opens when the chat is continued by the MCP server's chat tool
+            and none of the sources it was limited to can be opened any more
+            (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
+            may have been removed, or you may no longer have access to them.").
           content:
             application/json:
               schema:
@@ -95938,6 +95994,142 @@ paths:
           description: The body names anything but one user id
         '503':
           description: Some keys could not be erased yet; call again
+  /entity/internal/project-access/end:
+    post:
+      tags:
+        - Entity
+      summary: End a user's own access to the files of projects
+      description: |
+        Internal service-to-service call from Node, made before a user is removed and
+        before a removed user is restored, and repeated until it answers 200. Takes the
+        user's own grants and memberships on the hidden file collections of projects,
+        except the collections in `keep` and what was given from `givenBefore` on, whoever
+        created them; all of it or, on a failure, none. Access through a team or
+        the organization, and every other collection, stays. The service JWT must include
+        `principal:erase`; the org is taken from that token, never the body, and a user
+        that org does not have answers `closed: 0`.
+      operationId: endProjectFileAccess
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - userId
+                - keep
+                - restore
+              properties:
+                userId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$'
+                keep:
+                  type: array
+                  description: The file collections of the projects that stay the user's.
+                  items:
+                    type: string
+                restore:
+                  type: boolean
+                  description: |
+                    True before a removed user is restored: the collections not in `keep` are then also
+                    left out of what the restore gives back. False before a removal, which can run again
+                    after the projects have passed to somebody else.
+                givenBefore:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: |
+                    Epoch milliseconds. Access given at this time or later stays, whatever `keep` says.
+                    Sent before a restore, which another request may have made meanwhile.
+      responses:
+        '200':
+          description: Nothing of the user's own access is left outside `keep`
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - closed
+                  - taken
+                properties:
+                  closed:
+                    type: integer
+                    minimum: 0
+                    description: How many collections were closed to the user by this call.
+                  taken:
+                    type: array
+                    description: What this call took, for `/entity/internal/project-access/give-back`.
+                    items:
+                      $ref: '#/components/schemas/ProjectAccessTaken'
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing principal:erase
+        '422':
+          description: The body names no user, no `keep`, no `restore`, or anything else
+        '503':
+          description: The access could not be ended yet; call again
+  /entity/internal/project-access/give-back:
+    post:
+      tags:
+        - Entity
+      summary: Give a user back their own access to the files of projects
+      description: |
+        Internal service-to-service call from Node, made when a user was not removed after
+        `/entity/internal/project-access/end` took their access. What the user was given
+        since stays as it is. The service JWT must include `principal:erase`; the org is
+        taken from that token, and a user or a collection that org does not have gets
+        nothing.
+      operationId: giveBackProjectFileAccess
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - userId
+                - taken
+              properties:
+                userId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$'
+                taken:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ProjectAccessTaken'
+      responses:
+        '200':
+          description: The user has it again
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - given
+                properties:
+                  given:
+                    type: integer
+                    minimum: 0
+                    description: How many collections the user was given back.
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing principal:erase
+        '422':
+          description: The body names no user, no `taken`, or anything else
+        '503':
+          description: The access could not be given back yet; call again
   /entity/internal/memory/chat-nodes:
     get:
       tags:
