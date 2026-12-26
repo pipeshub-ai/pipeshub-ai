@@ -25663,8 +25663,9 @@ components:
           default: "common"
         enableJit:
           type: boolean
-          description: Enable Just-In-Time (JIT) user provisioning on first sign-in
-          default: true
+          description: |
+            Enable Just-In-Time (JIT) user provisioning on first sign-in: whoever the provider app admits
+            becomes a member. Left out, the stored choice is kept; for a new configuration it is off.
     GoogleAuthConfig:
       type: object
       description: |
@@ -25682,9 +25683,9 @@ components:
         enableJit:
           type: boolean
           description: |
-            Enable Just-In-Time (JIT) user provisioning on first sign-in. May be left out; an
-            explicit `null` is rejected.
-          default: true
+            Enable Just-In-Time (JIT) user provisioning on first sign-in: whoever the provider app admits
+            becomes a member. Off unless it is asked for. May be left out; an explicit `null` is rejected.
+          default: false
     GoogleWorkspaceCredentials:
       type: object
       description: Google Workspace service account or OAuth credentials
@@ -32170,8 +32171,10 @@ components:
           type: object
           description: |
             State of each service. A service is `healthy` when its own `/health` endpoint answers
-            `200` with `status: healthy` within 3 seconds. `unknown` is reported for every service
-            when the check itself fails.
+            `200` with `status: healthy` within 3 seconds. The connector service is also `healthy`
+            when it answers `200` with `status: degraded`: an optional part is down or syncs are
+            resuming, and it still serves. `unknown` is reported for every service when the check
+            itself fails.
           additionalProperties: false
           required:
             - query
@@ -32446,7 +32449,7 @@ components:
           example: "https://login.microsoftonline.com/common"
         enableJit:
           type: boolean
-          description: Just-In-Time user provisioning; `true` when the request left it out
+          description: Just-In-Time user provisioning; the earlier choice when the request left it out, `false` for a new configuration
     StoredGoogleAuthConfig:
       type: object
       description: |
@@ -32459,7 +32462,7 @@ components:
           example: "123456789-abc.apps.googleusercontent.com"
         enableJit:
           type: boolean
-          description: Just-In-Time user provisioning; `true` when the request left it out
+          description: Just-In-Time user provisioning; the earlier choice when the request left it out, `false` for a new configuration
     NavigateDateQuery:
       type: string
       description: |
@@ -41388,6 +41391,9 @@ paths:
         ```
 
         **Admin Access Required:** Only organization admins can update auth configuration.
+
+        A change to the mail settings or to the sign-in methods waits for one already being saved, and after
+        10 seconds is answered `503` with nothing stored: send it again.
       operationId: updateAuthMethod
       x-pipeshub-sdk: true
       security:
@@ -41477,6 +41483,16 @@ paths:
             Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Another change to the sign-in or mail settings was still being saved after 10 seconds, or a
+            setting needed to judge whether people could sign in could not be read. Nothing is stored in
+            those cases; send the request again. If a store fails while the policy is being saved, it may
+            still keep the change: read it back before sending it again.
           content:
             application/json:
               schema:
@@ -43182,7 +43198,9 @@ paths:
            invitation email.
         2. **Previously deleted accounts** — restores the account (`isDeleted: false`) as a
            `member`, whatever role it had before, and sends a re-invite email. An `admin` invite
-           then promotes it within the 5-admin limit.
+           then promotes it within the 5-admin limit. Only when an admin invites: for a member's
+           invite these addresses are left out and returned in `refused`, with the reason in
+           `refusedReason`.
         3. **Active accounts with `hasLoggedIn: false`** (pending, not blocked) — resends the
            invitation email.
         4. **Active accounts already logged in** — skipped and counted in `alreadyActive`.
@@ -44001,6 +44019,7 @@ paths:
       description: |
         Unblock a previously blocked user. Sets `isBlocked: false` and resets
         `wrongCredentialCount` to `0` on the user's `UserCredentials` document.
+        The lock also ends by itself, or when they set a new password from the emailed reset link.
 
         If the `UserCredentials` record is not found (user not blocked or doesn't exist in this
         org), the controller throws a `BadRequestError` — returns `400`, not `404`.
@@ -56514,6 +56533,9 @@ paths:
 
             - OAuth token lacks the `kb:write` scope
             - Caller is `WRITER` or `READER`: `Only KB owners can grant permissions`
+            - The knowledge base holds a project's files: `These files belong to a project, and access to them
+              follows its members. Share the project instead.` Change the project's members or `visibility`
+              instead; nothing was changed. Only a caller with access to it gets this answer
           content:
             application/json:
               schema:
@@ -56763,6 +56785,9 @@ paths:
 
             - OAuth token lacks the `kb:write` scope
             - Caller is `WRITER` or `READER`: `Only KB owners can update permissions`
+            - The knowledge base holds a project's files: `These files belong to a project, and access to them
+              follows its members. Share the project instead.` Change the project's members or `visibility`
+              instead; nothing was changed. Only a caller with access to it gets this answer
           content:
             application/json:
               schema:
@@ -56913,6 +56938,9 @@ paths:
 
             - OAuth token lacks the `kb:delete` scope
             - Caller is `WRITER` or `READER`: `Only KB owners can remove permissions`
+            - The knowledge base holds a project's files: `These files belong to a project, and access to them
+              follows its members. Share the project instead.` Change the project's members or `visibility`
+              instead; nothing was changed. Only a caller with access to it gets this answer
             - The creator of the knowledge base is among the users:
               `Cannot remove the collection creator. The creator must always retain access.`
           content:
@@ -64051,12 +64079,17 @@ paths:
         owner-only fields — including either as a non-owner editor
         returns `403`.
 
-        **OAuth scopes:** `project:write`, plus `kb:write` (`visibility: org`) or `kb:delete` (`visibility: private`) to update access on the project's knowledge base when it has one. The project is saved before that call, so a token without them gets `403` with the change already saved.
+        **Access to the project's files** follows the project: when `visibility` is sent, everybody the
+        project does not name loses their access to its files, and its members get theirs. This is
+        finished after the project is saved; if it fails, the answer says that the project was saved,
+        and sending the same change again finishes it.
+
+        **OAuth scopes:** `project:write`.
       operationId: updateProject
       x-pipeshub-sdk: false
       security:
         - bearerAuth: []
-        - oauth2: [project:write, kb:write, kb:delete]
+        - oauth2: [project:write]
       parameters:
         - name: projectId
           in: path
@@ -64120,6 +64153,8 @@ paths:
           description: |
             The project is archived; unarchive it first. Or its sources or tools were changed by someone
             else while this save was checked; read the project again and retry. (`HTTP_CONFLICT`)
+            With `visibility: private` the organization's access to the project's files may be taken away
+            already; the message then says so, and how to give it back.
           content:
             application/json:
               schema:
@@ -64128,7 +64163,7 @@ paths:
           description: |
             Caller can see the project but has only viewer access, or has editor (not owner)
             access and the request includes `visibility` or `chatSharing` (`HTTP_FORBIDDEN`). Also
-            returned when the token is an OAuth access token without the `project:write` scope. Also when `visibility` changes on a project with a knowledge base and the OAuth token lacks `kb:write` (`org`) or `kb:delete` (`private`); the project is already saved by then.
+            returned when the token is an OAuth access token without the `project:write` scope. Also when the caller may not change the access to the project's files; the message then says if the project was saved.
             Also when a token limited to some sources sends `removeSources`.
           content:
             application/json:
@@ -64144,8 +64179,12 @@ paths:
           description: |
             The access check for the sources sent could not answer, or the caller's MCP tools could not be
             listed for a save of `tools`; nothing was saved. Try again.
-            Also when `visibility: private` was saved but the organization's access to the project's files
-            could not be removed; send `visibility: private` again.
+            Also when `visibility` was saved but the access to the project's files could not be brought up
+            to date ("The project was saved, but ..."); send the same `visibility` again.
+            Also when a save of `visibility: private` could not be completed after the organization's access
+            to the project's files was taken away ("The sharing change could not be completed. ..."). The save
+            may be stored or not: read the project before you send it again. The access is not given back by this
+            request; send `visibility: private`, and `visibility: org` after it if the organization should have it.
           content:
             application/json:
               schema:
@@ -64728,7 +64767,8 @@ paths:
             The project cannot take files now (`HTTP_CONFLICT`). It is archived: its owner has to
             unarchive it first. Or its owner's account was just restored and the project's files are
             not back with them yet: try again shortly. If that keeps failing, the restore stopped
-            part way, and an administrator finishes it by inviting the owner again.
+            part way, and an administrator finishes it by inviting the owner again. Or its sharing
+            kept changing while the Collection was made: none is linked then, try again.
           content:
             application/json:
               schema:
@@ -64841,12 +64881,15 @@ paths:
         unknown principal answers `400` even when the project does not exist
         or the caller is not its owner. An archived project answers `409`.
 
-        **OAuth scopes:** `project:write`, plus `kb:write` to grant the members on the project's knowledge base when it has one, and `team:read` when a member is a team (the team check reads it with the caller's token). Users are checked in PipesHub's own store, so `user:read` is not needed.
+        Access to the project's files follows its members and is brought up to date after the members
+        are saved.
+
+        **OAuth scopes:** `project:write`, plus `team:read` when a member is a team (the team check reads it with the caller's token). Users are checked in PipesHub's own store, so `user:read` is not needed.
       operationId: upsertProjectMembers
       x-pipeshub-sdk: false
       security:
         - bearerAuth: []
-        - oauth2: [project:write, kb:write, team:read]
+        - oauth2: [project:write, team:read]
       parameters:
         - name: projectId
           in: path
@@ -64901,13 +64944,29 @@ paths:
         '403':
           description: |
             Caller is a member (viewer or editor) but not the owner (`HTTP_FORBIDDEN`). Also
-            returned when the token is an OAuth access token without the `project:write` scope. Also when the project has a knowledge base and the OAuth token lacks `kb:write`. Also when a member is a team and the OAuth token lacks `team:read` (`Insufficient scope. Required: team:read`): the team check reads the team with the caller's token, before the project is looked up.
+            returned when the token is an OAuth access token without the `project:write` scope. Also when the caller may not change the access to the project's files; the members are saved by then. Also when a member is a team and the OAuth token lacks `team:read` (`Insufficient scope. Required: team:read`): the team check reads the team with the caller's token, before the project is looked up.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Project not found, deleted, or not visible to the caller (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The project is archived, or it was changed by others while the members were being saved, also at the
+            second try ("The project was changed while you were saving. Reload it and try again.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The members were saved, but the access to the project's files could not be brought up to date
+            ("The project was saved, but ..."). Send the same request again.
           content:
             application/json:
               schema:
@@ -64933,14 +64992,16 @@ paths:
         Removing someone who is not a member (including the owner, who is never
         listed as a member) is a no-op that still answers `200` with `removed:
         false`. When the project has a linked Collection, the removed
-        principal's permission on it is revoked before the removal is saved.
+        principal's permission on it is revoked before the removal is saved, and
+        checked again afterwards. If that check fails, the answer says that the
+        project was saved; the owner finishes it by removing the member again.
 
-        **OAuth scopes:** `project:write`, plus `kb:delete` to revoke the member on the project's knowledge base when it has one. That revoke runs before the removal is saved, so a token without `kb:delete` gets `403` and the member stays in the project.
+        **OAuth scopes:** `project:write`.
       operationId: removeProjectMember
       x-pipeshub-sdk: false
       security:
         - bearerAuth: []
-        - oauth2: [project:write, kb:delete]
+        - oauth2: [project:write]
       parameters:
         - name: projectId
           in: path
@@ -64991,8 +65052,8 @@ paths:
             Caller can see the project but is not its owner and is removing someone
             other than themselves (`HTTP_FORBIDDEN`, "Only the project owner can manage
             members"). Also returned when the token is an OAuth access token without the
-            `project:write` scope. Also when the project has a knowledge base and the OAuth
-            token lacks `kb:delete`; the member is not removed.
+            `project:write` scope. Also when the caller may not change the access to the project's
+            files; the message then says if the project was saved.
           content:
             application/json:
               schema:
@@ -65010,6 +65071,22 @@ paths:
             `params.memberUserId` or `query.principalType`).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The project was changed by others while the removal was being saved, also at the second try ("The project
+            was changed while you were saving. Reload it and try again."). The member is still in the project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The removal was saved, but the access to the project's files could not be brought up to date
+            ("The project was saved, but ..."). Send the same request again.
           content:
             application/json:
               schema:
@@ -65531,8 +65608,9 @@ paths:
             and was stopped ("This search took too long, so it was stopped and
             no results are shown. ..."): try again, or narrow it with filters.
             Also returned when the embedding model's provider is limiting
-            requests: try again later. Also returned when that provider refused
-            the request: the message says what to check. Also returned when
+            requests, or the model took too long to respond: try again later.
+            Also returned when that provider refused the request: the message
+            says what to check. Also returned when
             storage could not read any of the matching documents ("The matching
             documents couldn't be read from storage just now, so no results are
             shown. ..."): an outage, not "nothing matched". A search run in parts
@@ -65542,7 +65620,7 @@ paths:
             those `chunks`, `incomplete: true`, and a `message` that says why.
           headers:
             Retry-After:
-              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
+              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests or the call to the model timed out. Not sent when the whole search ran out of time; other 503s may also carry it.
               schema:
                 type: integer
           content:
@@ -65755,7 +65833,7 @@ paths:
             When the service could not check what the caller may read, the usual error envelope
             also carries `accessNotices` with the code `check_unavailable`, and no results are shown.
 
-            Also returned when the embedding model's provider is limiting requests: try again later.
+            Also returned when the embedding model's provider is limiting requests, or the model took too long to respond: try again later.
             Also returned when that provider refused the request: the message says what to check.
             Also returned when storage could not read any of the matching documents (an outage, not
             "nothing matched"). When it could read some, the answer is a `200` whose `searchIncomplete`
@@ -65767,7 +65845,7 @@ paths:
             `records`, and a record whose content is not indexed yet is in `unindexedMatches`.
           headers:
             Retry-After:
-              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
+              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests or the call to the model timed out. Not sent when the whole search ran out of time; other 503s may also carry it.
               schema:
                 type: integer
           content:
@@ -73815,11 +73893,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [authorizationUrl]
+                required: [authorizationUrl, browserKey]
                 properties:
                   authorizationUrl:
                     type: string
                     format: uri
+                  browserKey:
+                    type: string
+                    description: |
+                      Kept by the page that starts the sign-in and sent back with `complete`, so that only the
+                      browser that started can finish it.
         '400':
           description: The connector has no OAuth app to sign in with
           content:
@@ -73842,8 +73925,8 @@ paths:
         - Connector Instances
       summary: Finish a sign-in started from an emailed connect link
       description: |
-        Public; called by the OAuth callback page with the source's `code` and `state`. Always
-        answers 200 with whether the account was connected. Rate limited per address.
+        Public; called by the OAuth callback page with the source's `code` and `state`, and the
+        `browserKey` of the browser that started. Always answers 200 with whether the account was connected. Rate limited per address.
       operationId: completeConnectAccountLink
       security: []
       requestBody:
@@ -73862,6 +73945,10 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 4000
+                browserKey:
+                  type: string
+                  maxLength: 200
+                  description: The key `authorize` answered to this browser. The sign-in is refused without it.
       responses:
         '200':
           description: The outcome
@@ -89754,7 +89841,10 @@ paths:
 
         Configuration is encrypted before storage. The stored configuration is replaced as a
         whole (a `username` or `password` left out of the body is removed, not kept), and the
-        mail service reloads it before the response is sent.
+        mail service reloads it before the response is sent. A change to the mail settings or to the
+        sign-in methods waits for one already being saved, and after 10 seconds is answered `503`
+        with nothing stored. When the mail service does not answer the reload, the settings are
+        stored and the answer says so (`504` or `503`).
 
         The body is checked before anything is stored: a missing, empty or wrongly typed field
         answers `400 VALIDATION_ERROR` and the previous configuration stays. A request with no
@@ -89864,8 +89954,31 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/ConfigUnavailable'
-
+          description: |
+            One of two things, which the message says. Nothing is stored: another change to the sign-in or
+            mail settings was still being saved after 10 seconds, or the settings needed for this request
+            could not be read (a store that fails during the write may still keep it, so read back before
+            sending again). Or the change is stored, and the mail service could not be reached when told to
+            reload, or answered with an error: read the current settings before changing them again, since sending this change
+            again could replace a later one.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the store could not be reached.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The change is stored, and the mail service did not answer within 10 seconds when told to
+            reload (`HTTP_GATEWAY_TIMEOUT`). The change is kept, so do not send it again without reading the current
+            settings, which may have changed since.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     get:
       tags:
         - SMTP Configuration
@@ -89927,6 +90040,11 @@ paths:
         Removes the stored SMTP configuration and reloads the mail service, so the organization
         can no longer send email (invitations, password resets, notifications) until SMTP is
         configured again. Deleting when nothing is saved also answers `200`.
+
+        A change to the mail settings or to the sign-in methods waits for one already being saved, and after
+        10 seconds is answered `503` with nothing stored: send it again.
+        The mail service is given 10 seconds to reload; when it does not answer, the change is stored and
+        the answer says so (`504` or `503`).
       operationId: deleteSMTPConfig
       security:
         - bearerAuth: []
@@ -89944,7 +90062,16 @@ paths:
                     type: string
                     example: SMTP config deleted successfully
         '400':
-          $ref: '#/components/responses/XssRejected'
+          description: |
+            Refused, and nothing changes: people can sign in now and could not without mail
+            (`HTTP_BAD_REQUEST`, `error.reasonCode: sign_in_needs_mail`), because emailed codes are
+            the only sign-in method that is ready to use in at least one sign-in step. Give each such step
+            another one (password, or single sign-on with its settings saved), then delete. Also returned for markup in the body, as for
+            every route.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
@@ -89961,13 +90088,37 @@ paths:
         '409':
           $ref: '#/components/responses/ConfigConflict'
         '500':
-          description: The mail service could not be told to reload its settings
+          description: Internal server error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/ConfigUnavailable'
+          description: |
+            One of two things, which the message says. Nothing is stored: another change to the sign-in or
+            mail settings was still being saved after 10 seconds, or the settings needed for this request
+            could not be read (a store that fails during the write may still keep it, so read back before
+            sending again). Or the change is stored, and the mail service could not be reached when told to
+            reload, or answered with an error: read the current settings before changing them again, since sending this change
+            again could replace a later one.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the store could not be reached.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The change is stored, and the mail service did not answer within 10 seconds when told to
+            reload (`HTTP_GATEWAY_TIMEOUT`). The change is kept, so do not send it again without reading the current
+            settings, which may have changed since.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /configurationManager/smtpConfig/enabled:
     put:
       tags:
@@ -89979,6 +90130,11 @@ paths:
         `GET /configurationManager/smtpConfig/status` reports `configured: false`. Saving the
         configuration later keeps the value set here. Fields other than `enabled` are dropped
         by the validator, not rejected.
+
+        A change to the mail settings or to the sign-in methods waits for one already being saved, and after
+        10 seconds is answered `503` with nothing stored: send it again.
+        The mail service is given 10 seconds to reload; when it does not answer, the change is stored and
+        the answer says so (`504` or `503`).
       operationId: setSMTPConfigEnabled
       security:
         - bearerAuth: []
@@ -90008,8 +90164,12 @@ paths:
                     type: boolean
         '400':
           description: |
-            `enabled` is missing or not a boolean (`VALIDATION_ERROR`). Also returned for
-            markup in the body, as for every route.
+            `enabled` is missing or not a boolean (`VALIDATION_ERROR`), or `enabled: false` is
+            refused because people can sign in now and could not without mail
+            (`HTTP_BAD_REQUEST`, `error.reasonCode: sign_in_needs_mail`): emailed codes are the only
+            sign-in method that is ready to use in at least one sign-in step, so first give each such step
+            another one. Nothing changes. Also
+            returned for markup in the body, as for every route.
           content:
             application/json:
               schema:
@@ -90036,13 +90196,37 @@ paths:
         '409':
           $ref: '#/components/responses/ConfigConflict'
         '500':
-          description: The mail service could not be told to reload its settings
+          description: Internal server error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/ConfigUnavailable'
+          description: |
+            One of two things, which the message says. Nothing is stored: another change to the sign-in or
+            mail settings was still being saved after 10 seconds, or the settings needed for this request
+            could not be read (a store that fails during the write may still keep it, so read back before
+            sending again). Or the change is stored, and the mail service could not be reached when told to
+            reload, or answered with an error: read the current settings before changing them again, since sending this change
+            again could replace a later one.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the store could not be reached.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The change is stored, and the mail service did not answer within 10 seconds when told to
+            reload (`HTTP_GATEWAY_TIMEOUT`). The change is kept, so do not send it again without reading the current
+            settings, which may have changed since.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /configurationManager/smtpConfig/status:
     get:
       tags:
@@ -96562,6 +96746,89 @@ paths:
           description: The body names anything but one user id
         '503':
           description: Some keys could not be erased yet; call again
+  /entity/internal/project-access/limit:
+    post:
+      tags:
+        - Entity
+      summary: Take away access to a project's files that the project doesn't give
+      description: |
+        Internal service-to-service call from Node's check of project files. Brings the grants
+        that users, teams and the organization hold on a project's file collection down to
+        what the body names: grants to anybody else are removed and higher roles are lowered.
+        It never adds a grant or raises a role. The service JWT must include
+        `principal:erase`; the org is taken from that token, never the body.
+      operationId: limitProjectAccess
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - collectionId
+                - users
+                - teamIds
+              properties:
+                collectionId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: The project's file collection.
+                users:
+                  type: object
+                  additionalProperties:
+                    type: string
+                    enum: [OWNER, WRITER, READER]
+                  description: The highest role of each person, by user id. Exactly one is the OWNER.
+                teamIds:
+                  type: array
+                  items:
+                    type: string
+                  description: Teams that keep their access; `all_<orgId>` is the whole organization.
+                ownerGone:
+                  type: boolean
+                  default: false
+                  description: The OWNER is gone or deactivated, so no other owner is kept until they have the files.
+      responses:
+        '200':
+          description: |
+            Nobody has more access than the body names, but for `ownersLeft`. `found` is false
+            when the token's org has no such project file collection; nothing was changed then.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - found
+                properties:
+                  found:
+                    type: boolean
+                  closed:
+                    type: integer
+                    minimum: 0
+                    description: Grants removed.
+                  lowered:
+                    type: integer
+                    minimum: 0
+                    description: Grants whose role was lowered.
+                  ownersLeft:
+                    type: integer
+                    minimum: 0
+                    description: Other users of the org kept as owners, as the named owner has no such grant yet.
+                  owned:
+                    type: boolean
+                    description: Whether the named owner holds the OWNER role.
+        '400':
+          description: The body doesn't say who may have access; nothing was changed
+        '401':
+          description: Not a service token, or one that names no org
+        '403':
+          description: Service token missing principal:erase
+        '503':
+          description: The access could not be limited; call again
   /entity/internal/project-access/end:
     post:
       tags:

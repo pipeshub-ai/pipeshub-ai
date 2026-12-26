@@ -91,6 +91,7 @@ th thead time title tr tspan u ul use var video
 _MARKUP = frozenset({
     "accordion", "relationships", "types", "en-note", "ph-pipes-table-root",
     "available_skills", "env", "location", "skill", "task_result",
+    "item", "prop", "value",  # the settings file of a LibreOffice profile
 })
 # Where text for a model is written.
 _WRITERS = ("harness_core", "harness_engines", *(f"app/{part}" for part in (

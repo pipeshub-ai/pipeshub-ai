@@ -68,8 +68,9 @@ FIELDS: dict[str, str] = {
     "email_domain": "domain part of the person's email address, or unknown",
     "entities_by_kind": "entities written, by kind",
     "error_class": "class of the failure, from the closed set of app.utils.error_class; None when it succeeded",
-    "error_code": "class name of the error",
+    "error_code": "class name of the error, or a code from a closed set named in the event's summary",
     "event_type": "event type of the broker message",
+    "expected": "whether the caller said beforehand that this answer is a normal one for the request, such as a cache miss",
     "external_references": "references to names no file in the repo defines",
     "files_without_facts": "files whose stored facts could not be read",
     "fresh_until": "time.monotonic() of this process past which the count is too old to serve; None with no count",
@@ -821,7 +822,7 @@ _event(
 )
 _event(
     "message.consumed",
-    "One delivery of a broker message ended: success, skipped (acknowledged without work), retry or dead_letter. lag_ms is from the broker's timestamp of the message (kafka, redis) or the one its producer stamped in it (postgres)",
+    "One delivery of a broker message ended: success, skipped (acknowledged without work), requeued (handed back to wait, no attempt used), retry or dead_letter. lag_ms is from the broker's timestamp of the message (kafka, redis) or the one its producer stamped in it (postgres)",
     "broker",
     "topic",
     "message_type",
@@ -1524,6 +1525,13 @@ _event(
     "connector",
 )
 _event(
+    "connector.sync.start_refused",
+    "A request to sync met a run in progress at the concurrency limit and was recorded on that run (live_run_recorded), or met a run a person asked to stop and was dropped (live_run_stopped), or was a full sync that met a live run and was recorded as a catch-up only (live_run_full_not_recorded); no run was stopped or queued over it. trigger is the caller: event, boot or failed_start",
+    "connector",
+    "reason",
+    "trigger",
+)
+_event(
     "graph.schema.not_ensured",
     "The connector service could not ensure the graph schema at start, after its retries",
 )
@@ -1751,11 +1759,12 @@ _event(
 )
 _event(
     "tool.call.completed",
-    "One call of an agent's tool ended: success, failure or skipped (denied, or waiting for approval). tool: the registered tool's name, or unregistered for a name the model made up; kind: builtin, mcp, openapi or sub_agent. Never an argument or an output",
+    "One call of an agent's tool ended: success, failure or skipped (denied, or waiting for approval). tool: the registered tool's name, or unregistered for a name the model made up; kind: builtin, mcp, openapi or sub_agent; error_code: why a failed result failed (unavailable, timeout, rate_limited, auth, not_found, invalid_call, or failed when the tool named no reason), None for any other end, a blocked result and a call that raised. Never an argument, an output or an error's text",
     "tool",
     "kind",
     "org_id",
     "outcome",
+    "error_code",
     "duration_seconds",
 )
 _event(
@@ -1787,6 +1796,7 @@ _event(
     "status_class",
     "duration_seconds",
     "library",
+    "expected",
 )
 _event(
     "db.pool.sampled",

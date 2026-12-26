@@ -41,7 +41,9 @@ from app.connectors.core.registry.filters import read_saved_filters
 from app.connectors.core.registry.folder_id_scope import remove_contents_first
 from app.connectors.core.sync.resume_claim import (
     LIVE_RUN,
+    QueueResult,
     begin_licence,
+    queue_behind_run,
     redeem_licence,
     release_licence,
 )
@@ -1359,73 +1361,30 @@ class EventService:
         frees. Without the status the connector would sit showing IDLE with a
         sync pending, which reads as the request having been dropped.
 
-        Returns whether to ack the event. False only for a ``boot_resume`` whose
-        doc could not be read: queueing it blind could restore the pendingResync
-        a stop just cleared, so it is redelivered instead.
+        Returns whether to ack the event. False when the request could not be
+        recorded (the row could not be read, or a write failed): acking it would
+        drop the request, so it is redelivered, as for any failed write.
         """
-        # A disabled, signed-out or deleting connector must not be parked: no
-        # start would ever run it, and every drain would publish it again.
-        # raise_on_error so a failed read is told apart from a missing doc: a
-        # boot resume is redelivered on the first and dropped on the second.
-        # Other requests treat both as before (queued on a doc of None).
-        try:
-            doc = await self.graph_provider.get_document(
-                document_key=connector_id,
-                collection=CollectionNames.APPS.value,
-                raise_on_error=True,
-            )
-        except Exception as e:
-            self.logger.warning(f"Could not read {connector_id} before queueing it: {e}")
-            if boot_resume:
-                return False
-            doc = None
-        if isinstance(doc, dict) and (
-            doc.get(ConnectorStateKeys.IS_ACTIVE) is False
-            or doc.get(ConnectorStateKeys.IS_AUTHENTICATED) is False
-            or doc.get("status") == "DELETING"
-        ):
-            self.logger.info(f"Not queueing {connector_id}: it is disabled, deleting or signed out")
-            await self._drop_queued_intent(connector_id, doc)
-            return True
-        # Checked before admission as well; this read is the one right before
-        # the write, so a stop landing in between still holds. Once queued, the
-        # drain needs no marker: /sync/stop repairs a QUEUED connector to IDLE
-        # with pendingResync cleared, and the drain only re-issues QUEUED rows.
-        if boot_resume and not resumes_interrupted_full_sync(
-            doc if isinstance(doc, dict) else None
-        ):
-            self.logger.info(
-                f"Not queueing {connector_id}: its interrupted full sync is no longer owed"
-            )
-            return True
-
-        updates: dict[str, Any] = {
-            ConnectorStateKeys.PENDING_RESYNC: True,
-            "status": AppStatus.QUEUED.value,
-            # Arrival order for the drain. Only on entry: a drained connector that
-            # bounced back at capacity keeps its place instead of going to the back.
-            **(
-                {}
-                if isinstance(doc, dict) and doc.get("status") == AppStatus.QUEUED.value
-                and doc.get("queuedAtTimestamp")
-                else {"queuedAtTimestamp": get_epoch_timestamp_in_ms()}
-            ),
-            # Stamped so the drain can tell a fresh queue entry from one whose
-            # re-issued event never arrived.
-            "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
-        }
-        if full_sync:
-            updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True
-        try:
-            await self.graph_provider.update_node(
-                connector_id, CollectionNames.APPS.value, updates
-            )
+        # queue_behind_run reads the row and writes only what the row allows: a live run is told of the request and left running (a
+        # blind QUEUED made its heartbeat fail and stopped it), a disabled, signed-out or deleting connector is not parked (no start
+        # would ever run it, and every drain would publish it again), and a boot resume whose interrupted full sync is no longer owed
+        # is dropped (a stop may have landed since it was published).
+        result = await queue_behind_run(
+            self.graph_provider, connector_id, full_sync=full_sync, boot_resume=boot_resume, logger=self.logger,
+        )
+        if result is QueueResult.QUEUED:
             self.logger.info(
                 "Queued %s (fullSync=%s): at the sync concurrency limit of %d",
                 connector_id, full_sync, _safe_limit(self.logger),
             )
-        except Exception as e:
-            self.logger.error(f"Failed to mark {connector_id} queued: {e}")
+        elif result is QueueResult.DELETING:
+            self.logger.info(f"Not queueing {connector_id}: it is disabled, deleting or signed out")
+            await self._drop_queued_intent(connector_id)
+        elif result is QueueResult.NOT_OWED:
+            self.logger.info(f"Not queueing {connector_id}: its interrupted full sync is no longer owed")
+        elif result is QueueResult.UNKNOWN:
+            self.logger.error(f"Failed to mark {connector_id} queued: its row could not be read or never held still")
+            return False
         return True
 
     async def _drop_queued_intent(

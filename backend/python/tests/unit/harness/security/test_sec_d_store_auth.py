@@ -33,6 +33,13 @@ PRODUCT_FILES = (MAIN, COMPOSE_DIR / "docker-compose.prod-legacy.yml", COMPOSE_D
 REQUIRING_FILES = PRODUCT_FILES[1:]
 # The beta from-source presets: their MongoDB and Neo4j passwords are required and their ports are local by default.
 BETA_FILES = (COMPOSE_DIR / "beta" / "docker-compose.build.neo4j.slim.yml", COMPOSE_DIR / "beta" / "docker-compose.build.opensearch.neo4j.yml")
+# The stacks the test suites start on a developer's machine or a runner.
+TEST_STACK_FILES = (
+    REPO / "integration-tests" / "harness" / "fault" / "docker-compose.yml",
+    REPO / "backend" / "python" / "tests" / "integration" / "graph_permissions" / "docker-compose.yml",
+    *(COMPOSE_DIR / "integration" / f"docker-compose.integration.{stack}.yml"
+      for stack in ("arango", "neo4j", "graph-db", "kv", "messaging", "redis-cluster", "vector-db")),
+)
 # A store's credential the stores read from the environment on every start (none kept on a volume).
 REQUIRED = ("REDIS_PASSWORD", "QDRANT_API_KEY", "MONGO_PASSWORD", "KAFKA_PASSWORD")
 # The ones that live on the store's volume: never regenerated over data.
@@ -312,6 +319,15 @@ def test_no_product_file_publishes_a_port_on_every_interface(path: Path) -> None
             local = host.startswith(("127.0.0.1", "${APP_BIND_ADDRESS:-127.0.0.1}")) \
                 or re.match(r"\$\{[A-Z0-9_]+:-127\.0\.0\.1\}:", spec)
             assert local, f"{path.name} {name} publishes {spec}"
+
+
+@pytest.mark.parametrize("path", TEST_STACK_FILES, ids=lambda p: str(p.relative_to(REPO)))
+def test_no_test_stack_publishes_a_port_on_every_interface(path: Path) -> None:
+    """Their stores run with a password from the repository or none, so only the machine that runs them may connect."""
+    published = [(name, str(port)) for name, svc in _services(path).items() for port in svc.get("ports") or []]
+    assert published, f"{path.name} publishes nothing: drop it from TEST_STACK_FILES"
+    local = ("127.0.0.1:", "${APP_BIND_ADDRESS:-127.0.0.1}:")
+    assert [(name, spec) for name, spec in published if not spec.startswith(local)] == []
 
 
 def test_the_app_port_takes_the_bind_address() -> None:
