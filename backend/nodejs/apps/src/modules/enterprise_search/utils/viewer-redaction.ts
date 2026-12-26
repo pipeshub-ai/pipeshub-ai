@@ -919,8 +919,7 @@ export const othersReferencesFor = (
 /** The ids of the records references name, as `othersReferencesFor` reads them: never the id a source gave an item. */
 export const referenceIdsOf = (
   references: ReadonlyArray<object | null>,
-): string[] =>
-  references.flatMap((e: RefEntry | null) => refRecordId(e) || []);
+): string[] => references.flatMap((e: RefEntry | null) => refRecordId(e) || []);
 /** A source a view already replaced because the reader can't open it: it names something unreadable, with no id left. */
 const isMarker = (e: RefEntry | null): boolean => e?.redacted === true;
 
