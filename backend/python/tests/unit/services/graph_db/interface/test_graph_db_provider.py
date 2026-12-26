@@ -449,6 +449,8 @@ class TestAbstractMethodInventory:
         "upsert_person_by_email",
         "upsert_person_by_source_key",
         "get_person_by_source_key",
+        "get_people_by_source_key_prefixes",
+        "merge_people",
         "ensure_app_membership",
         "create_edges_if_absent",
         "lock_external_app_memberships",

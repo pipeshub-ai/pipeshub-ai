@@ -23,6 +23,7 @@ from app.services.graph_db.common.record_people_summary import (
 )
 from app.services.graph_db.postgres.base import _arango, _doc, _ekey, _j
 from app.services.graph_db.postgres.identity import IdentityMixin, _soft
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
@@ -45,6 +46,14 @@ _PEOPLE_SUMMARY_SQL = """/* pipeshub:graph.get_records_people_summary */ SELECT 
     JOIN graph.nodes p ON p.org_id = e.org_id AND p.coll = e.to_coll AND p.id = e.to_id
     WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $1
       AND e.to_coll IN ('users', 'person') AND e.doc->>'edgeType' = ANY($3::text[]) AND p.doc->>'orgId' = $1"""
+
+
+def _created(value: Any) -> int | None:  # noqa: ANN401
+    """A stored creation time as an int (a jsonb number arrives as text or a number)."""
+    try:
+        return int(float(value)) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _relation_ends(e: dict) -> tuple[str, str, str, str] | None:
@@ -96,6 +105,59 @@ class PeopleMixin(IdentityMixin):
             if rows:
                 return rows[0]["id"]
             return node["_key"] if await self.create_node_if_absent(node["_key"], "person", node, tid) else None
+
+    async def get_people_by_source_key_prefixes(self, org_id: str, prefixes: list[str], *, after_id: str = "", limit: int = 500) -> list[dict[str, Any]]:
+        """See ``IGraphDBProvider.get_people_by_source_key_prefixes``: a background job's page, so a plain statement over the org's persons."""
+        self._require_org(org_id)
+        if not prefixes:
+            return []
+        rows = await self._id_rows("""/* pipeshub:graph.people_by_source_key_prefixes */ SELECT n.id, n.doc->>'sourceKey' AS "sourceKey",
+                n.doc->'createdAtTimestamp' AS "createdAtTimestamp" FROM graph.nodes n
+            WHERE n.org_id = $1 AND n.coll = 'person' AND n.id COLLATE "C" > $2 AND n.doc->>'sourceKey' IS NOT NULL
+              AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS pre(p) WHERE starts_with(n.doc->>'sourceKey', pre.p))
+            ORDER BY n.id COLLATE "C" LIMIT $4""", [current_org_id(), after_id or "", list(prefixes), max(1, limit)], None)
+        return [{"id": r["id"], "sourceKey": r["sourceKey"], "createdAtTimestamp": _created(r["createdAtTimestamp"])} for r in rows]
+
+    async def merge_people(self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str) -> list[str]:
+        """See ``IGraphDBProvider.merge_people``: one transaction; the persons' rows are locked first, so two merges of one group serialise."""
+        self._require_org(org_id)
+        org = current_org_id()
+        wanted = sorted({f for f in from_ids if f and f != into_id})
+
+        async def go(tx: Tx) -> list[str]:
+            locked = await tx.fetch("""/* pipeshub:graph.merge_people_lock */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'person'
+                AND id = ANY($2::text[]) AND doc->>'orgId' = $1 ORDER BY id COLLATE "C" FOR UPDATE""", org, [into_id, *wanted])
+            ids = {r["id"] for r in locked}
+            if into_id not in ids:
+                return []
+            folded = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.merge_people_foldable */ SELECT p.id FROM unnest($2::text[]) AS p(id)
+                WHERE NOT EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll <> 'entityRelations'
+                                  AND ((e.from_coll = 'person' AND e.from_id = p.id) OR (e.to_coll = 'person' AND e.to_id = p.id)))
+                ORDER BY p.id COLLATE "C"
+                """, org, [i for i in wanted if i in ids])]
+            if folded:
+                await tx.execute("""/* pipeshub:graph.merge_people_move_relations */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                    SELECT $1, 'entityRelations', e.from_coll, e.from_id, 'person', $3, e.ekey, e.doc FROM graph.edges e
+                    WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.to_coll = 'person' AND e.to_id = ANY($2::text[])
+                      AND NOT (e.from_coll = 'person' AND (e.from_id = $3 OR e.from_id = ANY($2::text[])))
+                    ORDER BY e.from_coll, e.from_id, e.ekey, e.to_id COLLATE "C"
+                    ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING""", org, folded, into_id)
+                # The few roles stored from the person (``EDGES_FROM_PERSON``) move too.
+                await tx.execute("""/* pipeshub:graph.merge_people_move_relations_from */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                    SELECT $1, 'entityRelations', 'person', $3, e.to_coll, e.to_id, e.ekey, e.doc FROM graph.edges e
+                    WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.from_coll = 'person' AND e.from_id = ANY($2::text[])
+                      AND NOT (e.to_coll = 'person' AND (e.to_id = $3 OR e.to_id = ANY($2::text[])))
+                    ORDER BY e.to_coll, e.to_id, e.ekey, e.from_id COLLATE "C"
+                    ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING""", org, folded, into_id)
+                await tx.execute("""/* pipeshub:graph.merge_people_drop_edges */ DELETE FROM graph.edges WHERE org_id = $1
+                    AND ((from_coll = 'person' AND from_id = ANY($2::text[])) OR (to_coll = 'person' AND to_id = ANY($2::text[])))""", org, folded)
+                await tx.execute("/* pipeshub:graph.merge_people_drop_nodes */ DELETE FROM graph.nodes WHERE org_id = $1 AND coll = 'person' AND id = ANY($2::text[])",
+                                 org, folded)
+            await tx.execute("""/* pipeshub:graph.merge_people_key */ UPDATE graph.nodes SET doc = doc || jsonb_build_object('sourceKey', $3::text, 'updatedAtTimestamp', $4::bigint)
+                WHERE org_id = $1 AND coll = 'person' AND id = $2""", org, into_id, source_key, get_epoch_timestamp_in_ms())
+            return folded
+
+        return await self._q(go, None, write=True)
 
     async def migrate_person_to_user(self, email: str, user_key: str, org_id: str, transaction: str | None = None) -> str | None:
         """Moves the person's grants and app memberships, and the entity relations that point at it, onto the user, in one transaction; a person with a CRM

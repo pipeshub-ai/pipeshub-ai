@@ -12002,6 +12002,102 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="upsert_person_by_source_key")
             return None
+
+    async def get_people_by_source_key_prefixes(
+        self, org_id: str, prefixes: list[str], *, after_id: str = "", limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_people_by_source_key_prefixes`."""
+        if not prefixes:
+            return []
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR p IN {CollectionNames.PEOPLE.value}
+                FILTER p.orgId == @org_id AND p._key > @after_id AND IS_STRING(p.sourceKey)
+                    AND LENGTH(FOR pre IN @prefixes FILTER STARTS_WITH(p.sourceKey, pre) LIMIT 1 RETURN 1) > 0
+                SORT p._key
+                LIMIT @limit
+                RETURN {{id: p._key, sourceKey: p.sourceKey, createdAtTimestamp: p.createdAtTimestamp}}
+            """,
+            bind_vars={"org_id": org_id, "prefixes": list(prefixes), "after_id": after_id or "", "limit": max(1, limit)},
+        )
+        return [dict(r) for r in rows or []]
+
+    async def merge_people(
+        self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str,
+    ) -> list[str]:
+        """See :meth:`IGraphDBProvider.merge_people`. In one stream transaction, aborted on any failure."""
+        people, relations = CollectionNames.PEOPLE.value, CollectionNames.ENTITY_RELATIONS.value
+        other_edges = [*PERSON_CRM_EDGES, *PERSON_TRANSFERABLE_EDGES]
+        into_ref = f"{people}/{into_id}"
+        txn = await self.begin_transaction(read=other_edges, write=[people, relations])
+        try:
+            rows = await self.http_client.execute_aql(
+                f"""
+                LET survivor = DOCUMENT(@into_ref)
+                FOR fid IN (survivor != null AND survivor.orgId == @org_id ? @from_ids : [])
+                    FILTER fid != @into_id
+                    LET p = DOCUMENT("{people}", fid)
+                    FILTER p != null AND p.orgId == @org_id
+                    FILTER LENGTH(FOR v, x IN 1..1 ANY p._id {", ".join(other_edges)} LIMIT 1 RETURN 1) == 0
+                    RETURN fid
+                """,
+                bind_vars={"org_id": org_id, "into_id": into_id, "into_ref": into_ref,
+                           "from_ids": sorted({f for f in from_ids if f})},
+                txn_id=txn,
+            )
+            folded = [str(f) for f in rows or []]
+            if folded:
+                from_refs = [f"{people}/{f}" for f in folded]
+                # Most roles point at the person; a few are stored from it (``EDGES_FROM_PERSON``): both move.
+                read = await self.http_client.execute_aql(
+                    f"""
+                    RETURN {{
+                        kept: (FOR e IN {relations} FILTER e._to == @into_ref OR e._from == @into_ref
+                               RETURN [e._from, e._to, e.edgeType]),
+                        moving: (FOR f IN @from_refs FOR e IN {relations} FILTER e._to == f OR e._from == f RETURN e)
+                    }}
+                    """,
+                    bind_vars={"into_ref": into_ref, "from_refs": from_refs},
+                    txn_id=txn,
+                )
+                kept = {tuple(k) for k in (read[0]["kept"] if read else [])}
+                moved: list[dict[str, Any]] = []
+                for edge in read[0]["moving"] if read else []:
+                    ends = {"_from": into_ref if edge["_from"] in from_refs else edge["_from"],
+                            "_to": into_ref if edge["_to"] in from_refs else edge["_to"]}
+                    triple = (ends["_from"], ends["_to"], edge.get("edgeType"))
+                    if triple in kept or ends["_from"] == ends["_to"]:
+                        continue
+                    kept.add(triple)
+                    moved.append({**{k: v for k, v in edge.items() if k not in ("_id", "_key", "_rev")}, **ends})
+                if moved:
+                    await self.http_client.execute_aql(
+                        f"FOR e IN @edges INSERT e INTO {relations}", bind_vars={"edges": moved}, txn_id=txn,
+                    )
+                await self.http_client.execute_aql(
+                    f"FOR f IN @from_refs FOR e IN {relations} FILTER e._to == f OR e._from == f REMOVE e IN {relations}",
+                    bind_vars={"from_refs": from_refs}, txn_id=txn,
+                )
+                await self.http_client.execute_aql(
+                    f"FOR k IN @keys REMOVE k IN {people}", bind_vars={"keys": folded}, txn_id=txn,
+                )
+            updated = await self.http_client.execute_aql(
+                f"""
+                FOR survivor IN {people}
+                    FILTER survivor._key == @into_id AND survivor.orgId == @org_id
+                    UPDATE survivor WITH {{sourceKey: @source_key, updatedAtTimestamp: @now}} IN {people}
+                    RETURN 1
+                """,
+                bind_vars={"org_id": org_id, "into_id": into_id, "source_key": source_key,
+                           "now": get_epoch_timestamp_in_ms()},
+                txn_id=txn,
+            )
+            await self.commit_transaction(txn)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await self.rollback_transaction(txn)
+            raise
+        return folded if updated else []
     async def ensure_app_membership(
         self,
         principal_id: str,
