@@ -5,7 +5,6 @@
 """
 
 import asyncio
-import contextlib
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -30,11 +29,19 @@ async def _close_runtime_databases() -> AsyncIterator[None]:
     """The databases a test's ``RuntimeDb`` objects share live as long as its event loop. Closed while that loop still runs: left to
     the next test, their connections add up to more than the server takes."""
     yield
+    unclosed: list[Exception] = []
     for started in pg_runtime._SHARED.pop(asyncio.get_running_loop(), {}).values():
-        with contextlib.suppress(Exception):      # a start that failed is its test's to report
+        try:
             db = await started
-            async with asyncio.timeout(10):       # a pool cut off here ends its connections itself
+        except Exception:      # a start that failed is its test's to report
+            continue
+        try:
+            async with asyncio.timeout(10):
                 await db.close()
+        except Exception as exc:      # the other databases are closed all the same, then the test fails
+            unclosed.append(exc)
+    if unclosed:
+        raise ExceptionGroup("a database this test opened did not close", unclosed)
 
 
 @pytest.fixture

@@ -297,10 +297,16 @@ async def check_delegated_checked_is_the_intersection(store: Store, which: str) 
 
 
 async def check_granted_restricted_page_is_listed(store: Store, which: str) -> None:
-    """A RESTRICTED page stops what its space passes on, not its own grants: Arjun, granted it directly, and Priya, through
-    a group and outside the space, are both listed it and find it."""
+    """A RESTRICTED page takes both its space and a grant of its own (docs/connectors/06-permissions.md): Arjun, granted it
+    directly, and Priya, through a group, are listed it and find it as members of the space. Outside the space the same
+    group's grant finds Priya nothing."""
     w = world()
     w.grants += [{"kind": "member", "user": PRIYA, "group": "g-rp-legal"}, {"kind": "group", "group": "g-rp-legal", "record": RESTRICTED}]
+    await store.load(w)
+    outside, _ = await search(store, w, FILTERS[which], reader=PRIYA)
+    assert outside["hits"] == [], outside
+    await store.clear(w)
+    w.grants.append({"kind": "space", "user": PRIYA, "space": SPACE})
     await store.load(w)
     for reader in (ARJUN, PRIYA):
         assert vrid(RESTRICTED) in await _enumerated(store, reader), reader
