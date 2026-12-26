@@ -406,7 +406,9 @@ class Person1(BaseModel):
     ids: Annotated[
         list[Key],
         Field(
-            description='Keys; the word `me` is not one.', max_length=20, min_length=1
+            description='Keys. The word `me` is not one, in small letters or in capitals: the reader refuses it, and `is` says it.',
+            max_length=20,
+            min_length=1,
         ),
     ]
 

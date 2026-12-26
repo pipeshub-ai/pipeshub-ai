@@ -120,10 +120,11 @@ import {
   SSO_AUTH_CONFIG_PATH,
 } from '../services/cm.service';
 import { withoutRemovedSignInMethods } from '../utils/removedSignInMethods';
+import { everyStepPassable } from '../utils/signInMethodsThatWork';
 import { getSignInGate } from '../../../libs/edition/sign-in-gate';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getOrgRepository } from '../../../libs/repositories/org';
-import { assertSmtpReady, isSmtpReady } from '../../mail/utils/smtp-configured';
+import { assertSmtpReady } from '../../mail/utils/smtp-configured';
 import { mailConfigInternalUrl } from '../../user_management/constants/constants';
 import {
   EntitiesEventProducer,
@@ -151,6 +152,7 @@ import {
   notifyConfigChanged,
 } from '../../notification/registry/config-events';
 import { signInStepsDiffer } from '../../notification/registry/settings-change';
+import { oneSignInChangeAtATime } from '../utils/signInChanges';
 import {
   AUTH_PASSWORD_CHANGED,
   AUTH_PASSWORD_RESET,
@@ -548,7 +550,7 @@ export class UserAccountController {
     }
     // After the claim, and separate from it: tying the claim to the counter
     // would let another request's reservation stop a correct code being used.
-    await this.releaseCredentialAttempt(
+    await this.giveBackCredentialAttempt(
       userId,
       orgId,
       attempt.wrongCredentialCount,
@@ -584,6 +586,24 @@ export class UserAccountController {
       userId,
       orgId,
       reservedCount,
+    );
+  }
+
+  /**
+   * After a correct credential: its own attempt is given back and the ones before it stay counted until the sign-in is
+   * finished. Otherwise whoever holds the password could guess the emailed code without end, signing in with the
+   * password in between.
+   */
+  private async giveBackCredentialAttempt(
+    userId: string,
+    orgId: string,
+    reservedCount: number,
+  ): Promise<void> {
+    await getCredentialRepository().releaseAttempt(
+      userId,
+      orgId,
+      reservedCount,
+      reservedCount - 1,
     );
   }
 
@@ -858,6 +878,8 @@ export class UserAccountController {
     ipAddress: string,
     onPasswordSaved?: (saved: { hadPassword: boolean }) => void,
     beforeSave?: () => Promise<void>,
+    // The single-use link proves the inbox, which wrong guesses by a stranger do not: it ends a lock.
+    provenByMail = false,
   ) {
     try {
       const isPasswordValid = passwordValidator(newPassword);
@@ -872,6 +894,7 @@ export class UserAccountController {
       );
 
       if (
+        !provenByMail &&
         userCredentialData &&
         (await this.ensureBlockStatus(userCredentialData))
       ) {
@@ -907,6 +930,9 @@ export class UserAccountController {
         activityType: PASSWORD_CHANGED,
         ipAddress: ipAddress,
       });
+      // Last: the record above ends the earlier sessions, and the link is spent, so a failure here must not skip it.
+      if (provenByMail)
+        await getCredentialRepository().clearBlock(userId, orgId);
 
       return { statusCode: 200, data: 'password updated' };
     } catch (error) {
@@ -1139,31 +1165,24 @@ export class UserAccountController {
       );
       return (response.data ?? {}) as Record<string, unknown>;
     };
-    const usable: Record<string, () => Promise<boolean>> = {
-      [AuthMethodType.OTP]: async () =>
-        isSmtpReady(await read(mailConfigInternalUrl)),
-      [AuthMethodType.GOOGLE]: async () =>
-        !!(await read(GOOGLE_AUTH_CONFIG_PATH)).clientId,
-      [AuthMethodType.MICROSOFT]: async () =>
-        !!(await read(MICROSOFT_AUTH_CONFIG_PATH)).clientId,
-      [AuthMethodType.SAML_SSO]: async () =>
-        !!(await read(SSO_AUTH_CONFIG_PATH)).entryPoint,
+    const paths = {
+      google: GOOGLE_AUTH_CONFIG_PATH,
+      microsoft: MICROSOFT_AUTH_CONFIG_PATH,
+      samlSso: SSO_AUTH_CONFIG_PATH,
     };
-    for (const { allowedMethods } of steps) {
-      const types = allowedMethods.map((method) => method.type);
-      let passable = types.includes(AuthMethodType.PASSWORD);
-      for (const type of types) {
-        if (passable) break;
-        passable = (await usable[type]?.()) ?? false;
-      }
-      if (!passable) throw new BadRequestError(SIGN_IN_STEP_NOT_USABLE);
-    }
+    const passable = await everyStepPassable(steps, {
+      mail: () => read(mailConfigInternalUrl),
+      provider: (method) => read(paths[method]),
+    });
+    if (!passable) throw new BadRequestError(SIGN_IN_STEP_NOT_USABLE);
   }
 
+  /** `check` refuses the policy; it and the save are one turn, so nothing it read changes before the policy is stored. */
   async updateAuthMethod(
     req: AuthSessionRequest,
     res: Response,
     next: NextFunction,
+    check: () => Promise<void> = () => Promise.resolve(),
   ): Promise<void> {
     try {
       const { authMethod } = req.body; // Get auth method and organization ID from request
@@ -1198,12 +1217,18 @@ export class UserAccountController {
         throw new BadRequestError('Auth method is required');
       }
 
-      // Fetch organization's authentication config
-      const before = await getOrgAuthConfigRepository().get(orgId);
-      const updated = await getOrgAuthConfigRepository().replaceSteps(
-        orgId,
-        authMethod as AuthStepDto[],
-      );
+      // Only what has to be ordered with a change to mail: whether the caller is an admin was asked before.
+      const { before, updated } = await oneSignInChangeAtATime(async () => {
+        await check();
+        const repository = getOrgAuthConfigRepository();
+        return {
+          before: await repository.get(orgId),
+          updated: await repository.replaceSteps(
+            orgId,
+            authMethod as AuthStepDto[],
+          ),
+        };
+      });
 
       if (!updated) {
         throw new NotFoundError('Organization config not found');
@@ -1246,7 +1271,7 @@ export class UserAccountController {
             'unknown_user',
           );
         }
-        await this.updatePassword(userId, orgId, password, req.ip!, (saved) => {
+        const onSaved = (saved: { hadPassword: boolean }): void => {
           passwordSaved = true;
           // Once saved, the reset happened, even if recording it fails next.
           emitPlatformEvent('user.password_reset.completed', {
@@ -1259,7 +1284,16 @@ export class UserAccountController {
             saved.hadPassword ? AUTH_PASSWORD_RESET : AUTH_PASSWORD_SET,
             { orgId: orgId as string, userId: userId as string },
           );
-        });
+        };
+        await this.updatePassword(
+          userId,
+          orgId,
+          password,
+          req.ip!,
+          onSaved,
+          undefined,
+          true,
+        );
         audit('auth.password_reset.complete', { outcome: 'success' });
       } catch (error) {
         // Until the new password is saved nothing has changed, so the link is
@@ -2101,7 +2135,7 @@ export class UserAccountController {
         'bad_password',
       );
     }
-    await this.releaseCredentialAttempt(
+    await this.giveBackCredentialAttempt(
       userId,
       orgId,
       attempt.wrongCredentialCount,
@@ -2315,7 +2349,10 @@ export class UserAccountController {
       });
     } else {
       // 5. FINAL SUCCESS
-      await this.sessionService.completeAuthentication(sessionInfo);
+      await this.sessionService.completeAuthentication(sessionInfo, {
+        userId: String(user._id),
+        orgId: String(user.orgId),
+      });
       // Every credential is proven; only now may the lifecycle hook say why the account cannot sign in.
       const refusal =
         (await orgLifecycle().orgLifecycleHook?.signInRefusal(

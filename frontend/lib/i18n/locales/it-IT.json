@@ -147,6 +147,7 @@
       "quarantined": "Questa esecuzione continuava a non riuscire ed è stata interrotta. Invia di nuovo il messaggio per riprovare.",
       "capabilityLost": "Uno strumento o una connessione necessari a questo agente non sono più disponibili. Riprova; se continua a succedere, chiedi al tuo amministratore.",
       "modelNoLongerConfigured": "Il modello AI usato da questa conversazione non è più configurato. Invia di nuovo il messaggio per continuare con un modello attuale o chiedi al tuo amministratore di controllare Modelli AI.",
+      "historyChanged": "Una risposta precedente di questa chat non è più disponibile per te, quindi questa attività si è fermata. Invia di nuovo il messaggio per eseguirla senza quella risposta.",
       "engineUnavailable": "Il motore di coding di questo agente non può essere eseguito su questa installazione al momento. Non è stato fatto nulla. Chiedi al tuo amministratore.",
       "mcpUnavailable": "I server MCP non sono raggiungibili al momento. Riprova tra un minuto; se continua a succedere, chiedi al tuo amministratore.",
       "mcpToolWithdrawn_one": "{{servers}} non offre più uno strumento usato da questa attività, quindi l'attività si è interrotta. Invia di nuovo il messaggio per continuare senza, o chiedi al tuo amministratore di rivedere gli strumenti dell'app.",
@@ -1729,7 +1730,22 @@
         "noProjects": "Non hai ancora nessun progetto",
         "removeOption": "Nessun progetto",
         "moving": "Spostamento…",
-        "moveFailed": "Impossibile spostare la conversazione"
+        "moveFailed": "Impossibile spostare la conversazione",
+        "checkingReaders": "Verifica di chi può leggere questa chat…",
+        "readersUnknown": "Impossibile verificare chi può leggere questa chat. Se le persone del progetto attuale possono leggerla, potrà farlo anche chiunque possa aprire {{project}}.",
+        "staysPrivate": "Questa chat resta privata. Le persone in {{project}} possono leggerla solo se l'hai condivisa con loro.",
+        "opensToProject": "Chiunque possa aprire {{project}} potrà leggere questa chat.",
+        "opensToOrganization": "Chiunque nella tua organizzazione può aprire {{project}}, quindi tutti potranno leggere questa chat."
+      },
+      "chatAccess": {
+        "label": "Persone in {{project}}",
+        "labelUnnamed": "Persone in questo progetto",
+        "private": "Nessun accesso",
+        "project": "Può vedere",
+        "privateHint": "Possono leggere questa chat solo se la condividi con loro.",
+        "projectHint": "Chiunque possa aprire il progetto può leggere questa chat.",
+        "loadFailed": "Impossibile verificare se le persone nel progetto possono leggere questa chat. Chiudi questo pannello e riaprilo.",
+        "saveFailed": "Impossibile modificare chi può leggere questa chat"
       },
       "deleteDialog": {
         "title": "Eliminare questo progetto?",
@@ -6481,7 +6497,8 @@
         "turnedOff": "Email disattivata",
         "turnedOn": "Email attivata",
         "deleted": "Impostazioni SMTP eliminate",
-        "actionFailed": "Impossibile aggiornare le impostazioni SMTP. Riprova."
+        "actionFailed": "Impossibile aggiornare le impostazioni SMTP. Riprova.",
+        "needsOtherSignIn": "Prima aggiungi un altro modo per accedere"
       },
       "fields": {
         "host": "Host SMTP *",
@@ -12326,6 +12343,8 @@
     "unsupportedMediaType": "Questo tipo di file o contenuto non è supportato.",
     "notImplemented": "Il server non lo supporta ancora.",
     "uploadFailed": "Il caricamento non è andato a buon fine. Riprova e, se continua a non riuscire, contatta l'amministratore.",
+    "appSessionRenewed": "La sessione è stata rinnovata, quindi non è stato inviato nulla. Riprova.",
+    "appSessionSignInAgain": "Non è stato possibile farlo con la sessione attuale. Esci, accedi di nuovo e riprova.",
     "stream": {
       "sessionExpired": "La sessione è scaduta. Accedi di nuovo per continuare.",
       "forbidden": "Non hai accesso a questo contenuto. Se ti serve, chiedi a un amministratore dell'area di lavoro.",

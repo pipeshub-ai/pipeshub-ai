@@ -5,6 +5,7 @@ import * as orgRepo from '../../../../src/libs/repositories/org';
 import * as userAdmin from '../../../../src/modules/user_management/services/user-admin.service';
 import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.error';
 import {
+  isStoragePending,
   requireConfirmedStorage,
   requireConfirmedStorageIn,
   setupRequired,
@@ -77,6 +78,46 @@ describe('requireConfirmedStorage', () => {
         throw new Error('store down');
       }),
     ).to.equal(undefined);
+  });
+
+  it('lets the upload go on when the organization lookup hangs', async () => {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    sinon.stub(orgRepo, 'getOrgRepository').returns({
+      getOnboardingStatus: () => new Promise(() => undefined),
+    } as never);
+    const [refusal] = await Promise.all([run(async () => BARE, 'o1'), clock.tickAsync(1000)]);
+    expect(refusal).to.equal(undefined);
+  });
+});
+
+describe('isStoragePending', () => {
+  afterEach(() => sinon.restore());
+
+  it('waits for a slow organization lookup instead of failing', async () => {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    for (const [onBoardingStatus, expected] of [
+      ['notConfigured', true],
+      ['configured', false],
+    ] as const) {
+      sinon.stub(orgRepo, 'getOrgRepository').returns({
+        getOnboardingStatus: () =>
+          new Promise((resolve) => setTimeout(() => resolve({ onBoardingStatus }), 1000)),
+      } as never);
+      const [pending] = await Promise.all([isStoragePending(BARE, 'o1'), clock.tickAsync(2000)]);
+      expect(pending).to.equal(expected);
+      (orgRepo.getOrgRepository as sinon.SinonStub).restore();
+    }
+  });
+
+  it('passes on a failed organization lookup', async () => {
+    const failure = new Error('database down');
+    sinon.stub(orgRepo, 'getOrgRepository').returns({
+      getOnboardingStatus: async () => {
+        throw failure;
+      },
+    } as never);
+    const caught = await isStoragePending(BARE, 'o1').catch((error: unknown) => error);
+    expect(caught).to.equal(failure);
   });
 });
 

@@ -24,7 +24,7 @@ import aiohttp
 
 from app.agents.actions.util.blob_staging import fetch_blob_bytes
 from app.config.configuration_service import ConfigurationService
-from app.config.constants.arangodb import OriginTypes
+from app.config.constants.arangodb import OriginTypes, RecordTypes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import (
     READER_LIMIT_CLAIM,
@@ -32,7 +32,10 @@ from app.config.constants.service import (
     TokenScopes,
     config_node_constants,
 )
-from app.services.artifact_registry.versioning import resolve_storage_version
+from app.services.artifact_registry.versioning import (
+    read_version,
+    resolve_storage_version,
+)
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import mint_service_token
 from app.utils.request_context import inject_request_headers
@@ -125,14 +128,31 @@ class BlobBackedContentStrategy:
                     f"Cannot resolve version {version}: {exc}"
                 ) from exc
 
-        try:
-            data = await fetch_blob_bytes(
+        record_type = _record_attr(record, "recordType", "record_type")
+        record_type = getattr(record_type, "value", record_type)
+
+        async def read(index: int | None) -> bytes:
+            return await fetch_blob_bytes(
                 org_id=actor.org_id,
                 config_service=config_service,
                 storage_document_id=external_record_id,
-                version=storage_version,
+                version=index,
                 session=session,
             )
+
+        async def history() -> list[dict]:
+            from app.modules.transformers.blob_storage import BlobStorage
+
+            return await BlobStorage(logger, config_service).get_document_version_history(actor.org_id, external_record_id)
+
+        try:
+            if version is None or record_type != RecordTypes.ARTIFACT.value:
+                data = await read(storage_version)
+            else:
+                data = await read_version(
+                    version=version, current_version=current_version, index=storage_version, versions=raw_versions,
+                    content_hash=_record_attr(record, "contentHash", "content_hash"), read=read, history=history,
+                )
         except Exception as exc:
             raise RecordContentUnavailableError(
                 f"Blob fetch failed: {exc}"

@@ -41,6 +41,29 @@ export interface MigrationResult {
 // Migration flag key (redisKvNames adds the namespace and the prefix)
 export const MIGRATION_FLAG_KEY = '/migrations/etcd_to_redis';
 /**
+ * The flag key says `true` once the copy is done. From before the first write until then it says `copying`, so that a
+ * later start knows that what Redis holds came from a copy and not from use. Any value but `true` is read as that: the
+ * start completes the copy or stops. Only the copy, or the admin, writes `true` over it: an etcd that is away must not.
+ */
+const COPYING = 'copying';
+// One key, and compared where it is written: the mark never replaces the `true` another start set.
+export const SET_COPYING = `if redis.call('GET', KEYS[1]) == 'true' then return 0 end
+redis.call('SET', KEYS[1], '${COPYING}')
+return 1`;
+
+const unfinished = (flag: string | null): boolean =>
+  flag !== null && flag !== 'true';
+
+/** The command that says the copy is done, for the Redis the deployments bundle. */
+const setFlagCommands = (flag: string, db: number | undefined): string[] => {
+  const cli = `redis-cli ${db ? `-n ${String(db)} ` : ''}SET`;
+  return [
+    `  Compose: docker compose exec redis ${cli} '${flag}' true`,
+    `  Helm: kubectl exec <redis pod> -- sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" ${cli} "${flag}" true'`,
+  ];
+};
+
+/**
  * Keys a service makes for itself when it starts, where either store's value serves: a parse pod on Redis can make one
  * before the copy runs. Copied where Redis lacks it (jobs and holds in Redis are filed under digests made with the
  * spend guard's key), but a difference in one, or one in Redis alone, is no difference between the stores.
@@ -50,19 +73,47 @@ export const GENERATED_KEYS: readonly string[] = [
   '/services/indexing/spendGuard/hmacKey',
 ];
 
-/** The settings etcd holds. A key with a lease expires by itself (a claim, a sign-in state): copied, it would stay. */
-async function etcdSettingNames(etcd: Etcd3): Promise<string[]> {
-  const { kvs } = await etcd.getAll().exec();
-  return kvs
-    .filter((kv) => String(kv.lease || 0) === '0')
-    .map((kv) => kv.key.toString())
-    .filter((name) => name !== MIGRATION_FLAG_KEY);
+/** The names etcd holds, without their values: every value at once would be held in memory for nothing. */
+async function etcdKeys(etcd: Etcd3): Promise<string[]> {
+  const names = await etcd.getAll().keys();
+  return names.filter((name) => name !== MIGRATION_FLAG_KEY);
+}
+
+/**
+ * The value of a setting; null where the key is gone or has a lease. A leased key expires by itself (a claim, a sign-in
+ * state): copied, it would stay.
+ */
+async function etcdSetting(etcd: Etcd3, key: string): Promise<string | null> {
+  const [kv] = (await etcd.get(key).exec()).kvs;
+  return kv && String(kv.lease || 0) === '0' ? kv.value.toString() : null;
+}
+
+/** etcd stopped answering while it was being compared with Redis. */
+class EtcdLost extends Error {}
+const orEtcdLost = (error: unknown): never => {
+  throw new EtcdLost(
+    `etcd stopped answering while it was compared with Redis: ${(error as Error).message}`,
+  );
+};
+
+/** How the settings in Redis differ from etcd's, by key name. */
+interface EtcdDifference {
+  etcdSettings: number;
+  /** Only etcd holds them. */
+  missing: string[];
+  /** Both hold them, with other values. */
+  changed: string[];
+  /** Only Redis holds them. */
+  extra: string[];
 }
 
 /** `unknown`: the Redis user may not read outside its namespace. */
 export type CopiedOutside = boolean | 'unknown';
-/** How many keys a conflict message names. */
+/** How many keys a message names. */
 const NAMED_KEYS = 20;
+
+const named = (keys: readonly string[]): string =>
+  `${keys.slice(0, NAMED_KEYS).join(', ')}${keys.length > NAMED_KEYS ? `, and ${String(keys.length - NAMED_KEYS)} more` : ''}`;
 
 // An unreachable etcd is not copied from, so stopping it serves where ETCD_URL cannot be removed: Compose sets it
 // itself, and the chart sets it with etcd.enabled.
@@ -70,6 +121,7 @@ const conflictMessage = (
   keys: readonly string[],
   lacking: number,
   prefix: string,
+  keepRedis: readonly string[],
 ): string =>
   [
     `Redis already holds other values than etcd for ${String(keys.length)} key(s) under ${prefix}: ${keys.slice(0, NAMED_KEYS).join(', ')}${keys.length > NAMED_KEYS ? ', ... (all of them are listed in the log above)' : ''}`,
@@ -77,9 +129,50 @@ const conflictMessage = (
     'Nothing in Redis was overwritten, and which values are current cannot be told from here.',
     'Where processes still run on etcd (old pods of a rolling upgrade), stop them first: they keep changing it.',
     'If etcd holds the settings in use, delete the differing keys in Redis and start again (KV_STORE_TYPE=etcd goes on with etcd).',
-    'If Redis does, stop etcd (Compose: stop the etcd service and leave out the kv-etcd profile; Helm: etcd.enabled=false)',
-    'or remove ETCD_URL, and start: the keys Redis lacks are then left out. If that start prints a PIPESHUB_STORES_CHANGE code, set it.',
+    ...keepRedis,
   ].join('\n');
+
+const STOP_ETCD = [
+  'If Redis does, stop etcd (Compose: stop the etcd service and leave out the kv-etcd profile; Helm: etcd.enabled=false)',
+  'or remove ETCD_URL, and start: the keys Redis lacks are then left out. If that start prints a PIPESHUB_STORES_CHANGE code, set it.',
+];
+
+// over the mark, stopping etcd does not start the app: it cannot be told from an etcd that happens to be away
+const markedDoneByHand = (flag: string, db: number | undefined): string[] => [
+  'If Redis does, a copy from etcd was started and not finished, so say that it is done: set the Redis key',
+  `${flag} to true, and start: the keys Redis lacks are then left out.`,
+  ...setFlagCommands(flag, db),
+  'If that start prints a PIPESHUB_STORES_CHANGE code, set it.',
+];
+
+/**
+ * For a start that found the mark of a copy and could not complete it. `recorded`: the record says the install runs on
+ * Redis, so etcd is not copied again whether or not it can be reached.
+ */
+export function unfinishedCopyMessage(
+  migration: KVStoreMigrationService,
+  recorded: boolean,
+  db?: number,
+): string {
+  const { prefix, key } = migration.redisNames();
+  const flag = key(MIGRATION_FLAG_KEY);
+  return [
+    `PipesHub will not start: a copy of the settings from etcd to Redis was started and not finished, so Redis (${prefix})`,
+    'may hold only a part of them.',
+    ...(recorded
+      ? [
+          'This install is recorded as running on Redis, so nothing is copied from etcd again.',
+          `To run on what Redis holds, set the Redis key ${flag} to true, and start.`,
+        ]
+      : [
+          'To finish it, have etcd running and reachable at ETCD_URL, and start again (Docker Compose: add kv-etcd to',
+          'COMPOSE_PROFILES, or run install.sh; Helm: etcd.enabled=true; an etcd without TLS needs an http:// ETCD_URL).',
+          `If etcd is gone for good, set the Redis key ${flag} to true, and start.`,
+        ]),
+    ...setFlagCommands(flag, db),
+    'What was not copied is then missing and must be entered again.',
+  ].join('\n');
+}
 
 /** For a Redis user that may not read where an earlier release could have copied to. */
 export function unreadableOutsideNamespaceWarning(
@@ -211,6 +304,25 @@ export class KVStoreMigrationService {
     }
   }
 
+  /** Whether a copy was started and is not done. */
+  async isCopyUnfinished(): Promise<boolean> {
+    const redis = this.redisProvider().createClient();
+    try {
+      return unfinished(
+        await redis.get(this.redisNames().key(MIGRATION_FLAG_KEY)),
+      );
+    } catch (error) {
+      throw withCause(
+        new Error(
+          `Could not read the etcd copy flag in Redis: ${(error as Error).message}`,
+        ),
+        error,
+      );
+    } finally {
+      await redis.quit().catch(() => undefined);
+    }
+  }
+
   /**
    * Set the migration completed flag
    */
@@ -287,25 +399,48 @@ export class KVStoreMigrationService {
 
   /**
    * Whether anything was saved in Redis: a key that etcd does not hold with that very value. An empty store and a copy
-   * that stopped part-way hold nothing but etcd's own bytes. True when etcd cannot be asked about the keys there.
-   * Throws when Redis cannot be read: taken as "not in use", etcd would be copied into a store in use.
+   * that stopped part-way hold nothing but etcd's own bytes. True when etcd cannot be reached to ask about the keys there.
+   * Throws when Redis cannot be read: taken as "not in use", etcd would be copied into a store in use. Throws too when
+   * etcd stops answering part-way: taken as "in use", a start would go on with a part of the settings.
    */
   async isRedisInUse(): Promise<boolean> {
     const held = await this.redisSettings();
     if (held.every((name) => GENERATED_KEYS.includes(name))) return false;
     const difference = await this.compareWithEtcd(held);
-    return difference === null || difference.changed > 0;
+    return (
+      difference === null ||
+      difference.changed.length + difference.extra.length > 0
+    );
   }
 
-  /** Whether Redis and etcd hold the same settings, neither having one the other lacks. Throws where it cannot tell. */
-  async holdsExactlyEtcd(): Promise<boolean> {
-    const difference = await this.compareWithEtcd(await this.redisSettings());
-    return (
-      difference !== null &&
-      difference.etcdKeys > 0 &&
-      difference.missing === 0 &&
-      difference.changed === 0
-    );
+  /**
+   * What keeps Redis and etcd from holding the same settings, neither having one the other lacks: a line for each kind,
+   * with key names and no values. None where they hold the same; null where etcd cannot be reached,
+   * or stops answering before the end.
+   */
+  async differencesFromEtcd(): Promise<string[] | null> {
+    const difference = await this.compareWithEtcd(
+      await this.redisSettings(),
+    ).catch((error: unknown) => {
+      if (!(error instanceof EtcdLost)) throw error;
+      this.logger.warn(error.message);
+      return null;
+    });
+    if (difference === null) return null;
+    const lines = (
+      [
+        ['Only etcd holds', difference.missing],
+        ['Only Redis holds', difference.extra],
+        ['Redis holds another value for', difference.changed],
+      ] as const
+    )
+      .filter(([, keys]) => keys.length > 0)
+      .map(
+        ([what, keys]) =>
+          `${what} ${String(keys.length)} key(s): ${named(keys)}`,
+      );
+    if (difference.etcdSettings === 0) lines.unshift('etcd holds no settings.');
+    return lines;
   }
 
   /** The settings Redis holds. One with an expiry is a lease of a service already running there. */
@@ -315,14 +450,20 @@ export class KVStoreMigrationService {
     const redis = provider.createClient();
     try {
       const held: string[] = [];
+      let noTtl = false;
       for await (const key of provider.scanKeys(names.pattern())) {
         const name = key.slice(names.prefix.length);
         if (name === MIGRATION_FLAG_KEY) continue;
         // -1: no expiry. The app needs no TTL right of its own, so a user without it has every key counted, which
         // can only stop or warn more.
         const expiry = await redis.ttl(key).catch((error: unknown) => {
-          if ((error as Error).message.startsWith('NOPERM')) return -1;
-          throw error;
+          if (!(error as Error).message.startsWith('NOPERM')) throw error;
+          if (!noTtl)
+            this.logger.warn(
+              'The Redis user may not run TTL, so keys that expire are compared as settings',
+            );
+          noTtl = true;
+          return -1;
         });
         if (expiry === -1) held.push(name);
       }
@@ -332,13 +473,10 @@ export class KVStoreMigrationService {
     }
   }
 
-  /**
-   * Reads both stores and writes neither. `missing`: etcd keys Redis lacks. `changed`: Redis keys that etcd lacks, or
-   * holds with another value. null when etcd cannot be reached.
-   */
+  /** Reads both stores and writes neither. null when etcd cannot be reached; EtcdLost when it stops answering later. */
   private async compareWithEtcd(
     held: readonly string[],
-  ): Promise<{ etcdKeys: number; missing: number; changed: number } | null> {
+  ): Promise<EtcdDifference | null> {
     if (!(await this.isEtcdAvailable())) return null;
     try {
       await this.connect();
@@ -346,21 +484,26 @@ export class KVStoreMigrationService {
       if (!etcd || !redis) throw new Error('etcd or Redis is not connected');
       const names = this.redisNames();
       const unmatched = new Set(held);
-      const difference = { etcdKeys: 0, missing: 0, changed: 0 };
-      for (const key of await etcdSettingNames(etcd)) {
-        const value = await etcd.get(key).string();
+      const difference: EtcdDifference = {
+        etcdSettings: 0,
+        missing: [],
+        changed: [],
+        extra: [],
+      };
+      for (const key of await etcdKeys(etcd).catch(orEtcdLost)) {
+        const value = await etcdSetting(etcd, key).catch(orEtcdLost);
         if (value === null) continue;
-        difference.etcdKeys += 1;
-        if (!unmatched.delete(key)) difference.missing += 1;
+        difference.etcdSettings += 1;
+        if (!unmatched.delete(key)) difference.missing.push(key);
         else if (
           !GENERATED_KEYS.includes(key) &&
           (await redis.get(names.key(key))) !== value
         )
-          difference.changed += 1;
+          difference.changed.push(key);
       }
-      difference.changed += [...unmatched].filter(
+      difference.extra = [...unmatched].filter(
         (name) => !GENERATED_KEYS.includes(name),
-      ).length;
+      );
       return difference;
     } finally {
       await this.disconnect();
@@ -399,35 +542,41 @@ export class KVStoreMigrationService {
       const { etcdClient: etcd, redisClient: redis } = this;
       if (!etcd || !redis) throw new Error('etcd or Redis is not connected');
       const names = this.redisNames();
-      // Another start may set it at any moment: from then on Redis is in use. Checked before each write, not atomically
-      // with it (the two keys may be in different Cluster slots): a setting deleted in the moment between another start's
-      // flag and our SET NX comes back. The write is not undone: that start may have counted the key as copied.
+      // Another start may set the flag at any moment: from then on Redis is in use. Asked before each write, not
+      // atomically with it (the two keys may be in different Cluster slots): a setting deleted in the moment between
+      // another start's flag and our SET NX comes back. The write is not undone: that start may have counted the key as
+      // copied.
+      const flagKey = names.key(MIGRATION_FLAG_KEY);
       const copied = async (): Promise<boolean> =>
-        (await redis.get(names.key(MIGRATION_FLAG_KEY))) === 'true';
+        (await redis.get(flagKey)) === 'true';
+      // False where the copy is done. Said again before each write: the flag may have been removed since.
+      const markCopying = async (): Promise<boolean> =>
+        (await redis.eval(SET_COPYING, 1, flagKey)) !== 0;
       const copiedByAnother = (): MigrationResult => {
         this.logger.info('Another start has copied etcd to Redis.');
         return { ...result, success: true };
       };
 
       // Get all keys from etcd
-      const allKeys = await etcdSettingNames(etcd);
+      const allKeys = await etcdKeys(etcd);
       this.logger.info(`Found ${allKeys.length} keys in etcd`);
 
-      // Read everything first, so that a conflict or an unreadable key leaves Redis as it was
-      const missing: [string, string][] = [];
+      // Read everything first, so that a conflict or an unreadable key found here leaves Redis as it was. Only names are
+      // kept: the values together may not fit in memory. A read or write that fails in the second pass leaves a part of
+      // the copy in Redis under the `copying` mark: the next start finds those keys equal and copies the rest.
+      const missing: string[] = [];
       const conflicts: string[] = [];
       for (const key of allKeys) {
         try {
-          // Get value from etcd (raw bytes)
-          const value = await etcd.get(key).string();
+          const value = await etcdSetting(etcd, key);
           if (value === null) {
             result.skippedKeys.push(key);
-            this.logger.debug(`Skipped key (null value): ${key}`);
+            this.logger.debug(`Skipped key (gone or leased): ${key}`);
             continue;
           }
           // the same key, with the value as it is (preserving encryption)
           const current = await redis.get(names.key(key));
-          if (current === null) missing.push([key, value]);
+          if (current === null) missing.push(key);
           else if (current === value) result.migratedKeys.push(key);
           else if (GENERATED_KEYS.includes(key)) result.skippedKeys.push(key);
           else conflicts.push(key);
@@ -437,10 +586,36 @@ export class KVStoreMigrationService {
         }
       }
 
-      if (conflicts.length === 0 && result.failedKeys.length === 0) {
-        for (const [key, value] of missing) {
+      const vanished: string[] = [];
+      if (
+        conflicts.length === 0 &&
+        result.failedKeys.length === 0 &&
+        missing.length > 0
+      ) {
+        // before the first write, so that a copy that stops anywhere after it is known to be one
+        if (!(await markCopying())) return copiedByAnother();
+        for (const [at, key] of missing.entries()) {
+          let value: string | null;
           try {
-            if (await copied()) return copiedByAnother();
+            value = await etcdSetting(etcd, key);
+          } catch (etcdError) {
+            // every later read would fail the same way, one log line each
+            const rest = missing.slice(at);
+            result.failedKeys.push(...rest);
+            this.logger.error(
+              `etcd stopped answering at ${key}: ${String(rest.length)} key(s) were not copied`,
+              { error: etcdError },
+            );
+            break;
+          }
+          try {
+            if (value === null) {
+              vanished.push(key);
+              result.skippedKeys.push(key);
+              this.logger.debug(`Skipped key (gone or leased): ${key}`);
+              continue;
+            }
+            if (!(await markCopying())) return copiedByAnother();
             const fullKey = names.key(key);
             if (
               (await redis.set(fullKey, value, 'NX')) === 'OK' ||
@@ -470,18 +645,50 @@ export class KVStoreMigrationService {
         this.logger.error('Keys where Redis differs from etcd', {
           names: conflicts,
         });
-        const settled = new Set([...result.migratedKeys, ...conflicts]);
+        const settled = new Set([
+          ...result.migratedKeys,
+          ...result.skippedKeys,
+          ...conflicts,
+        ]);
         result.error = conflictMessage(
           conflicts,
-          missing.filter(([key]) => !settled.has(key)).length,
+          missing.filter((key) => !settled.has(key)).length,
           names.prefix,
+          unfinished(await redis.get(flagKey))
+            ? markedDoneByHand(flagKey, this.config.redis.db)
+            : STOP_ETCD,
         );
         return result;
       }
-      if (result.failedKeys.length > 0) return result;
+      if (result.failedKeys.length > 0) {
+        if (await copied().catch(() => false)) return copiedByAnother();
+        result.error =
+          `${String(result.failedKeys.length)} key(s) could not be copied from etcd to Redis: ${named(result.failedKeys)}. ` +
+          'etcd is unchanged. Start again to copy what is missing; the log above has the cause for each key.';
+        return result;
+      }
 
-      // Set the migration flag
-      if (markEmpty || result.migratedKeys.length > 0) {
+      // an etcd emptied under the copy, or restarted without its data, has not been copied
+      if (missing.length > 0 && vanished.length === missing.length) {
+        if (await copied()) return copiedByAnother();
+        result.error = `etcd no longer holds the ${String(missing.length)} key(s) it listed, so they were not copied: ${named(missing)}. Start again.`;
+        return result;
+      }
+      const nothingFound =
+        missing.length === 0 && result.migratedKeys.length === 0;
+      const marked = nothingFound && unfinished(await redis.get(flagKey));
+      if (marked) {
+        result.error = [
+          'etcd holds no settings, and a copy from it was not finished. Start again with the etcd that holds them, or set',
+          `the Redis key ${flagKey} to true to run on what Redis holds:`,
+          ...setFlagCommands(flagKey, this.config.redis.db),
+        ].join('\n');
+        return result;
+      }
+
+      // Set the migration flag. `missing`: the mark written for them must not outlast a copy that ran to its end.
+      const emptyCounts = markEmpty && nothingFound;
+      if (emptyCounts || result.migratedKeys.length > 0 || missing.length > 0) {
         await this.setMigrationCompleted();
         await this.publishCacheInvalidation();
       }
@@ -510,6 +717,8 @@ export class KVStoreMigrationService {
       hosts: [hostWithPort],
       dialTimeout: this.config.etcd.dialTimeout || 5000,
       ...(credentials ? { credentials } : {}),
+      // no limit: the list of names alone can pass gRPC's 4 MiB, and the copy would then fail at every start
+      grpcOptions: { 'grpc.max_receive_message_length': -1 },
     });
 
     // Connect to Redis
@@ -522,7 +731,8 @@ export class KVStoreMigrationService {
       this.etcdClient = null;
     }
     if (this.redisClient) {
-      await this.redisClient.quit();
+      // a client that cannot be closed must not replace the result, or the error, of what used it
+      await this.redisClient.quit().catch(() => undefined);
       this.redisClient = null;
     }
   }

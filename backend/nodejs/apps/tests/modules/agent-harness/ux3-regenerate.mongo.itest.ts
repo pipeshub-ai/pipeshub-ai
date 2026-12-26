@@ -28,6 +28,7 @@ import { runExists } from '../../../src/libs/repositories/agent-harness/executio
 import { MongoSessionStoreEraser } from '../../../src/libs/repositories/agent-harness/session-store-eraser/mongo';
 import { testCipher, testRunKeys } from './support/data-protection';
 import { SessionEventModel } from '../../../src/libs/repositories/agent-harness/journal/schema/journal.schema';
+import { describeRegeneratedHistoryContract } from './support/regenerated-history-contract';
 
 const V2 = { ...HARNESS_ENABLED, harnessMajor: 2 as const };
 
@@ -173,6 +174,8 @@ describe('UX3 durable regenerate on a MongoDB replica set', function () {
     expect((refused as HarnessConflictError).code).to.equal('REGENERATE_NOT_LAST');
     expect(await messages(sessionId)).to.deep.equal(before);
   });
+
+  describeRegeneratedHistoryContract('mongodb', async () => harness());
 
   describe('turnAskedAgain', () => {
     const [OWNER, OTHER] = ['1'.repeat(24), 'e'.repeat(24)];

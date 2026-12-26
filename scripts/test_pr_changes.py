@@ -143,6 +143,13 @@ class TestDecisions(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn("matrix_graph", runs(f"deployment/docker-compose/integration/docker-compose.integration.{name}.yml"))
 
+    def test_a_test_stack_whose_ports_are_checked_runs_the_unit_tests(self) -> None:
+        stacks = [f"deployment/docker-compose/integration/docker-compose.integration.{name}.yml"
+                  for name in ("arango", "neo4j", "graph-db", "kv", "messaging", "redis-cluster", "vector-db")]
+        for path in (*stacks, "integration-tests/harness/fault/docker-compose.yml"):
+            with self.subTest(path=path):
+                self.assertIn("python_unit", runs(path))
+
     def test_node_storage_runs_the_storage_legs_only(self) -> None:
         self.assertEqual(runs("backend/nodejs/apps/src/modules/storage/storage.service.ts") & MATRIX, {"matrix_storage"})
 

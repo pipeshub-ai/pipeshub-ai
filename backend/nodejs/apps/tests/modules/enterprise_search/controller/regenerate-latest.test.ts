@@ -4,7 +4,7 @@ import sinon from 'sinon'
 import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
 import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, settle } from './chat-test-harness'
-import { AGENT_KEY, ORG, OWNER, appConfig, finalAnswer, seedConversation } from './streaming-flows'
+import { AGENT_KEY, ORG, OWNER, Flow, appConfig, finalAnswer, flows, seedConversation, sendAgain, startStream } from './streaming-flows'
 import { turnDeps } from '../helpers/turn-deps'
 import { withOwnerGrant } from '../helpers/conversation-grant'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
@@ -315,4 +315,43 @@ describe('regenerate the latest answer', () => {
       })
     })
   }
+})
+
+describe('regenerate: what the asker brought with the question', () => {
+  beforeEach(() => registerAppUpstreams(appConfig))
+  afterEach(() => {
+    registerUpstreams({})
+    sinon.restore()
+  })
+
+  /** What the AI service is sent for a first turn, and for the regenerate of its answer. */
+  async function sentTwice(ordinary: string, regenerated: string) {
+    const named = (name: string) => flows.find((f) => f.name === name) as Flow
+    const body = {
+      query: 'Summarise it',
+      appliedFilters: { records: [{ id: 'r1', name: 'Plan', nodeType: 'file', mentioned: true }, { id: 'r2', name: 'Picked', nodeType: 'file' }] },
+      attachments: [{ recordId: 'up', recordName: 'notes.pdf', mimeType: 'application/pdf' }],
+    }
+    const first = named(ordinary)
+    const run = await startStream({ ...first, prepare: (store) => ({ ...first.prepare(store), body }) })
+    run.ai.send('RUN_FINISHED', finalAnswer('Done.'))
+    run.ai.finish()
+    await run.res.ended
+    await settle()
+    const params = { ...run.prepared.params, conversationId: String(run.conversation()._id), messageId: String(run.answer()?._id) }
+    const again = sendAgain(named(regenerated), { ...run, prepared: { params, body: {} } })
+    await again.done
+    await settle()
+    const sent = run.ai.calls.filter((call) => /\/chat\/stream$/.test(call.url)).map((call) => call.body)
+    expect(sent, JSON.stringify(again.res.eventsOf('RUN_ERROR'))).to.have.length(2)
+    return sent.map((payload) => payload.askerSources)
+  }
+
+  it("an agent's turn asked again tells what its question brought, as the first one did", async () => {
+    expect(await sentTwice('streamAgentConversation', 'regenerateAgentAnswers')).to.deep.equal([['r1', 'up'], ['r1', 'up']])
+  })
+
+  it("an assistant's turn tells nothing of it, asked again too", async () => {
+    expect(await sentTwice('streamChat', 'regenerateAnswers')).to.deep.equal([undefined, undefined])
+  })
 })
