@@ -1145,6 +1145,10 @@ otherwise),
 `config.sandboxAllowLocal=true`), or `off` (no code execution: no code tools,
 and no Docker daemon, docker-proxy or sandbox broker even with
 `sandbox.dind.enabled=true`, so the release runs no privileged container).
+Outside `broker` mode the chart sets `SANDBOX_BROKER_BACKEND` to an empty value, which says that there is no broker:
+erasing an organization or a chat then skips the steps that end its sandboxes and remove its sandbox folders. With
+`extraEnvFrom` the chart leaves the variable out, because its value may come from there; add
+`SANDBOX_BROKER_BACKEND` with an empty value to `extraEnv` when it does not.
 In `docker` and `broker` modes, package installs in a sandbox go to
 `config.sandboxPipIndexUrl` and `config.sandboxNpmRegistry` when set (a mirror
 in your network), else to PyPI and npm. `e2b` ignores both settings and
@@ -1523,6 +1527,9 @@ These values are empty by default, which leaves the variable unset. An `extraEnv
 | `config.searchContainerFilter` | `SEARCH_CONTAINER_FILTER` |
 | `config.reranker.url`, `.model`, `.wireFormat` | `RERANKER_URL`, `RERANKER_MODEL`, `RERANKER_WIRE_FORMAT` |
 | `config.reranker.apiKeySecret.name`, `.key` | `RERANKER_API_KEY`, from your own Secret |
+| `config.pdfTables.extraction`, `.hybridShadow` | `PDF_TABLE_EXTRACTION`, `PDF_TABLE_HYBRID_SHADOW` |
+| `config.pdfTables.maxTablesPerDoc`, `.timeoutS`, `.docSeconds` | `PDF_TABLE_MODEL_MAX_TABLES_PER_DOC`, `PDF_TABLE_MODEL_TIMEOUT_S`, `PDF_TABLE_MODEL_DOC_SECONDS` |
+| `config.pdfTables.spoolDir` | `PIPESHUB_TABLE_SPOOL_DIR` (a directory the app can write to, on the pod's own disk; the chart adds no volume for it. Empty uses the container's temp directory) |
 
 ```bash
 kubectl -n <namespace> create secret generic pipeshub-reranker --from-literal=api-key=<key>
