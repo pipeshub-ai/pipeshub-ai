@@ -20,6 +20,13 @@ describe('normalizeUrlInputOnBlur', () => {
   it('does not prepend https to other URI schemes', () => {
     assert.equal(normalizeUrlInputOnBlur('ftp://files.example/'), 'ftp://files.example/');
   });
+
+  it('prepends https for a bare host with a port', () => {
+    assert.equal(normalizeUrlInputOnBlur('jira.example.com:8443'), 'https://jira.example.com:8443');
+    assert.equal(normalizeUrlInputOnBlur('localhost:8080'), 'https://localhost:8080');
+    assert.equal(normalizeUrlInputOnBlur('confluence:8090/wiki'), 'https://confluence:8090/wiki');
+    assert.equal(normalizeUrlInputOnBlur('git.example.com:8443?a=1'), 'https://git.example.com:8443?a=1');
+  });
 });
 
 describe('getUrlValidationError', () => {
@@ -34,6 +41,11 @@ describe('getUrlValidationError', () => {
     assert.equal(getUrlValidationError('http://example.com'), null);
   });
 
+  it('accepts a bare host with a port', () => {
+    assert.equal(getUrlValidationError('jira.example.com:8443'), null);
+    assert.equal(getUrlValidationError('localhost:8080/path'), null);
+  });
+
   it('returns a code for unparseable garbage', () => {
     const msg = getUrlValidationError(':::');
     assert.equal(msg, 'url');
@@ -43,5 +55,12 @@ describe('getUrlValidationError', () => {
     assert.equal(getUrlValidationError('javascript:alert(1)'), 'urlProtocol');
     assert.equal(getUrlValidationError('data:text/html,hi'), 'urlProtocol');
     assert.equal(getUrlValidationError('ftp://example.com/'), 'urlProtocol');
+  });
+
+  it('rejects schemes whose body starts with digits', () => {
+    for (const value of ['javascript:1', 'data:123', 'mailto:123/x', 'urn:123', 'tel:12345']) {
+      assert.equal(normalizeUrlInputOnBlur(value), value);
+      assert.equal(getUrlValidationError(value), 'urlProtocol');
+    }
   });
 });
