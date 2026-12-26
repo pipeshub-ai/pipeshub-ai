@@ -4,6 +4,7 @@ import asyncio
 import logging
 from typing import Any
 
+import anyio
 import pytest
 
 from app.connectors.services.connector_delete_request import request_connector_delete
@@ -184,3 +185,47 @@ async def test_a_request_that_is_cancelled_while_the_delete_event_goes_out_keeps
     with pytest.raises(asyncio.CancelledError):
         await _request(graph, producer, "IDLE")
     assert graph.node is not None and graph.node["status"] == "DELETING"
+
+
+@pytest.mark.parametrize("fails_at", ["recheck", "rss.delete"])
+async def test_the_mark_is_cleared_when_the_requests_task_group_is_cancelled_while_the_store_is_slow(
+    monkeypatch: pytest.MonkeyPatch, fails_at: str,
+) -> None:
+    """As under an HTTP middleware: the task group cancels the request again at every wait, the clean-up's included."""
+    graph, producer = _Graph("IDLE"), _Producer()
+    clear, reached = graph.update_node_fields_if_match, asyncio.Event()
+
+    async def slow_clear(*args: Any, **kwargs: Any) -> bool:  # noqa: ANN401 - whatever the call takes
+        reached.set()
+        for _ in range(20):
+            await asyncio.sleep(0)
+        return await clear(*args, **kwargs)
+
+    async def recheck() -> None:
+        if fails_at == "recheck":
+            reached.set()
+            await asyncio.Event().wait()
+
+    async def refused(topic: str, message: dict, key: str | None = None) -> bool:
+        if message["eventType"] == fails_at:
+            raise ConnectionError("the broker is gone")
+        return True
+
+    monkeypatch.setattr(graph, "update_node_fields_if_match", slow_clear)
+    monkeypatch.setattr(producer, "send_message", refused)
+    went_on = False
+
+    async def request() -> None:
+        nonlocal went_on
+        await request_connector_delete(
+            graph, producer, "o1", "c1", _instance("IDLE"), actor="u1", logger=log, recheck=recheck)
+        went_on = True
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(request)
+        await reached.wait()
+        group.cancel_scope.cancel()
+
+    # The group has ended, so nothing of the request runs any more: the clean-up was awaited, not left behind.
+    assert graph.node is not None and graph.node["status"] is None
+    assert not went_on

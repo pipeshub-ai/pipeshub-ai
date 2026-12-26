@@ -620,8 +620,9 @@ def is_team_connector(app: Mapping[str, Any]) -> bool:
 
 
 def hides_who_can_use(app: Mapping[str, Any]) -> bool:
-    """Whether the connector is off in a way that no read tells who could use it once it is on: every access check goes
-    through the connector gate, which then admits nobody. A team connector's access limit is read without the gate."""
+    """Whether the connector is off in a way that no access check answers who could use it once it is on: they all go through
+    the connector gate, which then admits nobody. Its grants and members can be read (``connector_uses``), but not who holds
+    them through a team or a linked account. A team connector's access limit is read without the gate."""
     return is_only_off(app) and not is_team_connector(app)
 
 
@@ -635,9 +636,9 @@ async def agents_that_can_use(
     Somebody who was removed or switched off is asked like anybody else. An agent in ``agents`` whose keeper has no user
     record counts; Neo4j and ArangoDB already leave such an agent out, as they know its organization from that record.
     A connector that is only turned off or signed out is weighed as if it were on; where that can't be told
-    (``hides_who_can_use``) the agent of anybody but its creator counts. While it is being deleted, when its state can't be
-    read, or when that changes meanwhile, every agent counts. An agent that names the connector only in a published version
-    is not in ``agents``. A failed read raises."""
+    (``hides_who_can_use``) a person's agent counts whoever that is, and a service agent on a collection when it is bound to
+    an account. While the connector is being deleted, when its state can't be read, or when it was written meanwhile, every
+    agent counts. An agent that names the connector only in a published version is not in ``agents``. A failed read raises."""
 
     async def now() -> tuple[dict[str, Any] | None, str]:
         apps = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=[connector_id])
@@ -645,6 +646,9 @@ async def agents_that_can_use(
         if app is None:
             return None, "unknown"
         return app, "on" if is_app_served(app) else "off" if is_only_off(app) else "unknown"
+
+    def written(doc: dict[str, Any] | None) -> tuple[object, object]:
+        return (doc or {}).get("status"), (doc or {}).get("updatedAtTimestamp")
 
     app, state = await now()
     # Below, a connector that is not listed or is being deleted would read as one no keeper can use.
@@ -696,8 +700,10 @@ async def agents_that_can_use(
     by_agent = await asyncio.gather(*(keepers_of(a) for a in agents))
     keepers = list(dict.fromkeys(k for ks in by_agent for k in ks))
     answers = await asyncio.gather(*(opens(who, is_account=is_account) for who, is_account in keepers))
-    # Turned off meanwhile, the answers above may be the gate's and not the keepers'.
-    if (await now())[1] != state:
+    # Turned off or marked DELETING meanwhile, the answers above may be the gate's and not the keepers'. Another delete may
+    # have cleared its mark again, so what the mark writes is compared too; a sync that wrote it only refuses once more.
+    app_now, state_now = await now()
+    if state_now != state or written(app_now) != written(app):
         return list(agents)
     using = {k for k, can in zip(keepers, answers, strict=True) if can}
     return [a for a, ks in zip(agents, by_agent, strict=True) if using.intersection(ks)]

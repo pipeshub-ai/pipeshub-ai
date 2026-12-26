@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.core.org_context import spawn_in_request
 from app.services.graph_db.conditions import EQ, IS_NULL, Cond
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Coroutine
 
 # Reads of a status a running sync keeps moving (IDLE, SYNCING, ...) before the request gives up.
 _MARK_ATTEMPTS = 5
@@ -36,7 +38,8 @@ async def request_connector_delete(
 
     ``recheck`` runs once the connector is marked, from when nobody can be given access to it: what it raises ends the
     request, with the mark cleared and nothing sent. Clearing leaves the connector without a status, whatever it was: a sync
-    that was queued is no longer known as queued, and has to be started again.
+    that was queued is no longer known as queued, and has to be started again. A request cancelled once ``appDisabled`` was
+    sent leaves the connector in place with its sync told to stop, which has to be started again as well.
     """
     connector_type = instance.get("type", "")
 
@@ -71,7 +74,7 @@ async def request_connector_delete(
                 f"Sync services may continue running. Proceeding with deletion event."
             )
     except BaseException:  # a cancelled request too: until the delete event goes out, nothing would delete the connector
-        await _clear_mark(graph_provider, connector_id, deleting_at, logger)
+        await _to_its_end(_clear_mark(graph_provider, connector_id, deleting_at, logger))
         raise
 
     event_type = f"{connector_type.replace(' ', '').lower()}.delete"
@@ -92,10 +95,24 @@ async def request_connector_delete(
     try:
         await producer.send_message(topic="sync-events", message=delete_message, key=connector_id)
     except Exception:
-        await _clear_mark(graph_provider, connector_id, deleting_at, logger)
+        await _to_its_end(_clear_mark(graph_provider, connector_id, deleting_at, logger))
         raise
     logger.info(f"Published {event_type} deletion event for connector {connector_id}")
     return True
+
+
+async def _to_its_end(cleanup: Coroutine[Any, Any, None]) -> None:
+    """Waits for ``cleanup`` whatever cancels this request meanwhile, then lets the cancel go on. The task group a request
+    runs in cancels it again each time it waits, so an unprotected clean-up would never reach the store."""
+    task = spawn_in_request(cleanup)
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as e:
+            cancelled = e
+    if cancelled is not None:
+        raise cancelled
 
 
 async def _clear_mark(

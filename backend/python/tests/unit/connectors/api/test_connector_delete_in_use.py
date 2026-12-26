@@ -249,7 +249,9 @@ async def test_every_agent_counts_when_the_state_of_the_connector_cannot_be_told
     assert await agents_that_can_use(graph, "limited", agents, "org-1") == agents
 
 
-@pytest.mark.parametrize("meanwhile", [{"recordsWhenOff": "hide", "adminOffAt": 1}, {"status": "DELETING"}], ids=["turned off", "being deleted"])
+@pytest.mark.parametrize("meanwhile", [
+    {"recordsWhenOff": "hide", "adminOffAt": 1}, {"status": "DELETING"}, {"status": None, "updatedAtTimestamp": 2}, {"status": "IDLE"},
+], ids=["turned off", "being deleted", "marked and cleared again", "another status"])
 async def test_every_agent_counts_when_the_connector_goes_off_while_access_is_read(graph, monkeypatch, meanwhile: dict[str, Any]) -> None:
     from app.modules.agents.knowledge_scope import agents_that_can_use
 
