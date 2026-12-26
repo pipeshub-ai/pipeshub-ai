@@ -13,7 +13,7 @@ describe('stripMarkdownAndCitations', () => {
     expect(stripMarkdownAndCitations('Like this [1]:\n\n```js\nconst x = items[0];\nconst y = m[1][2];\n```\n\nThat is all [2].')).toBe(
       'Like this:\n\nconst x = items[0];\nconst y = m[1][2];\n\nThat is all.',
     );
-    expect(stripMarkdownAndCitations('run ```js const x = items[0]; ``` please')).toBe('run js const x = items[0]; please');
+    expect(stripMarkdownAndCitations('run ```js const x = items[0]; ``` please')).toBe('run js const x = items[0];  please');
   });
 
   it('gives a block its own lines: no fences, stars, hashes and blank lines kept, the indent of its list item gone', () => {
@@ -57,6 +57,10 @@ describe('stripMarkdownAndCitations', () => {
     expect(stripMarkdownAndCitations('1. ```bash\n   cd app[1]\n   npm ci\n   ```\n2. Then **rest** [1]')).toBe(
       '1. cd app[1]\nnpm ci\n2. Then rest',
     );
+  });
+
+  it('keeps the spaces of a span, but for the one on each side that only sets it off', () => {
+    expect(stripMarkdownAndCitations('Indent by `  two`, split at `  |  ` or ` ` [1].')).toBe('Indent by   two, split at  |  or  .');
   });
 
   it('reads a span between as many backticks as it opens with, over a line end too', () => {

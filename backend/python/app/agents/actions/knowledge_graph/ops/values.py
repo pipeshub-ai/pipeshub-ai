@@ -396,10 +396,11 @@ async def execute_find_records_by_value(
         lines.append(f"That is all {len(records)}.")
     if note := dates_note(context):
         lines.append(note)
-    lines.append(
-        f"Next: {_read_hint(record_ids[:_MAX_READ_HINT_IDS], shortener)}, or "
-        "knowledgegraph__navigate(node_id=...) to see where a record sits."
-    )
+    if record_ids:
+        lines.append(
+            f"Next: {_read_hint(record_ids[:_MAX_READ_HINT_IDS], shortener)}, or "
+            "knowledgegraph__navigate(node_id=...) to see where a record sits."
+        )
     return True, "\n".join(lines) + choice_note(choice)
 
 

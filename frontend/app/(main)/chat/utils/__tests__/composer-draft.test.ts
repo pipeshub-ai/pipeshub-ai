@@ -181,12 +181,13 @@ describe('a message that did not go', () => {
     expect(takeDraft(KEY)).toEqual(both);
   });
 
-  it('stands after the ones kept before it', () => {
-    keepUnsent(KEY, 'first');
-    keepUnsent(KEY, 'second');
+  it('stands after the ones kept before it, longer than a draft may be or not', () => {
+    const [first, second] = ['f'.repeat(DRAFT_MAX_CHARS + 1), 'second'];
+    keepUnsent(KEY, first);
+    keepUnsent(KEY, second);
     saveDraft(KEY, 'typed since');
 
-    expect(loadDraft(KEY)).toBe('first\nsecond\ntyped since');
+    expect(loadDraft(KEY)).toBe(`${first}\n${second}\ntyped since`);
   });
 
   it('is the box’s own text once a box has taken it: deleted there, it is gone', () => {

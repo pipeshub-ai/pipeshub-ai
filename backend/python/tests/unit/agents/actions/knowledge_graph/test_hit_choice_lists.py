@@ -104,8 +104,12 @@ async def test_a_person_s_files_follow_the_choice(choose: Callable[..., None], l
     assert "Ticket r1" in text
     assert "r2" not in text
     assert "That is all" not in text
+    assert "Next: " in text
     assert text.endswith(NOTE)
     assert notes.records == _remembered(state) == {"r1"}
+    choose("r1", "r2")
+    _, none_left = await execute_find_records_by_person(person._state([person.DARSHAN]), "darshan@x.io")
+    assert "Next: " not in none_left
 
 
 async def test_the_files_with_a_value_follow_the_choice(choose: Callable[..., None], env: AsyncMock) -> None:
@@ -118,8 +122,12 @@ async def test_the_files_with_a_value_follow_the_choice(choose: Callable[..., No
     assert ok
     assert value._listed(text) == ["r000", "r002"]
     assert "That is all" not in text
+    assert "Next: " in text
     assert text.endswith(NOTE)
     assert notes.records == _remembered(state) == {"r000", "r002"}
+    choose("r000", "r001", "r002")
+    _, none_left = await ask(value._state(value._graph(value._rows(3))))
+    assert "Next: " not in none_left
 
 
 async def test_a_name_that_several_share_is_explained_without_their_numbers(

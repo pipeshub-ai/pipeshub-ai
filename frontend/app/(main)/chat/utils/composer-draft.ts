@@ -184,9 +184,9 @@ export function takeDraft(key: string): DraftFields {
   return draft;
 }
 
-/** Keeps a message that did not go, for the next box of this draft. */
+/** Keeps a message that did not go, however long, for the next box of this draft. */
 export function keepUnsent(key: string, message: string): void {
-  if (!holds(loadDraft(key), message)) saveDraft(unsentKey(key), onLines(readFields(unsentKey(key)).text, message));
+  if (!holds(loadDraft(key), message)) storeDraft(unsentKey(key), onLines(readFields(unsentKey(key)).text, message));
 }
 
 /** It went after all, or waits somewhere else. */

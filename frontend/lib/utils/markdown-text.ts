@@ -51,5 +51,5 @@ export function stripMarkdownAndCitations(text: string, isCitation: (n: number) 
       .replace(/\n{3,}/g, '\n\n')
       .trim();
   // A span may run over a line's end, which the page shows as a space.
-  return outsideCode(text, strip, ({ type, value }) => (type === 'code' ? value : value.replace(/\r?\n/g, ' ').trim()));
+  return outsideCode(text, strip, ({ type, value }) => (type === 'code' ? value : value.replace(/\r?\n/g, ' ')));
 }

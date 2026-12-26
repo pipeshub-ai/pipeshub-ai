@@ -690,7 +690,7 @@ async def execute_list_files(
             # to 50, at most 200 rows), not pushed into get_nodes, so the hub's total counts files outside them: it is
             # not shown, and a next page is offered as one that may hold more matches.
             more_pages = bool(
-                (getattr(response, "total", None) or 0) > len(response.items or [])
+                (getattr(response, "total", None) or 0) > page * limit
                 or getattr(getattr(response, "pagination", None), "hasNext", False)
             )
         if people_filtered:
