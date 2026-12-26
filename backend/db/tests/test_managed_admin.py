@@ -451,23 +451,24 @@ def test_the_extension_step_leaves_the_migrators_membership_as_it_finds_it(clust
 
 @pytest.mark.parametrize("held", [None, "INHERIT TRUE, SET FALSE", "INHERIT FALSE, SET TRUE", "INHERIT TRUE, SET TRUE"])
 def test_extensions_do_not_go_into_a_schema_of_another_owner(cluster, bare_admin, held):
-    """Refused, and the commands of the message are enough for this administrator, and leave its membership as it was."""
-    usable = "SELECT pg_has_role('pipeshub_owner', 'USAGE'), pg_has_role('pipeshub_owner', 'SET')"
+    """Refused, and the commands of the message are enough for this administrator, and leave its memberships as they were."""
+    rows = "SELECT grantor, admin_option, inherit_option, set_option FROM pg_auth_members" \
+           " WHERE roleid = 'pipeshub_owner'::regrole AND member = 'platform_admin'::regrole ORDER BY grantor"
     with psycopg.connect(**bare_admin) as c:
         bootstrap_roles.bootstrap(c, VETTED)
         if held:
             c.execute(f"GRANT pipeshub_owner TO CURRENT_USER WITH {held}")
-        before = c.execute(usable).fetchone()
+        before = c.execute(rows).fetchall()
         c.execute("CREATE SCHEMA ext")
         with pytest.raises(ValueError, match="schema ext belongs to platform_admin") as refused:
             bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
         assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 0
         for command in str(refused.value).split("Run: ")[1].rstrip(";").split("; "):
             c.execute(command)
-        assert c.execute(usable).fetchone() == before
+        assert c.execute(rows).fetchall() == before
         bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
         assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 1
-        assert c.execute(usable).fetchone() == before
+        assert c.execute(rows).fetchall() == before
 
 
 def test_a_schema_of_a_third_role_needs_a_superuser(cluster, bare_admin):

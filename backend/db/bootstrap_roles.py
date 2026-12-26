@@ -131,17 +131,20 @@ def bootstrap(conn: psycopg.Connection, vetted_schemas: Iterable[str] = (), pass
     return made
 
 
-def _give_ext_away(*, own: bool, may_set: bool, granted: bool) -> str:
-    """The commands that hand schema ext to the owner role. They leave this login's membership as it was: changing the owner
-    takes SET on the new one, and a grant that is already there (``granted``) keeps its INHERIT when only SET is named."""
+def _give_ext_away(*, own: bool, may_set: bool, new_from: str | None) -> str:
+    """The commands that hand schema ext to the owner role. They leave this login's memberships as they were: changing the owner
+    takes SET on the new one. ``new_from`` is the grantor of the grant that has to be made for it, which goes away again as a
+    whole (the catalog check refuses an empty one); without it a grant is there already, and only its SET is switched."""
     alter = "ALTER SCHEMA ext OWNER TO pipeshub_owner;"
     if not own:
         return f"As a superuser: {alter}"
     if may_set:
         return f"Run: {alter}"
-    borrow = "SET TRUE" if granted else "INHERIT FALSE, SET TRUE"
-    return (f"Run: GRANT pipeshub_owner TO CURRENT_USER WITH {borrow}; {alter} "
-            "REVOKE SET OPTION FOR pipeshub_owner FROM CURRENT_USER;")
+    if new_from is None:
+        return (f"Run: BEGIN; GRANT pipeshub_owner TO CURRENT_USER WITH SET TRUE; {alter} "
+                "REVOKE SET OPTION FOR pipeshub_owner FROM CURRENT_USER; COMMIT;")
+    return (f"Run: BEGIN; GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT FALSE, SET TRUE; {alter} "
+            f"REVOKE pipeshub_owner FROM CURRENT_USER GRANTED BY {new_from}; COMMIT;")
 
 
 def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None:
@@ -174,9 +177,9 @@ def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None
         owner, ours, own = conn.execute("SELECT nspowner::regrole::text, nspowner = 'pipeshub_owner'::regrole,"
                                         " pg_has_role(nspowner, 'USAGE') FROM pg_namespace WHERE nspname = 'ext'").fetchone()
         if not ours:
-            granted = any(before.get(oid) not in (None, options) for oid, _, *options in lent)
+            new_from = next((grantor for oid, grantor, *_ in lent if oid not in before), None)
             raise ValueError(f"schema ext belongs to {owner}, and the migrations need it to belong to pipeshub_owner. Drop it if it is "
-                             f"empty, or give it away, and start this again. {_give_ext_away(own=own, may_set=may_set, granted=granted)}")
+                             f"empty, or give it away, and start this again. {_give_ext_away(own=own, may_set=may_set, new_from=new_from)}")
         for ext in extensions:
             conn.execute(sql.SQL("CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA ext").format(sql.Identifier(ext)))
         for oid, grantor, *options in lent:      # back to what it was, for the one membership that changed
