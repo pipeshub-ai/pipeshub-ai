@@ -1,8 +1,9 @@
 name: Contracts and Codegen
 
 # CPD-0: one generator writes every contract root (contracts/harness,
-# contracts/control-plane) to every target (three Python packages, the Node
-# agent-harness and control-plane trees, the frontend's two trees). This job
+# contracts/control-plane, contracts/dashboards) to every target (four Python
+# packages, the Node agent-harness, control-plane and dashboards trees, the
+# frontend's two trees). This job
 # regenerates them all and fails on any diff (C-5, both halves: Node and both
 # node_modules are installed and PXH_REQUIRE_NODE=1 turns a skipped TypeScript
 # half into a failure), runs the contract and constants suites in each
@@ -17,6 +18,13 @@ on:
       - 'backend/python/harness_core/contracts/**'
       - 'backend/python/app/harness/contracts/**'
       - 'backend/python/app/control_plane/**'
+      - 'backend/python/app/modules/dashboards/generated/**'
+      # The Python and the Node reader of a dashboard definition, run against each other.
+      - 'backend/python/app/modules/dashboards/contract.py'
+      - 'backend/python/tests/unit/modules/dashboards/support.py'
+      - 'backend/python/tests/unit/modules/retrieval/test_record_query_pack_aliases.py'
+      - 'backend/nodejs/apps/src/libs/utils/canonical-json.ts'
+      - 'backend/nodejs/apps/tests/support/harness/**'
       # QA-7: files that read a generated enumeration or code, so a hand edit runs the guards.
       - 'backend/python/app/harness/**'
       - 'backend/python/app/agents/run_definition.py'
@@ -58,6 +66,7 @@ on:
       - 'backend/nodejs/apps/package-lock.json'
       - 'backend/nodejs/apps/src/modules/agent-harness/contracts/**'
       - 'backend/nodejs/apps/src/modules/control-plane/**'
+      - 'backend/nodejs/apps/src/modules/dashboards/contract/**'
       - 'backend/nodejs/apps/tests/modules/agent-harness/contracts/**'
       - 'backend/nodejs/apps/tests/modules/control-plane/**'
       - 'backend/nodejs/apps/tests/cohesion/cp-layering.test.ts'

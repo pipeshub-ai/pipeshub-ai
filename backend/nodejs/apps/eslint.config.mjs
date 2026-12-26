@@ -236,6 +236,7 @@ export default tseslint.config(
       'src/modules/agent-harness/contracts/generated/**',
       'src/modules/agent-harness/contracts/vectors/**',
       'src/modules/control-plane/**/*.generated.ts',
+      'src/modules/dashboards/contract/generated/**',
     ],
   },
 );

@@ -85,7 +85,8 @@ def unbounded_numbers(node: object, at: str = "#") -> list[str]:
         return [p for i, v in enumerate(node) for p in unbounded_numbers(v, f"{at}/{i}")]
     if not isinstance(node, dict):
         return []
-    found = [p for k, v in node.items() for p in unbounded_numbers(v, f"{at}/{k}")]
+    # A list under "examples" holds instances: a "type" in one is a value, not a keyword.
+    found = [p for k, v in node.items() if not (k == "examples" and isinstance(v, list)) for p in unbounded_numbers(v, f"{at}/{k}")]
     types = node.get("type")
     numeric = [t for t in (types if isinstance(types, list) else [types]) if t in ("integer", "number")]
     if not numeric:

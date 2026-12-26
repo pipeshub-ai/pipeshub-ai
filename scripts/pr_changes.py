@@ -106,10 +106,14 @@ CHECKS: dict[str, tuple[str, ...]] = {
         # backend/db/versions: the Node epoch tests (doc-store-epochs.test.ts) read the migration files, and two Node tests read the surface snapshot.
         "backend/db/versions/**",
         "backend/db/surface.snapshot.txt",
+        # contract-vectors.test.ts reads a dashboard definition's vectors.
+        "contracts/dashboards/**",
         ".github/workflows/unit-test.yml",
     ),
     "python_unit": PYTHON_APP
     + (
+        # test_contract_vectors.py reads a dashboard definition's schemas and vectors.
+        "contracts/dashboards/**",
         # A frontend file a Python unit test checks against the API
         # (test_knowledge_hub_sort_matches_spec.py): changed alone, it must still run.
         "frontend/app/(main)/knowledge-base/sort-fields.json",

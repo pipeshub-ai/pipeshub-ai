@@ -1,7 +1,7 @@
 """C5: regenerating every target from every contract root produces no diff.
 
-Python: one package per group (harness core, the PipesHub extension, the control plane). TypeScript: the
-Node agent-harness and control-plane trees and the frontend's two trees. ``PXH_REQUIRE_NODE=1`` (CI) turns
+Python: one package per group (harness core, the PipesHub extension, the control plane, dashboards). TypeScript: the
+Node agent-harness, control-plane and dashboards trees and the frontend's two trees. ``PXH_REQUIRE_NODE=1`` (CI) turns
 a skipped TypeScript half into a failure, so the half that needs Node cannot silently stop running.
 An edition's schema overlay, when present, generates beneath each group's own directory, so the same comparison
 covers it; absent, it generates nothing (``test_c5_overlay_roots``).
@@ -55,7 +55,7 @@ def _skip_or_fail(reason: str) -> None:
 @pytest.mark.skipif(importlib.util.find_spec("datamodel_code_generator") is None, reason="datamodel-code-generator not installed")
 def test_python_models_are_up_to_date(tmp_path: Path) -> None:
     GENERATE.main(["--skip-ts", "--skip-vectors", "--into", str(tmp_path)])
-    assert len(GENERATE.GROUPS) == 3
+    assert len(GENERATE.GROUPS) == 4
     for group in GENERATE.GROUPS:
         _assert_same(REPO / group.python_out, tmp_path / group.python_out)
 
@@ -96,7 +96,7 @@ def test_typescript_targets_are_up_to_date(tmp_path: Path) -> None:
         _skip_or_fail(reason)
     GENERATE.main(["--skip-python", "--skip-vectors", "--into", str(tmp_path)])
     outs = [target.out for target in GENERATE.TS_TARGETS]
-    assert {o.split("/", 1)[0] for o in outs} == {"backend", "frontend"} and len(outs) == 4
+    assert {o.split("/", 1)[0] for o in outs} == {"backend", "frontend"} and len(outs) == 5
     for out in outs:
         _assert_same(REPO / out, tmp_path / out)
 
