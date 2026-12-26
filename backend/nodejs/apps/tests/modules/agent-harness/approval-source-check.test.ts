@@ -94,6 +94,8 @@ const checkOver = (
     history?: Array<TurnLabel | null>;
     inherited?: unknown;
     open?: CheckedSource[];
+    /** Access cannot be checked now. */
+    outage?: true;
   } = {},
 ): ApprovalSourceCheck =>
   new ApprovalSourceCheck({
@@ -135,8 +137,9 @@ const checkOver = (
         ),
     },
     access: new SharedCitationService({
-      decide: ({ sources }) =>
-        Promise.resolve(
+      decide: ({ sources }) => {
+        if (given.outage) return Promise.reject(new Error('the record service is down'));
+        return Promise.resolve(
           new Map(
             sources.map((source) => [
               sourceKey(source),
@@ -147,7 +150,8 @@ const checkOver = (
                 : ('denied' as const),
             ]),
           ),
-        ),
+        );
+      },
     }),
     actors: {
       authorize: () => Promise.resolve({ authorization: 'Bearer dana' }),
@@ -207,6 +211,24 @@ describe('what an approval is checked against', () => {
         false,
       );
     }
+  });
+
+  it('while access cannot be checked: a service agent\u2019s call goes on where only its chat\u2019s earlier reads were asked about', async () => {
+    const asAgent = (runId: string) =>
+      event(runId, 'x.pipeshub.citations.recorded', {
+        ...(read(['rec-board-plan'], { asAgent: true }).data as object),
+      });
+    const given = { history: [complete], outage: true } as const;
+    const agentRun = { ...run, agentKey: 'agent-1' } as HarnessRun;
+    const lost = (journals: Record<string, JournalEvent[]>, of: HarnessRun) =>
+      checkOver(journals, given)
+        .lost(of)
+        .catch((error: Error) => error.name);
+    const down = 'HarnessUnavailableError';
+    expect(await lost({ 'run-0': [asAgent('run-0')], 'run-1': [] }, agentRun)).to.equal(false);
+    // Read by the person, before or in this run, it decides: nothing is approved on a guess.
+    expect(await lost({ 'run-0': [reads('run-0', 'rec-board-plan')], 'run-1': [] }, agentRun)).to.equal(down);
+    expect(await lost({ 'run-1': [reads('run-1', 'rec-board-plan')] }, run)).to.equal(down);
   });
 
   it('not the chat, for a run whose host chose the earlier turns its model was given', async () => {

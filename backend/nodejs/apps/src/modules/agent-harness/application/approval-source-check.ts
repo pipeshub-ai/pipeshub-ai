@@ -81,6 +81,8 @@ export class ApprovalSourceCheck {
       'approve_nothing',
     );
     if (!(readable instanceof Set)) {
+      // Whatever the answer were, what a service agent's chat read before stops nothing (`readInConversation`).
+      if (own.length === 0 && (await this.inServiceAgentChat(run))) return false;
       throw new HarnessUnavailableError(
         'Access to what this action used cannot be checked now, so nothing was approved. Try again.',
       );
