@@ -27,6 +27,7 @@ from harness_core.engines.types import EngineInput
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    from app.modules.agents.context.told_files import ToldFiles
     from app.services.artifact_registry.models import Actor, ArtifactMetadata
     from app.services.artifact_registry.registry import ArtifactRegistryService
     from harness_core.interactions.ports import RunBinding
@@ -38,10 +39,12 @@ _UNAVAILABLE = "an input artifact is not available to this run"
 
 
 async def readable_input(
-    registry: ArtifactRegistryService, actor: Actor, ref: InputArtifactRef, conversation_id: str
+    registry: ArtifactRegistryService, actor: Actor, ref: InputArtifactRef, conversation_id: str,
+    told: ToldFiles | None = None,
 ) -> tuple[ArtifactMetadata, int] | None:
     """The artifact ``ref`` names and the version it reads, when ``actor`` may read it as an input of this
-    conversation (live, of this conversation, at a version it has); ``None`` otherwise."""
+    conversation (live, of this conversation, at a version it has); ``None`` otherwise. ``told``: which files the run may
+    be told about (``told_files``); one it may not is answered the same way."""
     try:
         record = cast(
             "dict[str, object]",
@@ -58,6 +61,8 @@ async def readable_input(
         or not 1 <= version <= metadata.version
     ):
         return None
+    if told is not None and told.read_as is not None and await registry.is_untold(told, ref.artifact_id, version):
+        return None
     return metadata, version
 
 
@@ -72,12 +77,16 @@ async def input_listing(
     if not refs:
         return ""
     from app.agents.agent_loop.artifact_provenance import note_listed_files
+    from app.modules.agents.context.told_files import told_files_in
 
+    told = told_files_in(state)
+    untold = await registry.untold_versions(told, [ref.artifact_id for ref in refs]) if told is not None else {}
     lines: list[str] = []
     named: list[ArtifactMetadata] = []
     for ref in refs:
         found = await readable_input(registry, actor, ref, conversation_id)
-        if found is None:
+        hidden = untold.get(ref.artifact_id, ())
+        if found is None or found[1] in hidden or 1 in hidden:
             lines.append(f"- {ref.artifact_id}: not available to you")
             continue
         metadata, version = found
@@ -114,11 +123,14 @@ class RegistryInputSource:
     async def resolve(self, binding: RunBinding, refs: Sequence[InputArtifactRef]) -> tuple[EngineInput, ...]:
         if binding.tenant != self._actor.org_id:
             raise EngineInputUnavailable(_UNAVAILABLE)
+        from app.modules.agents.context.told_files import told_files_in
+
+        told = told_files_in(self._state) if self._state is not None else None
         inputs: list[EngineInput] = []
         for ref in refs:
-            found = await readable_input(self._registry, self._actor, ref, binding.scope)
+            found = await readable_input(self._registry, self._actor, ref, binding.scope, told)
             if found is None:
-                raise EngineInputUnavailable(_UNAVAILABLE, name=await self._own_name(ref, binding.scope))
+                raise EngineInputUnavailable(_UNAVAILABLE, name=await self._own_name(ref, binding.scope, told))
             metadata, version = found
             name = input_name(metadata.logical_name or metadata.name)
             # The metadata's size is the current version's: an older one is checked once read.
@@ -148,12 +160,12 @@ class RegistryInputSource:
             )
         return distinct_inputs(inputs)
 
-    async def _own_name(self, ref: InputArtifactRef, conversation_id: str) -> str | None:
+    async def _own_name(self, ref: InputArtifactRef, conversation_id: str, told: ToldFiles | None = None) -> str | None:
         """The name of an input the run may no longer take, only when it is an artifact of the run's own conversation
         (deleted since it was handed over, or without that version): the person attached it, so saying its name tells
-        them nothing new. Another conversation's, or one they may not read, stays unnamed (R36COVER-FU-3)."""
+        them nothing new. Another conversation's, or one they or the run may not read, stays unnamed (R36COVER-FU-3)."""
         try:
-            metadata = await self._registry.resolve(actor=self._actor, ref=ref.artifact_id)
+            metadata = await self._registry.resolve(actor=self._actor, ref=ref.artifact_id, told=told)
         except (ArtifactNotFoundError, AccessDeniedError):
             return None
         if metadata.conversation_id != conversation_id:

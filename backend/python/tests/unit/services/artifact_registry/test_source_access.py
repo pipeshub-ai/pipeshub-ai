@@ -18,7 +18,12 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 
 from app.agents.actions.artifacts.artifacts import ArtifactManager
+from app.agents.actions.image_generator.image_generator import ImageGenerator
 from app.agents.agent_loop.artifact_provenance import note_listed_files, request_sources
+from app.agents.agent_loop.artifact_store import RegistryBackedStore
+from app.agents.agent_loop.context import AgentContext
+from app.agents.agent_loop.hooks.artifact_context import artifact_context_reminder
+from app.agents.agent_loop.sandbox_bridge import _resolve_input_artifacts
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -26,6 +31,7 @@ from app.config.constants.arangodb import (
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.citations import CitationJournal
+from app.harness.engines.inputs import RegistryInputSource, input_listing
 from app.models.entities import ArtifactType, LifecycleStatus, RecordType
 from app.modules.agents.privacy.sources_read import (
     MAX_SOURCES_READ,
@@ -57,6 +63,11 @@ from app.services.artifact_registry.source_access import withheld_versions
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
 from app.services.record_content.authorizer import TieredRecordAuthorizer
 from app.services.record_content.models import RecordAccessDeniedError
+from harness_core.engines.errors import EngineInputUnavailable
+from harness_core.interactions.ports import RunBinding
+from harness_core.journal.types import InputArtifactRef
+from harness_core.workspace.forks import session_scope
+from harness_core.workspace.memory import InMemoryBinaryObjectStore
 from tests.support.knowledge_publications import (
     DISCLOSED_READS,
     NOW,
@@ -428,6 +439,98 @@ async def test_an_answer_told_of_a_file_read_what_the_file_was_made_from(world: 
     given = {"recordIds": ["other"], "complete": True}
     assert await _read_by_listing(world, sources_given=given) == {"recordIds": ["src"], "complete": True}
     assert await _read_by_listing(world, sources_given={"recordIds": ["other", "src"], "complete": True}) is None
+
+
+@pytest.mark.parametrize("way", ["list", "reminder", "message"])
+async def test_a_service_agent_s_run_is_told_of_the_files_the_agent_can_open_alone(world: World, way: str) -> None:
+    """The others are not named, and the answer is as whole as if they were not there."""
+    opened, closed = await world.make(["other"], name="open.md"), await world.make(["src"], name="closed.md")
+    renamed = await world.make(["src"], name="first.md")
+    _ = await world.make(["other"], name="first.md", content=b"v2")
+    unknown = await world.make(None, name="unknown.md")
+    world.lose(user_id="reader")
+
+    async def told(**fields: Any) -> tuple[set[str], dict[str, Any] | None]:  # noqa: ANN401
+        context = AgentContext(
+            org_id=ORG, user_id="maker", user_email="m@example.com", conversation_id=CHAT, previous_conversations=[{}],
+            graph_provider=world.graph, blob_store=world.blob, **fields,
+        )
+        state = context.tool_state
+        if way == "list":
+            manager = ArtifactManager(state)  # type: ignore[arg-type]
+            manager._registry = lambda: world.registry  # type: ignore[method-assign]
+            _, text = await manager.list_artifacts()
+        elif way == "reminder":
+            goal = SimpleNamespace(constraints=[])
+            turn = SimpleNamespace(turn_index=0, scope=SimpleNamespace(run=SimpleNamespace(goal=goal)))
+            with patch.object(AgentContext, "artifact_registry", world.registry):
+                await artifact_context_reminder(context)(turn, AsyncMock())  # type: ignore[arg-type]
+            text = " ".join(goal.constraints)
+        else:
+            refs = [InputArtifactRef(a) for a in (opened, closed, renamed, unknown)]
+            text = await input_listing(world.registry, MAKER, refs, CHAT, state=state)
+        names = {n for n in ("open.md", "closed.md", "first.md", "unknown.md") if n in text}
+        return names, sources_read_of_state(state)
+
+    as_agent = {"service_agent": True, "knowledge_user_id": "reader"}
+    assert await told(**as_agent) == ({"open.md"}, {"recordIds": ["other"], "complete": True, "asAgent": True})
+    # A run that reads as its asker is told of all of them.
+    assert (await told())[0] == {"open.md", "closed.md", "first.md", "unknown.md"}
+    world.restore(user_id="reader")
+    names, read = await told(**as_agent)
+    assert names == {"open.md", "closed.md", "first.md"}
+    assert read == {"recordIds": ["other", "src"], "complete": True, "asAgent": True}
+
+
+@pytest.mark.parametrize("way", ["id", "name", "engine input", "sandbox input", "stored result", "image"])
+async def test_a_service_agent_s_run_is_given_the_content_of_the_files_it_is_told_of_alone(world: World, way: str) -> None:
+    opened, closed = await world.make(["other"], name="open.md"), await world.make(["src"], name="closed.md")
+    unknown = await world.make(None, name="unknown.md")
+    # Of its own work it can't name every source of: nothing there it was not given.
+    own = await world.make(None, name="own.md")
+    [entry] = await world.registry.lineage.provenance_of(own)
+    entry = entry.model_copy(update={"run_id": "run-now"})
+    world.graph.nodes[ARTIFACTS][own]["provenance"] = json.dumps([entry.model_dump(mode="json", by_alias=True)])
+    renamed = await world.make(["src"], name="first.md")
+    _ = await world.make(["other"], name="first.md", content=b"v2")
+    files = {"open.md": opened, "closed.md": closed, "unknown.md": unknown, "own.md": own, "first.md": renamed}
+    world.lose(user_id="reader")
+
+    async def given(**fields: Any) -> set[str]:  # noqa: ANN401
+        context = AgentContext(
+            org_id=ORG, user_id="maker", user_email="m@example.com", conversation_id=CHAT, run_id="run-now",
+            graph_provider=world.graph, blob_store=world.blob, **fields,
+        )
+        state = context.tool_state
+        manager = ArtifactManager(state)  # type: ignore[arg-type]
+        manager._registry = lambda: world.registry  # type: ignore[method-assign]
+
+        async def reads(name: str, artifact_id: str) -> bool:
+            if way in ("id", "name"):
+                return (await manager.get_artifact_content(artifact_id if way == "id" else name))[0]
+            if way == "engine input":
+                source = RegistryInputSource(
+                    world.registry, MAKER, InMemoryBinaryObjectStore(), object_scope=lambda b: session_scope(b.tenant, b.scope), state=state,
+                )
+                try:
+                    return bool(await source.resolve(RunBinding(ORG, CHAT, "run-now"), [InputArtifactRef(artifact_id)]))
+                except EngineInputUnavailable as refused:
+                    assert name not in str(refused)
+                    return False
+            if way == "sandbox input":
+                return bool((await _resolve_input_artifacts(context, world.registry, [artifact_id]))[0])
+            if way == "stored result":
+                return await RegistryBackedStore(world.registry, MAKER, CHAT, holder=context).get(artifact_id) is not None
+            image, _, _ = await ImageGenerator(state)._fetch_edit_source_image(  # type: ignore[arg-type]
+                record_id=artifact_id, graph_provider=world.graph, blob_store=world.blob, org_id=ORG, user_id="maker",
+            )
+            return image is not None
+
+        return {name for name, artifact_id in files.items() if await reads(name, artifact_id)}
+
+    assert await given(service_agent=True, knowledge_user_id="reader") == {"open.md", "own.md"}
+    # A run that reads as its asker is given what they may open.
+    assert await given() == set(files)
 
 
 @pytest.mark.parametrize("sources", [["src"], None], ids=["known", "unknown"])
@@ -1708,6 +1811,7 @@ async def test_the_routes_that_serve_the_current_version_read_the_one_they_check
     checked, served = AsyncMock(return_value=True), AsyncMock(return_value=Response(content=b"bytes"))
     with (
         patch.object(router, "can_read_record", checked),
+        patch.object(router, "resolve_read_access", checked),
         patch.object(router, "_resolve_record_content_response", served),
         patch.object(router, "refuse_hidden_demo_record", AsyncMock()),
         patch.object(router, "bind_reader_limit", MagicMock(return_value=False)),

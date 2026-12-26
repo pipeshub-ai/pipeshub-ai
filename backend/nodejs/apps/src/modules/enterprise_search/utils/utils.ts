@@ -153,6 +153,7 @@ import {
   withoutSourcesRead,
 } from '../services/conversation/privacy/label';
 import { StreamRelay } from './relay-events';
+import type { CheckedRelay } from './checked-relay';
 import {
   afterUnit,
   createUnitOfWork,
@@ -811,7 +812,7 @@ export const redactRunConversationFor = async (
         list: R[],
         known: Readable,
         _appConfig: AppConfig | undefined,
-        chat: { agentChat: boolean },
+        chat: { agentChat: boolean; agentKey?: string },
       ) =>
         (await redactMessagesFor(
           appConfig,
@@ -3431,6 +3432,8 @@ export const savePartialConversation = async (
     parts?: IMessagePart[];
     run?: TurnRun;
     rewrite?: TurnRewrite;
+    /** What the run had read as a service agent (`StreamedTranscript.getSourcesRead`): the reader check reads it. */
+    sourcesRead?: SourcesRead;
   },
 ): Promise<void> => {
   const run = options?.run;
@@ -3442,6 +3445,7 @@ export const savePartialConversation = async (
         contentFormat: 'MARKDOWN',
         status: 'stopped',
         ...(options?.parts?.length ? { parts: options.parts } : {}),
+        ...(options?.sourcesRead && { sourcesRead: options.sourcesRead }),
         createdAt: new Date(),
         updatedAt: new Date(),
       },
@@ -3918,6 +3922,7 @@ export const handleRegenerationStreamData = (
   run?: TurnRun,
   trackWrite?: (write: Promise<void>) => void,
   answer?: TurnAnswerHooks,
+  checked?: CheckedRelay,
 ): string => {
   const chunkStr = chunk.toString();
   let newBuffer = buffer + chunkStr;
@@ -4161,7 +4166,9 @@ export const handleRegenerationStreamData = (
     }
   }
 
-  if (filteredChunk) {
+  if (checked) {
+    checked.send(filteredChunk, relay);
+  } else if (filteredChunk) {
     res.write(filteredChunk);
     (res as typeof res & { flush?: () => void }).flush?.();
   }
