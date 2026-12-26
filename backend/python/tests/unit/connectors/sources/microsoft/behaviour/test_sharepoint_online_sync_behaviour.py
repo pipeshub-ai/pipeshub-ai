@@ -398,6 +398,60 @@ class TestDeltaCheckpoints:
         link = stored_link(checkpoints)
         assert link.get("deltaLink") == delta_url("d1") or link.get("nextLink") == delta_url("p2")
 
+    async def test_a_resumed_full_listing_still_removes_what_was_deleted_at_the_source(
+        self, connector, api, db, checkpoints
+    ) -> None:
+        """Graph refuses the token (410), page 1 of the full listing is stored and page 2 fails. The next run resumes
+        at page 2, and a file deleted before the listing began, which delta never reports, still goes."""
+        pages = {
+            None: page([file_item("i1", "plan.pdf"), file_item("gone", "old.pdf")], delta_link=delta_url("d1")),
+            "d1": graph_error(410, "resyncRequired"),
+            "p2": graph_error(500, "generalException"),
+            "d2": page([], delta_link=delta_url("d3")),
+        }
+        delta_pages(api, pages)
+        for item_id in ("i1", "i2", "gone"):
+            serve_item(api, item_id, [])
+        await sync_site(connector)
+        assert set(db.records) == {"i1", "gone"}
+
+        api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/gone", graph_error(404, "itemNotFound"))
+        pages[None] = page([file_item("i1", "plan.pdf")], next_link=delta_url("p2"))
+        await sync_site(connector)
+        assert stored_link(checkpoints)["nextLink"] == delta_url("p2"), "stopped after page 1"
+        assert "gone" in db.records, "a listing that did not finish removes nothing"
+
+        pages["p2"] = page([file_item("i2", "budget.pdf")], delta_link=delta_url("d2"))
+        await sync_site(connector)
+
+        assert set(db.records) == {"i1", "i2"}, "i1 was on page 1 only, and Graph still has it"
+        link = stored_link(checkpoints)
+        assert link["deltaLink"] == delta_url("d2") and not link.get("fullListing")
+
+        probes = len(api.calls("GET", f"/v1.0/drives/{DRIVE_ID}/items/i1"))
+        await sync_site(connector)
+        assert len(api.calls("GET", f"/v1.0/drives/{DRIVE_ID}/items/i1")) == probes, "an incremental run asks nothing"
+
+    async def test_a_resumed_first_sync_does_not_ask_graph_about_the_items_it_listed_before(
+        self, connector, api, db, checkpoints
+    ) -> None:
+        pages = {
+            None: page([file_item("i1", "plan.pdf")], next_link=delta_url("p2")),
+            "p2": graph_error(500, "generalException"),
+        }
+        delta_pages(api, pages)
+        serve_item(api, "i1", [])
+        serve_item(api, "i2", [])
+        await sync_site(connector)
+        assert stored_link(checkpoints)["nextLink"] == delta_url("p2")
+        reads = len(api.calls("GET", f"/v1.0/drives/{DRIVE_ID}/items/i1"))
+
+        pages["p2"] = page([file_item("i2", "budget.pdf")], delta_link=delta_url("d1"))
+        await sync_site(connector)
+
+        assert set(db.records) == {"i1", "i2"}
+        assert len(api.calls("GET", f"/v1.0/drives/{DRIVE_ID}/items/i1")) == reads
+
     async def test_a_saved_link_for_another_host_is_discarded_and_the_library_is_read_from_the_start(
         self, connector, api, db, checkpoints
     ) -> None:
