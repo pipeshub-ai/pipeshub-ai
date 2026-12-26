@@ -1234,10 +1234,14 @@ async def resolve_entity_store(app_container: Any) -> EntityVectorStore | None: 
     return store
 
 
-async def _sleep_watching_model(store: EntityVectorStore | None, seconds: float) -> None:
+async def _sleep_watching_model(store: EntityVectorStore | None, seconds: float, since: object = None) -> None:
     """Sleep ``seconds``, returning early once the configured embedding model
-    changes, so the next tick runs the passes under the new marker."""
-    start = await store.embedding_config_version() if store is not None else None
+    changes, so the next tick runs the passes under the new marker. ``since``:
+    the version read before the tick, so a change during it or the pause after
+    it ends the sleep too; without one, the version now."""
+    start = since
+    if start is None and store is not None:
+        start = await store.embedding_config_version()
     remaining = seconds
     while remaining > 0:
         step = min(MODEL_CHECK_SECONDS, remaining)
@@ -1269,6 +1273,7 @@ async def run_entity_index_rebuild_loop(
     try:
         while True:
             interval = IDLE_INTERVAL_SECONDS
+            model = None
             try:
                 if lock is None:
                     redis_config = await MessagingUtils._get_redis_config(app_container)
@@ -1297,6 +1302,7 @@ async def run_entity_index_rebuild_loop(
                     logger.warning("entity_index_rebuild: entity store unavailable; skipping tick")
                 else:
                     pacer.begin()
+                    model = await rebuilder.store.embedding_config_version()
                     outcome = await rebuilder.tick()
                     backoff = 1
                     if outcome not in ("idle", "not_leader"):
@@ -1311,7 +1317,7 @@ async def run_entity_index_rebuild_loop(
                     lock = None
                 backoff = min(backoff * _BACKOFF_FACTOR, _MAX_BACKOFF_MULTIPLIER)
                 interval = IDLE_INTERVAL_SECONDS * backoff
-            await _sleep_watching_model(rebuilder.store if rebuilder else None, interval)
+            await _sleep_watching_model(rebuilder.store if rebuilder else None, interval, since=model)
     finally:
         if rebuilder is not None:
             rebuilder.close()

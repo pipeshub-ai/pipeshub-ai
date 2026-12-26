@@ -1075,6 +1075,39 @@ class TestLoop:
         assert waits == [busy, idle * 2, busy, idle * 4, busy, busy]
         assert graph.docs[APPS]["app-1"][EntityIndexState.EXHAUSTED] is True
 
+    async def test_a_model_changed_during_the_pause_after_a_tick_ends_the_retry_wait(self) -> None:
+        """The sleep took the version it found as its start, so a change just before it cost the whole retry wait."""
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1")]
+        store.fail_ids = {"r1"}
+        version = "a"
+        store.embedding_config_version = AsyncMock(side_effect=lambda: version)  # type: ignore[method-assign]
+        sleeps: list[float] = []
+
+        async def _sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) > 3:
+                raise asyncio.CancelledError
+
+        async def _pause(_self: object) -> None:
+            nonlocal version
+            if len(sleeps) == 2:  # after the tick that ended the pass with failures
+                version = "b"
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(return_value=store)
+        container.config_service = MagicMock(return_value=None)
+        with patch.object(mod.asyncio, "sleep", _sleep), patch.object(mod.LoopShare, "pause", _pause), \
+             patch.object(mod, "VectorMembershipBackfillLeaderLock", lambda *_args, **_kwargs: FakeLock()), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, graph)
+
+        # One check of the model, then the next tick: not the rest of the retry wait.
+        assert sleeps[1:] == [mod.BUSY_INTERVAL_SECONDS, mod.MODEL_CHECK_SECONDS, mod.BUSY_INTERVAL_SECONDS]
+
     async def test_a_clean_pass_keeps_the_busy_interval(self) -> None:
         graph, store = FakeGraph(), FakeStore()
         graph.docs[APPS]["app-1"] = _app()
