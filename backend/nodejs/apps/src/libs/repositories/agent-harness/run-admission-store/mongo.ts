@@ -459,8 +459,13 @@ export class MongoRunAdmissionStore
           // user message is appended. The worker therefore receives the same
           // authoritative transcript shape as the legacy stream and never
           // trusts a browser-supplied history array.
-          const { ownerId } = binding as SessionBinding;
-          const ref = { orgId: command.orgId, sessionId, ownerId };
+          const { ownerId, neverHandedOver } = binding as SessionBinding;
+          const ref = {
+            orgId: command.orgId,
+            sessionId,
+            ownerId,
+            neverHandedOver,
+          };
           const history = await this.history.read(
             ref,
             mongoTx(mongoSession),

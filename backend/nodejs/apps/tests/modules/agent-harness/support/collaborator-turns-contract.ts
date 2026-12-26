@@ -55,6 +55,7 @@ import { getConversationRepository } from '../../../../src/libs/repositories/con
 import { asRequestUser } from '../../../helpers/request-org-context';
 import { workerEvent } from './journal-fixtures';
 import {
+  admittedHistory,
   contractClock,
   ContractBackend,
   ContractHarness,
@@ -306,6 +307,14 @@ export function describeCollaboratorTurnsContract(
         restoreViews?.();
         restoreViews = undefined;
         resetVisibility();
+      });
+
+      it('her turn is given to no run of its next owner, who asks something else', async () => {
+        const { sessionId } = await takenOver(['kb-open']);
+        const { run } = await send(bob, { sessionId });
+        const history = (await admittedHistory(backend, run)) as unknown[];
+        expect(history.length, 'her turn keeps its place').to.be.greaterThan(0);
+        expect(JSON.stringify(history)).to.not.contain(WORDS).and.not.contain('HERON-7');
       });
 
       it('its own words and open sources are what the run, its stream and the new rows hold', async () => {

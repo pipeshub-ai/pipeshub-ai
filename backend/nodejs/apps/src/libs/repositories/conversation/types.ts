@@ -1694,6 +1694,8 @@ export interface ConversationRepository {
        * history is read so.
        */
       withSenders?: boolean;
+      /** The caller read in this unit that the chat had one owner only: on MongoDB it is not looked up again. */
+      neverHandedOver?: boolean;
       /** Only messages after this seq (a keyset page); with `skip` it counts from there. */
       afterSeq?: number;
       maxSeq?: number;
