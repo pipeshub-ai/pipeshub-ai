@@ -1,7 +1,7 @@
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import { ProjectDto } from '../../projects/types/project.interfaces';
-import { applyProjectScope } from './project-context';
+import { applyProjectScope, asksNoSources } from './project-context';
 
 export const parseChatMode = (
   requestChatMode?: string,
@@ -138,8 +138,8 @@ export interface AiChatTurnContext {
   /** Set on the turn that creates the conversation. */
   isNewConversation: boolean;
   project?: ProjectDto;
-  /** The chat is in a project, also when `project` could not be loaded; elsewhere `noSources` is ignored. */
-  inProject?: boolean;
+  /** The chat is in a project, also when `project` could not be loaded (`asksNoSources`). */
+  inProject: boolean;
   /** Fields the turn extension adds to the payload. */
   extraPayload?: Record<string, unknown>;
   /** Another agent answers this turn: the caller's assistant-side `tools` and capabilities are not its settings and are not forwarded. */
@@ -263,8 +263,12 @@ export const buildAiChatRequest = (
   applyProjectScope(
     payload,
     context.project,
-    body.noSources === true &&
-      (context.project !== undefined || context.inProject === true),
+    asksNoSources(
+      body.noSources,
+      // A loaded project counts by itself.
+      context.inProject || context.project !== undefined,
+      body.appliedFilters,
+    ),
   );
   return { path, payload };
 };
