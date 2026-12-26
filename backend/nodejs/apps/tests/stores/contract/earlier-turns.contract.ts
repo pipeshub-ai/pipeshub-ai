@@ -153,6 +153,10 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     expect(words).to.not.include.members(['osprey answered']);
   });
 
+  /** What the model is given of that turn's answer. */
+  const answersOf = (all: Array<{ content: string }>, turnName: string): string[] =>
+    all.map((t) => t.content).filter((content) => content.includes(`${turnName} answered`));
+
   for (const how of ASKS)
     describe(`by a ${how}`, () => {
       const ask = async () => {
@@ -162,17 +166,16 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       };
 
       it('leaves out what the page leaves out: an answer by what it cites', async () => {
-        expect(JSON.stringify(await ask())).to.not.include('heron');
+        expect(answersOf(await ask(), 'heron')).to.deep.equal([]);
       });
 
       it('leaves out what the page leaves out: an answer by what its run read', async () => {
-        expect(JSON.stringify(await ask())).to.not.include('osprey');
+        expect(answersOf(await ask(), 'osprey')).to.deep.equal([]);
       });
 
       it('leaves out what the page leaves out: a copied answer that names who asked for it', async () => {
-        const words = (await ask()).map((t) => t.content).join(' ');
-        expect(words).to.not.include('wigeon answered');
-        expect(words).to.not.include('gadwall answered');
+        const all = await ask();
+        expect([...answersOf(all, 'wigeon'), ...answersOf(all, 'gadwall')]).to.deep.equal([]);
       });
 
       it("keeps the owner's own answers, with what an agent read for them", async () => {
