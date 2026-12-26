@@ -38,6 +38,7 @@ from app.utils.user_messages import (
     action_failed,
     not_found,
 )
+from tests.support.log_capture import assert_not_logged_mock
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -374,9 +375,9 @@ class TestCreateTeam:
 
         assert (await create_team(req)).status_code == 200
 
-        said = str(_logger(req).mock_calls)
-        assert "Creating team" in said
-        assert not [w for w in ("Falcon", "Secret deal", MEMBER_MONGO_ID_2, "graph-key-2", "user-key-1") if w in said]
+        log = _logger(req)
+        assert "Creating team" in str(log.mock_calls)
+        assert_not_logged_mock(log, "Falcon", "Secret deal", MEMBER_MONGO_ID_2, "graph-key-2", "user-key-1")
 
     @pytest.mark.asyncio
     async def test_name_is_trimmed_and_checked_against_the_org(self) -> None:
