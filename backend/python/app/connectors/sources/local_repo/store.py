@@ -193,7 +193,10 @@ def _syncfs(path: Path) -> bool:
 
 
 def _physical_of(db_file: Path) -> int:
-    """One repository's physical bytes, from its database (the summary's rebuild reads these)."""
+    """One repository's physical bytes, from its database (the summary's rebuild reads these). A folder with no ``repo.json`` is a removed
+    repository: it holds nothing, and its database is not opened (an open makes and removes SQLite's side files, which touches the folder)."""
+    if not (db_file.parent / "repo.json").is_file():
+        return 0
     try:
         with ManifestDB(db_file).read() as conn:
             return int(ManifestDB.get_meta(conn, "physical_bytes", "0") or 0)
@@ -678,9 +681,16 @@ class Repo:
 
     def meta(self) -> dict[str, Any]:
         """``repo.json`` (name, connector, key, ...) with the commit's own fields (generation, committedAt, codeChangedAt, pendingCodeChange) from the
-        database, where the commit writes them in the same transaction as the rows (after the first open by the versioned-rows release)."""
+        database, where the commit writes them in the same transaction as the rows (after the first open by the versioned-rows release).
+
+        A folder with no ``repo.json`` is not opened: ``{}`` when it has no database (never registered), ``FileNotFoundError`` when it has one (removed,
+        as ``_db_open`` answers)."""
         out = read_json_object(self.dir / "repo.json")
         db = ManifestDB(self.dir / "manifest.db")
+        if not out and not self.exists():
+            if db.exists():
+                raise FileNotFoundError(str(self.dir))
+            return out
         if db.exists():
             try:
                 with db.read() as conn:
@@ -723,9 +733,15 @@ class Repo:
     def _db_open(self, *, create: bool = False) -> ManifestDB | None:
         """The repository's manifest database, after any ``files.json`` of an older release has been taken in (see ``_take_in_legacy``).
 
-        None when the repository has neither (a read of a repository that was never written); ``create`` makes it."""
+        None when the repository has neither (a read of a repository that was never written); ``create`` makes it.
+
+        A folder with no ``repo.json`` is a removed repository (a removal under way, or what a failed one left): its database is not opened at all,
+        and nothing is read from it or written to it (an open makes and removes SQLite's side files, which touches the folder and restarts the
+        janitor's grace period). See ``_removed``."""
         legacy = self.dir / "files.json"
         db = ManifestDB(self.dir / "manifest.db", guard=self._guard, create=False)
+        if not self.exists():
+            return self._removed(db, create=create)
         if db.exists() and self._legacy_taken_in(legacy) and not self.staging.exists():  # a leftover of the older layout is removed once, under the lock
             try:
                 if not self._versioned_work(db):
@@ -733,6 +749,8 @@ class Repo:
             except FileNotFoundError:
                 pass  # removed since: the locked path below decides
         with self._lock:
+            if not self.exists():  # the removal took the marker since the look above (it holds this lock from before that until its rmtree ends)
+                return self._removed(db, create=create)
             if legacy.is_file():
                 db.create = True  # the database of a legacy repository is made from its files.json
                 try:
@@ -742,8 +760,6 @@ class Repo:
             elif not db.exists():
                 if not create:
                     return None
-                if not self.exists():
-                    raise FileNotFoundError(str(self.dir))  # a write on a repository that was removed (or never registered) does not make a folder of its own
                 self.dir.mkdir(parents=True, exist_ok=True)
                 db.create = True
                 try:
@@ -758,6 +774,12 @@ class Repo:
                     self._write_json("files.json", json.loads(TOMBSTONE))
                 self._open_versioned(db)  # an earlier release can write at any time during a rolling restart (three values read, nothing written)
             return db
+
+    def _removed(self, db: ManifestDB, *, create: bool) -> None:
+        """``_db_open`` of a folder with no marker. A write, or a read of a folder that still has a database (what a removal left), is
+        ``FileNotFoundError``: the repository was removed. A read of a folder with no database is None: it was never written."""
+        if create or db.exists():
+            raise FileNotFoundError(str(self.dir))
 
     @staticmethod
     def _legacy_taken_in(legacy: Path) -> bool:
@@ -1191,6 +1213,8 @@ class Repo:
         The connector pins one generation at the start of a sync and reads only that one until it is done. The pointer is read and the mark
         made under the repository lock, so a commit cannot remove the generation between the two."""
         with self._lock:
+            if self.leftover():
+                raise FileNotFoundError(str(self.dir))  # a removal's leftover: no reader mark is made in what is left (a repository never pushed is not_pushed)
             tree = self.current_tree()
             if tree is None:
                 raise StoreError("not_pushed")
@@ -1249,8 +1273,35 @@ class Repo:
             Path(tmp).unlink(missing_ok=True)
             raise
 
+    def leftover(self) -> bool:
+        """A folder with contents and no marker: what a removal that failed after taking the marker left, whatever its ``rmtree`` had taken by then
+        (``files.json`` alone, or only ``.removing``, is one too). Only the lock files a refused call can make do not count."""
+        if self.exists():
+            return False
+        try:
+            return any(p.name not in (".repo.lock", ".build.lock") for p in self.dir.iterdir())
+        except OSError:
+            return False  # no folder
+
+    def removal_connector_id(self) -> str | None:
+        """The connector a removal that did not finish was removing (``.removing``, written before the marker was taken), if it named one."""
+        try:
+            value = json.loads((self.dir / ".removing").read_text("utf-8")).get("connectorId")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return value if isinstance(value, str) and value else None
+
+    def clear_leftover(self) -> bool:
+        """Remove a leftover of a removal (the same removal ``destroy`` does), under the repository lock; False when the folder is not a leftover."""
+        with self._lock:
+            if not self.leftover():
+                return False
+            return self.destroy()
+
     def save_meta(self, **updates: Any) -> dict[str, Any]:  # noqa: ANN401
         with self._lock:
+            if self.leftover():
+                raise StoreError("removal_incomplete")  # what a removal that failed after taking the marker left: a new marker would adopt its contents
             self._ensure_generation()
             commit = {k: v for k, v in updates.items() if k in COMMIT_FIELDS}
             db = ManifestDB(self.dir / "manifest.db")
@@ -1402,6 +1453,8 @@ class Repo:
         With ``incarnation``, the commit is queued only on that repository: ``FileNotFoundError``, and nothing queued, once another stands under the
         key (``on_published`` would otherwise be told of a build of the replacement)."""
         expected = incarnation
+        if not self.exists():
+            raise FileNotFoundError(str(self.dir))  # removed: nothing is queued, and the lock file is not made again in what a removal left
         with self._lock:
             self._refuse_another_connectors()
             if expected is not None and not self.is_incarnation(expected):
@@ -1649,14 +1702,15 @@ class Repo:
             else:
                 log_failure(logger, "local_repo.commit_failed", exc, include_error_text=False, repo_key=self.key, reason=exc.reason if isinstance(exc, StoreError) else None)  # no text: it can be the repository directory (the org and the user) or a driver's
             try:
-                with self._lock:
-                    failed_db = self._db()
-                    if failed_db is None or (run.incarnation is not None and self._incarnation(failed_db) != run.incarnation):  # an incarnation that could not be read at the start is unknown, not another repository
-                        failed_db = None  # the repository at this path is another one by now: its state is not this worker's to write
-                    if failed_db is not None:
-                        with failed_db.tx() as conn:
-                            ManifestDB.set_meta(conn, "commit_state", "failed")
-                            ManifestDB.set_meta(conn, "commit_reason", exc.reason if isinstance(exc, StoreError) else type(exc).__name__)
+                if self.exists():  # a removed repository has no state to write, and taking its lock would make the lock file in the folder again
+                    with self._lock:
+                        failed_db = self._db()
+                        if failed_db is None or (run.incarnation is not None and self._incarnation(failed_db) != run.incarnation):  # an incarnation that could not be read at the start is unknown, not another repository
+                            failed_db = None  # the repository at this path is another one by now: its state is not this worker's to write
+                        if failed_db is not None:
+                            with failed_db.tx() as conn:
+                                ManifestDB.set_meta(conn, "commit_state", "failed")
+                                ManifestDB.set_meta(conn, "commit_reason", exc.reason if isinstance(exc, StoreError) else type(exc).__name__)
             except Exception:  # the failure cannot be written either (the disk is full): the epoch stays requested and unbuilt, so it is retried
                 _warn("local_repo.failure_not_recorded", repo_key=self.key)
             if not isinstance(exc, Exception):
@@ -1916,6 +1970,8 @@ class Repo:
         Returns the name, the staged ``(path, sha)`` that were placed, and the committed paths whose file was not in the current generation (their
         rows become missing, so the diff asks for them again). A staged row whose object is gone fails the commit: it is never served from the
         older copy of the path."""
+        if not self.exists():
+            raise FileNotFoundError(str(self.dir))  # removed since the worker opened its database: a removal takes ``repo.json`` first (``destroy`` unlinks it before ``rmtree``)
         self.generations.mkdir(exist_ok=True)  # not parents: a repository removed meanwhile (FileNotFoundError) is never made again
         for stale in self.generations.glob(".build-*"):  # left by a commit that died
             shutil.rmtree(stale, ignore_errors=True)
@@ -2101,6 +2157,8 @@ class Repo:
         total = 0
         for d in self._user_dir().iterdir() if self._user_dir().is_dir() else ():
             legacy, dbfile = d / "files.json", d / "manifest.db"
+            if not (d / "repo.json").is_file():
+                continue  # removed (or what a failed removal left): it holds nothing for the quota, and its database is not opened
             try:
                 raw = legacy.read_bytes() if legacy.is_file() else None
                 if raw is not None and raw.strip() != TOMBSTONE:
@@ -2209,35 +2267,40 @@ class Repo:
 
     def renew_lease(self, lease_id: int, seconds: float) -> bool:
         """Extend a lease that has not expired. A lease that has expired is not renewed: what it read may already have been collected."""
-        db = self._db()  # not created: a repository removed under the sync stays removed, and its lease is gone with it
-        if db is None:
-            return False
+        # No repository lock, as ``pin_lease``: a renewal must not wait behind an upload or a commit, or fail when another process holds the lock.
         try:
+            db = self._db()  # not created: a repository removed under the sync stays removed, and its lease is gone with it
+            if db is None:
+                return False
             with db.tx() as conn:
                 now = time.time()
                 done = conn.execute("UPDATE pins SET lease_until = ? WHERE id = ? AND lease_until >= ?", (now + seconds, lease_id, now)).rowcount
         except FileNotFoundError:
             return False
-        return bool(done)
+        # A removal takes the marker before anything else: a marker still there after the write means the removal had not begun when it landed, and
+        # one gone means the sync that holds this lease must stop, not go on retiring records.
+        return bool(done) and self.exists()
 
     def release_lease(self, lease_id: int) -> None:
-        db = self._db()
-        if db is not None:
-            with contextlib.suppress(FileNotFoundError), db.tx() as conn:
-                conn.execute("DELETE FROM pins WHERE id = ?", (lease_id,))
+        with contextlib.suppress(FileNotFoundError):  # removed: ``_db`` opens nothing in a folder with no marker, and its rows are nobody's to change
+            db = self._db()
+            if db is not None:
+                with db.tx() as conn:
+                    conn.execute("DELETE FROM pins WHERE id = ?", (lease_id,))
 
     def set_cursor(self, connector_id: str, g_synced: int, fingerprint: str = "") -> None:
-        db = self._db(create=True)
+        db = self._db(create=True)  # FileNotFoundError for a folder with no marker: no cursor is kept for what a removal left
         with db.tx() as conn:
             conn.execute("INSERT INTO sync_cursor (connector_id, g_synced, fingerprint) VALUES (?, ?, ?) "
                          "ON CONFLICT(connector_id) DO UPDATE SET g_synced = excluded.g_synced, fingerprint = excluded.fingerprint",
                          (connector_id, g_synced, fingerprint))
 
     def drop_cursor(self, connector_id: str) -> None:
-        db = self._db()
-        if db is not None:
-            with db.tx() as conn:
-                conn.execute("DELETE FROM sync_cursor WHERE connector_id = ?", (connector_id,))
+        with contextlib.suppress(FileNotFoundError):  # removed: its cursors went with it
+            db = self._db()
+            if db is not None:
+                with db.tx() as conn:
+                    conn.execute("DELETE FROM sync_cursor WHERE connector_id = ?", (connector_id,))
 
     def generation(self) -> int:
         db = self._db()
@@ -2331,10 +2394,13 @@ class Repo:
                 raise
 
     def clear_resend(self, paths: set[str]) -> None:
-        db = self._db()
-        if db is not None and paths:
-            with db.tx() as conn:
-                conn.executemany("DELETE FROM resend WHERE path = ?", [(p,) for p in paths])
+        if not paths:
+            return
+        with contextlib.suppress(FileNotFoundError):  # removed: a removed repository's rows are nobody's to change
+            db = self._db()
+            if db is not None:
+                with db.tx() as conn:
+                    conn.executemany("DELETE FROM resend WHERE path = ?", [(p,) for p in paths])
 
     def lease_seconds(self) -> float:
         """How long a sync's lease lasts between renewals: three times the longest a renewal gap could be at this repository's measured cost of reading
@@ -2358,20 +2424,21 @@ class Repo:
     def note_lease_gap(self, seconds: float) -> None:
         """A lease was lost after this long without a renewal getting through: the next lease must outlast it, or a sync whose phase always runs that
         long would fail every time."""
-        db = self._db()
-        if db is not None:
-            with contextlib.suppress(FileNotFoundError), db.tx() as conn:
-                kept = float(ManifestDB.get_meta(conn, "lease_gap_seconds", "0") or 0)
-                ManifestDB.set_meta(conn, "lease_gap_seconds", max(kept, seconds))
+        with contextlib.suppress(FileNotFoundError):  # removed: its database is nobody's to write
+            db = self._db()
+            if db is not None:
+                with db.tx() as conn:
+                    kept = float(ManifestDB.get_meta(conn, "lease_gap_seconds", "0") or 0)
+                    ManifestDB.set_meta(conn, "lease_gap_seconds", max(kept, seconds))
 
     def note_sync_cost(self, seconds: float) -> None:
         """Remember what a sync cost per file, so the next lease is sized from it."""
-        db = self._db()
-        if db is None:
-            return
-        with contextlib.suppress(FileNotFoundError), db.tx() as conn:
-            files = max(ManifestDB.counters(conn)[0], 1)
-            ManifestDB.set_meta(conn, "sync_seconds_per_file", seconds / files)
+        with contextlib.suppress(FileNotFoundError):  # removed: as ``note_lease_gap``
+            db = self._db()
+            if db is not None:
+                with db.tx() as conn:
+                    files = max(ManifestDB.counters(conn)[0], 1)
+                    ManifestDB.set_meta(conn, "sync_seconds_per_file", seconds / files)
 
     def snapshot_row(self, g: int, path: str) -> tuple[str, int, int] | None:
         """``(sha, size, mtime_ns)`` of ``path`` at generation ``g``, or None: one point read (the committed row born by ``g``, else the version of
@@ -2503,6 +2570,8 @@ class Repo:
         out, lim = Diff(), self.limits
         doomed: list[str] = []
         with self._lock:
+            if not self.exists():
+                raise FileNotFoundError(str(self.dir))  # removed: the rows of what is left are nobody's to change
             self._refuse_another_connectors()
             started = _perf()
             db = self._db()
@@ -2837,12 +2906,21 @@ class Repo:
         ``only_connector_id``: remove it only while it still belongs to that connector. A delete that runs later (the connector's deletion is an
         event) must not take the files of a repository that was registered again under the same key in the meantime."""
         with self._lock:
-            if not self._belongs_to(only_connector_id):
+            if self.exists() and not self._belongs_to(only_connector_id):  # no marker: the leftover of this removal
                 logger.info("local repo: a repository now belongs to another connector; its files are left", extra={"repo_key": self.key})
                 return False
             with _builds_guard:
                 _orphans.pop(str(self.dir), None)  # a repository registered again under the key is not told about the one that was removed
             try:
+                # The marker first: every writer that checks it (a build, a status read, a lease) sees the removal from its first step, not only
+                # from the step ``rmtree`` happens to take it. (A failure after this leaves a folder with no marker, which the DELETE route and the
+                # janitor remove as a leftover.)
+                with contextlib.suppress(OSError, StoreError):  # the connector this removal belongs to, for a registration that meets a leftover of it
+                    named = read_json_object(self.dir / "repo.json").get("connectorId") if self.exists() else None  # from the marker: no database is opened
+                    if named:
+                        (self.dir / ".removing").write_text(json.dumps({"connectorId": named}), "utf-8")
+                with contextlib.suppress(FileNotFoundError):
+                    (self.dir / "repo.json").unlink()
                 for attempt in range(5):
                     try:
                         shutil.rmtree(self.dir)
