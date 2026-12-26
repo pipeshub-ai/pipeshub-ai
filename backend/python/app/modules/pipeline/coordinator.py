@@ -446,7 +446,8 @@ class Coordinator:
                     return False
                 # As an unpublished claim, a paused one too: the first pass after the hold sends it, not one a whole backstop later.
                 _ = await self._states.cas(
-                    state.key, expected=state.status, new=ProgressStatus.QUEUED, patch=StageStatePatch(published_at_ms=None)
+                    state.key, expected=state.status, new=ProgressStatus.QUEUED, patch=StageStatePatch(published_at_ms=None),
+                    expected_attempt=state.attempt,  # not a newer run's own pause
                 )
                 return True
 

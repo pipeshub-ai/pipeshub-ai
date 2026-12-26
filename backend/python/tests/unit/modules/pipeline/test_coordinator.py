@@ -298,6 +298,27 @@ async def test_the_sweep_leaves_a_job_on_hold_until_the_hold_ends(monkeypatch: p
 
 
 @pytest.mark.asyncio
+async def test_the_sweep_does_not_take_over_a_newer_runs_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.pipeline.coordinator import REPUBLISH_BACKSTOP_MS
+
+    h = _Harness(_classify_after_embed())
+    await h.coordinator.on_external_done("embed", _view(), priority=Priority.BULK, trigger="newRecord")
+    key = stage_state_key(VRID, REV, "classify")
+    h.states.states[key] = h.states.states[key].model_copy(update={"status": ProgressStatus.PAUSED, "attempt": 1})
+
+    class Hold:
+        async def held(self, *_: object, **__: object) -> bool:
+            # Another run pauses the job while the sweep asks.
+            h.states.states[key] = h.states.states[key].model_copy(update={"attempt": 2, "published_at_ms": 7})
+            return True
+
+    monkeypatch.setitem(plugins._capabilities, WORK_HOLD, Hold())
+    h.clock.advance(REPUBLISH_BACKSTOP_MS + 1)
+    await h.coordinator.sweep(queued_older_than_ms=60_000, limit=10)
+    assert (h.states.states[key].status, h.states.states[key].published_at_ms) == (ProgressStatus.PAUSED, 7)
+
+
+@pytest.mark.asyncio
 async def test_a_claim_made_before_the_stage_topics_exist_waits_for_the_sweeper(caplog: pytest.LogCaptureFixture) -> None:
     # The indexing service binds the publisher only once the stage topics exist.
     h = _Harness(_classify_after_embed())
