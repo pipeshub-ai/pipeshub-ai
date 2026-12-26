@@ -465,6 +465,7 @@ def _refresh_token(secret: str, user_id: str, org_id: str, issued: datetime, exp
         "userId": user_id,
         "orgId": org_id,
         "scopes": [_REFRESH_SCOPE],
+        "sst": int(issued.timestamp() * 1000),
         "iat": int(issued.timestamp()),
         "exp": int(expires.timestamp()),
     }
