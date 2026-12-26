@@ -315,7 +315,7 @@ class _Pages:
     async def owed_link_keys(self, before_ms: int, limit: int) -> list[OwedLinkKey]:
         return []
 
-    async def get_document(self, key: str, collection: str) -> dict | None:
+    async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict | None:
         return None
 
     async def link_backfill_page(self, org_id: str, after: str | None, limit: int) -> list[dict]:

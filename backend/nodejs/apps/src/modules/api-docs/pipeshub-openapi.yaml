@@ -4707,8 +4707,8 @@ components:
           type: object
           required: [number, url, state]
           description: >-
-            The pull request the conversation's engine opened, as its run journaled `open_pull_request`'s result
-            (the latest of the conversation's last 20 finished engine tasks). `state` is the one GitHub answered
+            The pull request the conversation's engine opened for the caller, as their run journaled
+            `open_pull_request`'s result (the latest among the conversation's last 20 finished engine tasks). `state` is the one GitHub answered
             when it was opened. Absent until one was opened.
           properties:
             number: { type: integer, example: 7 }
@@ -16573,7 +16573,6 @@ components:
         the text the model wrote between its steps.
       required:
         - redacted
-        - reason
       properties:
         redacted:
           type: boolean
@@ -16586,7 +16585,8 @@ components:
             `no_access`: the source is not the viewer's to read (shared chats and
             searches). `no_longer_accessible`: the viewer's own saved search holds
             a hit on a record they can no longer read. `access_check_unavailable`:
-            access could not be confirmed; try again.
+            access could not be confirmed; try again. Left out of a source stored
+            that way: a copied question's.
         name:
           type: string
           description: A neutral label (`Restricted source`).
@@ -62089,7 +62089,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The question already has the most branches allowed (a concurrent duplicate request).
+          description: |
+            The question already has the most branches allowed (a concurrent duplicate
+            request), or more than 5,000 messages come before it: too long to copy.
           content:
             application/json:
               schema:
@@ -62375,6 +62377,17 @@ paths:
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
             Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            None of the sources the question was asked with is open to the caller
+            (`HTTP_UNPROCESSABLE_ENTITY`). A question of someone else, or one with a source
+            that is closed to the caller, searches at most the sources stored with it; the
+            caller's own question with all its sources open takes the `filters` of the
+            request. On a stream that has begun, an error frame with the same text.
           content:
             application/json:
               schema:
@@ -68784,6 +68797,17 @@ paths:
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
             Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            None of the sources the question was asked with is open to the caller
+            (`HTTP_UNPROCESSABLE_ENTITY`). A question of someone else, or one with a source
+            that is closed to the caller, searches at most the sources stored with it; the
+            caller's own question with all its sources open takes the `filters` of the
+            request. On a stream that has begun, an error frame with the same text.
           content:
             application/json:
               schema:
@@ -101038,6 +101062,68 @@ paths:
         '404': { description: Run not found }
         '409': { description: The attempt is not the run's current attempt }
         '503': { description: "This deployment cannot act as a run's person, or the memory store is unavailable" }
+
+  /agent-harness/internal/runs/{runId}/memories/packet:
+    post:
+      tags: [Agent Harness Internal]
+      summary: Gate the passages of the run's pre-run memory packet
+      operationId: internalAgentHarnessMemoryPacket
+      x-internal: true
+      description: |
+        Requires the attempt token of the attempt that owns the run (memory v2 B1). Served only while this
+        Node names `memory_packet` on its claims (`HARNESS_MEMORY_PACKET`); otherwise the route is not mounted and
+        the internal listener answers 404. Of the content keys
+        the worker's memory index found for the run's request, answers those the serve gate allows on its
+        `packet` path now: the run's person's own live words, read from the conversation store and checked
+        against the content key. A key refused, erased or unknown is left out, unnamed. No keys: whether the
+        run may be given memory at all, and the partition's change sequence. Memory off for the run is
+        `off`; anything that could not be read is `incomplete`, never an empty serve.
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attemptId, fence, contentKeys]
+              properties:
+                attemptId: { type: string, maxLength: 256 }
+                fence: { type: integer, minimum: 0 }
+                contentKeys:
+                  type: array
+                  maxItems: 50
+                  items: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        '200':
+          description: The gate's answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome]
+                properties:
+                  outcome: { type: string, enum: [checked, off, incomplete] }
+                  seq: { type: integer, minimum: 0, description: "The partition's change sequence (checked only)" }
+                  parts:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [contentKey, text, speaker, saidAt, origin]
+                      properties:
+                        contentKey: { type: string }
+                        text: { type: string }
+                        speaker: { type: string, enum: [user, assistant] }
+                        saidAt: { type: integer, description: When it was said, epoch milliseconds }
+                        origin: { type: string, enum: [typed, unknown] }
+        '400': { description: Invalid request }
+        '401': { description: Missing or invalid attempt token }
+        '404': { description: "Run not found, or this Node does not serve the memory packet (no route)" }
+        '409': { description: The attempt is not the run's current attempt }
 
   /agent-harness/internal/runs/{runId}/memories/{memoryId}/forgettable:
     get:
