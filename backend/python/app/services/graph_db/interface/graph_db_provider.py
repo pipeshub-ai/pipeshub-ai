@@ -8652,20 +8652,22 @@ class IGraphDBProvider(ABC):
         self,
         connector_id: str,
         transaction: str | None = None
-    ) -> list[str]:
+    ) -> list[dict[str, Any]]:
         """
         Check if a connector is currently in use by any active agents.
 
         Finds all agentKnowledge nodes referencing the given connectorId and
-        returns the names of non-deleted agents linked to them via
+        returns the names of non-deleted agents of the bound organization linked to them via
         agentHasKnowledge edges.
+        With each name comes whom the agent searches as.
 
         Args:
             connector_id (str): Connector ID to check.
             transaction (Optional[str]): Optional transaction ID.
 
         Returns:
-            List[str]: Agent names using the connector. Empty list if not in use.
+            One entry per agent: ``id``, ``name``, and what says whom it searches as
+            (``createdBy``, ``isServiceAccount``, ``serviceAccountUserId``). Empty list if not in use.
         """
         pass
 
@@ -11356,7 +11358,9 @@ class IGraphDBProvider(ABC):
         ``pushdown`` (``record_query.pushdown.Pushdown``), where a condition
         only classification satisfies also passes a record not classified
         yet (``record_query_rows.classification_pending``). The scan stops at
-        ``scan_cap`` candidates and ``capped`` says it did. One query per call:
+        ``scan_cap`` candidates and ``capped`` says more were left: a scope of
+        exactly ``scan_cap`` is not capped, so a caller that rescans a capped
+        scan with a bigger cap never reads a whole scope twice. One query per call:
         the keys come back ordered as entity candidates are (newest first,
         then id), each with the timestamp it is ordered by.
 

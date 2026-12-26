@@ -13,6 +13,7 @@ import {
   redactedCitationMetadata,
   rowWithoutRecords,
   toolsWithoutResults,
+  withoutRemovedNotes,
 } from '../../../src/libs/repositories/conversation/record-redaction';
 import {
   labelContentHash,
@@ -474,6 +475,63 @@ describe('conversation record redaction', () => {
         );
         expect(change).to.deep.include({ content: '', sourceRemoved: true });
       }
+    });
+
+    it('keeps no file names in its notes, on the row or on its final text part; one that used no deleted record keeps them', () => {
+      const notes = {
+        notFound: {
+          subject: 'salaries.pdf',
+          hits: 0,
+          line: 'I found nothing on salaries.pdf.',
+          near: ['bonus.pdf'],
+        },
+        limits: {
+          items: [{ file: 'salaries.pdf' }],
+          line: 'I could not open salaries.pdf.',
+        },
+      };
+      const noted = answer({
+        ...notes,
+        parts: [{ type: 'text', content: '', isFinal: true, ...notes }],
+      });
+      const change = rowWithoutRecords(noted, gone, true)!;
+      expect(change).to.include({ notFound: null, limits: null });
+      expect(change.parts).to.deep.equal([
+        { type: 'text', content: '', isFinal: true },
+      ]);
+      expect(
+        rowWithoutRecords(
+          { ...noted, citations: [], sourcesRead: { recordIds: ['kept'] } },
+          gone,
+          false,
+        ),
+      ).to.not.have.any.keys('notFound', 'limits', 'parts');
+      // Emptied before its notes went too: a read gives none, and leaves any other row as it is.
+      const read = withoutRemovedNotes({ ...noted, sourceRemoved: true });
+      expect(read).to.not.have.any.keys('notFound', 'limits');
+      expect(read.parts).to.deep.equal([
+        { type: 'text', content: '', isFinal: true },
+      ]);
+      expect(withoutRemovedNotes(noted)).to.equal(noted);
+      // It cannot say what it read: its words stay, its notes may name the record.
+      const unread = rowWithoutRecords(
+        {
+          ...noted,
+          citations: [],
+          referenceData: [],
+          sourcesRead: undefined,
+          parts: [
+            { type: 'text', content: 'Q3 grew 12%.', isFinal: true, ...notes },
+          ],
+        },
+        gone,
+        false,
+      )!;
+      expect(unread).to.include({ notFound: null, limits: null });
+      expect(unread).to.not.have.any.keys('content', 'sourceRemoved');
+      expect(unread.parts).to.deep.equal([
+        { type: 'text', content: 'Q3 grew 12%.', isFinal: true },
+      ]);
     });
 
     it('changes nothing a second time', () => {

@@ -4590,6 +4590,12 @@
     "warn": "function"
    },
    "newId": "function",
+   "othersTurns": {
+    "class": "Object",
+    "judged": "number",
+    "timeoutMs": "number",
+    "visible": "number"
+   },
    "placement": "undefined",
    "policy": {
     "class": "AdmissionPipeline",
@@ -13657,6 +13663,7 @@
        "class": "MemoryService",
        "access": "SharedCitationService",
        "actors": "fake:schedules.actors",
+       "chats": "fake:sessions",
        "choices": "undefined",
        "journal": "ExecutionService",
        "logger": "fake:logger",
@@ -14112,6 +14119,7 @@
     "records": "fake:recordAccess"
    },
    "actors": "fake:schedules.actors",
+   "chats": "fake:sessions",
    "choices": "undefined",
    "journal": {
     "class": "ExecutionService",
@@ -15262,6 +15270,7 @@
       "engineChoices": "fake:codingEnginePreferences",
       "jobs": "MongoPrincipalErasureJobs",
       "logger": "fake:logger",
+      "members": "null",
       "orgSteps": "ImmediateOrgErasureSteps",
       "ownerWorkspaces": "WorkspaceService",
       "recorder": "SessionParticipantJournal",
@@ -16189,6 +16198,12 @@
    },
    "logger": "fake:logger",
    "newId": "function",
+   "othersTurns": {
+    "class": "Object",
+    "judged": "number",
+    "timeoutMs": "number",
+    "visible": "number"
+   },
    "placement": "undefined",
    "policy": {
     "class": "AdmissionPipeline",

@@ -11,6 +11,7 @@
  * parameters. Author-only message columns (tools, reasoning, parts, reference data) are projected per row inside
  * SQL, so another viewer's copy is never read from the table.
  */
+import { STEP_KEYS } from './message-label-fields';
 import { randomUUID } from 'crypto';
 import { pgRuntime, withJobsUow } from '../../db';
 import {
@@ -121,6 +122,7 @@ import type {
   RecordRedactionDto,
   UserSessionDto,
   MessageLabelRow,
+  RunStepsRow,
   AnswerConsentDto,
   EndedAnswerShare,
   AnswerClosureDoc,
@@ -164,6 +166,7 @@ import { importConversationDocs } from './pg-import';
 import * as answerShares from './answer-shares/pg';
 import { unusedCitationIds } from './citations';
 import {
+  NOTE_KEYS,
   REDACT_PAGE,
   namesGraphRecord,
   readRecordIds,
@@ -221,11 +224,20 @@ const MESSAGE_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.co
   m.requested_by, m.in_reply_to, m.change_rev, m.consent, ${HANDED_CHAT}`;
 /**
  * What the reader check reads of a message (`MESSAGE_LABEL_FIELDS`): the label and its archive, the text and steps it
- * is hashed over, who asked, the run that wrote it, and its share with whom it covers. Never returned to a client.
+ * is hashed over, who asked, the run that wrote it and what that read, and its share with whom it covers. Never returned to a client.
  */
 const LABEL_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.parts, m.label_ver, m.provenance, m.label_history,
-  m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.consent, m.consent_to,
-  m.sender_id, ${HANDED_CHAT}`;
+  m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read,
+  m.consent, m.consent_to, m.sender_id, ${HANDED_CHAT}`;
+/** A list of steps with only what `STEP_KEYS` names of each; `below` is what is read of its sub-steps. */
+const stepsOf = (list: string, step: string, below: string): string =>
+  `CASE WHEN jsonb_typeof(${list}) = 'array' THEN (SELECT jsonb_agg(CASE WHEN jsonb_typeof(${step}) = 'object'
+      THEN jsonb_strip_nulls(jsonb_build_object(${STEP_KEYS.map((key) => `'${key}', ${step}->'${key}'`).join(', ')})) ||
+        CASE WHEN ${step}->'parts' IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('parts', ${below}) END
+      ELSE ${step} END ORDER BY ${step}_at) FROM jsonb_array_elements(${list}) WITH ORDINALITY AS ${step}_list(${step}, ${step}_at))
+    ELSE ${list} END`;
+/** The steps `listStepsOfRuns` reads: two levels cut to what is needed, the rest as stored. */
+const STEPS_OF_ROW = stepsOf('m.parts', 's', stepsOf("s->'parts'", 'u', "u->'parts'"));
 interface LabelSqlRow {
   id: string;
   session_id: string;
@@ -241,6 +253,7 @@ interface LabelSqlRow {
   requested_by: string | null;
   author_user_id: string | null;
   run_id: string | null;
+  sources_read: unknown;
   consent: unknown;
   consent_to: unknown[];
   sender_id: string | null;
@@ -262,6 +275,7 @@ const storedLabelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
   ...(r.requested_by !== null && { requestedBy: r.requested_by }),
   ...(r.author_user_id !== null && { authorUserId: r.author_user_id }),
   ...(r.run_id !== null && { runId: r.run_id }),
+  ...(r.sources_read !== null && { sourcesRead: r.sources_read }),
   ...(r.consent !== null && { consent: r.consent }),
   ...(r.consent_to.length > 0 && { consentTo: r.consent_to }),
 });
@@ -3109,6 +3123,7 @@ export class PgConversationRepository
         provenance: unknown;
         label_history: unknown;
         run_id: string | null;
+        sources_read: unknown;
         parts: unknown;
         consent: unknown;
         consent_to: unknown;
@@ -3117,7 +3132,7 @@ export class PgConversationRepository
         created_at: Date | string | null;
       }>(
         `/* pipeshub:conversation.message_position */ SELECT m.id, m.session_id, m.message_type, m.label_ver, m.provenance, m.label_history,
-            m.harness->>'runId' AS run_id, m.parts, m.consent, m.consent_to, m.citations, m.content_rev, m.created_at
+            m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read, m.parts, m.consent, m.consent_to, m.citations, m.content_rev, m.created_at
           FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.id = $2::text AND m.removed_at IS NULL FOR UPDATE`,
         [k.orgId, oid],
       );
@@ -3132,6 +3147,7 @@ export class PgConversationRepository
         ...(current.run_id !== null && { runId: current.run_id }),
         // A row saved without a lease names its run only in its steps: the archive keeps that run, as the Mongo store's does.
         parts: current.parts,
+        sourcesRead: current.sources_read ?? undefined,
         consent: current.consent ?? undefined,
         consentTo: current.consent_to,
       });
@@ -3228,13 +3244,14 @@ export class PgConversationRepository
         provenance: unknown;
         label_history: unknown;
         run_id: string | null;
+        sources_read: unknown;
         parts: unknown;
         consent: unknown;
         consent_to: unknown;
         citations: MessageSqlRow['citations'];
       }>(
         `/* pipeshub:conversation.retire_rows_read */ SELECT m.id, m.message_type, m.label_ver, m.provenance, m.label_history,
-            m.harness->>'runId' AS run_id, m.parts, m.consent, m.consent_to, m.citations
+            m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read, m.parts, m.consent, m.consent_to, m.citations
           FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = $2::text AND m.id = ANY($3::text[]) AND m.removed_at IS NULL
           ORDER BY m.seq FOR UPDATE`,
@@ -3252,6 +3269,7 @@ export class PgConversationRepository
             labelHistory: row.label_history,
             ...(row.run_id !== null && { runId: row.run_id }),
             parts: row.parts,
+            sourcesRead: row.sources_read ?? undefined,
             consent: row.consent ?? undefined,
             consentTo: row.consent_to,
           },
@@ -3737,6 +3755,37 @@ export class PgConversationRepository
         [k.orgId, sessions, runs],
       );
       return rows.map((r) => labelRow(r, k.orgId));
+    });
+  }
+
+  async listStepsOfRuns(
+    orgId: string,
+    sessionId: string,
+    runIds: string[],
+  ): Promise<RunStepsRow[]> {
+    const session = oidOf(sessionId);
+    if (!session || runIds.length === 0) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{
+        run_id: string;
+        removed: boolean;
+        parts: unknown[] | null;
+        sources_read: unknown;
+      }>(
+        `/* pipeshub:conversation.list_steps_of_runs */ SELECT m.harness->>'runId' AS run_id, m.removed_at IS NOT NULL AS removed,
+            ${STEPS_OF_ROW} AS parts, m.harness->'sourcesRead' AS sources_read
+          FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.message_type IN ('bot_response', 'error')
+            AND m.harness->>'runId' = ANY($3::text[])`,
+        [k.orgId, session, runIds],
+      );
+      return rows.map((r) => ({
+        runId: r.run_id,
+        removed: r.removed,
+        ...(r.parts !== null && { parts: r.parts }),
+        ...(r.sources_read !== null && { sourcesRead: r.sources_read }),
+      }));
     });
   }
 
@@ -4784,6 +4833,8 @@ export class PgConversationRepository
             sources_read: unknown;
             has_sources_read: boolean;
             source_removed: unknown;
+            not_found: unknown;
+            limits: unknown;
             label_ver: string | null;
             provenance: unknown;
             run_id: string | null;
@@ -4793,7 +4844,7 @@ export class PgConversationRepository
             `/* pipeshub:conversation.redact_row_parts */ SELECT m.id, m.session_id, m.message_type, m.content, m.parts,
                 m.reasoning, m.follow_up_questions, m.reference_data, m.citations,
                 m.harness->'sourcesRead'->'recordIds' AS sources_read, coalesce(m.harness ? 'sourcesRead', false) AS has_sources_read,
-                m.harness->'sourceRemoved' AS source_removed, m.label_ver, m.provenance, m.harness->>'runId' AS run_id, m.in_reply_to
+                m.harness->'sourceRemoved' AS source_removed, m.harness->'notFound' AS not_found, m.harness->'limits' AS limits, m.label_ver, m.provenance, m.harness->>'runId' AS run_id, m.in_reply_to
               FROM conversation.chat_messages m
               WHERE m.org_id = $1 AND m.id = ANY($2::text[]) FOR UPDATE`,
             [k.orgId, rowList.slice(i, i + REDACT_PAGE)],
@@ -4832,6 +4883,8 @@ export class PgConversationRepository
                   sourcesRead: { recordIds: r.sources_read },
                 }),
                 sourceRemoved: r.source_removed ?? undefined,
+                notFound: r.not_found ?? undefined,
+                limits: r.limits ?? undefined,
                 labelVer: r.label_ver ?? undefined,
                 provenance: r.provenance ?? undefined,
               },
@@ -4852,8 +4905,8 @@ export class PgConversationRepository
                   reasoning = coalesce($5::jsonb, reasoning), follow_up_questions = coalesce($6::jsonb, follow_up_questions),
                   reference_data = coalesce($7::jsonb, reference_data), provenance = coalesce($8::jsonb, provenance),
                   citations = coalesce($11::jsonb, citations),
-                  harness = CASE WHEN $9::jsonb IS NULL THEN harness
-                    ELSE coalesce(harness, '{}'::jsonb) || jsonb_build_object('sourceRemoved', $9::jsonb) END,
+                  harness = (CASE WHEN $9::jsonb IS NULL THEN harness
+                    ELSE coalesce(harness, '{}'::jsonb) || jsonb_build_object('sourceRemoved', $9::jsonb) END) - $12::text[],
                   updated_at = $10,
                   content_rev = CASE WHEN $3::text IS NOT NULL OR $4::jsonb IS NOT NULL
                     THEN COALESCE(content_rev, 0) + 1 ELSE content_rev END
@@ -4870,6 +4923,7 @@ export class PgConversationRepository
                 json('sourceRemoved'),
                 now,
                 json('citations'),
+                NOTE_KEYS.filter((key) => change[key] === null),
               ],
             );
             await this.rewritten(k, [

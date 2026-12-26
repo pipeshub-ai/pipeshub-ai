@@ -21,6 +21,15 @@ class AgentNotFoundError(AgentError):
         )
 
 
+class AgentChangedError(AgentError):
+    """Another save changed what this one was checked against"""
+    def __init__(self) -> None:
+        super().__init__(
+            detail="This agent was changed while you were saving. Reload it to see the change, then save again.",
+            status_code=409
+        )
+
+
 class PermissionDeniedError(AgentError):
     """Permission denied"""
     def __init__(self, action: str) -> None:

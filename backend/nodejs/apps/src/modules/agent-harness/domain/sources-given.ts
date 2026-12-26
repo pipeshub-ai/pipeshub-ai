@@ -1,9 +1,13 @@
+import { allItRead } from './sources-read';
+
 /**
  * The sources of the earlier answers an answer's run was given as the chat's history (`sourcesGiven` on its row). An
  * answer may repeat, translate or sum up what an earlier one said without reading or citing anything itself, so it is
  * judged by these as well as by its own. Decided when the turn's history is built, from the turns its model gets, and
  * kept apart from what the run read (`SourcesRead`) and from its citations: no list of sources shows them. Pure.
  */
+import type { HarnessRun } from './execution';
+
 export interface SourcesGiven {
   /** Record ids those answers used, sorted, each once. */
   recordIds: string[];
@@ -37,6 +41,12 @@ export interface SourcesGiven {
    */
   allNamed?: true;
   /**
+   * Beside `readCut`, when it is there only for answers from before these lists were kept, each given as its text alone:
+   * another reader of the chat then sees this answer by what is named here, while the chat shows them every answer
+   * before it. It says nothing for a file made of them, for results given again, or for a copy.
+   */
+  olderText?: true;
+  /**
    * Set beside `complete: false` when that is only because there were too many to keep. Its asker is then judged by the
    * earlier answers of their chat too, as an answer from before these were kept is: the answer goes once one of those
    * does.
@@ -46,6 +56,41 @@ export interface SourcesGiven {
   memories?: true;
   /** False when the run was given a source these do not name: the answer is then unconfirmed for every reader. */
   complete: boolean;
+}
+
+/** Whether a stored list names every source of the earlier answers its run was given, for a reader who did not ask. */
+export const listsAllGiven = (value: unknown): boolean => {
+  const given = parseSourcesGiven(value);
+  return (
+    given?.complete === true &&
+    given.tooMany !== true &&
+    (given.readCut !== true || given.allNamed === true)
+  );
+};
+
+/**
+ * Whether a run was handed sources before it read anything itself: a file or a record its question names, or what the
+ * earlier answers it was given used. A source picked as a filter only narrows a search, so it is none.
+ * A run without its question can't say.
+ */
+export function broughtSources(
+  run: Pick<HarnessRun, 'input' | 'sourcesGiven'>,
+): boolean {
+  const { input, sourcesGiven: given } = run;
+  if (!input) return true;
+  const lists: ReadonlyArray<readonly unknown[] | undefined> = [
+    input.attachments,
+    input.recordIds,
+    input.inputArtifacts,
+    given?.recordIds,
+    given?.urls,
+    given?.read,
+  ];
+  return (
+    lists.some((list) => list !== undefined && list.length > 0) ||
+    given?.complete === false ||
+    given?.readCut === true
+  );
 }
 
 /** Ids and addresses an answer keeps at most; past it only the first ids are (`tooMany`), and it is unconfirmed for others. */
@@ -117,6 +162,12 @@ export function joinSourcesGiven(
   const cut = over || overRead || all.some((part) => part.readCut === true);
   const complete = !over && all.every((part) => part.complete);
   const allNamed = !over && !overRead && all.every(namesAllGiven);
+  const olderText =
+    cut &&
+    complete &&
+    !overRead &&
+    !allNamed &&
+    all.every((part) => namesAllGiven(part) || part.olderText === true);
   return {
     recordIds: over ? recordIds.slice(0, MAX_SOURCES_GIVEN) : recordIds,
     ...(!over && urls.length > 0 && { urls }),
@@ -126,6 +177,7 @@ export function joinSourcesGiven(
     ...(mayLack.length > 0 && { mayLack }),
     ...(cut && { readCut: true as const }),
     ...(allNamed && (cut || !complete) && { allNamed: true as const }),
+    ...(olderText && { olderText }),
     ...(tooMany && { tooMany }),
     ...(all.some((part) => part.memories === true) && {
       memories: true as const,
@@ -187,11 +239,40 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(mayLack.length > 0 && { mayLack }),
     ...(given.readCut === true && { readCut: true as const }),
     ...(given.allNamed === true && { allNamed: true as const }),
+    ...(given.olderText === true && { olderText: true as const }),
     ...(given.tooMany === true &&
       given.complete !== true && { tooMany: true as const }),
     ...(given.memories === true && { memories: true as const }),
     complete: given.complete === true,
   };
+}
+
+/**
+ * Every record an answer's words may rest on: what its own run read and what the earlier answers it was given used, in
+ * any way. Undefined when either is not known in full, or names something other than a record.
+ */
+export function allBehind(row: {
+  sourcesRead?: unknown;
+  sourcesGiven?: unknown;
+}): string[] | undefined {
+  const read = allItRead(row.sourcesRead);
+  const given = parseSourcesGiven(row.sourcesGiven);
+  if (
+    read === undefined ||
+    given?.complete !== true ||
+    given.readCut === true ||
+    given.urls !== undefined
+  )
+    return undefined;
+  return [
+    ...new Set([
+      ...read,
+      ...given.recordIds,
+      ...(given.picked ?? []),
+      ...(given.unopened ?? []),
+      ...(given.read ?? []),
+    ]),
+  ];
 }
 
 /** `given` for a turn whose question picked `picks`, of which `closed` were not open to its asker as they asked. */
@@ -237,8 +318,14 @@ export function withSourcesLeft(
   ]);
 }
 
-/** `value` as a copy for someone other than its asker keeps it: all its runs read counts for them. */
-export function sourcesGivenToOthers(value: unknown): SourcesGiven | undefined {
+/**
+ * `value` as a copy for someone other than its asker keeps it: all its runs read counts for them. `inChat`: for a later
+ * answer of the same chat, where `olderText` still holds; a copy goes without it.
+ */
+export function sourcesGivenToOthers(
+  value: unknown,
+  inChat = false,
+): SourcesGiven | undefined {
   const given = parseSourcesGiven(value);
   if (given === undefined) return undefined;
   // Nobody else is judged by the earlier answers of the chat: too many to keep is unknown to them.
@@ -246,15 +333,22 @@ export function sourcesGivenToOthers(value: unknown): SourcesGiven | undefined {
     read,
     readCut,
     allNamed,
+    olderText,
     unopened,
     mayLack: _mayLack,
     tooMany: _tooMany,
     ...rest
   } = given;
   const known = allNamed === true && { allNamed };
+  const older = inChat && olderText === true;
   return joinSourcesGiven([
     { ...rest, ...known },
     { recordIds: [], picked: unopened ?? [], complete: true },
-    { recordIds: read ?? [], complete: readCut !== true, ...known },
+    {
+      recordIds: read ?? [],
+      complete: readCut !== true || older,
+      ...known,
+      ...(older && { readCut: true as const, olderText }),
+    },
   ]);
 }
