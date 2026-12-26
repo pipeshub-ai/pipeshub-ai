@@ -32,11 +32,16 @@ export class ApprovedRoots {
     this.picked.add(rootPath);
   }
 
+  /** Whether the person already said yes to this folder for this connector. Never asks. */
+  has(request: RootRequest): boolean {
+    return this.read()[keyOf(request)] === request.rootPath;
+  }
+
   /** Whether this connector may sync this folder; asks the person when nobody said so yet. */
   async allow(request: RootRequest): Promise<boolean> {
     const { rootPath } = request;
-    const key = `${serverOf(request.apiBaseUrl)}|${request.connectorId}`;
-    if (this.read()[key] === rootPath) return true;
+    const key = keyOf(request);
+    if (this.has(request)) return true;
     const question = `${key}|${rootPath}`;
     if (this.picked.delete(rootPath)) {
       this.refused.delete(question);
@@ -73,6 +78,10 @@ export class ApprovedRoots {
     fs.writeFileSync(next, JSON.stringify({ ...this.read(), [key]: rootPath }, null, 1), { mode: 0o600 });
     fs.renameSync(next, this.file);
   }
+}
+
+function keyOf(request: RootRequest): string {
+  return `${serverOf(request.apiBaseUrl)}|${request.connectorId}`;
 }
 
 function serverOf(apiBaseUrl: string | undefined): string {

@@ -295,7 +295,8 @@ app.whenReady().then(() => {
   });
 
   const contentStreamer = new ContentStreamer({
-    getRootPath: (connectorId: string) => localSyncManager?.getRootPath(connectorId) ?? null,
+    getRootPath: (connectorId: string) =>
+      localSyncManager?.getServedRootPath(connectorId, (request) => approvedRoots.has(request)) ?? null,
   });
   // Without a machine id the server cannot tell this desktop from another, so
   // the socket is never built; the window still opens so the error can surface.

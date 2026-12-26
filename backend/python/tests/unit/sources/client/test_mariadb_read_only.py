@@ -64,8 +64,10 @@ class FakeConn:
         self.closed = False
         self.kwargs: dict = {}
         self.params: list = []
+        self.buffered: bool | None = None
 
     def cursor(self, **kwargs) -> "FakeCursor":
+        self.buffered = kwargs.get("buffered")
         return FakeCursor(self)
 
     def rollback(self) -> None:
@@ -114,6 +116,7 @@ class TestReadOnlyQuery:
         with vetted("203.0.113.7"), patch.object(client_module, "mariadb", driver):
             _, rows, truncated = await client.execute_read_only_query("SELECT a FROM t", 30, max_rows=3)
         assert rows == [(0,), (1,), (2,)] and truncated
+        assert conn.buffered is False, "the rest of a large result is not loaded"
 
     async def test_a_statement_without_rows_is_refused_and_rolled_back(self) -> None:
         conn = FakeConn("DO 1", returns_rows=False)

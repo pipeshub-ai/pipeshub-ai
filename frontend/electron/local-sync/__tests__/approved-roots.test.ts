@@ -89,3 +89,44 @@ test('an install from before is asked once for its folder, two starts at a time 
   assert.equal(await open().allow(request), true);
   assert.equal(asked.length, 1);
 });
+
+test('a folder synced before anybody was asked gives the server no files until the person says yes', async () => {
+  const { userData, folder, open } = setup(false);
+  const docs = folder('docs');
+  const earlier = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: async () => true });
+  await start(earlier, docs);
+  await earlier.shutdown();
+
+  const roots = open();
+  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => roots.allow(r) });
+  const served = () => manager.getServedRootPath('c-1', (r) => roots.has(r));
+  try {
+    assert.equal(manager.getRootPath('c-1'), docs, 'the journal still knows the folder');
+    assert.equal(served(), null);
+    await assert.rejects(start(manager, docs), /not approved/);
+    assert.equal(served(), null);
+    roots.pick(normalizeSyncRootPath(docs));
+    await start(manager, docs);
+    assert.equal(served(), docs);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test('a mounted folder is asked about again when another server starts the same connector', async () => {
+  const { userData, folder, asked, open } = setup(false);
+  const docs = folder('docs');
+  const roots = open();
+  roots.pick(normalizeSyncRootPath(docs));
+  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => roots.allow(r) });
+  try {
+    await start(manager, docs);
+    await assert.rejects(
+      manager.start({ connectorId: 'c-1', connectorName: 'My files', rootPath: docs, apiBaseUrl: 'https://other.example/api' }),
+      /not approved/,
+    );
+    assert.equal(asked.length, 1);
+  } finally {
+    await manager.shutdown();
+  }
+});
