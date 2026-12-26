@@ -3849,6 +3849,27 @@ class TestRepublishStrandedRecords:
         assert [c.kwargs["payload"]["recordId"] for c in producer.send_event.await_args_list] == ["r2"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [ProgressStatus.QUEUED.value, ProgressStatus.NOT_STARTED.value])
+    async def test_an_internal_connector_record_is_never_republished(self, status: str) -> None:
+        """A web crawl stores a page's parent folders as internal HTML files. Their save publishes
+        no event, so none was lost, and a resend would fetch an address that may not exist."""
+        graph = _sweep_graph(
+            {
+                status: [
+                    self._old_record(isInternal=True, recordType="FILE", mimeType="text/html"),
+                    self._old_record(_key="r2", isInternal=False, recordType="FILE", mimeType="text/html"),
+                ]
+            },
+            active_ids={"live"},
+        )
+        producer = AsyncMock()
+
+        with _stranded_env():
+            assert await _run_stranded(graph, producer) == 1
+
+        assert [c.kwargs["payload"]["recordId"] for c in producer.send_event.await_args_list] == ["r2"]
+
+    @pytest.mark.asyncio
     @staticmethod
     def _with_twins(graph: AsyncMock, *twins: dict, apps: dict | None = None) -> AsyncMock:
         """The holders of vr-1: the parked record r1 and ``twins``. ``apps`` overrides an app's document."""
