@@ -104,11 +104,30 @@ class NormalizationContext:
 # A date in numbers with its year last: "26/08/2026", "n.7-3-26". A year-first date is matched whole and has no groups, so
 # nothing inside "2024-01-01/2024-03-31" is taken for one. The dotted form is left out: it is day first anywhere.
 _YEAR_LAST = re.compile(r"(?<!\w)(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}|(\d{1,2})([/-])(\d{1,2})\2(\d{4}|\d{2}))\b")
-# What a text needs before its language decides. Capitalised words are left out first: with "San Francisco" in it a short
-# English line is detected as Italian.
+# What a text needs before its language decides. The detector is made for whole paragraphs: with "San Francisco" in it a
+# short English line is detected as Italian. So the text must also use two different words of such a language, and at least
+# as many of them as of English. Left out are words that are English or often part of a name: "il" (Illinois), "della", "mit".
 _WORD = re.compile(r"[^\W\d_]+")
-_LANGUAGE_LETTERS = 15  # letters in the other words: "Due date" alone is detected as Italian
+_LANGUAGE_LETTERS = 15  # "Due date" alone is detected as Italian
 _LEAD_OVER_ENGLISH = 10  # how many times likelier than English
+_DAY_FIRST_WORDS = frozenset("""
+    nella nelle allo agli sul sulla che gli è entro presso questo viene scade scadenza decorre contratto pagamento fattura
+    consegna ricevuta riunione verbale preventivo trasporto importo canone offerta durata mesi giorni ordine locazione
+    fornitura emessa mittente destinatario firmato
+    desde según será está más entre vence vencimiento contrato factura entrega reunión empieza importe pago plazo meses días
+    pedido oferta
+    dans avec cette sont depuis être leur échéance contrat facture réunion livraison montant durée mois jours
+    commande paiement loyer
+    und für auf ist wird werden nicht eine einer einen vom zum zur nach durch sind über vertrag rechnung lieferung beginnt
+    erfolgt betrag zahlung monate tage bestellung angebot
+    não pelo até às seu sua reunião começa prazo dias proposta
+    een voor niet naar tussen deze wordt zijn bij aan factuur overeenkomst bedrag betaling maanden dagen bestelling
+    oraz jest dnia przez nie się dla przy która który umowa umowy faktura kwota miesięcy dni zamówienie
+""".split())
+_ENGLISH_WORDS = frozenset(
+    "the and of for to is on in at by with from this that are be will or as an it not has have was its may shall any".split()
+)
+_TOLD_BY_SCRIPT = frozenset({"ar", "bn", "hi", "ru", "ur"})  # day-first languages no name in Latin letters is taken for
 # Languages whose own order for such a date is not day first, or not one order.
 _NOT_DAY_FIRST = frozenset({"en", "zh", "ja", "ko"})
 
@@ -146,13 +165,18 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     )
 
     sample = "\n".join(texts).strip()[:_DETECTION_SAMPLE_CHARS]
-    words = [word for word in _WORD.findall(sample) if not word[0].isupper()]
+    words = _WORD.findall(sample.casefold())
     if sum(map(len, words)) < _LANGUAGE_LETTERS:
         return False
-    likely = language_confidences(" ".join(words))
+    likely = language_confidences(sample)
     language = next(iter(likely), "en")
     # A language the detector does not know gives every other one 0.
-    return language not in _NOT_DAY_FIRST and likely[language] > _LEAD_OVER_ENGLISH * likely.get("en", 0)
+    if language in _NOT_DAY_FIRST or likely[language] <= _LEAD_OVER_ENGLISH * likely.get("en", 0):
+        return False
+    if language in _TOLD_BY_SCRIPT:
+        return True
+    own = [word for word in words if word in _DAY_FIRST_WORDS]
+    return len(set(own)) > 1 and len(own) >= sum(word in _ENGLISH_WORDS for word in words)
 
 
 def _day_first_as_iso(found: re.Match[str]) -> str:

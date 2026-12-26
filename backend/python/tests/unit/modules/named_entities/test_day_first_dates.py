@@ -43,11 +43,23 @@ ENGLISH = "This supply agreement starts on 07/03/2026 and stays in force for twe
     (["The San Francisco office opens on 07/03/2026."], False),
     (["Minutes 07/03/2026 San Francisco office"], False),
     (["LOS ANGELES OFFICE OPENS 07/03/2026"], False),
+    (["los angeles office opens 07/03/2026"], False),
+    (["Visit the san francisco office on 07/03/2026."], False),
+    (["the office in san francisco opens on 07/03/2026 for visitors and staff."], False),
+    (["santa monica office hours 07/03/2026"], False),
+    (["The pizza and pasta order is due 07/03/2026."], False),
+    (["Peoria IL, Moline IL, Aurora IL branch hours 07/03/2026"], False),  # "il" is no Italian word here
+    (["vincenzo della valle interview 07/03/2026"], False),
+    (["auf wiedersehen party 07/03/2026"], False),  # one word of another language is a name or a title
+    (["san diego padres tickets 07/03/2026 costa mesa clinic visit santa barbara wine tour rio de janeiro flight"], False),
     (["계약 시작일은 07/03/2026 입니다. 양 당사자가 서명합니다."], False),  # a language the detector does not know
     (["Il contratto decorre dal 07/03/2026."], True),  # one short sentence is enough
-    (["Le contrat commence le 07/03/2026."], True),
+    (["il pagamento della fattura scade il 07/03/2026"], True),
+    (["Le contrat commence le 07/03/2026 pour une durée de douze mois."], True),
     (["Die Lieferung erfolgt voraussichtlich am 07/03/2026."], True),
-    (["Der Vertrag beginnt am 07/03/2026."], False),  # its nouns are capitalised: too little is left to tell
+    (["Der Vertrag beginnt am 07/03/2026."], True),
+    (["Scadenza 07/03/2026"], False),  # one word is too little to tell
+    (["Договор начинается 07/03/2026 года"], True),  # its script tells it
     (["El contrato empieza el 07/03/2026."], True),
     (["The contract starts on 07/03/2026."], False),
     ([], False),
@@ -85,7 +97,9 @@ def test_a_day_first_document_reads_each_date(surface: str, day: str) -> None:
     (ENGLISH, "2026-07-03"),
     ("La riunione è fissata per il 07/03/2026.", "2026-03-07"),
     ("The San Francisco office opens on 07/03/2026.", "2026-07-03"),
-    ("Santa Monica office hours 07/03/2026", "2026-07-03"),
+    ("Visit the san francisco office on 07/03/2026.", "2026-07-03"),
+    ("los angeles office opens 07/03/2026", "2026-07-03"),
+    ("Los Angeles office opens 07/03/2026 for visitors.", "2026-07-03"),
     ("계약 시작일은 07/03/2026 입니다. 양 당사자가 서명합니다.", "2026-07-03"),
 ])
 async def test_extraction_reads_the_documents_order(text: str, day: str) -> None:
