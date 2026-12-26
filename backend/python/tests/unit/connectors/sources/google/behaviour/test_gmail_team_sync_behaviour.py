@@ -469,6 +469,50 @@ async def test_a_departed_users_mailbox_that_failed_is_tried_again_and_stops_nob
     assert ws.records.record_group_permissions[f"mailbox:{ALICE}"] == []
 
 
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("listing", ["stops_early", "delegated_admin", "row_without_address"])
+async def test_a_listing_that_may_leave_people_out_takes_no_mailbox_grant_off(ws: Harness, listing: str, *, full: bool) -> None:
+    """Bob is remembered until a whole listing leaves him out. So is Alice, who left and whose grant could not be taken
+    off; whoever such a listing does show is remembered too."""
+    alices, bobs, carol = f"mailbox:{ALICE}", f"mailbox:{BOB}", "carol@example.com"
+    await ws.sync()
+    del ws.directory.users[ALICE]
+    write = ws.records.on_new_record_groups
+
+    async def fails_for_alice(groups: list[Any], **kw: object) -> None:
+        if any(ALICE in group.external_group_id for group, _ in groups):
+            raise RuntimeError("store down")
+        await write(groups, **kw)
+    ws.records.on_new_record_groups = fails_for_alice
+    with pytest.raises(GmailSyncIncomplete):
+        await ws.sync()
+    ws.records.on_new_record_groups = write
+
+    bob = ws.directory.users[BOB]
+    if listing == "stops_early":
+        ws.directory.cut_user_listing, ws.directory.user_listing_stops_early = {BOB}, True
+    elif listing == "delegated_admin":
+        ws.directory.delegated_admin = True
+        del ws.directory.users[BOB]
+    else:
+        ws.directory.directory_rows[BOB] = {"primaryEmail": ""}
+    ws.directory.add_user(carol)
+    ws.gmail.add_mailbox(carol)
+    if full:
+        ws.sync_points.prepare_full_sync()
+    await ws.sync()
+    assert [p.email for p in ws.records.record_group_permissions[bobs]] == [BOB]
+    assert [p.email for p in ws.records.record_group_permissions[alices]] == [ALICE]
+    assert ws.sync_points.value("mailboxes")["emails"] == sorted([ADMIN, ALICE, BOB, carol])
+
+    ws.directory.cut_user_listing, ws.directory.delegated_admin = None, False
+    ws.directory.directory_rows.pop(BOB, None)
+    ws.directory.users.pop(bob.email, None)
+    await ws.sync()
+    assert ws.records.record_group_permissions[bobs] == ws.records.record_group_permissions[alices] == []
+    assert ws.sync_points.value("mailboxes")["emails"] == sorted([ADMIN, carol])
+
+
 async def test_an_address_whose_holder_cannot_be_read_does_not_stop_the_others(ws: Harness) -> None:
     await ws.sync()
     connector = await ws.connector_()

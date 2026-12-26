@@ -210,6 +210,7 @@ class DriveWorld:
         self.domains_unreadable = False
         # When set, the user listing is cut: these people are left out of it.
         self.cut_user_listing: Optional[set[str]] = None
+        self.user_listing_stops_early = False   # the empty page of a cut listing comes last, not first
         # What the directory answers instead of someone's usual fields: {"alice@example.com": {"primaryEmail": ""}}.
         self.directory_rows: dict[str, dict[str, Any]] = {}
         # The admin the service account acts as is a delegated admin (isAdmin false): users.list answers it with
@@ -783,9 +784,12 @@ class DriveWorld:
         users = [self._directory_user(u) for u in sorted(self.users.values(), key=lambda u: u.email)]
         if self.cut_user_listing is not None:
             # A cut listing: an empty page that still has a next token, then a listing without these people.
-            if not req.query.get("pageToken"):
+            first_page = not req.query.get("pageToken")
+            if first_page is not self.user_listing_stops_early:
                 return {"users": [], "nextPageToken": "0"}
             users = [u for u in users if u["primaryEmail"] not in self.cut_user_listing]
+            if self.user_listing_stops_early:
+                return {"users": users, "nextPageToken": "0"}
         return paginate(users, req.query, default_size=self.admin_page_size, key="users")
 
     def _admin_user(self, req: ApiRequest) -> object:

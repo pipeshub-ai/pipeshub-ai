@@ -1733,13 +1733,17 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
     async def _revoke_departed_mailboxes(self, users: List[AppUser]) -> None:
         """People the directory no longer lists (deleted from the Workspace) lose their mailbox grant: Google
         deletes their mail. The records stay until a full sync removes what it did not see. Only a complete,
-        non-empty listing is acted on, and only mailboxes this connector listed before."""
+        non-empty listing is acted on, and only mailboxes this connector listed before. Any other listing takes nothing
+        off and forgets nobody."""
         current = sorted({user.email.lower() for user in users if user.email})
         if not current:
             return
         known = (await self.user_sync_point.read_sync_point(_MAILBOXES_SYNC_POINT_KEY) or {}).get("emails") or []
-        kept: set[str] = set()
-        for email in sorted(set(known) - set(current)):
+        listing = self._user_listing
+        whole = listing is not None and not listing.is_cut and not listing.lost_rows
+        unlisted = set(known) - set(current)
+        kept: set[str] = set() if whole else set(unlisted)
+        for email in sorted(unlisted - kept):
             self.logger.debug(f"{email} is no longer in the Workspace directory; removing their mailbox grant")
             try:
                 await self._grant_mailbox_to_nobody(email, await self._mailbox_record_group_id(email))
