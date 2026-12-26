@@ -342,7 +342,12 @@ from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
     check_url_allowed,
 )
-from app.utils.api_call import ResponseTooLargeError, make_api_call, relay_stored_file
+from app.utils.api_call import (
+    ResponseTooLargeError,
+    make_api_call,
+    relay_stored_file,
+    spooled_response,
+)
 from app.utils.byte_range import ByteRange, resolve_range
 from app.utils.chat_helpers import (
     accessible_node_ids,
@@ -392,6 +397,7 @@ from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_
 from app.utils.render_budget import FETCH_MAX_CHARS
 from app.utils.request_context import current_request_id
 from app.utils.retry import retry_async
+from app.utils.spool import SpoolFull, SpoolHandle
 from app.utils.streaming import create_stream_record_response, start_streaming_response
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -723,11 +729,17 @@ async def _stream_artifact_from_storage(
 
     buffer_url = f"{storage_url}/api/v1/document/internal/{external_id}/buffer"
 
-    async def read(index: int | None) -> bytes:
+    held: list[SpoolHandle] = []
+
+    async def read(index: int | None) -> bytes | SpoolHandle:
         response = await make_api_call(
             route=buffer_url if index is None else f"{buffer_url}?version={index}", token=storage_token,
+            max_bytes=_relay_cap(record), spool_body=not needs_conversion,
         )
         data = response["data"]
+        if isinstance(data, SpoolHandle):
+            held.append(data)
+            return data
         if isinstance(data, dict):
             data = data.get("data")
         return (bytes(data) if isinstance(data, list) else data) or b""
@@ -751,7 +763,8 @@ async def _stream_artifact_from_storage(
             record, mime_type=mime
         )
 
-    # A version of a chat file is known only from its bytes: those are read whole, and compared, before any is given.
+    # A version of a chat file is known only from its bytes: all are read, a large file's to disk, and compared before
+    # any is given.
     if not needs_conversion and not of_version:
         # The file goes through in chunks: this process never holds it whole.
         try:
@@ -776,6 +789,10 @@ async def _stream_artifact_from_storage(
             versions=getattr(record, "versions", None),
             content_hash=getattr(record, "content_hash", None), read=read, history=history,
         )
+        if isinstance(buffer, SpoolHandle):
+            answer = spooled_response(buffer, media_type=mime, headers=untrusted_content_headers(mime))
+            held.remove(buffer)
+            return answer
     except VersionNotStoredError as e:
         raise HTTPException(
             status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This version of the file"),
@@ -783,14 +800,14 @@ async def _stream_artifact_from_storage(
     except Exception as e:
         # make_api_call raises ApiCallError carrying the storage service's own
         # status; without this it falls through to a blanket 500.
-        err = to_internal_service_error(e)
+        err = _relay_failure(e)
         _log_by_answer(err, "Failed to fetch artifact buffer for record %s: %s", record.id, str(e))
         raise err from e
+    finally:
+        for handle in held:
+            handle.release()
 
     if not needs_conversion:
-        cap = _relay_cap(record)
-        if cap is not None and len(buffer) > cap:
-            raise _relay_failure(ResponseTooLargeError(cap))
         return Response(content=buffer, media_type=mime, headers=untrusted_content_headers(mime))
 
     try:
@@ -824,6 +841,10 @@ def _relay_failure(exc: BaseException) -> HTTPException:
         return HTTPException(
             status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
             detail="This file is larger than the size limit for its type.",
+        )
+    if isinstance(exc, SpoolFull):
+        return HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("open this file"), headers={"Retry-After": "30"},
         )
     return to_internal_service_error(exc)
 

@@ -3,22 +3,32 @@
 Needs NEO4J_SMALL_IT_URI: a Neo4j started through deployment/docker-compose/neo4j/memory-entrypoint.sh in a container of the smallest size it
 accepts (``l_min`` of its dry run), and for the cost gates NEO4J_BIG_IT_URI: one in an 8 GiB container (the per-transaction cap grows
 with the container, so there the single statement the walk replaced still fits at 1M). ``ENUM_MEM_RECORDS`` (default 1,000,000)
-sizes the connector.
+sizes the connector. Its records look like a connector's (UUID ids and virtual record ids, the three source dates): what a
+statement holds a row, and so whether the store refuses it, is measured on them.
 
 * the walk returns every record inside the small container (``test_the_walk_returns_every_record_...``);
 * the single statement the walk replaced is refused there with the per-transaction cap's MemoryLimitExceeded, and the server keeps
   answering afterwards: it is not restarted by a heap OOM (``test_negative_control_...`` runs first, the walk runs again after it);
-* cost, the regime that matters (1M flat records, where the single statement is refused in the default-sized container).
-  Where the walk's statements are not paged (``big``, 8 GiB) it takes at most 1.5x the single statement's wall time (measured 1.30x).
-  Where they are paged (``small``) the walk takes about 4x the single statement timed at 8 GiB, measured: 12.5 s here against 3.3 s,
-  and 14-16 s (4.26-4.29x) on a loaded host. That is a measurement, not a derived bound: each page re-reads the parent's children from the start
-  of the relationship chain, so P pages cost about (P + 1) / 2 reads of the hub. PAGED_BUDGET (5x) is a regression tripwire, not a claim; a
-  cursor that does not re-expand the hub (a keyset walk) would remove the factor. The claim: within 1.5x wherever the single statement
-  fits in the same container; about 4x of it at 1M flat records in the smallest container.
+* cost, the regime that matters (1M flat records, where the single statement is refused in the default-sized container). The walk
+  goes down only where check_access can climb back up (the hierarchy edge beside the inheritance edge, the child's rule), so its
+  unpaged time is held against CHECKED, a single statement doing that same check, not against LEGACY, which does none: LEGACY stays
+  the memory negative control and the paged baseline.
+  - Store reads (``test_the_walks_unpaged_children_read_costs_...``), the regression detector: PROFILE of the children statement the
+    provider sends, at most 12 store reads a child. Measured 11.0 (the unchecked single statement reads 10; the walk read 17 before it
+    read a parent's hierarchy children as a set). Exact on any host.
+  - Wall time, tripwires on a host whose load moves them: where the walk is not paged (``big``, 8 GiB) at most 1.5x CHECKED, measured
+    0.96-1.07x at 1M records on a loaded host (8.4-8.9 s against 8.3-8.8 s); where it is paged (``small``) at most 5x LEGACY timed at
+    8 GiB, measured 2.6-3.1x (16.0-16.6 s against 5.5-6.2 s). Paged is a measurement, not a derived
+    bound: each page re-reads the parent's candidates from the start of the relationship chain, so P pages cost about (P + 1) / 2 reads
+    of the hub; a cursor that does not re-expand the hub (a keyset walk) would remove the factor.
+* memory a row, against the estimates the statements are sized by (``_ENUMERATION_ROW_BYTES``, ``_ENUMERATION_PAGE_BYTES``): the unpaged
+  children read and the first page of a dated paged read each hold at most 0.9x their estimate (PROFILE's tracked memory; measured
+  246 B of 440 and 476 B of 540), and no statement of the walk, plain or dated, in either container, is refused for memory.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import time
 import uuid
@@ -37,17 +47,31 @@ pytestmark = [pytest.mark.integration, pytest.mark.perf, pytest.mark.asyncio(loo
 
 ORG = "org-enum-mem"
 RECORDS = int(os.environ.get("ENUM_MEM_RECORDS", "1000000"))
-BATCH = 20000
+BATCH = 5000  # records a statement writes: 20,000 rows as connectors write them exceed the smallest container's transaction cap
 COST_RECORDS = RECORDS  # the cost is gated on the same 1M-record connector in both stores (a smaller one is not paged: it gates nothing)
-COST_BUDGET = 1.5  # the walk's wall time over the single statement's where the walk is not paged (8 GiB container)
-# Where it is paged (the smallest container): measured 3.6-4.3x of the single statement at 8 GiB at 1M records; a tripwire, not a bound.
+COST_BUDGET = 1.5  # the walk's wall time over CHECKED's where the walk is not paged (8 GiB container)
+# Where it is paged (the smallest container), over LEGACY's at 8 GiB: measured 2.6-3.1x at 1M records; a tripwire, not a bound.
 PAGED_BUDGET = 5.0
+READS_PER_CHILD = 12  # store reads a child of the walk's unpaged children read (PROFILE): 11 measured; 17 before the set plan
 
+# The single statement the walk replaced: holds every node it passed and the whole result in one transaction. It checks no hierarchy.
 LEGACY = """
 MATCH (u:User {userId: $userId})-[:PERMISSION]->(seed:RecordGroup)
 MATCH (seed)<-[:INHERIT_PERMISSIONS*0..50]-(r)
 WITH DISTINCT r
 WHERE r:Record AND r.connectorId = $connectorId AND (r.indexingStatus = 'COMPLETED' OR r.hasIndexedCopy = true)
+  AND (r.isDeleted IS NULL OR r.isDeleted = false) AND r.virtualRecordId IS NOT NULL AND r.id IS NOT NULL
+RETURN collect([r.virtualRecordId, r.id]) AS pairs
+"""
+# The same work as the walk on this world, in one statement: the seed's inheritance children that check_access can climb back from
+# (the rule, the hierarchy edge beside the inheritance edge), the world's one level. The general form (a quantified path with the check
+# on each hop) is refused by the 8 GiB container's transaction cap at 1M, even without DISTINCT: the reason the walk exists.
+CHECKED = """
+MATCH (u:User {userId: $userId})-[:PERMISSION]->(seed:RecordGroup)
+MATCH (seed)<-[:INHERIT_PERMISSIONS]-(r)
+WHERE NOT coalesce(r.isDeleted, false) AND coalesce(r.accessRule, 'OPEN') IN ['STRICT', 'OPEN']
+  AND EXISTS { (seed)-[kh_wh:NODE_RELATION]->(r) WHERE kh_wh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] }
+  AND r:Record AND r.connectorId = $connectorId AND (r.indexingStatus = 'COMPLETED' OR r.hasIndexedCopy = true)
   AND (r.isDeleted IS NULL OR r.isDeleted = false) AND r.virtualRecordId IS NOT NULL AND r.id IS NOT NULL
 RETURN collect([r.virtualRecordId, r.id]) AS pairs
 """
@@ -79,11 +103,13 @@ async def _world(provider: Any, records: int = RECORDS) -> AsyncIterator[dict[st
     for start in range(0, records, BATCH):
         await q(
             "MATCH (g:RecordGroup {id: $g}) UNWIND range($a, $b) AS i "
-            "CREATE (r:Record {id: $p + toString(i), orgId: $o, connectorId: $c, origin: 'CONNECTOR', isDeleted: false, "
-            "indexingStatus: 'COMPLETED', virtualRecordId: $p + toString(i) + '-vr', itRun: $r})-[:INHERIT_PERMISSIONS]->(g) "
+            # rows as a connector writes them (UUID ids, the source dates): the page sizes and the refusals below are measured on them
+            "CREATE (r:Record {id: randomUUID(), orgId: $o, connectorId: $c, origin: 'CONNECTOR', isDeleted: false, "
+            "indexingStatus: 'COMPLETED', virtualRecordId: randomUUID(), sourceCreatedAtTimestamp: 1700000000000 + i, "
+            "sourceLastModifiedTimestamp: 1700000500000 + i, sourceTimestampOrigin: 'source', itRun: $r})-[:INHERIT_PERMISSIONS]->(g) "
             # the walk goes down to a child only beside a hierarchy edge, as check_access climbs back up (_CYPHER_WALK_CHILDREN)
             "CREATE (g)-[:NODE_RELATION {relationshipType: 'PARENT_CHILD'}]->(r)",
-            parameters={"g": w["group"], "a": start, "b": min(start + BATCH, records) - 1, "p": f"{run}-r", "o": ORG, "c": w["app"], "r": run},
+            parameters={"g": w["group"], "a": start, "b": min(start + BATCH, records) - 1, "o": ORG, "c": w["app"], "r": run},
         )
     yield w
     try:
@@ -155,34 +181,142 @@ async def _timed(run: Any) -> float:  # noqa: ANN401
     return time.monotonic() - start
 
 
+async def _pairs(provider: Any, statement: str, w: dict[str, str]) -> list[list[str]]:  # noqa: ANN401
+    rows = await provider.client.execute_query(statement, parameters={"userId": w["user"], "connectorId": w["app"]}, plain=True)
+    return rows[0]["pairs"]
+
+
 async def _single(provider: Any, w: dict[str, str]) -> None:  # noqa: ANN401
-    rows = await provider.client.execute_query(LEGACY, parameters={"userId": w["user"], "connectorId": w["app"]}, plain=True)
-    assert len(rows[0]["pairs"]) == COST_RECORDS
+    assert len(await _pairs(provider, LEGACY, w)) == COST_RECORDS
+
+
+async def _checked(provider: Any, w: dict[str, str]) -> None:  # noqa: ANN401
+    assert len(await _pairs(provider, CHECKED, w)) == COST_RECORDS
 
 
 async def _walked(provider: Any, w: dict[str, str]) -> None:  # noqa: ANN401
     assert len(await _walk(provider, w)) == COST_RECORDS
 
 
-async def _single_time(big: Any, big_world: dict[str, str]) -> float:  # noqa: ANN401
-    await _single(big, big_world)  # warm: the store's files are read once
-    return min([await _timed(lambda: _single(big, big_world)) for _ in range(2)])
+async def _best_time(run: Any) -> float:  # noqa: ANN401
+    await run()  # warm: the store's files are read once
+    return min([await _timed(run) for _ in range(2)])
 
 
-async def test_cost_gate_where_the_walk_is_not_paged_it_is_within_1_5x_of_the_single_statement(big: Any, big_world: dict[str, str]) -> None:  # noqa: ANN401
-    old = await _single_time(big, big_world)
-    new = min([await _timed(lambda: _walked(big, big_world)) for _ in range(2)])
-    print(f"enumeration cost, {COST_RECORDS} records, 8 GiB: walk {new:.2f}s, single statement {old:.2f}s ({new / old:.2f}x, budget {COST_BUDGET}x)")
-    assert new <= COST_BUDGET * old, f"walk {new:.1f}s vs single statement {old:.1f}s (budget {COST_BUDGET}x)"
+class _Sent:
+    """The statements a provider sends, with their parameters, and the ones the store refused for memory."""
+
+    def __init__(self, provider: Any) -> None:  # noqa: ANN401
+        self.provider, self.run, self.statements, self.refused = provider, provider.client.execute_query, [], 0
+
+    def __enter__(self) -> _Sent:
+        async def spy(query: str, *a: Any, **k: Any) -> Any:  # noqa: ANN401
+            self.statements.append((query, dict(k.get("parameters") or {})))
+            try:
+                return await self.run(query, *a, **k)
+            except Exception as e:
+                self.refused += "MemoryPoolOutOfMemoryError" in str(e) or "MemoryLimitExceeded" in str(e)
+                raise
+
+        self.provider.client.execute_query = spy
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.provider.client.execute_query = self.run
+
+
+async def test_the_walks_unpaged_children_read_costs_at_most_12_store_reads_a_child(big: Any, big_world: dict[str, str]) -> None:  # noqa: ANN401
+    """The regression detector of the unpaged cost (the wall gate below is a tripwire): PROFILE of the children statement the provider
+    sends on the gate world. Exact on any host. Before the set plan it read 17 a child; the unchecked single statement reads 10."""
+    from app.services.graph_db.neo4j import neo4j_provider as np
+
+    with _Sent(big) as sent:
+        await _walked(big, big_world)
+    query, params = next(s for s in sent.statements if np._CYPHER_WALK_CHILDREN in s[0])
+    reads, memory = await _profiled(big, query, params)
+    per_child = reads / COST_RECORDS
+    print(f"enumeration reads, {COST_RECORDS} records, 8 GiB: {per_child:.2f} a child (budget {READS_PER_CHILD}); "
+          f"{memory / COST_RECORDS:.0f} B a child (estimate {big._ENUMERATION_ROW_BYTES})")
+    assert per_child <= READS_PER_CHILD, f"{per_child:.2f} store reads a child (budget {READS_PER_CHILD})"
+    assert memory / COST_RECORDS <= 0.9 * big._ENUMERATION_ROW_BYTES
+
+
+async def _profiled(provider: Any, query: str, params: dict[str, Any]) -> tuple[int, int]:  # noqa: ANN401
+    """Store reads and the memory the transaction tracked (PROFILE's GlobalMemory) of one statement as the provider sent it."""
+    async with provider.client.driver.session(database=provider.client.database) as session:
+        result = await session.run("PROFILE " + query, params)
+        await result.data()
+        summary = await result.consume()
+
+    def hits(plan: dict[str, Any]) -> int:
+        return int(plan.get("dbHits") or 0) + sum(hits(c) for c in plan.get("children", []))
+
+    return hits(summary.profile), int(summary.profile.get("args", {}).get("GlobalMemory") or 0)
+
+
+async def test_a_paged_dated_read_holds_under_nine_tenths_of_the_page_estimate_a_candidate(small: Any, small_world: dict[str, str]) -> None:  # noqa: ANN401
+    """The first page of the dated walk in the smallest container, PROFILEd as sent: the tracked memory a candidate stays under 0.9 x
+    ``_ENUMERATION_PAGE_BYTES``, the figure the page is sized by (measured 476 B a candidate on these rows; 916 B before the set plan)."""
+    from app.services.graph_db.neo4j import neo4j_provider as np
+
+    with _Sent(small) as sent:
+        await small._get_virtual_ids_for_connector(small_world["user"], ORG, small_world["app"], None, raise_on_error=True, with_dates=True)
+    query, params = next(s for s in sent.statements if np._CYPHER_WALK_CHILD_PAGE in s[0])
+    _, memory = await _profiled(small, query, params)
+    per = memory / params["page"]
+    print(f"enumeration memory, smallest container, dated page of {params['page']}: {per:.0f} B a candidate "
+          f"(estimate {small._ENUMERATION_PAGE_BYTES})")
+    assert per <= 0.9 * small._ENUMERATION_PAGE_BYTES
+
+
+async def test_checked_is_the_walks_answer_where_children_are_refused(big: Any) -> None:  # noqa: ANN401
+    """CHECKED is the cost gate's baseline only while it does the walk's work: on a small world with the children the walk refuses
+    (inheritance only, a hierarchy edge of another type, a rule that stops inheritance, deleted) both return the same records."""
+    gen = _world(big, 30)
+    w = await gen.__anext__()
+    try:
+        q = big.client.execute_query
+        for name, rel, props in (("inh-only", None, {}), ("sibling", "SIBLING", {}), ("restricted", "PARENT_CHILD", {"accessRule": "RESTRICTED"}),
+                                 ("deleted", "PARENT_CHILD", {"isDeleted": True})):
+            await q("MATCH (g:RecordGroup {id: $g}) UNWIND range(1, 5) AS i "
+                    "CREATE (r:Record {id: $p + toString(i), orgId: $o, connectorId: $c, origin: 'CONNECTOR', isDeleted: false, "
+                    "indexingStatus: 'COMPLETED', virtualRecordId: $p + toString(i) + '-vr', itRun: $r})-[:INHERIT_PERMISSIONS]->(g) SET r += $props "
+                    "WITH g, r WHERE $rel IS NOT NULL CREATE (g)-[:NODE_RELATION {relationshipType: $rel}]->(r)",
+                    parameters={"g": w["group"], "p": f"{w['run']}-{name}-", "o": ORG, "c": w["app"], "r": w["run"], "props": props, "rel": rel})
+        walked = await _walk(big, w)
+        assert len(walked) == 30
+        assert sorted(map(tuple, await _pairs(big, CHECKED, w))) == sorted(walked.items())
+        assert len(await _pairs(big, LEGACY, w)) == 30 + 5 + 5 + 5  # the unchecked statement returns the decoys the check refuses
+    finally:
+        with contextlib.suppress(StopAsyncIteration):
+            await gen.__anext__()
+
+
+async def test_cost_gate_where_the_walk_is_not_paged_it_is_within_1_5x_of_the_checked_single_statement(big: Any, big_world: dict[str, str]) -> None:  # noqa: ANN401
+    """A tripwire: CHECKED (the walk's own work in one statement) and the walk, each its best of two after a warm run."""
+    checked = await _best_time(lambda: _checked(big, big_world))
+    with _Sent(big) as sent:
+        new = min([await _timed(lambda: _walked(big, big_world)) for _ in range(2)])
+        dated = await big._get_virtual_ids_for_connector(big_world["user"], ORG, big_world["app"], None, raise_on_error=True, with_dates=True)
+    print(f"enumeration cost, {COST_RECORDS} records, 8 GiB: walk {new:.2f}s, checked single statement {checked:.2f}s "
+          f"({new / checked:.2f}x, budget {COST_BUDGET}x)")
+    assert len(dated) == COST_RECORDS
+    assert sent.refused == 0, f"{sent.refused} statements refused for memory at 8 GiB: a children estimate is too small"
+    assert new <= COST_BUDGET * checked, f"walk {new:.1f}s vs checked single statement {checked:.1f}s (budget {COST_BUDGET}x)"
 
 
 async def test_cost_gate_a_1m_flat_connector_in_the_smallest_container_is_within_the_paged_budget(
     small: Any, small_world: dict[str, str], big: Any, big_world: dict[str, str]  # noqa: ANN401
 ) -> None:
-    """The regime the walk exists for: the single statement is refused here (negative control above), so it is timed where it fits."""
+    """The regime the walk exists for: the single statement is refused here (negative control above), so it is timed where it fits. No
+    statement of the walk is refused for memory, with the dates a timeline read carries too: the page is sized to what the cap holds."""
     assert (await small.client.execute_query("RETURN 1 AS one", plain=True))[0]["one"] == 1
-    old = await _single_time(big, big_world)
-    await _walked(small, small_world)  # warm
-    new = min([await _timed(lambda: _walked(small, small_world)) for _ in range(2)])
+    old = await _best_time(lambda: _single(big, big_world))
+    with _Sent(small) as sent:
+        await _walked(small, small_world)  # warm
+        new = min([await _timed(lambda: _walked(small, small_world)) for _ in range(2)])
+        dated = await small._get_virtual_ids_for_connector(small_world["user"], ORG, small_world["app"], None, raise_on_error=True, with_dates=True)
     print(f"enumeration cost, {COST_RECORDS} records, smallest container: walk {new:.2f}s, single statement at 8 GiB {old:.2f}s ({new / old:.2f}x, budget {PAGED_BUDGET}x)")
+    assert len(dated) == COST_RECORDS
+    assert sent.refused == 0, f"{sent.refused} statements refused for memory: the page estimate (_ENUMERATION_PAGE_BYTES) is too small"
     assert new <= PAGED_BUDGET * old, f"walk {new:.1f}s vs single statement {old:.1f}s at 8 GiB (budget {PAGED_BUDGET}x)"
