@@ -26162,9 +26162,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 )
 
             if transaction is None and timeout is None:
-                # The checks of one tool call or turn that run at the same time share the read while it runs; the next
-                # check reads again. Never across requests, whose check must see a revocation made before it. Per tool-call
-                # deadline: the read ends at its starter's, which must not end a check that has time left.
+                # The checks of one tool call that run at the same time share the read while it runs; the next check reads
+                # again, and one outside a tool call always reads for itself: it must see a revocation made before it. Per
+                # tool-call deadline: the read ends at its starter's, which must not end a check that has time left.
                 access = await while_running(("access", id(self), deadline_at(), user_key, org_id), grants)
             else:
                 access = await grants()

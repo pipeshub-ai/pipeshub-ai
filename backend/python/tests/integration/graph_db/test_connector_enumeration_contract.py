@@ -32,7 +32,7 @@ from tests.integration.graph_db.test_connector_search_access import (  # noqa: F
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 
 LABELS = {"users": "User", "records": "Record", "recordGroups": "RecordGroup", "groups": "Group"}
-REL = {"permission": "PERMISSION", "inheritPermissions": "INHERIT_PERMISSIONS"}
+REL = {"permission": "PERMISSION", "inheritPermissions": "INHERIT_PERMISSIONS", "nodeRelations": "NODE_RELATION"}
 TINY = WalkBounds(frontier_chunk=2, child_page=3)  # every chunk and page boundary is crossed on a world of a few dozen nodes
 ONE = WalkBounds(frontier_chunk=1, child_page=1)  # a page of one: a cursor that does not advance never ends
 SEEDS = range(12)
@@ -46,6 +46,7 @@ class World:
     children: dict[str, list[str]] = field(default_factory=dict)  # parent key -> child keys (inheritance)
     grants: list[str] = field(default_factory=list)  # keys the user is granted, directly or through the group
     qualifies: set[str] = field(default_factory=set)  # record keys a search may return
+    deleted: set[str] = field(default_factory=set)  # record keys the walk neither returns nor goes below
 
     @property
     def app(self) -> str:
@@ -62,22 +63,24 @@ class World:
         self.nodes.append((coll, key, props))
 
     def inherit(self, child: str, parent: str, child_coll: str = "records", parent_coll: str = "records") -> None:
+        """Both edges a connector's save writes: the walk takes a child only when the hierarchy edge is there too."""
         self.edges.append(("inheritPermissions", (child_coll, child), (parent_coll, parent), {}))
+        self.edges.append(("nodeRelations", (parent_coll, parent), (child_coll, child), {"relationshipType": "PARENT_CHILD"}))
         self.children.setdefault(parent, []).append(child)
 
     def expected(self, depth: int = ACCESS_WALK_MAX_DEPTH) -> dict[str, str]:
-        """vrid -> record id of every qualifying record within ``depth`` inheritance steps below a granted node."""
+        """vrid -> record id of every qualifying record within ``depth`` inheritance steps below a granted node, none of them through a
+        deleted record."""
         seen, level = set(self.grants), list(self.grants)
         for _ in range(depth):
-            level = [c for p in level for c in self.children.get(p, ()) if c not in seen]
+            level = [c for p in level for c in self.children.get(p, ()) if c not in seen and c not in self.deleted]
             seen.update(level)
         return {self.vrid(k): k for k in sorted(seen & self.qualifies)}
 
 
 def build_world(seed: int, *, group_roots: bool = False, shared: bool = True, below_deleted: bool = True) -> World:
     """A random world; with ``group_roots`` every granted root is a record group (the shape every connector writes); without
-    ``shared`` no record has two parents and there is no cycle; without ``below_deleted`` a deleted record has no children
-    (PostgreSQL does not walk through one, as Neo4j and ArangoDB do)."""
+    ``shared`` no record has two parents and there is no cycle; without ``below_deleted`` a deleted record has no children."""
     rnd = random.Random(seed)
     w = World()
     p = w.run
@@ -90,6 +93,8 @@ def build_world(seed: int, *, group_roots: bool = False, shared: bool = True, be
         if vrid:
             props["virtualRecordId"] = w.vrid(key)
         w.add_node("records", key, **props)
+        if deleted:
+            w.deleted.add(key)
         if status == "COMPLETED" and not deleted and vrid:
             w.qualifies.add(key)
 
@@ -284,8 +289,9 @@ class TestNeo4jEnumerationContract(_Contract):
             while not stop.is_set():
                 for key in movable:
                     await provider.client.execute_query(
-                        "MATCH (r:Record {id: $k})-[e:INHERIT_PERMISSIONS]->() DELETE e "
-                        "WITH r MATCH (p {id: $p}) CREATE (r)-[:INHERIT_PERMISSIONS]->(p)",
+                        "MATCH (r:Record {id: $k}) OPTIONAL MATCH (r)-[e:INHERIT_PERMISSIONS]->() OPTIONAL MATCH (r)<-[h:NODE_RELATION]-() "
+                        "DELETE e, h WITH DISTINCT r MATCH (p {id: $p}) "
+                        "CREATE (r)-[:INHERIT_PERMISSIONS]->(p), (p)-[:NODE_RELATION {relationshipType: 'PARENT_CHILD'}]->(r)",
                         parameters={"k": key, "p": parents[flip % 2]},
                     )
                 flip += 1
@@ -299,13 +305,10 @@ class TestNeo4jEnumerationContract(_Contract):
             await task
             provider._enumeration_bounds = type(provider)._enumeration_bounds
         try:
-            # The hierarchy `check_access` reads, built beside the inheritance edges the churn moved (it does not touch it).
+            # The rest of what `check_access` reads: the App, the user's grant on it, and its edge to every root.
             q = provider.client.execute_query
             await q("CREATE (:App {id: $a, type: 'CONNECTOR', isActive: true, orgId: $o, itRun: $r})", parameters={"a": w.app, "o": ORG, "r": w.run})
             await q("MATCH (u:User {id: $u}), (a:App {id: $a}) CREATE (u)-[:PERMISSION {type: 'USER', role: 'READER'}]->(a)", parameters={"u": f"{w.run}-u", "a": w.app})
-            for parent, kids in w.children.items():
-                for kid in kids:
-                    await q("MATCH (p {id: $p}), (c {id: $c}) CREATE (p)-[:NODE_RELATION {relationshipType: 'PARENT_CHILD'}]->(c)", parameters={"p": parent, "c": kid})
             for root in {k for c, k, _ in w.nodes if c == "recordGroups"} | set(w.grants):
                 await q("MATCH (a:App {id: $a}), (c {id: $c}) CREATE (a)-[:NODE_RELATION {relationshipType: 'PARENT_CHILD'}]->(c)", parameters={"a": w.app, "c": root})
             user_key = f"{w.run}-u"
@@ -346,7 +349,7 @@ def _still_reachable(w: World, key: str, moving: set[str]) -> bool:
         node = stack.pop()
         if node in w.grants:
             return True
-        if node in seen or node in moving:
+        if node in seen or node in moving or node in w.deleted:
             continue
         seen.add(node)
         stack += parents.get(node, [])
