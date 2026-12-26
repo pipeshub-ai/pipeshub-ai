@@ -50,6 +50,7 @@ import {
   RunReservation,
   streamFrameOf,
 } from '../utils/utils';
+import { liveSourcesFor } from '../utils/own-answers';
 import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
 import { givesEarlierResults } from '../utils/earlier-turns';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
@@ -163,6 +164,15 @@ export const followUpStream = (
         extension: turns.streamFor(req, deps),
         question: turn.userRow,
         frame: streamFrameOf(req),
+        liveSources: liveSourcesFor(
+          appConfig,
+          viewerOf(
+            userId,
+            orgId,
+            'user' in req ? connectionLimitOf(req.user) : undefined,
+          ),
+          String(turn.conversation._id),
+        ),
         countRecordsUsed: true,
         // An earlier answer that used a record the caller can no longer read is hidden, as a fetch hides it; an agent
         // its label names is checked as the caller, when the request names a person (a scoped token's, once hydrated).
