@@ -16844,8 +16844,13 @@ components:
             - stopped
           description: |
             `no_longer_accessible`: a record the answer used can no longer be read
-            by the reader. `access_check_unavailable`: access could not be
-            confirmed; try again. `sources_not_known`: the answer used something
+            by the reader. `deleted`: a source it used was deleted; on the
+            reader's own answer, nothing else hides it. A source that only the question names (a file, or a
+            picked source) gives `no_longer_accessible`, whether it is missing or not accessible.
+            On the reader's own answer in an agent's or a project's chat, a picked
+            source counts only when the question names it with an @ mention.
+            `access_check_unavailable`: access could not be confirmed; try again.
+            `sources_not_known`: the answer used something
             whose readers can't be determined (a connector or MCP tool's result,
             or code), so only the person who asked can read it; trying again
             changes nothing. In a shared chat, someone else's answer, judged
@@ -16854,8 +16859,10 @@ components:
             reader can't open (also an earlier answer hidden from them, or a label
             that can't be relied on); `personal`, it was made with its asker's own
             access (a tool, server or skill on their sign-in); `agent`, it used an
-            agent the reader can't use; `deleted`, a source it used was deleted;
-            `stopped`, its asker stopped it before anything recorded what it used.
+            agent the reader can't use; `stopped`, its asker stopped it before
+            anything recorded what it used; `deleted`, every source it used itself that
+            the reader can't open was deleted (an earlier answer it built on may be
+            hidden from them too).
     RedactedSource:
       type: object
       additionalProperties: false
@@ -72764,7 +72771,21 @@ paths:
         **In use:**
 
         Refused with `409` while an agent uses the instance as a
-        knowledge source.
+        knowledge source. Only the sources the agent has now count, not
+        those that only a published version names. If the instance is a
+        connector shared with the whole organization, or if its state
+        can't be read, every agent that names it counts. Otherwise an
+        agent counts if its owner can use the instance, and a service
+        agent only if the instance is a collection that its service
+        account can open: the account it has now, or that of a
+        published version that names the collection. While a personal
+        instance or a collection is turned off or signed out so that its
+        records are hidden, it can't be told who can use it: an agent then
+        counts whoever its owner is, and the message says to turn the
+        instance on and try again. The message names only agents the
+        caller can open and counts the others. Also `409` when the
+        agents that use the instance, or who can open it, changed while
+        the request ran: nothing is deleted, and it can be sent again.
       operationId: deleteConnectorInstance
       x-pipeshub-sdk: true
       security:
@@ -72836,7 +72857,7 @@ paths:
         '409':
           description: |
             The connector cannot be deleted now: an agent uses it as a knowledge source
-            (the message names the agents), its deletion is already in progress, or
+            (the message names those the caller can open), its deletion is already in progress, or
             another operation such as a sync holds it locked.
           content:
             application/json:
@@ -102166,9 +102187,10 @@ paths:
       summary: Accept or reject one of the caller's proposed memories
       operationId: reviewOwnMemory
       description: |
-        `accepted` keeps the memory and lets later runs recall it; accepting one of unknown
-        provenance declassifies it (the caller vouches for it). `rejected` deletes it, only while it
-        is not accepted yet. Refused for OAuth-app tokens.
+        `accepted` keeps the memory for later runs: one learned from no source is given to them, one with
+        sources is found when a run looks it up. Accepting one of unknown
+        provenance declassifies it (the caller vouches for it). `rejected` deletes it, only while
+        it is not accepted yet. Refused for OAuth-app tokens.
       security:
         - bearerAuth: []
         - oauth2: [user:write]
@@ -102203,10 +102225,11 @@ paths:
       description: |
         Requires the attempt token of the attempt that owns the run (ADR-MEM-03 D3). Answers, best
         first, the memories the run could be given that `q` matches (BM25 over each memory's words),
-        under the same gates as recall read now: the org's policy and the person's own switch, no
+        those learned from sources too, which are only found here, under the same gates as recall read now: the org's policy and the person's own switch, no
         personal memory in a shared conversation, and each memory's label passing for the run's person
         with a short-lived credential of theirs. A run with no memory pin finds nothing. 503 when this
-        deployment cannot act as a run's person.
+        deployment cannot act as a run's person, or when the person's access to a memory's sources, or who
+        reads the conversation, cannot be checked now.
       security:
         - harnessAttemptToken: []
       parameters:
@@ -102240,7 +102263,7 @@ paths:
         '401': { description: Missing or invalid attempt token }
         '404': { description: Run not found }
         '409': { description: The attempt is not the run's current attempt }
-        '503': { description: "This deployment cannot act as a run's person, or the memory store is unavailable" }
+        '503': { description: "This deployment cannot act as a run's person, the memory store is unavailable, or the person's access to a memory's sources or who reads the conversation cannot be checked now" }
 
   /agent-harness/internal/runs/{runId}/memories/packet:
     post:
@@ -102416,13 +102439,12 @@ paths:
         Requires the attempt token of the attempt that owns the run. Answers the memories the
         run's spec pins (`x.pipeshub.memory.recalled`) that are still accepted and still the
         run's actor's (or the run's agent's), in pin order, with their content and label. A
-        memory deleted since admission is left out; a run in a shared conversation is never
-        served personal memory. Each memory's label is checked again for the run's person as they
-        are now, with a short-lived credential of theirs: a memory drawn from a source they can no
-        longer read is left out, and a person who cannot be acted as (deleted, disabled, org
-        inactive) is served none. Where this deployment cannot act as a run's person, only memories
-        drawn from no record are served. `proposed` lists what the run's turn has proposed so far,
-        from any of its runs, which a later pass is shown as known (ADR-MEM-02).
+        memory deleted since admission is left out, as is one learned from a source; a run in a
+        shared conversation is never served personal memory. Each memory's label is checked again
+        for the run's person as they are now, with a short-lived credential of theirs: a person who
+        cannot be acted as (deleted, disabled, org inactive) is served none. `proposed` lists what
+        the run's turn has proposed so far, from any of its runs, which a later pass is shown as
+        known (ADR-MEM-02).
       security:
         - harnessAttemptToken: []
       parameters:
@@ -102517,7 +102539,7 @@ paths:
                   memoryId: { type: string }
                   status: { type: string, enum: [pending, proposed, accepted] }
                   created: { type: boolean }
-        '400': { description: "`HTTP_AGENT_HARNESS_MEMORY_INVALID`; `HTTP_AGENT_HARNESS_MEMORY_REPLACE_UNKNOWN`: `replaces` names a memory the run was not given in that scope; or an invalid request" }
+        '400': { description: "`HTTP_AGENT_HARNESS_MEMORY_INVALID`; `HTTP_AGENT_HARNESS_MEMORY_REPLACE_UNKNOWN`: `replaces` names no memory the run was given or can look up in that scope; or an invalid request" }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED`: the run's spec grants no write to that scope" }
         '404': { description: Run not found in the token tenant }

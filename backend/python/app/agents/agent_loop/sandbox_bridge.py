@@ -905,7 +905,7 @@ async def _resolve_input_artifacts(
             continue
         try:
             metadata: ArtifactMetadata = await registry.resolve(
-                actor=actor, ref=ref, conversation_id=context.conversation_id,
+                actor=actor, ref=ref, conversation_id=context.conversation_id, told=context.told_files,
             )
             # Resolve name/id and bytes as one immutable registry version. A
             # concurrent version publish after resolve must not silently mount

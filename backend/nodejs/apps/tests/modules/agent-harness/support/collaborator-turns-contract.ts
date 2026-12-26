@@ -16,6 +16,7 @@ import {
   HarnessNotFoundError,
   HarnessSessionRoleRefusedError,
 } from '../../../../src/modules/agent-harness/domain/errors';
+import type { ChatSessionRepository } from '../../../../src/modules/agent-harness/ports/chat-session-repository';
 import {
   RunAdmissionResult,
   RunAdmissionStore,
@@ -75,6 +76,8 @@ import { sourcesAsStored } from './source-views';
 export interface CollaboratorBackend extends ContractBackend {
   admissionStore: RunAdmissionStore & NextRunQueue & NextRunEraser;
   roles: SessionRoleLookup;
+  /** Who else reads a conversation now. */
+  chats: Pick<ChatSessionRepository, 'readByOthers'>;
   /** Plays the share route: `write` makes a collaborator, `read` a viewer. */
   share(
     orgId: string,
@@ -806,7 +809,7 @@ export function describeCollaboratorTurnsContract(
                         memoryId,
                         scope: 'session',
                         kind: 'fact',
-                        label: { complete: true, sources: [] },
+                        label: { complete: true, sources: [], unnamedReads: false },
                       })),
                       chars: 10,
                       truncated: false,

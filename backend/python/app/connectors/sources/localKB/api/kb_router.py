@@ -5,7 +5,6 @@ from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Any, Dict, List, NoReturn, Optional, Union
 
-from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
@@ -222,7 +221,6 @@ def _parse_string_id_list(value: object, field: str) -> list[str] | None:
         Depends(refuse_new_source_with_connection_limit),
     ],
 )
-@inject
 async def create_knowledge_base(
     request: Request,
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
@@ -314,7 +312,6 @@ async def create_knowledge_base(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
 )
-@inject
 async def list_user_knowledge_bases(
     request: Request,
     page: int = Query(1, ge=1, description="Page number"),
@@ -369,7 +366,6 @@ async def list_user_knowledge_bases(
     responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
     dependencies=[Depends(require_scopes(OAuthScopes.KB_READ, OAuthScopes.KB_WRITE, OAuthScopes.KB_UPLOAD))],
 )
-@inject
 async def get_knowledge_base(
     kb_id: str,
     request: Request,
@@ -402,7 +398,6 @@ async def get_knowledge_base(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def update_knowledge_base(
     kb_id: str,
     request: Request,
@@ -452,7 +447,6 @@ async def update_knowledge_base(
         Depends(kb_scope_or_project_kb(OAuthScopes.KB_DELETE)),
     ],
 )
-@inject
 async def delete_knowledge_base(
     kb_id: str,
     request: Request,
@@ -565,7 +559,6 @@ async def _granted_documents(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_UPLOAD))],
 )
-@inject
 async def upload_records_to_kb(
     kb_id: str,
     request: Request,
@@ -649,7 +642,6 @@ async def upload_records_to_kb(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_UPLOAD))],
 )
-@inject
 async def upload_records_to_folder(
     kb_id: str,
     folder_id: str,
@@ -734,7 +726,6 @@ async def upload_records_to_folder(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_UPLOAD))],
 )
-@inject
 async def validate_folder_for_upload(
     kb_id: str,
     folder_id: str,
@@ -785,7 +776,6 @@ async def validate_folder_for_upload(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_UPLOAD))],
 )
-@inject
 async def abandon_uploads(
     kb_id: str,
     request: Request,
@@ -828,7 +818,6 @@ async def abandon_uploads(
     responses={403: {"model": ErrorResponse}, 400: {"model": ErrorResponse}},
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def create_folder_in_kb_root(
     kb_id: str,
     request: Request,
@@ -887,7 +876,6 @@ async def create_folder_in_kb_root(
     responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def create_nested_folder(
     kb_id: str,
     parent_folder_id: str,
@@ -938,7 +926,6 @@ async def create_nested_folder(
     responses={403: {"model": ErrorResponse}},
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def update_folder(
     kb_id: str,
     folder_id: str,
@@ -969,7 +956,6 @@ async def update_folder(
     responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
     dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
 )
-@inject
 async def delete_folder(
     kb_id: str,
     folder_id: str,
@@ -1022,7 +1008,6 @@ async def delete_folder(
     "/{kb_id}/children",
     dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
 )
-@inject
 async def get_kb_children(
     kb_id: str,
     request: Request,
@@ -1100,7 +1085,6 @@ async def _keep_update_inside_connection(request: Request, response: dict[str, A
     "/{kb_id}/folder/{folder_id}/children",
     dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
 )
-@inject
 async def get_folder_children(
     kb_id: str,
     folder_id: str,
@@ -1164,7 +1148,6 @@ async def get_folder_children(
         Depends(kb_scope_or_project_kb(OAuthScopes.KB_WRITE)),
     ],
 )
-@inject
 async def create_kb_permissions(
     kb_id: str,
     request: Request,
@@ -1229,7 +1212,6 @@ async def create_kb_permissions(
     responses={403: {"model": ErrorResponse}},
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def update_kb_permission(
     kb_id: str,
     request: Request,
@@ -1289,7 +1271,6 @@ async def update_kb_permission(
         Depends(kb_scope_or_project_kb(OAuthScopes.KB_DELETE)),
     ],
 )
-@inject
 async def remove_kb_permission(
     kb_id: str,
     request: Request,
@@ -1335,7 +1316,6 @@ async def remove_kb_permission(
         Depends(kb_scope_or_project_kb(OAuthScopes.KB_READ)),
     ],
 )
-@inject
 async def list_kb_permissions(
     kb_id: str,
     request: Request,
@@ -1368,7 +1348,6 @@ async def list_kb_permissions(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def update_record(
     record_id: str,
     request: Request,
@@ -1529,7 +1508,6 @@ async def update_record(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
 )
-@inject
 async def delete_records_in_kb(
     kb_id: str,
     request: Request,
@@ -1568,7 +1546,6 @@ async def delete_records_in_kb(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
 )
-@inject
 async def delete_record_in_folder(
     kb_id: str,
     folder_id: str,
@@ -1622,7 +1599,6 @@ def _outside_connection(request: Request) -> ConnectionCheck | None:
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
 )
-@inject
 async def restore_record(
     record_id: str,
     request: Request,
@@ -1651,7 +1627,6 @@ async def restore_record(
     responses={400: {"model": ErrorResponse}},
     dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
 )
-@inject
 async def restore_records(
     request: Request,
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
@@ -1694,7 +1669,6 @@ async def restore_records(
     # The same scope as restore: the list is what this caller may restore.
     dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
 )
-@inject
 async def list_trash(
     kb_id: str,
     request: Request,
@@ -1743,7 +1717,6 @@ async def list_trash(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def move_record(
     kb_id: str,
     record_id: str,
