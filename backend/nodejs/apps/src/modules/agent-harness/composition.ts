@@ -1,3 +1,4 @@
+import type { AskedAgainFor } from './ports/asked-again';
 import { envFlag } from '../../libs/utils/env-flags';
 import type {
   InboxCountPublisher,
@@ -244,6 +245,7 @@ import {
   ArtifactCopier,
   SessionForkStore,
   ShownAnswers,
+  SourcesForCopier,
 } from './ports/session-forks';
 import { WorkspaceObjectBytes } from './ports/workspace-objects';
 import { DURABLE_TRANSACTION_OPTIONS } from '../../libs/repositories/agent-harness/durable-transaction/mongo';
@@ -656,7 +658,10 @@ export interface AgentHarnessDependencies {
     /** What the chat's page shows a person, which their copy follows. */
     shown?: ShownAnswers;
     objects: WorkspaceObjectBytes;
+    sources: SourcesForCopier;
   };
+  /** A regenerated answer's question as its actor may ask it again. Absent: an actor regenerates only their own. */
+  askedAgain?: AskedAgainFor;
   /**
    * Scheduled and triggered runs (P8a): who a schedule acts as (read at each
    * firing), its Labs switch, how its actor is told about an approval, and

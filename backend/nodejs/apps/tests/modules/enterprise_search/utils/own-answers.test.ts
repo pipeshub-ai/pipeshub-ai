@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
+import { asOfItsOwner } from '../../../../src/libs/repositories/conversation/chat-files'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
@@ -117,10 +118,13 @@ describe("the harness's checks of a person's own answers", () => {
     setConversationRepository({
       findHarnessSession: async (id: string, orgId: string) =>
         id === chatId && orgId === ORG ? { session: { userId: DANA, ...chat }, sessionType: 'chat', nextSeq: 99 } : null,
-      listMessages: async (id: string, q: { orgId: string; maxSeq?: number; order?: string; limit?: number }) => {
+      listMessages: async (id: string, q: { orgId: string; maxSeq?: number; order?: string; limit?: number; withSenders?: boolean }) => {
         const found = rows.filter((r) => id === chatId && q.orgId === ORG && r.seq <= (q.maxSeq ?? Infinity))
         const ordered = q.order === 'desc' ? [...found].reverse() : found
-        return ordered.slice(0, q.limit ?? ordered.length).map((dto) => ({ dto: structuredClone(dto) }))
+        return ordered.slice(0, q.limit ?? ordered.length).map((dto) => ({
+          // Named as the store names the rows of a chat that was handed over.
+          dto: asOfItsOwner(structuredClone(dto), { ownerId: DANA, handedOver: chat['handedOver'] }, q.withSenders),
+        }))
       },
       listMessagesOfRuns: async (orgId: string, _sessions: string[], runIds: string[]) =>
         rows.filter((r) => orgId === ORG && runIds.includes(String(r.runId))),
@@ -397,6 +401,37 @@ describe("the harness's checks of a person's own answers", () => {
       it('a chat others take part in: their turns are stubs there, so a source of theirs is no loss', async () => {
         rows = [...copy({ senderId: CAROL }), ask(5, 'hello'), answer(6, 'Hello Dana.', { label: label([]) })]
         expect(await history()).to.equal(null)
+      })
+    })
+
+    describe('a chat that was handed over to its sender', () => {
+      const of = (recordId: string) => ({
+        citations: [cite(recordId)],
+        label: label([recordId]),
+        sourcesRead: { recordIds: [recordId], complete: true },
+        sourcesGiven: NONE,
+      })
+      beforeEach(() => {
+        chat = { handedOver: [{ from: CAROL, seq: 2 }] }
+        rows = [
+          ask(1, 'budget?'),
+          answer(2, FACT, of('rec-1')),
+          ask(3, 'which room?'),
+          answer(4, 'Room Birch.', of('rec-2')),
+        ]
+      })
+
+      it("a source of the earlier owner's is no loss of theirs: an ordinary turn", async () => {
+        readable = ['rec-2']
+        const checked = await check()
+        expect(checked?.withheld).to.equal(undefined)
+      })
+
+      it("a source of their own they lost: the earlier owner's turn is a stub, not words of theirs", async () => {
+        readable = ['rec-1']
+        const turns = await history()
+        expect(JSON.stringify(turns)).to.not.include('budget?').and.not.include('4.2M').and.not.include('Birch')
+        expect(contents(turns)?.slice(-2)).to.deep.equal(['which room?', ''])
       })
     })
 
@@ -759,6 +794,19 @@ describe("the harness's checks of a person's own answers", () => {
       expect(await shown(['run-2'], ofAgent)).to.deep.equal([])
       const run = { runId: 'run-2', orgId: ORG, sessionId: CHAT, actorId: DANA, agentKey: 'agent-1', status: 'completed' } as HarnessRun
       expect(await new OwnRunViews({ get: async () => null }, () => ownAnswerCheck(() => appConfig)).hidden(run)).to.equal(true)
+    })
+
+    it("the owner's answer to an earlier owner's question goes by what its own run read, as in the chat", async () => {
+      chat = { handedOver: [{ from: CAROL, seq: 1 }] }
+      readable = ['rec-2']
+      const again = (recordId: string) => [
+        ask(1, 'budget?', { appliedFilters: { apps: [], kb: [{ id: 'kb-closed', name: 'Plans' }] } }),
+        answer(2, 'Room Birch.', { requestedBy: DANA, inReplyTo: String(1).padStart(24, '0'), sourcesRead: { recordIds: [recordId], complete: true }, sourcesGiven: NONE }),
+      ]
+      rows = again('rec-2')
+      expect(await shown(['run-2'])).to.deep.equal(['run-2'])
+      rows = again('rec-1')
+      expect(await shown(['run-2'])).to.deep.equal([])
     })
 
     it('not a run with no answer in the chat, one removed from it, or one of another org', async () => {

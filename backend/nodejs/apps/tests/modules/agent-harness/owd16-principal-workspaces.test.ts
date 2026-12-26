@@ -6,6 +6,8 @@
  * Node's workspace routes enforce it whatever a worker asks for.
  */
 import { expect } from 'chai';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import {
   InMemoryWorkspaceKeyStore,
   InMemoryWorkspaceRepository,
@@ -27,6 +29,21 @@ import {
 } from '../../../src/modules/agent-harness/domain/workspace';
 import { dataKeyRing } from './support/data-protection';
 import { workspaceCode } from './support/workspace-repository-contract';
+
+interface PrincipalCase {
+  name: string;
+  sessionRole?: 'owner' | 'collaborator';
+  pinnedHistory: boolean;
+  childRunId?: string;
+  workspaceId: string;
+}
+
+const VECTORS = JSON.parse(
+  readFileSync(
+    path.resolve(__dirname, '../../../../../../contracts/harness/vectors/principal-workspace.json'),
+    'utf8',
+  ),
+) as { cases: PrincipalCase[] };
 
 const OWNER_WS = 'ws:s1';
 const MINE = 'ws:s1:p:u2';
@@ -218,6 +235,42 @@ describe('OWD-16 per-principal workspaces in a shared conversation', () => {
     for (const reader of [withheld, kid, grand])
       for (const lost of [OWNER_WS, own, otherWs, childForkOf(own, 'c-before'), childForkOf(own, 'c-other')])
         expect(await workspaceCode(service.head(claims(reader), lost)), `${reader.runId} ${lost}`).to.equal('WORKSPACE_FORBIDDEN');
+  });
+
+  for (const vector of VECTORS.cases) {
+    it(`names the workspace the worker names: ${vector.name}`, () => {
+      const root = principalWorkspaceId({
+        sessionId: 's1',
+        actorId: 'u2',
+        ...(vector.sessionRole !== undefined ? { sessionRole: vector.sessionRole } : {}),
+        ...(vector.pinnedHistory ? { requires: { features: ['pinned_history'] } } : {}),
+      });
+      expect(vector.childRunId === undefined ? root : childForkOf(root, vector.childRunId)).to.equal(vector.workspaceId);
+    });
+  }
+
+  it("a collaborator's run and its child store the skills they run with under their own workspace, never the owner's", async () => {
+    const child = run('c1', 'u2', 'collaborator', { runId: 'run-collab', invocationId: 't1.0', depth: 1 } as never);
+    runs.set('org-1/c1', child);
+    const seed = (r: HarnessRun, workspaceId: string) =>
+      service.commit(claims(r), workspaceId, {
+        baseRevision: 0,
+        reason: 'seed',
+        changes: { upserts: [file('SKILL.md', 'x')], deletes: [] },
+      });
+    const [one, two] = ['ab'.repeat(32), 'cd'.repeat(32)];
+    expect((await seed(collaborator, `${MINE}:skills:${one}`)).revision).to.equal(1);
+    expect((await service.head(claims(child), `${MINE}:skills:${one}`)).revision).to.equal(1);
+    expect((await seed(child, `${MINE}:skills:${two}`)).revision).to.equal(1);
+    for (const [r, target] of [
+      [collaborator, `${OWNER_WS}:skills:${one}`],
+      [child, `${OWNER_WS}:skills:${one}`],
+      [child, `ws:s1:p:u3:skills:${one}`],
+      [child, `ws:s2:p:u2:skills:${one}`],
+      [child, `${MINE}:skills:notahex`],
+    ] as const) {
+      expect(await workspaceCode(seed(r, target)), target).to.equal('WORKSPACE_FORBIDDEN');
+    }
   });
 
   describe('F3: a group chat turn whose history the host pinned', () => {

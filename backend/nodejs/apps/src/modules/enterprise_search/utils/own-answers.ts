@@ -18,6 +18,7 @@ import {
   ANSWER_LOST,
   givenWithPicks,
   leftOutOfHistory,
+  messageActor,
   newReadable,
   redactMessagesFor,
   redactWithTurns,
@@ -96,6 +97,8 @@ export const senderHistoryCheck =
         orgId,
         populateCitations: true,
         withLabels: true,
+        // An earlier owner's rows name them, so they are no turn of the owner's now.
+        withSenders: true,
       }) as Promise<Row[]>,
     ]);
     // Not a chat of this org: the store refuses the turn.
@@ -280,12 +283,16 @@ export const ownAnswerCheck =
     const known = newReadable();
     const viewer = viewerOf(userId, orgId);
     const shown = new Set<string>();
-    for (const agentKey of new Set(agentOf.values())) {
+    for (const sessionId of new Set(rows.map((row) => row.sessionId))) {
+      const chat = await repo.findHarnessSession(sessionId, orgId);
+      // Not a chat of this org: nothing of it is shown.
+      if (chat === null) continue;
+      const agentKey = agentOf.get(sessionId);
       const seen = await redactWithTurns(
         appConfig(),
         viewer,
-        rows.filter((row) => agentOf.get(row.sessionId) === agentKey),
-        () => userId,
+        rows.filter((row) => row.sessionId === sessionId),
+        (row) => messageActor(row, chat.session.userId),
         { known, ...(agentKey !== undefined && { agentChat: true, agentKey }) },
       );
       for (const row of seen) {
