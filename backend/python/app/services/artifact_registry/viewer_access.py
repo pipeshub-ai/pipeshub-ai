@@ -16,11 +16,11 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from app.models.entities import RecordType
 
-from .source_access import AllBut, newest_open, withheld_versions
+from .source_access import AllBut, withheld_versions
 
 if TYPE_CHECKING:
     from collections.abc import Container, Sequence
@@ -32,10 +32,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "ArtifactDecision",
     "ArtifactViewerAccess",
     "artifact_viewer_access",
     "is_artifact_record",
 ]
+
+
+class ArtifactDecision(NamedTuple):
+    status: SourceStatus
+    #: The versions open to the reader, oldest first; None when every one is.
+    open_versions: list[int] | None = None
 
 
 class ArtifactViewerAccess:
@@ -43,7 +50,11 @@ class ArtifactViewerAccess:
         self._graph = graph_provider
 
     async def decide(self, actor: Actor, artifact_ids: Sequence[str]) -> dict[str, SourceStatus]:
-        """One status per distinct id. I/O errors propagate so a caller fails closed.
+        """`decide_versions` for a caller that gives out no version: only whether one is open."""
+        return {aid: decision.status for aid, decision in (await self.decide_versions(actor, artifact_ids)).items()}
+
+    async def decide_versions(self, actor: Actor, artifact_ids: Sequence[str]) -> dict[str, ArtifactDecision]:
+        """One decision per distinct id. I/O errors propagate so a caller fails closed.
 
         It asks about the sources alone, never whether the artifact was given to `actor`: only for a person the caller
         has found to be in the chat that shows it, and never by itself a reason to give out a name or content."""
@@ -53,10 +64,10 @@ class ArtifactViewerAccess:
         records = await self._graph.get_typed_records_batch(wanted)
         in_org = [aid for aid in wanted if _is_artifact_of(records.get(aid), actor.org_id)]
         withheld = await withheld_versions(self._graph, actor, in_org) if in_org else {}
-        statuses: dict[str, SourceStatus] = dict.fromkeys(wanted, "unresolved")
+        decided = dict.fromkeys(wanted, ArtifactDecision("unresolved"))
         for aid in in_org:
-            statuses[aid] = _status(_version_of(records[aid]), withheld.get(aid, frozenset()))
-        counts = Counter(statuses.values())
+            decided[aid] = _decision(_version_of(records[aid]), withheld.get(aid, frozenset()))
+        counts = Counter(decision.status for decision in decided.values())
         logger.info(
             "artifacts.viewer_access_checked requested=%d readable=%d denied=%d unresolved=%d",
             len(wanted),
@@ -64,7 +75,7 @@ class ArtifactViewerAccess:
             counts["denied"],
             counts["unresolved"],
         )
-        return statuses
+        return decided
 
 
 def artifact_viewer_access(graph_provider: Any) -> ArtifactViewerAccess:  # noqa: ANN401 - IGraphDBProvider
@@ -76,12 +87,13 @@ def is_artifact_record(record: object) -> bool:
     return record_type in (RecordType.ARTIFACT, RecordType.ARTIFACT.value)
 
 
-def _status(current: int, withheld: Container[int]) -> SourceStatus:
+def _decision(current: int, withheld: Container[int]) -> ArtifactDecision:
     versions = range(1, current + 1)
-    if newest_open(versions, withheld) is not None:
-        return "readable"
+    opened = [version for version in versions if version not in withheld]
+    if opened:
+        return ArtifactDecision("readable", None if len(opened) == current else opened)
     unknown = isinstance(withheld, AllBut) and not withheld.known.issuperset(versions)
-    return "unresolved" if unknown else "denied"
+    return ArtifactDecision("unresolved" if unknown else "denied")
 
 
 def _is_artifact_of(record: object, org_id: str) -> bool:

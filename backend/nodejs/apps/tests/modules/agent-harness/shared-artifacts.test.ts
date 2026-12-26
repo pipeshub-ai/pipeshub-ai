@@ -79,6 +79,13 @@ describe('agent-harness: SharedArtifactService (SS0)', () => {
     expect(log.lines[0]![2]).to.include({ allowed: 0, denied: 1 });
   });
 
+  it('a file only some of whose versions are open shows those alone', async () => {
+    const artifacts = new InMemoryArtifactReadAccess().grantVersions('Bearer viewer', 'a-part', [1]).grant('Bearer viewer', 'a-all');
+    const access = await new SharedArtifactService(artifacts).decide(viewer, ['a-part', 'a-all']);
+    expect([access.shows('a-part', 1), access.shows('a-part', 2), access.shows('a-part')]).to.deep.equal([true, false, false]);
+    expect([access.shows('a-all', 2), access.shows('a-all')]).to.deep.equal([true, true]);
+  });
+
   it('messagesFor: decides the artifacts the messages name and rewrites them', async () => {
     const artifacts = new InMemoryArtifactReadAccess();
     const messages = [{ content: '::artifact[s.csv](record:a-s){text/csv|d|a-s|SPREADSHEET|1}' }];

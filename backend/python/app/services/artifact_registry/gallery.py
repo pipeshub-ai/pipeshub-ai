@@ -28,7 +28,11 @@ from app.modules.authz.chat_content_access import (
 from app.modules.authz.shared_chat_files import closed_chat_files
 from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor
-from app.services.artifact_registry.source_access import newest_open, withheld_versions
+from app.services.artifact_registry.source_access import (
+    neutral_name,
+    newest_open,
+    withheld_versions,
+)
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.utils.user_lookup import get_caller_user
 
@@ -183,6 +187,7 @@ class ArtifactGalleryService:
         # shortcut: every matching file is read for each page; ask the stores for it if one person's files run to many
         # thousands.
         opened: dict[str, ArtifactListItem] = {}
+        unnamed: set[str] = set()
         met: set[str] = set()
         skip = 0
         while True:
@@ -208,12 +213,22 @@ class ArtifactGalleryService:
             if skip > 0 and met.isdisjoint(ids):
                 skip = max(skip - _LIST_BATCH, 0)
                 continue
-            for item in await self._opened(user_key, actor, [row for row in rows if str(row["id"]) not in met]):
+            for item, is_named in await self._opened(
+                user_key, actor, [row for row in rows if str(row["id"]) not in met],
+            ):
+                if not is_named:
+                    if query.search:
+                        # The search matched a name it is not shown under.
+                        continue
+                    unnamed.add(item.artifact_id)
                 opened[item.artifact_id] = item
             met.update(ids)
             if len(rows) < _LIST_BATCH:
                 break
             skip += len(rows) - 1
+        if sort_by == "name" and unnamed:
+            # Its place among the others would tell of the name it is not shown under.
+            opened = {aid: opened[aid] for aid in [*(a for a in opened if a not in unnamed), *sorted(unnamed)]}
         tabs = {
             "all": list(opened.values()),
             "mine": [item for item in opened.values() if item.role == "OWNER"],
@@ -229,20 +244,30 @@ class ArtifactGalleryService:
             counts={tab: len(items) for tab, items in tabs.items()},
         )
 
-    async def _opened(self, user_key: str, actor: Actor, rows: list[dict]) -> list[ArtifactListItem]:
-        """Those of `rows` the reader may open a version of, in order, each as of the newest one."""
+    async def _opened(self, user_key: str, actor: Actor, rows: list[dict]) -> list[tuple[ArtifactListItem, bool]]:
+        """Those of `rows` the reader may open a version of, in order, each as of the newest one, and whether it is
+        shown under its own name (`neutral_name`)."""
         rows = await self._still_open(user_key, actor, rows)
         withheld = await withheld_versions(
             self._graph, actor, [str(row.get("id") or "") for row in rows], owned=_owned(rows),
         )
         gate = asyncio.Semaphore(_LIST_CONCURRENCY)
 
-        async def newest(row: dict) -> int | None:
+        async def shown(row: dict) -> tuple[ArtifactListItem, bool] | None:
+            closed = withheld.get(str(row.get("id") or ""), frozenset())
             async with gate:
-                return await self._newest_readable(actor, row, withheld.get(str(row.get("id") or ""), frozenset()))
+                at = await self._newest_readable(actor, row, closed)
+                if at is None:
+                    return None
+                is_named = 1 not in closed and (at == 1 or await self._first_granted(actor, row))
+            return self._to_list_item(row, at=at, is_named=is_named), is_named
 
-        shown = await asyncio.gather(*(newest(row) for row in rows))
-        return [self._to_list_item(row, at=at) for row, at in zip(rows, shown, strict=True) if at is not None]
+        return [item for item in await asyncio.gather(*(shown(row) for row in rows)) if item is not None]
+
+    async def _first_granted(self, actor: Actor, row: dict) -> bool:
+        return self._all_versions_granted(row) or await self._access().can_read_chat_content(
+            self._graph, user_id=actor.user_id, org_id=actor.org_id, record=str(row["id"]), version=1,
+        )
 
     async def get(self, actor: Actor, artifact_id: str) -> ArtifactDetail:
         user_key = await self._resolve_user_key(actor)
@@ -404,10 +429,13 @@ class ArtifactGalleryService:
         return versions
 
     @classmethod
-    def _to_list_item(cls, row: dict, *, at: int | None = None, pinned: bool = False) -> ArtifactListItem:
+    def _to_list_item(
+        cls, row: dict, *, at: int | None = None, pinned: bool = False, is_named: bool = True,
+    ) -> ArtifactListItem:
         """The row as a listing shows it; `at` an older version than the current one
         describes the file as of that version, for a reader who may open no later one.
-        `pinned` describes `at` from its own version entry even when it is the current one."""
+        `pinned` describes `at` from its own version entry even when it is the current one. Not `is_named`: the reader
+        may not open the first version, which the name was written with."""
         art = row.get("artifactDoc") or {}
         current = int(row.get("version") or 1)
         item = ArtifactListItem(
@@ -427,18 +455,24 @@ class ArtifactGalleryService:
         )
         entries = deserialize_artifact_versions(art.get("versions"))
         if at is None or (at == current and not (pinned and entries)):
-            return item
+            return item if is_named else cls._unnamed(item)
         shown = next(
             (v for v in cls._versions_from_doc(art, current, row.get("createdAtTimestamp")) if v.version == at), None,
         )
         entry = next((e for e in entries if e.get("registryVersion") == at), {})
-        return item.model_copy(update={
+        item = item.model_copy(update={
             "version": at,
             "mime_type": entry.get("mimeType") or item.mime_type,
             "size_in_bytes": shown.size_bytes if shown else None,
             "content_hash": (shown.content_hash or None) if shown else None,
             "updated_at": (shown.created_at or row.get("createdAtTimestamp")) if shown else row.get("createdAtTimestamp"),
         })
+        return item if is_named else cls._unnamed(item)
+
+    @staticmethod
+    def _unnamed(item: ArtifactListItem) -> ArtifactListItem:
+        name = neutral_name(item.mime_type)
+        return item.model_copy(update={"name": name, "logical_name": name})
 
     @classmethod
     def _to_detail(cls, row: dict, readable: list[int] | None = None) -> ArtifactDetail:
@@ -448,7 +482,10 @@ class ArtifactGalleryService:
         current = int(row.get("version") or 1)
         # The record and the artifact may be read apart, so the artifact's own fields can already be a newer version's
         # than the record's: a reader limited to some versions gets the newest one's entry, never those fields.
-        item = cls._to_list_item(row, at=readable[-1] if readable else None, pinned=readable is not None)
+        has_first = readable is None or 1 in readable
+        item = cls._to_list_item(
+            row, at=readable[-1] if readable else None, pinned=readable is not None, is_named=has_first,
+        )
         versions = cls._versions_from_doc(art, current, row.get("createdAtTimestamp"))
         if readable is not None:
             allowed = set(readable)
@@ -457,6 +494,6 @@ class ArtifactGalleryService:
             **item.model_dump(),
             versions=versions,
             # Written with the first version, so it goes with it.
-            description="" if readable is not None and 1 not in readable else art.get("description") or "",
+            description=(art.get("description") or "") if has_first else "",
             source_tool=art.get("sourceTool"),
         )

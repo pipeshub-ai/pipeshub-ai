@@ -20,7 +20,6 @@ from app.core.org_context import org_of
 
 from .access import AccessDeniedError, ArtifactNotFoundError
 from .lineage import copied
-from .versioning import to_metadata_from_docs
 
 if TYPE_CHECKING:
     from .models import Actor
@@ -95,7 +94,7 @@ class ArtifactCopier:
                 return self._refused(ref, "version_missing")
             created = await self._registry.register_copy(
                 actor=actor,
-                source=to_metadata_from_docs(record, artifact),
+                source=await self._registry.metadata_at(actor, record, artifact, version),
                 content=content,
                 conversation_id=to_conversation_id,
                 artifact_id=copy_id,

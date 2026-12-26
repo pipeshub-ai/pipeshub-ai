@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.models.entities import LifecycleStatus
+from app.utils.image_utils import get_extension_from_mimetype
 
 from .access import AccessPolicy
 from .lineage import every_source, owner_sources, parse_provenance
@@ -34,7 +35,7 @@ if TYPE_CHECKING:
 
     from .models import Actor, ArtifactProvenance
 
-__all__ = ["AllBut", "newest_open", "withheld_versions"]
+__all__ = ["AllBut", "neutral_name", "newest_open", "shown_names", "withheld_versions"]
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,26 @@ class AllBut(Container[int]):
 def newest_open(versions: Iterable[int], withheld: Container[int]) -> int | None:
     """The newest of `versions` that is not withheld; None when every one is."""
     return max((v for v in versions if v not in withheld), default=None)
+
+
+def neutral_name(mime_type: str | None = None) -> str:
+    """What a file is called for someone who may not be given its first version: the name was written with that one and
+    no later version keeps its own. `mime_type`, that of the version they are given, keeps the file's ending."""
+    extension = get_extension_from_mimetype(mime_type)
+    return f"Untitled file.{extension}" if extension else "Untitled file"
+
+
+async def shown_names(
+    graph_provider: Any, actor: Actor, names: Mapping[str, str],  # noqa: ANN401 - IGraphDBProvider
+) -> dict[str, str]:
+    """`names` of records by id, an artifact's the neutral one where its first version is withheld from `actor`."""
+    if not names:
+        return {}
+    docs = await graph_provider.get_nodes_by_field_in(
+        CollectionNames.ARTIFACTS.value, "id", sorted(names), raise_on_error=True,
+    )
+    withheld = await withheld_versions(graph_provider, actor, docs) if docs else {}
+    return {**names, **{aid: neutral_name() for aid, closed in withheld.items() if aid in names and 1 in closed}}
 
 
 async def withheld_versions(

@@ -1367,6 +1367,189 @@ async def test_the_description_goes_with_the_first_version(world: World) -> None
     assert (await world.gallery.get(MAKER, report)).description == ""
 
 
+# ---- what was written with the first version goes with it ----
+
+NAMED = "lisbon-office.md"
+NEUTRAL = "Untitled file.md"
+
+
+async def _renamed(world: World) -> str:
+    """Version 1 made from `src`, version 2 from `other`: who can't open `src` may open version 2 only."""
+    report = await world.make(["src"], name=NAMED)
+    world.graph.nodes[ARTIFACTS][report] ["description"] = "what the first version says"
+    assert await world.make(["other"], name=NAMED, content=b"v2") == report
+    await world.give(report)
+    return report
+
+
+async def _chat_check(world: World, artifact_id: str, who: Actor) -> dict[str, str]:
+    """The names a chat's record check answers with."""
+    from app.api.routes import chatbot
+
+    request = MagicMock()
+    request.json = AsyncMock(return_value={"recordIds": [artifact_id]})
+    with (
+        patch.object(chatbot, "readable_for_reader", AsyncMock(return_value={artifact_id: NAMED})),
+        patch.object(chatbot, "deleted_among", AsyncMock(return_value=set())),
+        patch.object(chatbot, "published_to_reader", AsyncMock(return_value=set())),
+    ):
+        answer = await chatbot.check_viewer_record_access(
+            request, world.graph, {"orgId": who.org_id, "userId": who.user_id},
+        )
+    return answer["names"]
+
+
+async def _names(world: World, report: str, who: Actor) -> dict[str, str]:
+    """What the file is called on every way that names it."""
+    [listed] = (await world.gallery.list(who, ArtifactListQuery())).items
+    detail = await world.gallery.get(who, report)
+    [in_chat] = await world.registry.list_for_conversation(actor=who, conversation_id=CHAT)
+    by_id = await world.registry.resolve(actor=who, ref=report)
+    return {
+        "all artifacts": listed.name, "all artifacts, logical": listed.logical_name,
+        "artifact details": detail.name, "artifact details, logical": detail.logical_name,
+        "record details": (await _details(world, report, who.user_id))["record"]["recordName"],
+        "the chat's files": in_chat.name, "the chat's files, logical": in_chat.logical_name,
+        "metadata": by_id.name, "metadata, logical": by_id.logical_name,
+        "the chat's record check": (await _chat_check(world, report, who))[report],
+    }
+
+
+@pytest.mark.parametrize("who", [MAKER, READER], ids=["maker", "reader"])
+async def test_a_file_s_name_goes_with_the_first_version(world: World, who: Actor) -> None:
+    report = await _renamed(world)
+    assert set((await _names(world, report, who)).values()) == {NAMED}
+    world.lose(user_id=who.user_id)
+    world.graph.nodes[ARTIFACTS][report]["resultSchema"] = {"title": NAMED}
+    assert (await world.registry.resolve(actor=who, ref=report)).result_schema is None
+    names = await _names(world, report, who)
+    assert names.pop("the chat's record check") == "Untitled file"
+    assert set(names.values()) == {NEUTRAL}, names
+    world.restore(user_id=who.user_id)
+    assert set((await _names(world, report, who)).values()) == {NAMED}
+
+
+@pytest.mark.parametrize("who", [MAKER, READER], ids=["maker", "reader"])
+async def test_a_file_is_not_found_by_a_name_it_is_not_shown_under(world: World, who: Actor) -> None:
+    report = await _renamed(world)
+
+    async def found(search: str) -> tuple[int, int, int]:
+        page = await world.gallery.list(who, ArtifactListQuery(search=search))
+        return len(page.items), page.total_count, page.counts["all"]
+
+    assert await found("lisbon") == (1, 1, 1)
+    assert (await world.registry.resolve(actor=who, ref=NAMED, conversation_id=CHAT)).artifact_id == report
+    world.lose(user_id=who.user_id)
+    assert await found("lisbon") == (0, 0, 0)
+    with pytest.raises(ArtifactNotFoundError):
+        await world.registry.resolve(actor=who, ref=NAMED, conversation_id=CHAT)
+    assert (await world.gallery.list(who, ArtifactListQuery())).total_count == 1
+
+
+async def test_its_place_in_a_list_by_name_tells_nothing_of_the_name(world: World) -> None:
+    report = await _renamed(world)
+    others = [await world.make(["other"], name=name) for name in ("a.md", "z.md")]
+    world.lose()
+    listed = await world.gallery.list(MAKER, ArtifactListQuery(sort_by="name", sort_order="asc"))
+    assert [item.artifact_id for item in listed.items] == [*others, report]
+
+
+async def test_a_copy_describes_the_version_it_was_made_from(world: World) -> None:
+    report = await _renamed(world)
+    assert await world.make(["src"], name=NAMED, content=b"v3") == report
+    # The type the newest version was saved with: not the one of the version copied.
+    world.graph.nodes[RECORDS][report]["mimeType"] = "text/x-newest"
+    world.lose()
+
+    async def copied(version: int) -> dict:
+        [outcome] = await world.copier.copy(
+            actor=MAKER, from_conversation_id=CHAT, to_conversation_id=f"to-{version}", refs=[CopyRequest(report, version)],
+        )
+        assert outcome.copy_id, outcome.reason
+        return world.graph.nodes[ARTIFACTS][outcome.copy_id] | {
+            "recordName": world.graph.nodes[RECORDS][outcome.copy_id]["recordName"],
+            "mimeType": world.graph.nodes[RECORDS][outcome.copy_id]["mimeType"],
+        }
+
+    second = await copied(2)
+    assert (second["name"], second["recordName"], second.get("description") or "") == (NEUTRAL, NEUTRAL, "")
+    assert second["mimeType"] == "text/markdown"
+    forked = await world.registry.copy_to_conversation(
+        actor=MAKER, artifact_id=report, up_to_version=2, conversation_id="forked",
+    )
+    assert NAMED not in json.dumps(world.graph.nodes[ARTIFACTS][forked.artifact_id])
+    world.restore()
+    first = await copied(1)
+    assert (first["name"], first["description"]) == (NAMED, "what the first version says")
+
+
+async def test_a_file_read_as_a_record_is_saved_under_the_name_its_reader_is_told(world: World) -> None:
+    from app.connectors.api import router
+
+    report = await _renamed(world)
+    record = SimpleNamespace(
+        id=report, org_id=ORG, record_name=NAMED, record_type=RecordType.ARTIFACT, connector_id="c", version=2,
+    )
+    world.graph.get_record_by_id = AsyncMock(return_value=record)
+    world.graph.nodes[CollectionNames.ORGS.value][ORG] = {"_key": ORG}
+    world.lose()
+    with (
+        patch.object(router, "refuse_hidden_demo_record", AsyncMock()),
+        patch.object(router, "refuse_outside_connection", AsyncMock()),
+    ):
+        _ = await _stream_as(router, world, report)
+    assert record.record_name == NEUTRAL
+
+
+async def _stream_as(router: Any, world: World, report: str) -> Any:  # noqa: ANN401
+    request = MagicMock()
+    user = {"userId": MAKER.user_id, "orgId": ORG, "role": "member"}
+    request.state.user.get = lambda key, default=None: user.get(key, default)
+    with patch.object(router, "_resolve_record_content_response", AsyncMock(return_value=Response(content=b"bytes"))):
+        return await router.stream_record(
+            request, report, convertTo=None, version=None, graph_provider=world.graph, config_service=AsyncMock(),
+        )
+
+
+async def test_the_check_of_a_shared_chat_s_files_says_which_versions_are_open(world: World) -> None:
+    report = await _renamed(world)
+    everything = await world.viewer.decide_versions(READER, [report])
+    assert everything == {report: ("readable", None)}
+    world.lose(user_id="reader")
+    assert await world.viewer.decide_versions(READER, [report]) == {report: ("readable", [2])}
+    assert await world.viewer.decide_versions(MAKER, [report]) == {report: ("readable", None)}
+    world.lose("other", "reader")
+    assert await world.viewer.decide_versions(READER, [report]) == {report: ("denied", None)}
+
+
+async def test_a_person_of_another_org_is_told_neither_a_version_nor_a_name(world: World) -> None:
+    outsider = Actor(org_id="org-2", user_id="outsider")
+    world.graph.add_user("outsider")
+    world.graph.access.user("outsider", "org-2")
+    report = await _renamed(world)
+    await world.give(report, "outsider")
+    assert await world.viewer.decide_versions(outsider, [report]) == {report: ("unresolved", None)}
+    assert (await world.gallery.list(outsider, ArtifactListQuery(search="lisbon"))).total_count == 0
+    for way in (world.gallery.get(outsider, report), world.registry.resolve(actor=outsider, ref=report)):
+        with pytest.raises(ArtifactNotFoundError):
+            await way
+    [refused] = await world.copier.copy(
+        actor=outsider, from_conversation_id=CHAT, to_conversation_id="theirs", refs=[CopyRequest(report, 2)],
+    )
+    assert refused.copy_id is None
+
+
+async def test_a_person_who_can_open_no_source_any_more_is_told_neither(world: World) -> None:
+    report = await _renamed(world)
+    for source in ("src", "other"):
+        world.lose(source, "reader")
+    assert (await world.gallery.list(READER, ArtifactListQuery())).total_count == 0
+    with pytest.raises(ArtifactNotFoundError):
+        await world.gallery.get(READER, report)
+    assert await world.viewer.decide_versions(READER, [report]) == {report: ("denied", None)}
+    assert await _chat_check(world, report, READER) == {report: "Untitled file"}
+
+
 # ---- a service agent ----
 
 
