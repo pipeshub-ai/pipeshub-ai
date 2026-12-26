@@ -1,0 +1,90 @@
+"""``find_members``: which member a name means, and what the agent is told when that is not settled."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.agent_loop_lib.tools.decorators import TOOL_META_ATTR
+from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
+from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
+from app.agents.actions.knowledge_graph.ops.members import execute_find_members
+from app.core import org_context
+from harness_core.tools.tags import TAG_PEOPLE_ENUMERATE
+
+ANN, JOANNA = {"name": "Ann Lee", "email": "ann@acme.test"}, {"name": "Joanna Roe", "email": "joanna@acme.test"}
+SAM_K, SAM_R = {"name": "Sam Khan", "email": "sam.k@acme.test"}, {"name": "Sam Roe", "email": "sam.r@acme.test"}
+
+
+class _Graph:
+    """The member list as every store searches it: the text anywhere in the name or the email."""
+
+    def __init__(self, members: list[dict[str, Any]]) -> None:
+        self.members = members
+
+    async def get_organization_users(self, org_id: str, *, search: str, limit: int) -> tuple[list[dict[str, Any]], int]:
+        assert org_id == "org-1"
+        found = [m for m in self.members if search.lower() in f"{m['name'] or ''}\n{m['email']}".lower()]
+        return found[:limit], len(found)
+
+
+async def _find(names: Any, members: list[dict[str, Any]]) -> tuple[bool, str]:  # noqa: ANN401
+    with org_context.for_org("org-1", job="test"):
+        return await execute_find_members({"graph_provider": _Graph(members)}, names)
+
+
+@pytest.mark.parametrize(
+    ("asked", "members", "answer"),
+    [
+        ("sam", [SAM_K, ANN], '"sam": Sam Khan (sam.k@acme.test)'),
+        ("ann@acme.test", [ANN, JOANNA], '"ann@acme.test": Ann Lee (ann@acme.test)'),
+        ("Ann", [JOANNA, ANN], '"Ann": Ann Lee (ann@acme.test)'),
+        ("Ann Lee", [{"name": "Lee, Ann M.", "email": "al@acme.test"}, JOANNA], '"Ann Lee": Lee, Ann M. (al@acme.test)'),
+        ("Sam", [SAM_K, SAM_R], '"Sam": 2 members: Sam Khan (sam.k@acme.test); Sam Roe (sam.r@acme.test). Ask the user which one.'),
+        ("Pat", [{"name": "", "email": "pat.roe@acme.test"}], '"Pat": pat.roe@acme.test'),
+    ],
+)
+async def test_a_name_gives_the_member_or_the_members_it_may_mean(asked: str, members: list[dict[str, Any]], answer: str) -> None:
+    assert await _find([asked], members) == (True, answer)
+
+
+@pytest.mark.parametrize(("asked", "member"), [("Jo", JOANNA), ("Ann Roe", ANN), ("Ali", {"name": None, "email": "alice@acme.test"})])
+async def test_a_similar_name_is_not_taken_for_the_one_asked(asked: str, member: dict[str, Any]) -> None:
+    """The assistant wrote to Alice when it was asked to write to Ali."""
+    ok, text = await _find([asked], [member])
+    assert ok and text.startswith(f'"{asked}": no member has exactly this name. Similar: ') and member["email"] in text
+    assert text.endswith("Ask the user whether one of them is meant.")
+
+
+async def test_a_name_no_member_has_is_asked_for_not_taken_from_a_mail() -> None:
+    ok, text = await _find(["Priya", "Ann"], [ANN])
+    assert ok
+    nobody, found = text.splitlines()
+    assert nobody.startswith('"Priya": no member has this name. Ask the user for the address')
+    assert found == '"Ann": Ann Lee (ann@acme.test)'
+
+
+async def test_one_whole_word_match_decides_nothing_while_matches_are_unread() -> None:
+    crowd = [{"name": f"Joanna {i}", "email": f"j{i}@acme.test"} for i in range(150)]
+    ok, text = await _find(["Ann"], [*crowd[:50], ANN, *crowd[50:]])
+    assert ok and text.startswith('"Ann": 151 members: Ann Lee (ann@acme.test); ') and text.endswith(" and 146 more. Ask the user which one.")
+
+
+@pytest.mark.parametrize("names", [None, [], ["  ", "."], [str(i) for i in range(11)]])
+async def test_no_name_or_too_many_is_refused(names: list[str] | None) -> None:
+    ok, text = await _find(names, [ANN])
+    assert not ok and "1 to 10 names" in text
+
+
+async def test_a_failed_read_is_said_as_one() -> None:
+    graph = AsyncMock()
+    graph.get_organization_users.side_effect = RuntimeError("store down")
+    with org_context.for_org("org-1", job="test"):
+        assert await execute_find_members({"graph_provider": graph}, ["Ann"]) == (False, LOOKUP_FAILED_MSG)
+
+
+def test_a_service_account_agent_is_not_offered_it() -> None:
+    """``PeopleListGate`` holds back what carries this tag on a run with the agent's own credentials."""
+    assert TAG_PEOPLE_ENUMERATE in getattr(KnowledgeGraph.find_members, TOOL_META_ATTR).tags

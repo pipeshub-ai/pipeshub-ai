@@ -273,6 +273,7 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     tool disclosure, the agent's skills, tools whose results are public web content). Read on first use: the idle worker
     never loads the agent stack (D-7)."""
     from app.agents.actions.knowledge_graph.entity_search_surface import (
+        FIND_MEMBERS_TOOL_NAME,
         FIND_RECORDS_BY_ENTITY_TOOL_NAME,
         FIND_RECORDS_BY_PERSON_TOOL_NAME,
         FIND_RECORDS_BY_VALUE_TOOL_NAME,
@@ -309,6 +310,8 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     # entity, a person or a value, an entity-scoped search and the timeline. ``find_records`` (totals and groups) and
     # ``find_co_mentioned_entities`` report on records they do not list, which the chat loop's label names and the
     # citation state does not hold: they stay unknown.
+    # The member lookup names no record, and every member may list the members: it is here because what it shows is the
+    # organization's own, so the flow rule holds it back from an outside write.
     # shortcut: an entity search also names the apps of records it does not show, which the chat loop's label names as
     # nodes and this one has no kind for; add a node kind to the label when app names must decide who reads an answer.
     records = (INTERNAL_SEARCH_TOOL_NAMES - {INTERNAL_SEARCH_DELEGATE_NAME}) | {
@@ -320,6 +323,7 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
         FIND_RECORDS_BY_ENTITY_TOOL_NAME,
         FIND_RECORDS_BY_PERSON_TOOL_NAME,
         FIND_RECORDS_BY_VALUE_TOOL_NAME,
+        FIND_MEMBERS_TOOL_NAME,
         SEARCH_BY_ENTITIES_TOOL_NAME,
         TIMELINE_TOOL_NAME,
     }

@@ -8,6 +8,15 @@
     "short_description": "sha256:55eabd9e38de05e00c4fa45f7142b7a3105b26f538672bbff77a4bfb9f7ef09e",
     "signature": "sha256:f50cb98aba8d81b09fc1a37c5caeb6b869ee290cc68a04d2d378c7bfed325d7c"
   },
+  "/tools/knowledgegraph/find_members": {
+    "description": "sha256:b681feea74704c0e2d1b8ba95d7ab68c2b0e574dce4da3d48a05165e8da43ed1",
+    "display_name": "sha256:c1f68df603c04a5cbd1be3da6c0d691d727a2ad2948856371ed3e712675c61e6",
+    "method": "sha256:3c3565138f2f551b0f2daffd071892bf2ef3e4e8211f21b2232084697e173e4a",
+    "parameters": "sha256:6fb04102f70146e60ca690ecbcd41e3f10843288de41ae3df01c9a21efcb06f1",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:fae2f485b50424194bd8c1d0ebf4a7eb7c56657e8859cb3c9ff7241de9dca820",
+    "signature": "sha256:6bcb43f6f3ddad862e82810a2a7fcbb038b19c69e3c64b52540a608555e52639"
+  },
   "/tools/knowledgegraph/find_records": {
     "description": "sha256:f58a008708f82a473f9d265c762fbdd8fbab5c40d94a554934881b770cab6a1e",
     "display_name": "sha256:cbbb9b42208ce8450866fb41c258da6ef0177bda9318c5566595caa73347c540",

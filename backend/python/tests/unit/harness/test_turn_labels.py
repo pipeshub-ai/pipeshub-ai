@@ -198,6 +198,7 @@ def test_lb2_an_entity_search_names_the_records_it_returned() -> None:
         "knowledgegraph__find_records_by_entity",
         "knowledgegraph__find_records_by_person",
         "knowledgegraph__find_records_by_value",
+        "knowledgegraph__find_members",
         "knowledgegraph__search_by_entities",
         "knowledgegraph__search_timeline",
     ],

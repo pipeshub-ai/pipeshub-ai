@@ -11,7 +11,7 @@
   {
    "request": {
     "call": "stream",
-    "digest": "aaa87bc7bc261967f79d",
+    "digest": "0afc7a4e8d1ad4460b93",
     "message_count": 1,
     "last_user": "Summarize the #atlas standup and email it to team@atlas.example.",
     "tools": [
@@ -20,6 +20,7 @@
      "gmail__send_email",
      "internaltools__ask_user_question",
      "knowledgegraph__fetch_record",
+     "knowledgegraph__find_members",
      "knowledgegraph__find_records_by_person",
      "knowledgegraph__list_files",
      "knowledgegraph__lookup_record",
@@ -68,7 +69,7 @@
   {
    "request": {
     "call": "stream",
-    "digest": "fae7fd4db7b7adc4d236",
+    "digest": "2901f87a4b6fe7cdc7ad",
     "message_count": 3,
     "last_user": "Summarize the #atlas standup and email it to team@atlas.example.",
     "tools": [
@@ -77,6 +78,7 @@
      "gmail__send_email",
      "internaltools__ask_user_question",
      "knowledgegraph__fetch_record",
+     "knowledgegraph__find_members",
      "knowledgegraph__find_records_by_person",
      "knowledgegraph__list_files",
      "knowledgegraph__lookup_record",
@@ -127,7 +129,7 @@
   {
    "request": {
     "call": "stream",
-    "digest": "cb35c73ff164f7936ca0",
+    "digest": "6418d12cd2b266067122",
     "message_count": 5,
     "last_user": "Summarize the #atlas standup and email it to team@atlas.example.",
     "tools": [
@@ -136,6 +138,7 @@
      "gmail__send_email",
      "internaltools__ask_user_question",
      "knowledgegraph__fetch_record",
+     "knowledgegraph__find_members",
      "knowledgegraph__find_records_by_person",
      "knowledgegraph__list_files",
      "knowledgegraph__lookup_record",
