@@ -1190,7 +1190,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
     try {
       // The first check fails, so no upgrade record is written: it goes on looking.
       const read = sinon.stub(store, 'read').rejects(new Error('not up yet'));
-      startLicenseCheck(store, store.updateStored);
+      startLicenseCheck(store);
       await settle();
       clock.tick(FIRST_REPORT_RECHECK_MS);
       await settle();
@@ -1240,14 +1240,10 @@ describe('licence: trial, development key, purchase and renewal through the bill
     });
     const polls = (): number => calls.filter((c) => c.path === PAID).length;
     const collect = (after = 0): Promise<void> =>
-      collectPurchases(
-        store,
-        store.updateStored,
-        new Date(NOW.getTime() + after),
-      );
+      collectPurchases(store, new Date(NOW.getTime() + after));
     beforeEach(registered);
 
-    it('installs its key at the next check once paid, and forgets the checkout when its page is closed', async () => {
+    it('installs its key at the next check once paid, and still answers a buyer who comes back days later', async () => {
       await started(60_000);
       replies[`GET ${PAID}`] = answer('open');
       await collect();
@@ -1258,15 +1254,11 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect((await installedLicenses(store)).map((l) => l.file)).to.deep.equal(
         [key],
       );
-      // The buyer comes back only now: the return page still learns that it is paid.
+      await collect(5 * DAY_MS);
+      expect(polls()).to.equal(2);
+      // The return page, open since the bank debit was started, asks again.
       const back = await route('checkout/poll', { checkoutId: CHECKOUT });
       expect([back.status, back.json.checkout]).to.deep.equal([200, 'paid']);
-      // One who never does: not asked about again until the payment page has long closed, then forgotten.
-      await started(60_000);
-      await collect(10 * 60_000);
-      expect(polls()).to.equal(3);
-      await collect(2 * REFRESH_RETRY_MS);
-      expect(polls()).to.equal(4);
       expect(await store.read(CHECKOUT_KEY)).to.deep.equal({ checkouts: [] });
     });
 

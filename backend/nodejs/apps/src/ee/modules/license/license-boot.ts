@@ -752,13 +752,11 @@ export async function refreshPurchasedKey(
 /** Collects the key of a purchase whose buyer never came back to the licence page. Never throws. */
 export async function collectPurchases(
   licenseStore: LicenseStore,
-  updateStored: StoreUpdate,
   now: Date = new Date(),
 ): Promise<void> {
   try {
-    const { errors } = await collectPaidCheckouts(
+    const errors = await collectPaidCheckouts(
       licenseStore,
-      updateStored,
       async (key) => {
         await installWithSeats(licenseStore, key, 'purchase');
         void checkIn(licenseStore, key);
@@ -774,12 +772,9 @@ export async function collectPurchases(
   }
 }
 
-async function checkLicense(
-  licenseStore: LicenseStore,
-  updateStored: StoreUpdate,
-): Promise<void> {
+async function checkLicense(licenseStore: LicenseStore): Promise<void> {
   void refreshPurchasedKey(licenseStore);
-  void collectPurchases(licenseStore, updateStored);
+  void collectPurchases(licenseStore);
   try {
     const answer = await publishPermissionSync(licenseStore);
     const lead = await licenseClockLead(licenseStore);
@@ -847,11 +842,10 @@ async function awaitingFirstReport(
  */
 export function startLicenseCheck(
   licenseStore: LicenseStore = defaultStore,
-  updateStored: StoreUpdate = defaultUpdate,
 ): void {
   if (timer) return;
   const run = systemTick(
-    (): void => void checkLicense(licenseStore, updateStored),
+    (): void => void checkLicense(licenseStore),
     'license-check',
   );
   timer = spawnDetached(() => {
@@ -860,17 +854,19 @@ export function startLicenseCheck(
   });
   timer.unref();
   let left = LICENSE_CHECK_INTERVAL_MS / FIRST_REPORT_RECHECK_MS;
-  firstReport = detachedInterval(
+  const mine = detachedInterval(
     () => {
       left -= 1;
       void awaitingFirstReport(licenseStore).then((waiting) => {
-        if (waiting) void checkLicense(licenseStore, updateStored);
+        if (firstReport !== mine) return; // Stopped while it was reading.
+        if (waiting) void checkLicense(licenseStore);
         if (!waiting || left <= 0) stopFirstReportCheck();
       });
     },
     FIRST_REPORT_RECHECK_MS,
     { name: 'license-first-report' },
   );
+  firstReport = mine;
 }
 
 function stopFirstReportCheck(): void {

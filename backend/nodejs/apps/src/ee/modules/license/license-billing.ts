@@ -881,18 +881,15 @@ export function resetRefreshForTesting(): void {
 
 /**
  * Installs the key of each purchase started here and since paid, for a buyer who never came back from the payment
- * page. Returns how many were installed; one that fails is tried again an hour later and never stops the others.
+ * page. Returns what failed; that is tried again an hour later and never stops the others. A collected purchase is
+ * kept, no longer asked about: the buyer may yet come back, days later for a bank debit, and the return page asks for it.
  */
 export async function collectPaidCheckouts(
   store: LicenseStore,
-  update: StoreUpdate,
   install: (key: unknown) => Promise<void>,
   now: Date = new Date(),
-): Promise<{ installed: number; errors: string[] }> {
-  const result: { installed: number; errors: string[] } = {
-    installed: 0,
-    errors: [],
-  };
+): Promise<string[]> {
+  const errors: string[] = [];
   const at = now.getTime();
   // Oldest first, so the newest key is installed last, as when each was collected on return.
   for (const { checkoutId: id, startedAt } of checkoutsIn(
@@ -903,25 +900,16 @@ export async function collectPaidCheckouts(
     nextCollect.set(id, at + (age < PAYMENT_PAGE_MS ? 0 : REFRESH_RETRY_MS));
     try {
       const answer = await pollCheckout(store, { checkoutId: id });
-      if (answer.status === 'paid') {
-        await install(answer.key);
-        result.installed += 1;
-        // The buyer may still be on the way back, and the return page asks about this checkout: kept until it can't.
-        if (age < PAYMENT_PAGE_MS)
-          nextCollect.set(id, Date.parse(startedAt) + PAYMENT_PAGE_MS);
-        else await forgetCheckout(update, id);
-      } else if (answer.status !== 'open' && answer.status !== 'processing') {
-        // Closed for good, as far as this page goes: its key, if it is paid through a sales link, comes by email.
+      if (answer.status === 'paid') await install(answer.key);
+      // Collected, or closed for good as far as this page goes: a key paid through a sales link comes by email.
+      if (answer.status !== 'open' && answer.status !== 'processing')
         nextCollect.set(id, Infinity);
-      }
     } catch (error) {
       nextCollect.set(id, at + REFRESH_RETRY_MS);
-      result.errors.push(
-        error instanceof Error ? error.message : String(error),
-      );
+      errors.push(error instanceof Error ? error.message : String(error));
     }
   }
-  return result;
+  return errors;
 }
 
 export type RefreshOutcome =
