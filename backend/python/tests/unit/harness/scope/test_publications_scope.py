@@ -322,7 +322,7 @@ async def test_one_failed_search_leaves_the_other_and_marks_the_answer_and_the_t
     own, joint, left = {
         "own": (broken, _answer("p"), ["p0"]),
         "published": (_answer("a"), broken, ["a0"]),
-        "raised": (_answer("a"), SecretUnavailable("settings store down"), ["a0"]),
+        "raised": (_answer("a"), SecretUnavailable("k", "the settings store is down"), ["a0"]),
     }[failed]
     with degraded_notice.tracking():
         answer, calls = await _searches(own, joint)
