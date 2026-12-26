@@ -2570,10 +2570,16 @@ describe('the reader check: who may see an answer', () => {
       const appsFor = async (
         who: string,
         picked: string,
-        over: { deleted?: string[]; unasked?: boolean; chat?: object } = {},
+        over: { deleted?: string[]; unasked?: boolean; chat?: object; browsable?: string[]; recheckFails?: boolean; asks?: unknown[][] } = {},
       ) => {
         const q = { ...question('How many days?'), appliedFilters: { apps: [{ id: picked, name: 'Old handbook' }, kept] } }
         const w = world([q])
+        w.deps.readable = async (reader, ids, _timeout, _known, _config, placeholders) => {
+          over.asks?.push([reader.userId, [...ids], placeholders])
+          if (over.recheckFails === true) throw new Error('down')
+          const open = (over.browsable ?? []).filter(() => placeholders === true)
+          return { readable: new Set(open), asked: new Set(ids), deleted: new Set(), failed: false, validUntil: Date.now() + 30_000 }
+        }
         const known = {
           ...newReadable(),
           ids: new Set([kept.id]),
@@ -2599,6 +2605,14 @@ describe('the reader check: who may see an answer', () => {
         for (const [n, [what]] of CLOSED.entries()) expect(told[n], what).to.equal(told[0])
         for (const [what, id, deleted] of CLOSED)
           expect(await appsFor(CAROL, id, { deleted }), what).to.deep.equal([{ id, name: 'Old handbook' }, kept])
+      })
+
+      it('is not marked when it is a placeholder folder they may browse, nor when that could not be asked', async () => {
+        const shown = [{ id: 'kb-folder', name: 'Old handbook' }, kept]
+        const asks: unknown[][] = []
+        expect(await appsFor(DANA, 'kb-folder', { browsable: ['kb-folder'], asks })).to.deep.equal(shown)
+        expect(asks).to.deep.equal([[DANA, ['kb-folder'], true]])
+        expect(await appsFor(DANA, 'kb-folder', { recheckFails: true })).to.deep.equal(shown)
       })
 
       it('is not marked in an agent\'s or a project\'s chat, nor when the check could not be made', async () => {
