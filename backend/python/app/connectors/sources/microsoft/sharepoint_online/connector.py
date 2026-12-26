@@ -1625,7 +1625,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             self.logger.debug(f"Could not look up {external_group_id} before deleting it: {type(e).__name__}")
         if await self.data_entities_processor.on_record_group_deleted(external_group_id, self.connector_id):
             return True
-        self.logger.warning(f"⚠️ Could not delete {external_group_id}; it is tried again on the next sync")
+        self.logger.warning(f"Could not delete {external_group_id}; it is tried again on the next sync")
         return False
 
     async def _remove_filtered_out(
