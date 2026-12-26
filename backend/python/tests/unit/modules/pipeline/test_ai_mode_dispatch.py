@@ -232,3 +232,28 @@ async def test_a_stage_run_again_for_copies_waits_for_the_orgs_mode(
     state = world.state("classify")
     assert state is not None and state.status is status
     assert (parse_ai_mode_reason(state.reason) if isinstance(reason, tuple) else state.reason) == reason
+
+
+@pytest.mark.parametrize("seen", [None, ProgressStatus.NOT_STARTED])
+async def test_a_skip_another_dispatch_wrote_first_is_not_reported_as_this_calls(seen: ProgressStatus | None) -> None:
+    """The dispatch's own skip names no copies to settle, so the caller must keep the copies' next visit."""
+    world = _World("cpu")
+    job = StageJob.for_view(_view(), stage="embed", stage_version=1, priority=Priority.BULK, trigger="t", force=False)
+    world.states.put(StageState.from_job(job, ProgressStatus.COMPLETED, world.clock()))
+    classify = StageJob.for_view(_view(), stage="classify", stage_version=1, priority=Priority.BULK, trigger="t", force=False)
+    if seen is not None:
+        world.states.put(StageState.from_job(classify, seen, world.clock()))
+    read = world.states.get_many
+
+    async def read_then_dispatched(vrid: str, rev: str) -> dict[str, StageState]:
+        found = {key: state.model_copy() for key, state in (await read(vrid, rev)).items()}
+        world.states.put(StageState.from_job(classify, ProgressStatus.SKIPPED, world.clock()))
+        return found
+
+    world.states.get_many = read_then_dispatched  # type: ignore[method-assign]
+    outcome = await world.coordinator.redrive_for_followers(
+        VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1")
+    )
+    assert outcome is FollowerRedrive.REFUSED
+    state = world.state("classify")
+    assert state is not None and not state.followers_due

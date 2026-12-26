@@ -240,7 +240,9 @@ async def test_an_output_that_resolved_nothing_settles_a_copy_with_no_twin_witho
 
 
 @pytest.mark.asyncio
-async def test_a_revision_whose_visit_fails_keeps_no_other_from_its_turn() -> None:
+async def test_a_revision_whose_visit_fails_keeps_no_other_from_its_turn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     world = World(copies=0)
     world.add_copy("copy-a", rev="rev-bad", stages=("classify", "entities"))
     world.add_copy("copy-b", rev="rev-good", stages=("classify", "entities"))
@@ -257,3 +259,6 @@ async def test_a_revision_whose_visit_fails_keeps_no_other_from_its_turn() -> No
     with pytest.raises(RuntimeError, match="classify"):
         await world.sweep.run_org("org-1")
     assert asked == [("rev-bad", "classify"), ("rev-good", "classify"), ("rev-bad", "entities"), ("rev-good", "entities")]
+    # The caller logs the failure that is raised; the later one has its own line, without its text.
+    [line] = [r for r in caplog.records if r.getMessage().startswith("followers.visit_failed")]
+    assert (getattr(line, "virtual_record_id", None), getattr(line, "stage", None)) == ("vr-1", "entities")

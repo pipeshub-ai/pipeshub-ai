@@ -70,6 +70,7 @@ from app.services.messaging.config import (
     StreamMessage,
 )
 from app.services.messaging.precision_flip import PrecisionFlip
+from app.utils.error_class import log_failure
 from app.utils.user_errors import CONNECTOR_OFF, ENRICHMENT_FAILED
 
 FOLLOWER_TOPIC = "pipeline-followers"
@@ -989,7 +990,11 @@ class FollowerSweep:
                 try:
                     await self._visit_group(org_id, stage, vrid, rev, members)
                 except Exception as exc:
-                    failure = failure or exc
+                    if failure is None:
+                        failure = exc
+                        continue
+                    # The caller logs only the one that is raised.
+                    log_failure(self._logger, "followers.visit_failed", exc, include_error_text=False, virtual_record_id=vrid, stage=stage)
         if failure is not None:
             raise failure
         return visits

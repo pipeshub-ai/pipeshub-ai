@@ -264,8 +264,8 @@ class Coordinator:
         if not getattr(target, "runs_when_not_applicable", False):
             policy = await self._policy(view.org_id)
             if not target.applies(view, policy):
-                await self._skip_for_followers(target, view, existing, policy.skip_reason(target.name))
-                return FollowerRedrive.SKIPPED
+                skipped = await self._skip_for_followers(target, view, existing, policy.skip_reason(target.name))
+                return FollowerRedrive.SKIPPED if skipped else FollowerRedrive.REFUSED
         job = self._job_for(
             target.name, target.version, view, priority=Priority.BULK, trigger="followers", force=False
         )
@@ -279,9 +279,10 @@ class Coordinator:
 
     async def _skip_for_followers(
         self, stage: Stage[Any], view: RecordView, existing: StageState | None, reason: str
-    ) -> None:
+    ) -> bool:
         """End the stage SKIPPED (not superseded) for a revision it does not apply to, as a terminal outcome:
-        ``followers_due`` is written with it, so the copies settle as genuinely SKIPPED."""
+        ``followers_due`` is written with it, so the copies settle as genuinely SKIPPED. False when another writer
+        changed the state first: nothing was written, so nothing of this call settles the copies."""
         job = self._job_for(stage.name, stage.version, view, priority=Priority.BULK, trigger="followers", force=False)
         marks = StageStatePatch(
             reason=reason, superseded=False, followers_due=True, followers_after_key=None, published_at_ms=None
@@ -291,14 +292,14 @@ class Coordinator:
                 update={"followers_due": True}
             )
             if not await self._states.create_if_absent(state):
-                return
+                return False
             attempt = 0
         else:
             if not await self._states.cas(
                 job.state_key, expected=existing.status, new=ProgressStatus.SKIPPED, patch=marks,
                 expected_attempt=existing.attempt,
             ):
-                return
+                return False
             attempt = existing.attempt
         if stage.headline is not None:
             _ = await self._headlines.set_headline(
@@ -311,6 +312,7 @@ class Coordinator:
                     row=True, attempt=attempt,
                 )
             )
+        return True
 
     def stage_names(self) -> tuple[str, ...]:
         """The runnable stages, in dependency order."""
