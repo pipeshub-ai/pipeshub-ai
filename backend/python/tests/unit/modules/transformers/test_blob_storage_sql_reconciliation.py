@@ -284,7 +284,7 @@ class TestSaveReconciliationMetadata:
 
         graph_provider.create_node_if_absent.assert_not_awaited()
         graph_provider.batch_update_nodes.assert_not_awaited()
-        # QA-CIT3b-3: nothing names what it uploaded, so it is deleted now rather than stranded.
+        # nothing names what it uploaded, so it is deleted now rather than stranded.
         bs._delete_replaced_document.assert_awaited_once_with("org", "meta-new", "vr")
 
     @pytest.mark.asyncio
@@ -779,7 +779,7 @@ class _OutageGraph:
 
 
 class TestRequiredMappingOutages:
-    """QA-CIT3b-2/3 (probes P1, P2, P3): an outage is not an absence, and a delete racing the save strands nothing."""
+    """An outage is not an absence, and a delete racing the save strands nothing."""
 
     @pytest.mark.asyncio
     async def test_p1_an_outage_at_the_mapping_reread_fails_the_save(self) -> None:

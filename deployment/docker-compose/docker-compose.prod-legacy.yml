@@ -93,6 +93,8 @@ services:
 
       # Key-Value Store Configuration
       - KV_STORE_TYPE=${KV_STORE_TYPE:-etcd}
+      # Accepts one change of stores: the code the refused start prints (empty: none)
+      - PIPESHUB_STORES_CHANGE=${PIPESHUB_STORES_CHANGE:-}
       # Stores are named so that a new default in the application never moves this stack.
       - DATA_STORE=arangodb
       - DOC_STORE=mongo

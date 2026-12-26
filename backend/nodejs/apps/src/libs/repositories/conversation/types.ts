@@ -203,6 +203,7 @@ export interface MessageDto {
   command?: IMessage['command'];
   earlierResults?: IMessage['earlierResults'];
   sourcesRead?: IMessage['sourcesRead'];
+  sourcesGiven?: IMessage['sourcesGiven'];
   label?: IMessage['label'];
   /** Who asked: a question's author, an answer's (error's, tool call's) requester. Absent: the chat's owner. */
   authorUserId?: string;
@@ -560,6 +561,11 @@ export interface QuestionWriter {
   userId: string;
   appliedFilters?: NewMessage['appliedFilters'];
   referenceData?: NewMessage['referenceData'];
+  /**
+   * Whose words the question holds now, for the memory parts registry only, noted when its text changes or it becomes
+   * the writer's. Null: not known, so it names nobody; omitted: as it was, or as its new writer's row says.
+   */
+  saidBy?: string | null;
 }
 
 export interface CitationDto {
@@ -1031,6 +1037,7 @@ export interface PartVersionDto {
   authorUserId?: string;
   requestedBy?: string;
   foreignTurn?: boolean;
+  copied?: boolean;
   metadata?: Record<string, unknown>;
   /** Retired: the row stays only as an emptied marker. */
   removed: boolean;

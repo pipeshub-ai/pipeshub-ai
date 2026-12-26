@@ -6,6 +6,7 @@
  * every other one (SS2's rule), so the fork never shows more than its owner
  * could already read. Pure, with opaque ids.
  */
+import { sourcesGivenToOthers, type SourcesGiven } from './sources-given';
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
@@ -48,6 +49,11 @@ export interface ForkedMessageFields {
   modelInfo?: Record<string, unknown>;
   appliedFilters?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+  /** What its run read, and whether that is all of it. */
+  label?: unknown;
+  sourcesRead?: unknown;
+  /** What the earlier answers the message's run was given used: the copy is judged by them as the message is. */
+  sourcesGiven?: SourcesGiven;
   /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
   createdAt?: number;
 }
@@ -65,6 +71,8 @@ export interface ForkSourceMessage {
   fields: ForkedMessageFields;
   /** A durable run's answer: its turn's label (P2.5a); absent: unlabelled. */
   label?: TurnLabel | null;
+  /** Itself a copy: one that names nobody was made before copies kept who said them. */
+  copied?: boolean;
 }
 
 export interface ForkedMessage {
@@ -80,7 +88,20 @@ export interface ForkedMessage {
    * credential, whoever owns the session. Never stored.
    */
   passed?: boolean;
+  /**
+   * The forker's own answer that the chat's page hides from them: its citations are all kept, so that the copy hides
+   * it for what it cites as the page does. Never stored.
+   */
+  hidden?: boolean;
 }
+
+/** What another person's run read, as a copy of its answer keeps it: read as a service agent for them, not for the copier. */
+const readByOther = (sourcesRead: unknown): unknown => {
+  if (typeof sourcesRead !== 'object' || sourcesRead === null)
+    return sourcesRead;
+  const { asAgent: _asAgent, ...read } = sourcesRead as Record<string, unknown>;
+  return read;
+};
 
 /**
  * The pair standing for a run of someone else's messages, at the times of the run's first and last: copies keep their
@@ -107,30 +128,35 @@ const stubPair = (
 
 /**
  * A copied message's fields. The people filter the asker chose (ids and names) stay only with the asker's own
- * copy; a turn of another participant that passes the label check is copied without them.
+ * copy; a turn of another participant that passes the label check is copied without them, and its copy is judged by
+ * all that the earlier turns it was given had read.
  */
-function withPeopleOfSenderOnly(
+function copiedFields(
   message: ForkSourceMessage,
   forkerId: string,
   ownerId: string,
 ): ForkedMessageFields {
-  const { appliedFilters } = message.fields;
-  if (appliedFilters === undefined) return message.fields;
+  const senderId = message.senderId ?? ownerId;
+  const { appliedFilters, sourcesGiven, sourcesRead } = message.fields;
   return {
     ...message.fields,
-    appliedFilters: appliedFiltersFor(
-      appliedFilters,
-      message.senderId ?? ownerId,
-      forkerId,
-    ),
+    ...(appliedFilters !== undefined && {
+      appliedFilters: appliedFiltersFor(appliedFilters, senderId, forkerId),
+    }),
+    ...(sourcesGiven !== undefined &&
+      senderId !== forkerId && {
+        sourcesGiven: sourcesGivenToOthers(sourcesGiven),
+      }),
+    ...(sourcesRead !== undefined &&
+      senderId !== forkerId && { sourcesRead: readByOther(sourcesRead) }),
   };
 }
 
 /**
- * Another member's turn copied because it passed for the forker keeps who said it for the parts registry only
- * (`metadata.partAuthorId`): the copy is the same part as the original, the fork owner's memory never takes it as
- * theirs, and erasing that member reaches it. The fields a reader is judged by (`senderId`, `authorUserId`,
- * `requestedBy`) stay unset, so the forker still reads the copy as a turn of their own conversation.
+ * A copied turn keeps who said it for the parts registry only (`metadata.partAuthorId`): the copy is the same part as
+ * the original, the fork owner's memory never takes another member's as theirs, and erasing that member reaches it. An
+ * older copy that names nobody stays so: whose words it holds is not known. The fields a reader is judged by (`senderId`,
+ * `authorUserId`, `requestedBy`) stay unset, so the forker still reads the copy as a turn of their own conversation.
  */
 const recordedAuthor = (fields: ForkedMessageFields): string | undefined => {
   const value = fields.metadata?.[PART_AUTHOR_FIELD];
@@ -139,17 +165,31 @@ const recordedAuthor = (fields: ForkedMessageFields): string | undefined => {
 
 function withPartAuthor(
   fields: ForkedMessageFields,
-  authorId: string,
+  authorId: string | undefined,
 ): ForkedMessageFields {
-  return {
-    ...fields,
-    metadata: {
-      ...fields.metadata,
-      // An author already recorded (a hand-over) stays: the conversation's owner then is not who said it.
-      [PART_AUTHOR_FIELD]: recordedAuthor(fields) ?? authorId,
-    },
-  };
+  // An author already recorded (a hand-over) stays: the conversation's owner then is not who said it.
+  const saidBy = recordedAuthor(fields) ?? authorId;
+  return saidBy === undefined
+    ? fields
+    : {
+        ...fields,
+        metadata: { ...fields.metadata, [PART_AUTHOR_FIELD]: saidBy },
+      };
 }
+
+/**
+ * Who said a source message; undefined: not known. A copied question's sender can be whoever copied it (`authorUserId`
+ * of a card's answer), so only its recorded author says it; a copy that names nobody does not say whose it is.
+ */
+const saidByOf = (
+  message: ForkSourceMessage,
+  ownerId: string,
+): string | undefined =>
+  message.copied === true
+    ? message.messageType === 'user_query'
+      ? undefined
+      : (message.senderId ?? undefined)
+    : (message.senderId ?? ownerId);
 
 /**
  * The fork's transcript before its citations and artifacts are checked: the
@@ -180,7 +220,7 @@ export function forkTranscript(
     turns,
     ({ message, index, answer }) =>
       own(message) ? !left.has(String(index)) : passing.has(String(answer)),
-    ({ message }) => ({
+    ({ message, index }) => ({
       messageType: message.messageType as ForkMessageType,
       // Another person's question goes without the excerpt it quotes: only its author reads that.
       content:
@@ -188,14 +228,17 @@ export function forkTranscript(
           ? message.content
           : splitQuotedSelection(message.content).question,
       citations: message.citations,
-      fields: own(message)
-        ? withPeopleOfSenderOnly(message, forkerId, ownerId)
-        : withPartAuthor(
-            withPeopleOfSenderOnly(message, forkerId, ownerId),
-            message.senderId ?? ownerId,
-          ),
+      fields: withPartAuthor(
+        copiedFields(message, forkerId, ownerId),
+        saidByOf(message, ownerId),
+      ),
       foreignTurn: false,
       ...(own(message) ? {} : { passed: true }),
+      ...(own(message) &&
+      message.messageType === 'bot_response' &&
+      shown?.has(String(index)) === false
+        ? { hidden: true }
+        : {}),
     }),
     stubPair,
   );

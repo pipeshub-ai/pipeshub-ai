@@ -117,6 +117,9 @@ class _EndFields(dict[str, object]):
 class Attempt:
     reason: str | None = None  # why a success did not call the token endpoint ("adopted")
     fields: dict[str, object] = field(default_factory=_EndFields)  # facts about this attempt, on its end line either way
+    # The exchange and save ran to their end, whether or not the caller was cancelled: with ``error``, or None once saved.
+    exchange_ended: bool = False
+    error: BaseException | None = None
 
 
 def org_of(doc: Mapping[str, object] | None) -> str | None:
@@ -163,7 +166,8 @@ def _job_org(org_id: str | None) -> AbstractContextManager[object]:
 @asynccontextmanager
 async def refresh_attempt(logger: logging.Logger, *, once_key: str) -> AsyncIterator[Attempt]:
     """One attempt: ``start`` at DEBUG, then exactly one ``end`` (INFO on success, the failure's
-    level otherwise). The exception is re-raised unchanged. ``once_key`` names the credential
+    level otherwise). The exception is re-raised unchanged; the line of a caller cancelled after the exchange
+    ended says how the exchange ended (``Attempt.exchange_ended``). ``once_key`` names the credential
     (``connector:<id>``): a misconfigured one is ERROR once per hour, DEBUG in between."""
     log_event(logger, EVENT_START, level=logging.DEBUG)
     attempt = Attempt()
@@ -171,8 +175,16 @@ async def refresh_attempt(logger: logging.Logger, *, once_key: str) -> AsyncIter
     try:
         yield attempt
     except (Exception, asyncio.CancelledError) as e:
-        _log_failed(logger, EVENT_END, e, once_key, duration_ms=_ms_since(start), **attempt.fields)
+        cause = attempt.error if isinstance(e, asyncio.CancelledError) and attempt.exchange_ended else e
+        if cause is None:
+            _log_succeeded(logger, attempt, start)
+        else:
+            _log_failed(logger, EVENT_END, cause, once_key, duration_ms=_ms_since(start), **attempt.fields)
         raise
+    _log_succeeded(logger, attempt, start)
+
+
+def _log_succeeded(logger: logging.Logger, attempt: Attempt, start: float) -> None:
     log_event(logger, EVENT_END, outcome="success", reason=attempt.reason, duration_ms=_ms_since(start), **attempt.fields)
 
 

@@ -29,6 +29,8 @@ services:
   pipeshub-ai:
     environment:
       - REDIS_HOST=${REDIS_HOST:?Set REDIS_HOST in .env to the address of your Redis}
+      # Empty: the sandbox broker does not run beside this file, so nothing waits for one.
+      - SANDBOX_BROKER_BACKEND=
       - REDIS_TLS_ENABLED=${REDIS_TLS_ENABLED:?Set REDIS_TLS_ENABLED in .env to true, or to false for a Redis without TLS}
     volumes:
       - ${STORE_CA_DIR:-./store-ca}:/etc/pipeshub/store-ca:ro,z

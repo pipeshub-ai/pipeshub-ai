@@ -71,7 +71,7 @@ describe('MessageBrokerFactory', () => {
     // Redis-path factories build real `BaseRedisStreamsProducerConnection` /
     // `...ConsumerConnection` / `RedisStreamsAdminService` instances, which
     // resolve their client through `getRedisProvider()` -- stub the
-    // provider (R18), not the `ioredis` module it would otherwise
+    // provider, not the `ioredis` module it would otherwise
     // construct a real client from.
     stubGetRedisProvider(createFakeRedisProvider());
   });

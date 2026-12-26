@@ -22,16 +22,15 @@ from test_node_logging import CHART
 CONFIG_ENV = (
     "HIDE_EMAIL", "JANITOR_ORG_PURGE_DRY_RUN", "QUERY_MAX_TURNS_PER_WORKER", "SEARCH_CONTAINER_FILTER",
     "RERANKER_URL", "RERANKER_MODEL", "RERANKER_WIRE_FORMAT", "RERANKER_API_KEY",
-    *(
-        "PDF_TABLE_EXTRACTION", "PDF_TABLE_HYBRID_SHADOW", "PDF_TABLE_MODEL_MAX_TABLES_PER_DOC", "PDF_TABLE_MODEL_TIMEOUT_S",
-        "PDF_TABLE_MODEL_DOC_SECONDS", "PIPESHUB_TABLE_SPOOL_DIR",
-    ),
 )
-PDF_TABLES = (
-    ("extraction", "PDF_TABLE_EXTRACTION", "hybrid"), ("hybridShadow", "PDF_TABLE_HYBRID_SHADOW", "false"),
-    ("maxTablesPerDoc", "PDF_TABLE_MODEL_MAX_TABLES_PER_DOC", "0"), ("timeoutS", "PDF_TABLE_MODEL_TIMEOUT_S", "90"),
-    ("docSeconds", "PDF_TABLE_MODEL_DOC_SECONDS", "900"), ("spoolDir", "PIPESHUB_TABLE_SPOOL_DIR", "/tmp/table-spool"),
-)
+PDF_TABLES = {
+    "PDF_TABLE_EXTRACTION": "config.pdfTables.extraction",
+    "PDF_TABLE_HYBRID_SHADOW": "config.pdfTables.hybridShadow",
+    "PDF_TABLE_MODEL_MAX_TABLES_PER_DOC": "config.pdfTables.maxTablesPerDoc",
+    "PDF_TABLE_MODEL_TIMEOUT_S": "config.pdfTables.timeoutS",
+    "PDF_TABLE_MODEL_DOC_SECONDS": "config.pdfTables.docSeconds",
+    "PIPESHUB_TABLE_SPOOL_DIR": "config.pdfTables.spoolDir",
+}
 KNOWN_GAPS = Path(__file__).with_name("compose-env-not-in-chart.txt")
 OWNED_ELSEWHERE = ("VECTOR_", "QDRANT_")
 SLOW_QUERY = {
@@ -117,6 +116,33 @@ KEY_SECRET = ("--set", "config.reranker.apiKeySecret.name=reranker", "--set", "c
 
 
 @unittest.skipUnless(shutil.which("helm"), "helm not on PATH")
+class PdfTablesEnvTest(unittest.TestCase):
+    def test_empty_or_absent_values_leave_the_variables_unset(self) -> None:
+        # `--reuse-values` renders with the values an older chart stored: the whole block is absent.
+        for args in ((), ("--set", "config.pdfTables=null")):
+            with self.subTest(args=args):
+                self.assertFalse({e["name"] for e in app_env(*args)} & set(PDF_TABLES))
+
+    def test_each_value_reaches_the_app_and_the_parsing_pods(self) -> None:
+        # false is a setting, not an empty value.
+        given = {"PDF_TABLE_HYBRID_SHADOW": "false"}
+        expected = {name: given.get(name, f"v{i}") for i, name in enumerate(PDF_TABLES)}
+        args = [a for name, value in expected.items()
+                for a in ("--set" if name in given else "--set-string", f"{PDF_TABLES[name]}={value}")]
+        rendered = helm("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log", *args)
+        for owner, name in (("ci-pipeshub-ai", "pipeshub-ai"), ("ci-pipeshub-ai-parsing", "parsing")):
+            with self.subTest(owner):
+                env = container(workload(rendered, owner), name)["env"]
+                self.assertEqual({n: [e.get("value") for e in entries(env, n)] for n in PDF_TABLES},
+                                 {n: [v] for n, v in expected.items()})
+
+    def test_an_extraenv_entry_wins_and_is_not_repeated(self) -> None:
+        env = app_env("--set", "config.pdfTables.extraction=shadow",
+                      "--set", "extraEnv[0].name=PDF_TABLE_EXTRACTION", "--set", "extraEnv[0].value=evidence")
+        self.assertEqual(entries(env, "PDF_TABLE_EXTRACTION"), [{"name": "PDF_TABLE_EXTRACTION", "value": "evidence"}])
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm not on PATH")
 class ConfigEnvTest(unittest.TestCase):
     def test_empty_values_leave_the_variables_unset(self) -> None:
         self.assertFalse({e["name"] for e in app_env()} & set(CONFIG_ENV))
@@ -167,20 +193,10 @@ class ConfigEnvTest(unittest.TestCase):
                     helm("--set", f"config.reranker.apiKeySecret.{given}=x")
                 self.assertIn(f"config.reranker.apiKeySecret.{missing} is required", refused.exception.stderr)
 
-    def test_each_pdf_table_value_reaches_the_app_and_the_parsing_pods(self) -> None:
-        # The parse runs in the parsing pods when they are on, and the table-structure service in the app pod: both read these.
-        args = [a for key, _name, value in PDF_TABLES for a in ("--set-string", f"config.pdfTables.{key}={value}")]
-        rendered = helm("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log", *args)
-        for pod, name_in_pod in (("ci-pipeshub-ai", "pipeshub-ai"), ("ci-pipeshub-ai-parsing", "parsing")):
-            env = container(workload(rendered, pod), name_in_pod)["env"]
-            for _key, name, value in PDF_TABLES:
-                with self.subTest(pod=pod, variable=name):
-                    self.assertEqual(entries(env, name), [{"name": name, "value": value}])
-
     def test_values_of_an_older_release_still_render(self) -> None:
         # `--reuse-values` renders the new templates with the values an older chart stored: the keys are absent.
         args = [a for key in ("hideEmail", "janitorOrgPurgeDryRun", "queryMaxTurnsPerWorker",
-                              "searchContainerFilter", "reranker", "pdfTables")
+                              "searchContainerFilter", "reranker")
                 for a in ("--set", f"config.{key}=null")]
         self.assertFalse({e["name"] for e in app_env(*args)} & set(CONFIG_ENV))
 

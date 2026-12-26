@@ -104,6 +104,21 @@ describe('Home view', () => {
     expect(searchPeople).not.toHaveBeenCalled();
   });
 
+  it('says that the filters leave apps and MCP servers alone, only where the agent has one, and only on home', () => {
+    const note = "Filters don't limit your connected apps and MCP servers. Answers can still use what they return.";
+    useChatStore.setState({ agentChatToolGroups: [], agentChatMcpGroups: [] });
+    const view = wrap(<ComposerFiltersPanel agentKey="agent-1" />);
+    expect(screen.queryByText(note)).toBeNull();
+    view.unmount();
+    useChatStore.setState({ agentChatMcpGroups: [{ toolsetSlug: 'docs', fullNames: ['mcp.docs.search'] }] as never });
+    // The phone sheet hides the title, not this.
+    wrap(<ComposerFiltersPanel agentKey="agent-1" hideTitle />);
+    expect(screen.getByText(note)).toBeTruthy();
+    fireEvent.click(kindRow('Author'));
+    expect(screen.queryByText(note)).toBeNull();
+    useChatStore.setState({ agentChatMcpGroups: [] });
+  });
+
   it('says each kind in words, with a clear button only on a kind that holds something', () => {
     filters().setPeople(NEW_CHAT_KEY, [{ ...ME }, { id: 'u1', name: 'Priya Shah' }, { id: 'u2', name: 'Sam Lee' }]);
     filters().setModifiers(NEW_CHAT_KEY, [{ id: 'p-arjun', name: 'Arjun Rao' }]);

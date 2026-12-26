@@ -42,7 +42,7 @@ describe('configuration_manager/validator/validators', () => {
     })
 
     it('should reject invalid storage type', () => {
-      const result = baseStorageSchema.safeParse({ storageType: 'gcs' })
+      const result = baseStorageSchema.safeParse({ storageType: 'gcp' })
       expect(result.success).to.be.false
     })
   })

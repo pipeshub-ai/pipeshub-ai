@@ -61,6 +61,7 @@ from app.utils.chat_helpers import (
 )
 from app.utils.error_class import error_text, log_failure
 from app.utils.record_access import knowledge_user_id_of
+from harness_core.context.results import RESULT_CAP_STATE, running_result_cap
 
 from .catalog import ConnectorCatalog
 from .listing_citations import cite_listed_records, context_facts, row_facts
@@ -80,6 +81,7 @@ from .ops.record_query import work_guide as _record_work_guide
 from .ops.results import result_text, search_result_summary
 from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
+    NOT_SYNCED,
     OUTSIDE_FILTERS_MESSAGES,
     _has_selection,
     browsable_app_ids,
@@ -89,6 +91,7 @@ from .ops.scope import (
     ids_within_scope,
     navigation_nameable_ids,
     outside_filters_message,
+    placeholder_ids_among,
     resolve_scope,
     selection_browse_refusal,
     turn_dates_of,
@@ -99,8 +102,15 @@ from .ops.time_range import records_only, time_range_to_kh_filters
 from .ops.turn_people import gate_once_per_call, ids_by_turn_people, turn_people_clauses
 from .resolver import RecordResolver
 from .views import (
+    LISTING_RESERVE_CHARS,
+    MIN_PAGE_ROWS,
+    NO_CURSOR_NOTE,
+    NO_ROOM_NOTE,
+    NO_SHORTER_PAGE_NOTE,
+    listing_fits,
     render_lookup_result_with_ids,
     render_navigation_view_with_ids,
+    rows_within,
     unnamed_sources_note,
 )
 
@@ -205,6 +215,35 @@ def _lookup_result_summary(args: dict[str, Any], result: "ToolResult") -> str | 
 # ---------------------------------------------------------------------------
 
 
+def _listing_max_chars(state: ChatState) -> int | None:
+    """The characters a listing may take before the agent loop's cap on this call would cut it, or None."""
+    cap = running_result_cap(state.get(RESULT_CAP_STATE))
+    return None if cap is None else max(cap - LISTING_RESERVE_CHARS, 1)
+
+
+def _has_cursors(view: NavigationView) -> bool:
+    """Whether the listing can go on after any of its rows: not where its cursors could not be signed."""
+    return not view.rows or (view.cursor_after is not None and bool(view.cursor_after(view.rows[0].id)))
+
+
+def _keep_rows_that_fit(state: ChatState, view: NavigationView, shown_page: int) -> bool:
+    """Leave out of `view` the rows past what the loop would keep of the answer, with the next cursor at the last
+    row kept: the middle of a cut answer is lost, and the page's own cursor would resume past it. False when not
+    even one row fits with its next call."""
+    max_chars = _listing_max_chars(state)
+    if max_chars is None or view.pagination is None:
+        return True
+    if not _has_cursors(view):
+        # The rows left out could not be asked for: the whole page is the better answer, unless no room is left at all.
+        return running_result_cap(state.get(RESULT_CAP_STATE)) != 0
+    count = rows_within(view, shown_page, max_chars)
+    if count < len(view.rows):
+        cursor = view.cursor_after(view.rows[count - 1].id)
+        view.rows = view.rows[:count]
+        view.pagination = view.pagination.model_copy(update={"has_next": True, "next_cursor": cursor})
+    return len(view.rows) != 1 or listing_fits(view, shown_page, max_chars)
+
+
 def _bounds_only(*windows: dict | None) -> tuple[dict[str, int | None] | None, ...]:
     """The ``gte`` / ``lte`` of each listing window, without its markers (a linked record is a record: the records-only mark says nothing to it)."""
     return tuple({k: w[k] for k in ("gte", "lte") if w.get(k) is not None} or None if w else None for w in windows)
@@ -219,8 +258,8 @@ def _normalize_identifiers(raw: Any) -> list[str]:
 
 
 def _flatten_row_ids(rows: Any) -> list[str]:
-    """Every record/folder id in `rows`."""
-    return [row.id for row in rows if row.is_record and row.id]
+    """Every record/folder id in `rows`, placeholders aside: they cannot be read."""
+    return [row.id for row in rows if row.is_record and row.id and not getattr(row, "is_placeholder", False)]
 
 
 def _record_ids_in_view(view: NavigationView) -> list[str]:
@@ -232,20 +271,37 @@ def _record_ids_in_view(view: NavigationView) -> list[str]:
     recursion is needed here.
     """
     ids = _flatten_row_ids((*view.rows, *view.related))
-    if view.current and view.current.is_record and view.current.id:
-        ids.append(view.current.id)
+    if view.current:
+        ids.extend(_flatten_row_ids([view.current]))
     return ids
 
 
 def _label_ids_in_view(view: NavigationView) -> dict[str, list[str]]:
     """Everything a navigation names, for the answer's label: records and
     folders by record id, apps and record groups as containers, the path to
-    the current node included."""
-    named = [*view.breadcrumbs, *view.rows, *view.related, *([view.current] if view.current else [])]
+    the current node included. A placeholder is shown without its name (`_hide_placeholders`), so it is not one."""
+    shown = [*view.breadcrumbs, *view.rows, *view.related, *([view.current] if view.current else [])]
+    named = [n for n in shown if not n.is_placeholder]
     return {
         "records": [n.id for n in named if n.id and n.is_record],
         "nodes": [n.id for n in named if n.id and not n.is_record],
     }
+
+
+def _hide_placeholders(view: NavigationView, placeholder_ids: set[str]) -> None:
+    """Take off a view what its placeholders say (name, link, metadata). The rows know theirs from the listing;
+    ``placeholder_ids`` are those of the path, the related records and the opened node."""
+    others = [*view.breadcrumbs, *view.related, *([view.current] if view.current else [])]
+    for node in others:
+        node.is_placeholder = node.is_placeholder or node.id in placeholder_ids
+    for node in (*others, *view.rows):
+        if node.is_placeholder:
+            node.name = NOT_SYNCED
+    for row in (*view.rows, *view.related):
+        if row.is_placeholder:
+            row.web_url = row.context_summary = None
+    if view.current and view.current.is_placeholder:
+        view.web_url = view.context_block = None
 
 
 def _nameable_rows(state: ChatState, rows: list[NodeRow]) -> tuple[list[NodeRow], int]:
@@ -519,7 +575,7 @@ class KnowledgeGraph:
         node_types = node_types if node_types else None
 
         page = max(1, page)
-        limit = min(max(50, limit), 200)
+        limit = min(max(MIN_PAGE_ROWS, limit), 200)
         depth = min(max(1, depth), 3)
 
         # Same parser knowledgegraph__search uses for its own
@@ -669,6 +725,7 @@ class KnowledgeGraph:
                         or turn_dates_of(state) is not None
                     ):
                         return False, _no_readable_match(node_id)
+                    note_named(state, records=[match.id for match in result.matches])
                     return True, _copies_outside_selection(node_id, result.matches)
                 node_id = chosen.id
 
@@ -755,6 +812,9 @@ class KnowledgeGraph:
                 [*view.rows, *view.related], graph_provider, knowledge_user_id_of(state), org_id, limit_sources,
                 admit_ids=people,
             )
+            _hide_placeholders(view, await placeholder_ids_among(
+                graph_provider, user_key, org_id, [*(n.id for n in (*view.breadcrumbs, *view.related)), *current],
+            ))
         except ListingFailedError as exc:
             logger.warning("navigate listing failed for node_id=%s: %s", node_id, error_text(exc))
             if exc.status_code == HTTPStatus.UNPROCESSABLE_ENTITY:
@@ -767,29 +827,39 @@ class KnowledgeGraph:
             logger.exception("navigate failed for node_id=%s", node_id)
             return False, "Navigation failed — try again or use a different node_id."
 
-        if view.pagination is not None:
-            view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
-        fetchable = set(_record_ids_in_view(view))
         # A cursor page is past the first: no header, breadcrumbs or related again.
         shown_page = 2 if cursor else page
+        # Before the fit below: a page it shortens is not a sparse one.
+        rows_read = len(view.rows)
+        # Before it too: the fit measures the cursors as they are printed.
+        if view.pagination is not None:
+            view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
+        if (cursor_after := view.cursor_after) is not None:
+            view.cursor_after = lambda row_id: window_cursor(cursor_after(row_id), listing_window)
+        if not _keep_rows_that_fit(state, view, shown_page):
+            return False, NO_ROOM_NOTE
+        fetchable = set(_record_ids_in_view(view))
         facts = _listed_facts(view, fetchable)
         renders: list[tuple[str, list[str]]] = []
 
         def render(cite_refs: Mapping[str, str]) -> dict[str, str]:
-            """Render the listing, and return its facts as it printed them."""
+            """Render the listing, and return the facts of the records it printed, as it printed them."""
             shortened: dict[str, NodeRow | str] = {}
-            renders.append(
-                render_navigation_view_with_ids(view, shown_page, record_id_shortener, cite_refs, shortened),
-            )
-            return {**facts, **{
+            renders.append(render_navigation_view_with_ids(
+                view, shown_page, record_id_shortener, cite_refs, _listing_max_chars(state), shortened,
+            ))
+            printed = {rid: facts[rid] for rid in renders[-1][1] if rid in facts}
+            return {**printed, **{
                 rid: row_facts(cut) if isinstance(cut, NodeRow) else context_facts(cut)
-                for rid, cut in shortened.items() if rid in facts
+                for rid, cut in shortened.items() if rid in printed
             }}
 
         cite_refs = await cite_listed_records(state, graph_provider, org_id, facts, shown=render)
         if not renders:
             render(cite_refs)
         text, emitted = renders[-1]
+        # Nothing below may name a related item the answer had no room for.
+        view.related = [row for row in view.related if row.id in emitted]
         # Only the groups this reply shows: rows the access filters above removed are not
         # in it, and the path only on the first page.
         # search(entity_ids) re-checks every record anyway.
@@ -806,6 +876,8 @@ class KnowledgeGraph:
             names={n.id: n.name for n in (*view.rows, *view.related, *([view.current] if view.current else []))},
         )
         note_named(state, **_label_ids_in_view(view))
+        if view.pagination is not None and not _has_cursors(view):
+            text += f"\n\n{NO_CURSOR_NOTE if limit > MIN_PAGE_ROWS else NO_SHORTER_PAGE_NOTE}"
         if unnamed_sources:
             text += f"\n\n{unnamed_sources_note(unnamed_sources)}"
 
@@ -815,12 +887,12 @@ class KnowledgeGraph:
         had_time_filters = bool(created_at or updated_at)
         # A listing still being prepared looked at nothing yet: it says so itself, and no dates note goes with it.
         preparing = bool(getattr(view, "preparing", False)) and not view.rows
-        if turn_dated and len(view.rows) < 3 and not preparing:
+        if turn_dated and rows_read < 3 and not preparing:
             # Dropping the call's own dates cannot widen past the turn's: say what holds the listing instead.
             text += f"\n\n{TURN_DATES_NOTE}" + (
                 " Within them, widen or drop this call's own date filters." if own_dated else ""
             )
-        elif not turn_dated and had_time_filters and len(view.rows) < 3:
+        elif not turn_dated and had_time_filters and rows_read < 3:
             text += (
                 "\n\nHint: few/no results with this time range. Try widening the "
                 "range (pad +/- 1 day) or retry without time filters to see all "
@@ -1166,6 +1238,7 @@ class KnowledgeGraph:
         result_summary=lambda args, result: _timeline_result_summary(args, result),
         display_name="Searched the knowledge base",
     )
+    @gate_once_per_call
     async def search(
         self,
         query: str | None = None,
@@ -1252,6 +1325,7 @@ class KnowledgeGraph:
         args_summary=lambda args: f'Summarized results for "{args.get("query", "")}"' if args.get("query") else None,
         display_name="Summarized results in isolation",
     )
+    @gate_once_per_call
     async def summarize(
         self,
         query: str,
@@ -1363,6 +1437,7 @@ class KnowledgeGraph:
         ),
         display_name="Searched knowledge graph entities",
     )
+    @gate_once_per_call
     async def search_entities(
         self,
         query: str | None = None,
@@ -1380,6 +1455,7 @@ class KnowledgeGraph:
             named_entity_kinds=named_entity_kinds,
         )
 
+    @gate_once_per_call
     async def _search_entities_with_queries(
         self,
         query: str | None = None,
@@ -1477,6 +1553,7 @@ class KnowledgeGraph:
         ),
         display_name="Found records connected to entity",
     )
+    @gate_once_per_call
     async def find_records_by_entity(
         self,
         entity_id: str | None = None,
@@ -1602,6 +1679,7 @@ class KnowledgeGraph:
         args_summary=lambda args: "Queried records",
         display_name="Queried records",
     )
+    @gate_once_per_call
     async def find_records(
         self,
         where: list[dict[str, Any]] | None = None,
@@ -1692,6 +1770,7 @@ class KnowledgeGraph:
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         display_name="Found records by typed value",
     )
+    @gate_once_per_call
     async def find_records_by_value(
         self,
         kinds: list[str] | None = None,
@@ -1760,6 +1839,7 @@ class KnowledgeGraph:
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         display_name="Found entities mentioned together",
     )
+    @gate_once_per_call
     async def find_co_mentioned_entities(
         self, entity_ids: list[str], kinds: list[str] | None = None, limit: int = 20,
     ) -> tuple[bool, str]:
@@ -1833,6 +1913,7 @@ class KnowledgeGraph:
         ),
         display_name="Found records linked to a person",
     )
+    @gate_once_per_call
     async def find_records_by_person(
         self,
         person: str | None = None,
@@ -1916,6 +1997,7 @@ class KnowledgeGraph:
         result_summary=lambda args, result: _search_by_entities_result_summary(args, result),
         display_name="Searched records mentioning named entities",
     )
+    @gate_once_per_call
     async def search_by_entities(
         self,
         mentions: list[dict[str, Any]] | None = None,
@@ -1934,14 +2016,17 @@ class KnowledgeGraph:
         from .entity_search_surface import retired_tools
         return retired_tools(self, tools, knowledge_graph_policy_in(self.state))
 
+    @gate_once_per_call
     async def _merged_find_records_by_entity(self, **args: Any) -> tuple[bool, str]:  # noqa: ANN401
         from .ops.merged_listings import find_records_for_entity
         return await find_records_for_entity(self.state, **args)
 
+    @gate_once_per_call
     async def _merged_find_records_by_person(self, **args: Any) -> tuple[bool, str]:  # noqa: ANN401
         from .ops.merged_listings import find_records_for_person
         return await find_records_for_person(self.state, **args)
 
+    @gate_once_per_call
     async def _merged_find_records_by_value(self, **args: Any) -> tuple[bool, str]:  # noqa: ANN401
         from .ops.merged_listings import find_records_for_value
         return await find_records_for_value(self.state, **args)
@@ -2192,6 +2277,7 @@ class KnowledgeGraph:
         result_summary=lambda args, result: _timeline_result_summary(args, result),
         display_name="Searched the knowledge base over time",
     )
+    @gate_once_per_call
     async def search_timeline(
         self,
         query: str | None = None,

@@ -4240,6 +4240,28 @@ class TestUploadRecordsCreator:
         assert all(record.created_by is None for record, _ in entities)
 
 
+class TestReplacedFileChecksum:
+    """New bytes on a record never keep the old bytes' checksum, which duplicate detection matches on."""
+
+    async def test_replacing_a_file_clears_the_checksum(self) -> None:
+        graph = AsyncMock()
+        graph.get_file_record_by_id = AsyncMock(return_value=FileRecord.from_arango_record({"isFile": True}, {
+            "_key": "r", "orgId": "o", "recordName": "n", "recordType": "FILE", "externalRecordId": "e",
+            "externalRevisionId": "1", "version": 0, "origin": "UPLOAD", "connectorName": "KB", "connectorId": "kb",
+            "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "md5Checksum": "of-the-old-bytes",
+        }))
+        graph.get_document = AsyncMock(return_value={"recordName": "n"})
+        processor = AsyncMock()
+        svc = KnowledgeBaseService(MagicMock(), graph, MagicMock(), processor_for_kb=AsyncMock(return_value=processor))
+        svc._record_edit_context = AsyncMock(return_value=({"kb_id": "kb"}, None))
+
+        result = await svc.update_record("u", "r", {}, file_metadata={"lastModified": 1, "size": 3})
+
+        assert result["success"] is True
+        written = processor.on_record_content_update.await_args[0][0]
+        assert (written.md5_hash, written.size_in_bytes) == (None, 3)
+
+
 class TestPushedRecordFileReplace:
     """A pushed record's file cannot be replaced; a rename can."""
 
