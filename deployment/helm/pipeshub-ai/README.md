@@ -923,14 +923,17 @@ with nothing writing while you take the final copy:
 
 1. Note the replica count of each app and worker Deployment. Pause any autoscaler you run on them, then scale them to 0
    (`kubectl -n <namespace> scale "deployment/<release fullname>" --replicas=0`, and the same for parsing and any other
-   worker Deployments). Leave the stores running.
+   worker Deployments). Leave the stores running and do not scale them: with
+   `persistentVolumeClaimRetentionPolicy.whenScaled=Delete` a StatefulSet deletes the claims of the pods it scales away,
+   upgrade or not.
 2. Wait until `kubectl -n <namespace> get pods` shows none of them: `scale` returns before the pods stop, and a pod that
    is shutting down can still write.
 3. Copy each store you are moving.
 4. Run the upgrade. It renders the replica counts of your values, so the new pods start writing at once. To check the
    external store before anything writes to it, add `--set replicaCount=0 --set parsing.replicas=0` (with `replicaRange`
    the live 0 is kept; with `podDisruptionBudget.minAvailable` set, also
-   `--set podDisruptionBudget.minAvailable=null`). Once you are satisfied, upgrade again with your replica counts set:
+   `--set podDisruptionBudget.minAvailable=null`, with `--reset-then-reuse-values` rather than `--reuse-values`, which
+   puts the old value back). Once you are satisfied, upgrade again with your replica counts set:
    `--reuse-values` would keep the 0. Then resume the autoscaler. With `replicaRange` the upgrade keeps the count the
    Deployment has, which is 0 here, so scale it back up yourself. Check the data in the app.
    Render this upgrade with `--dry-run=server` before you stop the app, so that a refusal does not arrive during the
@@ -956,7 +959,9 @@ MongoDB replica set also needs `mongodb.auth.replicaSetKey`, as its Secret went 
 An upgrade that turns a bundled store off, for an external one or for `mongodb.builtin` or `redis.builtin`, is
 refused while it would delete data: while a volume claim of that store belongs to the release and is not annotated
 `helm.sh/resource-policy=keep` (a standalone Bitnami MongoDB or Redis, or the MongoDB backup claim), or while a
-StatefulSet of the store has `persistentVolumeClaimRetentionPolicy.whenDeleted=Delete`. Other changes that drop a claim,
+StatefulSet of the store has `persistentVolumeClaimRetentionPolicy.whenDeleted=Delete` or still owns one of its claims.
+After the policy is `Retain`, Kubernetes removes that owner only for a pod that is ready, and never at zero replicas, so
+the refusal names the command that removes it. Other changes that drop a claim,
 such as turning a store's persistence or backup off while the store stays on, are not checked, and with
 `allowRename=true` neither is an upgrade that leaves every store in the cluster.
 

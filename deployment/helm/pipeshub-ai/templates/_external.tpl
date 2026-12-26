@@ -273,21 +273,41 @@ with, or by the subchart that made them (helm.sh/chart), whatever nameOverride o
 {{- end -}}
 
 {{/*
-Refuses, on an upgrade that turns a bundled store off, a StatefulSet of it that deletes its claims with itself. Takes
-what storeWorkloads takes and .name.
+Refuses, on an upgrade that turns a bundled store off, a StatefulSet of it that deletes its claims with itself, and a
+claim that it or one of its pods still owns. Kubernetes drops that owner after the policy is set to Retain only for a
+pod that is running and ready, in its own time: not at zero replicas. Takes what storeWorkloads takes and .name.
 */}}
 {{- define "pipeshub-ai.external.retentionCheck" -}}
 {{- $root := .root -}}
 {{- range (include "pipeshub-ai.external.storeWorkloads" . | fromJson).items -}}
   {{- if eq (dig "persistentVolumeClaimRetentionPolicy" "whenDeleted" "" .spec) "Delete" -}}
-    {{- fail (printf "Turning the bundled %s off deletes StatefulSet %s, which deletes its volume claims and their data. Nothing was changed. First run: kubectl -n %s patch statefulset %s -p '{\"spec\":{\"persistentVolumeClaimRetentionPolicy\":{\"whenDeleted\":\"Retain\"}}}'" $.name .metadata.name $root.Release.Namespace .metadata.name) -}}
+    {{- fail (printf "Turning the bundled %s off deletes StatefulSet %s, which deletes its volume claims and their data. Nothing was changed. First run: kubectl -n %s patch statefulset %s -p '{\"spec\":{\"persistentVolumeClaimRetentionPolicy\":{\"whenDeleted\":\"Retain\",\"whenScaled\":\"Retain\"}}}'" $.name .metadata.name $root.Release.Namespace .metadata.name) -}}
+  {{- end -}}
+  {{- if eq (.kind | default "") "StatefulSet" -}}
+    {{- $set := .metadata.name -}}
+    {{- $owned := list -}}
+    {{- range (include "pipeshub-ai.live.claims" $root | fromJson).items -}}
+      {{- $claim := .metadata.name -}}
+      {{- range .metadata.ownerReferences | default list -}}
+        {{- if or (and (eq .kind "StatefulSet") (eq .name $set)) (and (eq .kind "Pod") (regexMatch (printf "^%s-[0-9]+$" $set) .name)) -}}
+          {{- $owned = append $owned $claim -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+    {{- if $owned -}}
+      {{- $commands := list -}}
+      {{- range uniq $owned -}}
+        {{- $commands = append $commands (printf "kubectl -n %s patch pvc %s --type=merge -p '{\"metadata\":{\"ownerReferences\":null}}'" $root.Release.Namespace .) -}}
+      {{- end -}}
+      {{- fail (printf "Turning the bundled %s off deletes StatefulSet %s, which still owns volume claims: they would be deleted with it. Nothing was changed. Remove the owner first: %s" $.name $set (join " ; " $commands)) -}}
+    {{- end -}}
   {{- end -}}
 {{- end -}}
 {{- end -}}
 
 {{/*
-Refuses, on an upgrade, to delete a claim of a bundled store that is off: Helm deletes what a release rendered and no
-longer does, unless it is annotated to stay. The claims are read from the cluster, so one is found whatever mounts it
+Refuses, on an upgrade, a claim of a bundled store that is off and is not annotated to stay: Helm deletes what the
+release rendered and no longer does. Whether the running revision rendered it cannot be told here. The claims are read from the cluster, so one is found whatever mounts it
 (a StatefulSet, a Deployment, a CronJob or nothing). .stores lists, for each store that is off, the label and pattern
 its claims carry.
 */}}
@@ -299,7 +319,7 @@ its claims carry.
   {{- if and (eq (index $annotations "meta.helm.sh/release-name" | default "") $root.Release.Name) (ne (index $annotations "helm.sh/resource-policy" | default "") "keep") -}}
     {{- range $.stores -}}
       {{- if regexMatch .pattern (index ($claim.metadata.labels | default dict) .label | default "") -}}
-        {{- fail (printf "Turning the bundled %s off would delete PVC %s and its data. Keep it first: kubectl -n %s annotate pvc %s helm.sh/resource-policy=keep" .name $claim.metadata.name $root.Release.Namespace $claim.metadata.name) -}}
+        {{- fail (printf "The bundled %s is off and its PVC %s is not annotated to stay, so an upgrade may delete it and its data. Keep it first: kubectl -n %s annotate pvc %s helm.sh/resource-policy=keep" .name $claim.metadata.name $root.Release.Namespace $claim.metadata.name) -}}
       {{- end -}}
     {{- end -}}
   {{- end -}}

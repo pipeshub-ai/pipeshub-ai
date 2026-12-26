@@ -876,7 +876,7 @@ class RefusalConditionsTest(SwitchingBase):
             moved = [*args, "--set", f"{'neo4j' if store == 'ArangoDB' else store.lower()}.external.dataMoved=true"]
             with self.subTest(store):
                 refused = self.upgrade(*moved, *self._claims("data", component, chart))
-                self.assertIn(f"Turning the bundled {store} off would delete PVC data", refused.stderr)
+                self.assertIn(f"The bundled {store} is off and its PVC data", refused.stderr)
                 for safe in ({"keep": True}, {"owner": "other"}):
                     done = self.upgrade(*moved, *self._claims("data", component, chart, **safe))
                     self.assertEqual(done.returncode, 0, done.stderr)
@@ -888,7 +888,7 @@ class RefusalConditionsTest(SwitchingBase):
             with self.subTest(name):
                 values = [a for value in args for a in ("--set", value)]
                 refused = self.upgrade(*values, *self._claims("data", component, chart))
-                self.assertIn(f"Turning the bundled {name} off would delete PVC data", refused.stderr)
+                self.assertIn(f"The bundled {name} is off and its PVC data", refused.stderr)
         # The builtin store's own component label does not make a claim the subchart's, and a subchart that runs keeps none back.
         for args in (["--set", "mongodb.enabled=false", "--set", "mongodb.builtin.enabled=true", *self._claims("data", "mongodb")],
                      self._claims("data", "mongodb", "mongodb-18.1.10"),
@@ -948,6 +948,25 @@ class RefusalConditionsTest(SwitchingBase):
         for args in (MONGO, REDIS, NEO4J, QDRANT):
             with self.subTest(args=args[-1:]):
                 self.assertIn("cannot list", self.upgrade(*args, *quiet).stderr)
+
+    def test_a_claim_a_statefulset_still_owns_stops_the_move(self) -> None:
+        # The policy is Retain already: at zero replicas Kubernetes never takes the owner off.
+        def claim(kind: str, name: str) -> list[str]:
+            owner = {"apiVersion": "v1", "kind": kind, "name": name, "uid": "u"}
+            return ["--set-json", "probeClaims=" + json.dumps([{"metadata": {"name": "data-ci-cache-0", "ownerReferences": [owner]}}])]
+
+        for args, component, chart, confirm in ((REDIS, "master", "redis-24.0.0", "redis"), (NEO4J, "neo4j", "", "neo4j"),
+                                                (["--set", "redis.enabled=false", "--set", "redis.builtin.enabled=true"],
+                                                 "master", "redis-24.0.0", "")):
+            moved = [*args, *self._bundled(component, chart, policy="Retain")]
+            moved += ["--set", f"{confirm}.external.dataMoved=true"] if confirm else []
+            with self.subTest(component=component, builtin=not confirm):
+                for owner in (("StatefulSet", "ci-cache"), ("Pod", "ci-cache-1")):
+                    refused = self.upgrade(*moved, *claim(*owner))
+                    self.assertIn("patch pvc data-ci-cache-0 --type=merge", refused.stderr)
+                for owner in (("StatefulSet", "other"), ("Pod", "ci-cache-old-1")):
+                    done = self.upgrade(*moved, *claim(*owner))
+                    self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_a_statefulset_that_deletes_its_claims_gets_a_command_that_works(self) -> None:
         for args, component, chart in ((REDIS, "master", "redis-24.0.0"), (NEO4J, "neo4j", "")):
