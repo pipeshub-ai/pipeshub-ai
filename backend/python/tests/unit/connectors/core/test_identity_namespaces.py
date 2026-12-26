@@ -18,6 +18,7 @@ from app.connectors.core.interfaces.connector import identity
 from app.connectors.core.interfaces.connector.identity import (
     ATLASSIAN_CLOUD,
     IDENTITY_NAMESPACES,
+    LOCAL_KEY_PREFIX,
     identity_namespace,
     person_source_key,
 )
@@ -28,6 +29,7 @@ from app.models.entities import (
     TicketRecord,
     WebpageRecord,
 )
+from app.services.graph_db.common.people_merge import MERGED_KEY_PREFIX
 
 # A namespace joins only with the source's own statement that its ids are global across the connectors in it.
 CITED = {ATLASSIAN_CLOUD: "https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-users/"}
@@ -44,6 +46,19 @@ def test_a_namespace_registered_without_a_citation_fails_the_guard(monkeypatch: 
     monkeypatch.setitem(identity.IDENTITY_NAMESPACES, "google", frozenset({Connectors.GOOGLE_MAIL.value}))
     with pytest.raises(AssertionError):
         test_only_cited_namespaces_are_registered()
+
+
+def test_no_namespace_starts_with_the_prefix_of_internal_keys() -> None:
+    """``~local:`` and ``~merged:`` keys are told apart from ``"<namespace>:"`` and ``"<connector id>:"`` ones by the ``~``;
+    a minted connector id is a UUID (``test_connector_registry.py``)."""
+    assert LOCAL_KEY_PREFIX.startswith("~") and MERGED_KEY_PREFIX.startswith("~")
+    assert [ns for ns in IDENTITY_NAMESPACES if ns.startswith("~")] == []
+
+
+def test_a_namespace_that_starts_with_the_internal_prefix_fails_the_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(identity.IDENTITY_NAMESPACES, "~x", frozenset({Connectors.GOOGLE_MAIL.value}))
+    with pytest.raises(AssertionError):
+        test_no_namespace_starts_with_the_prefix_of_internal_keys()
 
 
 @pytest.mark.parametrize("name", [Connectors.JIRA_DATA_CENTER, Connectors.CONFLUENCE_DATA_CENTER,

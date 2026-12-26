@@ -451,6 +451,7 @@ from app.services.graph_db.neo4j.neo4j_client import (
     TRANSACTION_TIMED_OUT,
     WRITE_CONFLICT_ATTEMPTS,
     Neo4jClient,
+    is_constraint_failure,
     is_write_conflict,
 )
 from app.services.graph_db.neo4j.permission_scopes import Neo4jHierarchyView
@@ -22793,7 +22794,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         except BaseException as exc:
             with contextlib.suppress(Exception):
                 await self.rollback_transaction(txn)
-            if "ConstraintValidation" in str(exc):
+            if is_constraint_failure(exc):
                 return None
             raise
 

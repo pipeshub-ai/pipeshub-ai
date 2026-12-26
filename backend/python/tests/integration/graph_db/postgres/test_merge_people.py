@@ -5,6 +5,8 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_P
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -26,7 +28,7 @@ async def store(pg_db) -> AsyncIterator[cases.Store]:
     org = new_org()
     graph = OrgBound(StandInProvider(logging.getLogger("pm"), pg_db), org)
     try:
-        yield cases.Store(graph, org, _named, _persons, _dangling, _self_loops)
+        yield cases.Store(graph, org, _edges, _persons, _dangling, _self_loops)
     finally:
         from app.core.org_context import OrgContext, bind
 
@@ -35,16 +37,13 @@ async def store(pg_db) -> AsyncIterator[cases.Store]:
             await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org), write=True)
 
 
-async def _named(graph: Any, org: str) -> cases.Named:  # noqa: ANN401
+async def _edges(graph: Any, org: str) -> list[tuple[str, str, str]]:  # noqa: ANN401
     rows = await graph._q(lambda tx: tx.fetch(
         "SELECT CASE WHEN e.to_coll = 'person' THEN e.from_id ELSE e.to_id END AS r, e.doc->>'edgeType' AS t, "
         "CASE WHEN e.to_coll = 'person' THEN e.to_id ELSE e.from_id END AS p FROM graph.edges e WHERE e.org_id = $1 "
         "AND e.coll = 'entityRelations' AND (e.to_coll = 'person' OR e.from_coll = 'person') "
         "AND NOT (e.to_coll = 'person' AND e.from_coll = 'person')", org), None)
-    out: cases.Named = {}
-    for row in rows:
-        out.setdefault(str(row["r"]), set()).add((str(row["t"]), str(row["p"])))
-    return out
+    return [(str(row["r"]), str(row["t"]), str(row["p"])) for row in rows]
 
 
 async def _persons(graph: Any, org: str) -> dict[str, dict[str, Any]]:  # noqa: ANN401
@@ -138,6 +137,47 @@ async def test_a_failure_inside_any_transaction_leaves_each_account_once(store: 
             setattr(uow.Tx, name, wrap(name))
         return lambda: [setattr(uow.Tx, name, fn) for name, fn in originals.items()] and None
     await cases.check_crash_inside_a_transaction(store, monkeypatch, fail_at)
+
+
+@contextlib.asynccontextmanager
+async def _hold(graph: Any, org: str, folded: str) -> AsyncIterator[None]:  # noqa: ANN401
+    """The row locks of every entity relation of ``folded``, held by an open transaction."""
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def go(tx: Any) -> None:  # noqa: ANN401
+        rows = await tx.fetch("SELECT 1 FROM graph.edges WHERE org_id = $1 AND coll = 'entityRelations' AND to_coll = 'person' "
+                              "AND to_id = $2 FOR UPDATE", org, folded)
+        assert len(rows) == 3
+        held.set()
+        await release.wait()
+    task = asyncio.create_task(graph._q(go, None, write=True))
+    waiting = asyncio.create_task(held.wait())
+    try:
+        await asyncio.wait({task, waiting}, return_when=asyncio.FIRST_COMPLETED, timeout=20)
+        assert held.is_set(), task
+        yield
+    finally:
+        waiting.cancel()
+        release.set()
+        await task
+
+
+async def _together(graph: Any, org: str, folded: str, actors: list[Any]) -> list[Any]:  # noqa: ANN401
+    async def blocked() -> int:
+        return int(await graph._q(lambda tx: tx.fetchval(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0"), None))
+    return await cases.held_together(_hold(graph, org, folded), blocked, actors)
+
+
+@pytest.mark.parametrize(("first", "second"), cases.CONCURRENT)
+async def test_two_writers_on_a_folded_node_leave_one_edge_per_record(
+    store: cases.Store, monkeypatch: pytest.MonkeyPatch, first: str, second: str,
+) -> None:
+    await cases.check_concurrent_writers(store, monkeypatch, _together, first, second)
+
+
+async def test_a_survivor_folded_later_takes_every_person_folded_into_it(store: cases.Store) -> None:
+    await cases.check_repoint_is_paged(store)
 
 
 async def test_a_settled_namespace_costs_a_few_range_reads(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:

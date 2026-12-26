@@ -14,6 +14,7 @@ import contextlib
 import functools
 import hashlib
 import inspect
+import itertools
 import json
 import logging
 import random
@@ -12015,22 +12016,25 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                    "updatedAtTimestamp: p.updatedAtTimestamp}")
 
     async def get_people_by_source_key_range(
-        self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
+        self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500, transaction: str | None = None,
     ) -> list[dict[str, Any]]:
-        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`: a prefix range on the (orgId, sourceKey) index."""
+        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`. No index serves ``STARTS_WITH``: with it in the
+        statement a page would read on to the end of the org's keys. So the statement takes the next ``limit`` keys in the
+        (orgId, sourceKey) index's order, and the page ends at the first one without the prefix. No upper bound is
+        computed: the index orders strings by ICU rules, not by bytes."""
         if not prefix:
             raise ValueError("a source key range needs a prefix")
         rows = await self.http_client.execute_aql(
             f"""
             FOR p IN {CollectionNames.PEOPLE.value}
-                FILTER p.orgId == @org_id AND STARTS_WITH(p.sourceKey, @prefix) AND p.sourceKey > @after
+                FILTER p.orgId == @org_id AND p.sourceKey > @after
                 SORT p.sourceKey
                 LIMIT @limit
                 RETURN {self._PERSON_ROW}
             """,
-            bind_vars={"org_id": org_id, "prefix": prefix, "after": max(after_key or "", prefix), "limit": max(1, limit)},
+            bind_vars={"org_id": org_id, "after": after_key or prefix, "limit": max(1, limit)}, txn_id=transaction,
         )
-        return [dict(r) for r in rows or []]
+        return [dict(r) for r in itertools.takewhile(lambda r: str(r["sourceKey"]).startswith(prefix), rows or [])]
 
     async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_people_by_source_keys`."""
@@ -12049,6 +12053,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         """An AQL expression: whether the vertex id ``var`` has an edge in one of ``collections``."""
         parts = [f"LENGTH(FOR e IN {c} FILTER e._from == {var} OR e._to == {var} LIMIT 1 RETURN 1)" for c in collections]
         return f"(SUM([{', '.join(parts)}]) > 0)"
+
+    async def _repoint_folded_people(self, org_id: str, folded_id: str, into_id: str, txn: str) -> None:
+        """Point every person folded into ``folded_id`` at ``into_id``, a page of the key index at a time."""
+        prefix, after, page = merged_prefix(folded_id), "", 500
+        while True:
+            rows = await self.get_people_by_source_key_range(org_id, prefix, after_key=after, limit=page, transaction=txn)
+            if rows:
+                await self.http_client.execute_aql(
+                    f"FOR m IN @marks UPDATE {{_key: m.id, sourceKey: m.key}} IN {CollectionNames.PEOPLE.value}",
+                    bind_vars={"marks": [{"id": r["id"], "key": merged_key(into_id, str(r["id"]))} for r in rows]}, txn_id=txn,
+                )
+            if len(rows) < page:
+                return
+            after = str(rows[-1]["sourceKey"])
 
     async def mark_people_merged(
         self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None,
@@ -12085,16 +12103,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     bind_vars={"marks": [{"id": f, "key": merged_key(into_id, f)} for f in plan.marked], "now": now}, txn_id=txn,
                 )
                 # Folded earlier into one now folded: their survivor is ours.
-                await self.http_client.execute_aql(
-                    f"""
-                    FOR pre IN @prefixes
-                        FOR q IN {people}
-                            FILTER q.orgId == @org_id AND STARTS_WITH(q.sourceKey, pre)
-                            UPDATE q WITH {{sourceKey: CONCAT(@merged, @into_id, ":", q._key)}} IN {people}
-                    """,
-                    bind_vars={"prefixes": [merged_prefix(f) for f in plan.marked], "org_id": org_id,
-                               "into_id": into_id, "merged": MERGED_KEY_PREFIX}, txn_id=txn,
-                )
+                for folded in plan.marked:
+                    await self._repoint_folded_people(org_id, folded, into_id, txn)
             if plan.rekey:
                 await self.http_client.execute_aql(
                     f"UPDATE {{_key: @into_id, sourceKey: @source_key, updatedAtTimestamp: @now}} IN {people}",

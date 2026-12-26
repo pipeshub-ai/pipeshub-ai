@@ -70,6 +70,7 @@ class MergeRun:
     moved: int = 0
     deleted: int = 0
     failed: int = 0
+    blocked: int = 0
     complete: bool = True
 
 
@@ -115,8 +116,11 @@ async def _merge_group(
         org_id, str(survivor["id"]), [str(r["id"]) for r in fold], source_key=key,
         holder_id=str(holder["id"]) if holder else None,
     )
+    if done is None or len(done.get("marked") or []) < len(fold):
+        # A group can stay blocked for good (a no-email node that holds a grant), so the run counts it and the line is debug.
+        run.blocked += 1
+        log_event(logger, "people_merge.group_blocked", level=logging.DEBUG, namespace=namespace, person_id=str(survivor["id"]))
     if done is None:
-        log_event(logger, "people_merge.group_blocked", namespace=namespace, person_id=str(survivor["id"]))
         return True
     run.groups += bool(done.get("marked") or done.get("rekeyed"))
     run.folded += len(done.get("marked") or [])
@@ -228,5 +232,6 @@ async def run_people_merge(
         error_class.log_failure(logger, "people_merge.failed", exc, include_error_text=False, namespace=namespace)
         return None
     log_event(logger, "people_merge.run", namespace=namespace, groups=run.groups, folded=run.folded,
-              rekeyed=run.rekeyed, moved=run.moved, deleted=run.deleted, failed=run.failed, complete=run.complete)
+              rekeyed=run.rekeyed, moved=run.moved, deleted=run.deleted, failed=run.failed, blocked=run.blocked,
+              complete=run.complete)
     return run

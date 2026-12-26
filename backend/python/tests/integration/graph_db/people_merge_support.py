@@ -8,6 +8,8 @@ same account has a person node under each Cloud connector's own key; after it, o
 """
 from __future__ import annotations
 
+import asyncio
+from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -32,14 +34,22 @@ Named = dict[str, set[tuple[str, str]]]
 class Store:
     graph: Any
     org: str
-    # record id -> {(edge type, person id)}: every entity relation between a record and a person of the org, either way
-    named: Callable[[Any, str], Awaitable[Named]]
+    # (record id, edge type, person id) of every entity relation between a record and a person of the org, either way,
+    # as often as it is stored
+    edges: Callable[[Any, str], Awaitable[list[tuple[str, str, str]]]]
     # person id -> {"sourceKey", "email", "updatedAtTimestamp"}: every person of the org
     persons: Callable[[Any, str], Awaitable[dict[str, dict[str, Any]]]]
     # entity relations of the org with a person end that names no node
     dangling: Callable[[Any, str], Awaitable[int]]
     # entity relations from a person of the org to itself
     self_loops: Callable[[Any, str], Awaitable[int]]
+
+    async def named(self, graph: Any, org: str) -> Named:  # noqa: ANN401
+        """record id -> {(edge type, person id)}"""
+        out: Named = {}
+        for r, t, p in await self.edges(graph, org):
+            out.setdefault(r, set()).add((t, p))
+        return out
 
 
 def ids(org: str) -> dict[str, str]:
@@ -318,11 +328,9 @@ async def each_account_once(store: Store, k: dict[str, str], expect: dict[str, s
     """Every record names each account exactly once per role, a folded node counting as its survivor's account."""
     persons = await store.persons(store.graph, store.org)
     person_keys = {p: str(d.get("sourceKey")) for p, d in persons.items()}
-    per_role: dict[tuple[str, str, str], int] = {}
-    for r, pairs in (await store.named(store.graph, store.org)).items():
-        for t, p in pairs:
-            acc = "acc-11" if person_keys[p].startswith("~merged:") else _account(person_keys[p], k)
-            per_role[(r, t, acc)] = per_role.get((r, t, acc), 0) + 1
+    per_role: Counter[tuple[str, str, str]] = Counter()
+    for r, t, p in await store.edges(store.graph, store.org):
+        per_role[(r, t, "acc-11" if person_keys[p].startswith("~merged:") else _account(person_keys[p], k))] += 1
     assert {key: n for key, n in per_role.items() if n != 1} == {}
     assert set(per_role) == {(k[r], t, a) for r, pairs in expect.items() for t, a in pairs}
     assert await store.dangling(store.graph, store.org) == 0
@@ -375,6 +383,69 @@ async def check_crash_inside_a_transaction(store: Store, monkeypatch: pytest.Mon
             assert failures >= 3, failures
             return
     raise AssertionError("the merge never finished")
+
+
+# ---- two writers on one folded node ------------------------------------------------------------------------------------
+
+
+async def check_concurrent_writers(store: Store, monkeypatch: pytest.MonkeyPatch, together: Any, first: str, second: str) -> None:  # noqa: ANN401
+    """``first`` and ``second`` run at once on the edges of one folded node: a drain (the merge jobs of Jira and of
+    Confluence each hold only their own connector's lease), a re-save of the record that names the survivor, or one
+    that names the folded node by an id read before the fold. ``together(graph, org, folded id, [actor, actor])`` runs
+    them and fails unless both were under way before either ended. Afterwards each record names the account once."""
+    no_grace(monkeypatch)
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pJ": (f"{k['jira']}:acc-14", 1, None), "pC": (f"{k['conf']}:acc-14", 5, None)}, org)
+    await name(g, [(f"r{i}", "pC", "ASSIGNED_TO") for i in range(1, 4)], k)
+    done = await g.mark_people_merged(org, k["pJ"], [k["pC"]], source_key=f"{NS}:acc-14", holder_id=None)
+    assert done == {"marked": [k["pC"]], "rekeyed": True}
+
+    def save(person: str) -> Any:  # noqa: ANN401
+        return lambda: g.replace_record_entity_relations(
+            k["r1"], [C.USERS.value, C.PEOPLE.value], "INFERRED",
+            [{"_from": f"{C.RECORDS.value}/{k['r1']}", "_to": f"{C.PEOPLE.value}/{k[person]}", "edgeType": "ASSIGNED_TO",
+              "origin": "INFERRED", "source": k["conf"], "createdAtTimestamp": 1, "updatedAtTimestamp": 1}])
+    actors = {"drain": lambda: g.move_merged_person_relations(org, k["pC"], k["pJ"], limit=10),
+              "save": save("pJ"), "stale save": save("pC")}
+    pair = [actors[first], actors[second]]
+    for actor, result in zip(pair, await together(g, org, k["pC"], pair), strict=True):
+        if isinstance(result, BaseException):
+            # A writer that lost a conflict wrote nothing: the record is saved again, the drain runs on the next sync.
+            assert g_is_conflict(await _answer(g.is_transient_error(result)), await _answer(g.is_write_conflict(result))), repr(result)
+            await actor()
+    stored = Counter(await store.edges(g, org))
+    assert [e for e, n in stored.items() if n != 1] == []
+    await merge(store)
+    assert sorted(await store.edges(g, org)) == [(k[f"r{i}"], "ASSIGNED_TO", k["pJ"]) for i in range(1, 4)]
+    assert set(await store.persons(g, org)) == {k["pJ"]}
+    assert await store.dangling(g, org) == 0
+
+
+def g_is_conflict(*answers: object) -> bool:
+    return any(a is True for a in answers)
+
+
+async def _answer(value: Any) -> Any:  # noqa: ANN401
+    """``OrgBound`` makes every provider call a coroutine, the synchronous ones too."""
+    return await value if asyncio.iscoroutine(value) else value
+
+
+async def held_together(hold: Any, blocked: Callable[[], Awaitable[int]], actors: list[Any]) -> list[Any]:  # noqa: ANN401
+    """Run ``actors`` while ``hold`` (an async context manager) holds a lock both need: each is started once the ones
+    before it are waiting, and the lock goes only when the store shows them all waiting."""
+    async with hold:
+        tasks = []
+        for n, actor in enumerate(actors, start=1):
+            tasks.append(asyncio.create_task(actor()))
+            async with asyncio.timeout(20):
+                while await blocked() < n:
+                    assert not any(t.done() for t in tasks), "a writer ended without meeting the held edge: the two did not interleave"
+                    await asyncio.sleep(0.05)
+    return await asyncio.gather(*tasks, return_exceptions=True)
+
+
+CONCURRENT = [("drain", "drain"), ("drain", "save"), ("save", "drain"), ("drain", "stale save"), ("stale save", "drain")]
 
 
 # ---- a settled org costs index reads, not a scan -----------------------------------------------------------------------
@@ -450,6 +521,36 @@ async def check_a_blocked_group_is_not_rewritten(store: Store, monkeypatch: pyte
     first = await store.persons(store.graph, store.org)
     await merge(store)
     assert await store.persons(store.graph, store.org) == first
+
+
+async def check_repoint_is_paged(store: Store) -> None:
+    """A survivor that is folded later takes the persons folded into it along, however many."""
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pJ": (f"{k['jira']}:acc-15", 1, None), "pC": (f"{k['conf']}:acc-15", 5, None)}, org)
+    earlier = [f"{org}-old-{i:04d}" for i in range(1203)]
+    for start in range(0, len(earlier), 400):
+        await g.batch_upsert_nodes([
+            {"id": p, "_key": p, "orgId": org, "sourceKey": f"~merged:{k['pC']}:{p}", "createdAtTimestamp": 1,
+             "updatedAtTimestamp": 1} for p in earlier[start:start + 400]], C.PEOPLE.value)
+    await g.mark_people_merged(org, k["pJ"], [k["pC"]], source_key=f"{NS}:acc-15", holder_id=None)
+    assert await keys(store) == {k["pJ"]: f"{NS}:acc-15", **{p: f"~merged:{k['pJ']}:{p}" for p in [k["pC"], *earlier]}}
+
+
+SETTLED = 10_000
+
+
+async def seed_settled(store: Store) -> str:
+    """10,000 settled people whose keys all sort after the prefix returned, which three legacy people carry."""
+    g, org = store.graph, store.org
+    for start in range(0, SETTLED, 1000):
+        await g.batch_upsert_nodes([
+            {"id": f"{org}-q{i}", "_key": f"{org}-q{i}", "orgId": org, "sourceKey": f"{NS}:q-{i:05d}",
+             "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for i in range(start, start + 1000)], C.PEOPLE.value)
+    await g.batch_upsert_nodes([
+        {"id": f"{org}-l{i}", "_key": f"{org}-l{i}", "orgId": org, "sourceKey": f"a-conn:l-{i}", "createdAtTimestamp": 1,
+         "updatedAtTimestamp": 1} for i in range(3)], C.PEOPLE.value)
+    return "a-conn:"
 
 
 async def check_provider_contract(store: Store) -> None:

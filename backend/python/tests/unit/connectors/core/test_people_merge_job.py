@@ -4,8 +4,10 @@ others. The store contract runs on three stores in ``tests/integration/graph_db/
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.data_processor import people_merge_job
 from app.connectors.core.base.data_processor.people_merge_job import (
     merge_namespace_people,
@@ -194,9 +196,7 @@ async def test_a_folded_node_is_emptied_in_batches_and_deleted_after_the_grace(m
 async def test_the_job_runs_for_namespace_connectors_only_and_never_fails_the_sync(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    from types import SimpleNamespace
 
-    from app.config.constants.arangodb import Connectors
 
     graph = _Graph({"a": ("jira:acc-1", 1), "b": ("conf:acc-1", 2)}, APPS)
     assert await run_people_merge(SimpleNamespace(connector_name=Connectors.SLACK), graph, "org") is None
@@ -210,3 +210,19 @@ async def test_the_job_runs_for_namespace_connectors_only_and_never_fails_the_sy
         assert await run_people_merge(SimpleNamespace(connector_name=Connectors.JIRA), _Down({}, APPS), "org") is None
     assert any(r.getMessage() == "people_merge.failed" for r in caplog.records)
     assert "store down" not in caplog.text
+
+
+async def test_a_group_that_stays_blocked_is_counted_and_named_only_at_debug(caplog: pytest.LogCaptureFixture) -> None:
+    graph = _Graph({"a": ("jira:acc-1", 1), "b": ("conf:acc-1", 2), "c": ("jira:acc-2", 1), "d": ("conf:acc-2", 2)}, APPS)
+    real = graph.mark_people_merged
+
+    async def refusing(org_id: str, into_id: str, from_ids: list[str], **kw: object) -> dict | None:
+        # acc-1: the key's holder can be neither the survivor nor folded; acc-2: the other node holds a grant.
+        return None if into_id == "a" else await real(org_id, into_id, [], **kw)
+    graph.mark_people_merged = refusing
+    with caplog.at_level(logging.DEBUG):
+        run = await run_people_merge(SimpleNamespace(connector_name=Connectors.JIRA), graph, "org")
+    assert run is not None and (run.blocked, run.folded, run.failed) == (2, 0, 0)
+    lines = [r for r in caplog.records if r.getMessage() == "people_merge.group_blocked"]
+    assert [(r.levelno, r.person_id) for r in lines] == [(logging.DEBUG, "a"), (logging.DEBUG, "c")]
+    assert [r.blocked for r in caplog.records if r.getMessage() == "people_merge.run"] == [2]
