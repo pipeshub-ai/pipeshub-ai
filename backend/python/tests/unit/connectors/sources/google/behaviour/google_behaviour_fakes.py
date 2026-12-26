@@ -318,6 +318,7 @@ class FakeEntitiesProcessor:
         self.kept_record_groups: list[str] = []
         self.external_app_users: set[str] = set()
         self.active_users: list[Any] = []
+        self.fail_active_users = False
         self.deleted: list[str] = []
         self.metadata_updates: list[Any] = []
         self.content_updates: list[Any] = []
@@ -553,7 +554,12 @@ class FakeEntitiesProcessor:
     async def get_placeholder_records(self, connector_id: str, *_: object, **__: object) -> list[Any]:
         return [r for r in self.records.values() if getattr(r, "is_placeholder", False)]
 
-    async def get_all_active_users(self) -> list[Any]:
+    async def get_all_active_users(self, *, raise_on_error: bool = False) -> list[Any]:
+        if self.fail_active_users:
+            # As the store: the failure is logged and answered [] unless asked to raise.
+            if raise_on_error:
+                raise RuntimeError("graph unavailable while reading the active users")
+            return []
         return list(self.active_users)
 
     async def get_user_by_user_id(self, user_id: str, **_: object) -> object | None:

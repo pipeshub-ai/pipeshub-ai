@@ -1208,9 +1208,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         user's ID as visible in Permission resources"
         (https://developers.google.com/workspace/drive/api/reference/rest/v3/User).
 
-        A holder whose id could not be read just now keeps its shares refused (fail closed), and the run goes on for
-        everyone else. The sync points of this run's items move past those shares, so the account is remembered, and once
-        its id is read a full sync is asked for, which writes them. An id noted on an earlier run stays good."""
+        A holder whose id could not be read, or whom Drive refuses, keeps its shares refused (fail closed), and the run
+        goes on for everyone else. The sync points of this run's items move past those shares, so the account is
+        remembered, and once its id is read (Drive may be turned on for it later) a full sync is asked for, which writes
+        them. An id noted on an earlier run stays good."""
         accounts = self.source_accounts
         if listing_complete:
             # The listing is done: an address it handed to a new account is judged now, not at the first grant write,
@@ -1229,8 +1230,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 about = await (await self._build_user_drive_data_source(user)).about_get(fields="user(permissionId)")
             except HttpError as e:
                 if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
-                    # An account Drive refuses has no Drive to share with; its grants stay refused (fail closed).
+                    # An account Drive refuses has no Drive to share with now; not a part this run failed to read.
                     self.logger.warning("Drive refused the permission id of user %s: %s", user.source_user_id, e)
+                    if not accounts.other_id(user.email, user.source_user_id):
+                        unread.add(user.source_user_id)
                     continue
                 failure = e
             except Exception as e:
@@ -1263,7 +1266,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             ):
                 raise RuntimeError("Could not ask for the full sync that writes the shares refused earlier")
         # One this run did not ask for (suspended, or left out of a cut listing) may come back: it stays remembered.
-        if (still := unread | (waiting - read)) != waiting:
+        still = unread | (waiting - read)
+        if self._run_report is not None:
+            self._run_report.accounts_without_shares = len(still)
+        if still != waiting:
             await self.user_sync_point.update_sync_point(UNREAD_PERMISSION_IDS_SYNC_POINT_KEY, {"accounts": sorted(still)})
 
     def _is_unlisted(self, email: str) -> bool:

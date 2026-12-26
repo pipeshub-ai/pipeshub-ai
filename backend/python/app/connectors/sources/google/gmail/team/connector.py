@@ -1791,7 +1791,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         waiting: set[str] = set()       # addresses whose holder's mail may still have to move
         if any(f"mailbox:{address}" in {g.lower() for g in by_address.get(address, ())} for address in current) \
                 and not await self.data_entities_processor.skips_permission_writes(self.connector_id):
-            readers = {u.email.lower() for u in await self.data_entities_processor.get_all_active_users() if u.email}
+            readers = {u.email.lower() for u in await self.data_entities_processor.get_all_active_users(raise_on_error=True)
+                       if u.email}
             waiting = {u.email.lower() for u in users if u.email and u.is_active is not False} & readers
         for address, holder_group in sorted(current.items()):
             for group_id in sorted(by_address.get(address, set())):

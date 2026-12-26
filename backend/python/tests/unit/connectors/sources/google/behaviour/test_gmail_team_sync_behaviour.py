@@ -400,6 +400,22 @@ async def test_a_holder_whose_mailbox_is_not_read_has_the_address_group_removed_
     assert ws.records.deleted_groups == [f"mailbox:{ALICE}"]
 
 
+async def test_an_unreadable_user_list_does_not_remove_the_address_group(ws: Harness) -> None:
+    """Who has a PipesHub account decides whether the holder's mail still has to move. When that cannot be read the run
+    fails, and the group with the holder's mail stays."""
+    ws.gmail.deliver(ALICE, "holder-mail", sender=OUTSIDER)
+    await ws.sync()
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.directory.users[ALICE].user_id)
+    _deleting_records_with_their_mailbox(ws)
+    ws.records.fail_active_users = True
+
+    with pytest.raises(RuntimeError, match="active users"):
+        await ws.sync()
+
+    assert ws.records.deleted_groups == []
+    assert "holder-mail" in ws.records.records
+
+
 async def test_while_grants_are_not_written_the_address_group_goes_at_once(ws: Harness) -> None:
     """Without a licence, taking the grants off the address's own group would be skipped, so it does not wait."""
     ws.gmail.deliver(ALICE, "old-mail", sender=OUTSIDER)

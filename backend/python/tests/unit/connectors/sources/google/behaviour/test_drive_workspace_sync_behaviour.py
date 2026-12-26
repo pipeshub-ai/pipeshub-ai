@@ -222,30 +222,51 @@ def _asked_for_a_full_sync(ws: Workspace) -> AsyncMock:
     return ws.sync_points.graph_provider.update_node
 
 
-def _drive_does_not_say_who_alice_is(ws: Workspace) -> None:
-    ws.http.fail("GET", r".*/drive/v3/about", 500, "backendError",
+def _drive_does_not_say_who_alice_is(ws: Workspace, status: int = 500, reason: str = "backendError") -> None:
+    ws.http.fail("GET", r".*/drive/v3/about", status, reason,
                  when=lambda req: ws.world.email_of(req.identity) == ALICE)
 
 
-async def test_a_permission_id_drive_did_not_answer_for_does_not_stop_the_run_and_its_shares_come_with_a_full_sync(
-    ws: Workspace,
+def _refuse_grants_of_other_accounts(ws: Workspace) -> None:
+    """As the processor: a grant at a re-used address that does not name its present holder is not written."""
+    accounts = ws.records.source_accounts(CONNECTOR_ID)
+    new_records, new_permissions = ws.records.on_new_records, ws.records.on_updated_record_permissions
+
+    async def held(permissions: list[Any]) -> list[Any]:
+        await accounts.ensure_loaded([p.email for p in permissions if p.email])
+        return [p for p in permissions if not p.email or accounts.holds(p.email, p.external_id)]
+
+    async def on_new_records(batch: list[tuple[Any, list[Any]]], **kwargs: object) -> None:
+        await new_records([(record, await held(permissions)) for record, permissions in batch], **kwargs)
+
+    async def on_updated_record_permissions(record: object, permissions: list[Any]) -> None:
+        await new_permissions(record, await held(permissions))
+
+    ws.records.on_new_records = on_new_records
+    ws.records.on_updated_record_permissions = on_updated_record_permissions
+
+
+@pytest.mark.parametrize(("status", "reason"), [(500, "backendError"), (404, "notFound")])
+async def test_a_permission_id_drive_did_not_give_does_not_stop_the_run_and_its_shares_come_with_a_full_sync(
+    ws: Workspace, caplog: pytest.LogCaptureFixture, status: int, reason: str,
 ) -> None:
     """Without the new holder's permissionId its shares are refused and the items' sync points move past them. The run
-    goes on for everyone else, and once Drive answers a full sync is asked for, once, which writes them."""
+    goes on for everyone else and says how many accounts wait. Once Drive answers, also for an account it refused before,
+    a full sync is asked for, once, which writes them."""
     asked = _asked_for_a_full_sync(ws)
+    _refuse_grants_of_other_accounts(ws)
     alice = ws.world.users[ALICE]
     ws.records.reuse_address(CONNECTOR_ID, ALICE, alice.user_id)
     ws.world.add_item("mine", "mine.txt", parent="root-bob", owner=BOB,
                       perms=[{**reader(ALICE), "id": alice.permission_id}])
-    _drive_does_not_say_who_alice_is(ws)
+    _drive_does_not_say_who_alice_is(ws, status, reason)
 
-    await ws.sync()
+    with caplog.at_level(logging.WARNING):
+        await ws.sync()
 
-    accounts = ws.records.source_accounts(CONNECTOR_ID)
-    await accounts.ensure_loaded([ALICE])
-    assert BOB in {p.email for p in ws.records.permissions["mine"]}
-    # What the processor asks before it writes a grant.
-    assert not accounts.holds(ALICE, alice.permission_id)
+    assert {p.email for p in ws.records.permissions["mine"]} == {BOB}
+    assert "The shares of 1 account(s) at a re-used address were left out" in caplog.text
+    assert ("Could not read the Drive permission id" in caplog.text) == (status == 500)
     await ws.sync()
     asked.assert_not_awaited()          # still unread: a full sync would write nothing more
 
@@ -253,8 +274,12 @@ async def test_a_permission_id_drive_did_not_answer_for_does_not_stop_the_run_an
     await ws.sync()
 
     asked.assert_awaited_once_with(CONNECTOR_ID, "apps", {"pendingFullSync": True})
-    await accounts.ensure_loaded([ALICE])
-    assert accounts.holds(ALICE, alice.permission_id)
+    assert {p.email for p in ws.records.permissions["mine"]} == {BOB}, "an item that did not change is not read again"
+    caplog.clear()
+    await _runner_full_sync(ws, delete_sync_points=True)
+
+    assert {p.email: p.external_id for p in ws.records.permissions["mine"]}[ALICE] == alice.permission_id
+    assert "were left out" not in caplog.text
     await ws.sync()
     asked.assert_awaited_once()
 
