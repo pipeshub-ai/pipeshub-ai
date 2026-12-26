@@ -74,6 +74,7 @@ const documents: CollectionMapping = {
     { col: 'is_deleted', path: 'isDeleted', type: 'bool', readAbsentAs: false },
     { col: 's3', path: 's3', type: 'json' },
     { col: 'azure_blob', path: 'azureBlob', type: 'json' },
+    { col: 'gcs', path: 'gcs', type: 'json' },
     { col: 'local', path: 'local', type: 'json' },
     { col: 'storage_vendor', path: 'storageVendor', type: 'text' },
     { col: 'idempotency_key', path: 'idempotencyKey', type: 'text' },
