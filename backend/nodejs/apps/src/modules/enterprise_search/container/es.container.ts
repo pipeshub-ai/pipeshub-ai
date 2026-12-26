@@ -26,6 +26,9 @@ import { createOrgDeletedAnnouncer } from '../../../libs/repositories/agent-harn
 import { MailService as AuthMailService } from '../../auth/services/mail.service';
 import { Logger } from '../../../libs/services/logger.service';
 import { redactRunConversationFor } from '../utils/utils';
+import { sourcesForCopier } from '../utils/fork-conversation';
+import { answersShownTo } from '../adapters/shown-answers';
+import { askedAgainFor } from '../utils/question-asked-again';
 import { ConfigurationManagerConfig } from '../../configuration_manager/config/config';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
@@ -148,6 +151,7 @@ import { HarnessAgentDeletionLookup } from '../adapters/harness-agent-deletions'
 import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { createAttachmentCarriers } from '../../../libs/repositories/agent-harness/attachment-carriers';
 import { HarnessArtifactCopier } from '../adapters/harness-artifact-copier';
+import { broughtWithQuestion } from '../utils/stored-scope';
 import { createSessionForkStore } from '../../../libs/repositories/agent-harness/session-forks';
 import {
   StorageObjectPurger,
@@ -443,6 +447,7 @@ export class EnterpriseSearchAgentContainer {
         ),
         roles: createSessionRoles(),
         collaboratorTurns: createCollaboratorTurns(keyValueStoreService),
+        questionSources: broughtWithQuestion,
         liveBus: liveBus,
         liveFrames,
         activity: {
@@ -536,6 +541,7 @@ export class EnterpriseSearchAgentContainer {
             streams: () => recordEventStreams(isRedisBroker(), laneCount()),
           },
         },
+        askedAgain: askedAgainFor,
         // MEM-V2 V1.1: the parts registry reads conversation changes in its own group, trimmed behind on Redis.
         memoryParts: {
           consumer: (index) =>
@@ -556,6 +562,8 @@ export class EnterpriseSearchAgentContainer {
         },
         forks: {
           store: createSessionForkStore(),
+          sources: sourcesForCopier,
+          shown: answersShownTo(() => appConfig),
           artifacts: new HarnessArtifactCopier(() => ({
             aiBackend: appConfig.aiBackend,
             jwtSecret: appConfig.jwtSecret,

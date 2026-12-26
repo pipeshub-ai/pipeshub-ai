@@ -38,6 +38,8 @@ from app.connectors.core.base.connector.connector_service import (
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
+    ReindexSuperseded,
+    members_with_grants,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
@@ -278,14 +280,6 @@ LIMITED_SUBTREES_SYNC_POINT_KEY = "limited_subtrees_pending"
 UNDECIDED_KEPT_KEY = f"{UNDECIDED_REMOVALS_SYNC_POINT_PREFIX}kept"
 # Records noted kept through a full sync per call.
 KEPT_RECORDS_BATCH = 100
-# The grants the reindex this task runs has written (None outside a reindex): its outside collaborators need app
-# membership from it, as a sync gives them theirs.
-_reindex_grants: ContextVar[list[Permission] | None] = ContextVar("drive_reindex_grants", default=None)
-
-
-def _note_grants(permissions: Iterable[Permission]) -> None:
-    if (granted := _reindex_grants.get()) is not None:
-        granted.extend(permissions)
 class _Withdrawal(Enum):
     """What applying a deletion or removal did, recorded for the user's sync only from that outcome (never before
     it): `_record_withdrawal`."""
@@ -1372,20 +1366,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         emails = list(self._external_emails if emails is None else emails)
         if not emails:
             return
-        if self._listing_cut:
-            # A person missing from a cut listing looks external: those on a domain of the listed people, of the last
-            # complete listing, or verified for the Workspace (an alias domain with no listed account) are held back
-            # (their membership waits for a complete listing). If the verified domains cannot be read, the listed and
-            # last complete listing's domains still hold people back, and this run's collaborators are not dropped.
-            try:
-                verified = await self._workspace_domains()
-            except Exception as e:
-                self.logger.warning(f"Workspace domains could not be read; holding back by the listed domains only: {e}")
-                verified = set()
-            domains = {e.rpartition("@")[2] for e in self.synced_user_emails} | await self._user_status.known_domains() | verified
-            emails = [e for e in emails if e.rpartition("@")[2] not in domains]
-            if not emails:
-                return
+        domains = await self._held_back_domains()
+        emails = [e for e in emails if e.rpartition("@")[2] not in domains]
+        if not emails:
+            return
         try:
             await self.data_entities_processor.on_external_app_users(
                 emails, self.connector_id
@@ -1393,10 +1377,26 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self.logger.info(
                 "✅ Granted app membership to %d external collaborator(s)", len(emails)
             )
+        except ReindexSuperseded:
+            raise
         except Exception as e:
             log_skipped_part(
                 self.logger, e, f"❌ Failed to grant app membership to external collaborators: {e}",
             )
+
+    async def _held_back_domains(self) -> set[str]:
+        """Domains whose people get no external membership for now. None, unless the last user listing was cut: a person
+        missing from a cut listing looks external, so those on a domain of the listed people, of the last complete
+        listing, or verified for the Workspace (an alias domain with no listed account) wait for a complete listing. If
+        the verified domains cannot be read, the listed and last complete listing's domains still hold people back."""
+        if not self._listing_cut:
+            return set()
+        try:
+            verified = await self._workspace_domains()
+        except Exception as e:
+            self.logger.warning(f"Workspace domains could not be read; holding back by the listed domains only: {e}")
+            verified = set()
+        return {e.rpartition("@")[2] for e in self.synced_user_emails} | await self._user_status.known_domains() | verified
 
     async def _reap_external_app_users(self) -> None:
         """Drop external membership edges whose underlying share no longer exists.
@@ -4446,6 +4446,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 external_record_id=file_id
             )
 
+        except ReindexSuperseded:
+            # Not a file that could not be read: the record must not be counted failed.
+            raise
         except Exception as ex:
             log_skipped_part(self.logger, ex, f"Error processing Google Drive file {metadata.get('id', 'unknown')}: {ex}")
             self._sync_ledger.fail_item(metadata.get("id"))
@@ -4586,7 +4589,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         record_update.record,
                         record_update.new_permissions
                     )
-                    _note_grants(record_update.new_permissions or [])
 
                 if record_update.content_changed:
                     self.logger.debug(f"Content changed for record: {record_update.record.record_name}")
@@ -6760,9 +6762,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
     async def reindex_records(self, records: List[Record]) -> None:
         """Reindex records for Google Drive enterprise."""
-        # Every grant this reindex writes, on whichever path: see _note_grants.
-        granted: list[Permission] = []
-        token = _reindex_grants.set(granted)
         try:
             # Folder sharing may have changed since an earlier call cached it.
             self._parent_grant_cache = {}
@@ -6778,43 +6777,47 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 self.logger.error("Drive data source not initialized. Call init() first.")
                 raise Exception("Drive data source not initialized. Call init() first.")
 
-            # Check records at source for updates
-            org_id = self.data_entities_processor.org_id
-            updated_records = []
-            non_updated_records = []
-            unreadable: list[Record] = []
-            for record in records:
-                try:
-                    updated_record_data = await self._check_and_fetch_updated_record(org_id, record)
-                    if updated_record_data:
-                        updated_record, permissions = updated_record_data
-                        updated_records.append((updated_record, permissions))
-                    else:
-                        non_updated_records.append(record)
-                except _ItemReadFailed:
-                    unreadable.append(record)
-                except Exception as e:
-                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
-                    continue
+            held_back = await self._held_back_domains()
 
-            if unreadable:
-                # Skipped, not processed: the caller marked them NOT_STARTED for this run. FAILED is what a
-                # retry of failed records selects, so they are reindexed once their permissions can be read.
-                self.logger.warning(f"{len(unreadable)} records were not reindexed: their permissions could not be read")
-                await self.data_store_provider.compare_and_set_indexing_status(
-                    [r.id for r in unreadable], ProgressStatus.NOT_STARTED.value, ProgressStatus.FAILED.value
-                )
+            def is_external(email: str) -> bool:
+                external = self._external_collaborator(EntityType.USER, email)
+                return external is not None and external.rpartition("@")[2] not in held_back
 
-            # Update DB only for records that changed at source
-            if updated_records:
-                await self.data_entities_processor.on_new_records(updated_records)
-                _note_grants(p for _, permissions in updated_records for p in permissions)
-                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
-            # After the grants are committed: membership resolves the principals they created. Now, not at the next
-            # sync, whose reaper may also have judged a membership while these grants were being written.
-            await self._flush_external_app_users(
-                {e for p in granted if (e := self._external_collaborator(p.entity_type, p.email))}
-            )
+            # A grant saved here brings its membership with it, not at the next sync.
+            with members_with_grants(is_external):
+                # Check records at source for updates
+                org_id = self.data_entities_processor.org_id
+                updated_records = []
+                non_updated_records = []
+                unreadable: list[Record] = []
+                for record in records:
+                    try:
+                        updated_record_data = await self._check_and_fetch_updated_record(org_id, record)
+                        if updated_record_data:
+                            updated_record, permissions = updated_record_data
+                            updated_records.append((updated_record, permissions))
+                        else:
+                            non_updated_records.append(record)
+                    except _ItemReadFailed:
+                        unreadable.append(record)
+                    except ReindexSuperseded:
+                        raise
+                    except Exception as e:
+                        log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
+                        continue
+
+                if unreadable:
+                    # Skipped, not processed: the caller marked them NOT_STARTED for this run. FAILED is what a
+                    # retry of failed records selects, so they are reindexed once their permissions can be read.
+                    self.logger.warning(f"{len(unreadable)} records were not reindexed: their permissions could not be read")
+                    await self.data_store_provider.compare_and_set_indexing_status(
+                        [r.id for r in unreadable], ProgressStatus.NOT_STARTED.value, ProgressStatus.FAILED.value
+                    )
+
+                # Update DB only for records that changed at source
+                if updated_records:
+                    await self.data_entities_processor.on_new_records(updated_records)
+                    self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
@@ -6823,8 +6826,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         except Exception as e:
             self.logger.error(f"Error during Google Drive enterprise reindex: {e}", exc_info=True)
             raise
-        finally:
-            _reindex_grants.reset(token)
 
     async def _check_and_fetch_updated_record(
         self, org_id: str, record: Record
@@ -6940,7 +6941,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
             return None
 
-        except _ItemReadFailed:
+        except (_ItemReadFailed, ReindexSuperseded):
             raise
         except Exception as e:
             log_skipped_part(self.logger, e, f"Error checking Google Drive enterprise record {record.id} at source: {e}")

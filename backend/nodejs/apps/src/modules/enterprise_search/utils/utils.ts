@@ -1,3 +1,4 @@
+import { afterLastInput } from './finished-replies';
 import { parseTurnLabel } from '../../agent-harness/domain/turn-labels';
 import {
   couldNotDoOf,
@@ -69,6 +70,7 @@ import {
   type NewMessage,
   type NewSessionError,
   type QuestionFiles,
+  type QuestionWriter,
   type SessionActor,
   type SessionScope,
   type RunStateChange,
@@ -547,7 +549,8 @@ export const updateMessageById = async (
  * Rewrite a stored `user_query` row, used when the user edits the last question and regenerates its answer. Only
  * `content` changes, and the files when the edit replaced them (omitted keeps the stored ones); mentions and seq
  * stay as they were. Scoped to the conversation, so an id from anywhere else matches nothing. The row gets a fresh
- * change stamp, so a reader that already holds it learns of the edit.
+ * change stamp, so a reader that already holds it learns of the edit. `writer`: whose words these are, in a chat that
+ * was handed over.
  */
 export const updateUserQueryContent = (
   messageId: { toString(): string } | string,
@@ -556,6 +559,7 @@ export const updateUserQueryContent = (
   orgId: { toString(): string } | string,
   tx?: Tx | null,
   files?: QuestionFiles,
+  writer?: QuestionWriter,
 ): Promise<MessageDto | null> =>
   getConversationRepository().updateUserQueryContent(
     String(messageId),
@@ -564,6 +568,7 @@ export const updateUserQueryContent = (
     content,
     files,
     tx ?? undefined,
+    writer,
   );
 
 export const hasAskUserQuestionTool = (msg: IMessage | undefined): boolean =>
@@ -671,6 +676,9 @@ export const getMessages = async (
     sort?: 1 | -1;
     /** A durable answer's label (P2.5a) is never read unless asked for by name: it names sources a reader may not see. */
     withLabels?: boolean;
+    /** See `ConversationRepository.listMessages`. */
+    withSenders?: boolean;
+    neverHandedOver?: boolean;
     /** More conditions on the rows (`ConversationDetailExtension.rowFilter`). */
     filter?: EditionRowFilter;
   },
@@ -685,6 +693,8 @@ export const getMessages = async (
       withCitations: options.populateCitations,
       order: options.sort === -1 ? 'desc' : 'asc',
       withLabels: options.withLabels,
+      withSenders: options.withSenders,
+      neverHandedOver: options.neverHandedOver,
       rowFilter: options.filter,
     },
     tx ?? undefined,
@@ -1346,11 +1356,12 @@ export const buildAIResponseMessage = (
   if (read !== undefined) message.sourcesRead = read;
   else if (data.sourcesRead !== undefined && data.sourcesRead !== null)
     message.sourcesRead = { recordIds: [], complete: false };
-  // An answer to a limited token says so, or that token could not read back one that names no source.
+  // An answer to a limited token says so, or that token could not read back one that names no source. What its run
+  // read stays not known for everyone else when the service said nothing of it.
   const within = requestKnowledgeLimit();
   if (within !== undefined)
     message.sourcesRead = {
-      ...(message.sourcesRead ?? { recordIds: [], complete: true }),
+      ...(message.sourcesRead ?? { recordIds: [], complete: false }),
       within,
     };
 
@@ -1672,6 +1683,18 @@ export const historyTurns = (
   const parts = msg.parts;
   if (msg.messageType !== 'bot_response' || !parts?.some(isTakenInput)) {
     return [historyTurn(msg, parts, askResults)];
+  }
+  // A copy of another person's answer: what the run said earlier is that person's, and judged for each reader.
+  if (
+    parts.some(
+      (part) =>
+        isTakenInput(part) &&
+        (part.askedBy !== undefined || part.askedByOther !== undefined),
+    )
+  ) {
+    return [
+      historyTurn(msg, afterLastInput(parts) as IMessagePart[], askResults),
+    ];
   }
   const turns: HistoryTurn[] = [];
   let segment: IMessagePart[] = [];

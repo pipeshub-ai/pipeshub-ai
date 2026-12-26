@@ -72,6 +72,7 @@ from app.agent_loop_lib.transport.opik_tracing import (
     maybe_start_named_span,
     record_named_span_output,
 )
+from app.agents.agent_loop.artifact_provenance import answer_names_all
 from app.agents.agent_loop.error_classification import _USER_MESSAGES, classify_error, error_detail, model_failure_answer
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.hooks.ask_user_question import _ASK_USER_QUESTION_TOOL_NAMES
@@ -142,9 +143,14 @@ class AnswerFinalizer:
 
     def _sources_read(self) -> dict[str, Any]:
         """What the run's tools read, cited or not, for the answer to carry (`sourcesRead`): Node shows another person's
-        answer to a reader only when each record is readable to them. Nothing here reaches the model."""
+        answer to a reader only when each record is readable to them. An empty list says that they read none; an answer
+        without the list is one nobody can say it of. Nothing here reaches the model."""
         read = sources_read_of_state(self._context.tool_state)
-        return {} if read is None else {"sourcesRead": read}
+        read = read if read is not None else {"recordIds": [], "complete": True}
+        # A complete label says it already.
+        if (request_label(self._context) or {}).get("complete") is not True and answer_names_all(self._context.tool_state, read):
+            read = {**read, "allNamed": True}
+        return {"sourcesRead": read}
 
     def _attach_parts(self, completion_data: dict[str, Any], *, final_text: str | None = None, append: bool = False) -> None:
         """Fills `completion_data["parts"]` from `context.transcript_
@@ -760,6 +766,7 @@ class AnswerFinalizer:
         if detail:
             error_response["errorDetail"] = detail
         error_response.update(_tool_names_from_state(self._context.tool_state))
+        error_response.update(self._sources_read())
         self._attach_parts(error_response, final_text=answer)
         from app.utils.streaming import strip_llm_authored_markers_in_parts
 

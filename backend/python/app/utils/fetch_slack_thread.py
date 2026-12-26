@@ -1024,7 +1024,7 @@ def create_fetch_slack_thread_tool(
                 if graph_provider is not None and org_id and user_id
                 else None
             )
-            return await _fetch_thread_records_impl(
+            result = await _fetch_thread_records_impl(
                 record_id=record_id,
                 virtual_record_id_to_result=virtual_record_id_to_result,
                 graph_provider=graph_provider,
@@ -1035,6 +1035,11 @@ def create_fetch_slack_thread_tool(
                 user_id=user_id,
                 scope_state=tool_state,
             )
+            if result.get("records"):
+                # When a record was read is for its citations, which take it from the run's record map; in the answer it
+                # would make every read of one thread a different text.
+                result = {**result, "records": [{k: v for k, v in r.items() if k != "fetched_at"} for r in result["records"]]}
+            return result
         except Exception as e:
             logger.exception("fetch_slack_thread_tool failed")
             return {"ok": False, "error": f"Failed to fetch Slack thread: {e}"}

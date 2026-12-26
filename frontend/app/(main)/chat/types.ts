@@ -407,7 +407,7 @@ export interface AppliedFilterNode {
   mimeType?: string;
   /** Named in the question with @. Absent on messages saved before this was kept. */
   mentioned?: boolean;
-  /** Named with @ and also part of the chat's own selection, which a reopened chat goes on with. */
+  /** For one named with @: whether it is also part of the chat's own selection, which a reopened chat goes on with. */
   picked?: boolean;
   /**
    * A project's source the person can't open (the server checked): its name is empty, and it is never shown.
@@ -1643,6 +1643,8 @@ export type ToolCallPartStatus = 'running' | 'completed' | 'failed' | 'blocked' 
 export type ApprovalStubStatus = 'approved' | 'not_run' | 'denied' | 'expired';
 
 export interface MessagePart {
+  /** `user_input` of another person's answer: whether someone other than the reader added the message. */
+  askedByOther?: boolean;
   /** `text`: an answer a failed run gave earlier, withheld from its asker as a whole answer is (`answerHidden`). */
   answerHidden?: ConversationMessage['answerHidden'];
   /** `user_input`: a message the user sent while the run worked, where the run took it. */

@@ -651,6 +651,10 @@ _REASON_CASES = [
     ("Summarize the Tidewatch programme notes.", _order("7A1B"), TITLES, "named_off_ranking"),
     ("Summarize the document", _order("6A4B"), {}, "unnamed_split"),
     ("Summarize the document", _order("6A3B1C"), {}, "unnamed_share"),
+    # The only title of the quarter asked for is of another year.
+    ("Summarize Q3-2024-Board-Pack.pdf", _order("6A2B"), {"a": "Q3-2023-Board-Pack.pdf", "b": "HR Policy"},
+     "named_absent"),
+    ('Summarize "HR Policy"', _order("6A2B"), {"a": "HR Policy Guide", "b": "HR Policy"}, "exact_name"),
 ]
 
 
@@ -659,7 +663,7 @@ def test_every_decision_says_why(request_text: str, records: list[str], titles: 
     target, why = _whole_read_decision(request_text, records, titles)
     assert why == reason and why in WHOLE_READ_REASONS
     assert target == _whole_read_target(request_text, records, titles)
-    assert (target is not None) == (why in {"named", "named_off_ranking", "unnamed_share"})
+    assert (target is not None) == (why in {"named", "named_off_ranking", "unnamed_share", "exact_name"})
 
 
 def test_every_reason_is_reachable() -> None:

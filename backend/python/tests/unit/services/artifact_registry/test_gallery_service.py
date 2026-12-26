@@ -18,7 +18,7 @@ from app.services.artifact_registry.gallery import (
 from app.services.artifact_registry.models import Actor
 from tests.support.shared_chats import SharedChats
 
-from .fakes import FakeGraphProvider
+from .fakes import FakeGraphProvider, stored_provenance
 
 
 def _service(graph=None) -> ArtifactGalleryService:
@@ -76,10 +76,16 @@ def _row(**overrides):
     return row
 
 
+async def _made_from_nothing(_collection: str, _field: str, ids: list[str], **_: object) -> list[dict]:
+    """Every file asked about, both its versions known to be made from no record."""
+    return [{"id": artifact_id, "provenance": stored_provenance([], [])} for artifact_id in ids]
+
+
 @pytest.fixture
 def graph():
     g = AsyncMock()
     g.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1", "id": "user-key-1"})
+    g.get_nodes_by_field_in = AsyncMock(side_effect=_made_from_nothing)
     g.get_edges_to_node = AsyncMock(return_value=[reader_edge("user-key-1", "art-1", direct=True, chat=False, now=1)])
     return g
 
@@ -100,6 +106,7 @@ class TestGalleryList:
         kwargs = graph.list_accessible_artifacts.await_args.kwargs
         assert kwargs["user_id"] == "user-key-1"
         assert kwargs["skip"] == 0
+        assert kwargs["with_counts"] is False
 
     @pytest.mark.asyncio
     async def test_reads_every_batch_once_and_counts_a_file_met_twice_once(self, graph) -> None:
@@ -112,9 +119,26 @@ class TestGalleryList:
 
         graph.list_accessible_artifacts = AsyncMock(side_effect=batch)
         page = await _service(graph).list(_actor(), ArtifactListQuery(page=6, limit=100))
-        assert [c.kwargs["skip"] for c in graph.list_accessible_artifacts.await_args_list] == [0, _LIST_BATCH]
+        assert [c.kwargs["skip"] for c in graph.list_accessible_artifacts.await_args_list] == [0, _LIST_BATCH - 1]
         assert (page.total_count, page.total_pages) == (len(rows), 6)
         assert [item.artifact_id for item in page.items] == ["art-500", "art-501"]
+
+    @pytest.mark.parametrize("gone", [1, 5, _LIST_BATCH, _LIST_BATCH + 3])
+    async def test_files_deleted_between_two_batches_hide_no_other(self, graph, gone: int) -> None:
+        rows = [_row(id=f"art-{i}") for i in range(2 * _LIST_BATCH + 40)]
+        reads = 0
+
+        async def batch(*, skip: int, limit: int, **_: object) -> tuple[list[dict], dict[str, int]]:
+            nonlocal reads
+            reads += 1
+            left = rows if reads == 1 else rows[gone:]
+            return left[skip:skip + limit], {"mine": len(left), "shared": 0}
+
+        graph.list_accessible_artifacts = AsyncMock(side_effect=batch)
+        # Everything still there is met: the total holds what the first batch read and all that came after it.
+        total = len(rows) - max(gone - _LIST_BATCH, 0)
+        page = await _service(graph).list(_actor(), ArtifactListQuery(page=(total + 99) // 100, limit=100))
+        assert (page.total_count, page.items[-1].artifact_id) == (total, rows[-1]["id"])
 
     @pytest.mark.asyncio
     async def test_empty(self, graph):
@@ -161,6 +185,7 @@ class TestGalleryList:
             {"from_id": "user-key-2", "from_collection": "users", "to_id": "art-1", "role": "OWNER"},
             reader_edge("user-key-1", "art-1", direct=False, chat=True, now=1),
         ]
+        graph.nodes["artifacts"] = {aid: {"provenance": stored_provenance([])} for aid in ("art-1", "art-2")}
         row = _row(permission={"role": "READER", "type": "USER"})
         graph.list_accessible_artifacts = AsyncMock(side_effect=lambda **_: ([dict(row)], {"mine": 0, "shared": 1}))
         graph.get_artifact_detail = AsyncMock(side_effect=lambda *_: dict(row))

@@ -35,6 +35,7 @@ export type DocumentPatch = Partial<
     | 'sizeInBytes'
     | 's3'
     | 'azureBlob'
+    | 'gcs'
     | 'local'
     | 'isDeleted'
     | 'deletedByUserId'

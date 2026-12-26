@@ -95,6 +95,8 @@ services:
 
       # Key-Value Store Configuration
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}
+      # Accepts one change of stores: the code the refused start prints (empty: none)
+      - PIPESHUB_STORES_CHANGE=${PIPESHUB_STORES_CHANGE:-}
       # Stores are named so that a new default in the application never moves this stack.
       - DOC_STORE=mongo
 
@@ -526,7 +528,7 @@ services:
         soft: 65536
         hard: 65536
     ports: 
-    - "6379:6379"
+    - "127.0.0.1:6379:6379"
     restart: always
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}

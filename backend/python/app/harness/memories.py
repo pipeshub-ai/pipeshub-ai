@@ -43,6 +43,9 @@ RECALLED_EVENT = "x.pipeshub.memory.recalled"
 RUN_NOTICE = "x.pipeshub.run.notice"
 # A Node that accepts the notice below from a worker names this on its claims; an older Node refuses the code.
 MEMORY_UNAVAILABLE_NOTICE = "memory_unavailable_notice"
+# A Node that serves the pre-run memory packet's gate names this on its claims (memory v2 B1); a worker pushes none
+# under any other.
+MEMORY_PACKET = "memory_packet"
 _PATH = "/memories"
 
 
@@ -59,11 +62,14 @@ def _proposed(item: Mapping[str, JsonValue]) -> RecalledMemory:
     return RecalledMemory(memory_id=str(item["memoryId"]), scope=scope, kind=kind, content=str(item["content"]))
 
 
-def _recalled(item: Mapping[str, JsonValue]) -> RecalledMemory:
+def _recalled(item: Mapping[str, JsonValue], *, unnamed_reads: bool) -> RecalledMemory:
     scope, kind = item.get("scope"), item.get("kind")
     label = item.get("label")
     if scope not in MEMORY_SCOPES or kind not in MEMORY_KINDS or not isinstance(label, dict):
         raise MemoryUnavailable("invalid memory from Node")
+    if unnamed_reads and isinstance(item.get("unnamedReads"), bool):
+        # Beside the label, whose strict form an older worker would refuse with it.
+        label = {**label, "unnamedReads": item["unnamedReads"]}
     return RecalledMemory(
         memory_id=str(item["memoryId"]),
         scope=scope,
@@ -78,8 +84,12 @@ def _recalled(item: Mapping[str, JsonValue]) -> RecalledMemory:
 class NodeMemorySource:
     """One attempt's memory: the run's pinned memories and its proposals, through Node."""
 
-    def __init__(self, route: AttemptRoute) -> None:
+    def __init__(self, route: AttemptRoute, *, unnamed_reads: bool = False) -> None:
+        """``unnamed_reads``: the claim's journal accepts ``LABEL_UNNAMED_READS``. Without it what Node says of them is
+        left out, which reads as not known: with two Node versions running, the run's event may reach the older one,
+        which refuses a label that has the field."""
         self._route = route
+        self._unnamed_reads = unnamed_reads
         self._log = route.log(LOGGER)
 
     async def recall(self) -> Sequence[RecalledMemory]:
@@ -88,7 +98,7 @@ class NodeMemorySource:
             raise self._refusal(response, "memory.recall")
         try:
             items = cast("list[dict[str, JsonValue]]", response.json()["memories"])
-            return [_recalled(item) for item in items]
+            return [_recalled(item, unnamed_reads=self._unnamed_reads) for item in items]
         except (KeyError, TypeError, ValueError) as exc:
             self._log.warning("memory.unavailable", reason=MemoryUnavailable.reason_code, operation="memory.recall")
             raise MemoryUnavailable("invalid recall answer from Node") from exc
@@ -103,7 +113,7 @@ class NodeMemorySource:
             raise self._refusal(response, "memory.search")
         try:
             items = cast("list[dict[str, JsonValue]]", response.json()["memories"])
-            return [_recalled(item) for item in items]
+            return [_recalled(item, unnamed_reads=self._unnamed_reads) for item in items]
         except (KeyError, TypeError, ValueError) as exc:
             self._log.warning("memory.unavailable", reason=MemoryUnavailable.reason_code, operation="memory.search")
             raise MemoryUnavailable("invalid search answer from Node") from exc
@@ -243,6 +253,7 @@ def source_free(memories: Sequence[RecalledMemory]) -> list[RecalledMemory]:
 
 
 __all__ = [
+    "MEMORY_PACKET",
     "MEMORY_UNAVAILABLE_NOTICE",
     "RECALLED_EVENT",
     "NodeMemorySource",

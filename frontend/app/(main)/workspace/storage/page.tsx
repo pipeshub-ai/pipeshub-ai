@@ -22,7 +22,7 @@ import {
 } from '@/app/components/storage-config';
 import { StorageApi } from './api';
 
-const PROVIDERS = ['local', 's3', 'azureBlob'] as const;
+const PROVIDERS = ['local', 's3', 'azureBlob', 'gcs'] as const;
 
 const sectionStyle: React.CSSProperties = {
   border: '1px solid var(--olive-3)',
@@ -50,6 +50,7 @@ function CurrentStorage({ saved }: { saved: SavedStorage }) {
     local: t('onboarding.stepStorage.providerLocal'),
     s3: t('onboarding.stepStorage.providerS3'),
     azureBlob: t('onboarding.stepStorage.providerAzure'),
+    gcs: t('onboarding.stepStorage.providerGcs'),
   }[saved.providerType];
   const notSet = t('workspace.storage.notSet');
 
@@ -83,6 +84,25 @@ function CurrentStorage({ saved }: { saved: SavedStorage }) {
           {!saved.usesAzureConnectionString && (
             <SummaryRow label={t('workspace.storage.summary.container')} value={saved.containerName || notSet} />
           )}
+          {saved.usesAzureIdentity && (
+            <SummaryRow
+              label={t('workspace.storage.summary.credentials')}
+              value={t('workspace.storage.summary.serverIdentity')}
+            />
+          )}
+        </>
+      )}
+      {saved.providerType === 'gcs' && (
+        <>
+          <SummaryRow label={t('workspace.storage.summary.bucket')} value={saved.gcsBucketName || notSet} />
+          <SummaryRow
+            label={t('workspace.storage.summary.credentials')}
+            value={
+              saved.gcsAuth === 'applicationDefault'
+                ? t('workspace.storage.summary.serverIdentity')
+                : t('workspace.storage.summary.serviceAccountKey')
+            }
+          />
         </>
       )}
       {saved.providerType === 'local' && (

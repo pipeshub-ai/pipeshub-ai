@@ -83,6 +83,9 @@ class RunScope:
         #: Set by the in-process pipeline, whose run ends when the record's indexing completes.
         self.in_process = False
         self.finished = False
+        #: Answers this run paid for that should have been stored and were not (writes are off, or the store failed): a retry of
+        #: the record would buy them again. A reply not worth storing (cut off, incomplete) is not counted.
+        self.unstored = 0
         #: The stage deadline this run was given (the record budget a caller sent); None: the process's own setting.
         self.stage_deadline_s = stage_deadline_s
         self._clock = clock

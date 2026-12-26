@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs'
+import { join } from 'path'
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -7,7 +9,47 @@ import {
   MigrationConfig,
   MigrationResult,
   checkAndMigrateIfNeeded,
+  MIGRATION_FLAG_KEY,
+  GENERATED_KEYS,
 } from '../../../../src/libs/keyValueStore/migration/kvStoreMigration.service'
+
+/**
+ * etcd as the client shows it: a listing of names, and one key with its value and lease. A listing with the values is
+ * refused, as one above 4 MiB is. A key in `leased` carries a lease.
+ */
+const fakeEtcd = (
+  keys: Record<string, string>,
+  leased: readonly string[] = [],
+  beforeRead?: () => Promise<void>,
+) => ({
+  getAll: () => ({
+    keys: async () => Object.keys(keys),
+    exec: async () => {
+      throw new Error('8 RESOURCE_EXHAUSTED: Received message larger than max')
+    },
+  }),
+  get: (k: string) => {
+    const read = async () => (await beforeRead?.(), keys[k])
+    return {
+      string: async () => (await read()) ?? null,
+      exec: async () => {
+        const value = await read()
+        const kv = value === undefined ? [] : [{ value: Buffer.from(value), lease: leased.includes(k) ? '7587' : '0' }]
+        return { kvs: kv }
+      },
+    }
+  },
+  close: async () => {},
+})
+
+/** The script that writes the copy's mark, on a Redis that is a map. */
+const marking = (data: Map<string, string>) => async (script: string, _keys: number, key: string) => {
+  if (script.includes("== 'true'")) {
+    if (data.get(key) === 'true') return 0
+    data.set(key, 'copying')
+  }
+  return 1
+}
 
 describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
   afterEach(() => {
@@ -123,18 +165,41 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
     })
 
     describe('isMigrationCompleted', () => {
-      it('should return false when Redis connection fails', async () => {
-        const service = new KVStoreMigrationService({
-          etcd: { host: 'non-existent', port: 2379 },
-          redis: { host: 'non-existent', port: 1 },
+      const unreadable = () => {
+        const quit = sinon.stub().rejects(new Error('Connection is closed.'))
+        sinon.stub(KVStoreMigrationService.prototype as any, 'redisProvider').returns({
+          createClient: () => ({ get: sinon.stub().rejects(new Error('read ECONNRESET')), quit }),
         })
+      }
 
-        const result = await service.isMigrationCompleted()
-        expect(result).to.be.false
+      it('throws when the flag cannot be read: unreadable is not "not completed"', async () => {
+        unreadable()
+        const error = await new KVStoreMigrationService(mockConfig).isMigrationCompleted().then(() => undefined, (e: Error) => e)
+        expect(error?.message).to.contain('nothing was copied').and.contain('ECONNRESET')
+      })
+
+      it('copies nothing when the flag cannot be read', async () => {
+        unreadable()
+        const etcd = sinon.stub(KVStoreMigrationService.prototype, 'isEtcdAvailable').resolves(true)
+        const migrate = sinon.stub(KVStoreMigrationService.prototype, 'migrate')
+        const error = await checkAndMigrateIfNeeded(mockConfig).then(() => undefined, (e: Error) => e)
+        expect(error).to.be.instanceOf(Error)
+        expect(etcd.called || migrate.called).to.be.false
       })
     })
 
     describe('isEtcdAvailable', () => {
+      // the ways an operator stops etcd while ETCD_URL stays set: nothing answers, and its certificates may be gone
+      for (const [name, etcd] of [
+        ['nothing listens', { host: '127.0.0.1', port: 1 }],
+        ['the name does not resolve', { host: 'etcd.invalid', port: 2379 }],
+        ['the certificate files are absent', { host: '127.0.0.1', port: 1, tls: { caFile: '/absent/ca', certFile: '/absent/crt', keyFile: '/absent/key' } }],
+      ] as const)
+        it(`is false when ${name}`, async () => {
+          const service = new KVStoreMigrationService({ ...mockConfig, etcd: { ...etcd, dialTimeout: 500 } })
+          expect(await service.isEtcdAvailable()).to.equal(false)
+        })
+
       it('should return false when etcd is not available', async () => {
         sinon.stub(etcd3, 'Etcd3').callsFake(
           () =>
@@ -188,6 +253,16 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
     })
 
     describe('private methods', () => {
+      it('takes an answer of any size from etcd: a long list of names or one large value must not stop the copy', async () => {
+        const made = sinon.stub(etcd3, 'Etcd3').callsFake(() => ({ close: async () => {} }) as any)
+        const service = new KVStoreMigrationService(mockConfig)
+        sinon.stub(service as any, 'redisProvider').returns({ createClient: () => ({}) })
+
+        await (service as any).connect()
+
+        expect(made.firstCall.args[0]).to.deep.include({ grpcOptions: { 'grpc.max_receive_message_length': -1 } })
+      })
+
       it('disconnect should handle null clients', async () => {
         const service = new KVStoreMigrationService(mockConfig)
         // Both clients are null by default
@@ -311,14 +386,16 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'disconnect').resolves()
 
       const mockGetAll = { keys: sinon.stub().resolves(['key1']) }
-      const mockGet = { string: sinon.stub().resolves(null) }
+      const mockGet = { string: sinon.stub().resolves(null), exec: sinon.stub().resolves({ kvs: [] }) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
         get: sinon.stub().returns(mockGet),
         close: sinon.stub().resolves(),
       }
       ;(service as any).redisClient = {
-        set: sinon.stub().resolves(),
+        get: sinon.stub().resolves(null),
+        set: sinon.stub().resolves('OK'),
+        eval: sinon.stub().resolves(1),
         quit: sinon.stub().resolves(),
       }
 
@@ -336,14 +413,17 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'disconnect').resolves()
 
       const mockGetAll = { keys: sinon.stub().resolves(['key1']) }
-      const mockGet = { string: sinon.stub().rejects(new Error('etcd read error')) }
+      const failed = new Error('etcd read error')
+      const mockGet = { string: sinon.stub().rejects(failed), exec: sinon.stub().rejects(failed) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
         get: sinon.stub().returns(mockGet),
         close: sinon.stub().resolves(),
       }
       ;(service as any).redisClient = {
-        set: sinon.stub().resolves(),
+        get: sinon.stub().resolves(null),
+        set: sinon.stub().resolves('OK'),
+        eval: sinon.stub().resolves(1),
         quit: sinon.stub().resolves(),
       }
 
@@ -365,11 +445,13 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       const mockGetAll = { keys: sinon.stub().resolves(['key1', 'key2']) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
-        get: sinon.stub().returns({ string: sinon.stub().resolves('value') }),
+        get: sinon.stub().returns({ string: sinon.stub().resolves('value'), exec: sinon.stub().resolves({ kvs: [{ value: Buffer.from('value'), lease: '0' }] }) }),
         close: sinon.stub().resolves(),
       }
       ;(service as any).redisClient = {
-        set: sinon.stub().resolves(),
+        get: sinon.stub().resolves(null),
+        set: sinon.stub().resolves('OK'),
+        eval: sinon.stub().resolves(1),
         quit: sinon.stub().resolves(),
       }
 
@@ -379,6 +461,31 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(result.migratedKeys).to.have.lengthOf(2)
       expect(result.failedKeys).to.be.empty
     })
+
+    for (const [name, options, flagged] of [
+      // no record says the settings are in etcd: as before, an empty etcd is not asked again over newer Redis settings
+      ['sets the completed flag when etcd held no keys', undefined, true],
+      // the record does: nothing was copied, and the next start must try again
+      ['does not set it for an empty etcd that must hold the settings', { markEmpty: false }, false],
+    ] as const)
+      it(`migrate ${name}`, async () => {
+        const service = new KVStoreMigrationService(mockConfig)
+
+        sinon.stub(service, 'isEtcdAvailable').resolves(true)
+        sinon.stub(service as any, 'connect').resolves()
+        sinon.stub(service as any, 'disconnect').resolves()
+        sinon.stub(service as any, 'publishCacheInvalidation').resolves()
+        const flag = sinon.stub(service as any, 'setMigrationCompleted').resolves()
+        ;(service as any).redisClient = { get: async () => null }
+        ;(service as any).etcdClient = {
+          getAll: sinon.stub().returns({ keys: sinon.stub().resolves([]) }),
+        }
+
+        const result = await service.migrate(options)
+
+        expect(result.success).to.be.true
+        expect(flag.called).to.equal(flagged)
+      })
 
     it('migrate should use default keyPrefix when not configured', async () => {
       const configNoPrefix: MigrationConfig = {
@@ -393,21 +500,506 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'setMigrationCompleted').resolves()
       sinon.stub(service as any, 'publishCacheInvalidation').resolves()
 
-      const mockSetStub = sinon.stub().resolves()
+      const mockSetStub = sinon.stub().resolves('OK')
       const mockGetAll = { keys: sinon.stub().resolves(['key1']) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
-        get: sinon.stub().returns({ string: sinon.stub().resolves('val') }),
+        get: sinon.stub().returns({ string: sinon.stub().resolves('val'), exec: sinon.stub().resolves({ kvs: [{ value: Buffer.from('val'), lease: '0' }] }) }),
         close: sinon.stub().resolves(),
       }
       ;(service as any).redisClient = {
+        get: sinon.stub().resolves(null),
         set: mockSetStub,
+        eval: sinon.stub().resolves(1),
         quit: sinon.stub().resolves(),
       }
 
       await service.migrate()
 
       expect(mockSetStub.firstCall.args[0]).to.include('pipeshub:kv:key1')
+    })
+  })
+
+  describe('a late or repeated copy cannot overwrite Redis', () => {
+    const flag = `pipeshub:kv:${MIGRATION_FLAG_KEY}`
+    const a = 'pipeshub:kv:/a'
+    const b = 'pipeshub:kv:/b'
+    interface Hooks {
+      beforeRead?: () => Promise<void>
+      beforeSet?: (key: string) => Promise<void>
+      leased?: readonly string[]
+    }
+    // one Redis and one etcd for every start, with the few commands the copy uses
+    const start = (data: Map<string, string>, etcd: Record<string, string>, hooks: Hooks = {}) => {
+      const service = new KVStoreMigrationService(mockConfig)
+      sinon.stub(service, 'isEtcdAvailable').resolves(true)
+      sinon.stub(service as any, 'connect').callsFake(async () => {
+        ;(service as any).redisClient = {
+          get: async (k: string) => data.get(k) ?? null,
+          set: async (k: string, v: string, ...options: unknown[]) => {
+            await hooks.beforeSet?.(k)
+            if (options.includes('NX') && data.has(k)) return null
+            data.set(k, v)
+            return 'OK'
+          },
+          eval: marking(data),
+          publish: async () => 0,
+          quit: async () => 'OK',
+        }
+        ;(service as any).etcdClient = fakeEtcd(etcd, hooks.leased, hooks.beforeRead)
+      })
+      return service
+    }
+    const once = (run: () => Promise<void>) => {
+      let done = false
+      return async () => {
+        if (done) return
+        done = true
+        await run()
+      }
+    }
+
+    it('writes nothing, and names the keys, where Redis holds other values', async () => {
+      const data = new Map([[a, 'saved in Redis']])
+      const result = await start(data, { '/a': 'etcd', '/b': '2' }).migrate()
+      expect(result.success).to.equal(false)
+      expect(result.conflicts).to.deep.equal(['/a'])
+      expect(result.error).to.contain('/a').and.contain('pipeshub:kv:').and.contain('ETCD_URL')
+      expect([...data]).to.deep.equal([[a, 'saved in Redis']])
+    })
+
+    // Compose sets ETCD_URL itself, so "remove it" alone is advice some installs cannot follow
+    it('says how to keep Redis in every kind of install', async () => {
+      const { error } = await start(new Map([[a, 'newer']]), { '/a': 'etcd' }).migrate()
+      expect(error).to.contain('stop etcd').and.contain('kv-etcd').and.contain('etcd.enabled=false').and.contain('ETCD_URL')
+    })
+
+    it('logs every differing key once, names only, and names the first 20 in the message', async () => {
+      const names = Array.from({ length: 300 }, (_, i) => `/k/${i}`)
+      const data = new Map(names.map((n) => [`pipeshub:kv:${n}`, `redis-value-${n}`]))
+      const service = start(data, Object.fromEntries(names.map((n) => [n, `etcd-value-${n}`])))
+      const log = sinon.stub((service as any).logger, 'error')
+      const result = await service.migrate()
+
+      const listed = log.getCalls().filter((c) => (c.args[1] as any)?.names)
+      expect(listed).to.have.lengthOf(1)
+      expect((listed[0]!.args[1] as any).names).to.deep.equal(names)
+      expect(JSON.stringify(log.args)).to.not.contain('-value-')
+      expect(result.error).to.contain('300 key(s)').and.contain('/k/19').and.not.contain('/k/20,')
+    })
+
+    it('says how many etcd keys Redis lacks, which keeping Redis would leave out', async () => {
+      const result = await start(new Map([[a, 'newer']]), { '/a': 'etcd', '/b': '2', '/c': '3' }).migrate()
+      expect(result.error).to.contain('lacks 2 of the keys etcd holds')
+    })
+
+    it('counts only the keys still missing when a difference shows up while writing', async () => {
+      const data = new Map<string, string>()
+      const result = await start(data, { '/a': '1', '/b': '2' }, {
+        beforeSet: async (k) => {
+          if (k === a) data.set(a, 'written meanwhile')
+        },
+      }).migrate()
+      expect(result.conflicts).to.deep.equal(['/a'])
+      expect(result.error).to.contain('lacks 0 of the keys etcd holds')
+    })
+
+    it('does not count a key etcd no longer holds as one Redis lacks', async () => {
+      const data = new Map<string, string>()
+      const etcd: Record<string, string> = { '/a': '1', '/b': '2' }
+      const result = await start(data, etcd, {
+        beforeSet: async (k) => {
+          if (k !== a) return
+          data.set(a, 'written meanwhile')
+          delete etcd['/b']
+        },
+      }).migrate()
+      expect(result.conflicts).to.deep.equal(['/a'])
+      expect(result.skippedKeys).to.deep.equal(['/b'])
+      expect(result.error).to.contain('lacks 0 of the keys etcd holds')
+    })
+
+    it('says which keys were not copied when etcd stops answering between the writes, and copies the rest next time', async () => {
+      const data = new Map<string, string>()
+      const etcd = { '/a': '1', '/b': '2' }
+      let reads = 0
+      const result = await start(data, etcd, {
+        beforeRead: async () => {
+          if (++reads === 4) throw new Error('etcd went away')
+        },
+      }).migrate()
+      expect(result.success).to.equal(false)
+      expect(result.error).to.contain('1 key(s) could not be copied').and.contain('/b').and.contain('Start again')
+      expect([...data.keys()].sort()).to.deep.equal([a, flag])
+      expect(data.get(flag)).to.equal('copying')
+
+      expect(await start(data, etcd).migrate()).to.include({ success: true })
+      expect(data.get(b)).to.equal('2')
+      expect(data.get(flag)).to.equal('true')
+    })
+
+    it('finishes a copy that stopped part way, counting the keys Redis already holds', async () => {
+      const data = new Map([[a, '1']])
+      const result = await start(data, { '/a': '1', '/b': '2' }).migrate()
+      expect(result.success).to.equal(true)
+      expect(result.migratedKeys.sort()).to.deep.equal(['/a', '/b'])
+      expect(data.get(b)).to.equal('2')
+      expect(data.get(flag)).to.equal('true')
+    })
+
+    it('counts a key another start wrote first, with the same value, as copied', async () => {
+      const data = new Map<string, string>()
+      const result = await start(data, { '/a': '1' }, {
+        beforeSet: async (k) => {
+          if (k === a) data.set(a, '1')
+        },
+      }).migrate()
+      expect(result).to.include({ success: true })
+      expect(result.conflicts).to.equal(undefined)
+      expect(result.migratedKeys).to.deep.equal(['/a'])
+    })
+
+    it('keeps a setting saved while it was stalled before its write', async () => {
+      const data = new Map<string, string>()
+      const etcd = { '/a': 'etcd' }
+      const other = once(async () => {
+        await start(data, etcd).migrate()
+        data.set(a, 'saved since')
+      })
+      const late = await start(data, etcd, { beforeSet: other }).migrate()
+      expect(data.get(a)).to.equal('saved since')
+      expect(late.success).to.equal(true)
+      expect(late.conflicts).to.equal(undefined)
+    })
+
+    it('does not bring back a setting deleted after another start copied', async () => {
+      const data = new Map<string, string>()
+      const etcd = { '/a': 'etcd', '/b': '2' }
+      const other = once(async () => {
+        await start(data, etcd).migrate()
+        data.delete(b)
+      })
+      const late = await start(data, etcd, { beforeRead: other }).migrate()
+      expect(late.success).to.equal(true)
+      expect(data.has(b)).to.equal(false)
+    })
+
+    it('does not say copied when Redis did not acknowledge the completed flag', async () => {
+      const data = new Map<string, string>()
+      const result = await start(data, { '/a': '1' }, {
+        beforeSet: async (k) => {
+          if (k === flag) throw new Error('READONLY')
+        },
+      }).migrate()
+      expect(result.success).to.equal(false)
+      expect(result.error).to.contain('READONLY')
+      expect(data.get(flag)).to.equal('copying')
+    })
+
+    it('keeps the generated key Redis made, and calls it no conflict', async () => {
+      const name = GENERATED_KEYS[0]!
+      const data = new Map([[`pipeshub:kv:${name}`, 'made on Redis']])
+      const result = await start(data, { '/a': '1', [name]: 'made on etcd' }).migrate()
+      expect(result.success).to.equal(true)
+      expect(result.conflicts).to.equal(undefined)
+      expect(data.get(`pipeshub:kv:${name}`)).to.equal('made on Redis')
+    })
+
+    it('names the generated keys of the shared contract', () => {
+      const contract = JSON.parse(
+        readFileSync(join(__dirname, '../../../../../../../contracts/deployment/generated-keys.json'), 'utf8'),
+      ) as { creates: { generated?: string }[] }
+      expect(contract.creates.flatMap((c) => c.generated ?? [])).to.deep.equal([...GENERATED_KEYS])
+    })
+
+    it('asks etcd for names only: all values in one answer can pass the 4 MiB a client takes', async () => {
+      const data = new Map<string, string>()
+      const result = await start(data, { '/a': '1' }).migrate()
+      expect(result.error).to.equal(undefined)
+      expect(data.get(a)).to.equal('1')
+    })
+
+    it('fails, writing nothing, when etcd cannot list its keys', async () => {
+      const data = new Map<string, string>()
+      const service = start(data, { '/a': '1' })
+      ;(service as any).connect.callsFake(async () => {
+        ;(service as any).redisClient = { quit: async () => 'OK' }
+        ;(service as any).etcdClient = {
+          getAll: () => ({ keys: async () => Promise.reject(new Error('etcd went away')) }),
+          close: async () => {},
+        }
+      })
+      const result = await service.migrate()
+      expect(result).to.include({ success: false, error: 'etcd went away' })
+      expect(data.size).to.equal(0)
+    })
+
+    it('copies no key that has a lease: without its expiry it would stay for good', async () => {
+      const data = new Map<string, string>()
+      const result = await start(data, { '/a': '1', '/lease': 'x' }, { leased: ['/lease'] }).migrate()
+      expect(result.success).to.equal(true)
+      expect([...data.keys()].sort()).to.deep.equal([a, flag])
+    })
+
+    it('keeps no values while it copies: each is read again just before it is written', async () => {
+      const data = new Map<string, string>()
+      const etcd: Record<string, string> = { '/a': '1', '/b': '2', '/c': '3' }
+      const result = await start(data, etcd, {
+        beforeSet: once(async () => {
+          etcd['/b'] = 'changed'
+          delete etcd['/c']
+        }),
+      }).migrate()
+      expect(result.success).to.equal(true)
+      expect(data.get(b)).to.equal('changed')
+      expect(result.skippedKeys).to.deep.equal(['/c'])
+    })
+
+    for (const [when, failing] of [['a value', 2], ['the first value', 1]] as const) {
+      it(`does not compare, rather than fail or call it equal, when etcd stops answering at ${when}`, async () => {
+        let reads = 0
+        const service = start(new Map([[a, '1'], [b, '2']]), { '/a': '1', '/b': '2' }, {
+          beforeRead: async () => {
+            if (++reads === failing) throw new Error('etcd went away')
+          },
+        })
+        sinon.stub(service as any, 'redisSettings').resolves(['/a', '/b'])
+        expect(await service.differencesFromEtcd()).to.equal(null)
+      })
+
+      it(`does not take Redis to be in use when etcd stops answering at ${when}: the copy would be skipped`, async () => {
+        let reads = 0
+        const service = start(new Map([[a, '1'], [b, '2']]), { '/a': '1', '/b': '2' }, {
+          beforeRead: async () => {
+            if (++reads === failing) throw new Error('etcd went away')
+          },
+        })
+        sinon.stub(service as any, 'redisSettings').resolves(['/a', '/b'])
+        const failed = await service.isRedisInUse().then(String, (error: Error) => error.message)
+        expect(failed).to.contain('etcd stopped answering').and.contain('etcd went away')
+      })
+    }
+
+    it('does not hide a Redis that stops answering during the comparison', async () => {
+      const service = start(new Map(), { '/a': '1' })
+      sinon.stub(service as any, 'redisSettings').resolves(['/a'])
+      ;(service as any).connect.callsFake(async () => {
+        ;(service as any).etcdClient = fakeEtcd({ '/a': '1' })
+        ;(service as any).redisClient = {
+          get: async () => Promise.reject(new Error('Redis went away')),
+          quit: async () => 'OK',
+        }
+      })
+      const failed = await service.differencesFromEtcd().then(() => null, (error: Error) => error.message)
+      expect(failed).to.equal('Redis went away')
+    })
+
+    it('marks the copy before its first write, and says true when it is done', async () => {
+      const data = new Map<string, string>()
+      const seen: (string | undefined)[] = []
+      await start(data, { '/a': '1', '/b': '2' }, {
+        beforeSet: async (k) => {
+          if (k !== flag) seen.push(data.get(flag))
+        },
+      }).migrate()
+      expect(seen).to.deep.equal(['copying', 'copying'])
+      expect(data.get(flag)).to.equal('true')
+    })
+
+    it('lets two starts copy at once, both ending well', async () => {
+      const data = new Map<string, string>()
+      const etcd = { '/a': '1', '/b': '2' }
+      let second: MigrationResult | undefined
+      let during: string | undefined
+      const other = once(async () => {
+        during = data.get(flag)
+        second = await start(data, etcd).migrate()
+      })
+      const first = await start(data, etcd, { beforeSet: other }).migrate()
+      expect(during).to.equal('copying')
+      expect([first.success, second?.success]).to.deep.equal([true, true])
+      expect(data.get(flag)).to.equal('true')
+    })
+
+    it('keeps the mark where it stops on differing keys, and names the flag as the way to keep Redis', async () => {
+      const data = new Map([[flag, 'copying'], [a, 'other']])
+      const result = await start(data, { '/a': '1', '/b': '2' }).migrate()
+      expect(result.conflicts).to.deep.equal(['/a'])
+      expect(data.get(flag)).to.equal('copying')
+      expect(result.error)
+        .to.contain(`docker compose exec redis redis-cli SET '${flag}' true`)
+        .and.contain(`redis-cli SET "${flag}" true`)
+        .and.not.contain('stop etcd')
+        .and.not.contain('ETCD_URL')
+    })
+
+    it('says to stop etcd where no mark stands: that start wrote nothing', async () => {
+      const result = await start(new Map([[a, 'other']]), { '/a': '1', '/b': '2' }).migrate()
+      expect(result.error).to.contain('stop etcd').and.not.contain('redis-cli')
+    })
+
+    it('says true once differing keys were removed and the copy runs to its end', async () => {
+      const data = new Map([[flag, 'copying'], [a, '1'], [b, '2']])
+      expect(await start(data, { '/a': '1', '/b': '2' }).migrate({ markEmpty: false })).to.include({ success: true })
+      expect(data.get(flag)).to.equal('true')
+    })
+
+    for (const [name, emptied] of [['all of them', ['/a', '/b']], ['the only missing one', ['/b']]] as const)
+      it(`does not count etcd as copied when it has lost ${name} before they were written`, async () => {
+        const data = new Map<string, string>(emptied.length === 1 ? [[a, '1']] : [])
+        const etcd: Record<string, string> = { '/a': '1', '/b': '2' }
+        let reads = 0
+        const result = await start(data, etcd, {
+          beforeRead: async () => {
+            if (++reads === 3) for (const k of emptied) delete etcd[k]
+          },
+        }).migrate()
+        expect(result.success).to.equal(false)
+        expect(result.error).to.contain('no longer holds')
+        expect(data.get(flag)).to.equal('copying')
+      })
+
+    it('does not count an empty etcd as copied over the mark of a copy', async () => {
+      const data = new Map([[flag, 'copying']])
+      const result = await start(data, {}).migrate()
+      expect(result.success).to.equal(false)
+      expect(result.error).to.contain('was not finished').and.contain(flag)
+      expect(data.get(flag)).to.equal('copying')
+    })
+
+    it('stops reading etcd at its first failure while writing, and names every key left', async () => {
+      let reads = 0
+      const result = await start(new Map(), { '/a': '1', '/b': '2', '/c': '3' }, {
+        beforeRead: async () => {
+          if (++reads >= 4) throw new Error('etcd went away')
+        },
+      }).migrate()
+      expect(reads).to.equal(4)
+      expect(result.failedKeys).to.deep.equal(['/a', '/b', '/c'])
+    })
+
+    it('does not say keys were not copied when another start has finished meanwhile', async () => {
+      const data = new Map<string, string>()
+      let reads = 0
+      const result = await start(data, { '/a': '1' }, {
+        beforeRead: async () => {
+          if (++reads !== 2) return
+          data.set(flag, 'true')
+          throw new Error('etcd went away')
+        },
+      }).migrate()
+      expect(result).to.include({ success: true })
+    })
+
+    it('keeps its result when the Redis client cannot be closed', async () => {
+      const data = new Map<string, string>()
+      const service = start(data, { '/a': '1' })
+      const connect = (service as any).connect
+      connect.callsFake(async () => {
+        ;(service as any).etcdClient = fakeEtcd({ '/a': '1' })
+        ;(service as any).redisClient = {
+          get: async (k: string) => data.get(k) ?? null,
+          set: async (k: string, v: string) => (data.set(k, v), 'OK'),
+          eval: marking(data),
+          publish: async () => 0,
+          quit: async () => Promise.reject(new Error('Connection is closed.')),
+        }
+      })
+      expect(await service.migrate()).to.include({ success: true })
+    })
+
+    it('writes nothing when a key cannot be read', async () => {
+      const data = new Map<string, string>()
+      let reads = 0
+      const result = await start(data, { '/a': '1', '/b': '2' }, {
+        beforeRead: async () => {
+          if (++reads === 2) throw new Error('etcd went away')
+        },
+      }).migrate()
+      expect(result.success).to.equal(false)
+      expect(result.failedKeys).to.deep.equal(['/b'])
+      expect(data.size).to.equal(0)
+    })
+  })
+
+  describe('REDIS_KEY_NAMESPACE', () => {
+    const before = process.env.REDIS_KEY_NAMESPACE
+    const old = `pipeshub:kv:${MIGRATION_FLAG_KEY}`
+    const flag = `ns:${old}`
+    beforeEach(() => {
+      process.env.REDIS_KEY_NAMESPACE = 'ns'
+    })
+    afterEach(() => {
+      if (before === undefined) delete process.env.REDIS_KEY_NAMESPACE
+      else process.env.REDIS_KEY_NAMESPACE = before
+    })
+
+    const published: string[] = []
+    const redisOf = (data: Map<string, string>, forbidOld = false) => ({
+      get: async (k: string) => {
+        if (forbidOld && !k.startsWith('ns:')) throw new Error('NOPERM no permissions to access a key')
+        return data.get(k) ?? null
+      },
+      set: async (k: string, v: string, ...options: unknown[]) => {
+        if (options.includes('NX') && data.has(k)) return null
+        data.set(k, v)
+        return 'OK'
+      },
+      eval: marking(data),
+      publish: async (channel: string) => published.push(channel),
+      quit: async () => 'OK',
+    })
+    const start = (data: Map<string, string>, etcd: Record<string, string>, forbidOld = false) => {
+      const service = new KVStoreMigrationService(mockConfig)
+      sinon.stub(service, 'isEtcdAvailable').resolves(true)
+      sinon.stub(service as any, 'redisProvider').returns({
+        keyNamespace: process.env.REDIS_KEY_NAMESPACE ?? '',
+        createClient: () => redisOf(data, forbidOld),
+      })
+      sinon.stub(service as any, 'connect').callsFake(async () => {
+        ;(service as any).redisClient = redisOf(data, forbidOld)
+        ;(service as any).etcdClient = fakeEtcd(etcd)
+      })
+      return service
+    }
+
+    it('copies the keys, the flag and the cache message into the namespace the app reads', async () => {
+      published.length = 0
+      const data = new Map<string, string>()
+      const service = start(data, { '/a': '1' })
+      expect((await service.migrate()).success).to.equal(true)
+      expect([...data.keys()].sort()).to.deep.equal(['ns:pipeshub:kv:/a', flag])
+      expect(published).to.deep.equal(['ns:pipeshub:cache:invalidate'])
+      expect(await service.isMigrationCompleted()).to.equal(true)
+    })
+
+    it('names the namespaced keys where Redis differs', async () => {
+      const result = await start(new Map([['ns:pipeshub:kv:/a', 'newer']]), { '/a': '1' }).migrate()
+      expect(result.error).to.contain('under ns:pipeshub:kv:')
+    })
+
+    it('leaves the keys and the flag outside the namespace alone', async () => {
+      const data = new Map([[old, 'true'], ['pipeshub:kv:/a', 'theirs']])
+      const result = await start(data, { '/a': 'mine' }).migrate()
+      expect(result.success).to.equal(true)
+      expect(data.get('pipeshub:kv:/a')).to.equal('theirs')
+      expect(data.get('ns:pipeshub:kv:/a')).to.equal('mine')
+    })
+
+    for (const [name, data, namespace, expected] of [
+      ['an earlier copy left its flag outside the namespace', [[old, 'true']], 'ns', true],
+      ['the namespace has its own flag', [[old, 'true'], [flag, 'true']], 'ns', false],
+      ['no earlier copy ran', [], 'ns', false],
+      ['there is no namespace', [[old, 'true']], '', false],
+    ] as const)
+      it(`copiedOutsideNamespace is ${expected} when ${name}`, async () => {
+        process.env.REDIS_KEY_NAMESPACE = namespace
+        const service = start(new Map(data as readonly (readonly [string, string])[]), {})
+        expect(await service.copiedOutsideNamespace()).to.equal(expected)
+      })
+
+    it('copiedOutsideNamespace is unknown for a Redis user that may not read outside its namespace', async () => {
+      expect(await start(new Map([[old, 'true']]), {}, true).copiedOutsideNamespace()).to.equal('unknown')
     })
   })
 

@@ -97,7 +97,7 @@ from app.agent_loop_lib.tools.builtin.sandbox.input_staging import (
 )
 from app.agents.actions.util.attachments import resolve_attachments
 from app.agents.agent_loop.artifact_provenance import (
-    note_staged_inputs,
+    note_artifact_inputs,
     note_unlabelled_workspace,
     record_output_provenance,
     run_code_provenance,
@@ -765,7 +765,7 @@ def coding_sandbox_artifact_staging(context: "AgentContext", *, inmemory_store: 
         )
         if resolved:
             ctx.metadata["staged_input_artifacts"] = resolved
-            note_staged_inputs(context, resolved)
+            await note_artifact_inputs(context, registry, context.artifact_actor, resolved)
         if missing:
             ctx.metadata["input_artifacts_not_found"] = missing
         set_staged_input_files_for_task(files)

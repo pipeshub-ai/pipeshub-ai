@@ -1,3 +1,4 @@
+import type { AskedAgainFor } from './ports/asked-again';
 import { envFlag } from '../../libs/utils/env-flags';
 import type {
   InboxCountPublisher,
@@ -122,6 +123,7 @@ import {
   PlatformHarnessRolloutSettings,
 } from './adapters/configuration/platform-rollout-settings';
 import { CollaboratorTurnsSetting } from './ports/collaborator-turns';
+import type { QuestionSources } from './ports/question-sources';
 import { NextRunService } from './application/next-run-service';
 import { AiModelsFamilyResolver } from './adapters/configuration/ai-models-family-resolver';
 import type { OrgSettings } from './ports/org-settings';
@@ -239,7 +241,12 @@ import {
 } from './ports/session-erasure';
 import { SessionErasureWorker } from './application/session-erasure';
 import { SessionForkService } from './application/session-fork-service';
-import { ArtifactCopier, SessionForkStore } from './ports/session-forks';
+import {
+  ArtifactCopier,
+  SessionForkStore,
+  ShownAnswers,
+  SourcesForCopier,
+} from './ports/session-forks';
 import { WorkspaceObjectBytes } from './ports/workspace-objects';
 import { DURABLE_TRANSACTION_OPTIONS } from '../../libs/repositories/agent-harness/durable-transaction/mongo';
 import { ConfigDocumentStore } from './ports/config-document-store';
@@ -474,6 +481,11 @@ export interface AgentHarnessDependencies {
   conversations: ConversationWriter<StoreSession>;
   history: HistorySource<StoreSession>;
   agentAccess: AgentAccessPolicy;
+  /**
+   * What an agent's asker brings with a question. A file the agent makes opens only for a reader who can open these
+   * too, so there is no default.
+   */
+  questionSources: QuestionSources;
   rollout: HarnessRolloutPolicy;
   /**
    * Store for sealed bytes: claim-checked journal payloads over 256 KB and
@@ -643,8 +655,13 @@ export interface AgentHarnessDependencies {
   forks?: {
     store: SessionForkStore<StoreSession>;
     artifacts: ArtifactCopier;
+    /** What the chat's page shows a person, which their copy follows. */
+    shown?: ShownAnswers;
     objects: WorkspaceObjectBytes;
+    sources: SourcesForCopier;
   };
+  /** A regenerated answer's question as its actor may ask it again. Absent: an actor regenerates only their own. */
+  askedAgain?: AskedAgainFor;
   /**
    * Scheduled and triggered runs (P8a): who a schedule acts as (read at each
    * firing), its Labs switch, how its actor is told about an approval, and
