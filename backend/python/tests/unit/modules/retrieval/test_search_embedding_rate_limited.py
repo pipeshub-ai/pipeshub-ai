@@ -29,6 +29,7 @@ from app.modules.retrieval import retrieval_service as retrieval
 from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
 from app.utils.aimodels import get_embedding_model
 from app.utils.custom_embeddings import VoyageAPIError
+from app.utils.llm import LLMUnavailableError
 from tests.unit.modules.retrieval import test_source_diversity as search_world
 
 if TYPE_CHECKING:
@@ -310,12 +311,22 @@ async def test_a_429_that_is_not_the_embedding_is_not_blamed_on_it() -> None:
     assert result["status"] == Status.ERROR.value
 
 
+async def test_a_provider_that_is_not_asked_is_said_to_be_unavailable() -> None:
+    service = search_world._service(search_world._FakeStore())
+    service.get_embedding_model_instance = AsyncMock(side_effect=LLMUnavailableError("internal words", sent=False))
+    retrieval._user_cache.clear()
+
+    result = await service.search_with_filters(["quarterly plan"], "alice", search_world.ORG, limit=5)
+
+    assert (result["status_code"], result["message"]) == (503, retrieval.EMBEDDING_UNAVAILABLE_MESSAGE)
+
+
 @pytest.mark.parametrize("status", [Status.EMBEDDING_RATE_LIMITED, Status.EMBEDDING_REFUSED])
 def test_chat_treats_it_as_a_search_that_failed_not_one_that_found_nothing(status: Status) -> None:
     assert status.value in prefetch._SEARCH_FAILED_STATUSES
 
 
-@pytest.mark.parametrize("message", [retrieval.EMBEDDING_RATE_LIMITED_MESSAGE, retrieval.EMBEDDING_REFUSED_MESSAGE])
+@pytest.mark.parametrize("message", [retrieval.EMBEDDING_RATE_LIMITED_MESSAGE, retrieval.EMBEDDING_REFUSED_MESSAGE, retrieval.EMBEDDING_UNAVAILABLE_MESSAGE])
 def test_the_gateway_repeats_the_message_word_for_word(message: str) -> None:
     gateway = Path(__file__).resolve().parents[6] / "backend/nodejs/apps/src/libs/errors/reader-friendly.ts"
     if not gateway.exists():

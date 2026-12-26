@@ -217,6 +217,7 @@ describe('what this module writes reaches the client', () => {
     // An embedding provider account with no credit: "briefly unavailable, try again" would be wrong advice.
     "Search can't run because the embedding model's provider account is out of credit. An admin can add credit with the provider, or choose another embedding model in Workspace > AI Models.",
     "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. Please try again in a minute.",
+    "Search can't run because the embedding model's provider is not available right now, so no results are shown. Please try again later.",
     "Search can't run because the embedding model's provider refused the request. If your search is very long, try a shorter one; otherwise, an admin can check the embedding model in Workspace > AI Models.",
     // The index lost its model label: "try again" would be wrong advice.
     'Search is paused because the search index is missing its embedding-model label. An admin can restore it; if the index was built with another embedding model, switch back to that model or reindex.',

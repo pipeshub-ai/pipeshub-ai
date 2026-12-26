@@ -428,6 +428,25 @@ class TestFailures:
         await _feed(writer)  # the next flush writes them
         assert sorted(e.entity_id for e in store.written()) == ["r1", "r2"]
 
+    async def test_titles_go_back_on_the_topic_while_the_embedding_model_is_on_hold(self, monkeypatch) -> None:
+        held = AsyncMock(return_value=True)
+        monkeypatch.setattr("app.modules.indexing.record_title_consumer.embedding_held", held)
+        waits = AsyncMock()
+        monkeypatch.setattr("app.modules.indexing.record_title_consumer.asyncio.sleep", waits)
+        graph, store, requeue = FakeGraph(), FakeStore(), AsyncMock(return_value=True)
+        graph.records = {"r1": _record()}
+        writer = _writer(graph, store, requeue=requeue)
+        for _ in range(20):  # however long the hold lasts
+            await writer.handle(_msg("r1"))
+            assert await writer.flush() is False
+        assert store.upserts == [] and writer._pending == {}  # nothing is kept here, where a crash would lose it
+        assert waits.await_count == requeue.await_count == 20
+        (messages,) = requeue.await_args.args
+        assert messages[0]["payload"].get("attempt", 0) == 0
+        held.return_value = False
+        await _feed(writer, _msg("r1"))
+        assert [e.entity_id for e in store.written()] == ["r1"]
+
     async def test_a_flip_at_shutdown_puts_the_accepted_events_back_on_the_topic_without_an_attempt(self, monkeypatch) -> None:
         from app.services.messaging.precision_flip import PrecisionFlip
 

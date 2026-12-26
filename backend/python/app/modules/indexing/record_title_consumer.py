@@ -15,7 +15,8 @@ a message is buffered; a full batch is written before the handler that completed
 is the back-pressure), and a partial one after ``RECORD_TITLE_FLUSH_SECONDS``. The handler acknowledges a message once it is
 buffered, so events still buffered when the process dies (at most ``RECORD_TITLE_FLUSH_SECONDS``
 worth) are lost. A batch that cannot be written is retried, then published again to the same topic,
-at most ``MAX_REQUEUES`` times per event, then dropped with a logged reason. What is lost or dropped
+at most ``MAX_REQUEUES`` times per event, then dropped with a logged reason. While the embedding model is on hold
+(``work_hold.py``) a batch goes back on the topic instead, with no attempt counted. What is lost or dropped
 is only repaired by a rebuild of the entity index (a version or embedding model change).
 """
 
@@ -39,6 +40,7 @@ from app.services.messaging.record_titles import (
     build_record_title_message,
     clean_record_title,
 )
+from app.services.messaging.work_hold import embedding_held
 from app.utils.error_class import error_text, log_failure
 
 if TYPE_CHECKING:
@@ -55,6 +57,7 @@ CONSUMER_CLIENT = "record_title_client"
 
 _RETRY_FIRST_S = 1.0
 _RETRY_MAX_S = 15.0
+_HOLD_PAUSE_S = 5.0  # between batches that go back on the topic while the embedding model is on hold
 MAX_REQUEUES = 5
 _RECORD_FIELDS = ["id", "orgId", "recordName", "connectorId", "recordGroupId", "isDeleted", "recordType"]
 
@@ -133,15 +136,18 @@ class RecordTitleWriter:
         if event is None:
             self.logger.warning("Dropping a malformed record title event")
             return True
-        key = (event.org_id, event.record_id)
-        held = self._pending.get(key)
-        if held is None or event.rank >= held.rank:
-            self._pending[key] = event
+        self._buffer(event)
         if len(self._pending) >= self.batch_size:
             # In an empty context: the consumer binds the triggering message's org around this
             # handler, and a batch may hold other orgs. Awaited, so a full batch is still back-pressure.
             await spawn_detached(self.flush(), name="record-title-flush")
         return True
+
+    def _buffer(self, event: TitleEvent) -> None:
+        key = (event.org_id, event.record_id)
+        known = self._pending.get(key)
+        if known is None or event.rank >= known.rank:
+            self._pending[key] = event
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -165,24 +171,26 @@ class RecordTitleWriter:
         await self._hand_back_pending()
 
     async def _hand_back_pending(self) -> None:
-        """What a closing writer still holds goes back on the topic as it is, with no attempt counted.
+        """What a closing writer, or one that waits, still holds goes back on the topic as it is, with no attempt counted.
 
         These were accepted by ``handle``, so nothing else would write them: a final flush that waits for the weight
         precision (or fails) leaves them here.
         """
         if not self._pending:
             return
-        events = list(self._pending.values())
+        events = dict(self._pending)
         sent = False
         if self._requeue is not None:
             try:
-                sent = await self._requeue([self._message_of(e, e.attempt) for e in events])
+                sent = await self._requeue([self._message_of(e, e.attempt) for e in events.values()])
             except Exception:
                 sent = False
         if sent:
-            self._pending.clear()
+            for key, event in events.items():  # a newer one may have come in meanwhile
+                if self._pending.get(key) is event:
+                    del self._pending[key]
         else:
-            self.logger.error("Could not put %d record title event(s) back on the topic at shutdown; dropped", len(events))
+            self.logger.error("Could not put %d record title event(s) back on the topic", len(events))
 
     @staticmethod
     def _message_of(event: TitleEvent, attempt: int) -> dict[str, Any]:
@@ -214,6 +222,14 @@ class RecordTitleWriter:
             batch = [self._pending.pop(key) for key in keys]
             if not batch:
                 return True
+            if await embedding_held():
+                for event in batch:
+                    self._buffer(event)
+                # Every title needs that one model, so nobody else waits behind these. Kept on the topic, not here:
+                # they are acknowledged already, and a hold can last days.
+                await self._hand_back_pending()
+                await asyncio.sleep(_HOLD_PAUSE_S)
+                return False
             return await self._write_with_retry(batch, attempts or self.max_attempts)
 
     async def _write_with_retry(self, batch: list[TitleEvent], attempts: int) -> bool:
@@ -228,10 +244,7 @@ class RecordTitleWriter:
                 # Not a failure: the entity index holds another weight precision than the server serves.
                 # The batch goes back to be written on a later flush, with no attempt counted and nothing dropped.
                 for event in batch:
-                    key = (event.org_id, event.record_id)
-                    held = self._pending.get(key)
-                    if held is None or event.rank >= held.rank:
-                        self._pending[key] = event
+                    self._buffer(event)
                 self.logger.warning("Record title batch of %d waits for the embedding precision: %s", len(batch), error_text(flip))
                 await asyncio.sleep(max(self._retry_first_seconds, 1.0))  # the idle flush loop must not spin on it
                 return False

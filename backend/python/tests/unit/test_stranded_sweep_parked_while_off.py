@@ -19,10 +19,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app import plugins
 from app.config.constants.arangodb import CollectionNames, OriginTypes, ProgressStatus
 from app.indexing_main import _republish_stranded_records
 from app.services.messaging.kafka.handlers import entity as entity_module
 from app.services.messaging.kafka.handlers.entity import EntityEventService
+from app.services.messaging.work_hold import WORK_HOLD
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import CONNECTOR_OFF
 
@@ -399,6 +401,18 @@ async def test_the_sweep_never_resends_the_records_of_a_connector_being_deleted(
     assert producer.sent == [] and graph.records == before
     graph.apps[ON] = {"isActive": True}
     assert await _sweep(graph, producer) == 1, "the control: the same record is sent once the connector is not DELETING"
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_sends_no_copy_of_what_is_on_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its event is still in the queue: a copy for every pass of a long hold would all run when it ends."""
+    graph, producer, hold = FakeGraph(), Producer(), AsyncMock()
+    graph.records["r0"] = _parked("r0")
+    hold.held.return_value = True
+    monkeypatch.setitem(plugins._capabilities, WORK_HOLD, hold)
+    assert await _sweep(graph, producer) == 0 and producer.sent == []
+    hold.held.return_value = False
+    assert await _sweep(graph, producer) == 1
 
 
 @pytest.mark.asyncio

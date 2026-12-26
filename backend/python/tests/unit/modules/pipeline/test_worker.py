@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app import plugins
 from app.config.constants.arangodb import ProgressStatus
 from app.exceptions.indexing_exceptions import DocumentProcessingError, ProcessingError
 from app.modules.pipeline.connector_gate import ConnectorBeingDeleted
@@ -29,6 +30,7 @@ from app.modules.pipeline.worker import (
 )
 from app.services.messaging.config import IndexingEvent, StreamMessage
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+from app.services.messaging.work_hold import WORK_HOLD
 from app.services.model_identity.errors import (
     GatewayPolicyError,
     GatewayPolicyKind,
@@ -567,6 +569,29 @@ async def test_a_job_of_a_connector_being_deleted_is_held_without_a_write() -> N
     assert h.stage.runs == 0
     assert h.state(job).status is ProgressStatus.QUEUED and h.state(job).attempt == 0
     assert h.headlines.writes == [] and h.producer.jobs("pipeline.summary-embed") == []
+
+
+@pytest.mark.asyncio
+async def test_a_job_on_hold_waits_alone_and_uncharged_then_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    hold = AsyncMock()
+    hold.held.return_value = True
+    monkeypatch.setitem(plugins._capabilities, WORK_HOLD, hold)
+    h, job = _Harness(), _job()
+    h.seed(job)
+    with pytest.raises(StagePaused):  # delivered before its publisher noted the publication
+        await h.deliver(job)
+    h.states.states[job.state_key] = h.state(job).model_copy(update={"published_at_ms": 1})
+    await h.deliver(job)  # acknowledged: the sweep publishes it again after the hold
+    assert h.state(job).published_at_ms is None and h.stage.runs == 0
+    reporting = job.model_copy(update={"record_events": True})  # the sweep's copy would not report, so this one waits itself
+    with pytest.raises(StagePaused) as held:
+        await h.deliver(reporting)
+    assert (held.value.counts_toward_backstop, held.value.pauses_consumer) == (False, False)
+    assert 300 <= held.value.delay_s <= 600
+    assert h.stage.runs == 0 and h.state(job).status is ProgressStatus.QUEUED and h.headlines.writes == []
+    hold.held.return_value = False
+    await h.deliver(job)
+    assert h.stage.runs == 1 and h.state(job).status is ProgressStatus.COMPLETED
 
 
 @pytest.mark.asyncio

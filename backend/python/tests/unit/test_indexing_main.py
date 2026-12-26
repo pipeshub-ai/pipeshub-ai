@@ -4758,6 +4758,24 @@ class TestRateLimitedRecordsAreSentWhenTheirWaitEnds:
         assert claim["lastRepublishedAt"] >= now
 
     @pytest.mark.asyncio
+    async def test_a_record_set_aside_for_a_hold_is_sent_once_the_hold_ended(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app import plugins
+        from app.modules.indexing.rate_limit_deferral import set_aside_updates
+        from app.services.messaging.work_hold import WORK_HOLD
+
+        hold = AsyncMock()
+        monkeypatch.setitem(plugins._capabilities, WORK_HOLD, hold)
+        old = TestRepublishStrandedRecords._old_record()
+        row = {**old, **set_aside_updates(old, now_ms=get_epoch_timestamp_in_ms() - 120_000)}
+        producer = AsyncMock()
+        with _stranded_env():
+            for held, sent in ((True, 0), (False, 1)):
+                hold.held.return_value = held
+                graph = _sweep_graph({ProgressStatus.QUEUED.value: [row]}, active_ids={"live"})
+                assert await _run_stranded(graph, producer) == sent
+        producer.send_event.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_a_record_handed_back_for_a_providers_wait_is_not_sent_before_it_ends(self) -> None:
         """``deferredUntilMs``: the record carries a provider's wait; the sweep leaves it to the broker's delayed message."""
         now = get_epoch_timestamp_in_ms()

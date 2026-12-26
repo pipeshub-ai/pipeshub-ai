@@ -78,6 +78,10 @@ class RecordHeldForDelete(RequeueWithoutAttempt):
     pauses_consumer = False
 
 
+class RecordOnHold(RecordHeldForDelete):
+    """The record's organisation or connector is on hold (``services/messaging/work_hold.py``): handed back the same way."""
+
+
 # How long a same-bytes update whose skip could not finish waits before it is delivered again.
 SAME_BYTES_SKIP_RETRY_DELAY_S = 30.0
 
