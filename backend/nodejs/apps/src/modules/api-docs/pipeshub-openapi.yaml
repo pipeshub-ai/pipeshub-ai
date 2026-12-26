@@ -96986,7 +96986,7 @@ paths:
         '409': { description: 'Idempotency conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
         '424':
           $ref: '#/components/responses/SetupRequired'
-        '503': { description: Rollout settings could not be read }
+        '503': { description: 'Rollout settings could not be read, or the earlier answers of the conversation could not be checked' }
 
   /conversations/{sessionId}/runs:
     post:
@@ -97024,7 +97024,7 @@ paths:
         '409': { description: 'Idempotency or harness-version conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
         '424':
           $ref: '#/components/responses/SetupRequired'
-        '503': { description: 'Rollout settings could not be read, or who may start engine work in the session could not be verified' }
+        '503': { description: 'Rollout settings could not be read, who may start engine work in the session could not be verified, or the earlier answers of the conversation could not be checked' }
 
   /conversations/{sessionId}/runs/{runId}:
     get:
@@ -98369,7 +98369,7 @@ paths:
         '409': { description: 'Idempotency conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
         '424':
           $ref: '#/components/responses/SetupRequired'
-        '503': { description: 'Rollout settings could not be read, or agent access could not be verified' }
+        '503': { description: 'Rollout settings could not be read, agent access could not be verified, or the earlier answers of the conversation could not be checked' }
 
   /agents/{agentKey}/conversations/{sessionId}/runs:
     post:
@@ -98408,7 +98408,7 @@ paths:
         '409': { description: 'Idempotency or harness-version conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
         '424':
           $ref: '#/components/responses/SetupRequired'
-        '503': { description: 'Rollout settings could not be read, agent access could not be verified, or who may start engine work in the session could not be verified' }
+        '503': { description: 'Rollout settings could not be read, agent access could not be verified, who may start engine work in the session could not be verified, or the earlier answers of the conversation could not be checked' }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}:
     get:
