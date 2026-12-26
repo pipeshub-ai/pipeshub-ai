@@ -78,7 +78,7 @@ export type SandboxModeGap = 'code_execution_off' | 'no_sandbox_broker';
 /**
  * What SANDBOX_MODE says of the engine sandbox, as the installer reads it (install.sh `engines_unsupported_reason`):
  * `broker` and `docker` (a docker install may run the broker, and does while it migrates to it) leave the answer to
- * the broker; `e2b` and `local` run code without it; blank, or a value no service knows (code execution then refuses
+ * the broker; `e2b`, `local` and `boxd` run code without it; blank, or a value no service knows (code execution then refuses
  * to start, app/agent_loop_lib/sandbox/coding/settings.py), turns code execution off. Unset: the broker answers.
  */
 export function sandboxModeGap(
@@ -87,7 +87,7 @@ export function sandboxModeGap(
   if (mode === undefined) return null;
   const value = mode.trim().toLowerCase();
   if (value === 'broker' || value === 'docker') return null;
-  return value === 'e2b' || value === 'local'
+  return value === 'e2b' || value === 'local' || value === 'boxd'
     ? 'no_sandbox_broker'
     : 'code_execution_off';
 }
