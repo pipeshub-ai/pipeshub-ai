@@ -161,6 +161,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/indexing/page_limit.py', 'subscript', "snapshot['reason']"): 1,
     ('modules/indexing/record_diagnostics.py', 'text', 'A ``SET`` clause for a Cypher statement that writes the stat'): 1,
     ('modules/indexing/rate_limit_deferral.py', 'dict', 'reason'): 1,
+    ('modules/indexing/rate_limit_deferral.py', 'dict', 'None'): 1,  # clears the wait text when a hold ends
+    ('modules/indexing/rate_limit_deferral.py', 'keyword', "''"): 1,  # the same clearing: replaced by None before it is written
     ('modules/indexing/scope_sweep_loop.py', 'dict', "'graph_store_has_no_stamp_graph'"): 1,  # a log field: why the scope sweep did not start
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "reason or 'done'"): 1,
@@ -316,6 +318,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete records'"): 1,
+    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete this record'"): 1,  # the 403 answer of a refused delete, never a record's
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Validation failed'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'You do not have access to this record group'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'listing state not stamped yet'"): 1,
@@ -427,6 +430,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'user_reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'subscript', 'reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'subscript', 'retry_reason(last_exception)'): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'on_hold'"): 1,  # a log field of an event set aside while its work is on hold
     ('services/messaging/lease.py', 'attribute', 'reason'): 1,
     ('services/messaging/postgres/consumer.py', 'dict', "'claim_lost'"): 1,
     ('services/paid_calls/caps.py', 'dict', 'self.ocr.reason'): 1,  # a field of the plan's wire form, the OCR route's name for its choice; never a record's

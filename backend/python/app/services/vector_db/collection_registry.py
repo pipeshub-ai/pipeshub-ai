@@ -74,6 +74,8 @@ from app.utils.embedding_model_name import normalize_embedding_model_name
 from app.utils.error_class import error_text, log_failure
 from app.utils.logging_fields import log_event
 
+# How long a periodic listing waits before it tries to rebuild a kept manifest entry again.
+_KEPT_RETRY_SECONDS = 600.0
 _EXISTENCE_CACHE_TTL_SECONDS = 60
 
 # Signature of the optional probe that answers "is this connector the last one
@@ -324,6 +326,9 @@ class CollectionRegistry:
         self._collection_config_factory = collection_config_factory
         self._manifest_store = manifest_store
         self._logger = logger
+        # When a kept manifest entry could last not be rebuilt, by collection: a periodic listing tries again only after
+        # _KEPT_RETRY_SECONDS (the manifest is listed every few seconds); a strict caller always tries.
+        self._kept_tried: dict[str, float] = {}
         self._liveness_probe = liveness_probe
         # Just the number, not the whole capabilities object: the registry has
         # no other reason to know what the provider supports.
@@ -403,7 +408,20 @@ class CollectionRegistry:
         # the manifest lives in the KV store, whose reads answer a failure as
         # "empty", so an unreadable store would otherwise reach callers as a
         # deployment with nothing in it.
-        managed = await self._manifest_store.list(fresh=fresh, strict=strict)
+        try:
+            managed = await self._manifest_store.list(fresh=fresh, strict=strict)
+        except ValueError:
+            # A strict read refuses an entry it cannot read. One that names its model is rebuilt first (with that model),
+            # and only then is the refusal final: otherwise it would block deletes, rebuilds and model changes for good.
+            await self._manifest_store.list(fresh=True)  # what the store holds, read leniently
+            # Anything else it could not use stands: a rebuild's write would repair it away, and a strict reader that
+            # then never saw that collection (an org erase, say) would leave its points behind.
+            if self._manifest_store.unusable_besides_kept() or not await self._restore_kept_entries(strict=True):
+                raise
+            managed = await self._manifest_store.list(fresh=True, strict=True)
+        else:
+            if self._manifest_store.kept() and await self._restore_kept_entries(strict=strict):
+                managed = await self._manifest_store.list(fresh=True, strict=strict)
         if managed:
             return managed
         try:
@@ -415,6 +433,55 @@ class CollectionRegistry:
             # reachability; callers degrade to "nothing managed".
             self._logger.warning("Could not probe for untracked collections: %s", error_text(e))
         return await self._manifest_store.list(fresh=True, strict=strict)
+
+    async def _restore_kept_entries(self, *, strict: bool) -> bool:
+        """Rebuild each entry the manifest cannot read but that names its model, with that model, its collection type,
+        the collection's width as the vector store reports it and this registry's strategy. Answers whether it wrote.
+
+        Until then a strict reader refuses (it acts on what is missing), and the entry is the only statement of which
+        model built the collection: it is neither dropped nor left to block deletes and rebuilds for good. The write goes
+        through only while the stored value is still the one read. An entry whose type is unknown, or whose collection
+        is gone, is left as it is: ``forget`` removes it with its collection.
+        """
+        restored = False
+        now = time.monotonic()
+        for name, kept in self._manifest_store.kept().items():
+            if not kept.collection_type:
+                continue
+            if not strict and now - self._kept_tried.get(name, -_KEPT_RETRY_SECONDS) < _KEPT_RETRY_SECONDS:
+                continue
+            self._kept_tried[name] = now
+            try:
+                dimension = await self._existing_dimension(name)
+                if dimension is None:
+                    continue
+                written = await self._manifest_store.record(
+                    ManagedCollection(
+                        name=name,
+                        collection_type=kept.collection_type,
+                        embedding_dimension=dimension,
+                        # The strategy the entry names, so a retired strategy's collection is still dropped as one.
+                        strategy_name=kept.strategy_name or self.strategy_name,
+                        embedding_model=kept.embedding_model,
+                    ),
+                    only_if_still=kept,
+                    # Its own entry only: the repair a write runs would drop other unreadable content, which a strict
+                    # reader (an org erase) must still refuse on rather than never see.
+                    repair=False,
+                )
+            except Exception as e:
+                if strict:
+                    raise
+                # Driver and store error text is content; the level is the failure's class (an outage warns, a bug errs).
+                log_failure(
+                    self._logger, "vector.manifest.entry_rebuild_failed", e, include_error_text=False, collection=name
+                )
+                continue
+            if written:
+                restored = True
+                self._kept_tried.pop(name, None)
+                log_event(self._logger, "vector.manifest.entry_rebuilt", collection=name, embedding_model=kept.embedding_model)
+        return restored
 
     async def _adopt_untracked_collections(self) -> None:
         """Bring pre-manifest collections under management, once.

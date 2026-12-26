@@ -515,7 +515,17 @@ bound as a query parameter) into `record_types`, one level past `depth`, at most
 `scan_cap` records. The walk itself comes back as `RecordCandidates.walk`,
 `WalkEdge(id, parent_id, connector_id)` for every (record, parent) pair
 between walked records, one for a pair joined by both relations, with
-`walk_capped` when the cap stopped it. Neo4j walks level by
+`walk_capped` when the cap stopped it. With several roots, the
+edges to a root that another may reach are among them; roots do not count
+against the cap. With several roots or links, what the walk reads is bounded
+too, at `WALK_EDGES_PER_NODE` for each record of the cap: Neo4j counts edges
+(from one root as well), ArangoDB each start's visit to a record, with the
+roots added to the cap. A walk that met this bound is called capped though
+every record may be there. The walk of `parent` over a tree that fits the cap
+does not meet it on ArangoDB, nor on Neo4j while no more parents are named
+than the cap allows records. ArangoDB reads at most `WALK_PARENTS_PER_RECORD`
+parents of each walked record, and a walk with a record that has more is
+called capped too. Neo4j walks level by
 level, never a variable-length path (a diamond costs one read per level);
 ArangoDB runs one breadth-first traversal with PRUNE. Neither decides
 access: the engine prunes the walk.
@@ -724,7 +734,9 @@ one declared twice, fails at load.
 - An added condition is written `{"<name>": value}` in the top-level
   `where` list, at most once, and parsed by the extension's model. Before
   the scan the engine asks the extension to resolve it, handing it a reader
-  that returns rows only of records the user can open. It resolves to the
+  that returns rows only of records the user can open, in the apps the
+  request reads. The engine reads each root of the walk that the
+  extension did not read, and drops the roots with no row. It resolves to the
   record query's own conditions (pushed down and evaluated as if written)
   and/or a `Walk(root_ids, record_types, depth, link_relations,
   link_direction, root_children, max_nodes)`, or to nothing, which reads
@@ -735,8 +747,13 @@ one declared twice, fails at load.
 - A walk is decided strictly: every walked record goes through the access
   check, and `prune_walk` keeps only records reached from a root through
   records the user can open, within the depth. A record reached only below
-  one the user cannot open never counts, and nothing about it is said. One
-  walking condition per query.
+  one the user cannot open never counts, and nothing about it is said. The
+  answer for several roots is the union of the answers for each root alone:
+  a root below another root counts, and a root reached only from itself, by
+  a cycle, does not. (With `root_children` off this holds one level down:
+  deeper, the walk does not enter the PARENT_CHILD children of a root that
+  another root reached.) When records form a cycle, the remark that more lies
+  deeper can be missing; the count is right. One walking condition per query.
 - The extension's `summary` line (what it counted, whether the depth or the
   cap stopped it) is rendered after the conditions; none for a condition
   that resolved to nothing.
@@ -775,12 +792,16 @@ work record (an epic, a project, a sprint) see Hierarchy below.
   A comment, message, ticket, pull request or any other record below a page
   is not inside it, and the walk does not pass through one.
 - **Permissions.** The root is read through the access check: one the user
-  cannot open reads as an id that names nothing, and no walk starts. The
+  cannot open reads as an id that names nothing, and no walk starts. So does
+  one of an app the request leaves out (out of the asker's reach, or filtered
+  out); a debug line, `record_query.record_app_not_read`, names it. The
   engine prunes the walk at every record the user cannot open, so a
   sub-folder they cannot open hides everything within it, even files they
   could open on their own; such a file still answers any query that does not
-  ask for `inside`. The condition only narrows a query: it never widens what
-  a user sees.
+  ask for `inside`. The filter by app decides which records count, not which
+  ones the way passes through: a record of a left-out app on the way is
+  neither counted nor named, and what lies below it still counts. The
+  condition only narrows a query: it never widens what a user sees.
 - **Cost.** One bounded read per level on Neo4j, one breadth-first traversal
   with PRUNE on ArangoDB, at most `scan_cap` records, then the access check
   in windows. A capped or timed-out walk says it is approximate.
@@ -839,7 +860,8 @@ the record index never stores the field: one index document serves every
 asker.
 
 - `{"field": "parent", "in": [ids]}` runs as `inside` at depth 1 over those
-  ids: one walk, so the two always answer the same. It goes in the top-level
+  ids: one walk, so the two always answer the same. Naming a story beside its
+  epic counts the story too, as the epic's child. It goes in the top-level
   `where` list, and only one condition per query walks the hierarchy.
 - `{"field": "parent", "missing": true}` is records with no parent the asker
   can open.
@@ -853,9 +875,11 @@ asker.
 **Zero guards.** `linked_to` a record with no links the asker can open but
 with sub-items adds "it has N sub-items you can open: use inside"; `inside`
 a record with no sub-items but with links adds the reverse pointer. N counts
-admitted records only (from the depth-1 walk, under its cap, else "at
-least N"), and no line is said when it is 0, so a hidden record never
-changes the answer.
+only admitted records of the apps the request reads (from the depth-1 walk,
+under its cap, else "at least N"), and no line is said when it is 0, so a
+hidden record never changes the answer. A read that fails for a pointer costs
+the pointer, never the finished answer (`record_query.pointer_not_read` in the
+log); a read that fails before the count is finished fails the query.
 
 **Depth.** A walk deeper than one level always carries one fixed sentence,
 "counts sub-items reachable through records you can open", whether or not

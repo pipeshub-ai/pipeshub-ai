@@ -258,6 +258,11 @@ from app.services.graph_db.common.org_scope import (
     aql_user_in_org,
     request_org,
 )
+from app.services.graph_db.common.project_files_limit import (
+    HOLDERS,
+    HeldGrant,
+    limit_grants,
+)
 from app.services.graph_db.common.query_shape import check_max_generation_text_inputs
 from app.services.graph_db.common.record_filter_indexes import (
     ARANGO_RECORD_FILTER_INDEXES,
@@ -278,6 +283,7 @@ from app.services.graph_db.common.record_query_rows import (
     LINKED_PER_ROW,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
+    WALK_EDGES_PER_NODE,
     WALK_PARENTS_PER_RECORD,
     CandidateKey,
     RecordCandidates,
@@ -22305,6 +22311,45 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="count_kb_owners")
             return 0
 
+    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["kb_id"])))
+    async def limit_project_files_access(
+        self, kb_id: str, org_id: str, users: Mapping[str, str], team_ids: Collection[str], transaction: str | None = None,
+    ) -> dict[str, int] | None:
+        """See the interface. Under the collection's grant lock, as every write of a grant."""
+        rows = await self.http_client.execute_aql(
+            """
+            LET kb = DOCUMENT(CONCAT("apps/", @kb_id))
+            FILTER kb != null AND kb.type == @kb_type AND kb.orgId == @org_id AND kb.isHidden == true
+            RETURN (FOR perm IN @@permissions
+                FILTER perm._to == kb._id
+                LET from_id = PARSE_IDENTIFIER(perm._from)
+                FILTER from_id.collection IN @holders
+                LET holder = DOCUMENT(perm._from)
+                RETURN {ref: perm._key, role: perm.role, collection: from_id.collection,
+                        holder: holder.orgId == @org_id ? (from_id.collection == @users_coll ? holder.userId : holder._key) : null})
+            """,
+            {"kb_id": kb_id, "kb_type": Connectors.KNOWLEDGE_BASE.value, "org_id": org_id, "holders": list(HOLDERS),
+             "users_coll": CollectionNames.USERS.value, "@permissions": CollectionNames.PERMISSION.value},
+            txn_id=transaction)
+        if not rows:
+            return None
+        limit = limit_grants([HeldGrant(r["ref"], r["collection"], r["holder"], r["role"]) for r in rows[0]], users, team_ids)
+        if limit.remove:
+            await self.http_client.execute_aql(
+                "FOR k IN @refs REMOVE k IN @@permissions", {"refs": limit.remove, "@permissions": CollectionNames.PERMISSION.value},
+                txn_id=transaction)
+        if limit.lower:
+            timestamp = get_epoch_timestamp_in_ms()
+            await self.http_client.execute_aql(
+                """
+                FOR l IN @lower
+                    UPDATE l.ref WITH {role: l.role, updatedAtTimestamp: @timestamp, lastUpdatedTimestampAtSource: @timestamp} IN @@permissions
+                """,
+                {"lower": [{"ref": g.ref, "role": role} for g, role in limit.lower], "timestamp": timestamp,
+                 "@permissions": CollectionNames.PERMISSION.value},
+                txn_id=transaction)
+        return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left, "owned": limit.owned}
+
     @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["kb_id"])), only_removes=True)
     async def remove_kb_permission(
         self,
@@ -27948,9 +27993,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
     # attachments) from the roots and those, each record visited once a start,
     # never entering a record of a type outside @record_types; then every record
     # that contains each walked record, so a record reached from several parents
-    # keeps each edge, and a parent over both relations is one edge. Shallowest first, so a
-    # walk cut at its cap keeps the records nearest the roots. Bounded by @limit records
-    # and @parents_per_node parents a record.
+    # keeps each edge, and a parent over both relations is one edge. Bounded by @limit records,
+    # the shallowest, @parents_read parents a record, and @visits visits: two starts may reach one
+    # record, and each reach is a visit. @visits cuts start by start, not by level, so ``cut`` says it
+    # was met: records near the last starts may be missing though fewer than @limit came back.
     @classmethod
     def _walk_query(cls, direction: str) -> str:
         """The walk, its link hop in ``direction`` (checked against a closed set by the fragment)."""
@@ -27963,7 +28009,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 {hop}
                     FILTER e.relationshipType IN @links AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", v)
                         AND {cls._WALK_OK}
-                    LIMIT @limit
+                    LIMIT @visits
                     RETURN {{id: v._id, key: v._key, parent: s._key, connectorId: v.connectorId, depth: 1}})
         LET walked = (
             FOR s IN APPEND((FOR r IN starts FILTER @root_children RETURN {{id: r._id, base: 0}}),
@@ -27975,18 +28021,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                               vertexCollections: ["{CollectionNames.RECORDS.value}"]}}
                     FILTER e.relationshipType IN @containment AND {cls._WALK_OK}
                         AND s.base + LENGTH(p.edges) <= @levels
-                    LIMIT @limit
+                    LIMIT @visits
                     RETURN {{id: v._id, key: v._key, connectorId: v.connectorId,
                              depth: s.base + LENGTH(p.edges)}})
+        LET cut = LENGTH(walked) >= @visits OR LENGTH(linked) >= @visits
         FOR n IN APPEND(walked, linked[* RETURN UNSET(CURRENT, "parent")])
             COLLECT id = n.id, key = n.key, connectorId = n.connectorId AGGREGATE depth = MIN(n.depth)
             SORT depth, key
+            LIMIT @limit
             LET parents = (FOR pv, pe IN 1..1 INBOUND id {CollectionNames.NODE_RELATIONS.value}
                 FILTER pe.relationshipType IN @containment
                     AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", pv)
                 COLLECT parent = pv._key
-                LIMIT @parents_per_node RETURN parent)
-            RETURN {{id: key, connectorId, parents,
+                LIMIT @parents_read RETURN parent)
+            RETURN {{id: key, connectorId, parents, cut,
                      linkedFrom: linked[* FILTER CURRENT.key == key RETURN CURRENT.parent]}}"""
 
 
@@ -27997,13 +28045,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         spec = pushed["walk"]
         roots = list(spec["ids"])
         cap = min(cap, int(spec.get("max_nodes") or cap))
+        # One start visits a record once. Several may meet the same ones: a walk of one level in a tree, read one past
+        # it, meets each from two roots at most, so within this bound it is whole and says so. Roots are not in the cap.
+        limit = visits = cap + 1
+        if len(roots) > 1 or spec["link_relations"]:
+            limit = cap + len(roots) + 1
+            visits = WALK_EDGES_PER_NODE * (cap + len(roots)) + 1
         rows = await self.execute_query(
             self._walk_query(str(spec.get("link_direction") or "any")),
             bind_vars={"roots": roots, "org_id": org_id, "record_types": list(spec["record_types"]),
                        "containment": containment_param(),
                        "links": list(spec["link_relations"]), "levels": walk_levels(pushed),
                        "root_children": bool(spec.get("root_children", True)),
-                       "limit": cap + 1, "parents_per_node": WALK_PARENTS_PER_RECORD},
+                       "limit": limit, "visits": visits, "parents_read": WALK_PARENTS_PER_RECORD + 1},
             **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
         )
         rows = [r for r in rows or [] if r]
@@ -28014,11 +28068,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         edges = [
             WalkEdge(str(r["id"]), str(parent), str(r.get("connectorId") or ""))
             for r in rows for parent in [*(r.get("linkedFrom") or []),
-                                         *(p for p in r.get("parents") or [] if p not in set(roots) or p in under_root)]
+                                         *(p for p in (r.get("parents") or [])[:WALK_PARENTS_PER_RECORD]
+                                           if p not in set(roots) or p in under_root)]
             if parent in known
         ]
         walk, dropped = bounded_walk(roots, edges, cap)
-        capped = dropped or len(walked - set(roots)) > cap
+        # A parent past the bound may be the only one in the walk, and its record is then missing.
+        capped = dropped or len(walked - set(roots)) > cap or any(
+            r.get("cut") or len(r.get("parents") or []) > WALK_PARENTS_PER_RECORD for r in rows)
         self.logger.debug("record query walk: roots=%d levels<=%d edges=%d records=%d capped=%s", len(roots),
                           walk_levels(pushed), len(walk), len({e.id for e in walk}), capped)
         return walk, capped

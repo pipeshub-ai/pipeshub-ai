@@ -217,6 +217,7 @@ from app.services.graph_db.common.cascade_retry import (
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.containment import containment_param
+from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (
     cypher_file_name,
@@ -233,6 +234,7 @@ from app.services.graph_db.common.org_scope import (
     cypher_user_in_org,
     request_org,
 )
+from app.services.graph_db.common.project_files_limit import HeldGrant, limit_grants
 from app.services.graph_db.common.record_query_fragments import (
     Dialect,
     fragments_for,
@@ -5189,10 +5191,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 RETURN {return_expr}
                 """
 
+            # Named fields are property values, which need no conversion by the driver; a whole node does.
             results = await self.client.execute_query(
                 query,
                 parameters=parameters,
-                txn_id=transaction
+                txn_id=transaction,
+                plain=bool(return_fields),
             )
 
             # Convert results
@@ -10706,9 +10710,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                                     op="copy_document_relationships")
             return False
 
-    async def _in_copy_transaction(
-        self, transaction: str | None, work: Callable[[str | None], Awaitable[bool]]
-    ) -> bool:
+    async def _in_copy_transaction[T](
+        self, transaction: str | None, work: Callable[[str | None], Awaitable[T]]
+    ) -> T:
         """Run ``work`` in the caller's transaction, or in one of its own that commits when ``work`` returns and is run again after a
         deadlock with another writer. Without real transactions (``NEO4J_CREATE_TRANSACTIONS`` off) ``work`` runs as separate
         auto-commit statements."""
@@ -14625,6 +14629,44 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         )
         note_marked(rows)
 
+    async def _refuse_without_delete_role(
+        self, record: dict, user_id: str, org_id: str, transaction: str | None
+    ) -> dict | None:
+        """As the PostgreSQL provider's: a refusal unless the user holds a deleting role on the record, granted to them,
+        to a source account they are linked to in the record's connector, or to a group, role or team either is in."""
+        user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
+        if not user:
+            return {"success": False, "code": 404, "reason": f"User not found: {user_id}"}
+        rows = await self.client.execute_query(
+            """
+            MATCH (u:User {id: $user_key})
+            OPTIONAL MATCH (u)-[:AUTHENTICATED_AS {connectorId: $connector_id}]->(a:User|SourceAccount)
+              WHERE coalesce(a.state, '') <> 'withdrawn'
+            WITH u, collect(a) AS accounts
+            UNWIND [u] + accounts AS member
+            MATCH (r:Record {id: $record_id})
+            CALL {
+                WITH member, r
+                MATCH (member)-[p:PERMISSION {type: 'USER'}]->(r)
+                RETURN p.role AS role
+                UNION
+                WITH member, r
+                MATCH (member)-[:PERMISSION {type: 'USER'}]->(via:Group|Role|Teams)-[p:PERMISSION]->(r)
+                RETURN p.role AS role
+            }
+            RETURN DISTINCT role
+            """,
+            parameters={
+                "user_key": user.get("id") or user.get("_key"),
+                "connector_id": record.get("connectorId") or "",
+                "record_id": record.get("id") or record.get("_key"),
+            },
+            txn_id=transaction,
+        )
+        if may_delete(record.get("connectorName", ""), {row["role"] for row in rows or []}):
+            return None
+        return {"success": False, "code": 403, "reason": "User lacks permission to delete this record"}
+
     async def delete_record(
         self,
         record_id: str,
@@ -14710,6 +14752,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "orgId": record.get("orgId"),
                     "isKb": True,
                 }
+
+            if DeleteSource(delete_source) is DeleteSource.USER and (
+                refusal := await self._refuse_without_delete_role(record, user_id, org_id, transaction)
+            ):
+                return refusal
 
             if soft_delete:
                 deleted_by = None
@@ -14833,7 +14880,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     record.id, user_id, record.org_id, transaction,
                     soft_delete=True, delete_source=DeleteSource.CONNECTOR,
                 )
-            result = await self.delete_record(record.id, user_id, record.org_id, transaction)
+            result = await self.delete_record(
+                record.id, user_id, record.org_id, transaction, delete_source=DeleteSource.CONNECTOR
+            )
             # Raised, as on ArangoDB, so the caller's transaction rolls back.
             if not result.get("success"):
                 raise Exception(f"Deletion failed: {result.get('reason', 'Unknown error')}")
@@ -17093,13 +17142,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             """.replace("__TEAM_GRANT_ROLE__", _TEAM_GRANT_ROLE_CYPHER).replace(
                 "__KB_EDGE_OK__", _kb_edge_role_ok("kbPerm"))
 
+            # Seconds to plan. The app list travels in a map, as in `_kh_query`, so that one cached plan serves users
+            # with any number of apps. The share types stay a plain list: their number never changes.
             access_results = await self.client.execute_query(
-                access_query,
+                self._kh_lists_in_map(access_query, ("user_apps_ids",)),
                 parameters={
                     "user_key": user_key,
                     "record_id": record_id,
                     "org_id": org_id,
-                    "user_apps_ids": user_apps_ids,
+                    self._KH_LISTS: {"user_apps_ids": user_apps_ids},
                     "kb_connector_name": Connectors.KNOWLEDGE_BASE.value,
                     "org_share_types": list(ORG_SHARE_PERMISSION_TYPES),
                 },
@@ -21690,6 +21741,53 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 "code": "500"
             }
 
+    async def limit_project_files_access(
+        self, kb_id: str, org_id: str, users: Mapping[str, str], team_ids: Collection[str], transaction: str | None = None,
+    ) -> dict[str, int] | None:
+        """See the interface."""
+        return await self._in_copy_transaction(transaction, lambda tx: self._limit_project_files(kb_id, org_id, users, team_ids, tx))
+
+    async def _limit_project_files(
+        self, kb_id: str, org_id: str, users: Mapping[str, str], team_ids: Collection[str], tx: str | None,
+    ) -> dict[str, int] | None:
+        # The collection and its grants are write-locked before they are read, so a change made meanwhile is seen.
+        rows = await self.client.execute_query(
+            """
+            MATCH (kb:App {id: $kb_id, type: "KB"}) WHERE kb.orgId = $org_id AND kb.isHidden = true
+            SET kb.matchLock = true REMOVE kb.matchLock
+            WITH kb
+            OPTIONAL MATCH (holder)-[r:PERMISSION]->(kb) WHERE holder:User OR holder:Teams OR holder:Organization
+            SET r.matchLock = true REMOVE r.matchLock
+            RETURN elementId(r) AS ref, r.role AS role,
+                CASE WHEN holder:User THEN $users_coll WHEN holder:Teams THEN $teams_coll ELSE $orgs_coll END AS collection,
+                CASE WHEN holder.orgId = $org_id THEN CASE WHEN holder:User THEN holder.userId ELSE holder.id END END AS holder
+            """,
+            parameters={"kb_id": kb_id, "org_id": org_id, "users_coll": CollectionNames.USERS.value,
+                        "teams_coll": CollectionNames.TEAMS.value, "orgs_coll": CollectionNames.ORGS.value},
+            txn_id=tx,
+        )
+        if not rows:
+            return None
+        limit = limit_grants([HeldGrant(r["ref"], r["collection"], r["holder"], r["role"]) for r in rows if r["ref"]], users, team_ids)
+        if limit.remove:
+            await self.client.execute_query(
+                """
+                MATCH ()-[r:PERMISSION]->(:App {id: $kb_id}) WHERE elementId(r) IN $refs
+                DELETE r
+                """,
+                parameters={"kb_id": kb_id, "refs": limit.remove}, txn_id=tx)
+        if limit.lower:
+            timestamp = get_epoch_timestamp_in_ms()
+            await self.client.execute_query(
+                """
+                UNWIND $lower AS l
+                MATCH ()-[r:PERMISSION]->(:App {id: $kb_id}) WHERE elementId(r) = l.ref AND r.role = l.was
+                SET r.role = l.role, r.updatedAtTimestamp = $timestamp, r.lastUpdatedTimestampAtSource = $timestamp
+                """,
+                parameters={"kb_id": kb_id, "lower": [{"ref": g.ref, "was": g.role, "role": role} for g, role in limit.lower], "timestamp": timestamp},
+                txn_id=tx)
+        return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left, "owned": limit.owned}
+
     async def remove_kb_permission(
         self,
         kb_id: str,
@@ -24794,17 +24892,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             "kh v3 access query:\n%s\nparams=%s",
             query, {"user_key": user_key, "org_id": org_id},
         )
-        try:
-            rows = await self.client.execute_query(
-                query,
-                parameters={"user_key": user_key, "org_id": org_id},
-                txn_id=transaction, plain=True,
-                **({"timeout": timeout} if timeout is not None else {}),
-            )
-        except Exception:
-            raise
+        # As long to plan as the gate alone (`get_knowledge_hub_access_context_v2`) and more: the plan is kept and renewed the same way.
+        rows = await self._kh_query(
+            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction, timeout=timeout,
+        )
         payload = rows[0] if rows else {}
-        grantee_ids = [x for x in (payload.get("grantees") or []) if x]
+        grantee_ids =[x for x in (payload.get("grantees") or []) if x]
         gated_app_ids = [x for x in (payload.get("gatedApps") or []) if x]
         by_connector: dict[str, list[str]] = {app_id: [] for app_id in gated_app_ids}
         dropped = 0
@@ -24910,12 +25003,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         *,
         transaction: str | None = None,
     ) -> list[str]:
-        rows = await self.client.execute_query(
+        # Costly to plan, as `_kh_v3_connector_grant_scopes` is: through `_kh_query`, so that the plan is kept.
+        rows = await self._kh_query(
             f"""{self._kh_v3_connector_grants_cypher()}
             RETURN [c IN kh_all | c.id] AS granted
             """,
             parameters={"user_key": user_key, "connector_id": connector_id},
-            txn_id=transaction, plain=True,
+            txn_id=transaction,
         )
         return list(dict.fromkeys(g for g in ((rows or [{}])[0].get("granted") or []) if g))
 
@@ -25185,7 +25279,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             )
         if self._kh_time_left(None) == 0:
             raise KnowledgeHubListingBusy(timed_out=True)
+        arrived = time.monotonic()
         await self._kh_server_restarted(timeout)
+        if timeout is not None:
+            # A caller's own limit covers the wait for that read too, not only the planning and the statement after it.
+            timeout -= time.monotonic() - arrived
+            if timeout <= 0:
+                raise KnowledgeHubListingBusy(timed_out=True)
         planning, planned = self._kh_plans()
         # Neo4j keys a cached plan on the text and on the type of each parameter (a null sort key is another plan).
         types = sorted((k, type(v).__name__) for k, v in parameters.items())
@@ -25449,7 +25549,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         holders, _ = await self._kh_v3_cross_read(user_key, apps, None, with_ids=False)
         if not holders:
             return holders, {}
-        rows = await self.client.execute_query(
+        rows = await self._kh_query(
             f"""
             UNWIND $others AS app
             // Bounded per connector before collecting, as `_kh_v3_cross_read`: a connector holds at most the bound + 1 ids.
@@ -25464,7 +25564,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             }}
             RETURN app, ids
             """,
-            parameters={"holders": holders, "others": apps, "limit": self._KH_CROSS_MAX + 1}, plain=True,
+            parameters={"holders": holders, "others": apps, "limit": self._KH_CROSS_MAX + 1},
         )
         return holders, {r["app"]: list(r["ids"] or []) for r in rows or []}
 
@@ -25472,8 +25572,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         self, user_key: str, others: list[str], transaction: str | None, *, with_ids: bool = True,
     ) -> tuple[list[list[str | None]], list[str]]:
         """The viewer's holders, ``[holder, the one connector its grants count in, or None for any]``, and (``with_ids``) the first
-        ``_KH_CROSS_MAX`` + 1 ids, in id order, of the live records and groups of ``others`` they hold a grant on."""
-        rows = await self.client.execute_query(
+        ``_KH_CROSS_MAX`` + 1 ids, in id order, of the live records and groups of ``others`` they hold a grant on. Both statements go
+        through ``_kh_query``, as the listing's others do: a listing or an opened record waits for them, so their plans are kept."""
+        rows = await self._kh_query(
             f"""
             MATCH (u:User {{id: $user_key}})
             OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(kh_b:Group|Role|Teams)
@@ -25491,7 +25592,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             }}
             RETURN u.id AS user, kh_badges AS badges, kh_orgs AS orgs, kh_linked AS linked
             """,
-            parameters={"user_key": user_key}, txn_id=transaction, plain=True,
+            parameters={"user_key": user_key}, txn_id=transaction,
         )
         row = (rows or [{}])[0]
         if not row.get("user"):
@@ -25503,7 +25604,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         holders += [[holder, connector] for connector, holder in row.get("linked") or [] if connector and holder]
         if not with_ids:
             return holders, []
-        granted = await self.client.execute_query(
+        granted = await self._kh_query(
             f"""
             UNWIND $holders AS kh_h
             // a SourceAccount is named sourceAccounts/<id> (_kh_holder_key): the label is matched with the id
@@ -25520,7 +25621,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             RETURN collect(id) AS ids
             """,
             parameters={"holders": holders, "others": others, "limit": self._KH_CROSS_MAX + 1},
-            txn_id=transaction, plain=True,
+            txn_id=transaction,
         )
         return holders, list((granted or [{}])[0].get("ids") or [])
 
@@ -28727,9 +28828,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         return samples
 
     async def kh_warm_flat_reads(self, user_key: str, app_id: str) -> None:
-        """See the interface: the grants of a flat listing, one text for every user and connector. The keeper has no request
-        deadline, so the wait is bounded here as a request's is; past it the planning goes on and the browses are not held up."""
-        await asyncio.wait_for(self._kh_v3_connector_grant_scopes(user_key, app_id, None), self._KH_PLAN_WAIT_S)
+        """See the interface: the grants of a flat listing, from the App and from a folder or record group below it, each one
+        text for every user and connector. The keeper has no request deadline, so the wait for both is bounded here as a
+        request's is; past it the planning goes on and the browses are not held up."""
+        async def reads() -> None:
+            # One after the other, so that the warm-up takes one planner thread.
+            await self._kh_v3_connector_grant_scopes(user_key, app_id, None)
+            await self.get_knowledge_hub_connector_grants(user_key, current_org_id(), app_id)
+        await asyncio.wait_for(reads(), self._KH_PLAN_WAIT_S)
 
     async def kh_scope_restamp_stale(self, org_id: str) -> list[dict[str, Any]]:
         """Stamp every connector of the org without a fresh stamp of this version, one by one, when the listing is enabled.
@@ -35116,47 +35222,26 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # Use it directly to match the user node
             user_key = user_id
 
-            # Get user document by id to extract userId for team queries
-            user_query = f"""
-            MATCH (u:{user_label} {{id: $user_key}})
-            RETURN u
-            LIMIT 1
-            """
-            user_result = await self.client.execute_query(
-                user_query,
-                parameters={"user_key": user_key},
-                txn_id=transaction
-            )
-
-            # Get user's teams - need userId (external ID) for team lookup
+            # Teams of this user node only: the same person can have one in another organization, with teams of its own.
             user_team_ids = []
             team_failure: Exception | None = None
-            if user_result:
-                try:
-                    user_dict = dict(user_result[0]["u"])
-                    user_doc = self._neo4j_to_arango_node(user_dict, CollectionNames.USERS.value)
-                    actual_user_id = user_doc.get("userId")
-
-                    if actual_user_id:
-                        # Get user's teams using userId (external ID)
-                        user_teams_query = f"""
-                        MATCH (u:{user_label} {{userId: $user_id}})-[p:{permission_rel}]->(t:{team_label})
-                        WHERE p.type = 'USER'
-                        RETURN t.id AS team_id
-                        """
-                        user_teams_result = await self.client.execute_query(
-                            user_teams_query,
-                            parameters={"user_id": actual_user_id},
-                            txn_id=transaction
-                        )
-                        user_team_ids = [r["team_id"] for r in user_teams_result] if user_teams_result else []
-                except Exception as e:
-                    if raise_on_error:
-                        team_failure = e  # raised below only when the user's own grant does not answer
-                    else:
-                        error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                                op="get_template", step="user_teams")
-                    # Continue without teams - individual permission check will still work
+            try:
+                user_teams_query = f"""
+                MATCH (u:{user_label} {{id: $user_key}})-[p:{permission_rel}]->(t:{team_label})
+                WHERE p.type = 'USER' AND (u.orgId IS NULL OR t.orgId IS NULL OR t.orgId = u.orgId)
+                RETURN t.id AS team_id
+                """
+                user_teams_result = await self.client.execute_query(
+                    user_teams_query, parameters={"user_key": user_key}, txn_id=transaction
+                )
+                user_team_ids = [r["team_id"] for r in user_teams_result] if user_teams_result else []
+            except Exception as e:
+                if raise_on_error:
+                    team_failure = e  # raised below only when the user's own grant does not answer
+                else:
+                    error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                            op="get_template", step="user_teams")
+                # Continue without teams - individual permission check will still work
 
             # Check individual user permissions on the template
             individual_query = f"""

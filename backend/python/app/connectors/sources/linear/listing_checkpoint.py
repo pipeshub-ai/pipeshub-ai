@@ -6,7 +6,8 @@ change made while the list was being read is picked up by the next run. An inter
 run leaves its cursor behind and the next run continues from it instead of starting over.
 """
 
-from collections.abc import Callable, Container, Iterable
+import hashlib
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,8 +18,11 @@ from app.connectors.core.base.sync_point.sync_point import SyncPoint
 OVERLAP_MS = 60_000
 #: ``owed_since`` of a listing owed whole.
 EVERYTHING = 1
-#: Labels a listing remembers waiting for; an issue holds few, so more than this is not a passing gap.
+#: Labels a listing remembers waiting for by id. Past it, it remembers which labels the source listed (``OTHER_LABELS``
+#: and their signature) and reads again once that changes.
 MAX_AWAITED = 200
+OTHER_LABELS = "#"
+REREAD_WRITES = 20
 #: Written only once they are first set.
 _VALUE_FIELDS = ("owed_since", "read_whole", "resume_whole", "awaited", "awaited_since")
 
@@ -34,6 +38,8 @@ class ListingRun:
     #: a run pays what is owed: one that continues another cannot say what was owed in between.
     whole: str = ""
     reread_asked: int = 0
+    #: Signature of the labels the source listed.
+    listed_as: str = ""
 
     @property
     def is_full(self) -> bool:
@@ -75,27 +81,33 @@ class ListingCheckpoint:
     async def last_completed(self) -> int | None:
         return (await self._read()).get("last_sync_time") or None
 
-    async def begin(self, *, reads: str | None = None, listed: Container[str] = ()) -> ListingRun:
+    async def begin(self, *, reads: str | None = None, listed: Collection[str] = ()) -> ListingRun:
         """``reads`` names what the values are read as: None while none are written, empty while they cannot be told.
         What is owed is read again once they can be; what waits for a label, once ``listed`` holds it."""
         data = await self._read()
         writes, whole = reads is not None, reads or ""
+        listed_as = hashlib.sha256("\n".join(sorted(listed)).encode()).hexdigest()[:16] if whole else ""
         if data.get("resume_cursor") and data.get("resume_started_at"):
             return ListingRun(data.get("resume_since") or None, data["resume_started_at"], data["resume_cursor"],
                               resumed=True, writes_values=writes,
-                              whole=whole if data.get("resume_whole") == whole else "")
+                              whole=whole if data.get("resume_whole") == whole else "", listed_as=listed_as)
         last = data.get("last_sync_time")
         since = max(1, last - OVERLAP_MS) if last else None
         asked = await self._sync_point.read_sync_point(self._reread_key) or {}
         back_to = [asked.get("since") or 0]
         if whole:
             back_to.append(data.get("owed_since") or 0)
-            if any(label in listed for label in _split(data.get("awaited"))):
+            awaited = data.get("awaited") or ""
+            if awaited.startswith(OTHER_LABELS):
+                arrived = awaited != OTHER_LABELS + listed_as
+            else:
+                arrived = any(label in listed for label in _split(awaited))
+            if arrived:
                 back_to.append(data.get("awaited_since") or 0)
         for point in filter(None, back_to):
             since = None if since is None or point <= EVERYTHING else min(since, point)
         return ListingRun(since, self._now(), writes_values=writes, whole=whole,
-                          reread_asked=asked.get("asked") or 0)
+                          reread_asked=asked.get("asked") or 0, listed_as=listed_as)
 
     async def advance(self, run: ListingRun, cursor: str | None) -> None:
         """Remember how far an unfinished run has got."""
@@ -143,20 +155,24 @@ class ListingCheckpoint:
             if value or key in kept:
                 kept[key] = value
         await self._write(kept, last_sync_time=run.started_at)
-        if run.reread_asked:
-            asked = await self._sync_point.read_sync_point(self._reread_key) or {}
-            if asked.get("asked") == run.reread_asked:
-                await self._sync_point.update_sync_point(self._reread_key, {**asked, "since": 0})
+        if run.reread_asked:  # unless a reindex has asked again since: that one is for the next run
+            await self._sync_point.update_sync_point_if(self._reread_key, {"asked": run.reread_asked}, {"since": 0})
 
     @staticmethod
     def _still_awaited(data: dict[str, Any], run: ListingRun, awaits: Iterable[str]) -> dict[str, int | str]:
         labels, start = set(awaits), run.since or EVERYTHING
         before = data.get("awaited_since") or 0
         if before and (start > before or not run.whole):  # the items that wait since then were not all read again
-            labels, start = labels | set(_split(data.get("awaited"))), min(start, before)
+            start, earlier = min(start, before), data.get("awaited") or ""
+            if earlier.startswith(OTHER_LABELS):  # kept as it is: labels listed since are still to be read for
+                return {"awaited": earlier, "awaited_since": start}
+            labels |= set(_split(earlier))
         if not labels:
             return {"awaited": "", "awaited_since": 0} if "awaited" in data else {}
-        return {"awaited": ",".join(sorted(labels)[:MAX_AWAITED]), "awaited_since": start}
+        if len(labels) > MAX_AWAITED:
+            # A continued run read its first items under an earlier list of labels, which no signature matches.
+            return {"awaited": OTHER_LABELS + ("" if run.resumed else run.listed_as), "awaited_since": start}
+        return {"awaited": ",".join(sorted(labels)), "awaited_since": start}
 
     async def has_read_whole(self, reads: str) -> bool:
         """Whether every item was read as ``reads``, and no value is owed."""
@@ -176,10 +192,19 @@ class ListingCheckpoint:
         last = await self.last_completed()
         if last is None or changed_at > last - OVERLAP_MS:
             return
-        asked = await self._sync_point.read_sync_point(self._reread_key) or {}
         since = max(EVERYTHING + 1, changed_at - 1)
-        await self._sync_point.update_sync_point(self._reread_key, {
-            "since": min(asked.get("since") or since, since), "asked": (asked.get("asked") or 0) + 1})
+        for _ in range(REREAD_WRITES):
+            stored = await self._sync_point.read_sync_point(self._reread_key)
+            if not stored:
+                if await self._sync_point.create_sync_point_if_absent(self._reread_key, {"since": since, "asked": 1}):
+                    return
+                continue
+            seen = {"since": stored["since"], "asked": stored["asked"]}
+            # A sync that finishes, or another reindex, may write in between
+            if await self._sync_point.update_sync_point_if(self._reread_key, seen, {
+                    "since": min(seen["since"] or since, since), "asked": seen["asked"] + 1}):
+                return
+        raise RuntimeError(f"{self._reread_key} kept changing")
 
     @property
     def _reread_key(self) -> str:

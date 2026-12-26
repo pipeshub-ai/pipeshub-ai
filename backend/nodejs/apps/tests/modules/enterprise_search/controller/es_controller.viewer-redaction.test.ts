@@ -10,6 +10,7 @@ import {
   getAgentConversationById,
   getConversationById,
   getSearchById,
+  shareSearch,
   listAllArchivesConversation,
   searchHistory,
 } from '../../../../src/modules/enterprise_search/controller/es_controller'
@@ -18,6 +19,8 @@ import * as handOvers from '../../../../src/libs/repositories/conversation/hand-
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import EnterpriseSemanticSearch from '../../../../src/modules/enterprise_search/schema/search.schema'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
+import { setSemanticSearchRepository } from '../../../../src/libs/repositories/semantic-search'
+import { IAMServiceCommand } from '../../../../src/libs/commands/iam/iam.service.command'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
@@ -571,6 +574,29 @@ describe('shared chats: per-viewer citations', () => {
 
     expect(r.json.firstCall.args[0][0]).to.deep.equal(search) // a copy: the repository hands out plain rows
     expect(asked).to.have.length(1)
+  })
+
+  it('sharing a search answers with what its owner may read now, not with what the search once found', async () => {
+    stubAccess(['rec-ok'])
+    const stored = { _id: SESSION, userId: VIEWER, query: 'q', sharedWith: [], citationIds: [], records: { 'rec-ok': '{"name":"ok"}', 'rec-no': `{"name":"${SECRET}"}` } }
+    setSemanticSearchRepository({
+      findVisible: async () => stored,
+      setSharing: async () => ({ ...stored, isShared: true }),
+    } as never)
+    sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
+    const r = res()
+    const next = sinon.stub()
+    try {
+      await shareSearch(appConfig)(req(VIEWER, { params: { searchId: SESSION }, body: { userIds: [OWNER], accessLevel: 'read' } }), r, next)
+    } finally {
+      setSemanticSearchRepository()
+    }
+
+    expect(next.firstCall?.args[0]).to.equal(undefined)
+    const out = r.json.firstCall.args[0]
+    expect(out.isShared).to.equal(true)
+    expect(Object.keys(out.records)).to.deep.equal(['rec-ok'])
+    expect(JSON.stringify(out)).to.not.contain(SECRET)
   })
 
   it('a search the viewer owns hides hit text and record entries for a record they lost', async () => {

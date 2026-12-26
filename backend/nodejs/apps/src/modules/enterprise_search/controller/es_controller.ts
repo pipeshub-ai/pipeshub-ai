@@ -173,7 +173,6 @@ import {
 } from '../services/conversation/privacy/visibility';
 import {
   apiRecord,
-  apiStoredRecords,
   SHOWN_WHEN_READ_FIELDS,
 } from '../utils/internal-record-fields';
 import {
@@ -5945,11 +5944,13 @@ export const shareSearch =
       const shared = updatedSearch as unknown as Record<string, unknown> & {
         toJSON?: () => Record<string, unknown>;
       };
-      const sharedView = shared.toJSON?.() ?? shared;
-      res.status(HTTP_STATUS.OK).json({
-        ...sharedView,
-        records: apiStoredRecords(sharedView.records),
-      });
+      // The stored row is from when the search ran: what its owner may read now decides, as when it is opened.
+      const [sharedView] = await redactSearchesFor(
+        appConfig,
+        viewerOf(userId, orgId, connectionLimitOf(req.user)),
+        [shared.toJSON?.() ?? shared],
+      );
+      res.status(HTTP_STATUS.OK).json(sharedView);
     } catch (error: any) {
       next(error);
     }

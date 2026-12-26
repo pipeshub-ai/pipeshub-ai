@@ -45,6 +45,8 @@ on:
       # scopes.config.test.ts reads the shipped MCP_SCOPES list from these.
       - 'backend/env.template'
       - 'deployment/docker-compose/**/*.yml'
+      # test_sec_d_store_auth.py checks the ports this test stack publishes.
+      - 'integration-tests/harness/fault/docker-compose.yml'
       # test_compose_matrix.py reads the supported table and the proxy's settings.
       - 'deployment/docker-compose/ADVANCED_DEPLOYMENT.md'
       - 'deployment/docker-compose/caddy/**'
@@ -964,6 +966,42 @@ jobs:
             --timeout=1200 --junitxml=junit-ocr-memory.xml
           python3 ../../scripts/assert_no_skips.py junit-ocr-memory.xml --min-tests 10 \
             --expect-suite 'tests.unit.modules.ocr.memory_limit.test_ocr_under_a_memory_limit=10'
+
+  # What a dashboard tile must show each person, compared with find_records over 10,000 generated worlds; a pull request
+  # compares 200 of them in its shard. A job of its own, as a shard has no room for it under its limit.
+  dashboard-reference-worlds:
+    # The weekly coverage run calls this workflow too, and has no use for it.
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.generate-coverage-reports
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      # The run's id is the seed, so each night compares other worlds and a re-run the same ones.
+      - name: Compare 10,000 worlds
+        timeout-minutes: 25
+        working-directory: backend/python
+        env:
+          DASHBOARD_WORLDS: '10000'
+          DASHBOARD_SEED: ${{ github.run_id }}
+        run: |
+          echo "DASHBOARD_SEED=$DASHBOARD_SEED DASHBOARD_WORLDS=$DASHBOARD_WORLDS"
+          pytest -p no:cacheprovider tests/unit/modules/dashboards/test_reference_equals_find_records.py \
+            -n logical --dist load --timeout=60 --junitxml=junit-dashboard-worlds.xml
+          python3 ../../scripts/assert_no_skips.py junit-dashboard-worlds.xml --min-tests 62
 
   python-unit-tests:
     needs: [changes, python-unit, python-ocr-tools, python-coverage, python-agent-evals, python-integration-offline, python-spend-redis]

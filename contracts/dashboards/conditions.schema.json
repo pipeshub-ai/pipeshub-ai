@@ -455,7 +455,7 @@
               "items": {
                 "$ref": "#/$defs/Key"
               },
-              "description": "Keys; the word `me` is not one."
+              "description": "Keys. The word `me` is not one, in small letters or in capitals: the reader refuses it, and `is` says it."
             }
           }
         }
