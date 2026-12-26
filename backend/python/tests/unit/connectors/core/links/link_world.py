@@ -21,8 +21,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import random
-import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -55,11 +55,14 @@ from app.services.graph_db.common.link_marks import OwedLinkHolder, OwedLinkKey
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-MAX_ENUMERATED_ORDERS = 50_000
-SAMPLED_ORDERS = 5_000
-# The first orders of an exploration run under the coverage tracer, the rest without it: they run the same code, and the
-# tracer more than doubles their time.
-TRACED_ORDERS = 500
+# How many orders a world runs. Each order costs a few milliseconds (more under coverage), so at 50,000 enumerated and 5,000
+# sampled orders per world the interleaving file took 16 minutes without coverage and its shard reached the job limit. The
+# per-pull-request tier therefore runs 2,000 enumerated and 500 sampled orders: a world with at most 2,000 orders is still
+# run in full, a larger one is its first 2,000 orders depth first plus a seeded sample. The full budget runs every night in
+# .github/workflows/harness-properties-nightly.yml (job link-interleavings-full) and by hand with ``LINK_ORDERS=full``.
+FULL_BUDGET = os.environ.get("LINK_ORDERS") == "full"
+MAX_ENUMERATED_ORDERS = 50_000 if FULL_BUDGET else 2_000
+SAMPLED_ORDERS = 5_000 if FULL_BUDGET else 500
 
 ORG = "org-links-l1"
 READ_COMMITTED = "read_committed"
@@ -214,22 +217,12 @@ async def explore(make_world: Callable[[list[int]], Awaitable[Any]], *, seed: in
     """Run ``make_world`` for every order, depth first, up to ``MAX_ENUMERATED_ORDERS``; past it, a seeded sample of
     ``SAMPLED_ORDERS``. ``make_world(choices)`` returns the scheduler trace after asserting the world. Returns the
     number of orders run and the seed when sampled."""
-    tracer = sys.gettrace()
-    try:
-        return await _explore(make_world, seed)
-    finally:
-        sys.settrace(tracer)
-
-
-async def _explore(make_world: Callable[[list[int]], Awaitable[Any]], seed: int) -> tuple[int, int | None]:
     stack: list[list[int]] = [[]]
     runs = 0
     while stack:
         prefix = stack.pop()
         trace = await make_world(prefix)
         runs += 1
-        if runs == TRACED_ORDERS:
-            sys.settrace(None)
         for depth in range(len(trace) - 1, len(prefix) - 1, -1):
             pick, options = trace[depth]
             stack.extend([p for p, _ in trace[:depth]] + [alternative] for alternative in range(pick + 1, options))
@@ -805,19 +798,8 @@ class Spec:
         )
 
 
-_PRESENT: dict[str, set[tuple[str, str, str]]] = {}
-
-
 def all_present(specs: dict[str, Spec], deleted: set[str]) -> set[tuple[str, str, str]]:
-    """The links the final records give, computed from the specs alone: the theorem's right-hand side. A world's orders
-    end in few different specs, so the answer is computed once for each."""
-    given = repr((specs, sorted(deleted)))
-    if given not in _PRESENT:
-        _PRESENT[given] = _links_given(specs, deleted)
-    return _PRESENT[given]
-
-
-def _links_given(specs: dict[str, Spec], deleted: set[str]) -> set[tuple[str, str, str]]:
+    """The links the final records give, computed from the specs alone: the theorem's right-hand side."""
     live = {rid: s for rid, s in specs.items() if rid not in deleted}
     at: dict[str, list[tuple[bool, str, str | None]]] = {}
     for rid, spec in live.items():

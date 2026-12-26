@@ -235,6 +235,41 @@ describe('libs/plugins', () => {
       }
     });
 
+    it('runs route hooks at start before the start hooks, and only once', async () => {
+      const order: string[] = [];
+      const host = new PluginHost();
+      await host.load([
+        {
+          name: 'a',
+          register: (ctx) => {
+            ctx.onStart(() => void order.push('start a'));
+            ctx.onRoutes(() => void order.push('routes a'));
+          },
+        },
+        { name: 'b', register: (ctx) => ctx.onRoutes(() => void order.push('routes b')) },
+      ]);
+      expect(await host.buildRoutes()).to.deep.equal([]);
+      expect(order).to.deep.equal(['routes a', 'routes b']);
+      await host.start();
+      expect(order).to.deep.equal(['routes a', 'routes b', 'start a']);
+    });
+
+    it('builds routes at start when nothing built them before', async () => {
+      const order: string[] = [];
+      const host = new PluginHost();
+      await host.load([
+        {
+          name: 'a',
+          register: (ctx) => {
+            ctx.onStart(() => void order.push('start'));
+            ctx.onRoutes(() => void order.push('routes'));
+          },
+        },
+      ]);
+      await host.start();
+      expect(order).to.deep.equal(['routes', 'start']);
+    });
+
     it('runs start hooks in order and shutdown hooks in reverse', async () => {
       const host = new PluginHost();
       const order: string[] = [];

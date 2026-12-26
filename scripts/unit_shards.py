@@ -111,8 +111,6 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/deployment",
         "tests/unit/services/parsing",
     ),
-    # Every order and overlap of the saves that link records: about 30 min, which took messaging to its job's time limit.
-    "links": ("tests/unit/connectors/core/links",),
     # The SharePoint folder-filter behaviour suites (the suite proper is ~14 min, the largest file of the four), and the schema suites.
     "sharepoint": (
         "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",

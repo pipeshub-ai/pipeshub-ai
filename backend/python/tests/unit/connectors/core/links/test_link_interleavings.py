@@ -10,7 +10,6 @@ that holds before the reconciler runs too.
 from __future__ import annotations
 
 import contextlib
-import faulthandler
 
 import pytest
 
@@ -23,6 +22,7 @@ from app.connectors.core.base.data_processor.link_phase2 import (
 )
 from app.models.entities import RecordType
 from tests.unit.connectors.core.links.link_world import (
+    FULL_BUDGET,
     MUTATIONS,
     ORG,
     READ_COMMITTED,
@@ -34,16 +34,10 @@ from tests.unit.connectors.core.links.link_world import (
     run_world,
 )
 
-pytestmark = pytest.mark.timeout(900)
+# A bounded world takes seconds; the bound fails a test that grows past it instead of the job at its limit.
+pytestmark = pytest.mark.timeout(900 if FULL_BUDGET else 300)
 
 MODES = [READ_COMMITTED, SNAPSHOT]
-
-
-@pytest.fixture(autouse=True)
-def _no_stack_dump() -> None:
-    """The slowest worlds can pass unit-test.yml's 300 s stack dump, which crashed a running worker; the limit above ends a hang."""
-    faulthandler.cancel_dump_traceback_later()
-
 
 SITE = "https://acme.atlassian.net"
 WIKI = f"{SITE}/wiki/spaces/ENG/pages/4242/Release+plan"
