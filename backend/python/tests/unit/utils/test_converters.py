@@ -8,6 +8,7 @@ import pytest
 from app.models.blocks import (
     Block,
     BlockGroup,
+    BlockSubType,
     BlocksContainer,
     BlockType,
     DataFormat,
@@ -1219,3 +1220,26 @@ class TestBboxWithZeroDimensions:
         assert block.citation_metadata.page_number == 1
         # bbox processing skipped due to zero dimensions
         assert block.citation_metadata.bounding_boxes is None
+
+
+class TestHeadingBlocks:
+    """Docling marks a heading by its label; the block says so the way every other parser does."""
+
+    @pytest.mark.asyncio
+    async def test_a_title_and_a_section_header_are_heading_blocks_with_their_level(self, converter) -> None:
+        texts = [
+            {"self_ref": "#/texts/0", "label": "title", "text": "Pump manual", "prov": []},
+            {"self_ref": "#/texts/1", "label": "section_header", "level": 2, "text": "Key parameters", "prov": []},
+            {"self_ref": "#/texts/2", "label": "text", "text": "Flow rate 40 l/min.", "prov": []},
+        ]
+        doc = _make_doc({
+            "body": {"children": [{DOCLING_REF_NODE: t["self_ref"]} for t in texts]},
+            "texts": texts,
+            "pages": {},
+        })
+        result = await converter._process_content_in_order(doc)
+        assert [(b.data, b.sub_type, b.heading_level) for b in result.blocks] == [
+            ("Pump manual", BlockSubType.HEADING, 0),
+            ("Key parameters", BlockSubType.HEADING, 2),
+            ("Flow rate 40 l/min.", None, None),
+        ]

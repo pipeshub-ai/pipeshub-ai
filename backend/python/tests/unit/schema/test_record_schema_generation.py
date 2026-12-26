@@ -76,6 +76,7 @@ PINNED = {
     # c2c20029add58880d23602f434ab2236460785b7ccefd526daf7d5d1c218e28e), which collide with main's 19 and 22 above and are
     # recorded here only; 23 is above both.
     23: "876d5d04fc9de6cd32872b66ea9f91d0b1cc4ce4e3aea88f427034f078e8b857",  # 22 + linkKeysDigest, linkRefsDigest, linksJoinPending (links between records of different connectors)
+    24: "edddba1fe138fe81cae83495ed14ef0a84cf8d3a3c9a81ef22a216bc83a38151",  # + contentState
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
