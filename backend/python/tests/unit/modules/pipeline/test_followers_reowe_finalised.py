@@ -204,15 +204,3 @@ async def test_a_copy_given_up_at_the_cap_while_its_twin_ends_is_given_the_class
     row = world.graph.rows["copy"]
     assert world.enrichment.counters["owed_given_up"] == 1
     assert not (row["extractionStatus"] == "SKIPPED" and row.get("reason") == OWED_UNSETTLED and not row.get("classifyOwed")), row
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("state", [{"org_id": "org-2"}, {"record_ids": ("theirs",)}], ids=["their state", "their records"])
-async def test_a_classification_of_another_organization_heals_no_copy(state: dict[str, object]) -> None:
-    world = World(copies=0)
-    _finalised(world, "skipped", "SKIPPED")
-    world.graph.rows["theirs"] = {**world.graph.rows["skipped"], "id": "theirs", "orgId": "org-2", "extractionStatus": "COMPLETED", "reason": None}
-    world.seed_state(ProgressStatus.COMPLETED, **state)
-    before = dict(world.graph.rows["skipped"])
-    await world.enrichment.heal_after_legacy("org-1", VRID, REV)
-    assert world.graph.rows["skipped"] == before

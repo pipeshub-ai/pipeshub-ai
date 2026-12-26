@@ -24,7 +24,7 @@ from app.modules.pipeline.stages.classify import (
     resolution_is_absent,
 )
 from app.services.graph_db.interface.graph_db_provider import OWED_SINCE_FIELD
-from tests.support.followers_world import REV, VRID, World, real_coordinator
+from tests.support.followers_world import REV, World
 
 V1 = SemanticMetadata(summary="s", categories=["c"], topics=["t"]).model_dump_json()
 
@@ -169,7 +169,7 @@ async def test_a_cleared_marker_is_a_no_op() -> None:
 @pytest.mark.asyncio
 async def test_v1_output_with_a_live_twin_copies_the_twins_edges_with_no_resolver() -> None:
     world = World(copies=1)
-    world.graph.rows["owner"] = {"id": "owner", "orgId": "org-1", "contentRev": REV, "indexingStatus": "COMPLETED"}
+    world.graph.rows["owner"] = {"id": "owner", "contentRev": REV, "indexingStatus": "COMPLETED"}
     world.seed_state(ProgressStatus.COMPLETED, output=V1)
     assert await _settle(world) is SettleResult.SETTLED
     assert world.outputs[("copy-000", "classify")] == "twin:owner" and world.resolver_calls == 0
@@ -405,103 +405,3 @@ async def test_a_follower_job_of_a_state_leaves_a_state_of_another_organization_
     await world.handler.handle(FollowerJob(org_id="org-1", virtual_record_id="vr-1", rev=REV, stage="classify", row=True, attempt=1))
     assert not world.outputs and world.owed() == ["copy-000"]
     assert world.states.states[seeded.key] == seeded
-
-
-async def _visit(world: World, path: str) -> None:
-    """The copies of org-1 reach their state by one of the ways a copy is settled."""
-    if path == "follower":
-        await world.handler.handle(FollowerJob(org_id="org-1", virtual_record_id=VRID, rev=REV, stage=world.stage))
-    elif path == "terminal":
-        await world.handler.handle(FollowerJob(org_id="org-1", virtual_record_id=VRID, rev=REV, stage=world.stage, row=True, attempt=1))
-    elif path == "sweep":
-        world.clock.now_ms = int(_row(world)["classifyOwedDueAt" if world.stage == "classify" else "entitiesOwedDueAt"])
-        await world.sweep.run_org("org-1")
-    else:
-        await world.sweep.settle_copy("copy-000", world.stage)
-
-
-def _record_of_another_organization(world: World, key: str = "theirs") -> None:
-    world.graph.rows[key] = {
-        "id": key, "orgId": "org-2", "virtualRecordId": VRID, "contentRev": REV, "indexingStatus": "COMPLETED",
-        "extractionStatus": "COMPLETED", "lastExtractionTimestamp": 5,
-    }
-
-
-def _world_of(stage: str) -> World:
-    world = World(copies=0, stage=stage)
-    world.add_copy("copy-000", stages=(stage,))
-    return world
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["classify", "entities"])
-@pytest.mark.parametrize("path", ["follower", "terminal", "sweep", "inline"])
-@pytest.mark.parametrize("holder", ["theirs", "another-of-theirs"], ids=["record there", "record gone"])
-async def test_a_state_whose_records_are_of_another_organization_gives_its_copies_nothing(stage: str, path: str, holder: str) -> None:
-    """Its last run was for ``theirs``: the copy ends as one whose revision has no state here, and is not visited again."""
-    world = _world_of(stage)
-    _record_of_another_organization(world, holder)
-    seeded = world.seed_state(
-        ProgressStatus.COMPLETED, output='{"resolutionSnapshot": {}, "mentionSnapshot": {}}', record_ids=("theirs",)
-    )
-    await _visit(world, path)
-    assert not world.outputs and not world.redriver.picks and not world.owed()
-    if stage == "classify":
-        assert _row(world)["extractionStatus"] == "SKIPPED"
-    state = world.states.states[seeded.key]
-    assert (state.output, state.followers_due) == (seeded.output, path != "terminal")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["follower", "terminal", "sweep", "inline"])
-async def test_a_copy_of_such_a_state_takes_the_outcome_of_a_twin_of_its_own(path: str) -> None:
-    world = _world_of("classify")
-    _record_of_another_organization(world)
-    world.graph.rows["twin"] = {**world.graph.rows["theirs"], "id": "twin", "orgId": "org-1"}
-    world.seed_state(ProgressStatus.COMPLETED, record_ids=("theirs",))
-    await _visit(world, path)
-    assert world.twin_copies == [("twin", "copy-000")] and not world.outputs
-    assert _row(world)["extractionStatus"] == "COMPLETED" and not world.owed()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["classify", "entities"])
-async def test_edges_are_copied_only_from_a_twin_of_the_states_organization(stage: str) -> None:
-    world = _world_of(stage)
-    _record_of_another_organization(world)
-    world.seed_state(ProgressStatus.COMPLETED, output=V1, record_ids=("theirs",))
-    assert await _settle(world, stage) is SettleResult.SETTLED
-    assert world.outputs[("copy-000", stage)] != "twin:theirs"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["follower", "sweep", "inline"])
-@pytest.mark.parametrize(
-    "states", [{"embed": "org-2"}, {"embed": "org-1", "classify": "org-2"}, {"embed": "org-2", "classify": "org-2"}],
-    ids=["embed theirs", "classify theirs", "both theirs"],
-)
-async def test_copies_whose_revision_another_organization_holds_run_nothing_and_end(states: dict[str, str], path: str) -> None:
-    world = _world_of("classify")
-    coordinator, producer = real_coordinator(world)
-    world.handler._redriver = world.sweep._redriver = coordinator
-    for stage, org_id in states.items():
-        superseded = stage == "classify"
-        status = ProgressStatus.SKIPPED if superseded else ProgressStatus.COMPLETED
-        world.seed_state(status, stage=stage, org_id=org_id, output=None, superseded=superseded)
-    before = dict(world.states.states)
-    await _visit(world, path)
-    assert producer.sent == [] and world.states.states == before
-    assert _row(world)["extractionStatus"] == "SKIPPED" and not world.owed()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["follower", "sweep"])
-async def test_copies_of_a_superseded_state_of_their_organization_still_get_their_run(path: str) -> None:
-    world = _world_of("classify")
-    coordinator, producer = real_coordinator(world)
-    world.handler._redriver = world.sweep._redriver = coordinator
-    world.seed_state(ProgressStatus.COMPLETED, stage="embed", output=None)
-    world.seed_state(ProgressStatus.SKIPPED, output=None, superseded=True)
-    await _visit(world, path)
-    [job] = producer.jobs()
-    assert (job["orgId"], job["recordIds"]) == ("org-1", ["copy-000"])

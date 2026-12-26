@@ -99,7 +99,7 @@ def _make_event_processor(
         graph_provider.accepts_owed_copy_fields = AsyncMock(return_value=True)
 
     if stage_ingress is None:
-        stage_ingress = MagicMock(held_by_another=AsyncMock(return_value=False))
+        stage_ingress = MagicMock()
         stage_ingress.on_indexed = AsyncMock(return_value=[])
 
     processor = processor or MagicMock()
@@ -221,7 +221,7 @@ async def test_full_pipeline_happy_path() -> None:
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
 async def test_a_failed_hand_off_fails_the_attempt() -> None:
     """A record that could not be handed to the stages is retried, never reported complete."""
-    stage_ingress = MagicMock(held_by_another=AsyncMock(return_value=False))
+    stage_ingress = MagicMock()
     stage_ingress.on_indexed = AsyncMock(side_effect=ConnectionError("graph unavailable"))
     ep = _make_event_processor(
         parsing_client=_service_parsing_client(),
@@ -258,7 +258,7 @@ async def test_the_content_revision_is_written_with_in_progress() -> None:
 @pytest.mark.asyncio
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
 async def test_a_forced_reindex_is_scoped_to_its_event() -> None:
-    stage_ingress = MagicMock(held_by_another=AsyncMock(return_value=False))
+    stage_ingress = MagicMock()
     stage_ingress.on_indexed = AsyncMock(return_value=[])
     ep = _make_event_processor(
         parsing_client=_service_parsing_client(),
@@ -280,7 +280,7 @@ async def test_a_forced_reindex_is_scoped_to_its_event() -> None:
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
 @pytest.mark.parametrize("flag", [True, "true", None])
 async def test_a_request_that_asks_for_its_outcome_marks_its_stage_jobs_for_its_event_only(flag: object) -> None:
-    stage_ingress = MagicMock(held_by_another=AsyncMock(return_value=False))
+    stage_ingress = MagicMock()
     stage_ingress.on_indexed = AsyncMock(return_value=[])
     ep = _make_event_processor(
         parsing_client=_service_parsing_client(),

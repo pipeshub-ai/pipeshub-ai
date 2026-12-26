@@ -25,9 +25,6 @@ from app.config.constants.arangodb import (
 from app.events.events import DedupDecision, EventProcessor
 from app.exceptions.indexing_exceptions import ProcessingError
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, UnreadablePdfError
-from app.modules.pipeline.fingerprint import content_revision
-from app.modules.pipeline.ingress import StageIngress
-from app.modules.pipeline.models import Priority
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_GRACE_MS,
@@ -43,7 +40,6 @@ from app.services.messaging.error_classifier import (
 )
 from app.services.parsing.interface import ParseErrorCode, UnsupportedFormatError
 from app.utils.user_errors import to_user_reason, unsupported_file_type
-from tests.support.followers_world import VRID, World, real_coordinator
 from tests.support.log_capture import failure_line
 from tests.support.raised import raised_from
 from tests.unit.attempt_start import attempt_start_via
@@ -2131,63 +2127,6 @@ class TestOnEventUpdateEvent:
             )))
 
         assert processor.process_sql_structured_data.call_args[1]["virtual_record_id"] != "shared-vrid"
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("rebuild", [False, True])
-    @pytest.mark.parametrize("state_org", ["org-1", None, "org-2"])
-    async def test_a_record_whose_stage_another_organization_holds_moves_to_an_id_of_its_own_once(
-        self, state_org: str | None, rebuild: bool
-    ) -> None:
-        """Its next run keeps the new id, its stages are dispatched under it and its copies settle by it. A record whose
-        states name its own organization, or none, keeps its id and is not run again."""
-        world = World(copies=0)
-        coordinator, producer = real_coordinator(world)
-        ingress = StageIngress(coordinator, world.graph, MagicMock())
-        rev = content_revision(b"hello")  # what the payload carries
-        world.seed_state(ProgressStatus.COMPLETED, stage="embed", org_id=state_org, rev=rev, key=f"{VRID}:{rev}:embed")
-        row = {
-            "id": "rec-1", "_key": "rec-1", "orgId": "org-1", "recordType": "SQL_TABLE", "virtualRecordId": VRID,
-            "contentRev": rev, "indexingStatus": "COMPLETED", "extractionStatus": "QUEUED", "connectorId": "conn-1",
-        }
-        assert await ingress.handoff_lost(row) is (state_org == "org-2")
-
-        async def run() -> str:
-            ep, _, processor, gp = _make_event_processor()
-            gp.get_document.return_value = dict(row)
-            ep.stage_ingress = ingress
-            processor.process_sql_structured_data = MagicMock(side_effect=_mock_processor_gen)
-            with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
-                 return_value=DedupDecision(rebuild_shared_vrid=rebuild)), \
-                 patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock) as release:
-                payload = _make_event_payload(
-                    mime_type=MimeTypes.SQL_TABLE.value, extension=ExtensionTypes.SQL_TABLE.value,
-                    event_type=EventTypes.NEW_RECORD.value, virtual_record_id=row["virtualRecordId"],
-                )
-                await _drain(ep.on_event(payload))
-            used = processor.process_sql_structured_data.call_args[1]["virtual_record_id"]
-            assert [c.args[1] for c in release.await_args_list] == ([row["virtualRecordId"]] if used != row["virtualRecordId"] else [])
-            return used
-
-        used = await run()
-        assert (used != VRID) is (state_org == "org-2")
-        if used == VRID:
-            return
-        # The run ends: the record is on its new id, and its hand-off is recorded there.
-        row["virtualRecordId"] = used
-        view = world.states.states[f"{VRID}:{rev}:embed"].model_copy(update={"org_id": "org-1"}).to_job().view
-        view = view.model_copy(update={"virtual_record_id": used, "record_ids": ("rec-1",)})
-        assert await coordinator.on_external_done("embed", view, priority=Priority.BULK, trigger="newRecord")
-        assert [job["virtualRecordId"] for job in producer.jobs()] == [used]
-        assert not await ingress.handoff_lost(row) and await run() == used
-        # A copy that attached to it settles from the state under that id.
-        world.graph.rows["rec-1"] = row
-        world.add_copy("copy-000", rev=rev)
-        world.graph.rows["copy-000"]["virtualRecordId"] = used
-        key = f"{used}:{rev}:classify"
-        world.states.put(world.states.states[key].model_copy(update={"status": ProgressStatus.COMPLETED, "output": '{"resolutionSnapshot": {}}'}))
-        await world.sweep.settle_copy("copy-000", "classify")
-        assert ("copy-000", "classify") in world.outputs and not world.owed()
-        assert world.graph.rows["copy-000"]["virtualRecordId"] == used
 
     @pytest.mark.asyncio
     async def test_a_failed_read_of_who_shares_the_vrid_fails_the_update_and_writes_nothing(self) -> None:

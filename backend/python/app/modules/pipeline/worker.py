@@ -39,7 +39,6 @@ from app.modules.pipeline.models import (
     StageResult,
     StageState,
     StageStatePatch,
-    names_another,
 )
 from app.modules.pipeline.pause_budget import (
     PauseState,
@@ -268,7 +267,7 @@ class StageJobHandler:
         self._count(job.stage, "abandoned")
         try:
             state = await self._states.get(job.state_key)
-            if state is None or isinstance(state.status, ForeignStatus) or state.status in _TERMINAL or names_another(state, job.org_id):
+            if state is None or isinstance(state.status, ForeignStatus) or state.status in _TERMINAL:
                 return
             why = f"Stage job discarded after {attempts} attempt(s): {reason}"
             failed = await self._states.cas(
@@ -342,7 +341,7 @@ class StageJobHandler:
         state = await self._state_for(job, io)
         if state is None:
             self._logger.debug(
-                "Stage job %s has no state of its own and none can be made for it; dropping it",
+                "Stage job %s has no state and none of its records is left on its revision; dropping it",
                 job.job_id,
             )
             self._count(job.stage, "stale")
@@ -545,7 +544,7 @@ class StageJobHandler:
         return prior, refusal
 
     async def _state_for(self, job: StageJob, io: StageIO) -> StageState | None:
-        """The job's state, recreated when its claim is missing; None when its records are gone or it is another organization's.
+        """The job's state, recreated when its claim is missing; None when its records are gone.
 
         A delete removes the stage states with the records, so a job delivered after it would
         otherwise put back a state that nothing refers to and no later delete removes.
@@ -560,7 +559,7 @@ class StageJobHandler:
             state = await self._states.get(job.state_key)
         if state is None:
             raise StageRetry(f"no state could be created for stage job {job.job_id}")
-        return None if names_another(state, job.org_id) else state
+        return state
 
     async def _output_in_place(self, job: StageJob, stage: Stage[Any], io: StageIO, state: StageState) -> bool:
         """Whether an unchanged job's output is still where readers find it, restoring a kept one.

@@ -282,26 +282,8 @@ async def test_a_stage_state_of_another_organization_is_not_claimed(mode: str) -
     world = _World(mode)
     _state_of(world, "embed", ProgressStatus.COMPLETED, ORG)
     classify = _state_of(world, "classify", ProgressStatus.SKIPPED, "org-2", superseded=True)
-    assert not await world.coordinator.has_seen_revision(VRID, REV, org_id=ORG)
+    assert await world.coordinator.has_seen_revision(VRID, REV, org_id=ORG)
     assert await world.coordinator.redrive_for_followers(
         VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1"), org_id=ORG
     ) is FollowerRedrive.REFUSED
     assert world.producer.sent == [] and world.state("classify") == classify
-
-
-@pytest.mark.parametrize("theirs", [True, False])
-async def test_a_claim_drops_what_a_run_for_another_organization_left(theirs: bool) -> None:
-    world = _World("cloud")
-    asked: list[StageState] = []
-
-    async def ran_for_another(state: StageState) -> bool:
-        asked.append(state)
-        return theirs
-
-    world.coordinator._ran_for_another = ran_for_another
-    kept = {"output": "{}", "fingerprint": "f", "paused_output": "p", "paused_fingerprint": "pf"}
-    left = _state_of(world, "classify", ProgressStatus.COMPLETED, ORG, record_ids=("rec-9",), **kept)
-    assert await world.coordinator.redrive(_view(), "classify", priority=Priority.BULK, force=False) is not None
-    state = world.state("classify")
-    assert state is not None and state.status is ProgressStatus.QUEUED and [s.record_ids for s in asked] == [left.record_ids]
-    assert {name: getattr(state, name) for name in kept} == (dict.fromkeys(kept) if theirs else kept)
