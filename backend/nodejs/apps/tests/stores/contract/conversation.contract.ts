@@ -3214,6 +3214,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
           // Whose it is not said: any message counts.
           expect(await carries(id, null), id).to.equal(true);
         }
+        // That she writes there herself changes nothing: she did not put the file there, and it opens for no one by this row.
+        await repo.appendMessages(theirs._id, org, [{ ...userMsg('hello'), senderId: ann } as NewMessage]);
+        expect(await carries('ann-2')).to.equal(false);
         // The chat being deleted is left out, and what someone else put there keeps nothing.
         const elsewhere = { liveOnly: true, ownerOf: new Map([['ann-1', ann]]) };
         expect(await repo.listCarriedAttachments(org, ['ann-1'], own._id, elsewhere)).to.deep.equal([]);
@@ -4312,6 +4315,23 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await repo.listRedactedRecordIds(org, ['last'])).to.deep.equal(['last']);
         expect(await repo.redactRecordText(org, ['last'])).to.deep.equal({ citations: 0, messages: 1 });
         expect(await partsOf(s._id, org, late!._id)).to.deep.include.members(cleared);
+      });
+
+      it('an answer that recorded no source is told apart from one that recorded nothing, on every read', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const session = await open(org, user);
+        const none = { recordIds: [], complete: true };
+        const given = { recordIds: ['rec-1'], urls: ['https://a.test/x'], read: ['rec-2'], readCut: true, complete: true };
+        await repo.appendMessages(session._id, org, [
+          botMsg('read nothing', { sourcesRead: none, sourcesGiven: none } as Partial<NewMessage>),
+          botMsg('not known'),
+          botMsg('given some', { sourcesRead: none, sourcesGiven: given } as Partial<NewMessage>),
+        ]);
+        const rows = await repo.listMessages(session._id, { orgId: org });
+        const kept = rows
+          .filter(({ dto }) => dto.messageType === 'bot_response')
+          .map(({ dto }) => [dto.sourcesRead ?? null, dto.sourcesGiven ?? null]);
+        expect(JSON.parse(JSON.stringify(kept))).to.deep.equal([[none, none], [null, null], [none, given]]);
       });
 
       it('a fork of a redacted citation copies it redacted', async () => {

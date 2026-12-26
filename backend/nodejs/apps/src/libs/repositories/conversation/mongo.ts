@@ -42,6 +42,7 @@ import {
   HANDED_OVER,
   keepEarlierOwners,
   putByOf,
+  carryingRow,
   rowsCarrying,
   whoPutFiles,
   withoutHandOvers,
@@ -4613,20 +4614,9 @@ export class MongoConversationRepository implements ConversationRepository {
       const sessionId = String(message.sessionId);
       const chat = chats.get(sessionId);
       if (liveOnly && (!chat || chat.isDeleted === true)) return [];
-      const putBy = new Map(
-        putByOf(message.filesPutBy).map((f) => [f.recordId, f]),
-      );
       return (message.attachments ?? [])
         .filter(({ recordId }) => wanted.has(recordId))
-        .map(({ recordId }) => ({
-          sessionId,
-          recordId,
-          seq: message.seq,
-          author: putBy.get(recordId)?.userId ?? writerOf(message),
-          noted: putBy.has(recordId) && putBy.get(recordId)?.assumed !== true,
-          copied: message.copied,
-          chat: chat && { metadata: chat.metadata },
-        }));
+        .map(({ recordId }) => carryingRow(message, sessionId, recordId, chat));
     });
     return rowsCarrying(rows, ownerOf);
   }

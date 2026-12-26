@@ -366,6 +366,25 @@ export interface CarryingRow extends FileRow {
   chat?: { metadata?: unknown } | null;
 }
 
+/** `recordId` on a stored row that attaches it, with who put it there and whether that was noted. */
+export function carryingRow(
+  row: RowAuthorship & { seq: number; filesPutBy?: unknown },
+  sessionId: string,
+  recordId: string,
+  chat: CarryingRow['chat'],
+): CarryingRow {
+  const putBy = putByOf(row.filesPutBy).find((f) => f.recordId === recordId);
+  return {
+    sessionId,
+    recordId,
+    seq: row.seq,
+    author: putBy?.userId ?? writerOf(row),
+    noted: putBy !== undefined && putBy.assumed !== true,
+    copied: row.copied,
+    chat,
+  };
+}
+
 /** Whether the chat's row `seq` was copied into it from another chat. */
 function copiedWithChat(
   metadata: Record<string, unknown>,

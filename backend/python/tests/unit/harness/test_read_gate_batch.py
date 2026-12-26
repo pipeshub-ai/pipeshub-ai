@@ -208,6 +208,23 @@ async def test_rb_a_record_the_check_could_not_decide_is_told_from_a_refused_one
         await gate.decide("r2")
 
 
+async def test_rb_the_askers_uploads_are_theirs_and_the_check_of_the_rest_can_still_be_undecided() -> None:
+    class NothingDecided(CountingGraph):
+        async def check_access(self, user_key: str, org_id: str, *, node_ids: Iterable[str] = (), **kwargs: Any) -> AccessCheck:  # noqa: ANN401
+            found = await super().check_access(user_key, org_id, node_ids=node_ids, **kwargs)
+            return replace(found, node_ids=frozenset(), undecided=frozenset(node_ids))
+
+    async def uploads(ids: Iterable[str]) -> set[str]:
+        return {"mine"} & set(ids)
+
+    graph = NothingDecided()
+    gate = RecordReadGate(graph, ORG, READER, publications=OffPublications(), asker_uploads=uploads)  # type: ignore[arg-type]
+    grants = await gate.decide_grants(["mine", "r1"])
+    assert {rid: (grant.decision, grant.undecided) for rid, grant in grants.items()} == {
+        "mine": ("own", False), "r1": ("denied", True)}
+    assert graph.calls == [(READER, ("r1",))]
+
+
 async def test_rb_a_failed_user_read_raises_rather_than_reading_as_no_access() -> None:
     """The gate's contract: a failed read raises, so the caller reports the read as failed instead of the records
     as ones the user may not see. The provider returns ``None`` for a failed lookup unless asked to raise."""

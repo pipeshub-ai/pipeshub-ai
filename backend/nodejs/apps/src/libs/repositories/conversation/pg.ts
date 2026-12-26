@@ -67,11 +67,13 @@ import {
   questionAfterEdit,
   HANDED_OVER,
   keepEarlierOwners,
+  carryingRow,
   rowsCarrying,
   whoPutFiles,
   type CarryingRow,
   type FileRow,
   type HandedChat,
+  type RowAuthorship,
 } from './chat-files';
 import {
   cleanBlockFill,
@@ -5192,40 +5194,37 @@ export class PgConversationRepository
       const found: CarryingRow[] = [];
       // One statement per record keeps each on the attachments index (a containment test per value).
       for (const recordId of new Set(recordIds)) {
-        const { rows: attaching } = await k.query<{
-          session_id: string;
-          seq: number;
-          author: string | null;
-          noted: boolean;
-          copied: boolean;
-          chat_id: string | null;
-          metadata: unknown;
-        }>(
-          SQL(`/* pipeshub:conversation.attachment_carriers */ SELECT m.session_id, m.seq,
-               COALESCE((SELECT p->>'userId' FROM jsonb_array_elements(
-                 CASE WHEN jsonb_typeof(m.harness->'filesPutBy') = 'array' THEN m.harness->'filesPutBy' ELSE '[]'::jsonb END) p
-                 WHERE p->>'recordId' = $2::text LIMIT 1), @{WRITER}) AS author,
-               COALESCE(m.harness->'filesPutBy' @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
-                 AND NOT m.harness->'filesPutBy' @> jsonb_build_array(jsonb_build_object('recordId', $2::text, 'assumed', true)), false) AS noted,
-               COALESCE(m.harness->>'copied' = 'true', false) AS copied, s.id AS chat_id, s.metadata
+        // Without a macro of `SQL`: the check of what row security keeps from an index plans the text as it is here.
+        const { rows: attaching } = await k.query<
+          RowAuthorship & {
+            session_id: string;
+            seq: number;
+            filesPutBy: unknown;
+            copied: boolean;
+            chat_id: string | null;
+            metadata: unknown;
+          }
+        >(
+          `/* pipeshub:conversation.attachment_carriers */ SELECT m.session_id, m.seq, m.sender_id AS "senderId",
+              m.author_user_id AS "authorUserId", m.requested_by AS "requestedBy", m.harness->'filesPutBy' AS "filesPutBy",
+              COALESCE(m.harness->>'copied' = 'true', false) AS copied, s.id AS chat_id, s.metadata
              FROM conversation.chat_messages m
              LEFT JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
             WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
               AND m.attachments @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
               AND ($3::text IS NULL OR m.session_id <> $3::text)
-              AND (NOT $4::boolean OR (s.id IS NOT NULL AND NOT s.is_deleted))`),
+              AND (NOT $4::boolean OR (s.id IS NOT NULL AND NOT s.is_deleted))`,
           [k.orgId, recordId, except, liveOnly],
         );
         for (const row of attaching)
-          found.push({
-            sessionId: row.session_id,
-            recordId,
-            seq: row.seq,
-            author: row.author,
-            noted: row.noted,
-            copied: row.copied,
-            chat: row.chat_id === null ? null : { metadata: row.metadata },
-          });
+          found.push(
+            carryingRow(
+              row,
+              row.session_id,
+              recordId,
+              row.chat_id === null ? null : { metadata: row.metadata },
+            ),
+          );
       }
       return found;
     });
