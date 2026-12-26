@@ -142,7 +142,7 @@ QUERY_WRITES = (
     "/services/agents/*", "/services/aiModelApiModes", "/services/scopeFields/*", "/services/vectordb/*", "state:*",
     "/services/sandbox/alerts/*", "/services/aiEndpointCaps", "/services/agentHarness/credentials/*",
     "/services/agentHarness/credentialKeys", "/services/controlPlane/credentials/*", _QUERY_LEASE,
-    "/services/janitor/chatCancelledUploads/uploads/*",
+    "/services/janitor/chatCancelledUploads/uploads/*", "/services/memory_index/watermark/*",
 )
 
 _CONN = "connector configuration, credentials and leases: the connectors service and query's agent tools"
@@ -201,7 +201,8 @@ NOT_READ = {
            "/services/platform/*": "feature flags and rollout membership: read by the indexing pipeline, query and the connectors service",
            "/services/entityCleanup/*": "cleanup intents: the connectors service and indexing",
            "/services/memory_index/*": "the memory projector's watermarks (platform_0026): indexing reads and writes them, the connectors "
-                                       "service's org purge erases them; reachable here through the org purge (org_purge.py)",
+                                       "service's org purge erases them and query's embedding model change resets them "
+                                       "(platform_0032); reachable here through the org purge (org_purge.py)",
            "/services/indexing/pointsRepair/*": "points repair state: indexing (indexing_main.py runs the repair) and the org purge in the connectors service",
            "/services/endpoints": "service URLs: read by query, indexing and the connectors service (caller_role.py is not mounted here)",
            "/services/storage": "storage settings: the Node API and indexing's blob reads",

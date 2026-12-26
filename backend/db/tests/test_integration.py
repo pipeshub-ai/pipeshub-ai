@@ -1884,9 +1884,9 @@ KV_MATRIX = [
                                           "/services/janitor/chatCancelledUploads/uploadsx/o1/m1",
                                           "/services/janitor/orgPurge/requested/o1", "/services/janitor/orgPurge/results/o1")],
     # the memory index's projection watermarks (platform_0024): the projector (hosted by indexing) reads and writes them, the org purge
-    # (connectors) deletes an erased org's; query may read them as it reads every non-admin key; kv never; only that directory
-    *[(r, "/services/memory_index/watermark/o1/memory/person/u1", True, True) for r in ("indexing", "connectors")],
-    ("query", "/services/memory_index/watermark/o1/memory/person/u1", True, False),
+    # (connectors) deletes an erased org's; an embedding model change (query) resets an org's (platform_0032); kv never; only that directory
+    *[(r, "/services/memory_index/watermark/o1/memory/person/u1", True, True) for r in ("indexing", "connectors", "query")],
+    ("query", "/services/memory_index/watermarkx", True, False), ("query", "/services/memory_index/other", True, False),
     ("kv", "/services/memory_index/watermark/o1/memory/person/u1", False, False),
     ("indexing", "/services/memory_index/watermarkx", False, False), ("indexing", "/services/memory_index/other", False, False),
     # the attribute catalog's generations and pointers (platform_0027): written by connectors, read by query too (and by indexing, below); kv never
@@ -2331,7 +2331,7 @@ def test_platform_0026_downgrades_to_the_matrix_of_platform_0024_and_upgrades_ag
     mark = "/services/memory_index/watermark/o1/memory/person/u2"
     assert run_migrate(url, "downgrade", "platform_0025", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
     _set_mode(cluster, name, True)
-    for role in ("indexing", "connectors"):
+    for role in ("indexing", "connectors", "query"):                            # query since platform_0032
         with _as(cluster, name, role) as c:
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 c.execute(UPSERT, (mark,))
@@ -2344,13 +2344,10 @@ def test_platform_0026_downgrades_to_the_matrix_of_platform_0024_and_upgrades_ag
     _set_mode(cluster, name, False)
     assert run_migrate(url).returncode == 0
     _set_mode(cluster, name, True)
-    for role in ("indexing", "connectors"):
+    for role in ("indexing", "connectors", "query"):
         with _as(cluster, name, role) as c:
             c.execute(UPSERT, (mark,))
             c.rollback()
-    with _as(cluster, name, "query") as c:
-        with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            c.execute(UPSERT, (mark,))
     with _as(cluster, name, "connectors") as c:                                 # and the key fence still
         c.execute(UPSERT, ("/services/keyFence",))
         c.rollback()
@@ -2452,6 +2449,39 @@ def test_platform_0031_downgrades_to_the_matrix_of_platform_0030_and_upgrades_ag
         assert c.execute("UPDATE platform.kv_entries SET value = 'w2' WHERE key = %s AND value = 'w' RETURNING true",
                          (marker,)).fetchone() is not None
         assert c.execute("DELETE FROM platform.kv_entries WHERE key = %s RETURNING true", (marker,)).fetchone() is not None
+        c.rollback()
+
+
+def test_platform_0032_downgrades_to_the_matrix_of_platform_0031_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    generation = "/services/memory_index/watermark/o1/memory/generation"
+    kept = {"query": "/services/janitor/chatCancelledUploads/uploads/o1/m2",        # platform_0031's upload marker
+            "indexing": "/services/memory_index/watermark/o1/memory/person/u5",     # platform_0026's watermarks
+            "connectors": "/services/attributeCoverage/v1/o1/c3"}                 # platform_0029's coverage
+
+    def keeps_the_earlier_grants():
+        for role, key in kept.items():
+            with _as(cluster, name, role) as c:
+                c.execute(UPSERT, (key,))
+                c.rollback()
+
+    assert run_migrate(url, "downgrade", "platform_0031", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "query") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (generation,))
+    keeps_the_earlier_grants()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    keeps_the_earlier_grants()
+    with _as(cluster, name, "query") as c:                                      # a reset's own steps: a new generation, and each mark deleted
+        assert c.execute(UPSERT, (generation,)).fetchone() is not None
+        assert c.execute("UPDATE platform.kv_entries SET value = 'w2' WHERE key = %s AND value = 'w' RETURNING true",
+                         (generation,)).fetchone() is not None
+        assert c.execute("DELETE FROM platform.kv_entries WHERE key = %s RETURNING true",
+                         ("/services/memory_index/watermark/o1/memory/person/u1",)).fetchone() is not None
         c.rollback()
 
 
