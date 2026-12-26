@@ -3927,7 +3927,9 @@ async function regenerateAnswersInternal(
             error: dbError instanceof Error ? dbError.message : String(dbError),
           });
           streamRun.end({ kind: 'answered' });
-          outcome = outcomeForStatus(existingConversation?.status);
+          outcome = outcomeForStatus(
+            existingConversation?.status as string | undefined,
+          );
           await dropReplacedTurn();
           lastFrame = () =>
             sendErrorFrame(CHAT_ERROR_MESSAGES.savedNotShown, undefined, true);
