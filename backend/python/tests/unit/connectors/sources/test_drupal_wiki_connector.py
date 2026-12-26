@@ -9,7 +9,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import AbstractContextManager, ExitStack
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx
 import pytest
@@ -136,6 +136,7 @@ def processor() -> MagicMock:
     proc.get_all_app_users = AsyncMock(return_value=[])
     proc.withdraw_app_user_access = AsyncMock()
     proc.delete_record_by_external_id = AsyncMock()
+    proc.on_records_detached_from_parent = AsyncMock()
     return proc
 
 
@@ -835,6 +836,27 @@ class TestMovesAndDeletions:
 
         connector.data_source.get_page.assert_awaited_once_with(2)
         processor.delete_record_by_external_id.assert_awaited_once_with("conn-1", "page:2")
+
+    @pytest.mark.asyncio
+    async def test_the_subpages_of_a_deleted_page_are_moved_off_it_first(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        # The wiki keeps them. Left under a page in the trash, nobody could read them.
+        self.wiki(connector, processor, {12: [page_payload(1), page_payload(3)]}, {12: [1, 2, 3]})
+        connector.data_source.get_page = AsyncMock(return_value=response(status=404))
+        subpage = stored_record(3)
+        processor.get_records_by_parent = AsyncMock(
+            side_effect=lambda _c, parent, record_type=None, **_k: (
+                [subpage] if (parent, record_type) == ("page:2", RecordType.WEBPAGE.value) else []
+            )
+        )
+        calls = MagicMock()
+        calls.attach_mock(processor.on_records_detached_from_parent, "detach")
+        calls.attach_mock(processor.delete_record_by_external_id, "delete")
+
+        await connector._sync_pages({12: {"id": 12}})
+
+        assert calls.mock_calls == [call.detach([subpage.id]), call.delete("conn-1", "page:2")]
 
     @pytest.mark.asyncio
     async def test_a_page_moved_where_this_run_did_not_write_it_is_removed(
