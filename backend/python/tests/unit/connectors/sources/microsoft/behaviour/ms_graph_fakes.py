@@ -555,6 +555,7 @@ class FakeRecordsDb:
                     update={"is_deleted_at_source": True})
             else:
                 self.record_groups.pop(group_id, None)
+                self.record_group_permissions.pop(group_id, None)
         return True
 
     async def on_new_record_groups(self, groups: list[tuple[Any, list[Any] | None]]) -> None:

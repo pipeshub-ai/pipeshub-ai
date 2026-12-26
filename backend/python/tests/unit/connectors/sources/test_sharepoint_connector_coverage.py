@@ -1003,6 +1003,7 @@ class TestSharePointSyncAzureAdGroups:
         c.user_group_sync_point.update_sync_point = AsyncMock()
         c._get_initial_delta_link = AsyncMock(return_value="https://delta")
         c._perform_initial_full_sync = AsyncMock()
+        c.msgraph_client = MagicMock()
         await c._sync_azure_ad_groups()
         c._perform_initial_full_sync.assert_awaited_once()
         c.user_group_sync_point.update_sync_point.assert_awaited_once()

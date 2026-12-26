@@ -648,20 +648,23 @@ class TestASiteFilterEntryThatNamesNoSite:
         assert set(db.records) == before
         assert site_notices(synced) == []
 
-    async def test_an_excluded_site_that_can_no_longer_be_read_goes_even_while_the_filter_holds(
+    async def test_an_excluded_site_that_can_no_longer_be_read_loses_its_access_while_the_filter_holds(
         self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
-        """A held filter keeps an excluded site syncing only while it reads; kept unread, its records would
-        hold the access it had when last read."""
+        """A held filter keeps an excluded site syncing only while it reads. One that does not read is not deleted,
+        because the filter is not applied yet, and its records do not keep the access they had when last read."""
         api.on("GET", "/v1.0/sites", page([]))
         api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(403, "accessDenied"))
         set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
 
         await run_full_sync(synced, db, checkpoints)
 
-        assert not OPS_RECORDS & set(db.records)
-        assert OPS_ID not in db.record_groups
-        assert {"i1", "i2"} <= set(db.records)
+        assert OPS_RECORDS | {"i1", "i2"} <= set(db.records)
+        for group_id in (OPS_ID, OPS_DRIVE):
+            assert not db.record_groups[group_id].inherit_permissions
+            assert db.record_group_permissions[group_id] == []
+        assert (db.inherit_edges["o1"], db.record_permissions["o1"]) == (False, [])
+        assert db.inherit_edges["i1"] is True
 
     async def test_a_site_removed_then_included_while_held_is_removed_again_by_a_later_exclusion(
         self, synced: Any, api: Any, db: Any,  # noqa: ANN401

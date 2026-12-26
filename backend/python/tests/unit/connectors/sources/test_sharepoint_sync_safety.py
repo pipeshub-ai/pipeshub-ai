@@ -1098,6 +1098,7 @@ def _selected_sites_connector(granted: dict[str, object], *chosen: str) -> objec
     connector.connector_id = "conn-sp-1"
     connector.config_service = MagicMock()
     connector._withdrawn_site_ids = set()
+    connector._gone_site_ids = set()
     connector._unread_site_ids = set()
     return connector
 

@@ -690,7 +690,13 @@ class TestSiteAccess:
         rest_calls = [r for r in api.requests if r.url.host == SP_HOST]
         assert rest_calls and all(bearer(r).startswith("Bearer fake-graph-token-") for r in rest_calls)
 
-    async def test_a_failed_site_access_read_keeps_the_stored_access(self, connector, api, db) -> None:
+    @pytest.mark.parametrize(("confirmed_hours_ago", "kept"), [(1.5, ["stored-grant"]), (2.5, []), (None, [])])
+    async def test_a_failed_site_access_read_keeps_the_stored_access_inside_the_bound(
+        self, connector, api, db, confirmed_hours_ago: float | None, kept: list[str]
+    ) -> None:
+        """The site stays stored either way; access never confirmed counts as past the bound."""
+        if confirmed_hours_ago is not None:
+            await TestTheFreshnessBound.confirmed_hours_ago(connector, confirmed_hours_ago)
         serve_site(api)
         api.on("GET", "/v1.0/users", page([]))
         api.on("GET", GROUPS_DELTA, page([], delta_link=groups_delta_url("D1")))
@@ -702,7 +708,8 @@ class TestSiteAccess:
         with pytest.raises(SharePointSyncIncomplete, match="permissions of site"):
             await connector.run_sync()
 
-        assert db.record_group_permissions[SITE_ID] == ["stored-grant"]
+        assert SITE_ID in db.record_groups
+        assert db.record_group_permissions[SITE_ID] == kept
 
 
 class TestSiteGroups:
@@ -1727,9 +1734,9 @@ def serve_eng_and_ops(api) -> None:
 
     api.on("GET", drive_path(OPS_ID), page([drive_payload(OPS_DRIVE, "Ops Docs")]))
     api.on("GET", f"/v1.0/drives/{OPS_DRIVE}/root", ops_root_item())
-    serve_library_permissions(api, drive_id=OPS_DRIVE)
+    serve_library_permissions(api, drive_id=OPS_DRIVE, name="Ops Docs")
     api.on("GET", delta_path(OPS_DRIVE, OPS_ID), page([ops_root_item(), ops_file("o1", "ops.pdf")],
-                                                      delta_link=delta_url("o1", OPS_DRIVE)))
+                                                      delta_link=delta_url("o1", OPS_DRIVE, OPS_ID)))
     serve_item(api, "o1", [], drive_id=OPS_DRIVE)
     api.on("GET", f"/v1.0/sites/{OPS_ID}/pages", page([]))
 
@@ -1825,6 +1832,8 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
             "app.connectors.sources.microsoft.sharepoint_online.connector.KEPT_RECORDS_PAGE_SIZE", 1,
         )
         api.on("GET", drive_path(OPS_ID), page([]))
+        # Not readable, so kept as stored: a library Graph answers for is read like a listed one.
+        api.on("GET", f"/v1.0/drives/{OPS_DRIVE}", graph_error(403, "accessDenied"))
         assert len([r for r in db.records.values() if r.external_record_group_id == OPS_DRIVE]) > 1, (
             "more than one page at a page size of 1"
         )
@@ -2461,11 +2470,14 @@ class TestTheFreshnessBound:
         synced.config_service.config["filters"] = {"sync": {"values": {
             "site_ids": {"operator": "in", "value": [SITE_ID, OPS_ID], "type": "multiselect"},
         }}}
+        eng_unchanged = {"d1": page([], delta_link=delta_url("d1"))}
         api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(403, "accessDenied"))
+        delta_pages(api, eng_unchanged)
         await synced.run_sync()
         self.assert_ops_closed(db)
 
         serve_eng_and_ops(api)
+        delta_pages(api, eng_unchanged)
         await synced.run_sync()
 
         assert db.record_group_permissions[OPS_ID] and db.record_groups[OPS_DRIVE].inherit_permissions

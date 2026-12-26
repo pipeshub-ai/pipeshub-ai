@@ -60,6 +60,7 @@ def _processor(stored_ids: list[str]) -> tuple[MagicMock, dict]:
     proc.org_id = "org"
     proc.on_new_app_users = AsyncMock()
     proc.on_new_user_groups = AsyncMock()
+    proc.get_all_user_groups = AsyncMock(return_value=[])
     proc.get_all_active_users = AsyncMock(return_value=[])
     proc.get_app_user_links = AsyncMock(side_effect=lambda *a, **k: list(stored.values()))
     proc.get_all_app_users = AsyncMock(side_effect=AssertionError("the member-only read must not pick candidates"))
