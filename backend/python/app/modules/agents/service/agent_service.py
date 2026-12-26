@@ -939,33 +939,13 @@ class AgentService:
         # After every check, before the first other write.
         await self._before_update_write(current, agent_id, actor, body, held.transaction)
 
-        # Handle shareWithOrg flag changes
-        org_permission_edge: dict[str, Any] | None = None
+        # What takes the agent away from people is written first and what opens it to more people last, once what they must
+        # not see is off it: a save that stops halfway leaves the agent with fewer readers, never with more.
         if "shareWithOrg" in body:
             new_share_with_org = bool(body.get("shareWithOrg", False))
             current_share_with_org = bool(agent.get("shareWithOrg", False))
 
-            if new_share_with_org and not current_share_with_org:
-                # Turning ON org sharing: validate no toolsets exist or being added
-
-                # Create the org permission edge
-                time = get_epoch_timestamp_in_ms()
-                org_permission_edge = {
-                    "_from": f"{CollectionNames.ORGS.value}/{org_key}",
-                    "_to": f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}",
-                    "role": "READER",
-                    "type": "ORG",
-                    "createdAtTimestamp": time,
-                    "updatedAtTimestamp": time,
-                }
-                # An agent that becomes a service agent is shared below, together with what it becomes.
-                if not converting:
-                    await graph_provider.batch_create_edges(
-                        [org_permission_edge], CollectionNames.PERMISSION.value, transaction=held.transaction,
-                    )
-                    self._add_log(shared_with_org=True)
-
-            elif not new_share_with_org and current_share_with_org:
+            if not new_share_with_org and current_share_with_org:
                 if sa_forces_org_sharing() and bool(agent.get("isServiceAccount", False)):
                     raise InvalidRequestError(
                         "Cannot disable org-wide sharing for a service account agent. "
@@ -991,16 +971,22 @@ class AgentService:
         if "webSearch" in body:
             body["webSearch"] = _parse_web_search(body.get("webSearch"))
 
-        # Update agent document
-        # Persist update (use original body to avoid changing storage format)
-        # What the agent is and which account it searches as are written below, with its sources. Saying again what
-        # is stored writes nothing: a save that read a plain agent must not turn it back.
-        result = await graph_provider.update_agent(
-            agent_id, {k: v for k, v in body.items() if k not in account_fields}, user_key, org_key,
-            transaction=held.transaction,
-        )
-        if not result:
-            raise HTTPException(status_code=500, detail="Failed to update agent")
+        async def write_document(transaction: str | None) -> None:
+            # Persist update (use original body to avoid changing storage format)
+            # What the agent is and which account it searches as are written only when they change. Saying again what
+            # is stored writes nothing: a save that read a plain agent must not turn it back.
+            if not await graph_provider.update_agent(
+                agent_id, {k: v for k, v in body.items() if k not in account_fields}, user_key, org_key, transaction=transaction,
+            ):
+                raise HTTPException(status_code=500, detail="Failed to update agent")
+            if converting or rebinding:
+                ensure_written(await graph_provider.update_node(
+                    agent_id, CollectionNames.AGENT_INSTANCES.value,
+                    {k: v for k, v in body.items() if k in account_fields}, transaction=transaction,
+                ), "the agent's service account")
+
+        if not sharing_turned_on:
+            await write_document(held.transaction)
 
         # Update toolsets if provided in request (even if empty array - means delete all)
         if "toolsets" in body:
@@ -1214,7 +1200,7 @@ class AgentService:
                 raise
 
         # Update knowledge if provided in request (even if empty array - means delete all).
-        if "knowledge" in body or converting or rebinding:
+        if "knowledge" in body:
             transaction_id = None
             new_knowledge_keys: list[str] = []
             deleted_old_ids: list[str] = []
@@ -1223,16 +1209,6 @@ class AgentService:
             knowledge_full_ids: list[str] = []
             try:
                 transaction_id = held.transaction
-                if converting and org_permission_edge:
-                    ensure_written(await graph_provider.batch_create_edges(
-                        [org_permission_edge], CollectionNames.PERMISSION.value, transaction=transaction_id,
-                    ), "the agent's permissions")
-                    self._add_log(shared_with_org=True)
-                if converting or rebinding:
-                    ensure_written(await graph_provider.update_node(
-                        agent_id, CollectionNames.AGENT_INSTANCES.value,
-                        {k: v for k, v in body.items() if k in account_fields}, transaction=transaction_id,
-                    ), "the agent's service account")
 
                 # ========== PHASE 1: GATHER ALL INFORMATION (READ ONLY) ==========
 
@@ -1241,7 +1217,7 @@ class AgentService:
                     agent_full_id,
                     CollectionNames.AGENT_HAS_KNOWLEDGE.value,
                     transaction=transaction_id
-                ) if "knowledge" in body else []
+                )
 
                 # Extract knowledge keys and full IDs
                 for edge in knowledge_edges:
@@ -1342,6 +1318,33 @@ class AgentService:
                     except Exception as abort_error:
                         _rollback_failed(logger, abort_error)
                 raise
+
+        async def open_agent(transaction: str | None) -> None:
+            await write_document(transaction)
+            if final_shared and not agent.get("shareWithOrg"):
+                time = get_epoch_timestamp_in_ms()
+                org_permission_edge = {
+                    "_from": f"{CollectionNames.ORGS.value}/{org_key}",
+                    "_to": f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}",
+                    "role": "READER",
+                    "type": "ORG",
+                    "createdAtTimestamp": time,
+                    "updatedAtTimestamp": time,
+                }
+                ensure_written(await graph_provider.batch_create_edges(
+                    [org_permission_edge], CollectionNames.PERMISSION.value, transaction=transaction,
+                ), "the agent's permissions")
+
+        if sharing_turned_on:
+            # All or nothing, on Neo4j too: a service agent is never left without the share that comes with it.
+            if held.transaction:
+                await open_agent(held.transaction)
+            else:
+                await GraphDataStore(logger, graph_provider).execute_in_transaction(
+                    lambda tx_store: open_agent(tx_store.txn), explicit=True,
+                )
+            if final_shared and not agent.get("shareWithOrg"):
+                self._add_log(shared_with_org=True)
 
         if tools_set_by_admin:
             saved_toolsets = list(toolsets_in_body.values()) if "toolsets" in body else agent.get("toolsets")

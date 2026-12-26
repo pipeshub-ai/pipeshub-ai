@@ -10,7 +10,8 @@ import { HarnessNotFoundError } from '../../../src/modules/agent-harness/domain/
 import { Org } from '../../../src/modules/user_management/schema/org.schema';
 import { Users } from '../../../src/modules/user_management/schema/users.schema';
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
-import { describeCodingEnginePreferencesContract } from './support/coding-engine-preferences-contract';
+import { getConversationRepository } from '../../../src/libs/repositories/conversation';
+import { describeCodingEnginePreferencesContract, handOverClearsRepository } from './support/coding-engine-preferences-contract';
 import { connectHarnessMongo, disconnectHarnessMongo } from './support/harness-mongo';
 
 async function org(): Promise<string> {
@@ -78,6 +79,15 @@ describe('coding-engine preferences on MongoDB (ENGPICK)', function () {
     await Users.collection.updateOne({ _id: new Types.ObjectId(gone) }, { $set: { isDeleted: true } });
     expect(await store.writeUser(orgId, gone, 'codex').catch((e: unknown) => e)).to.be.instanceOf(HarnessNotFoundError);
     expect((await store.read(orgId, gone)).user).to.equal(null);
+  });
+
+  it('CP-M3: a chat handed over leaves its repository to the next owner to choose', async () => {
+    const orgId = await org();
+    const users: [string, string] = [await user(orgId), await user(orgId)];
+    await handOverClearsRepository(
+      { store: new MongoCodingEnginePreferences(), orgId, users, session: () => session(orgId, users[0]) },
+      (sessionId, from, to) => getConversationRepository().transferOwners(orgId, [sessionId], from, to),
+    );
   });
 
   it('CP-M2 (WP114-FU-ERASE): an already deleted person and conversation are erased all the same', async () => {
