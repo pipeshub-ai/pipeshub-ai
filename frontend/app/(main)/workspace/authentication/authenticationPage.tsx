@@ -418,7 +418,7 @@ export default function AuthenticationPage() {
                   action={
                     overSeats ? (
                       <RadixLink asChild size="1" weight="medium" style={{ alignSelf: 'flex-start' }}>
-                        <Link href="/workspace/license/">{t('licenseNotices.openLicensePage')}</Link>
+                        <Link href="/workspace/license/" className="touch-hit">{t('licenseNotices.openLicensePage')}</Link>
                       </RadixLink>
                     ) : undefined
                   }

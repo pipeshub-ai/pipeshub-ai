@@ -655,7 +655,7 @@ describe('License page: the subscription', () => {
     // More seats are charged at once: nothing happens until that is confirmed.
     click('Change seats');
     const dialog = await screen.findByRole('alertdialog', { name: 'Change to 30 users?' });
-    expect(dialog.textContent).toMatch(/You pay for 25 users today\..*charged to your saved payment method now/);
+    expect(dialog.textContent).toMatch(/Users you pay for today: 25\..*charged to your saved payment method now/);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(api.changeSeats).not.toHaveBeenCalled();
