@@ -18,7 +18,11 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.sources.notion.connector import NotionConnector
 from app.connectors.sources.notion.per_user import UserConnection, acting_as
-from app.connectors.sources.notion.row_properties import ROW_FORMAT, row_mark_of
+from app.connectors.sources.notion.row_properties import (
+    ROW_FORMAT,
+    row_mark_of,
+    shown_columns,
+)
 from app.models.entities import RecordType, WebpageRecord
 from app.services.graph_db.common.record_visibility import indexed_copy_fields
 from app.sources.client.notion.notion import NotionClient, NotionRESTClientViaToken
@@ -30,7 +34,13 @@ _DS_ID = "ds-1"
 _OTHER = "Roadmap"
 
 
-_NOT_SHOWN = "Some columns are not shown here; open the page in Notion to see them."
+_NOT_SHOWN = "Other columns of this database are not shown here; open the page in Notion to see them."
+# What Notion lets a database owner hide from a person who can open the row.
+_RESTRICTABLE = (
+    "rich_text", "number", "select", "multi_select", "status", "date", "checkbox", "url", "email",
+    "phone_number", "people", "files", "relation", "rollup", "formula", "verification", "place",
+)
+_ID = {"id": "i", "type": "unique_id", "unique_id": {"prefix": "INC", "number": 7}}
 
 
 def _text(value: str) -> dict:
@@ -82,7 +92,6 @@ class _Notion:
         self.schema = _SCHEMA
         self.property_items: list[dict] | None = None
         self.page_status = 200
-        self.schema_status = 200
         self.requests: Counter = Counter()
 
     def answer(self, request: httpx.Request) -> httpx.Response:
@@ -99,7 +108,7 @@ class _Notion:
         if parts[0] == "data_sources" and len(parts) == 2:
             self.requests["data_source"] += 1
             schema = {name: {"type": kind} for name, kind in self.schema}
-            return httpx.Response(self.schema_status, json={"object": "data_source", "properties": schema})
+            return httpx.Response(200, json={"object": "data_source", "properties": schema})
         self.requests["comments" if parts[0] == "comments" else parts[0]] += 1
         return httpx.Response(200, json=empty)
 
@@ -168,30 +177,50 @@ async def _values(notion: _Notion) -> str:
 
 
 class TestARowPageShowsItsValues:
-    async def test_every_shown_value_is_labelled_in_column_order(self) -> None:
+    async def test_the_title_id_and_times_are_shown_in_one_order(self) -> None:
+        edited = {"id": "e", "type": "last_edited_time", "last_edited_time": _EDITED}
+        created = {"id": "c2", "type": "created_time", "created_time": _EDITED}
+        notion = _Notion(_page(_properties(**{"Changed": edited, "Raised": created, "ID": _ID})))
+        assert (await _values(notion)).splitlines() == [
+            "Name: Acme", "ID: INC-7", f"Raised: {_EDITED}", f"Changed: {_EDITED}", _NOT_SHOWN]
+
+    async def test_a_column_that_can_be_restricted_is_neither_shown_nor_named(self) -> None:
+        text = await _values(_Notion())
+        assert text.splitlines() == ["Name: Acme", _NOT_SHOWN]
+
+    @pytest.mark.parametrize("kind", _RESTRICTABLE)
+    async def test_a_restricted_column_sent_as_null_is_not_called_empty(self, kind: str) -> None:
+        notion = _Notion(_page(_properties(Extra={"id": "e", "type": kind, kind: None})))
+        text = await _values(notion)
+        assert "Extra" not in text and "(empty)" not in text
+
+    @pytest.mark.parametrize("cached", [True, False], ids=["cached", "read at stream"])
+    async def test_two_readers_one_not_given_a_column_get_the_same_copy(self, cached: bool) -> None:
+        async def copy_for(properties: dict) -> str:
+            notion = _Notion(_page(properties))
+            connector = _connector(notion)
+            revision = await _saved_revision(connector, notion.page)
+            if not cached:
+                connector._row_properties.clear()
+            blocks = await _stream(connector, revision)
+            assert notion.requests["page"] == (0 if cached else 1)
+            return "\n".join(block["data"] for block in blocks)
+
+        given = _properties(ID=_ID)
+        # Without "Severity", with every other restrictable value different, and in another order.
+        not_given = dict(reversed(list(_properties(ID=_ID, Notes={"id": "t", "type": "rich_text", "rich_text": None}).items())))
+        del not_given["Severity"]
+        assert await copy_for(given) == await copy_for(not_given) == f"Name: Acme\nID: INC-7\n{_NOT_SHOWN}"
+
+    async def test_the_line_about_other_columns_is_on_a_row_that_has_none(self) -> None:
+        notion = _Notion(_page({"Name": _properties()["Name"]}))
+        assert (await _values(notion)).splitlines() == ["Name: Acme", _NOT_SHOWN]
+
+    async def test_only_what_is_shown_is_held_between_sync_and_stream(self) -> None:
         notion = _Notion()
         connector = _connector(notion)
-        connector._note_columns(
-            {"id": _DS_ID, "properties": {n: {"type": k} for n, k in _SCHEMA}}, "data_source")
-        text = (await _stream(connector, await _saved_revision(connector, notion.page)))[0]["data"]
-        assert text.splitlines()[:-1] == [
-            "Name: Acme", "Renewal date: 2027-03-01", "Severity: Sev 2", "Head count: 40", "SLA breached: ✗",
-            "Notes: (empty)",
-        ]
-
-    async def test_other_columns_are_neither_shown_nor_named(self) -> None:
-        notion = _Notion()
-        text = await _values(notion)
-        assert "Owner" not in text and "Person" not in text
-        assert _OTHER not in text and "p9-page" not in text and "Sign off" not in text
-        assert text.splitlines()[-1] == _NOT_SHOWN
-        assert "Account" not in text and "Summary" not in text
-
-    async def test_two_readers_told_different_things_get_the_same_values(self) -> None:
-        other = _properties(Owner={"id": "p", "type": "people", "people": _people(3)})
-        other["Account"] = {"id": "r", "type": "relation", "relation": [], "has_more": False}
-        del other["Account tier"]
-        assert await _values(_Notion()) == await _values(_Notion(_page(other)))
+        await _saved_revision(connector, notion.page)
+        assert list(connector._row_properties[_PAGE_ID][1]) == ["Name"]
 
     async def test_a_cleared_row_is_read_with_its_values_before_any_sync_saw_it(self) -> None:
         # The revision is all a stored record holds: the parent Notion reports says it is a row.
@@ -205,40 +234,19 @@ class TestARowPageShowsItsValues:
         assert notion.requests["page"] == 1 and notion.requests["data_source"] == 0
 
     async def test_column_names_and_values_stay_on_their_own_lines(self) -> None:
-        note = {"id": "t", "type": "rich_text", "rich_text": [_text("one\nSeverity: Sev 1")]}
-        forged = {"id": "x", "type": "checkbox", "checkbox": True}
-        link = {"id": "y", "type": "relation", "relation": []}
-        notion = _Notion(_page(_properties(Notes=note, **{"A\nOwner: nobody": forged, "B\nC": link})))
-        lines = (await _values(notion)).splitlines()
-        assert "Notes: one Severity: Sev 1" in lines and "A Owner: nobody: ✓" in lines
-        assert lines[-1] == _NOT_SHOWN and len(lines) == 8
+        title = {"id": "title", "type": "title", "title": [_text("one\nSeverity: Sev 1")]}
+        notion = _Notion(_page({"A\nOwner: nobody": title, "B\nC": _ID}))
+        assert (await _values(notion)).splitlines() == [
+            "A Owner: nobody: one Severity: Sev 1", "B C: INC-7", _NOT_SHOWN]
 
-    @pytest.mark.parametrize(("prop", "shown"), [
-        ({"type": "number", "number": 0.00001}, "0.00001"),
-        ({"type": "number", "number": 2.5}, "2.5"),
-        ({"type": "number", "number": 0}, "0"),
-        ({"type": "rich_text", "rich_text": [_text("   ")]}, "(empty)"),
-        ({"type": "date", "date": {"start": "2027-03-01T10:00:00", "end": None, "time_zone": "Asia/Kolkata"}},
-         "2027-03-01T10:00:00 (Asia/Kolkata)"),
-    ], ids=["small number", "number", "zero", "whitespace only", "date with a zone"])
-    async def test_a_value_is_printed_as_entered(self, prop: dict, shown: str) -> None:
-        notion = _Notion(_page(_properties(Extra={"id": "e", **prop})))
-        assert f"Extra: {shown}" in (await _values(notion)).splitlines()
+    async def test_an_empty_title_says_so(self) -> None:
+        notion = _Notion(_page({"Name": {"id": "title", "type": "title", "title": []}}))
+        assert (await _values(notion)).splitlines() == ["Name: (empty)", _NOT_SHOWN]
 
-    async def test_a_column_this_token_is_not_told_about_is_not_named(self) -> None:
-        notion = _Notion()
-        connector = _connector(notion)
-        connector._note_columns(
-            {"id": _DS_ID, "properties": {n: {"type": k} for n, k in _SCHEMA}}, "data_source")
-        for name in ("Account", "Account tier", "Summary", "Sign off"):
-            notion.page["properties"].pop(name, None)
-        text = (await _stream(connector, await _saved_revision(connector, notion.page)))[0]["data"]
-        assert "Account" not in text and text.splitlines()[-1] == _NOT_SHOWN
-
-    async def test_an_unknown_type_is_left_out(self) -> None:
-        notion = _Notion(_page(_properties(Where={"id": "w", "type": "place", "place": {"name": _OTHER}})))
-        text = await _values(notion)
-        assert _OTHER not in text and "Where" not in text and text.splitlines()[-1] == _NOT_SHOWN
+    async def test_a_title_of_plain_text_and_equations_is_shown(self) -> None:
+        items = [_text("CC-42 "), {"type": "equation", "plain_text": "x^2"}]
+        notion = _Notion(_page({"Name": {"id": "title", "type": "title", "title": items}}))
+        assert (await _values(notion)).splitlines()[0] == "Name: CC-42 x^2"
 
     @pytest.mark.parametrize("item", [
         {"type": "mention", "plain_text": _OTHER, "mention": {"type": "page", "page": {"id": "p9"}}},
@@ -255,75 +263,27 @@ class TestARowPageShowsItsValues:
         _text("https://www.google.com/url?q=https%3A%2F%2Fwww.notion.so%2FRoadmap"),
     ], ids=["page mention", "database mention", "person mention", "untyped mention", "item of no type",
             "address", "workspace site", "app address", "linked text", "text link", "redirect"])
-    @pytest.mark.parametrize("column", ["rich_text", "title"])
-    async def test_text_that_is_not_plain_typed_text_leaves_its_column_out(self, column: str, item: dict) -> None:
-        name = {"rich_text": "Notes", "title": "Name"}[column]
-        notion = _Notion(_page(_properties(**{name: {"id": "t", "type": column, column: [_text("see "), item]}})))
-        lines = (await _values(notion)).splitlines()
-        assert not any(line.startswith(f"{name}:") for line in lines)
-        assert lines[-1] == _NOT_SHOWN and "Roadmap" not in "".join(lines) and "@Ann" not in "".join(lines)
+    async def test_a_title_that_is_not_plain_typed_text_is_left_out(self, item: dict) -> None:
+        notion = _Notion(_page({"Name": {"id": "title", "type": "title", "title": [_text("see "), item]}}))
+        assert (await _values(notion)) == _NOT_SHOWN
 
-    @pytest.mark.parametrize("prop", [
-        {"type": "url", "url": "https://www.notion.so/Roadmap-0123456789abcdef0123456789abcdef"},
-        {"type": "email", "email": "ann@acme.notion.site"},
-        {"type": "phone_number", "phone_number": "notion://Roadmap"},
-        {"type": "people", "people": _people(1)},
-        {"type": "created_by", "created_by": {"id": "u1"}},
-        {"type": "last_edited_by", "last_edited_by": {"id": "u1"}},
-        {"type": "files", "files": [{"name": "Plan.pdf", "external": {"url": "https://x.test/Plan"}}]},
-        {"type": "verification", "verification": {"state": "verified", "verified_by": {"id": "u1"}}},
-        {"type": "relation", "relation": [{"id": "p9"}]},
-        {"type": "rollup", "rollup": {"type": "number", "number": 7}},
-        {"type": "formula", "formula": {"type": "string", "string": "Roadmap"}},
-    ], ids=["notion url", "notion email", "notion phone", "people", "created by", "edited by", "files",
-            "verification", "relation", "rollup", "formula"])
-    async def test_a_value_that_is_not_shown_yet_is_left_out(self, prop: dict) -> None:
-        notion = _Notion(_page(_properties(Extra={"id": "e", **prop})))
-        lines = (await _values(notion)).splitlines()
-        assert not any(line.startswith("Extra") for line in lines) and lines[-1] == _NOT_SHOWN
-        assert "Roadmap" not in "".join(lines)
+    async def test_an_address_split_over_two_items_is_left_out(self) -> None:
+        items = [_text("see https://www.noti"), _text("on.so/Roadmap-0123456789abcdef")]
+        notion = _Notion(_page({"Name": {"id": "title", "type": "title", "title": items}}))
+        assert (await _values(notion)) == _NOT_SHOWN
 
-    @pytest.mark.parametrize(("prop", "shown"), [
-        ({"type": "url", "url": "https://example.com/plan"}, "https://example.com/plan"),
-        ({"type": "email", "email": "ann@example.com"}, "ann@example.com"),
-        ({"type": "phone_number", "phone_number": "+1 555 0100"}, "+1 555 0100"),
-        ({"type": "multi_select", "multi_select": [{"name": "ingest"}, {"name": "ui"}]}, "ingest, ui"),
-        ({"type": "status", "status": {"name": "In progress"}}, "In progress"),
-        ({"type": "unique_id", "unique_id": {"prefix": "INC", "number": 7}}, "INC-7"),
-        ({"type": "created_time", "created_time": _EDITED}, _EDITED),
-        ({"type": "last_edited_time", "last_edited_time": _EDITED}, _EDITED),
-        ({"type": "rich_text", "rich_text": [_text("CC-42 "), {"type": "equation", "plain_text": "x^2"}]}, "CC-42 x^2"),
-    ], ids=["url", "email", "phone", "multi-select", "status", "unique id", "created", "edited", "plain text"])
-    async def test_a_stored_value_is_shown(self, prop: dict, shown: str) -> None:
-        notion = _Notion(_page(_properties(Extra={"id": "e", **prop})))
-        assert f"Extra: {shown}" in (await _values(notion)).splitlines()
-
-    async def test_a_mention_beyond_the_first_25_items_leaves_the_column_out(self) -> None:
-        notion = _Notion(_page(_properties(Notes={"id": "t", "type": "rich_text", "rich_text": [_text("a")] * 25})))
+    async def test_a_mention_beyond_the_first_25_items_leaves_the_title_out(self) -> None:
+        notion = _Notion(_page({"Name": {"id": "title", "type": "title", "title": [_text("a")] * 25}}))
         mention = {"type": "mention", "plain_text": _OTHER, "mention": {"type": "page", "page": {"id": "p9"}}}
         notion.property_items = [
-            {"object": "property_item", "type": "rich_text", "rich_text": item} for item in [_text("a")] * 25 + [mention]]
-        text = await _values(notion)
-        assert "Notes:" not in text and _OTHER not in text
+            {"object": "property_item", "type": "title", "title": item} for item in [_text("a")] * 25 + [mention]]
+        assert (await _values(notion)) == _NOT_SHOWN
 
-    @pytest.mark.parametrize("prop", [
-        {"type": "date", "date": {"start": None, "end": None}},
-        {"type": "date", "date": {"start": None, "end": None, "time_zone": "Asia/Kolkata"}},
-        {"type": "select", "select": {"name": None}},
-        {"type": "status", "status": {"name": None}},
-    ], ids=["date", "date with a zone", "select", "status"])
-    async def test_a_value_notion_sends_as_null_is_empty(self, prop: dict) -> None:
-        notion = _Notion(_page(_properties(Extra={"id": "e", **prop})))
-        assert "Extra: (empty)" in (await _values(notion)).splitlines()
-
-    @pytest.mark.parametrize("column", ["rich_text", "title"])
-    async def test_text_that_cannot_be_read_past_25_items_leaves_its_column_out(self, column: str) -> None:
+    async def test_a_title_that_cannot_be_read_past_25_items_is_left_out(self) -> None:
         # What follows may be a mention, so what was read cannot be shown either.
-        name = {"rich_text": "Notes", "title": "Name"}[column]
-        notion = _Notion(_page(_properties(**{name: {"id": "t", "type": column, column: [_text("a")] * 25}})))
-        lines = (await _values(notion)).splitlines()
+        notion = _Notion(_page({"Name": {"id": "title", "type": "title", "title": [_text("a")] * 25}}))
+        assert (await _values(notion)) == _NOT_SHOWN
         assert notion.requests["property_item"] == 1
-        assert not any(line.startswith(f"{name}:") for line in lines) and lines[-1] == _NOT_SHOWN
 
     async def test_a_row_that_cannot_be_read_fails_rather_than_index_without_values(self) -> None:
         notion = _Notion()
@@ -334,18 +294,11 @@ class TestARowPageShowsItsValues:
         with pytest.raises(HTTPException):
             await _stream(connector, revision)
 
-    async def test_without_access_to_the_database_the_values_are_still_shown(self) -> None:
-        notion = _Notion()
-        notion.schema_status = 404
-        assert "Severity: Sev 2" in await _values(notion)
-
 
 class TestRequests:
     async def test_none_extra_when_the_sync_listed_the_row(self) -> None:
         notion = _Notion()
         connector = _connector(notion)
-        connector._note_columns(
-            {"id": _DS_ID, "properties": {n: {"type": k} for n, k in _SCHEMA}}, "data_source")
         revision = await _saved_revision(connector, notion.page)
         notion.requests.clear()
         await _stream(connector, revision)
@@ -362,17 +315,15 @@ class TestRequests:
         await _stream(connector, revision)
         assert notion.requests["page"] == 0
 
-    async def test_one_page_read_and_one_schema_read_per_database_without_the_listing(self) -> None:
+    async def test_one_page_read_without_the_listing_and_no_schema_read(self) -> None:
         notion = _Notion()
         connector = _connector(notion)
         revision = await _saved_revision(connector, notion.page)
-        for attempt in (1, 2):
-            connector._row_properties.clear()
-            connector._sync_comments.clear()
-            notion.requests.clear()
-            await _stream(connector, revision)
-            expected = {"page": 1, "blocks": 1, "comments": 1}  # the page's own comments, as before
-            assert notion.requests == (expected | {"data_source": 1} if attempt == 1 else expected)
+        connector._row_properties.clear()
+        connector._sync_comments.clear()
+        notion.requests.clear()
+        await _stream(connector, revision)
+        assert notion.requests == {"page": 1, "blocks": 1, "comments": 1}  # the page's comments, as before
 
     async def test_an_ordinary_page_costs_nothing_extra(self) -> None:
         notion = _Notion(_page(parent="page_id"))
@@ -382,33 +333,9 @@ class TestRequests:
         assert await _stream(connector, revision) == []
         assert notion.requests == {"blocks": 1}
 
-    async def test_a_schema_that_cannot_be_read_is_asked_for_once(self) -> None:
-        notion = _Notion()
-        notion.schema_status = 404
-        connector = _connector(notion)
-        revision = await _saved_revision(connector, notion.page)
-        await _stream(connector, revision)
-        connector._row_properties.clear()
-        connector._sync_comments.clear()
-        await _stream(connector, revision)
-        assert notion.requests["data_source"] == 1
-
-    @pytest.mark.parametrize("status", [429, 500, 502, 503])
-    async def test_a_schema_read_that_failed_for_now_is_tried_again(self, status: int) -> None:
-        notion = _Notion()
-        notion.schema_status = status
-        connector = _connector(notion)
-        revision = await _saved_revision(connector, notion.page)
-        await _stream(connector, revision)
-        notion.schema_status = 200
-        connector._sync_comments.clear()
-        text = (await _stream(connector, revision))[0]["data"]
-        assert notion.requests["data_source"] == 2
-        assert text.splitlines()[0] == "Name: Acme"  # the database's column order, not the page object's
-
     async def test_the_row_cache_is_bounded_by_size(self) -> None:
         connector = _connector(_Notion())
-        size = len(json.dumps(_page()["properties"]))
+        size = len(json.dumps(shown_columns(_page()["properties"])))
         connector._ROW_CACHE_MAX_BYTES = 2 * size
         for i in range(4):
             connector._keep_row_properties(_page(page_id=f"row-{i}"), "r")
@@ -420,7 +347,7 @@ class TestRequests:
         connector = _connector(notion)
         revision = await _saved_revision(connector, notion.page)
         connector._row_properties[_PAGE_ID] = ("older", {}, 0)
-        assert "Severity: Sev 2" in (await _stream(connector, revision))[0]["data"]
+        assert "Name: Acme" in (await _stream(connector, revision))[0]["data"]
         assert notion.requests["page"] == 1
 
 
@@ -435,11 +362,11 @@ class TestTheTableSaysWhereItsRowsAre:
         container = await self._table(per_user=True)
         note, header = container["blocks"]
         assert "Each row is a separate page" in note["data"]
-        assert header["data"]["cells"] == [
-            "Name", "Renewal date", "Severity", "Head count", "SLA breached", "Notes"]
+        assert header["data"]["cells"] == ["Name"]
         group = container["block_groups"][0]
         assert group["table_metadata"]["column_names"] == header["data"]["cells"]
-        assert not any(n in json.dumps(container) for n in ("Account", "Summary", "Owner", "Sign off"))
+        stored = json.dumps(container)
+        assert not any(name in stored for name, kind in _SCHEMA if kind != "title")
         assert container["block_groups"][0]["children"]["block_ranges"] == [{"start": 1, "end": 1}]
         assert "Each row is a separate page" in container["block_groups"][0]["data"]["table_markdown"]
 
@@ -561,6 +488,15 @@ class TestTheMark:
         current = [_stored(saved[_PAGE_ID]), _stored(saved[_DS_ID], RecordType.DATASOURCE, _DS_ID, "r-3")]
         assert await reconcile(notion, current, listed) == []
 
+    async def test_a_row_and_a_table_rendered_by_an_earlier_version_are_read_again(self) -> None:
+        assert ROW_FORMAT != "1"
+        data_source = {"id": _DS_ID, "object": "data_source", "last_edited_time": _EDITED,
+                       "parent": {"type": "workspace"}, "title": [_text("Accounts")], "properties": {}}
+        listed = {"page": {_PAGE_ID: _page()}, "data_source": {_DS_ID: data_source}}
+        stored = [_stored(f"{_EDITED}|view:1"), _stored(f"{_EDITED}|view:1", RecordType.DATASOURCE, _DS_ID, "r-3")]
+        saved = dict(await TestRecordsAlreadyIndexed()._reconcile(_Notion(), stored, listed))
+        assert set(saved) == {_PAGE_ID, _DS_ID}
+
     async def test_a_reader_who_sees_the_row_as_an_ordinary_page_does_not_have_it_indexed_again(self) -> None:
         notion = _Notion(_page(parent="page_id"))
         connector = _connector(notion)
@@ -581,7 +517,7 @@ class TestTheMark:
         revision = await _saved_revision_rechecked(connector, notion.page)
         connector._sync_comments.clear()
         notion.page = _page()  # the stream's reader is told it is a row
-        assert "Severity: Sev 2" in (await _stream(connector, revision))[0]["data"]
+        assert "Name: Acme" in (await _stream(connector, revision))[0]["data"]
 
 
 @pytest.mark.parametrize(("before", "after"), [

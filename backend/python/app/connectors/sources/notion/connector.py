@@ -563,11 +563,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # page id -> (revision, comments_by_block) the sync read; the stream indexing that
         # revision uses them instead of one comments call per block again.
         self._sync_comments: dict[str, tuple[str | None, dict[str, list[tuple[dict[str, Any], str]]]]] = {}
-        # Per-user mode, database rows: page id -> (revision, properties) the sync listed, so the
-        # stream needs no page read; and data source id -> (name, type) of its columns.
-        self._row_properties: dict[str, tuple[str | None, dict[str, Any], int]] = {}
+        # Per-user mode, database rows: page id -> (revision, shown properties) the sync listed, so the
+        # stream needs no page read.
+        self._row_properties: dict[str, tuple[str | None, dict[str, Any] | None, int]] = {}
         self._row_properties_bytes = 0
-        self._row_columns: dict[str, list[tuple[str, str]]] = {}
         # Per-user mode (a team connector only): each user's own credential decides what they see.
         self._per_user = False
         # One client per user credential, so concurrent calls never share a mutable token.
@@ -1053,7 +1052,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         """One pass per connected user, in turn, each with that user's own credential."""
         now = get_epoch_timestamp_in_ms()
         # Once per run, not per user's pass: indexing may not have reached the earlier passes' rows yet.
-        self._row_properties, self._row_properties_bytes, self._row_columns = {}, 0, {}
+        self._row_properties, self._row_properties_bytes = {}, 0
         try:
             datasource = await self._get_fresh_datasource()
             await self._assert_required_capabilities(datasource)
@@ -1468,8 +1467,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if r.external_record_id and not r.is_placeholder
             }
 
-            for obj in live.values():
-                self._note_columns(obj, object_type)
             # Also read again: a row or table stored before it said its values as it does now.
             missing = [
                 obj for i, obj in live.items()
@@ -2185,7 +2182,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         mark = self._row_mark(payload, object_type)
         record.external_revision_id = with_row_mark(record.external_revision_id, mark)
-        self._note_columns(payload, object_type)
         if mark and indexing_enabled and object_type == "page":
             self._keep_row_properties(payload, record.external_revision_id)
         rows = await self._with_user_grants([(record, [])], active_connection())
@@ -3443,7 +3439,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return out
 
         mark = self._row_mark(obj_data, object_type)
-        self._note_columns(obj_data, object_type)
         existing = await self.data_entities_processor.get_record_by_external_id(self.connector_id, obj_id)
         known = existing is not None and not getattr(existing, "is_placeholder", False)
         same_edit = known and _edit_part(existing.external_revision_id) == _edit_part(record.external_revision_id)
@@ -3767,12 +3762,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         mark = self._row_mark(obj, object_type)
         return mark is not None and row_mark_of(stored.external_revision_id) != mark
 
-    def _note_columns(self, obj: dict[str, Any], object_type: str) -> None:
-        if self._per_user and object_type == "data_source" and obj.get("id") and obj.get("properties"):
-            self._row_columns[obj["id"]] = [
-                (name, prop.get("type", "")) for name, prop in obj["properties"].items()
-            ]
-
     def _keep_row_properties(self, page: dict[str, Any], revision: str | None) -> None:
         # A page that is not a row keeps none: the stream then needs no read to find that out. A marked one
         # was a row to another reader: nothing is kept, and the stream reads it.
@@ -3780,7 +3769,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             replaced = self._row_properties.pop(page["id"], None)
             self._row_properties_bytes -= replaced[2] if replaced else 0
             return
-        properties = (page.get("properties") or {}) if is_row(page) else {}
+        # Only what is shown is held; None for a page that is not a row.
+        properties = shown_columns(page.get("properties") or {}) if is_row(page) else None
         size = len(json.dumps(properties))
         replaced = self._row_properties.pop(page["id"], None)
         self._row_properties_bytes -= replaced[2] if replaced else 0
@@ -3814,35 +3804,17 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 message=response.error,
             )
             page = response.data.json()
-            properties = (page.get("properties") or {}) if is_row(page) else {}
-        if not properties:
+            properties = (page.get("properties") or {}) if is_row(page) else None
+        if properties is None:
             return []
         text = await render_row_properties(
-            page_id, properties, await self._columns_of(record.parent_external_record_id), parser,
-            fetch_items=property_items_fetcher(datasource, self.logger),
+            page_id, properties, parser, fetch_items=property_items_fetcher(datasource, self.logger),
         )
-        if not text:
-            return []
         # No source_id: it is not a Notion block, so no comments are asked for or attached to it.
         return [Block(
             id=str(uuid4()), index=0, type=BlockType.TEXT, sub_type=BlockSubType.PARAGRAPH,
             format=DataFormat.TXT, data=text, weburl=page_url,
         )]
-
-    async def _columns_of(self, data_source_id: str | None) -> list[tuple[str, str]]:
-        """(name, type) of a data source's columns, or nothing when this credential cannot open it
-        (a row shared without its database): the row then keeps the order Notion sent."""
-        if not data_source_id:
-            return []
-        if data_source_id not in self._row_columns:
-            datasource = await self._get_fresh_datasource()
-            response = await datasource.retrieve_data_source_by_id(data_source_id)
-            if not response.success or response.data is None:
-                if self._is_definitive_not_found(response):
-                    self._row_columns[data_source_id] = []  # not asked again this run
-                return []
-            self._note_columns({**response.data.json(), "id": data_source_id}, "data_source")
-        return self._row_columns.get(data_source_id, [])
 
     async def _fetch_page_attachments_and_comments(
         self,
