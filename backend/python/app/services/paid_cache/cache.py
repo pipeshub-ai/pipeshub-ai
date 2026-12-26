@@ -54,7 +54,7 @@ from app.services.paid_cache.store import (
     PurgeCutoffNoMarker,
     VersionedBytes,
 )
-from app.services.redis.connection_provider_factory import uses_pg_state
+from app.services.redis.connection_provider_factory import default_redis_mode
 
 T = TypeVar("T")
 
@@ -110,10 +110,12 @@ class PurgeCutoffUnavailable(ConnectionError):
 def writes_enabled() -> bool:
     """The cache stores results and manifests unless ``PAID_CACHE_WRITE=off``. Reads and the purge are always on.
 
-    Unset (Compose passes an empty value), it is off without a Redis server (``REDIS_MODE=postgres``): the delete marker
+    Without a Redis server (``REDIS_MODE`` postgres or inprocess) only an explicit ``true`` turns it on: the delete marker
     then stays in one process, so the parsing service could store text of a record deleted while it was being parsed."""
     value = os.getenv("PAID_CACHE_WRITE", "").strip().lower()
-    return value not in ("off", "0", "false", "no") if value else not uses_pg_state()
+    if value in ("on", "1", "true", "yes"):
+        return True
+    return value not in ("off", "0", "false", "no") and default_redis_mode() not in ("postgres", "inprocess")
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +142,8 @@ class ResultStore:
     async def purge_org(self, org_id: str) -> None: ...
 
 
+#: Delete markers set at a time by a connector or knowledge base delete.
+MARKS_AT_ONCE = 50
 #: How long a record's refresh marker read stays good for the bumped objects it is compared with.
 MARKER_CACHE_S = 30.0
 
@@ -437,6 +441,23 @@ class PaidResultCache:
         if valid:
             outcomes.update(await self._store.purge_records(org_id, valid))
         return outcomes
+
+    async def delete_records(self, org_id: str, record_ids: Sequence[str]) -> dict[str, BaseException | None]:
+        """``delete_record`` for the records a connector or knowledge base delete removed: the markers first, so a parse
+        still running for one stores nothing more, then the purge, which goes on when the markers cannot be set."""
+        try:
+            backend = await self._backend()
+            now = str(int(wall_clock() * 1000))
+            valid = [r for r in record_ids if valid_record_id(r)]
+            for i in range(0, len(valid), MARKS_AT_ONCE):
+                await asyncio.gather(*(backend.mark(deleted_name(org_id, r), DELETED_TTL_MS, now) for r in valid[i:i + MARKS_AT_ONCE]))
+            fenced = bool(getattr(backend, "shared", False))
+        except Exception as exc:
+            self.logger.debug("Paid-result delete markers not set", exc_info=exc)
+            fenced = False
+        if not fenced:
+            self.logger.warning("Paid-result delete markers of %d record(s) not shared: a parse still running for one can store a result", len(record_ids))
+        return await self.purge_records(org_id, record_ids)
 
     async def purge_cutoff(self, org_id: str, record_id: str, *, require_marker: bool = False) -> int | None:
         """The store's clock now (ms): the cutoff for one refresh purge, taken once so that every DELETE of it agrees.
@@ -1098,6 +1119,9 @@ class NullPaidResultCache:
         return None
 
     async def purge_records(self, org_id: str, record_ids: Sequence[str]) -> dict[str, BaseException | None]:
+        return dict.fromkeys(record_ids)
+
+    async def delete_records(self, org_id: str, record_ids: Sequence[str]) -> dict[str, BaseException | None]:
         return dict.fromkeys(record_ids)
 
     async def read_markers(self, org_id: str, record_id: str) -> tuple[str | None, str | None] | None:

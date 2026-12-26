@@ -5,11 +5,13 @@ stay for ever. With writes off a new pod stores no object, no manifest and takes
 """
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.exceptions.indexing_exceptions import RecordDeletedError
 from app.services.paid_cache import access
 from app.services.paid_cache.cache import PaidResultCache, writes_enabled
 from app.services.paid_cache.keys import CacheKey
@@ -33,7 +35,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> tuple[MemoryResultStore, InProcess
     clear_run()
 
 
-@pytest.mark.parametrize(("redis_mode", "default"), [("standalone", True), ("cluster", True), ("postgres", False)])
+@pytest.mark.parametrize(("redis_mode", "default"), [("standalone", True), ("cluster", True), ("postgres", False), ("inprocess", False)])
 def test_writes_are_on_unless_switched_off_or_without_a_redis_server(
     monkeypatch: pytest.MonkeyPatch, redis_mode: str, default: bool,
 ) -> None:
@@ -41,8 +43,8 @@ def test_writes_are_on_unless_switched_off_or_without_a_redis_server(
     monkeypatch.setenv("REDIS_MODE", redis_mode)
     monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
     assert writes_enabled() is default
-    for unset in ("", " "):                                # what Compose passes for a variable that is not set
-        monkeypatch.setenv("PAID_CACHE_WRITE", unset)
+    for unclear in ("", " ", "junk"):                      # Compose passes an empty value for a variable that is not set
+        monkeypatch.setenv("PAID_CACHE_WRITE", unclear)
         assert writes_enabled() is default
     for on in ("true", "1", "yes", "ON"):
         monkeypatch.setenv("PAID_CACHE_WRITE", on)
@@ -120,3 +122,28 @@ async def test_with_writes_off_a_record_deleted_by_a_consumer_from_before_the_ca
 
     old_consumer_deletes_the_record()
     assert store.paths(ORG, REC) == []                 # 0 orphaned objects
+
+
+async def test_a_parse_still_running_for_a_record_deleted_with_its_connector_stores_nothing(world: Any) -> None:  # noqa: ANN401
+    """The parsing service cannot read the graph: the marker is what tells it."""
+    store, locks, cache = world
+    other_service = PaidResultCache(store, locks)
+    with record_in_flight(ORG, REC):
+        await cache.get_or_compute(_key(0), AsyncMock(return_value="stored"))
+        assert store.results(ORG, REC)
+
+        assert await cache.delete_records(ORG, [REC, "rec-2"]) == {REC: None, "rec-2": None}
+        with contextlib.suppress(RecordDeletedError):
+            await other_service.get_or_compute(_key(1), AsyncMock(return_value="late"))
+
+    assert store.paths(ORG, REC) == []
+
+
+async def test_the_purge_goes_on_when_the_delete_markers_cannot_be_set() -> None:
+    store, locks = MemoryResultStore(), MagicMock(spec=InProcessLocks, mark=AsyncMock(side_effect=ConnectionError("down")))
+    with record_in_flight(ORG, REC):
+        await PaidResultCache(store, InProcessLocks()).get_or_compute(_key(), AsyncMock(return_value="stored"))
+    logger = MagicMock()
+    assert await PaidResultCache(store, locks, logger=logger).delete_records(ORG, [REC]) == {REC: None}
+    assert store.paths(ORG, REC) == []
+    logger.warning.assert_called_once()
