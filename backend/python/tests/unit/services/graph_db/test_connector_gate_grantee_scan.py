@@ -1,5 +1,5 @@
 """Neo4j's connector gate reads a grantee's App grants from the grantee up to ``GATE_GRANTEE_SCAN_MAX`` PERMISSION edges and from the
-org's Apps beyond, both ways with the same admission test; ArangoDB's reads a membership edge's type only after the edge index has kept
+org's Apps beyond, both ways with the same edge test and one App test after them; ArangoDB's reads a membership edge's type only after the edge index has kept
 it. A failed gate read raises instead of reading as no App.
 The answers are compared on real stores in ``tests/permissions/test_connector_gate_by_org.py``."""
 
@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.common.app_visibility import cypher_app_served
+from app.services.graph_db.common.org_scope import cypher_app_in_org
 from app.services.graph_db.interface.graph_db_provider import GATE_GRANTEE_SCAN_MAX
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
@@ -16,9 +18,18 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 def test_neo4j_admits_the_same_apps_whichever_side_it_reads(org: str) -> None:
     cypher = Neo4jProvider._kh_gate_cypher(org=org, carry="gateOrg" if org == "gateOrg" else "")
     first = cypher[cypher.index("OPTIONAL MATCH (grantee)-[gateRel:USER_APP_RELATION]->(gatedApp:App)"):]
-    admission = first[first.index("WHERE ") + len("WHERE "):first.index("RETURN gatedApp")].strip()
-    assert "accessLimit IS NULL" in admission and "'KB'" in admission and "DELETING" in admission
-    assert cypher.count(admission) == 3, "each way of reading the grants must test the App the same way"
+    edge_test = first[first.index("WHERE ") + len("WHERE "):first.index("RETURN gatedApp")].strip()
+    assert "'KB'" in edge_test and "gateRel.role" in edge_test
+    assert cypher.count(edge_test) == 3, "each way of reading the grants must test the edge the same way"
+    # The App's own test (org, limit, served) is dear to plan: once, after the arms, and before anything is called gated.
+    arms, after = first.split("AS kh_heldIds")
+    app_tests = (cypher_app_in_org("gatedApp", org), "gatedApp.accessLimit IS NULL", cypher_app_served("gatedApp"))
+    admission = after[:after.index("AS gatedApps")]
+    assert "gatedApp.id IN kh_heldIds" in admission
+    for test in app_tests:
+        assert test not in arms
+        assert admission.count(test) == 1
+        assert cypher.count(test) == 1
     # One degree read for both arms: read in each, a grant committed between the two reads could make both skip.
     assert cypher.count("COUNT { (grantee)-[:PERMISSION]->() }") == 1
     assert "COUNT { (grantee)-[:PERMISSION]->() } AS kh_deg" in cypher

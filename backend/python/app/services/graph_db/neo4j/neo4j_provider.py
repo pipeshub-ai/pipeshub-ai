@@ -24552,8 +24552,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         question goes through it.
         """
         keep = f"u, {carry}" if carry else "u"
-        gate = (f"{cypher_app_in_org('gatedApp', org)} AND gatedApp.accessLimit IS NULL AND {cypher_app_served('gatedApp')}"
-                f" AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB') OR {_kb_edge_role_ok('gateRel')})")
+        # What depends on the edge is tested in each arm; what depends on the App alone, once after them: Neo4j plans every EXISTS
+        # as a query of its own, and the org test holds several.
+        edge_ok = f"(NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB') OR {_kb_edge_role_ok('gateRel')})"
         scan_max = GATE_GRANTEE_SCAN_MAX
         return f"""
         OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(principal:Group|Role|Teams)
@@ -24569,12 +24570,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         WITH {keep}, granteeIds, grantee, COUNT {{ (grantee)-[:PERMISSION]->() }} AS kh_deg
         CALL (grantee, {keep}, kh_deg) {{
             OPTIONAL MATCH (grantee)-[gateRel:USER_APP_RELATION]->(gatedApp:App)
-            WHERE {gate}
+            WHERE {edge_ok}
             RETURN gatedApp
             UNION
             WITH grantee, {keep}, kh_deg WHERE kh_deg <= {scan_max}
             MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp:App)
-            WHERE {gate}
+            WHERE {edge_ok}
             RETURN gatedApp
             UNION
             // Same edges, found from the org's Apps (any App the gate admits has the org's orgId or the org's ORG_APP_RELATION).
@@ -24586,9 +24587,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             }}
             WITH grantee, {keep}, kh_ga AS gatedApp
             MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp)
-            WHERE {gate}
+            WHERE {edge_ok}
             RETURN gatedApp
         }}
+        // An App held is not yet gated: it must be of the org, not limited, and served (not being deleted, not hidden while off).
+        WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS kh_heldIds
+        OPTIONAL MATCH (gatedApp:App)
+        WHERE gatedApp.id IN kh_heldIds AND {cypher_app_in_org('gatedApp', org)}
+          AND gatedApp.accessLimit IS NULL AND {cypher_app_served('gatedApp')}
         WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS gatedApps
         OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_gate_src:User|SourceAccount) WHERE coalesce(kh_gate_src.state, '') <> 'withdrawn'
         OPTIONAL MATCH (kh_linkedApp:App {{id: kh_link.connectorId}})
