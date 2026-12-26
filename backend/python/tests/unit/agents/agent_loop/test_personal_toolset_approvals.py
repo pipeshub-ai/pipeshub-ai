@@ -153,8 +153,8 @@ class TestABlockReachesTheChat:
     """From the stored sign-in to the gate, in an edition without organization rules: there a toolset's rules
     count only where the instance is known to be the person's own."""
 
-    async def _decision(self, load: Any, monkeypatch: pytest.MonkeyPatch, records: dict[str, Any], *, held: bool = False,
-                        own: dict[str, Any] = _OWN_RECORD, tool: str = "create_issue", rule: str = "block") -> PreDecision:  # noqa: ANN401
+    async def _decision(self, load: Any, monkeypatch: pytest.MonkeyPatch, records: dict[str, Any], *, held: bool = False,  # noqa: ANN401
+                        own: dict[str, Any] = _OWN_RECORD, tool: str = "create_issue", rule: str = "block") -> PreDecision:
         monkeypatch.setattr("app.edition_config.organization_toolset_tool_rules", False, raising=False)
 
         async def get_config(path: str, *_: object, **__: object) -> Any:  # noqa: ANN401
