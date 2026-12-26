@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -283,7 +284,7 @@ async def test_record_details_the_check_of_every_record_route(world: World) -> N
     _ = await world.make(["other"], content=b"v2")
     assert await access(version=1) is None
     details = await access(newest_readable=True)
-    assert details is not None and SERVED_VERSION not in details
+    assert details is not None and details[SERVED_VERSION] == 2
 
 
 async def _details(world: World, artifact_id: str, user_id: str = "maker", org_id: str = ORG) -> dict:
@@ -581,7 +582,7 @@ async def test_the_record_content_check_and_the_chat_s_files(world: World) -> No
     report = await world.make(["src"])
     authorizer = TieredRecordAuthorizer(world.graph, NoChatContentAccess())
     record = {**world.graph.nodes[RECORDS][report], "id": report}
-    assert await authorizer.authorize(MAKER, record) is None
+    assert await authorizer.authorize(MAKER, record) == 1
     assert await authorizer.readable(MAKER, [report]) == {report}
     assert await world.viewer.decide(MAKER, [report]) == {report: "readable"}
     world.lose()
@@ -1294,7 +1295,7 @@ async def test_a_failed_read_while_the_file_is_written_leaves_no_source_out(
     """`shared` is closed to the maker and may be published to them: when that can't be read, the file needs it."""
     world.graph.nodes[CollectionNames.USERS.value]["maker"] = {"_key": "maker", "userId": "maker"}
     world.graph.add_record("shared", org_id=ORG)
-    service = FailingReads(container, read.replace("user:reader", "user:maker"), reader="maker").publications()
+    service = FailingReads(container, read, reader="maker").publications()
     with patch("app.harness.knowledge.service.KnowledgePublications", return_value=service):
         report = await world.make([], given_record_ids=["shared"])
     [entry] = await world.registry.lineage.provenance_of(report)
@@ -1376,7 +1377,7 @@ NEUTRAL = "Untitled file.md"
 async def _renamed(world: World) -> str:
     """Version 1 made from `src`, version 2 from `other`: who can't open `src` may open version 2 only."""
     report = await world.make(["src"], name=NAMED)
-    world.graph.nodes[ARTIFACTS][report] ["description"] = "what the first version says"
+    world.graph.nodes[ARTIFACTS][report]["description"] = "what the first version says"
     assert await world.make(["other"], name=NAMED, content=b"v2") == report
     await world.give(report)
     return report
@@ -1480,7 +1481,7 @@ async def test_a_copy_describes_the_version_it_was_made_from(world: World) -> No
     assert NAMED not in json.dumps(world.graph.nodes[ARTIFACTS][forked.artifact_id])
     world.restore()
     first = await copied(1)
-    assert (first["name"], first["description"]) == (NAMED, "what the first version says")
+    assert (first["name"], first["recordName"]) == (NAMED, NAMED)
 
 
 async def test_a_file_read_as_a_record_is_saved_under_the_name_its_reader_is_told(world: World) -> None:
@@ -1509,6 +1510,153 @@ async def _stream_as(router: Any, world: World, report: str) -> Any:  # noqa: AN
         return await router.stream_record(
             request, report, convertTo=None, version=None, graph_provider=world.graph, config_service=AsyncMock(),
         )
+
+
+@contextmanager
+def _written_after_the_check(world: World, sources: list[str]) -> Iterator[None]:
+    """A new version of `report.md` is written right after the first version check that is made."""
+    policy = world.registry._access
+    checked = policy.authorize_version
+    written: list[str] = []
+
+    async def then_written(*args: Any, **kwargs: Any) -> tuple[dict, int]:  # noqa: ANN401
+        record, served = await checked(*args, **kwargs)
+        # What was read stays as it was read: the in-memory graph gives its own document.
+        record = dict(record)
+        if not written:
+            written.append("once")
+            _ = await world.make(sources, content=b"written meanwhile")
+        return record, served
+
+    with patch.object(policy, "authorize_version", then_written):
+        yield
+
+
+async def test_a_version_written_after_the_check_is_not_what_the_read_gives(world: World) -> None:
+    """The read asks for the version that was checked, on every way to the content."""
+    report = await world.make(["other"])
+    _ = await world.make(["other"], content=b"v2")
+    world.lose()
+    authorizer = TieredRecordAuthorizer(world.graph, NoChatContentAccess())
+    with _written_after_the_check(world, ["src"]):
+        assert await world.content(report) == b"v2"
+
+    # The record routes and the record reader name the version to read, the newest one too.
+    first = await world.make(["other"], name="two.md")
+    _ = await world.make(["other"], name="two.md", content=b"v2")
+    assert (await _stream(world, first))[1] == 2
+    record = {**world.graph.nodes[RECORDS][first], "id": first}
+    assert await authorizer.authorize(MAKER, record) == 2
+
+
+async def test_a_link_is_signed_only_for_the_version_that_was_checked(world: World) -> None:
+    report = await world.make(["other"])
+    _ = await world.make(["other"], content=b"v2")
+    link = await world.registry.get_download_url(actor=MAKER, artifact_id=report)
+    assert link.endswith("/download/doc-1?version=1")
+    with _written_after_the_check(world, ["other"]):
+        later = await world.registry.get_download_url(actor=MAKER, artifact_id=report)
+    # Another version was written since: the signed-in link, which checks its reader when it is opened.
+    assert "/stream/record/" in later
+
+
+async def test_a_file_read_as_a_record_has_the_type_of_the_version_served(world: World) -> None:
+    from app.connectors.api import router
+
+    report = await _two_versions(world)
+    stored = world.graph.nodes[ARTIFACTS][report]
+    record = SimpleNamespace(
+        id=report, org_id=ORG, record_name="report.md", record_type=RecordType.ARTIFACT, connector_id="c", version=2,
+        versions=stored["versions"], mime_type="text/x-of-v2",
+    )
+    world.graph.get_record_by_id = AsyncMock(return_value=record)
+    world.graph.nodes[CollectionNames.ORGS.value][ORG] = {"_key": ORG}
+    with (
+        patch.object(router, "refuse_hidden_demo_record", AsyncMock()),
+        patch.object(router, "refuse_outside_connection", AsyncMock()),
+    ):
+        _ = await _stream_as(router, world, report)
+        assert record.mime_type == "text/x-of-v2"
+        world.lose()
+        _ = await _stream_as(router, world, report)
+    assert record.mime_type == "text/markdown"
+
+
+async def test_a_neutral_name_ends_as_the_version_shown(world: World) -> None:
+    report = await _renamed(world)
+    assert await world.make(["src"], name=NAMED, content=b"v3") == report
+    world.graph.nodes[RECORDS][report]["mimeType"] = "application/pdf"
+    world.lose()
+    details = await resolve_read_access(
+        world.graph, NoChatContentAccess(), user_id="maker", org_id=ORG, record=report, newest_readable=True,
+    )
+    assert details is not None and details[SERVED_VERSION] == 2
+    assert details["record"]["recordName"] == "Untitled file"
+
+
+async def test_a_copy_without_a_version_asked_is_one_per_version_given(world: World) -> None:
+    report = await world.make(["other"])
+    _ = await world.make(["src"], content=b"v2")
+
+    async def copied() -> tuple[str, bytes, list[str] | None]:
+        [outcome] = await world.copier.copy(
+            actor=MAKER, from_conversation_id=CHAT, to_conversation_id="conv-2", refs=[CopyRequest(report, None)],
+        )
+        assert outcome.copy_id, outcome.reason
+        world.graph.access.grant(outcome.copy_id, user="maker", role="OWNER")
+        [made_from] = await world.registry.lineage.provenance_of(outcome.copy_id)
+        return outcome.copy_id, await world.content(outcome.copy_id), made_from.source_record_ids
+
+    world.lose()
+    first = await copied()
+    world.restore()
+    second = await copied()
+    assert (first[1:], second[1:]) == ((b"v1", ["other"]), (b"v2", ["src"]))
+    assert first[0] != second[0]
+    assert await copied() == second
+
+
+async def test_an_answer_told_the_neutral_name_did_not_read_what_the_first_version_was_made_from(world: World) -> None:
+    report = await _renamed(world)
+    whole = {"recordIds": ["other", "src"], "complete": True}
+    assert await _read_by_listing(world) == whole
+    world.lose()
+    assert await _read_by_listing(world) == {"recordIds": ["other"], "complete": True}
+    for told in (
+        await world.registry.resolve(actor=MAKER, ref=report),
+        await world.registry.promote_to_visible(actor=MAKER, artifact_id=report),
+    ):
+        assert (told.name, told.source_record_ids) == (NEUTRAL, {"other"})
+
+
+@pytest.mark.parametrize("staged", [True, False], ids=["promoted", "promoted already"])
+async def test_a_promoted_file_is_told_of_as_the_version_its_owner_may_open(world: World, *, staged: bool) -> None:
+    report = await _two_versions(world)
+    if staged:
+        world.graph.nodes[ARTIFACTS][report]["visibility"] = "STAGING"
+    world.lose()
+    told = await world.registry.promote_to_visible(actor=MAKER, artifact_id=report)
+    assert (told.version, told.size_bytes, told.source_record_ids) == (1, len(b"v1"), {"other"})
+
+
+async def test_a_notice_names_the_file_only_to_whom_its_name_may_be_told(world: World) -> None:
+    report = await _renamed(world)
+    world.graph.add_user("second")
+    world.graph.access.user("second", ORG)
+    for source in ("src", "other"):
+        world.graph.access.grant(source, user="second")
+    await world.give(report, "second")
+    world.lose(user_id="reader")
+    sharing = ArtifactSharingService(world.graph, MagicMock())
+    everyone = ["reader", "second"]
+    sharing._members = AsyncMock(return_value=[{"userId": user} for user in ("maker", *everyone)])  # type: ignore[method-assign]
+
+    assert await sharing._names_shown(ORG, report, NAMED, everyone) == {"Untitled file": ["reader"], NAMED: ["second"]}
+    assert await sharing.audience_before_delete(MAKER, report) == {"Untitled file": ["reader"], NAMED: ["second"]}
+    # The same ids asked for from another organization open none of its sources.
+    assert await sharing._names_shown("org-2", report, NAMED, everyone) == {"Untitled file": everyone}
+    world.graph.failing = {"get_nodes_by_field_in"}
+    assert await sharing._names_shown(ORG, report, NAMED, everyone) == {"Untitled file": everyone}
 
 
 async def test_the_check_of_a_shared_chat_s_files_says_which_versions_are_open(world: World) -> None:

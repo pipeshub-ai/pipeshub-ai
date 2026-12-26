@@ -265,11 +265,12 @@ class TestArtifactRegistry:
         assert ledger.unrun == [("art-1", "conv-1", 3_000)]
 
     async def test_an_artifact_the_reader_may_not_open_is_not_named(self) -> None:
+        from app.services.artifact_registry.access import AccessDeniedError
         from app.services.artifact_registry.registry import ArtifactRegistryService
 
         registry = ArtifactRegistryService(MagicMock(), MagicMock())
         registry._access = MagicMock()
-        registry._access.authorize_version = AsyncMock(side_effect=PermissionError("no"))
+        registry._access.authorize_version = AsyncMock(side_effect=AccessDeniedError("no"))
         ledger = _Recording()
         with bind_ledger(ledger):
             assert await registry._authorized_record(MagicMock(), {"_key": "art-1"}) is None
