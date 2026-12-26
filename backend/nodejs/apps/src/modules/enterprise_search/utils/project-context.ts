@@ -257,8 +257,7 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  *    field so plain chat mode silently ignores it.
  *
  * Without a `project` it only keeps an asked-for strict scope, so call sites can call this
- * unconditionally after resolving (or not) a project link. They pass `noSources` only for a chat
- * that is in a project: elsewhere it is ignored.
+ * unconditionally after resolving (or not) a project link. `noSources` is `asksNoSources`'s answer.
  */
 export function applyProjectScope(
   aiPayload: Record<string, unknown>,
@@ -495,6 +494,21 @@ export function bareToolFullName(key: string): string {
   const colon = key.indexOf(':');
   return colon >= 0 ? key.slice(colon + 1) : key;
 }
+
+/**
+ * Whether a turn is asked with every project source turned off (`noSources`). The flag counts for a chat in a project,
+ * also one that can't be loaded, and for a question marked as narrowed in a project (`appliedFilters.narrowed`): the
+ * chat may have left it since, and none must not become everything. Elsewhere it is ignored.
+ */
+export const asksNoSources = (
+  noSources: unknown,
+  inProject: boolean,
+  appliedFilters: unknown,
+): boolean =>
+  noSources === true &&
+  (inProject ||
+    (appliedFilters as { narrowed?: unknown } | null | undefined)?.narrowed ===
+      true);
 
 /**
  * Loads the project for an *existing* session's `projectId` (follow-up

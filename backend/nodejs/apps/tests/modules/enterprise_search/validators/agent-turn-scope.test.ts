@@ -40,7 +40,7 @@ describe('agent turns: a scope that is not given runs on the agent\'s own source
       it('takes filters: null as not given', () => {
         const body = parsedBody(route, { query: 'q', chatMode: 'quick', filters: null })
         expect(body.filters).to.equal(undefined)
-        expect(buildAiChatRequest({ kind: 'agent', agentKey: 'agent-1' }, body, { conversationId: 'c', previousConversations: [], isNewConversation: true, measurementFrames: false }).payload.filters).to.deep.equal({})
+        expect(buildAiChatRequest({ kind: 'agent', agentKey: 'agent-1' }, body, { conversationId: 'c', previousConversations: [], isNewConversation: true, inProject: false, measurementFrames: false }).payload.filters).to.deep.equal({})
         expect(storedScopeOf(body)).to.equal(undefined)
       })
 
@@ -80,6 +80,22 @@ describe('storedScopeOf: the scope a question is stored with', () => {
   it('stores the ids an API caller narrowed to', () => {
     expect(storedScopeOf({ filters: { kb: [KB_1, KB_2] } })).to.deep.equal({ kb: [{ id: KB_1 }, { id: KB_2 }] })
     expect(storedScopeOf({ filters: { apps: [], kb: [] } })).to.deep.equal({ apps: [], kb: [] })
+  })
+
+  it('a question in a project also says whether its sources were narrowed', () => {
+    const filters = { apps: [], kb: [] }
+    expect(storedScopeOf({ filters }, true)).to.deep.equal({ ...filters, narrowed: false })
+    expect(storedScopeOf({ filters: { kb: [KB_1] } }, true)).to.deep.equal({ kb: [{ id: KB_1 }], narrowed: true })
+    for (const body of [{ noSources: true }, { filters, noSources: true }, { appliedFilters: filters, noSources: true }]) {
+      expect(storedScopeOf(body, true)).to.deep.equal({ ...filters, narrowed: true })
+    }
+    expect(storedScopeOf({ noSources: true }), 'outside a project').to.equal(undefined)
+    expect(storedScopeOf({}, true)).to.equal(undefined)
+    expect(storedScopeOf({ filters: {} }, true)).to.equal(undefined)
+    // What the page sends says it itself; its lists alone are kept as sent.
+    for (const appliedFilters of [filters, { ...filters, narrowed: false }]) {
+      expect(storedScopeOf({ appliedFilters }, true)).to.equal(appliedFilters)
+    }
   })
 
   it('stores what the chat UI sent as sent', () => {

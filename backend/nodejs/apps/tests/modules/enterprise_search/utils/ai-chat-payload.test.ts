@@ -8,6 +8,7 @@ const context = (extra: Record<string, unknown> = {}) => ({
   conversationId: 'c1',
   previousConversations: [{ role: 'user_query', content: 'earlier' }],
   isNewConversation: false,
+  inProject: false,
   measurementFrames: false,
   ...extra,
 })
@@ -207,7 +208,7 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
         linkedKnowledgeBaseId: 'linked-kb',
       } as never)
       const turn = (body: Record<string, unknown>) =>
-        buildAiChatRequest({ kind: 'assistant' }, { query: 'q', ...body }, context({ project: {} as never }))
+        buildAiChatRequest({ kind: 'assistant' }, { query: 'q', ...body }, context({ project: {} as never, inProject: true }))
           .payload.filters
 
       expect(turn({ noSources: true })).to.deep.include({ apps: [], kb: ['linked-kb'] })
@@ -223,6 +224,10 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       expect(strict({ kind: 'assistant' }, { inProject: true }, {})).to.equal(undefined)
       expect(strict({ kind: 'assistant' })).to.equal(undefined)
       expect(strict({ kind: 'agent', agentKey: 'a1' })).to.equal(undefined)
+      expect(strict({ kind: 'assistant' }, {}, { noSources: true, appliedFilters: { apps: [], kb: [] } })).to.equal(undefined)
+      expect(strict({ kind: 'assistant' }, {}, { noSources: true, appliedFilters: { apps: [], kb: [], narrowed: false } })).to.equal(undefined)
+      // Asked in a project the chat has left since: none stays none.
+      expect(strict({ kind: 'assistant' }, {}, { noSources: true, appliedFilters: { apps: [], kb: [], narrowed: true } })).to.equal(true)
       expect(strict({ kind: 'assistant' }, {}, { filters: { strictScope: true } }), 'asked for in the filters').to.equal(true)
     })
   })

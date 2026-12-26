@@ -108,7 +108,7 @@ describe('a chat continued by the MCP chat tool', () => {
     /** What the durable route admits (null: it leaves the turn to the older route), and what that one sends on. */
     const asked = (body: Record<string, unknown>, chatProject?: object) => {
       const { filters, strictScope } = buildAiChatRequest({ kind: 'assistant' }, body, {
-        previousConversations: [], isNewConversation: false, measurementFrames: false, project: chatProject as never,
+        previousConversations: [], isNewConversation: false, measurementFrames: false, inProject: chatProject !== undefined, project: chatProject as never,
       }).payload;
       return { durable: chatTurnInput(body, 'chat')?.filters ?? null, older: filters, strictScope };
     };
@@ -272,6 +272,21 @@ describe('a chat continued by the MCP chat tool', () => {
         expect(await filtersOf(names(B), picks(A))).to.equal(undefined);
         expect(await filtersOf(silent, picks(A))).to.equal(undefined);
       });
+    });
+
+    it("goes on with what a project question sent without the page's names was asked with", async () => {
+      const next = async (body: Record<string, unknown>) =>
+        asked((await inProject([{ appliedFilters: storedScopeOf(body, true) }])).body, project).older;
+      const none = asked({ noSources: true }, project).older, whole = asked({}, project).older;
+      expect(none).to.not.deep.equal(whole);
+
+      expect(await next({ noSources: true })).to.deep.include(none);
+      expect(await next({ filters: { apps: [], kb: [] }, noSources: true })).to.deep.include(none);
+      expect(await next({ filters: { apps: [], kb: [] } })).to.deep.include(whole);
+      expect(await next({ filters: { apps: [], kb: [B] } })).to.deep.include({ apps: [], kb: [B] });
+      // Once the chat has left the project, none is still none.
+      const left = (await turn([{ appliedFilters: storedScopeOf({ noSources: true }, true) }])).body;
+      expect(asked(left).strictScope).to.equal(true);
     });
 
     it('a source stored without its id: left out beside one that is open, and refused alone', async () => {

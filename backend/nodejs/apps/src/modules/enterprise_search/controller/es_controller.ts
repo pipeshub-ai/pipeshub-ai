@@ -248,6 +248,7 @@ import { KeyValueStoreService } from '../../../libs/services/keyValueStore.servi
 import {
   agentChatNotInProjectError,
   applyProjectScope,
+  asksNoSources,
   loadProjectForSession,
   projectCallerFromRequest,
   projectSearchFilters,
@@ -3621,8 +3622,12 @@ async function regenerateAnswersInternal(
     applyProjectScope(
       aiPayload,
       regenProject,
-      existingConversation.projectId != null &&
-        (req.body as { noSources?: unknown }).noSources === true,
+      asksNoSources(
+        (req.body as { noSources?: unknown }).noSources,
+        existingConversation.projectId != null,
+        // The body has no `appliedFilters`: the question says what it was asked with.
+        (asked ?? shownQuestion).appliedFilters,
+      ),
     );
     if (existingConversation.projectId) {
       void ProjectService.touchActivity(
