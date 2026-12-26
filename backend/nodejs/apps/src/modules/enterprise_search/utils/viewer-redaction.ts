@@ -1348,6 +1348,13 @@ const labelVerdicts = async <M extends ViewerMessage>(
   const { known } = opts;
   const settled = known?.byLabel ?? new Map<string, HiddenMarker | null>();
   if (known) known.byLabel = settled;
+  const deadline =
+    known?.deadline ?? Date.now() + (opts.timeoutMs ?? TURN_READ_TIMEOUT_MS);
+  // Past the read's one deadline nothing more is asked, and what is left is unconfirmed.
+  const inTime = async <T>(ask: () => Promise<T>): Promise<T> => {
+    if (Date.now() >= deadline) throw new AccessCheckDeadline();
+    return beforeDeadline(deadline, ask());
+  };
   const out = new Map<M, HiddenMarker>();
   // An answer with no place in a chat (a live one's) has no label to look up: its run alone tells.
   const chats = new Map<string | undefined, M[]>();
@@ -1389,13 +1396,15 @@ const labelVerdicts = async <M extends ViewerMessage>(
       const stored =
         sessionId === undefined || seqs.length === 0
           ? []
-          : await getConversationRepository().listMessages(sessionId, {
-              orgId: viewer.orgId,
-              withLabels: true,
-              afterSeq: Math.min(...seqs) - 1,
-              maxSeq: Math.max(...seqs),
-              messageTypes: ['bot_response', 'error'],
-            });
+          : await inTime(() =>
+              getConversationRepository().listMessages(sessionId, {
+                orgId: viewer.orgId,
+                withLabels: true,
+                afterSeq: Math.min(...seqs) - 1,
+                maxSeq: Math.max(...seqs),
+                messageTypes: ['bot_response', 'error'],
+              }),
+            );
       const labels = new Map(
         [...stored.map((row) => row.dto), ...answers].flatMap((row) =>
           labelOf(row) === undefined
@@ -1430,18 +1439,22 @@ const labelVerdicts = async <M extends ViewerMessage>(
         async (m) => {
           const { runId } = m as { runId?: string | null };
           // Only a harness answer has a label, and one that names no run has nothing else to tell by.
-          return runId == null || ofRun?.(viewer.orgId, runId);
+          return (
+            runId == null || (ofRun && inTime(() => ofRun(viewer.orgId, runId)))
+          );
         },
       );
       older.forEach((m, i) =>
         settle(m, reachedRuns[i] === false ? null : ANSWER_LOST),
       );
       if (named.size === 0 || sessionId === undefined) continue;
-      if (heldSources === undefined || known?.askNoOne === true)
+      const sourcesOf = heldSources;
+      if (sourcesOf === undefined || known?.askNoOne === true)
         throw new Error('not_asked');
-      const held = await heldSources(
-        { orgId: viewer.orgId, userId: viewer.userId, sessionId },
-        [...new Set([...named.values()].flat())],
+      const held = await inTime(() =>
+        sourcesOf({ orgId: viewer.orgId, userId: viewer.userId, sessionId }, [
+          ...new Set([...named.values()].flat()),
+        ]),
       );
       const learnedFrom = (m: M): Array<CheckedSource | null> =>
         (named.get(m) ?? []).flatMap((id) => held.get(id) ?? [null]);
@@ -4810,8 +4823,7 @@ export const broughtByAsker = (
 ): ReadonlySet<string> =>
   new Set(
     rows.flatMap((m) => {
-      if (userId !== undefined && (askedBy(m) ?? userId) !== userId)
-        return [];
+      if (userId !== undefined && (askedBy(m) ?? userId) !== userId) return [];
       return [
         ...(m.parts ?? []).flatMap((part) =>
           isTakenInput(part) ? fileIds(part?.attachments) : [],

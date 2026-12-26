@@ -363,7 +363,7 @@ export class SharedCitationService {
   /**
    * For a view that asks about records itself: the sources each of `memoryIds` was learned from, with those of the
    * memories it carries, or null for one the viewer may not have whatever its sources (`passingAnswers` says which).
-   * Rejects when that can't be read.
+   * Rejects when that can't be read or they go too deep to follow.
    */
   async heldSources(
     viewer: Pick<CitationViewer, 'orgId' | 'sessionId'> & { userId: string },
@@ -371,9 +371,11 @@ export class SharedCitationService {
   ): Promise<Map<string, CheckedSource[] | null>> {
     if (this.holders === null) throw new Error('not_configured');
     const entries = await this.heldEntries(viewer.orgId, memoryIds);
+    // Not followed to their end: nobody has said that the viewer may not have them.
+    if (entries === undefined) throw new Error('too_deep');
     const opened = new Map<string, boolean>();
     const own = new Map<string, CheckedSource[] | null>();
-    for (const [id, entry] of entries ?? [])
+    for (const [id, entry] of entries)
       own.set(
         id,
         entry?.label?.complete === true &&
@@ -385,7 +387,7 @@ export class SharedCitationService {
       memoryIds.map((id) => {
         const carried = new Set([id]);
         for (const at of carried)
-          for (const next of entries?.get(at)?.label?.memories ?? [])
+          for (const next of entries.get(at)?.label?.memories ?? [])
             carried.add(next);
         const sources = [...carried].map((at) => own.get(at) ?? null);
         return [

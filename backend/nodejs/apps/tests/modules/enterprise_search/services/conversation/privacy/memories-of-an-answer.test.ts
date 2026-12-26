@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { registerUpstreams } from '../../../../../../src/libs/http/upstream-call';
-import { setConversationRepository } from '../../../../../../src/libs/repositories/conversation';
+import { getConversationRepository, setConversationRepository } from '../../../../../../src/libs/repositories/conversation';
 import { SharedCitationService } from '../../../../../../src/modules/agent-harness/application/shared-citations';
 import { answersShownTo } from '../../../../../../src/modules/enterprise_search/adapters/shown-answers';
 import {
@@ -14,6 +14,7 @@ import { accessCheckBreakers } from '../../../../../../src/modules/enterprise_se
 import {
   configureHeldSources,
   historyForModel,
+  newReadable,
   redactMessagesFor,
   sourcesGivenBy,
   viewerOf,
@@ -79,7 +80,7 @@ describe("another person's answer whose label names memories", () => {
     expect(reasons(await read(CAROL, rows.slice(-2))).at(-1), 'the newest page').to.equal(said);
     const id = rows.at(-1)?._id ?? '';
     expect((await answersShownTo(() => appConfig)({ orgId: ORG, sessionId: CHAT, actorId: CAROL })).shown.has(id), 'in a copy').to.equal(isOpen);
-    const next = await historyForModel(appConfig, viewerOf(CAROL, ORG), rows.map(withoutLabel) as never);
+    const next = await historyForModel(appConfig, viewerOf(CAROL, ORG), rows.map(withoutLabel) as never, undefined, { agentKey: undefined, ownerId: DANA });
     expect((next.at(-1) as unknown as Fields).content, "her next turn's model").to.equal(isOpen ? SAID : '');
     return said;
   };
@@ -191,6 +192,42 @@ describe("another person's answer whose label names memories", () => {
     expect(await last()).to.equal('access_check_unavailable');
   });
 
+  it('is unconfirmed, not closed, when it carries others too deep to follow', async () => {
+    await world.keep(ORG, 'deep-0', DANA, CHAT);
+    for (let i = 1; i <= 3; i += 1) await world.keep(ORG, `deep-${String(i)}`, DANA, CHAT, naming(`deep-${String(i - 1)}`));
+    turn(naming('deep-3'));
+    expect(await last(), 'four').to.equal('open');
+    await world.keep(ORG, 'deep-4', DANA, CHAT, naming('deep-3'));
+    rows = [];
+    turn(naming('deep-4'));
+    expect(await last(), 'five').to.equal('access_check_unavailable');
+  });
+
+  for (const [what, label] of [
+    ['its label', naming('m-here')],
+    ["its run's journal", undefined],
+    ['its memories', naming('m-here')],
+  ] as const)
+    it(`is unconfirmed once the read's deadline has passed waiting for ${what}, and nothing more is asked`, async () => {
+      const lists = label === undefined ? { sourcesRead: none, sourcesGiven: undefined } : {};
+      turn(label, lists);
+      const never = new Promise<never>(() => undefined);
+      let calls = 0;
+      const hang = async (): Promise<never> => {
+        calls += 1;
+        return never;
+      };
+      if (what === 'its label') Object.assign(getConversationRepository(), { listMessages: hang });
+      configureHeldSources(hang, hang);
+      const page = [{ ...rows.at(-1), _id: 'a'.repeat(24), sessionId: 'another-chat' }, ...rows].map((r) => withoutLabel(r as Fields));
+      const known = { ...newReadable(), deadline: Date.now() + 500 };
+      const started = Date.now();
+      const out = await redactMessagesFor(appConfig, viewerOf(CAROL, ORG), page as never[], () => DANA, { sessionId: CHAT, known });
+      expect(Date.now() - started, 'the wait').to.be.lessThan(4_000);
+      expect(reasons((out as unknown as Fields[]).filter((r) => r.messageType === 'bot_response'))).to.deep.equal(['access_check_unavailable', 'access_check_unavailable']);
+      expect(calls, 'asked once, not for the other chat too').to.equal(1);
+    });
+
   describe('kept before a label or a list named memories, so only its run can tell', () => {
     const old = (label: unknown): void => turn(label, { sourcesRead: none, sourcesGiven: undefined });
     for (const [what, label] of [['whole', naming()], ['not whole', { complete: false, sources: [] }], ['absent', undefined]] as const)
@@ -220,6 +257,12 @@ describe("another person's answer whose label names memories", () => {
       configureHeldSources(undefined, (orgId, runId) => runs.memoryReached(orgId, runId));
       turn(undefined, { sourcesRead: undefined, sourcesGiven: undefined });
       expect(await last()).to.equal('open');
+    });
+
+    it('an answer as release 1.3.0 stored it, with no list, no label and no run, stays open and asks nothing', async () => {
+      turn(undefined, { runId: undefined, sourcesRead: undefined, sourcesGiven: undefined });
+      expect(await last()).to.equal('open');
+      expect(asked).to.deep.equal([]);
     });
 
     it("the next answer, given its text, says a memory reached it; also when that can't be told", async () => {
@@ -301,9 +344,10 @@ describe("another person's answer whose label names memories", () => {
       const toldNext = async (): Promise<unknown> => (await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows)).memories;
       for (const [label, over, shown] of [
         [incomplete, {}, 'no_access'],
+        // As a build between 1.3.0 and this one copied it.
         [undefined, {}, 'no_access'],
         // A label from before labels named memories says nothing of one.
-        [naming(), { sourcesGiven: undefined }, 'no_access'],
+        [naming(), { sourcesGiven: undefined }, 'sources_not_known'],
         [incomplete, { sourcesRead: { ...none, memories: false } }, 'open'],
         [naming(), {}, 'open'],
       ] as const) {
@@ -328,8 +372,10 @@ describe("another person's answer whose label names memories", () => {
       };
 
       it("an ordinary chat's answer is still read by the others, whether or not it names a run", async () => {
-        for (const over of [{ runId: undefined }, { runId: 'ordinary' }, { runId: undefined, sourcesGiven: undefined }])
+        for (const over of [{ runId: undefined }, { runId: 'ordinary' }])
           expect(await inCopy(undefined, over), JSON.stringify(over)).to.equal('open');
+        // One that keeps no list of what it was given is unconfirmed in a copy, whatever its memories.
+        expect(await inCopy(undefined, { runId: undefined, sourcesGiven: undefined })).to.equal('sources_not_known');
       });
 
       it("a harness run's answer stays hidden, and so does one nothing tells of", async () => {
