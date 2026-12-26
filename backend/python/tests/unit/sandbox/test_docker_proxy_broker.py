@@ -16,6 +16,7 @@ import shutil
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote
 
 import pytest
 
@@ -29,6 +30,7 @@ from app.sandbox.docker_proxy import (
     ENV_CALLER_TOKEN,
     INSTANCE_LABEL,
     MANAGED_LABEL,
+    Absent,
     DockerApiPolicy,
     DockerSocketProxy,
     PolicyDenied,
@@ -342,6 +344,42 @@ async def test_no_other_image_is_started(monkeypatch: pytest.MonkeyPatch) -> Non
     policy, daemon = _held(monkeypatch, HARNESS_ENGINE_IMAGE_REGISTRY=""), FakeDaemon()
     with pytest.raises(PolicyDenied, match="is not allowed"):
         await policy._check_create({}, _create(Image="registry.example/other:x"), daemon)  # type: ignore[arg-type]
+
+
+class _Images:
+    """The daemon as the policy asks it: images by id."""
+
+    def __init__(self, *found: dict[str, Any]) -> None:
+        self.found = {info["Id"]: info for info in found}
+
+    async def json(self, path: str) -> tuple[int, Any]:
+        info = self.found.get(unquote(path.removeprefix("/images/").removesuffix("/json")))
+        return (200, info) if info is not None else (404, None)
+
+
+ENGINE_ID, OTHER_ID, GONE_ID = (f"sha256:{c * 64}" for c in "abc")
+
+
+async def test_an_image_the_broker_runs_is_checked_by_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It holds a sandbox to its pins by the id its container runs: it inspects that id, and starts it to read a binary."""
+    policy = _held(monkeypatch, HARNESS_ENGINE_IMAGE_REGISTRY="registry.corp.example/pxh")
+    daemon: Any = _Images(
+        {"Id": ENGINE_ID, "RepoTags": [ENGINE], "RepoDigests": []},
+        {"Id": OTHER_ID, "RepoTags": ["registry.example/other:x"], "RepoDigests": [f"registry.example/other@{OTHER_ID}"]},
+    )
+    target = f"/v1.43/images/{ENGINE_ID}/json"
+    assert await policy.admit(policy.route("GET", target), "GET", target, None, daemon) == (target, None)
+    assert (await policy._check_create({}, _create(Image=ENGINE_ID), daemon))["Image"] == ENGINE_ID
+
+    target = f"/v1.43/images/{OTHER_ID}/json"
+    with pytest.raises(PolicyDenied, match="not one the sandbox broker runs"):
+        await policy.admit(policy.route("GET", target), "GET", target, None, daemon)
+    with pytest.raises(PolicyDenied, match="is not allowed"):
+        await policy._check_create({}, _create(Image=OTHER_ID), daemon)
+    with pytest.raises(Absent):
+        await policy._check_create({}, _create(Image=GONE_ID), daemon)
+    with pytest.raises(PolicyDenied):
+        policy.route("GET", f"/v1.43/distribution/{ENGINE_ID}/json")
 
 
 def test_a_compose_file_that_does_not_name_the_engines_registry_keeps_working(monkeypatch: pytest.MonkeyPatch) -> None:

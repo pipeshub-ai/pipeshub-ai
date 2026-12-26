@@ -277,7 +277,7 @@ _XARGS_VALUE_FLAGS: frozenset[str] = frozenset({
 # The only options an xargs stage may carry, each token on its own: an option this list does not know could take the next
 # token as its value, and the program after that would start unchecked (`--process-slot-var grep sh`, `-0I cat sh`).
 _XARGS_OPTION_RE = re.compile(
-    r"-[0rtx]+|--null|--no-run-if-empty|--verbose|--exit"
+    r"--|-[0rtx]+|--null|--no-run-if-empty|--verbose|--exit"
     r"|-[ILnPsdE].*|-[ile][^-]*"
     r"|--(?:max-args|max-lines|max-procs|max-chars|replace|delimiter|eof)=.*",
     re.DOTALL,
@@ -319,6 +319,8 @@ def _find_xargs_sub_binary(parts: list[str], index: int) -> int | None:
     n = len(parts)
     while i < n:
         tok = parts[i]
+        if tok == "--":  # the end of xargs's own options: whatever follows is the sub-command
+            return i + 1 if i + 1 < n else None
         if tok.startswith("-"):
             i += 2 if tok in _XARGS_VALUE_FLAGS else 1
             continue
@@ -1325,6 +1327,8 @@ def _force_xargs_null_delimited(tokens: list[str]) -> list[str]:
         return tokens
     sub_index = _find_xargs_sub_binary(tokens, 0)
     insert_at = sub_index if sub_index is not None else len(tokens)
+    if insert_at > 1 and tokens[insert_at - 1] == "--" and tokens[insert_at - 2] not in _XARGS_VALUE_FLAGS:
+        insert_at -= 1  # after the end-of-options marker it would be the sub-command
     return tokens[:insert_at] + ["-0"] + tokens[insert_at:]
 
 

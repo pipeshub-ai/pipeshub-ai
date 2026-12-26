@@ -238,9 +238,18 @@ class TestCommandAllowlist:
         valid, err = _validate_command(f'grep -rlZ "x" . | {command}')
         assert not valid and "the xargs option" in err, err
 
-    @pytest.mark.parametrize("options", ["-0", "-0r", "--null --no-run-if-empty", "-0 -n 5", "-0 -n5", "-0 -P 4 -I {}", "-0 --max-args=5", "-i{} -0"])
+    @pytest.mark.parametrize("options", ["-0", "-0r", "--null --no-run-if-empty", "-0 -n 5", "-0 -n5", "-0 -P 4 -I {}", "-0 --max-args=5", "-i{} -0", "-0 --", "-0 -n 5 --"])
     def test_the_xargs_options_the_tool_documents_pass(self, options: str) -> None:
         assert _validate_command(f'grep -rlZ "x" . | xargs {options} grep -il "y"') == (True, "")
+
+    @pytest.mark.parametrize("command", ["xargs -0 -- sh x", 'xargs -0 -- find . -exec sh -c "id" {} +', "xargs -0 -- -I cat sh x"])
+    def test_what_follows_the_end_of_the_xargs_options_is_the_program(self, command: str) -> None:
+        valid, err = _validate_command(f'grep -rlZ "x" . | {command}')
+        assert not valid, err
+
+    def test_the_null_delimiter_goes_before_the_end_of_the_options(self) -> None:
+        assert _force_xargs_null_delimited(["xargs", "--", "grep", "y"]) == ["xargs", "-0", "--", "grep", "y"]
+        assert _force_xargs_null_delimited(["xargs", "-I", "--", "grep", "y"]) == ["xargs", "-I", "--", "-0", "grep", "y"]
 
     @pytest.mark.parametrize("flag", ["-L", "-n", "-P", "-s"])
     def test_blocked_xargs_other_value_flags_smuggle_variants(self, flag: str):

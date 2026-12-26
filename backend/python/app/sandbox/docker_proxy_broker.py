@@ -112,6 +112,7 @@ _TMPFS_VOLUME_OPTIONS = frozenset({"size", "nr_inodes", "uid", "gid", "mode"})
 _OPTION_VALUE = re.compile(r"[0-9A-Za-z]+")
 _CREATE_QUERY = frozenset({"name", "platform"})
 _ENV_ENGINE_REGISTRY = "HARNESS_ENGINE_IMAGE_REGISTRY"
+_IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _OWNED_ACTIONS = frozenset({("GET", "/json"), ("POST", "/kill"), ("POST", "/wait"), ("DELETE", ""), ("GET", "/logs")})
 _TRUSTED_ACTIONS = frozenset({
     ("POST", "/start"), ("POST", "/rename"), ("GET", "/archive"), ("HEAD", "/archive"), ("PUT", "/archive"),
@@ -246,7 +247,10 @@ class BrokerApiPolicy:
             return Route("exec_start" if start else "exec_inspect", ident=unquote(m.group(1)), hijack=start)
         m = re.fullmatch(r"/(?:images|distribution)/(.+)/json", path)
         if m and method == "GET":
-            return self._image_route(unquote(m.group(1)))
+            image = unquote(m.group(1))
+            if path.startswith("/images/") and _IMAGE_ID.fullmatch(image):
+                return Route("image_by_id", ident=image)
+            return self._image_route(image)
         if path == "/images/create" and method == "POST":
             return self._image_route(pulled_image(parse_qs(urlsplit(target).query, keep_blank_values=True)))
         if path == "/volumes" and method == "GET":
@@ -273,10 +277,27 @@ class BrokerApiPolicy:
             raise PolicyDenied(f"image {image!r} is not one the sandbox broker runs")
         return Route("allow")
 
+    async def _image_named(self, daemon: Daemon, image: str) -> str:
+        """The allowed name an image id has on this daemon, or ``image`` as it was given. The broker checks a sandbox's
+        image, and the binaries in it, by the id its container runs, never by the tag that named it."""
+        if self.hardening.image_allowed(image) or not _IMAGE_ID.fullmatch(image):
+            return image
+        status, info = await daemon.json(f"/images/{quote(image, safe='')}/json")
+        if status == 404:
+            raise Absent(f"No such image: {image}")
+        if status != 200 or not isinstance(info, dict) or info.get("Id") != image:
+            raise PolicyDenied("the image could not be inspected")
+        names = [str(name) for key in ("RepoTags", "RepoDigests") for name in info.get(key) or []]
+        return next((name for name in names if self.hardening.image_allowed(name)), image)
+
     async def admit(
         self, route: Route, method: str, target: str, payload: object, daemon: Daemon,
     ) -> tuple[str, Any]:
         if route.kind == "allow":
+            return target, None
+        if route.kind == "image_by_id":
+            assert route.ident is not None
+            self._image_route(await self._image_named(daemon, route.ident))
             return target, None
         if route.kind in ("container_list", "volume_list"):
             return self._own_filters(target), None
@@ -423,7 +444,7 @@ class BrokerApiPolicy:
                     env=body.get("Env"),
                 )
             else:
-                self.hardening.check(image=image, user=str(user), host_config=host)
+                self.hardening.check(image=await self._image_named(daemon, image), user=str(user), host_config=host)
         except SandboxPolicyViolation as exc:
             raise PolicyDenied(f"the broker's rules are not met: {exc}") from None
         if isinstance(network, str) and network.startswith(self.scope.network_prefix):
