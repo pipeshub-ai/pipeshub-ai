@@ -397,16 +397,25 @@ async def test_a_failed_lookup_of_the_token_account_does_not_keep_a_leavers_gran
 
 
 @pytest.mark.usefixtures("grant_node")
-async def test_a_failed_lookup_of_the_token_account_does_not_hold_an_edit_that_removes_an_assignee(harness, gitlab, db) -> None:
-    """The token account goes without its own grant until a run that can look it up."""
+@pytest.mark.parametrize("token", ["member", "administrator"])
+async def test_a_failed_lookup_of_the_token_account_does_not_hold_an_edit_that_removes_an_assignee(
+    harness, gitlab, db, token,
+) -> None:
+    """The token account goes without its own grant until a run that can look it up, a member of the project or an
+    administrator who is not one."""
     build_acme(gitlab)
-    guest_token(gitlab, "bot@example.com")
-    gitlab.add_user(OWNER_GL, "owner", email="owner@example.com")  # the creator has an account of their own
-    gitlab.projects[WEB].members[OWNER_GL] = REPORTER
+    mine = "owner@example.com" if token == "administrator" else "bot@example.com"  # the administrator set the connector up
+    guest_token(gitlab, mine)
+    if token == "administrator":
+        gitlab.users[BOT].is_admin = True
+        del gitlab.projects[WEB].members[BOT]
+    else:
+        gitlab.add_user(OWNER_GL, "owner", email="owner@example.com")  # the creator has an account of their own
+        gitlab.projects[WEB].members[OWNER_GL] = REPORTER
     gitlab.add_issue(WEB, 7, "Finding", "2026-09-07T10:00:00Z", confidential=True, author=BOT, assignees=[BOB])
     await runs(harness, 1)
     key = issue_key(7)
-    assert {"bot@example.com", "bob@example.com"} <= grants(db, key), grants(db, key)
+    assert {mine, "bob@example.com"} <= grants(db, key), grants(db, key)
     real = db.get_user_by_source_id
 
     async def bot_fails(source_user_id, connector_id, **kw) -> object:
@@ -422,7 +431,7 @@ async def test_a_failed_lookup_of_the_token_account_does_not_hold_an_edit_that_r
     assert any("the connector's own account" in p for p in connector.sync_problems), connector.sync_problems
     db.get_user_by_source_id = real
     await runs(harness, 1)
-    assert "bot@example.com" in grants(db, key) and "bob@example.com" not in grants(db, key), grants(db, key)
+    assert mine in grants(db, key) and "bob@example.com" not in grants(db, key), grants(db, key)
 
 
 async def _second_token_ticket(harness, gitlab, db, assignees: list[int]) -> str:
