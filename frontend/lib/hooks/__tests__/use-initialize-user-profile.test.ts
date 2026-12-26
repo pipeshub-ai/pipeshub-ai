@@ -83,8 +83,13 @@ describe('useInitializeUserProfile isAdmin', () => {
     expect(useUserStore.getState().profile?.isAdmin).toBe(true);
   });
 
-  it('still trusts an admin group when the user record fails', async () => {
+  it('does not take an admin group for the role when the user record fails', async () => {
     answer(new Error('500'), [{ type: 'admin' }]);
+    expect(await resolvedIsAdmin()).toBeNull();
+  });
+
+  it('reads an admin group when the user record loads without a role', async () => {
+    answer({ fullName: 'A' }, [{ type: 'admin' }]);
     expect(await resolvedIsAdmin()).toBe(true);
   });
 

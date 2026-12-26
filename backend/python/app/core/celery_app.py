@@ -143,7 +143,7 @@ class CeleryApp:
             if backend_ssl:
                 celery_config["redis_backend_use_ssl"] = backend_ssl
             if key_namespace:
-                # REDIS_KEY_NAMESPACE (R9): kombu's own `global_keyprefix`
+                # REDIS_KEY_NAMESPACE: kombu's own `global_keyprefix`
                 # transport option -- never applied as an ioredis-style
                 # client prefix, which kombu's Redis transport does not
                 # support anyway.

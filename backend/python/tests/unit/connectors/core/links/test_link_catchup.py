@@ -7,8 +7,10 @@
   writes only rows whose stored keys do not match their stored address.
 - The walk reads no page until the record change index is online.
 - A window waits, unwalked, while a run without link writes may still be writing, and closes once it cannot be; a
-  cursor saved under another run start is not resumed.
+  cursor saved under another run start, or without the walk's counts, is not resumed.
 - A read that fails is never taken for an absent document, and an org step that fails is read again.
+- A window owes the connector a full sync, in the compare-and-set that closes it, only when it was opened from a
+  stamped start and the walk read a row with stored references; a close that is lost writes neither.
 - In steady state the reconciler reads no connector and no page.
 - A backfill that starts again records its start and drops an older key version's done mark.
 """
@@ -18,6 +20,8 @@ from __future__ import annotations
 import copy
 from collections import defaultdict
 from typing import Any
+
+import pytest
 
 from app.connectors.core.base.data_processor import link_catchup, link_jobs
 from app.connectors.core.base.data_processor.link_catchup import (
@@ -39,6 +43,7 @@ from app.connectors.core.base.data_processor.record_refs import (
     keys_digest,
 )
 from app.core.org_context import for_org
+from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.models.entities import RecordType
 
 ORG = "org-catchup"
@@ -77,6 +82,7 @@ class _Store:
         # Collections whose reads fail. As the providers do, a failed read answers None unless asked to raise.
         self.down: set[str] = set()
         self.fail_pages = 0
+        self.refused: set[str] = set()
 
     def app(self, **fields: Any) -> None:  # noqa: ANN401
         self.docs["apps"][CONN] = {"_key": CONN, "id": CONN, "orgId": ORG, "status": "IDLE", **fields}
@@ -87,10 +93,12 @@ class _Store:
                                         "backfillAfter": None, "linkKeysBackfilledAt": T_BACKFILL + 1,
                                         BACKFILL_STARTED_AT: T_BACKFILL, **fields}
 
-    def record(self, i: int, at: int, *, keyed_at: str | None = None, connector: str = CONN) -> None:
+    def record(self, i: int, at: int, *, keyed_at: str | None = None, connector: str = CONN,
+               refs_digest: str | None = None) -> None:
         self.records[f"r{i:05d}"] = {"id": f"r{i:05d}", "connectorId": connector, "updatedAtTimestamp": at,
                                      "webUrl": _url(i), "recordType": RecordType.TICKET.value,
-                                     "linkKeysDigest": _digest(keyed_at) if keyed_at else None}
+                                     "linkKeysDigest": _digest(keyed_at) if keyed_at else None,
+                                     "linkRefsDigest": refs_digest}
 
     def keyed(self, i: int) -> bool:
         row = self.records[f"r{i:05d}"]
@@ -105,6 +113,9 @@ class _Store:
         return copy.deepcopy(doc) if doc is not None else None
 
     async def batch_upsert_nodes(self, docs: list[dict], collection: str) -> bool:
+        # As ArangoDB does on a document it refuses: False, nothing written, nothing raised.
+        if any(doc["_key"] in self.refused for doc in docs):
+            return False
         for doc in docs:
             self.docs[collection].setdefault(doc["_key"], {}).update(copy.deepcopy(doc))
         return True
@@ -510,3 +521,281 @@ async def test_a_backfill_walk_with_no_recorded_start_records_0() -> None:
         await _reconciler(store).backfill_org(ORG, pages=1)
 
     assert store.docs["linkStates"][key][BACKFILL_STARTED_AT] == 0
+
+
+async def test_a_refused_backfill_marker_write_raises() -> None:
+    """Taken as written, a refused marker lost the walk's start or its done mark while the walk moved on."""
+    store = _Store()
+    store.refused = {marker_id(ORG)}
+
+    with for_org(ORG, job="link_backfill"), pytest.raises(GraphWriteError):
+        await _reconciler(store).backfill_org(ORG, pages=1)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The references debt
+
+PENDING_FULL_SYNC = "pendingFullSync"
+
+
+def _history(store: _Store) -> object:
+    return (store.docs["linkStates"].get(link_catchup.cursor_id(CONN)) or {}).get(link_catchup.STAMP_HISTORY)
+
+
+async def test_a_window_with_no_stamp_history_closes_with_no_debt() -> None:
+    """No link-aware run saved this connector before the window: no stored reference can be stale."""
+    store = _Store()
+    store.backfilled()
+    store.app(**{STARTED: T_BACKFILL + 50})
+    store.record(1, T_BACKFILL + 60, refs_digest="d1")
+
+    await _tick(_reconciler(store))
+
+    app = store.docs["apps"][CONN]
+    assert CATCH_UP_FROM not in app and app[RUN_FOR] == app[STARTED]
+    assert PENDING_FULL_SYNC not in app
+
+
+async def test_a_window_with_history_and_no_row_with_references_closes_with_no_debt() -> None:
+    """A connector that reads no links (Drive, SharePoint, Confluence) never pays for a full sync."""
+    store = _Store()
+    store.backfilled()
+    stamped = T_BACKFILL + 5 * CLOCK_SKEW_MS
+    store.app(**{STARTED: stamped + 100, RUN_FOR: stamped, RUN_VERSION: V})
+    store.record(1, stamped + 200)
+
+    await _tick(_reconciler(store))
+
+    app = store.docs["apps"][CONN]
+    assert CATCH_UP_FROM not in app
+    assert PENDING_FULL_SYNC not in app
+    assert _history(store) is None
+
+
+async def test_a_window_with_history_and_a_row_with_references_owes_a_full_sync_in_its_close() -> None:
+    store = _Store()
+    store.backfilled()
+    stamped = T_BACKFILL + 5 * CLOCK_SKEW_MS
+    store.app(**{STARTED: stamped + 100, RUN_FOR: stamped, RUN_VERSION: V})
+    store.record(1, stamped + 200)
+    store.record(2, stamped + 300, refs_digest="d2")
+    closes: list[dict] = []
+    real = store.update_node_fields_if_match
+
+    async def watch(key: str, collection: str, updates: dict, expected: dict, *a: Any, **k: Any) -> bool:  # noqa: ANN401
+        done = await real(key, collection, updates, expected, *a, **k)
+        if done and collection == "apps" and CATCH_UP_FROM in k.get("unset", ()):
+            closes.append(dict(updates))
+        return done
+
+    store.update_node_fields_if_match = watch  # type: ignore[method-assign]
+    await _tick(_reconciler(store))
+
+    app = store.docs["apps"][CONN]
+    assert CATCH_UP_FROM not in app
+    assert app[PENDING_FULL_SYNC] is True
+    assert closes and closes[0][PENDING_FULL_SYNC] is True, "the debt is written by the close itself"
+    assert _history(store) is None
+
+
+async def test_a_close_that_cannot_read_the_stamp_history_does_not_close() -> None:
+    """The history read answers None on a failure unless asked to raise: read as no history, the window closed and
+    dropped the full sync it owes."""
+    store = _Store()
+    store.backfilled()
+    stamped = T_BACKFILL + 5 * CLOCK_SKEW_MS
+    store.app(**{STARTED: stamped + 100, RUN_FOR: stamped, RUN_VERSION: V})
+    store.record(1, stamped + 200, refs_digest="d1")
+    store.on_page = lambda: store.down.add("linkStates")
+    reconciler = _reconciler(store)
+
+    await _tick(reconciler)
+    app = store.docs["apps"][CONN]
+    assert CATCH_UP_FROM in app and PENDING_FULL_SYNC not in app
+
+    store.on_page = None
+    store.down = set()
+    await _tick(reconciler)
+    app = store.docs["apps"][CONN]
+    assert CATCH_UP_FROM not in app
+    assert app[PENDING_FULL_SYNC] is True
+
+
+async def test_a_run_start_records_the_stamp_history_before_its_window() -> None:
+    store = _Store()
+    store.backfilled()
+    stamped = T_BACKFILL + 5 * CLOCK_SKEW_MS
+    store.app(**{STARTED: stamped + 100, RUN_FOR: stamped, RUN_VERSION: V})
+
+    start = await run_start_fields(store, ORG, CONN, NOW, _Quiet())  # type: ignore[arg-type]
+
+    assert start.owes and CATCH_UP_FROM in start.fields
+    assert _history(store) == stamped
+
+
+async def test_a_run_start_that_cannot_record_the_history_stamps_nothing() -> None:
+    """A window written without its history would close with no debt: the start stays unstamped instead, and the
+    reconciler records the history when it opens the window."""
+    store = _Store()
+    store.backfilled()
+    stamped = T_BACKFILL + 5 * CLOCK_SKEW_MS
+    store.app(**{STARTED: stamped + 100, RUN_FOR: stamped, RUN_VERSION: V})
+
+    async def down(docs: list[dict], collection: str) -> bool:
+        raise ConnectionError
+
+    store.batch_upsert_nodes = down  # type: ignore[method-assign]
+    start = await run_start_fields(store, ORG, CONN, NOW, _Quiet())  # type: ignore[arg-type]
+    assert start == link_catchup.RunStart({}, owes=False)
+
+
+async def test_a_run_start_whose_history_write_is_refused_stamps_nothing() -> None:
+    """A refused write answers False and raises nothing: taken as written, the start stamped and wrote a window with
+    no history, which then closed without the full sync it owes."""
+    store = _Store()
+    store.backfilled()
+    stamped = T_BACKFILL + 5 * CLOCK_SKEW_MS
+    store.app(**{STARTED: stamped + 100, RUN_FOR: stamped, RUN_VERSION: V})
+    store.refused = {link_catchup.cursor_id(CONN)}
+
+    start = await run_start_fields(store, ORG, CONN, NOW, _Quiet())  # type: ignore[arg-type]
+
+    assert start == link_catchup.RunStart({}, owes=False)
+
+
+async def test_a_window_whose_history_write_is_refused_is_not_opened_and_then_owes_its_full_sync() -> None:
+    store = _Store()
+    store.backfilled()
+    stamped = T_BACKFILL + 5 * CLOCK_SKEW_MS
+    store.app(**{STARTED: stamped + 100, RUN_FOR: stamped, RUN_VERSION: V})
+    store.record(1, stamped + 200, refs_digest="d1")
+    store.refused = {link_catchup.cursor_id(CONN)}
+    reconciler = _reconciler(store)
+
+    await _tick(reconciler)
+    assert CATCH_UP_FROM not in store.docs["apps"][CONN]
+    assert store.pages == []
+
+    store.refused = set()
+    await _tick(reconciler)
+    app = store.docs["apps"][CONN]
+    assert CATCH_UP_FROM not in app
+    assert app[PENDING_FULL_SYNC] is True
+
+
+async def test_a_refused_flag_write_raises() -> None:
+    store = _Store()
+    store.refused = {marker_id(ORG)}
+    with pytest.raises(GraphWriteError):
+        await link_catchup.flag_org(store, ORG, NOW)  # type: ignore[arg-type]
+
+
+async def test_a_lost_close_writes_neither_the_close_nor_the_debt() -> None:
+    store = _Store()
+    store.backfilled()
+    stamped = T_BACKFILL + 5 * CLOCK_SKEW_MS
+    store.app(**{STARTED: stamped + 100, RUN_FOR: stamped, RUN_VERSION: V})
+    store.record(1, stamped + 200, refs_digest="d1")
+
+    def another_start() -> None:
+        store.docs["apps"][CONN][STARTED] = stamped + 900
+        store.on_page = None
+
+    store.on_page = another_start
+    await _tick(_reconciler(store))
+
+    app = store.docs["apps"][CONN]
+    assert CATCH_UP_FROM in app
+    assert PENDING_FULL_SYNC not in app
+    assert _history(store) == stamped, "the history waits for the close that writes the debt"
+
+
+async def test_a_window_an_earlier_build_opened_without_its_history_still_owes_its_full_sync() -> None:
+    """A window written by a build that recorded no stamp history: read as one with no history, the close dropped
+    the full sync it owes and stamped the start, so the window never opened again."""
+    store = _Store()
+    store.backfilled()
+    stamped = T_BACKFILL + 5 * CLOCK_SKEW_MS
+    store.app(**{STARTED: stamped + 100, RUN_FOR: stamped, RUN_VERSION: V, CATCH_UP_FROM: stamped - CLOCK_SKEW_MS})
+    store.record(1, stamped + 200, refs_digest="d1")
+
+    await _tick(_reconciler(store))
+
+    app = store.docs["apps"][CONN]
+    assert CATCH_UP_FROM not in app
+    assert app[PENDING_FULL_SYNC] is True
+    assert _history(store) is None
+    assert not store.docs["linkStates"][link_catchup.cursor_id(CONN)].get(link_catchup.HISTORY_KNOWN)
+
+
+async def test_a_window_an_earlier_build_opened_mid_walk_still_owes_its_full_sync() -> None:
+    """An earlier build saved its cursor with no counts. Resumed, the count began at 0 behind the only row with
+    references, and the close stamped the start without the full sync, so the window never opened again."""
+    store = _Store()
+    store.backfilled()
+    stamped = T_BACKFILL + 5 * CLOCK_SKEW_MS
+    start = stamped - CLOCK_SKEW_MS
+    store.app(**{STARTED: stamped + 100, RUN_FOR: stamped, RUN_VERSION: V, CATCH_UP_FROM: start})
+    key = link_catchup.cursor_id(CONN)
+    store.docs["linkStates"][key] = {"_key": key, "id": key, "orgId": ORG, "kind": "catchup", "from": start,
+                                     "runStart": stamped + 100, "afterTs": stamped + 150, "afterId": "r00001"}
+    store.record(1, stamped + 150, refs_digest="d1")
+    store.record(2, stamped + 200)
+
+    await _tick(_reconciler(store))
+
+    app = store.docs["apps"][CONN]
+    assert store.pages[0] == (start, ""), "the walk starts again from the window's start"
+    assert CATCH_UP_FROM not in app
+    assert app[PENDING_FULL_SYNC] is True
+
+
+async def test_a_cursor_this_build_saved_mid_walk_resumes_with_its_counts() -> None:
+    store = _Store()
+    store.backfilled()
+    stamped = T_BACKFILL + 5 * CLOCK_SKEW_MS
+    start = stamped - CLOCK_SKEW_MS
+    store.app(**{STARTED: stamped + 100, RUN_FOR: stamped, RUN_VERSION: V, CATCH_UP_FROM: start})
+    key = link_catchup.cursor_id(CONN)
+    store.docs["linkStates"][key] = {"_key": key, "id": key, "orgId": ORG, "kind": "catchup",
+                                     link_catchup.HISTORY_KNOWN: True, link_catchup.STAMP_HISTORY: stamped,
+                                     "from": start, "runStart": stamped + 100, "afterTs": stamped + 150,
+                                     "afterId": "r00001", link_catchup.ROWS_READ: 1, link_catchup.REFS_ROWS: 1}
+    store.record(1, stamped + 150, refs_digest="d1")
+    store.record(2, stamped + 200)
+
+    await _tick(_reconciler(store))
+
+    app = store.docs["apps"][CONN]
+    assert store.pages[0] == (stamped + 150, "r00001")
+    assert CATCH_UP_FROM not in app
+    assert app[PENDING_FULL_SYNC] is True
+
+
+async def test_a_window_from_the_backfills_start_owes_nothing_after_a_link_aware_run_starts_in_it() -> None:
+    """The references in that window were stored by the link-aware run itself: a stamp the app shows by the close is
+    not a history of the window."""
+    for opener in ("run_start", "reconciler"):
+        store = _Store()
+        store.backfilled()
+        reconciler = _reconciler(store)
+        if opener == "run_start":
+            store.app(**{STARTED: T_BACKFILL + 50})
+        else:
+            store.app(**{STARTED: T_BACKFILL + 50, "status": "SYNCING"})
+            await _tick(reconciler)
+            assert CATCH_UP_FROM in store.docs["apps"][CONN] and store.pages == []
+            store.docs["apps"][CONN]["status"] = "IDLE"
+        start = await run_start_fields(store, ORG, CONN, T_BACKFILL + 100, _Quiet())  # type: ignore[arg-type]
+        assert start.owes and CATCH_UP_FROM in start.fields
+        store.docs["apps"][CONN].update({STARTED: T_BACKFILL + 100, **start.fields})
+        store.record(1, T_BACKFILL + 150, refs_digest="d1")
+        with for_org(ORG, job="link_backfill"):
+            await link_catchup.flag_org_after_start(store, ORG, _Quiet())  # type: ignore[arg-type]
+
+        await _tick(reconciler)
+
+        app = store.docs["apps"][CONN]
+        assert CATCH_UP_FROM not in app, opener
+        assert PENDING_FULL_SYNC not in app, opener
+        assert not store.docs["linkStates"][link_catchup.cursor_id(CONN)].get(link_catchup.HISTORY_KNOWN), opener

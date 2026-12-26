@@ -73,11 +73,13 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('config/configuration_service.py', 'dict', 'grant.reason'): 1,  # the audit line of an explicit replacement; never a record's
     ('config/configuration_service.py', 'dict', 'unreadable.reason'): 1,  # the same audit line: why the replaced value was unreadable
     ('config/recover_main.py', 'dict', 'reason'): 1,  # the recover command's quarantine record of an unreadable value
-    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'existing_record.reason'): 1,
+    ('connectors/core/base/content_cache/types.py', 'keyword', "getattr(record, 'reason', None)"): 1,  # the stored reason as the listing reads it; never written to a record
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'existing_record.reason'): 2,  # the stored text, kept with the stored status by a save that indexes nothing
     ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'keyword', 'row.reason'): 1,  # a stored row's view for the save's decision; never written to a record
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'handover could not run: {e}'"): 1,
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'storage delete failed: {e}'"): 1,
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'{result.failed} shared virtual record(s) were not handed over'"): 1,
@@ -136,6 +138,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('indexing_main.py', 'dict', 'None'): 1,  # the stranded sweep releases a manual connector's parked records (clears CONNECTOR_OFF)
     ('indexing_main.py', 'dict', 'RECOVERY_REQUEUED'): 2,
     ('indexing_main.py', 'dict', 'RECOVERY_RETRY'): 1,
+    ('indexing_main.py', 'dict', 'verdict.reason'): 1,  # a log field: why stored-record retention paused (untagged, stale); never a record's
     ('indexing_main.py', 'subscript', 'refresh_intent.REFRESH_EXPIRED_REASON'): 1,
     ('migrations/code_path_scope_migration.py', 'dict', "'rows remain that the backfill cannot fill'"): 1,
     # The GitLab re-index migration's skip and failure log lines; never a record's reason.
@@ -187,6 +190,19 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "'too few valid words'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "f'raster failed: {e!r}'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', 'hard_reject_reason'): 1,
+    # the table-structure shadow's job records and measurement lines (a table's route), never a record's field
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'dict', "'none'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'dict', "failure or 'none'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'dict', 'reason'): 2,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'keyword', "'collect_error'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'keyword', 'why'): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'budget'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'cap_hit'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'malformed'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'page_too_large'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'spool_full'"): 2,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', 'plan.reason'): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', 'reason'): 1,
     ('modules/parsers/pdf/page_ocr.py', 'dict', "'ai_mode'"): 1,  # a log field: page OCR skipped for the AI mode
     ('modules/parsers/pdf/page_ocr.py', 'dict', "'model_returned_no_text'"): 1,  # a log line's field, never a record's
     ('modules/parsers/pptx/chat_presentation.py', 'attribute', 'reason'): 1,
@@ -227,6 +243,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/artifact_registry/versioning.py', 'dict', 'PENDING_RECONCILE_REASON'): 3,
     ('services/artifact_registry/versioning.py', 'dict', "record.get('reason')"): 1,
     ('services/docling/client.py', 'attribute', 'reason'): 1,
+    ('services/docling/table_structure.py', 'attribute', 'reason'): 1,  # why the structure model's child could not start
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Agent not found or no permission'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Cannot reindex deleted record'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Folder not found'"): 1,
@@ -363,6 +380,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/postgres/trash.py', 'dict', "f'User not found: {user_id}'"): 2,
     ('services/graph_db/postgres/trash.py', 'dict', 'str(e)'): 2,
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'attempts_exhausted'"): 1,
+    ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'keep_failed'"): 2,  # a field of index.end, never a record's
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'no_retry_tracker'"): 1,
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'terminal'"): 1,
     ('services/messaging/kafka/handlers/entity.py', 'dict', 'CONNECTOR_OFF'): 1,

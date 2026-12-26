@@ -148,6 +148,16 @@ def is_generated_module(text: str) -> bool:
 _ODD = ["\n", "\r", "\r\n", "\u2028", "\u2029", "\u0085", "\x00", "\x1f", "\x7f", "\t", " ", "\u00a0", "/", "//", ""]
 
 
+# The fuzz names must not read as credentials to a secret scan (gitleaks' generic-api-key rule: a credential-like word,
+# an assignment, then a value of 10+ characters whose entropy is 3.5 bits or more), whatever field holds them. A prefix
+# opens with "~", which cannot start such a value, so a scoped path is never read whole as one; the classifiers take any
+# one segment as the scope. The random paths draw on characters of which a value can hold at most nine, so no run of
+# them reaches 3.5 bits (log2 9 is about 3.17), with both cases, digits and each separator still in.
+# tests/unit/config/test_secret_key_classification.py checks every name against the rule.
+_FUZZ_PREFIXES = ["~org1", "~6afc0123", "~a/b", "", "/x"]
+_FUZZ_ALPHABET = "abXY01_-./:"
+
+
 def fuzz_keys(registry: dict, seed: int, count: int) -> list[str]:
     """Deterministic keys from one seed: registry entries with org prefixes, tails, mids and odd characters, and
     random paths. Both languages classify the same list (the file), so a difference in their rule shows up here."""
@@ -157,14 +167,14 @@ def fuzz_keys(registry: dict, seed: int, count: int) -> list[str]:
     bases = list(registry["unencryptedKeys"]) + [p + "x" for p in registry["unencryptedPrefixes"]]
     bases += list(registry["legacyPlaintextKeys"]) + list(registry["componentSealedKeys"]) + [k.replace("*", "x") for k in registry["recoverySecretFields"]]
     bases += ["/services/smtp", "/services/storagex", "/migrations/x_v1", "/migrationsX/y", "/services/"]
-    alphabet = "abcXYZ019_-./:" + "".join(_ODD)
+    alphabet = _FUZZ_ALPHABET + "".join(_ODD)
     keys = []
     for _ in range(count):
         kind = rng.random()
         if kind < 0.7:
             key = rng.choice(bases)
             if rng.random() < 0.5:
-                key = rng.choice(["org1", "6afc0123", "a/b", "", "/x"]) + key
+                key = rng.choice(_FUZZ_PREFIXES) + key
             if rng.random() < 0.4:
                 key = key + rng.choice(_ODD)
             if rng.random() < 0.2:

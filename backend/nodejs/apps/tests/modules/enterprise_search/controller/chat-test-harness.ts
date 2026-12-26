@@ -165,6 +165,7 @@ const compare = (candidate: unknown, bound: unknown, test: (order: number) => bo
 /** The `$type` names a query can state (often to match a partial index), for the values the store holds. */
 const BSON_TYPES: Record<string, (value: unknown) => boolean> = {
   object: isPlainObject,
+  null: (value) => value === null,
   string: (value) => typeof value === 'string',
   date: (value) => value instanceof Date,
   objectId: isObjectId,
@@ -1294,6 +1295,12 @@ export const settle = async (rounds = 5): Promise<void> => {
   for (let i = 0; i < rounds; i += 1) {
     await new Promise((resolve) => setImmediate(resolve))
   }
+}
+
+/** Waits until the AI service got its `count`th streaming request: a turn first checks the history it sends. */
+export const streamCalled = async (ai: FakeAIBackend, count: number): Promise<void> => {
+  for (let i = 0; i < 1000 && ai.streamCalls.length < count; i += 1) await new Promise((resolve) => setImmediate(resolve))
+  await settle()
 }
 
 export const oid = (): Types.ObjectId => new mongoose.Types.ObjectId()

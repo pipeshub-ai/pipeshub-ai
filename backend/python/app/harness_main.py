@@ -186,6 +186,15 @@ async def run_worker(
     preempt = PreemptRequests() if overcommit > 0 else None
     # G-45: the loop's own model calls take the same provider slots as engine calls at the model gateway.
     admission = await provider_admission(services.config_service(), clock)
+    # MEM-V2 V1.3: the memory projector's host (production only: a scripted assembler is a test); its search also serves
+    # each run's pre-run memory packet (memory v2 B1).
+    memory = None
+    if assembler is None:
+        from app.modules.memory_index.host import (
+            memory_index_host,  # the vector and embedding code only with the host (P0.9)
+        )
+
+        memory = memory_index_host(services, run_services, credentials, logger)
     driver = driver_type(
         journal=journal,
         assembler=assembler
@@ -194,6 +203,7 @@ async def run_worker(
             activity=sinks.activity(),
             policies=policies,
             admission=admission,
+            memory_search=memory.host.searcher if memory is not None else None,
         ),
         clock=clock,
         live=sinks.chat,
@@ -235,13 +245,8 @@ async def run_worker(
         consumer_type=ConsumerType.SIMPLE,
     )
     # MEM-V2 V1.3: the memory projector's wake-ups and reconcile round (production only: a scripted assembler is a test).
-    memory = memory_consumer = None
-    if assembler is None:
-        from app.modules.memory_index.host import (
-            memory_index_host,  # the vector and embedding code only with the host (P0.9)
-        )
-
-        memory = memory_index_host(services, run_services, credentials, logger)
+    memory_consumer = None
+    if memory is not None:
         memory_consumer = MessagingFactory.create_consumer(
             logger=logger,
             config=await MessagingUtils.create_consumer_config(

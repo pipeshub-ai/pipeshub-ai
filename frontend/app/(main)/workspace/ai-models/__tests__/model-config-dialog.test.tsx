@@ -984,3 +984,36 @@ describe('ModelConfigDialog rate limit inputs', () => {
     },
   );
 });
+
+describe('adding several models with a sign-in that takes no key', () => {
+  const provider = {
+    ...MANUAL_PROVIDER,
+    fields: {
+      text_generation: [
+        field('authMethod', { defaultValue: 'apiKey', placeholder: 'Sign-in' }),
+        field('apiKey', {
+          fieldType: 'PASSWORD',
+          isSecret: true,
+          placeholder: 'API key',
+          showWhen: { field: 'authMethod', equals: 'apiKey' },
+        }),
+        field('model', { required: true, placeholder: 'Model id' }),
+      ],
+    },
+  } as unknown as AIModelProvider;
+
+  it('leaves out the key typed before the sign-in was changed', async () => {
+    api.batchAddModels.mockImplementation(async (body: { models: { model: string }[] }, options: SSEStreamingOptions) => {
+      for (const item of body.models) options.onEvent({ event: 'progress', data: { model: item.model, status: 'healthy' } });
+      options.onEvent({ event: 'done', data: { connectionId: '7b7c4f62-2f5c-4c55-9a55-1f3f7c1d2f10', saved: 2, aborted: false } });
+    });
+    renderDialog(vi.fn(), vi.fn(), { provider });
+    fireEvent.change(screen.getByPlaceholderText('API key'), { target: { value: 'sk-1' } });
+    fireEvent.change(screen.getByPlaceholderText('Sign-in'), { target: { value: 'entraId' } });
+    addModelIds(['model-a', 'model-b']);
+    fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+
+    await waitFor(() => expect(api.batchAddModels).toHaveBeenCalledTimes(1));
+    expect(api.batchAddModels.mock.calls[0][0].configuration).toEqual({ authMethod: 'entraId' });
+  });
+});

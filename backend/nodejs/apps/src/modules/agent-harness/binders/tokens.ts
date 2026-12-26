@@ -142,6 +142,8 @@ export const AGENT_HARNESS_MEMORIES = 'AgentHarnessMemories';
 export const AGENT_HARNESS_MEMORY_STORE = 'AgentHarnessMemoryStore';
 /** Memory v2: the one gate every memory serve passes (`MemoryServeGate`); unbound without the person's choices. */
 export const AGENT_HARNESS_MEMORY_SERVE_GATE = 'AgentHarnessMemoryServeGate';
+/** Memory v2 B1: the pre-run packet's gate; bound only while `HARNESS_MEMORY_PACKET` is on (`memory_packet`). */
+export const AGENT_HARNESS_MEMORY_PACKET = 'AgentHarnessMemoryPacket';
 /** CPD-1: the control-plane write transaction every audited config write goes through. */
 export const CONTROL_PLANE_TRANSACTION = 'ControlPlaneTransaction';
 /** The deployment revision an AI-model save moves (the head model pins are cached under); unbound: the store's. */
@@ -205,6 +207,11 @@ export const ORG_QUERY_SERVICE_ERASER = 'OrgQueryServiceEraser';
 /** The conversation module's check of a newly admitted run's history against record deletes (`AdmittedHistoryCheck`). */
 export const AGENT_HARNESS_ADMITTED_HISTORY_CHECK =
   'AgentHarnessAdmittedHistoryCheck';
+/** The conversation module's check of what a turn's model may be given of the chat's earlier turns (`SenderHistoryCheck`). */
+export const AGENT_HARNESS_SENDER_HISTORY_CHECK =
+  'AgentHarnessSenderHistoryCheck';
+/** The conversation module's check of which of a person's own answers their chat shows them now (`OwnAnswerCheck`). */
+export const AGENT_HARNESS_OWN_ANSWER_CHECK = 'AgentHarnessOwnAnswerCheck';
 
 /** The parts layer's change consumer and reconciler (MEM-V2 V1.1). */
 export const AGENT_HARNESS_MEMORY_PARTS = 'AgentHarnessMemoryParts';

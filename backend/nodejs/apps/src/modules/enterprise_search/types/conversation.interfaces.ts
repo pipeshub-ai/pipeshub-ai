@@ -3,6 +3,7 @@ import { ConfidenceLevel, ReasoningEffort } from '../constants/constants';
 import { ICitation } from '../schema/citation.schema';
 import type { PipeshubTurnLabel } from '../../agent-harness/contracts/generated/ext/pipeshub';
 import type { RunCommand } from '../../agent-harness/domain/commands';
+import type { SourcesGiven } from '../../agent-harness/domain/sources-given';
 import type { SourcesRead } from '../../agent-harness/domain/sources-read';
 import type { CutShortReason } from '../../agent-harness/contracts/generated/core/enums';
 import type { OutcomeView } from '../../agent-harness/projection/outcome-view';
@@ -100,6 +101,8 @@ export interface IReferenceDataItem {
   webUrl?: string; // Web URL to open the item in the browser
   /** App-specific fields (e.g. key for Jira, siteId for SharePoint) — extend without schema churn */
   metadata?: Record<string, string>;
+  /** In a copy of another person's question: a reference its copier could not open, with no id and no link. */
+  redacted?: boolean;
 }
 
 /**
@@ -115,8 +118,10 @@ export interface IAppliedFilterNode {
   extension?: string;
   mimeType?: string;
   mentioned?: boolean;
-  /** Named with @ and also part of the chat's own selection; absent otherwise and on older rows. */
+  /** For one named with @: whether it is also part of the chat's own selection. Older rows only say so when it is. */
   picked?: boolean;
+  /** In a copy of another person's question: a source its copier could not open, with no id. */
+  redacted?: boolean;
   /** Only when read back: the source was deleted since. */
   deleted?: boolean;
 }
@@ -130,6 +135,8 @@ export interface IAppliedFilters {
   recordsExact?: IAppliedFilterNode[];
   /** In a project chat, whether its sources were narrowed when the question was asked; absent elsewhere and on older rows. */
   narrowed?: boolean;
+  /** The question was also limited by people or entity filters that are not stored here, so it can't be asked alike again. */
+  limitedFurther?: boolean;
   /** Author clauses as the composer showed them; `labels` are the display names the client chose, for replay chips. */
   people?: { roles: string[]; ids: string[]; labels: string[] }[];
   /** The date bounds the turn ran with ("YYYY-MM-DD" or an ISO 8601 datetime with an offset). */
@@ -370,10 +377,16 @@ export interface IMessage {
   earlierResults?: boolean;
   /**
    * The records the run that wrote the row read through its tools, cited or not (`SourcesRead`): another person reads
-   * the answer only when every one is readable to them. Never leaves the server. Absent on rows written before it was
-   * recorded, and on answers whose run read no record.
+   * the answer only when every one is readable to them. Never leaves the server. An empty, complete list is a run that
+   * read no record; absent, what it read is not known.
    */
   sourcesRead?: SourcesRead;
+  /**
+   * What the earlier answers the row's run was given used (`SourcesGiven`): the row may repeat any of it, so it is read
+   * only by those who can still open it, its asker included. Never leaves the server, and no list of sources shows it.
+   * Absent on rows written before it was recorded.
+   */
+  sourcesGiven?: SourcesGiven;
   /**
    * The run that wrote the row: the activity panel finds a durable run after a reload (UX5), the row's archived label
    * keeps it, and a file the run wrote names it.
