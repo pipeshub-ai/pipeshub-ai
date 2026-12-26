@@ -2904,6 +2904,78 @@
     },
     {
       "schemaVersion": 1,
+      "ref": "mcp:pipeshub/supabase@c.bae3adc43650",
+      "kind": "mcp",
+      "publisher": "pipeshub",
+      "name": "supabase",
+      "version": "c.bae3adc43650",
+      "orgId": null,
+      "provenance": "release",
+      "source": {
+        "type": "release"
+      },
+      "display": {
+        "name": "Supabase",
+        "description": "Databases, migrations and Edge Functions in Supabase projects.",
+        "icon": "/icons/connectors/supabase.svg",
+        "categories": [
+          "database",
+          "postgres",
+          "sql"
+        ],
+        "hidden": false
+      },
+      "riskClass": "write-external",
+      "configSchema": {
+        "transport": "streamable_http",
+        "defaultAuthMode": "oauth",
+        "supportedAuthModes": [
+          "oauth"
+        ],
+        "command": null,
+        "args": [],
+        "requiredEnv": [],
+        "optionalEnv": [],
+        "defaultUrl": "https://mcp.supabase.com/mcp",
+        "urlEditable": false,
+        "requireOauthClient": false,
+        "authorizationUrl": "https://api.supabase.com/v1/oauth/authorize",
+        "tokenUrl": "https://api.supabase.com/v1/oauth/token",
+        "defaultScopes": [],
+        "authorizationParams": {},
+        "clientSecretPrefix": null,
+        "supportsDcr": true,
+        "documentationUrl": "https://supabase.com/docs/guides/getting-started/mcp",
+        "authHint": null,
+        "category": "data",
+        "capabilities": [
+          "Run SQL to query a Postgres database",
+          "Apply database migrations",
+          "Deploy Edge Functions"
+        ],
+        "readOnly": false,
+        "replacedBy": null
+      },
+      "credentialRequirements": [
+        {
+          "mode": "oauth",
+          "owners": [
+            "agent",
+            "user"
+          ],
+          "provider": "supabase"
+        }
+      ],
+      "descriptors": {
+        "kind": "tool",
+        "items": []
+      },
+      "descriptorSetDigest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "deprecated": false,
+      "createdAt": 0
+    },
+    {
+      "schemaVersion": 1,
       "ref": "mcp:pipeshub/todoist@c.84e5b19ffe80",
       "kind": "mcp",
       "publisher": "pipeshub",
