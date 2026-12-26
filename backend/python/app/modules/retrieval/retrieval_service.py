@@ -221,6 +221,7 @@ from app.utils.logging_fields import log_event
 from app.utils.query_instruction import instruct_query
 from app.utils.stage_timer import nested_spans, span, spanned
 from app.utils.user_lookup import get_caller_user
+from harness_core.deadline import extra_s
 from harness_core.knowledge.publications import (
     Publication,
     ScopeInputs,
@@ -266,6 +267,7 @@ class _BesideOwn:
 DEFAULT_SEARCH_LIMIT = 20
 #: Seconds one search may spend running chunked narrowing (the chunks after the first are skipped past it, and the answer says it may be incomplete).
 _NARROWING_REQUEST_SECONDS = 30.0
+NOTICE_GATE_SECONDS = 1.0      # the most a search waits to learn which connectors a notice may name
 
 
 class _ChunkSink(dict):
@@ -1548,6 +1550,10 @@ class RetrievalService:
         notice_apps = await self._notice_apps(
             await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
         )
+        if use_containers and access_status.notices(notice_apps, empty=True):
+            # The containers can be a few searches old (kept for the turn): name only what this person reaches now.
+            reached = await self._notice_app_ids(None, user, org_id, filters)
+            notice_apps = [a for a in notice_apps if str(a.get("id") or a.get("_key")) in reached]
 
         def nothing_found(message: str, status: Status = Status.ACCESSIBLE_RECORDS_NOT_FOUND) -> Scope:
             response = self._create_empty_response(message, status)
@@ -4265,7 +4271,8 @@ class RetrievalService:
         self, containers: "AccessibleContainers | None", user: dict[str, Any] | None, org_id: str, filters: dict[str, Any] | None,
     ) -> frozenset[str]:
         """The connectors a notice may be about: those the containers reach, or, on the record-id path, those this person is gated into
-        (the one connector gate), narrowed to the connectors the request is scoped to. Never a connector outside their reach."""
+        (the one connector gate), narrowed to the connectors the request is scoped to. Never a connector outside their reach. A gate
+        that is not read in ``NOTICE_GATE_SECONDS`` names none: a notice is an extra, and the search does not wait for it."""
         if filters and filters.get(STRICT_SCOPE_FILTER_KEY) and requested_scope_ids(filters) is None:
             # A project chat with nothing selected searches nothing, so no connector was reached: say nothing about any.
             return frozenset()
@@ -4275,7 +4282,8 @@ class RetrievalService:
         if not user_key:
             return frozenset()
         try:
-            gated = frozenset((await self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id)).get("gated_app_ids") or ())
+            async with asyncio.timeout(extra_s(NOTICE_GATE_SECONDS)):
+                gated = frozenset((await self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id)).get("gated_app_ids") or ())
         except Exception as exc:
             log_failure(self.logger, "search.notice_gate_failed", exc, include_error_text=False)
             return frozenset()
