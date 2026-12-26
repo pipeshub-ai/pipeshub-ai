@@ -52,7 +52,6 @@ import {
   type ConversationListPart,
   type EditionRowFilter,
   type EditionSessionFilter,
-  type FilePutBy,
   type ConversationRepository,
   type QuestionWriter,
   type SessionScope,
@@ -99,6 +98,7 @@ import {
   announceToReaders,
 } from '../utils/chat-section-change';
 import {
+  FilePutBy,
   AIServiceResponse,
   AiSearchResponse,
   IAgentConversation,
