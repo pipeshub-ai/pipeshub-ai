@@ -172,3 +172,39 @@ test('a connector deleted while its question is open is not brought back by a ye
     await manager.shutdown();
   }
 });
+
+test('a new connector deleted during its first question is not created by a late yes, and others are left alone', async () => {
+  const { userData, folder } = setup(true);
+  const docs = folder('docs');
+  const open: Array<{ yes: (value: boolean) => void; fail: (error: Error) => void }> = [];
+  const manager = new LocalSyncManager({
+    app: { getPath: () => userData },
+    approveRoot: () => new Promise<boolean>((yes, fail) => { open.push({ yes, fail }); }),
+  });
+  try {
+    const first = start(manager, docs);
+    const kept = start(manager, folder('kept'), 'c-2');
+    assert.deepEqual(await manager.reap(['c-2']), ['c-1']);
+    open[0].yes(true);
+    open[1].yes(true);
+    await assert.rejects(first, /was removed before its folder was approved/);
+    await kept;
+    assert.deepEqual(manager.journal.listConnectorIds(), ['c-2']);
+
+    // Answered with a no or an error, a question leaves nothing behind for the next reap.
+    const refused = start(manager, docs, 'c-3');
+    open[2].yes(false);
+    await assert.rejects(refused, /not approved/);
+    const failed = start(manager, docs, 'c-4');
+    open[3].fail(new Error('window closed'));
+    await assert.rejects(failed, /window closed/);
+    assert.deepEqual(await manager.reap(['c-2']), []);
+
+    const again = start(manager, docs, 'c-5');
+    open[4].yes(true);
+    await again;
+    assert.equal(manager.getRootPath('c-5'), docs, 'the folder is free for another connector');
+  } finally {
+    await manager.shutdown();
+  }
+});

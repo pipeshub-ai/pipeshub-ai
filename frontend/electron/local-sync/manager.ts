@@ -253,6 +253,8 @@ export class LocalSyncManager {
   private rootPathStartLocks: Map<string, RootPathLock>;
   /** How often each connector was removed, so that a start waiting for its question notices. */
   private readonly removals = new Map<string, number>();
+  /** The starts waiting for a yes, per connector: a first one has no journal yet for `reap` to find it by. */
+  private readonly awaitingApproval = new Map<string, number>();
   private runs: Map<string, RunState>;
   private supersededRuns: Map<string, string[]>;
   /** Serialises pulls per connector so a slow FULL walk can't race the next page. */
@@ -365,6 +367,19 @@ export class LocalSyncManager {
     };
   }
 
+  /** Asks for the folder, and keeps the connector known to `reap` for as long as the question is open. */
+  private async askForRoot(request: RootRequest): Promise<boolean> {
+    const { connectorId } = request;
+    this.awaitingApproval.set(connectorId, (this.awaitingApproval.get(connectorId) ?? 0) + 1);
+    try {
+      return await this.approveRoot(request);
+    } finally {
+      const left = (this.awaitingApproval.get(connectorId) ?? 1) - 1;
+      if (left > 0) this.awaitingApproval.set(connectorId, left);
+      else this.awaitingApproval.delete(connectorId);
+    }
+  }
+
   async start({
     connectorId, connectorName, rootPath, apiBaseUrl,
     includeSubfolders,
@@ -394,7 +409,7 @@ export class LocalSyncManager {
     this.assertRootPathAvailable(normalizedRootPath, connectorId);
     const removals = this.removals.get(connectorId);
     // The path comes from the server: this computer's person has the last word on it.
-    if (!(await this.approveRoot({ connectorId, connectorName, rootPath: normalizedRootPath, apiBaseUrl }))) {
+    if (!(await this.askForRoot({ connectorId, connectorName, rootPath: normalizedRootPath, apiBaseUrl }))) {
       throw new Error(
         `Syncing this folder was not approved on this computer: ${normalizedRootPath}. Choose it with the folder picker to allow it.`,
       );
@@ -544,7 +559,7 @@ export class LocalSyncManager {
   async reap(liveConnectorIds: string[]): Promise<string[]> {
     const live = new Set(liveConnectorIds);
     const removed: string[] = [];
-    for (const connectorId of this.journal.listConnectorIds()) {
+    for (const connectorId of new Set([...this.journal.listConnectorIds(), ...this.awaitingApproval.keys()])) {
       if (live.has(connectorId)) continue;
       await this.remove(connectorId);
       removed.push(connectorId);
