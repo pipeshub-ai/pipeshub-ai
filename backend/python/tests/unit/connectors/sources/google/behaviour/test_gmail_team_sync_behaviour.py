@@ -322,7 +322,8 @@ async def test_a_mailbox_that_could_not_be_removed_is_tried_again_next_run(ws: H
     ws.records.on_record_group_deleted = refuse_once
     await ws.sync()
     assert attempts == []                                                 # the new key is not read in full yet
-    await ws.sync()
+    with pytest.raises(GmailSyncIncomplete):
+        await ws.sync()
     assert f"mailbox:{ALICE}" in ws.records.record_groups
     await ws.sync()
 
@@ -441,6 +442,53 @@ async def test_an_address_that_cannot_be_settled_does_not_stop_the_others_or_the
     assert "bobs-mail" in ws.records.records
 
 
+async def test_a_departed_users_mailbox_that_failed_is_tried_again_and_stops_nobody(ws: Harness) -> None:
+    ws.gmail.deliver(ALICE, "alices-mail", sender=OUTSIDER)
+    await ws.sync()
+    assert ws.records.record_group_permissions[f"mailbox:{ALICE}"]
+    del ws.directory.users[ALICE]
+    write = ws.records.on_new_record_groups
+
+    async def fails_for_alice(groups: list[Any], **kw: object) -> None:
+        if any(ALICE in group.external_group_id for group, _ in groups):
+            raise RuntimeError("store down")
+        await write(groups, **kw)
+    ws.records.on_new_record_groups = fails_for_alice
+    ws.gmail.deliver(BOB, "bobs-mail", sender=OUTSIDER)
+
+    with pytest.raises(GmailSyncIncomplete):
+        await ws.sync()
+    assert "bobs-mail" in ws.records.records
+
+    ws.records.on_new_record_groups = write
+    await ws.sync()
+    assert ws.records.record_group_permissions[f"mailbox:{ALICE}"] == []
+
+
+async def test_an_address_whose_holder_cannot_be_read_does_not_stop_the_others(ws: Harness) -> None:
+    await ws.sync()
+    connector = await ws.connector_()
+    for person in (ALICE, BOB):
+        ws.records.reuse_address(CONNECTOR_ID, person, "earlier")
+    await ws.sync()
+    for person in (ALICE, BOB):
+        ws.records.reuse_address(CONNECTOR_ID, person, ws.directory.users[person].user_id)
+    ws.records.deleted_groups.clear()
+    key = connector._mailbox_record_group_id
+
+    async def fails_for_alice(email: str) -> str:
+        if email == ALICE:
+            raise RuntimeError("state unreadable")
+        return await key(email)
+    connector._mailbox_record_group_id = fails_for_alice
+
+    with pytest.raises(GmailSyncIncomplete):
+        await ws.sync()
+
+    assert f"mailbox:{BOB}#earlier" in ws.records.deleted_groups
+    assert not [g for g in ws.records.deleted_groups if ALICE in g]
+
+
 async def test_while_grants_are_not_written_the_address_group_goes_at_once(ws: Harness) -> None:
     """Without a licence, taking the grants off the address's own group would be skipped, so it does not wait."""
     ws.gmail.deliver(ALICE, "old-mail", sender=OUTSIDER)
@@ -506,7 +554,8 @@ async def test_a_listing_that_hands_an_address_on_keys_the_new_accounts_mailbox_
     ws.records.on_record_group_deleted = refuse
     token = set_run_sync_id("full-1")
     try:
-        await ws.sync()
+        with pytest.raises(GmailSyncIncomplete):      # the earlier account's mailbox could not be removed
+            await ws.sync()
     finally:
         reset_run_sync_id(token)
 

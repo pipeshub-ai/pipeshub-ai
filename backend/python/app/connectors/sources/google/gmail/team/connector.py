@@ -1738,10 +1738,16 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         if not current:
             return
         known = (await self.user_sync_point.read_sync_point(_MAILBOXES_SYNC_POINT_KEY) or {}).get("emails") or []
+        kept: set[str] = set()
         for email in sorted(set(known) - set(current)):
             self.logger.debug(f"{email} is no longer in the Workspace directory; removing their mailbox grant")
-            await self._grant_mailbox_to_nobody(email, await self._mailbox_record_group_id(email))
-        await self.user_sync_point.update_sync_point(_MAILBOXES_SYNC_POINT_KEY, {"emails": current})
+            try:
+                await self._grant_mailbox_to_nobody(email, await self._mailbox_record_group_id(email))
+            except Exception as e:
+                kept.add(email)         # still known, so the next run tries it again
+                log_skipped_part(self.logger, e, f"Could not take the grant off the mailbox of a departed user: {e}")
+                self._sync_health.record(email, e, "departed mailbox")
+        await self.user_sync_point.update_sync_point(_MAILBOXES_SYNC_POINT_KEY, {"emails": sorted({*current, *kept})})
         await self._remove_earlier_mailboxes(users)
 
     async def _grant_mailbox_to_nobody(self, email: str, external_group_id: str) -> None:
@@ -1774,7 +1780,15 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         there it goes at once, as it does while grants are not written: taking its grants off would be skipped."""
         current: dict[str, str] = {}
         for user in users:
-            if user.email and (key := await self._mailbox_record_group_id(user.email)) != f"mailbox:{user.email}":
+            if not user.email:
+                continue
+            try:
+                key = await self._mailbox_record_group_id(user.email)
+            except Exception as e:
+                log_skipped_part(self.logger, e, f"Could not read which account holds an address; its earlier mailboxes wait: {e}")
+                self._sync_health.record(user.email, e, "earlier mailbox")
+                continue
+            if key != f"mailbox:{user.email}":
                 current[user.email.lower()] = key
         if not current:
             return          # no address reads as re-used: nothing to look for
@@ -1823,9 +1837,11 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             if await self.data_entities_processor.on_record_group_deleted(group_id, self.connector_id):
                 self.logger.debug("Removed the mailbox of an earlier account of a re-used address")
             else:
+                # The group was in the store a moment ago, so this is a failed delete, not one already done.
                 self.logger.warning(
                     "Could not remove the mailbox of an earlier account of a re-used address; retrying next run"
                 )
+                self._sync_health.record(address, RuntimeError("the mailbox group was not removed"), "earlier mailbox")
 
     async def _mailbox_read_in_full(self, owner: str) -> bool:
         """Whether the mailbox keyed ``owner`` was read to its end with nothing left to read again (the state
