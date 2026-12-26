@@ -413,19 +413,20 @@ class PartEdgeTest(unittest.TestCase):
     def test_gitleaks_reads_its_ignore_file_from_the_code_owned_directory(self) -> None:
         # Not the default ./.gitleaksignore at the repository root, which any change could add.
         ctx = gate.Ctx(repo=Path("."), base="b" * 40)
-        seen: list[list[str]] = []
+        given: list[str] = []
 
         def fake_run(cmd: list[str], *_a: object, **_k: object) -> subprocess.CompletedProcess:
-            seen.append(cmd)
+            given.extend(Path(cmd[cmd.index("--gitleaks-ignore-path") + 1]).read_text(encoding="utf-8").splitlines())
             Path(cmd[cmd.index("--report-path") + 1]).write_text("[]")
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         with mock.patch.object(gate, "ensure_pinned_binary", return_value="gitleaks"), \
                 mock.patch.object(gate, "run", side_effect=fake_run):
             self.assertEqual(gate.part_gitleaks(ctx).status, "pass")
-        cmd = seen[0]
-        self.assertEqual(cmd[cmd.index("--gitleaks-ignore-path") + 1], str(HERE / "gitleaksignore"))
-        self.assertTrue((HERE / "gitleaksignore").is_file())
+        # What gitleaks is given holds every line of the code-owned list (plus an optional overlay's fingerprints).
+        shared = (HERE / "gitleaksignore").read_text(encoding="utf-8").splitlines()
+        self.assertTrue(shared)
+        self.assertEqual(given[:len(shared)], shared)
 
     def _gitleaks_with(self, config_dir: Path, fingerprint: str) -> tuple[gate.Result, list[str]]:
         """Run the part against a fake gitleaks that reports one finding unless its ignore file lists ``fingerprint``."""
