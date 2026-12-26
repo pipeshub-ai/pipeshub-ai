@@ -29,7 +29,8 @@ vi.mock('@/lib/store/toast-store', () => ({
   useToastStore: { getState: () => ({ toasts: [] }) },
 }));
 
-const { useChatStore, ASSISTANT_CTX } = await import('../store');
+const { useChatStore, ASSISTANT_CTX, projectCapabilitiesKey } = await import('../store');
+const { DEFAULT_AGENT_CAPABILITIES } = await import('../types');
 const { buildExternalStoreConfig } = await import('../runtime');
 const { temporaryChatStarted } = await import('../utils/delete-temporary-chat');
 const { filtersToRestore, restoreAppliedFilters } = await import('../utils/restore-applied-filters');
@@ -255,6 +256,37 @@ describe('sending before the model list has loaded', () => {
     await sending;
 
     expect(streamMessageForSlot.mock.calls[0][2]).toMatchObject(sent);
+  });
+
+  it.each([
+    ['another chat is opened', { activeSlotId: null, addressProjectId: 'p2' }, undefined, false],
+    ['only the address changes', { addressProjectId: 'p2', projectScope: { projectId: 'p2' } }, undefined, false],
+    // Known by then: the chat's own project decides, whatever the address said.
+    ["the chat's own project is read", {}, 'p2', true],
+  ])('asks an unread chat with the switches of the project the address named when it was sent, when %s', async (_, left, own, webSearch) => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    const before = useChatStore.getState().scopedAgentCapabilities;
+    const slotId = useChatStore.getState().createSlot('conv-1');
+    const switches = (on: boolean) => ({ ...DEFAULT_AGENT_CAPABILITIES, internalSearch: true, webSearch: on });
+    useChatStore.setState((state) => ({
+      activeSlotId: slotId,
+      addressProjectId: 'p1',
+      settings: { ...state.settings, queryMode: 'agent' },
+      scopedAgentCapabilities: { [projectCapabilitiesKey('p1')]: switches(false), [projectCapabilitiesKey('p2')]: switches(true) },
+    }));
+    try {
+      const sending = send(slotId);
+      await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+      useChatStore.setState(left as never);
+      if (own) useChatStore.getState().updateSlot(slotId, { projectId: own, conversationProjectId: own });
+      loaded();
+      await sending;
+
+      expect(streamMessageForSlot.mock.calls[0][2].agentCapabilities).toMatchObject({ webSearch });
+    } finally {
+      useChatStore.setState({ addressProjectId: null, projectScope: null, scopedAgentCapabilities: before });
+    }
   });
 
   it.each([

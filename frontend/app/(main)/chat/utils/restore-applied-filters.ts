@@ -155,8 +155,8 @@ const namesOnly = (applied: AppliedFilters): boolean => {
 
 /**
  * The stored filters a reopened chat goes on with, from those of its questions, oldest first: the latest question's.
- * In a project chat an older one that only names sources does not say what the chat was on, so the latest question
- * before it that does decides, also when that one had every source off.
+ * In a project chat a question with none (a web search) and an older one that only names sources do not say what the
+ * chat was on, so the latest question before them that does decides, also when that one had every source off.
  * In any other chat, one asked while no pick could be opened, or in a project the chat has left (`lostPicks`), leaves it
  * on a source nobody can open. An older question's picks don't say: some may have been taken off since.
  */
@@ -165,10 +165,10 @@ export function filtersToRestore(
   inProject: boolean
 ): AppliedFilters | null | undefined {
   const latest = asked.at(-1);
-  const unclear = (applied: AppliedFilters) => applied.narrowed === undefined && namesOnly(applied);
-  if (!inProject && lostPicks(latest)) return { apps: [CLOSED_PICK], kb: [] };
-  if (!inProject || !latest || !unclear(latest)) return latest;
-  return [...asked].reverse().find((applied) => applied != null && !unclear(applied)) ?? latest;
+  if (!inProject) return lostPicks(latest) ? { apps: [CLOSED_PICK], kb: [] } : latest;
+  const says = (applied: AppliedFilters | null | undefined) =>
+    applied != null && (applied.narrowed !== undefined || !namesOnly(applied));
+  return [...asked].reverse().find(says) ?? latest;
 }
 
 /** A source deleted since a question was asked: shown and left out like any the person can't open, with no name. */

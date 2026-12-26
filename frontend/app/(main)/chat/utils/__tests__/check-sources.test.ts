@@ -210,6 +210,16 @@ describe('the scope a plain chat asks in', () => {
     expect(plain()).toBe(false);
   });
 
+  it('is a chat moved out of its project at once, though the address still names it', () => {
+    const slotId = useChatStore.getState().createSlot('conv-1');
+    useChatStore.setState({ activeProjectId: 'p1' });
+    useChatStore.getState().moveConversationToProject('conv-1', 'p1');
+    expect(isPlainChat(useChatStore.getState(), slotId)).toBe(false);
+    useChatStore.getState().moveConversationToProject('conv-1', null);
+    expect(isPlainChat(useChatStore.getState(), slotId)).toBe(true);
+    useChatStore.setState({ activeProjectId: null });
+  });
+
   it('a closed source holds up nothing that looks in no source: web search, and agent mode with internal search off', () => {
     useChatStore.setState({ collectionMetaCache: { lost: closed } });
     pick(['lost']);

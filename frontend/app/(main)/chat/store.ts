@@ -77,14 +77,6 @@ export function projectCapabilitiesKey(projectId: string): string {
   return `project:${projectId}`;
 }
 
-/** The capabilities a project chat sends: its own choice, else everything on. */
-export function projectAgentCapabilities(
-  scoped: Record<string, AgentCapabilities>,
-  projectId: string,
-): AgentCapabilities {
-  return scoped[projectCapabilitiesKey(projectId)] ?? { ...DEFAULT_AGENT_CAPABILITIES };
-}
-
 /**
  * The actions left on for an assistant question: the project's own pick in a project chat, else the assistant's.
  * `null` is all of them and `[]` none. A pick counts only for the project it was made in; until that project is
@@ -391,7 +383,59 @@ function startedInProject(slot: ChatSlot): string | null {
   return slot.projectId ?? null;
 }
 
-/** The slots of `conversationId`, known to be in `projectId` (null for none) during open `open`. */
+type SlotPlace = Pick<Partial<ChatSlot>, 'convId' | 'projectId' | 'conversationProjectId'>;
+
+/** The chat is known to be in no project, whatever the page still holds of one it was in. */
+export function inNoProject(slot: SlotPlace | null | undefined): boolean {
+  return Boolean(slot?.convId && !slot.projectId && slot.conversationProjectId === null);
+}
+
+/** The project a chat asks in: its own, else the one the page has loaded, unless the chat is known to be in none. */
+export function projectOfChat(
+  state: { projectScope: Pick<ProjectChatScope, 'projectId'> | null },
+  slot: SlotPlace | null | undefined,
+): string | null {
+  return slot?.projectId ?? (inNoProject(slot) ? null : state.projectScope?.projectId ?? null);
+}
+
+/**
+ * The project whose saved switches a chat uses: `projectOfChat`, else, before a chat has a slot or while where it is
+ * could not be read, the one the address names. For the switches only: an address can name any project.
+ */
+function projectOfSwitches(
+  state: { projectScope: Pick<ProjectChatScope, 'projectId'> | null; addressProjectId: string | null },
+  slot: SlotPlace | null | undefined,
+): string | null {
+  const unknown = !slot || Boolean(slot.convId && slot.conversationProjectId === undefined);
+  return projectOfChat(state, slot) ?? (unknown ? state.addressProjectId : null);
+}
+
+type SwitchesState = Parameters<typeof projectOfSwitches>[0];
+
+/** What a chat's switches are saved under: its agent, else its project; null for the general ones. */
+export function chatSwitchesKey(state: SwitchesState, slot: SlotPlace | null | undefined, agentId?: string | null): string | null {
+  if (agentId) return agentId;
+  const projectId = projectOfSwitches(state, slot);
+  return projectId ? projectCapabilitiesKey(projectId) : null;
+}
+
+/**
+ * A chat's Internal search, Web search and Actions switches. The message box shows these and every question,
+ * Regenerate and edit carries them, so what is shown is what is sent. Read from storage while the page has not yet: a
+ * question can be sent before the project's details have loaded.
+ */
+export function chatSwitches(
+  state: SwitchesState & {
+    scopedAgentCapabilities: Record<string, AgentCapabilities>;
+    settings: Pick<ChatSettings, 'agentCapabilities'>;
+  },
+  slot: SlotPlace | null | undefined,
+  agentId?: string | null,
+): AgentCapabilities {
+  const key = chatSwitchesKey(state, slot, agentId);
+  return key ? state.scopedAgentCapabilities[key] ?? lsGetAgentCapabilities(key) : state.settings.agentCapabilities;
+}
+
 let whereTicks = 0;
 /** Chats moved in this tab, and when (a `whereAsked` tick): an answer about where a chat is asked before a move is out of date. */
 const movedHere = new Map<string, number>();
@@ -407,6 +451,7 @@ export function movedSince(conversationId: string, asked: number): boolean {
   return (movedHere.get(conversationId) ?? 0) > asked;
 }
 
+/** The slots of `conversationId`, known to be in `projectId` (null for none) during open `open`. */
 function withChatProject(
   slots: Record<string, ChatSlot>,
   conversationId: string,
@@ -416,7 +461,7 @@ function withChatProject(
   let next = slots;
   for (const [id, slot] of Object.entries(slots)) {
     if (slot.convId !== conversationId) continue;
-    next = { ...next, [id]: { ...slot, conversationProjectId: projectId, conversationProjectOpen: open } };
+    next = { ...next, [id]: { ...slot, projectId, conversationProjectId: projectId, conversationProjectOpen: open } };
   }
   return next;
 }
@@ -589,6 +634,8 @@ interface ChatState {
   projectsLoadedAt: number | null;
   /** `projectId` currently open in the workspace (`/chat?projectId=…`), or null. */
   activeProjectId: string | null;
+  /** The project the address names, shown or not: `activeProjectId` stays null while a chat in it could not be read. */
+  addressProjectId: string | null;
   /** The last project rail shown: kept after it leaves, so coming back to that project lists its chats at once. */
   projectRail: ProjectRail | null;
   /**
@@ -1259,6 +1306,7 @@ const initialState = {
   projectsVersion: 0,
   projectsLoadedAt: null as number | null,
   activeProjectId: null as string | null,
+  addressProjectId: null as string | null,
   projectRail: null as ProjectRail | null,
   onlyMeChatIn: null as string | null,
   addressAsk: null as { convId: string; n: number } | null,

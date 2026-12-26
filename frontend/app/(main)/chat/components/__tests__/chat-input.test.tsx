@@ -206,7 +206,7 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/mobile-query-options-shee
 }));
 
 import { ChatInput } from '../chat-input';
-import { ASSISTANT_CTX, projectCapabilitiesKey, useChatStore } from '@/chat/store';
+import { ASSISTANT_CTX, chatSwitches, projectCapabilitiesKey, useChatStore } from '@/chat/store';
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
 import { useRunGatesStore } from '@/chat/run-gates';
 import { useCommandStore } from '@/lib/store/command-store';
@@ -305,9 +305,9 @@ function type(text: string) {
   fireEvent.change(composer(), { target: { value: text } });
 }
 
-/** The + menu opens on its trigger's press, as a pointer opens it. */
+/** The + menu opens on its trigger's press, as a pointer opens it. Its name says more while a search filter applies. */
 function openPlusMenu() {
-  const trigger = screen.getByRole('button', { name: 'Attach files and capabilities' });
+  const trigger = screen.getByRole('button', { name: /^Attach files and capabilities/ });
   fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
   fireEvent.click(trigger);
 }
@@ -2435,6 +2435,33 @@ describe('ChatInput — @ in agent and project chats', () => {
     expect(toasts()).toBe(before + 1);
   });
 
+  it('leaves the reason to the toast while a panel covers the line under the box', () => {
+    useChatStore.setState({
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
+    });
+    renderInput();
+    fireEvent.click(screen.getByText('apps').closest('button') as HTMLButtonElement);
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+    act(() => sayNothingOpen('picked'));
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+  });
+
+  it('puts two refused questions back in the order they were asked', async () => {
+    const refusals: Array<(ok: boolean) => void> = [];
+    const onSend = vi.fn(() => new Promise<boolean>((resolve) => refusals.push(resolve)));
+    renderInput({ onSend });
+    for (const question of ['first', 'second']) {
+      type(question);
+      fireEvent.click(sendButton());
+    }
+    type('typed since');
+    expect(refusals).toHaveLength(2);
+    await act(async () => refusals[0](false));
+    await act(async () => refusals[1](false));
+    expect(composer().value).toBe('first\nsecond\ntyped since');
+  });
+
   it('says it in a toast while a panel stands where the line would be', () => {
     useChatStore.setState({
       collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
@@ -2563,6 +2590,72 @@ describe('ChatInput — @ in agent and project chats', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
       expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(true);
       expect(internalSearch()).toBe(false);
+    });
+
+    it('turns on the project chat’s own switch while the project is still loading too', () => {
+      const key = projectCapabilitiesKey('p1');
+      useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+      useChatStore.setState({ activeSlotId: slotId, projectScope: null });
+      renderInput();
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(true);
+      expect(internalSearch()).toBe(false);
+    });
+
+    it('turns on the switch of the project the chat was moved to, and leaves the one it left', () => {
+      const [left, now] = [projectCapabilitiesKey('p1'), projectCapabilitiesKey('p2')];
+      for (const key of [left, now]) useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+      useChatStore.setState({ activeSlotId: slotId, projectScope: null });
+      useChatStore.getState().moveConversationToProject('conv-1', 'p2');
+      renderInput();
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[now]?.internalSearch).toBe(true);
+      expect(useChatStore.getState().scopedAgentCapabilities[left]?.internalSearch).toBe(false);
+      expect(internalSearch()).toBe(false);
+    });
+
+    it.each([
+      ['p1', 'p2'],
+      ['p2', 'p1'],
+    ])('shows Web search and Internal search as the next question of a chat moved from %s to %s sends it', (from, to) => {
+      webSearchSetup.configured = true;
+      const saved: Record<string, boolean> = { p1: true, p2: false };
+      for (const id of ['p1', 'p2']) {
+        useChatStore.getState().setScopedAgentCapabilities(projectCapabilitiesKey(id), { webSearch: saved[id], internalSearch: saved[id] });
+      }
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: from });
+      // The page still holds the project the chat left.
+      useChatStore.setState({ activeSlotId: slotId, projectScope: { ...projectScope({ apps: [], kb: [] }), projectId: from } });
+      useChatStore.getState().moveConversationToProject('conv-1', to);
+      renderInput();
+      openPlusMenu();
+
+      for (const name of ['Web search', 'Internal search']) {
+        expect(screen.getByRole('switch', { name }).getAttribute('data-state')).toBe(saved[to] ? 'checked' : 'unchecked');
+      }
+      const state = useChatStore.getState();
+      expect(chatSwitches(state, state.slots[slotId])).toMatchObject({ webSearch: saved[to], internalSearch: saved[to] });
+    });
+
+    it('turns on the general switch of a chat moved out of its project, while the page still holds the project', () => {
+      const key = projectCapabilitiesKey('p1');
+      useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+      useChatStore.setState({ activeSlotId: slotId, projectScope: null, activeProjectId: 'p1', addressProjectId: 'p1' });
+      useChatStore.getState().moveConversationToProject('conv-1', null);
+      renderInput();
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(false);
+      expect(internalSearch()).toBe(true);
     });
   });
 

@@ -653,6 +653,11 @@ function ChatContent() {
   useEffect(() => {
     useChatStore.getState().setActiveProjectId(projectId);
   }, [projectId]);
+  // Whose saved switches count while the chat's own project is not known (`chatSwitches`).
+  useEffect(() => {
+    useChatStore.setState({ addressProjectId });
+    return () => useChatStore.setState({ addressProjectId: null });
+  }, [addressProjectId]);
 
   // ── URL → Store sync ──────────────────────────────────────────────
   // When URL changes (sidebar click, browser back), create/reuse a slot.
@@ -970,7 +975,7 @@ function ChatContent() {
         // Restore filter state from the latest question, which brings back the selected
         // connectors/collections after a hard refresh. It decides even when it carried no scope (an API
         // caller that sent no filters): in an agent chat it ran on the agent's own sources, elsewhere on
-        // none narrowed, which the reset above already holds.
+        // none narrowed, which the reset above already holds. In a project chat one before it may (`filtersToRestore`).
         const forAgentChat = Boolean(historyAndShareAgentId);
         const asked = messages.filter(
           (msg) =>
@@ -1037,14 +1042,18 @@ function ChatContent() {
             isLoadingOlder: false,
           },
           ...(modelInfo ? { conversationModelInfo: modelInfo } : {}),
-          // A project conversation opened from anywhere stays project-scoped (UX3 PS-2).
-          ...('projectId' in detail.conversation && detail.conversation.projectId
-            ? { projectId: String(detail.conversation.projectId) }
-            : {}),
           // A move made here while this read was out is newer than what it says.
           ...(movedSince(convId, askedWhere)
             ? {}
-            : { conversationProjectId: projectIdOf(detail.conversation), conversationProjectOpen: askedInOpen }),
+            : {
+                // A project conversation opened from anywhere stays project-scoped (UX3 PS-2), one in none is in none.
+                projectId:
+                  'projectId' in detail.conversation && detail.conversation.projectId
+                    ? String(detail.conversation.projectId)
+                    : null,
+                conversationProjectId: projectIdOf(detail.conversation),
+                conversationProjectOpen: askedInOpen,
+              }),
           pendingAskUserQuestion: unansweredAskUserQuestion,
         });
         // Not asked here whether runs are followed: the flags may not have answered yet, and this load runs only once.
