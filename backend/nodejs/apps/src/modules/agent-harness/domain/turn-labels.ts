@@ -31,6 +31,12 @@ export const MAX_LABEL_MEMORIES = 500;
 /** Foreign runs one admission checks at most, newest first; older ones stay stubs. */
 export const MAX_VISIBLE_RUNS = 100;
 
+/**
+ * The most turns of others admission judges by their stored answers: one from before the newest `MAX_VISIBLE_RUNS` says
+ * what those were made with too. A chat with this many passes none.
+ */
+export const MAX_JUDGED_RUNS = 500;
+
 /** Child runs below this depth are not read: their part of a label is unknown. */
 export const MAX_LABEL_CHILD_DEPTH = 3;
 
@@ -134,8 +140,6 @@ export const labelPasses = (
 export interface LabelledTurn {
   id: string;
   label: TurnLabel | null;
-  /** When its run was admitted, which is when it was given the chat's earlier answers; absent where it is not a run. */
-  admittedAt?: number;
 }
 
 const ANSWER_EVENT = 'x.pipeshub.answer.finalized';

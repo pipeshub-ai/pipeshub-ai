@@ -1,5 +1,3 @@
-import type { LabelledTurn } from '../domain/turn-labels';
-
 /**
  * Whether an org lets collaborators send turns into conversations shared with
  * them (SS2). Since CTL-5 it comes with the agent harness (the Labs switch is
@@ -11,12 +9,12 @@ export interface CollaboratorTurnsSetting {
 
 /**
  * Of these runs of a chat, those whose stored answer's own steps and list allow it to a reader who did not ask: only
- * they may reach another person's model, where their label allows it too. A run whose answer is not found is not among
- * them. `admittedAt` says which answers a run was given: one removed since then may still be in its own. Throws when the
- * chat can't be read.
+ * they may reach another person's model, where their label allows it too. A run whose answer is not found, or was
+ * removed, is not among them, nor is any after it. Throws when the chat can't be read.
  */
 export type CountedAnswers = (scope: {
   orgId: string;
   sessionId: string;
-  runs: ReadonlyArray<Pick<LabelledTurn, 'id' | 'admittedAt'>>;
+  /** Ended runs with a label, newest first: each stored its answer in the same write. */
+  runIds: readonly string[];
 }) => Promise<ReadonlySet<string>>;

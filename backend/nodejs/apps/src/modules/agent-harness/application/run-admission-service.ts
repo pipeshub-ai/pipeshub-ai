@@ -71,7 +71,11 @@ import {
   SourceStatus,
 } from '../ports/record-access';
 import { sourceKey } from '../projection/citation-source';
-import type { LabelledTurn } from '../domain/turn-labels';
+import {
+  MAX_JUDGED_RUNS,
+  MAX_VISIBLE_RUNS,
+  type LabelledTurn,
+} from '../domain/turn-labels';
 import type { SharedCitationService } from './shared-citations';
 import type { MemoryService } from './memory-service';
 import type { CapabilitySource } from '../ports/capability-probe';
@@ -344,6 +348,8 @@ export interface RunAdmissionServiceOptions {
   turnLabels?: Pick<SharedCitationService, 'passingAnswers'>;
   /** What the stored answers of those turns say beside their labels. Absent: only the labels decide (no chat module). */
   countedAnswers?: CountedAnswers;
+  /** How many turns of others a run may be given, and how many are judged for that; absent: the constants. */
+  othersTurns?: { visible: number; judged: number };
   /** The run's root span (P9, `HARNESS_OTEL`); absent: none is recorded. */
   tracer?: HarnessTracer;
   /**
@@ -437,6 +443,7 @@ export class RunAdmissionService {
   private readonly collaboratorTurns?: CollaboratorTurnsSetting;
   private readonly turnLabels?: Pick<SharedCitationService, 'passingAnswers'>;
   private readonly countedAnswers?: CountedAnswers;
+  private readonly othersTurns: { visible: number; judged: number };
   private readonly repin?: (context: PolicyContext) => Promise<void>;
   private readonly quotaCaps?: AdmissionQuotaCapsSource;
   private readonly codingEngine?: RunAdmissionServiceOptions['codingEngine'];
@@ -523,6 +530,10 @@ export class RunAdmissionService {
     this.turnLabels = options.turnLabels;
     if (options.countedAnswers !== undefined)
       this.countedAnswers = options.countedAnswers;
+    this.othersTurns = options.othersTurns ?? {
+      visible: MAX_VISIBLE_RUNS,
+      judged: MAX_JUDGED_RUNS,
+    };
     this.repin = options.repin;
     this.codingEngine = options.codingEngine;
     this.repositories = options.repositories;
@@ -1135,14 +1146,21 @@ export class RunAdmissionService {
         request.orgId,
         request.sessionId,
         request.actorId,
+        this.countedAnswers === undefined
+          ? this.othersTurns.visible
+          : this.othersTurns.judged,
       );
       if (candidates.length > 0 && this.countedAnswers !== undefined) {
+        // What came before the oldest of so many is not known.
+        if (candidates.length >= this.othersTurns.judged) return [];
         const counted = await this.countedAnswers({
           orgId: request.orgId,
           sessionId: request.sessionId,
-          runs: candidates,
+          runIds: candidates.map((turn) => turn.id),
         });
-        candidates = candidates.filter((turn) => counted.has(turn.id));
+        candidates = candidates
+          .slice(0, this.othersTurns.visible)
+          .filter((turn) => counted.has(turn.id));
       }
     } catch (error) {
       this.logger.warn(

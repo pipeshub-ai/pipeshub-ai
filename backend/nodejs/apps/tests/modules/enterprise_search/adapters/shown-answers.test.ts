@@ -4,7 +4,6 @@ import sinon from 'sinon';
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
 import { answersShownTo, countedAnswers } from '../../../../src/modules/enterprise_search/adapters/shown-answers';
-import { CLOCK_MARGIN_MS } from '../../../../src/modules/enterprise_search/services/conversation/privacy/closure';
 import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils';
@@ -211,8 +210,8 @@ describe("the runs whose answer another person's model may be given", () => {
   const text = { type: 'text', content: 'ok' };
   let rows: Row[];
   let asked: unknown[];
-  const counted = async (...runs: Array<string | { id: string; admittedAt?: number }>) =>
-    [...(await countedAnswers({ orgId: ORG, sessionId: CHAT, runs: runs.map((run) => (typeof run === 'string' ? { id: run } : run)) }))];
+  /** Of these runs, oldest first. */
+  const counted = async (...runIds: string[]) => [...(await countedAnswers({ orgId: ORG, sessionId: CHAT, runIds: [...runIds].reverse() }))];
 
   beforeEach(() => {
     asked = [];
@@ -249,18 +248,25 @@ describe("the runs whose answer another person's model may be given", () => {
     expect(await counted('run-1', 'run-2')).to.deep.equal([]);
   });
 
-  it("leaves out one whose run was not admitted clearly after an earlier answer's removal, whenever it was written", async () => {
+  it('leaves out every one after a removed answer, or one that is not there, whenever it was asked', async () => {
     const whole = { parts: [step('knowledgegraph__search'), text], sourcesRead: read('rec-open') };
-    const removedAt = 1_000_000;
-    rows = [
-      row(2, 'bot_response', { runId: 'run-1', removedAt: new Date(removedAt), parts: [] }),
-      row(4, 'bot_response', { runId: 'run-2', ...whole, createdAt: new Date(removedAt + 2 * CLOCK_MARGIN_MS) }),
-    ];
-    const at = (admittedAt?: number) => counted({ id: 'run-1', admittedAt: 1 }, { id: 'run-2', admittedAt });
-    expect(await at(removedAt - 1)).to.deep.equal([]);
-    expect(await at(removedAt + CLOCK_MARGIN_MS), 'the clocks may differ').to.deep.equal([]);
-    expect(await at(undefined), 'not known when').to.deep.equal([]);
-    expect(await at(NaN), 'no time').to.deep.equal([]);
-    expect(await at(removedAt + CLOCK_MARGIN_MS + 1)).to.deep.equal(['run-2']);
+    const first = row(2, 'bot_response', { runId: 'run-1', ...whole });
+    const third = row(6, 'bot_response', { runId: 'run-3', ...whole });
+    rows = [first, row(4, 'bot_response', { runId: 'run-2', removedAt: new Date(5), parts: [] }), third];
+    expect(await counted('run-1', 'run-2', 'run-3')).to.deep.equal(['run-1']);
+    rows = [first, third];
+    expect(await counted('run-1', 'run-2', 'run-3')).to.deep.equal(['run-1']);
+  });
+
+  it('asks of the oldest first, some at a time, and stops at the first that is left out', async () => {
+    const ids = Array.from({ length: 250 }, (_, i) => `run-${i}`);
+    const whole = { parts: [text], sourcesRead: read('rec-open') };
+    rows = ids.map((runId, i) => row(i, 'bot_response', { runId, ...whole }));
+    expect(await counted(...ids)).to.deep.equal(ids);
+    expect(asked.map((args) => (args as string[][])[2]!.length)).to.deep.equal([100, 100, 50]);
+    asked = [];
+    rows = rows.filter((r) => r['runId'] !== 'run-3');
+    expect(await counted(...ids)).to.deep.equal(['run-0', 'run-1', 'run-2']);
+    expect(asked).to.have.length(1);
   });
 });

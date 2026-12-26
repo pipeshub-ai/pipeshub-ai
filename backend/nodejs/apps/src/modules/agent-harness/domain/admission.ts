@@ -381,15 +381,16 @@ export interface RunAdmissionStore {
   releaseClaimHold?(run: HarnessRun): Promise<boolean>;
   /**
    * The session's finished root runs someone other than `actorId` started
-   * that carry a complete label (P2.5a), newest first, at most
-   * `MAX_VISIBLE_RUNS`: what admission checks before the actor's run may see
-   * them. Empty for a session the store does not hold. A store without it
+   * that carry a complete label (P2.5a), newest first, at most `limit`
+   * (`MAX_VISIBLE_RUNS` when absent): what admission checks before the actor's
+   * run may see them. Empty for a session the store does not hold. A store without it
    * lists none: every foreign turn stays a stub.
    */
   labelledTurns?(
     orgId: string,
     sessionId: string,
     actorId: string,
+    limit?: number,
   ): Promise<LabelledTurn[]>;
   /**
    * WP-64: the root run of the session a turn answers, or null. With `runId` (the inbox names it): that run, if it is a

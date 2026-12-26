@@ -1208,11 +1208,12 @@ export class PgRunAdmissionStore
     orgId: string,
     sessionId: string,
     actorId: string,
+    limit = MAX_VISIBLE_RUNS,
   ): Promise<LabelledTurn[]> {
     return inOrgRead(orgId, async (k) => {
       const runs = await runDocs(
         k,
-        `/* pipeshub:harness.runs_labelled_turns */ SELECT doc FROM harness.runs
+        `/* pipeshub:harness.runs_labelled_turns */ SELECT jsonb_build_object('runId', doc->'runId', 'label', doc->'label') AS doc FROM harness.runs
           WHERE org_id = $1 AND session_id = $2 AND parent_run_id IS NULL AND actor_id <> $3
             AND doc->'label'->'complete' = 'true'::jsonb
             AND NOT COALESCE(doc->'requires'->'features' @> $5::jsonb, false)
@@ -1222,14 +1223,13 @@ export class PgRunAdmissionStore
           orgId,
           sessionId,
           actorId,
-          MAX_VISIBLE_RUNS,
+          limit,
           JSON.stringify([PINNED_HISTORY_FEATURE]),
         ],
       );
       return runs.map((run) => ({
         id: run['runId'] as string,
         label: parseTurnLabel(run['label']),
-        admittedAt: run['createdAt'] as number,
       }));
     });
   }

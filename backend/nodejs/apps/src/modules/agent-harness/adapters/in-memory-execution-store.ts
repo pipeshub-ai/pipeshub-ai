@@ -1801,6 +1801,7 @@ export class InMemoryExecutionStore
     orgId: string,
     sessionId: string,
     actorId: string,
+    limit = MAX_VISIBLE_RUNS,
   ): Promise<LabelledTurn[]> {
     return this.rootRuns(orgId, sessionId)
       .filter(
@@ -1811,11 +1812,10 @@ export class InMemoryExecutionStore
           this.labels.get(scope(orgId, run.runId))?.complete === true,
       )
       .reverse()
-      .slice(0, MAX_VISIBLE_RUNS)
+      .slice(0, limit)
       .map((run) => ({
         id: run.runId,
         label: copy(this.labels.get(scope(orgId, run.runId)) ?? null),
-        admittedAt: run.createdAt,
       }));
   }
 
