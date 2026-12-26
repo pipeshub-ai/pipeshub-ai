@@ -1,5 +1,5 @@
 """Per-version provenance (P3.5): `record_derivation(provenance=…)`, `LineageTracker.sources_of`,
-`RecordedProvenance`, and the registry's lifecycle and discard used by the publisher."""
+and the registry's lifecycle and discard used by the publisher."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from app.services.artifact_registry.models import (
     ArtifactVersionPin,
 )
 from app.services.artifact_registry.registry import ArtifactRegistryService
-from app.services.artifact_registry.viewer_access import RecordedProvenance
 from harness_core.artifacts.types import MAX_PROVENANCE_SOURCES
 
 from .fakes import FakeBlobStore, FakeGraphProvider
@@ -48,11 +47,13 @@ async def test_pv1_provenance_is_stored_per_version_and_code_lineage_is_unchange
     service, graph = _service()
     output = await _artifact(service)
     code = await _artifact_named(service, "code_1.py")
+    taken_in = await _artifact_named(service, "part.py")
+    await service.record_derivation(output_artifact_id=taken_in, output_version=1, provenance=_provenance([]))
     await service.record_derivation(
         output_artifact_id=output, output_version=1,
         provenance=_provenance(
             ["rec-2", "rec-1"], workspace_id="ws:conv-1", workspace_revision=7, command="python make.py",
-            input_paths=["data.csv"], input_artifacts=[ArtifactVersionPin(artifact_id="art-a", version=3)],
+            input_paths=["data.csv"], input_artifacts=[ArtifactVersionPin(artifact_id=taken_in, version=1)],
         ),
     )
     await service.record_derivation(output_artifact_id=output, output_version=1, code_artifact_id=code, code_version=1)
@@ -61,7 +62,7 @@ async def test_pv1_provenance_is_stored_per_version_and_code_lineage_is_unchange
     assert stored == [{
         "version": 1, "runId": "run-1", "taskId": "task-1", "workspaceId": "ws:conv-1", "workspaceRevision": 7,
         "command": "python make.py", "inputPaths": ["data.csv"],
-        "inputArtifacts": [{"artifactId": "art-a", "version": 3}],
+        "inputArtifacts": [{"artifactId": taken_in, "version": 1}],
         "sourceRecordIds": ["rec-1", "rec-2"], "recordedAt": stored[0]["recordedAt"],
     }]
     lineage = await service.lineage.get_lineage_for_output(output)
@@ -119,7 +120,7 @@ async def test_pv7_a_malformed_field_reads_as_unknown(caplog: pytest.LogCaptureF
     aid = await _artifact(service)
     graph.nodes["artifacts"][aid]["provenance"] = "{not json"
     caplog.set_level(logging.WARNING, logger="app.services.artifact_registry.lineage")
-    assert (await RecordedProvenance(graph).sources_of(ORG, [aid])) == {aid: None}
+    assert (await service.lineage.sources_of(ORG, [aid])) == {aid: None}
     assert any("artifacts.provenance_unreadable" in r.getMessage() for r in caplog.records)
 
 

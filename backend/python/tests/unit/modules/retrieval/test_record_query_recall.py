@@ -101,6 +101,13 @@ def test_the_terms_are_names_values_and_mention_text_never_ids_or_filters() -> N
     }
 
 
+def test_a_content_state_is_a_filter_never_a_search_word() -> None:
+    query = RecordQuery.model_validate({"where": [
+        {"field": "content_state", "in": ["archived"]}, {"mentions": {"name": "roadmap"}},
+    ]})
+    assert recall.recall_terms(query, {}) == ["roadmap"]
+
+
 def test_a_query_search_has_nothing_to_look_for_is_skipped() -> None:
     query = RecordQuery.model_validate({"where": [{"field": "source", "in": ["JIRA"]}]})
     assert recall.recall_terms(query, {}) == []

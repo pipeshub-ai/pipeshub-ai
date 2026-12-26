@@ -21,6 +21,7 @@ import {
   resolveForks,
   expirePendingApprovals,
   FORK_COPY_BATCH_SIZE,
+  othersWroteFrom,
   replaceTurnWithBranch,
   redactMarkedCitationRows,
   sourcesForCopier,
@@ -1562,16 +1563,41 @@ describe('replaceTurnWithBranch', () => {
     }
   })
 
+  it('keeps a turn another participant wrote in the meantime, also when only its sender is named', async () => {
+    for (const [what, theirs] of [
+      ['a question', { messageType: 'user_query', senderId: OTHER }],
+      ['a note', { messageType: 'note', senderId: OTHER }],
+      ['an answer', { messageType: 'bot_response', senderId: OTHER }],
+      // A chat that was given away and back: the owner is named as author of what someone else sent.
+      ['a question with the owner as author', { messageType: 'user_query', senderId: OTHER, authorUserId: OWNER }],
+      ['a note with the owner as author', { messageType: 'note', senderId: OTHER, authorUserId: OWNER }],
+    ] as const) {
+      const repo = fakeRepo([
+        { _id: 'q0', messageType: 'user_query', content: 'Mine', senderId: OWNER },
+        { _id: 't0', content: 'Theirs', ...theirs },
+      ])
+      const out = await replaceTurnWithBranch(target, branch, 2, undefined, repo as never).then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(out, what).to.be.instanceOf(ConflictError)
+      expect(repo.deleteMessages.called, what).to.equal(false)
+      expect(await othersWroteFrom(target, 0, repo as never), what).to.equal(true)
+    }
+  })
+
   it("replaces rows that are all the owner's, rows from before authors were stored included", async () => {
     const repo = fakeRepo([
       { _id: 'q0', messageType: 'user_query', content: 'Mine', authorUserId: OWNER },
       { _id: 'a0', messageType: 'bot_response', content: 'For me', requestedBy: OWNER },
       { _id: 'q-legacy', messageType: 'user_query', content: 'Old' },
       { _id: 'a-legacy', messageType: 'bot_response', content: 'Old answer' },
+      { _id: 'q-sent', messageType: 'user_query', content: 'Sent', senderId: OWNER },
+      { _id: 'a-sent', messageType: 'bot_response', content: 'For the sender', senderId: OWNER },
     ])
     await replaceTurnWithBranch(target, branch, 2, undefined, repo as never)
     expect(repo.deleteMessages.calledOnce).to.equal(true)
-    expect(repo.deleteMessages.firstCall.args[0]).to.deep.equal(['q0', 'a0', 'q-legacy', 'a-legacy'])
+    expect(repo.deleteMessages.firstCall.args[0]).to.deep.equal(['q0', 'a0', 'q-legacy', 'a-legacy', 'q-sent', 'a-sent'])
   })
 })
 
@@ -1672,6 +1698,65 @@ describe('who a copied row is by', () => {
   afterEach(() => {
     resetVisibility()
     sinon.restore()
+  })
+
+  describe("a fork of another person's answer that replied before its last reply", () => {
+    afterEach(() => resetVisibility())
+
+    /** Dana's answer with two replies, forked by Bob, who opens rec-1: the answer as the fork stores it. */
+    const forked = async (sourcesRead: object | undefined, by: 'bob' | 'dana' = 'bob') => {
+      sinon.restore()
+      configureVisibility({
+        labelRule: async () => true,
+        readable: async (_who, ids) => ({ readable: new Set(ids.filter((id) => id === 'rec-1')), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+      })
+      const store = new InMemoryChatStore()
+      store.install()
+      const orgId = oid()
+      const people = { dana: oid(), bob: oid() }
+      const source = store.addSession({ orgId, userId: people.dana, initiator: people.dana, title: 'Room', sessionType: 'chat', isShared: true, sharedWith: [{ userId: people.bob, accessLevel: 'write' }] })
+      store.addMessage(source, { messageType: 'user_query', content: 'A story, please', authorUserId: people.dana })
+      const parts = [
+        { type: 'text', content: 'THE STORY' },
+        { type: 'user_input', content: 'Quoted excerpt:\n"""\nQUOTED WORDS\n"""\n\nNow say quince', messageSeq: 1 },
+        { type: 'text', content: 'quince', isFinal: true },
+      ]
+      const ver = String(oid())
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      const at = store.addMessage(source, {
+        messageType: 'bot_response',
+        requestedBy: people.dana,
+        content: 'quince',
+        parts,
+        labelVer: ver,
+        provenance: { v: 5, ver, contentHash: labelContentHash('quince', parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+        ...(sourcesRead !== undefined && { sourcesRead }),
+      } as never)
+      const result = await copySessionUpToMessage(source, String(at._id), String(people[by]), String(orgId), { sessionType: 'chat' })
+      const answer = store.messagesOf(result.conversation._id)[1] as unknown as { content: string; parts: Array<Record<string, unknown>> }
+      return { answer, dana: String(people.dana) }
+    }
+
+    it('keeps them, and names who added the message, when everything the run read is open to the forker', async () => {
+      const { answer, dana } = await forked({ recordIds: ['rec-1'], complete: true, callsCounted: true })
+      expect(answer.content).to.equal('quince')
+      expect(answer.parts.map((part) => part.content)).to.deep.equal(['THE STORY', 'Now say quince', 'quince'])
+      expect(String(answer.parts[1]?.askedBy)).to.equal(dana)
+    })
+
+    it('keeps the last reply alone when a source is closed to the forker, or the list does not count every call', async () => {
+      for (const list of [{ recordIds: ['rec-1', 'rec-2'], complete: true, callsCounted: true }, { recordIds: ['rec-1'], complete: true }, undefined]) {
+        const { answer } = await forked(list)
+        expect(answer.content).to.equal('quince')
+        expect(JSON.stringify(answer), JSON.stringify(list)).to.not.match(/STORY|QUOTED/)
+      }
+    })
+
+    it("the asker's own fork keeps the answer as she had it", async () => {
+      const { answer } = await forked(undefined, 'dana')
+      expect(answer.parts.map((part) => String(part.content).replace(/[^]*"""\n\n/, ''))).to.deep.equal(['THE STORY', 'Now say quince', 'quince'])
+      expect(answer.parts[1]).to.not.have.property('askedBy')
+    })
   })
 
   it("the forker's own questions and card answers name them; another person's rows name nobody", async () => {

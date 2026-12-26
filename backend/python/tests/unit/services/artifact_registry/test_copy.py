@@ -35,6 +35,7 @@ class World:
         self.graph = FakeGraphProvider()
         self.graph.add_user("alice", key="ukey-alice")
         self.graph.add_user("bob", key="ukey-bob")
+        self.graph.add_record("rec-2", org_id=ORG, readers=("bob",))
         self.blob = FakeBlobStore()
         self.registry = ArtifactRegistryService(self.graph, self.blob)
         self.copier = ArtifactCopier(self.registry, self.graph)

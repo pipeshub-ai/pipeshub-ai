@@ -1720,6 +1720,7 @@ export function describeClaimCases(
         'governed_memory',
         'inherited_grants',
         'inherited_labels',
+        'inherited_unnamed_reads',
         'keyword_search_budget',
         'knowledge_selection',
         'mcp_carried_pins',

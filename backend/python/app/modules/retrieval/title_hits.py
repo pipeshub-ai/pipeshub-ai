@@ -236,13 +236,13 @@ async def _admitted(
     publications: PublicationReads | None,
 ) -> set[str]:
     """The ids the read gate lets this search show: what may serve an answer, for the reader and, when delegated,
-    its caller."""
+    its caller. An id nobody could decide on is left out."""
     from harness_core.knowledge.publications import permits
 
     if not record_ids:
         return set()
-    decisions = await _gate(graph_provider, org_id, scope, publications).decide_many(record_ids)
-    return {rid for rid, decision in decisions.items() if permits(decision, "answer")}
+    grants = await _gate(graph_provider, org_id, scope, publications).decide_grants(record_ids)
+    return {rid for rid, grant in grants.items() if permits(grant.decision, "answer")}
 
 
 async def find_title_matches(

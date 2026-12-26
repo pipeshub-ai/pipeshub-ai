@@ -226,7 +226,8 @@ describe('durable follow-ups that reuse an earlier search without citing it, in 
 
     const forC = answersOf(await readAs(READER_C))
     expect(forC[0].content).to.equal('Room 4 [1].')
-    expect(forC.slice(1).map((a) => a.answerHidden)).to.deep.equal([HIDDEN, HIDDEN, HIDDEN])
+    const unnamed = { redacted: true, reason: 'sources_not_known' }
+    expect(forC.slice(1).map((a) => a.answerHidden)).to.deep.equal([unnamed, unnamed, unnamed])
     for (const word of [CLOSED_WORD, REUSED_WORD, AGAIN_WORD]) expect(JSON.stringify(forC)).to.not.contain(word)
     expect(answersOf(await readAs(OWNER)).map((a) => a.answerHidden)).to.deep.equal([undefined, undefined, undefined, undefined])
   })

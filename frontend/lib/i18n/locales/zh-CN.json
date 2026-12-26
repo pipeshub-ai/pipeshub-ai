@@ -146,6 +146,7 @@
       "quarantined": "此次运行多次失败，已被停止。请重新发送消息再试一次。",
       "capabilityLost": "此智能体所需的工具或连接已不可用。请重试；如果问题持续出现，请联系你的管理员。",
       "modelNoLongerConfigured": "此对话使用的 AI 模型已不再配置。请重新发送消息以使用当前模型继续，或请管理员检查 AI 模型设置。",
+      "historyChanged": "此对话中较早的一条回答已不再对您可用，因此任务已停止。请重新发送消息，在不使用该回答的情况下运行。",
       "engineUnavailable": "此代理的编码引擎目前无法在此部署上运行。未执行任何操作。请联系你的管理员。",
       "mcpUnavailable": "目前无法连接 MCP 服务器。请一分钟后重试；如果问题持续出现，请联系你的管理员。",
       "mcpToolWithdrawn_one": "{{servers}} 不再提供此任务正在使用的一个工具，因此任务已停止。重新发送消息即可在没有该工具的情况下继续，或请管理员检查该应用的工具。",
@@ -1666,7 +1667,22 @@
         "noProjects": "您还没有任何项目",
         "removeOption": "无项目",
         "moving": "移动中…",
-        "moveFailed": "移动对话失败"
+        "moveFailed": "移动对话失败",
+        "checkingReaders": "正在检查谁可以阅读此对话…",
+        "readersUnknown": "无法检查谁可以阅读此对话。如果其当前项目中的人可以阅读，那么所有能打开 {{project}} 的人也将可以阅读。",
+        "staysPrivate": "此对话仍为私密。{{project}} 中的人只有在您与他们共享后才能阅读。",
+        "opensToProject": "所有能打开 {{project}} 的人都将可以阅读此对话。",
+        "opensToOrganization": "您组织中的任何人都可以打开 {{project}}，因此所有人都将可以阅读此对话。"
+      },
+      "chatAccess": {
+        "label": "{{project}} 中的人",
+        "labelUnnamed": "此项目中的人",
+        "private": "无访问权限",
+        "project": "可查看",
+        "privateHint": "只有在您与他们共享后，他们才能阅读此对话。",
+        "projectHint": "所有能打开该项目的人都可以阅读此对话。",
+        "loadFailed": "无法检查项目中的人是否可以阅读此对话。请关闭此面板后重新打开。",
+        "saveFailed": "无法更改谁可以阅读此对话"
       },
       "deleteDialog": {
         "title": "删除此项目？",
@@ -1907,6 +1923,7 @@
       "failed": "无法添加到正在进行的任务。请在任务完成后重新发送。",
       "send": "添加到正在进行的任务",
       "you": "你添加的",
+      "asker": "由提问者添加",
       "notTaken": "任务在使用此消息前已结束。"
     },
     "continuePrivately": {
@@ -6351,7 +6368,8 @@
         "turnedOff": "已关闭邮件",
         "turnedOn": "已开启邮件",
         "deleted": "已删除 SMTP 设置",
-        "actionFailed": "无法更新 SMTP 设置，请重试。"
+        "actionFailed": "无法更新 SMTP 设置，请重试。",
+        "needsOtherSignIn": "请先添加另一种登录方式"
       },
       "fields": {
         "host": "SMTP 主机 *",
@@ -11993,6 +12011,8 @@
     "unsupportedMediaType": "不支持此类型的文件或内容。",
     "notImplemented": "服务器暂不支持此操作。",
     "uploadFailed": "上传未成功。请重试；如果仍然失败，请联系你的管理员。",
+    "appSessionRenewed": "您的会话已更新，因此本次内容未发送。请重试。",
+    "appSessionSignInAgain": "当前会话无法完成此操作。请退出登录，重新登录后再试。",
     "stream": {
       "sessionExpired": "你的会话已过期。请重新登录以继续。",
       "forbidden": "你无权访问此内容。如有需要，请联系工作区管理员。",
