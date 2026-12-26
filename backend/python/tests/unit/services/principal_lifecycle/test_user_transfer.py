@@ -129,8 +129,9 @@ async def test_an_heir_removed_or_switched_off_gets_nothing(state: dict, only_sh
     assert (g.docs, g.edges, g.calls) == (docs, edges, [])
 
 
-@pytest.mark.parametrize("state", [{"isActive": False}, {"isDisabled": True}])
-async def test_an_heir_who_cannot_act_gets_only_the_project_files_or_everything(state: dict) -> None:
+@pytest.mark.parametrize(("state", "files_moved"), [({"isActive": False}, 0), ({"isDisabled": True}, 1)])
+async def test_an_heir_who_cannot_act_gets_only_the_project_files_or_everything(state: dict, files_moved: int) -> None:
+    """A removed heir has no projects any more, so no files of them either."""
     g = _with_teams()
     g.docs["users"]["hk"].update(state)
     g.put("apps", "kb-project", orgId=ORG, type="KB", createdBy="u1", name="project:p1", isHidden=True)
@@ -141,14 +142,16 @@ async def test_an_heir_who_cannot_act_gets_only_the_project_files_or_everything(
         recorded.extend(i["id"] for i in items)
 
     files = await _transfer(g, record=record, also_to_inactive="project files")
-    assert (files.kbs, files.agents, files.templates, files.teams, recorded) == (1, 0, 0, 0, ["kb-project"])
-    assert g.docs["apps"]["kb-project"]["createdBy"] == "admin1"
-    assert g.edge("permission", "users", "hk", "apps", "kb-project")["role"] == "OWNER"
-    assert g.edge("permission", "users", "uk", "apps", "kb-project") is None
+    assert (files.kbs, files.agents, files.templates, files.teams) == (files_moved, 0, 0, 0)
+    assert recorded == ["kb-project"] * files_moved
+    owner, former = ("hk", "uk") if files_moved else ("uk", "hk")
+    assert g.docs["apps"]["kb-project"]["createdBy"] == ("admin1" if files_moved else "u1")
+    assert g.edge("permission", "users", owner, "apps", "kb-project")["role"] == "OWNER"
+    assert g.edge("permission", "users", former, "apps", "kb-project") is None
     assert g.docs["apps"]["kb-1"]["createdBy"] == "u1"
 
     rest = await _transfer(g, record=record, also_to_inactive="everything")
-    assert (rest.kbs, rest.agents, rest.templates, rest.teams) == (2, 3, 1, 4)
+    assert (rest.kbs, rest.agents, rest.templates, rest.teams) == (3 - files_moved, 3, 1, 4)
 
 
 async def test_every_skill_of_theirs_moves_to_the_heir_shared_ones_with_their_shares() -> None:

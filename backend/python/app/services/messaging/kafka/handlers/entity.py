@@ -1165,8 +1165,8 @@ class EntityEventService(BaseEventService):
             try:
                 moved = await transfer()
             except HeirNotActiveError:
-                # Another delivery would find the same. The person's projects are the heir's already, and their files
-                # belong with them. What else the person owned stays theirs: a restore finds it, and the purge, which
+                # Another delivery would find the same. An heir who is only switched off has the person's projects, and
+                # their files belong with them; a removed one has passed them on, so the files wait. What else the person owned stays theirs: a restore finds it, and the purge, which
                 # chooses an heir again, moves it. A service account's name can be used again before that, on the same
                 # graph user, so nothing may stay with it.
                 moved = await transfer(also_to_inactive="everything" if is_service else "project files")

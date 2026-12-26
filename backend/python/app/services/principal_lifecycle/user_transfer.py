@@ -212,7 +212,8 @@ async def transfer_user_ownership(
 
     An heir who can't use the account raises ``HeirNotActiveError`` before anything is recorded or moved: what they got
     would be out of everyone's reach, and go with their own purge. ``also_to_inactive`` names what such an heir gets all
-    the same; an heir who can act gets everything.
+    the same; an heir who can act gets everything. The project files stay from an heir who was removed: their own removal
+    has passed the projects on to someone else by then.
     """
     heir = await graph.get_user_by_user_id(heir_user_id, raise_on_error=True, org_id=org_id)
     heir_key = _key(heir or {})
@@ -234,7 +235,8 @@ async def transfer_user_ownership(
         CollectionNames.AGENT_TEMPLATES.value, {"createdBy": user_key}, raise_on_error=True,
     ) if user_key else []
     if files_only:
-        kbs, agents, templates = [kb for kb in kbs if kb.get("isHidden") is True], [], []
+        has_projects = heir.get("isActive") is not False
+        kbs, agents, templates = [kb for kb in kbs if has_projects and kb.get("isHidden") is True], [], []
     if only_shared:
         kbs, agents, templates = [
             [d for d in docs if _key(d) in keep]
