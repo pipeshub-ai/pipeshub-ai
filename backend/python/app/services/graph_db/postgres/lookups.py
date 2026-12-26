@@ -164,13 +164,10 @@ STATS_CONNECTOR = """/* pipeshub:graph.get_connector_stats */ WITH RECURSIVE g(i
       AND coalesce((n.doc->>'isDeleted')::boolean, false) = false AND NOT coalesce(n.doc->>'mimeType', '') = ANY($3::text[])
     GROUP BY 1, 2, 3, 4, 5"""
 
-# The stored reasons of the records the kept counts hold under a reasoned status: graph.stats_records keeps no reason. By connectorId, as the progress counts
-# (count_connector_records_by_status) read them.
-STATS_REASONS = """/* pipeshub:graph.get_connector_stats_reasons */ SELECT n.doc->>'indexingStatus' AS "indexingStatus", n.doc->>'reason' AS reason, count(*) AS cnt
-    FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'connectorId' = $2 AND n.doc->>'indexingStatus' = ANY($3::text[])
-      AND coalesce((n.doc->>'isInternal')::boolean, false) = false AND coalesce((n.doc->>'isPlaceholder')::boolean, false) = false
-      AND coalesce((n.doc->>'isDeleted')::boolean, false) = false AND NOT coalesce(n.doc->>'mimeType', '') = ANY($4::text[])
-    GROUP BY 1, 2"""
+# The stored reasons of the records the kept counts hold under a reasoned status: graph.stats_records keeps no reason. Through the vetted read the progress
+# counts use (count_connector_records_by_status): row-level security keeps a plain statement from the connector's index.
+STATS_REASONS = """/* pipeshub:graph.get_connector_stats_reasons */ SELECT status AS "indexingStatus", reason, cnt
+    FROM graph.records_count_by_status($1, $2::text[], $3::text[], true)"""
 
 
 # get_linked_records under date bounds: the undated statement with each linked record (``v``) held to $5..$8 (created gte/lte, updated gte/lte;
@@ -1322,9 +1319,10 @@ class LookupsMixin(PgBase):
                     kept = await connector_stats.read(tx, org, connector_id)
                     if kept is None:
                         return None, None
-                    return kept, await tx.fetch(STATS_REASONS, org, connector_id, list(STATS_REASONED_STATUSES), FOLDER_MIME_TYPES)
+                    return kept, await tx.fetch(STATS_REASONS, connector_id, list(STATS_REASONED_STATUSES), FOLDER_MIME_TYPES)
                 # the kept counts and their reasons, in one snapshot (a caller's transaction reads statement by statement, so it walks); None: the walk answers
-                kept, reasons = (None, None) if transaction else await self._q(kept_counts, None, isolation="repeatable_read")
+                # and so does an id the reasons' vetted read refuses
+                kept, reasons = (None, None) if transaction or not 0 < len(connector_id) <= 200 else await self._q(kept_counts, None, isolation="repeatable_read")
                 rows = kept if kept is not None else await self._lrows(STATS_KB if is_kb else STATS_CONNECTOR, org, connector_id, FOLDER_MIME_TYPES,
                                                                        list(STATS_REASONED_STATUSES), transaction=transaction)
             result = build_connector_stats_response([dict(r) for r in rows], statuses, org_id, connector_id, origin="COLLECTION" if is_kb else "CONNECTOR",
@@ -1370,6 +1368,7 @@ class LookupsMixin(PgBase):
 
     async def page_records_for_version_time(self, connector_id: str, after_key: str | None, limit: int, transaction: str | None = None) -> list[dict]:
         """The connector's records after ``after_key`` in key order, through the vetted ``graph.records_page_by_connector`` (graph_0006). Raises on a failure."""
+        current_org_id()      # one org, as its two siblings below: a system scope raises
         n = max(1, min(int(limit), 1000))
         rows = await self._lrows("/* pipeshub:graph.records_page_by_connector */ SELECT node_id AS id, doc FROM graph.records_page_by_connector($1, $2, $3)",
                                  connector_id, after_key or "", n, transaction=transaction)
@@ -1378,6 +1377,7 @@ class LookupsMixin(PgBase):
     async def get_version_time_pending_page(self, connector_id: str, limit: int, before: tuple[int, str] | None = None,
                                             transaction: str | None = None) -> list[dict]:
         """Through the vetted ``graph.records_version_time_pending`` (graph_0045): under row-level security a plain statement cannot seek its partial index."""
+        current_org_id()
         n = max(1, min(int(limit), PENDING_PAGE_MAX))
         at, key = before if before is not None else (None, "")
         rows = await self._lrows("/* pipeshub:graph.records_version_time_pending */ SELECT node_id AS id, doc FROM graph.records_version_time_pending($1, $2, $3, $4)",
@@ -1385,6 +1385,7 @@ class LookupsMixin(PgBase):
         return [_arango({**_doc(r["doc"]), "id": r["id"]}, "records") for r in rows]
 
     async def count_version_time_pending(self, connector_id: str, transaction: str | None = None) -> int:
+        current_org_id()
         return int(await self._q(lambda tx: tx.fetchval(
             "/* pipeshub:graph.records_version_time_pending_count */ SELECT graph.records_version_time_pending_count($1)", connector_id), transaction) or 0)
 

@@ -1026,7 +1026,7 @@ class TestTheReplaySetIsWrittenAfterTheCompletedWrite:
 
     @pytest.mark.asyncio
     async def test_a_cleanup_that_dropped_the_runs_points_saves_no_metadata(self) -> None:
-        """QA-CIT3b-4: the save comes after the epoch check. Metadata naming points a cleanup dropped would let the
+        """The save comes after the epoch check. Metadata naming points a cleanup dropped would let the
         redelivery skip re-embedding them."""
         from app.modules.transformers.vectorstore import WRITTEN_UNDER
 

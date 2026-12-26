@@ -1,4 +1,4 @@
-"""Passages of a part (retrieval-first B1, OW-17): the spans of its text that get a point each.
+"""Passages of a part (retrieval-first B1): the spans of its text that get a point each.
 
 A part longer than one passage is split into windows that fit the embedder's and a reranker's input (about 512 tokens),
 each ending at a paragraph, line, sentence or word break where one falls in its last quarter, and overlapping the one

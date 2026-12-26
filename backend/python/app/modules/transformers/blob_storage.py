@@ -3785,7 +3785,7 @@ class BlobStorage(Transformer):
                 )
                 if not mapped:
                     # The record was deleted while this save ran: no mapping leads a sweep to what it uploaded, so
-                    # that goes now (QA-CIT3b-3).
+                    # that goes now.
                     for stranded in {metadata_document_id, replaced_metadata_doc_id} - {None}:
                         await self._delete_replaced_document(org_id, stranded, virtual_record_id)
                     return None
@@ -3823,7 +3823,7 @@ class BlobStorage(Transformer):
         collection = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
         node: dict[str, Any] | None = None
         for _ in (1, 2):
-            # Where a missing mapping means "deleted, save nothing", a failed read must not look like one (QA-CIT3b-2).
+            # Where a missing mapping means "deleted, save nothing", a failed read must not look like one.
             node = await self._mapping_node(virtual_record_id, raise_on_error=not create_mapping)
             document_id = (node or {}).get("documentId")
             if not document_id:
