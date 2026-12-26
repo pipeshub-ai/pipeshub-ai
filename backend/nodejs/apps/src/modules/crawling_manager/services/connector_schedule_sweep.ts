@@ -11,9 +11,14 @@ import {
   runWithRequestContext,
   newSystemRoot,
 } from '../../../libs/context/request-context';
+import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { CrawlingSchedulerService } from './crawling_service';
-import { crawlingQueuePrefix, crawlingRedisProvider } from './crawling_queue';
+import {
+  crawlingQueuePrefix,
+  crawlingRedisProvider,
+  jobStoreErrorListener,
+} from './crawling_queue';
 import { reconcileConnectorSchedule } from './connector_schedule_orchestrator';
 import * as scheduledConnectorsClient from '../utils/scheduled_connectors_client';
 
@@ -99,11 +104,14 @@ export class ConnectorScheduleSweepService {
           concurrency: 1,
         });
         // an emitted 'error' with no listener would crash the process on a transient database error
-        worker.on('error', (e: unknown) => {
-          this.logger.error('connector schedule sweep worker error', {
-            error: e,
-          });
-        });
+        worker.on(
+          'error',
+          jobStoreErrorListener((level, error) => {
+            this.logger[level]('connector schedule sweep worker error', {
+              error,
+            });
+          }),
+        );
         this.worker = worker;
         await queue.upsertJobScheduler(
           SWEEP_JOB_NAME,
@@ -138,11 +146,10 @@ export class ConnectorScheduleSweepService {
         concurrency: 1,
       });
       // BullMQ emits 'error' asynchronously; without a listener Node treats it as uncaught.
-      const logAsyncError = (message: string) => (error: unknown) => {
-        this.logger.error(message, {
-          error,
+      const logAsyncError = (message: string): ((error: unknown) => void) =>
+        jobStoreErrorListener((level, error) => {
+          this.logger[level](message, { error });
         });
-      };
       this.queue.on(
         'error',
         logAsyncError('Connector schedule sweep queue error'),
@@ -273,9 +280,16 @@ export class ConnectorScheduleSweepService {
         ),
       );
     } catch (error) {
-      this.logger.error('Connector schedule sweep aborted; nothing changed', {
-        error,
-      });
+      // The listing carries a token this server minted: a refusal is our configuration, not somebody's expired sign-in.
+      const { status } = error as { status?: unknown };
+      const errorClass =
+        status === 401 || status === 403
+          ? 'misconfigured'
+          : classifyError(error);
+      this.logger[levelFor(errorClass)](
+        'Connector schedule sweep aborted; nothing changed',
+        { error_class: errorClass, error },
+      );
       summary.aborted = true;
       return finish();
     }

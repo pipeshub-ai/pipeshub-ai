@@ -27,15 +27,18 @@ const dto = (row: unknown): GroupDto => toPlain<GroupDto>(row);
 const everyState = async (
   filter: Record<string, unknown>,
   update: UpdateQuery<UserGroup>,
+  tx?: Tx,
 ): Promise<void> => {
+  const session = sessionOf(tx);
   await UserGroups.updateMany(
     asQueryFilter<UserGroup>({ ...filter, isDeleted: { $ne: true } }),
     update,
+    ...(session ? [{ session }] : []),
   );
   await UserGroups.updateMany(
     asQueryFilter<UserGroup>({ ...filter, isDeleted: true }),
     update,
-    { timestamps: false },
+    { timestamps: false, ...(session && { session }) },
   );
 };
 
@@ -276,10 +279,12 @@ export class MongoGroupRepository implements GroupRepository {
     orgId: string,
     userId: string,
     opts?: { everyGroup?: boolean },
+    tx?: Tx,
   ): Promise<void> {
     await everyState(
       { orgId, ...(opts?.everyGroup ? {} : { users: userId }) },
       { $pull: { users: userId } },
+      tx,
     );
   }
 

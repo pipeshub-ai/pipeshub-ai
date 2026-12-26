@@ -3,11 +3,14 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import * as controllerModule from '../../../../src/modules/enterprise_search/controller/es_controller'
 import * as searchUtils from '../../../../src/modules/enterprise_search/utils/utils'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { conversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
 import * as askedAgain from '../../../../src/modules/enterprise_search/utils/question-asked-again'
 import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
+import * as turnRun from '../../../../src/modules/enterprise_search/services/conversation/turn/turn-run'
+import { LeaseLostError } from '../../../../src/modules/enterprise_search/services/conversation/turn/run-lease'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { turnDeps } from '../helpers/turn-deps'
 import { settle } from './chat-test-harness'
@@ -68,6 +71,8 @@ function editFlow(options: {
   answersSentTwice?: boolean | string
   /** Whose the chat was until it was handed to the one who asks now. */
   handedOverFrom?: string
+  /** Changed answers to the card, sent in place of an edit. */
+  answers?: string
   /** The row asked again is an earlier failure, which a run that is ended writes over. */
   failed?: boolean
 }): Flow {
@@ -153,6 +158,7 @@ function editFlow(options: {
         body: {
           ...(options.edit === undefined ? {} : { query: options.edit }),
           ...(options.files === undefined ? {} : { attachments: options.files }),
+          ...(options.answers === undefined ? {} : { answers: options.answers }),
         },
         existing: session,
         replacedMessageId: String(bot._id),
@@ -925,6 +931,8 @@ describe('es_controller editing the last question', () => {
       const after = rowsOf(run)
       for (const row of before.slice(0, 4)) expect(after, `${row} is still there`).to.include(row)
       expect(after.filter((row) => row.startsWith('tool_call'))).to.have.length(1)
+      // The answer was one to the edited question, and may use a file sent with it.
+      expect(after.join('\n')).to.not.contain('Two ')
     })
 
     it('keeps the whole card turn when the user leaves before any answer text', async () => {
@@ -1174,6 +1182,114 @@ describe('es_controller editing the last question', () => {
 
         expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: BOB, asker: null })
       })
+    })
+
+    const CHANGED = CARD_ANSWERS.replace('Pop', 'Jazz')
+    for (const [what, options] of [
+      ['an edited question', { edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B] }],
+      ['an edited card turn', { edit: 'What changed in v2?', turn: 'card' }],
+      ["a card's changed answers", { turn: 'card', answers: CHANGED }],
+    ] as Array<[string, Parameters<typeof editFlow>[0]]>) {
+      it(`writes ${what} with the new answer`, async () => {
+        const run = await start(options)
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+        expect(rowsOf(run).slice(-2)).to.deep.equal([`user_query: ${options.answers ?? options.edit}`, 'bot_response: Two things.'])
+      })
+
+      it(`leaves the turn of ${what} as it was when the store refuses the new answer`, async () => {
+        const run = await start(options)
+        const [rows, files] = [rowsOf(run), lastQuestionFiles(run)]
+        const repo = getConversationRepository()
+        const replace = repo.replaceMessage.bind(repo)
+        const refused = sinon.stub(repo, 'replaceMessage').callsFake((id, org, row, ...rest) =>
+          row.content === 'Two things.' ? Promise.reject(new Error('database is down')) : replace(id, org, row, ...rest),
+        )
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+        expect(refused.called).to.equal(true)
+        expect(rowsOf(run)).to.deep.equal(rows)
+        expect(lastQuestionFiles(run)).to.deep.equal(files)
+        expect(run.conversation().title).to.equal(FIRST_QUESTION)
+        expect(run.conversation().status).to.equal('Failed')
+        expect(run.res.eventsOf('RUN_ERROR')).to.have.length(1)
+      })
+
+      it(`writes nothing of ${what} nor a partial answer once another run took the chat`, async () => {
+        const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const run = await start({ ...options, failed: true })
+        run.ai.send('TEXT_MESSAGE_CONTENT', delta('Two '))
+        await settle()
+        await ChatSession.updateOne({ _id: run.conversation()._id, orgId: ORG }, { $set: { activeRunId: 'run-2' } })
+        const [rows, status] = [rowsOf(run), run.conversation().status]
+        run.res.disconnect()
+        await settle(10)
+        asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
+        await settle(20)
+        expect(rowsOf(run)).to.deep.equal(rows)
+        expect(run.conversation().status).to.equal(status)
+        expect(run.conversation().title).to.equal(FIRST_QUESTION)
+      })
+
+      for (const [how, finish] of [
+        ['its answer', (run: Run) => run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))],
+        ['its failure', (run: Run) => run.ai.send('RUN_ERROR', { runId: RUN, message: 'The model is down.', code: 'stream_error' })],
+        ['a broken stream', (run: Run) => run.ai.breakConnection(new TypeError('terminated'))],
+      ] as const)
+        it(`writes nothing of ${what} nor ${how} once another run took the chat, and says so`, async () => {
+          const run = await start(options)
+          await ChatSession.updateOne({ _id: run.conversation()._id, orgId: ORG }, { $set: { activeRunId: 'run-2' } })
+          const [rows, files, status] = [rowsOf(run), lastQuestionFiles(run), run.conversation().status]
+          finish(run)
+          if (how !== 'a broken stream') run.ai.finish()
+          await run.res.ended
+          await run.done
+          await settle()
+          expect(rowsOf(run)).to.deep.equal(rows)
+          expect(lastQuestionFiles(run)).to.deep.equal(files)
+          expect(run.conversation().status, 'the chat is as the other run has it').to.equal(status)
+          expect(run.conversation().title).to.equal(FIRST_QUESTION)
+          expect(run.res.eventsOf('RUN_ERROR').at(-1)?.data.message).to.be.a('string')
+          if (how === 'its answer') expect(run.res.eventsOf('RUN_ERROR')[0]?.data.message).to.equal('This answer was stopped. Ask again.')
+        })
+    }
+
+    it('asks nothing when the chat got another owner, or was deleted, since the request was let in', async () => {
+      sinon.stub(searchUtils, 'reserveRun').resolves(null)
+      const run = await start({ edit: 'What changed in v2?' })
+      await end(run)
+      expect(run.ai.streamCalls).to.have.length(0)
+      expect(rowsOf(run)).to.deep.equal([`user_query: ${FIRST_QUESTION}`, 'bot_response: An older answer.'])
+      expect(run.res.eventsOf('RUN_ERROR')).to.have.length(1)
+    })
+
+    for (const turn of ['plain', 'card'] as const)
+      it(`keeps the edited question with its answer when the saved answer of a ${turn} turn cannot be shown`, async () => {
+        const view = sinon.stub(searchUtils, 'conversationForViewer').rejects(new Error('the view failed'))
+        const run = await start({ edit: 'What changed in v2?', ...(turn === 'card' && { turn }) })
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+
+        expect(view.called).to.equal(true)
+        expect(rowsOf(run)).to.deep.equal(['user_query: What changed in v2?', 'bot_response: Two things.'])
+        expect(run.conversation().title).to.equal('What changed in v2?')
+        expect(run.conversation().status).to.not.equal('Failed')
+        const [error] = run.res.eventsOf('RUN_ERROR')
+        expect(error?.data.message).to.match(/^The answer was saved/)
+        expect(error?.data.code).to.equal('answer_saved')
+        expect(error?.data, 'the frame has no conversation').to.not.have.property('conversation')
+      })
+
+    it('saves no question for a run that no longer holds the chat', async () => {
+      const write = sinon.spy(searchUtils, 'updateUserQueryContent')
+      sinon.stub(turnRun, 'turnWrite').rejects(new LeaseLostError('run-1'))
+      const run = await start({ edit: 'What changed in v2?' })
+      run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+      await end(run)
+
+      expect(write.called).to.equal(false)
+      expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
+      expect(run.answer()?.content).to.equal('An older answer.')
     })
 
     it('puts the question back and keeps the card rows when the new answer of a card turn cannot be saved', async () => {

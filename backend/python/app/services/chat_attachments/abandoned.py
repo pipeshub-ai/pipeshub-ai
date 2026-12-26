@@ -21,6 +21,7 @@ from app.core.org_context import for_org
 from app.services.chat_attachments.erasure import AttachmentEraser
 from app.services.chat_attachments.uploads import (
     AWAITING_SEND_FIELD,
+    recorded_uploader,
     uploads_connector_id,
 )
 from app.services.janitor.task import BatchResult, JanitorContext
@@ -29,6 +30,8 @@ from app.utils.jwt import mint_service_token
 from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
     from app.config.configuration_service import ConfigurationService
 
 TASK_NAME = "chatAbandonedUploads"
@@ -43,7 +46,11 @@ class CarriedLookupError(Exception):
 
 
 class CarriedLookup(Protocol):
-    async def __call__(self, org_id: str, record_ids: list[str]) -> set[str]: ...
+    """Which of the records a message carries. A file someone else is noted to have put there is not."""
+
+    async def __call__(
+        self, org_id: str, record_ids: list[str], uploaders: Mapping[str, str] | None = None,
+    ) -> set[str]: ...
 
 
 class EraseRecord(Protocol):
@@ -54,7 +61,9 @@ class NodeCarriedLookup:
     def __init__(self, config_service: ConfigurationService) -> None:
         self._config = config_service
 
-    async def __call__(self, org_id: str, record_ids: list[str]) -> set[str]:
+    async def __call__(
+        self, org_id: str, record_ids: list[str], uploaders: Mapping[str, str] | None = None,
+    ) -> set[str]:
         keys = await self._config.get_config(config_node_constants.SECRET_KEYS.value, use_cache=True)
         secret = keys.get("scopedJwtSecret") if isinstance(keys, dict) else None
         if not isinstance(secret, str) or not secret:
@@ -64,7 +73,9 @@ class NodeCarriedLookup:
         try:
             async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
                 response = await client.post(
-                    url, json={"recordIds": record_ids}, headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
+                    url,
+                    json={"recordIds": record_ids, **({"uploaders": dict(uploaders)} if uploaders else {})},
+                    headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
                 )
         except httpx.HTTPError as exc:
             raise CarriedLookupError(type(exc).__name__) from exc
@@ -79,6 +90,11 @@ class NodeCarriedLookup:
         if not isinstance(carried, list):
             raise CarriedLookupError("malformed answer")
         return {str(record_id) for record_id in carried}
+
+
+def recorded_uploaders(records: Iterable[tuple[str, Mapping[str, Any]]]) -> dict[str, str]:
+    """The uploader of each record that names one."""
+    return {key: uploader for key, record in records if (uploader := recorded_uploader(record))}
 
 
 async def _nobody(_user_id: str, _record_ids: list[str]) -> set[str]:
@@ -156,7 +172,9 @@ class ChatAbandonedUploadsTask:
                 candidates[key] = record
             if candidates:
                 try:
-                    carried = await self._lookup(ctx)(org_id, list(candidates))
+                    carried = await self._lookup(ctx)(
+                        org_id, list(candidates), recorded_uploaders(candidates.items()),
+                    )
                 except CarriedLookupError as exc:
                     ctx.logger.warning("Janitor %s: Node did not answer for org %s (%s); nothing erased",
                                        self.name, org_id, error_text(exc))
@@ -202,4 +220,11 @@ class ChatAbandonedUploadsTask:
             result.deleted += 1
 
 
-__all__ = ["CARRIED_PATH", "TASK_NAME", "CarriedLookupError", "ChatAbandonedUploadsTask", "NodeCarriedLookup"]
+__all__ = [
+    "CARRIED_PATH",
+    "TASK_NAME",
+    "CarriedLookupError",
+    "ChatAbandonedUploadsTask",
+    "NodeCarriedLookup",
+    "recorded_uploaders",
+]

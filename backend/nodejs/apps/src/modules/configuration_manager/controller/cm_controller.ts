@@ -2021,6 +2021,19 @@ export const getMicrosoftAuthConfig =
     }
   };
 
+/**
+ * The just-in-time choice of the stored sign-in configuration, for a save that does not name one. Off for a new one:
+ * with it, whoever the provider app admits becomes a member. Off too when the stored record cannot be read.
+ */
+const storedJit = async (read: () => Promise<unknown>): Promise<boolean> => {
+  try {
+    const stored = (await read()) as { enableJit?: unknown } | null | undefined;
+    return stored?.enableJit === true;
+  } catch {
+    return false;
+  }
+};
+
 export const setMicrosoftAuthConfig =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
@@ -2047,11 +2060,25 @@ export const setMicrosoftAuthConfig =
         keyValueStoreService,
         configPaths.auth.microsoft,
       );
-      await replaceConfig(
+      await updateConfig<StoredConfig>(
         keyValueStoreService,
         configCipher(),
         configPaths.auth.microsoft,
-        { clientId, tenantId, authority, enableJit: enableJit ?? true },
+        // The choice comes from the record this write is checked against, so a concurrent save's choice is not lost.
+        async (stored) => ({
+          clientId,
+          tenantId,
+          authority,
+          enableJit:
+            enableJit ??
+            (stored?.clientId
+              ? stored.enableJit === true
+              : await storedJit(
+                  async () =>
+                    (await readMicrosoftAuthConfig(keyValueStoreService))
+                      .config,
+                )),
+        }),
       );
 
       if (await changed())
@@ -2115,11 +2142,15 @@ export const setGoogleAuthConfig =
         keyValueStoreService,
         configPaths.auth.google,
       );
-      await replaceConfig(
+      await updateConfig<StoredConfig>(
         keyValueStoreService,
         configCipher(),
         configPaths.auth.google,
-        { clientId, enableJit: enableJit ?? true },
+        // From the record this write is checked against; off for a new one, as for Microsoft (storedJit).
+        (stored) => ({
+          clientId,
+          enableJit: enableJit ?? stored?.enableJit === true,
+        }),
       );
 
       if (await changed())

@@ -89,7 +89,7 @@ interface IMessageMetadata {
   aiTransactionId?: string;
   reason?: string;
   /** A turn of another member copied into a fork: who said it, for the memory parts registry only. */
-  partAuthorId?: string;
+  partAuthorId?: string | null;
 }
 
 // Reference data item for follow-up queries (stores IDs that were in the response)
@@ -122,7 +122,7 @@ export interface IAppliedFilterNode {
   picked?: boolean;
   /** In a copy of another person's question: a source its copier could not open, with no id. */
   redacted?: boolean;
-  /** Only when read back: the source was deleted since. */
+  /** Only when read back: its asker can't open it now, whether it is there or not. */
   deleted?: boolean;
 }
 
@@ -229,6 +229,10 @@ export interface IMessagePart {
   /** `user_input`: the message's number in its run; `consumed: false` if the run never took it. */
   messageSeq?: number;
   consumed?: boolean;
+  /** `user_input` of a copy of another person's answer: who added the message. Stored, never in a response. */
+  askedBy?: string;
+  /** `askedBy` as a reader is given it: whether someone other than the reader added the message. */
+  askedByOther?: boolean;
   /**
    * `text` of a failed or stopped run's row: an answer the run gave before a message it then took. The row has no citations, so
    * its asker reads the text only while they can read what the run read (`sourcesRead`).

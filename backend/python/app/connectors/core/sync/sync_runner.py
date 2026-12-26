@@ -42,6 +42,7 @@ from app.connectors.core.base.data_processor import link_catchup
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.people_merge_job import run_people_merge
 from app.connectors.core.base.data_processor.permission_sync_gate import (
     LicenceNotCheckedError,
 )
@@ -1613,6 +1614,13 @@ def _may_reissue_after_failed_start(connector_id: str) -> bool:
     return True
 
 
+def _connector_label(connector: "BaseConnector") -> str:
+    """The connector's name in the sync events. Some connectors hold the enum member, others (GitHub, GitLab) its text."""
+    name = getattr(connector, "connector_name", None)
+    label = getattr(name, "value", name)
+    return label if isinstance(label, str) and label else "unknown"
+
+
 def _announce_sync_end(
     connector: "BaseConnector", connector_id: str, sync_type: str, outcome: SyncRunOutcome, *,
     seconds: float, stats: SyncRunStats, error: BaseException | None,
@@ -1621,11 +1629,10 @@ def _announce_sync_end(
     if outcome is SyncRunOutcome.SKIPPED or not platform_events.has_listeners("connector.sync.completed"):
         return
     failed = outcome in (SyncRunOutcome.FAILED, SyncRunOutcome.STOPPED)
-    name = getattr(getattr(connector, "connector_name", None), "value", None)
     platform_events.emit(
         "connector.sync.completed",
         org_id=getattr(getattr(connector, "data_entities_processor", None), "org_id", None),
-        connector=name if isinstance(name, str) else "unknown",
+        connector=_connector_label(connector),
         connector_id=connector_id,
         sync_kind=sync_type,
         outcome="failure" if failed else "partial" if outcome is SyncRunOutcome.PARTIAL else "success",
@@ -1799,8 +1806,7 @@ async def run_sync_task(
                 logger, "sync_step.failed", not_recorded, level=logging.ERROR, step="start_status_write",
                 hint="every write to this connector's app document fails: re-run the schema migration or fix the document",
             )
-            name = getattr(getattr(connector, "connector_name", None), "value", None)
-            platform_events.emit("connector.sync.start_not_recorded", connector=name if isinstance(name, str) else "unknown")
+            platform_events.emit("connector.sync.start_not_recorded", connector=_connector_label(connector))
             connector.last_sync_summary = {"stopReason": "start_not_recorded"}
             start_failed = True
             raise not_recorded
@@ -1893,6 +1899,11 @@ async def run_sync_task(
                 summary = getattr(connector, "last_sync_summary", None)
                 summary = summary if isinstance(summary, dict) else {}
                 connector.last_sync_summary = {**summary, "versionTimes": version_times}
+            # One person node per account of an identity namespace; never fails the run.
+            await run_people_merge(
+                connector, graph_provider, run_org_id,
+                should_stop=lambda: lease is not None and (lease.stop_requested.is_set() or lease.lost.is_set()),
+            )
         if incomplete is not None:
             raise incomplete
     except asyncio.CancelledError:

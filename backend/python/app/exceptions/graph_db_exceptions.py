@@ -128,6 +128,9 @@ class KnowledgeHubListingBusy(GraphDBError):
     out of transaction memory because other requests held it, or the request's deadline passed (``timed_out``).
     Nothing is wrong with the request; retry."""
 
+    # On the class, not stamped on the instance: a stamp says a client already logged it (``error_class.chain_stamped``).
+    log_error_class = "unavailable"
+
     def __init__(self, *, out_of_memory: bool = False, ran_s: float | None = None, timed_out: bool = False) -> None:
         self.out_of_memory = out_of_memory
         # How long the statement itself ran before the database gave up, when that excludes a wait for its plan.

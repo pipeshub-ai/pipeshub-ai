@@ -148,10 +148,13 @@ export class HarnessArtifactEraser
       orgId,
       'attachments/erase',
       {
-        attachments: attachments.map(({ recordId, ownerId }) => ({
-          recordId,
-          ownerId,
-        })),
+        attachments: attachments.map(
+          ({ recordId, ownerId, onlyIfRecorded }) => ({
+            recordId,
+            ownerId,
+            ...(onlyIfRecorded ? { onlyIfRecorded } : {}),
+          }),
+        ),
       },
       attachmentsErasedSchema,
     );

@@ -84,8 +84,11 @@ export interface InviteUsersResult {
   reinvited?: number;
   restored?: number;
   alreadyActive?: number;
-  /** Addresses not invited because the license has no free seat for them. */
+  /** Addresses not invited, and why, in the server's words. */
   refused?: string[];
+  refusedReason?: string;
+  /** Addresses of removed users who could not be brought back this time. */
+  notRestored?: string[];
 }
 
 /**
@@ -283,6 +286,8 @@ export const UsersApi = {
       restored: count(data?.restored),
       alreadyActive: count(data?.alreadyActive),
       refused: Array.isArray(data?.refused) ? data.refused : undefined,
+      refusedReason: typeof data?.refusedReason === 'string' ? data.refusedReason : undefined,
+      notRestored: Array.isArray(data?.notRestored) ? data.notRestored : undefined,
     };
   },
 

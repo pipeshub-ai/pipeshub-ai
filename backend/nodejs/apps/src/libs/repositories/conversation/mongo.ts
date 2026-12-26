@@ -32,7 +32,7 @@ import type {
 } from '../../../modules/enterprise_search/types/conversation.interfaces';
 import type { Tx } from '../uow';
 import { withTiebreak } from '../sort';
-import { MESSAGE_LABEL_FIELDS } from './message-label-fields';
+import { MESSAGE_LABEL_FIELDS, STEP_KEYS } from './message-label-fields';
 import * as answerShares from './answer-shares/mongo';
 import * as rows from './row-writer/mongo';
 import * as durableRows from './durable-rows/mongo';
@@ -42,10 +42,13 @@ import {
   HANDED_OVER,
   keepEarlierOwners,
   putByOf,
+  carryingRow,
+  rowsCarrying,
   whoPutFiles,
   withoutHandOvers,
   placesOfOthers,
   writerOf,
+  type CarryingRow,
   type FileRow,
   type RowAuthorship,
 } from './chat-files';
@@ -71,6 +74,8 @@ import {
   goneRecordsOf,
   mentionsAny,
   rowWithoutRecords,
+  withoutNotes,
+  NOTE_KEYS,
   redactionExpiredApprovals,
   uniqueApprovals,
   type SettledApproval,
@@ -102,6 +107,7 @@ import type {
   PartVersionDto,
   SessionStateDto,
   MessageLabelRow,
+  RunStepsRow,
   MessageRow,
   NewCitation,
   NewMessage,
@@ -147,6 +153,7 @@ import type {
   ConversationListQuery,
   ContentCandidates,
   ListScope,
+  OwnedForHandover,
 } from './types';
 import {
   CHAT_ATTACHMENT_CONNECTOR,
@@ -186,6 +193,8 @@ export const REDACT_ROW_FIELDS = {
   citations: 1,
   sourcesRead: 1,
   sourceRemoved: 1,
+  notFound: 1,
+  limits: 1,
   labelVer: 1,
   provenance: 1,
 } as const;
@@ -224,6 +233,8 @@ export async function withoutToolResultsOf(
     if (!names(seen)) return false;
     const change = redact(seen);
     if (change === null) return false;
+    // A note goes from the row, never kept as null.
+    const notes = NOTE_KEYS.filter((k) => change[k] === null);
     const written = await inChangeUnit(undefined, async (tx) => {
       const session = sessionOf(tx);
       // row-writer-exempt: a deleted record's text is removed from other chats' rows, its label restamped by `redact`: their readers see it at their next full read
@@ -244,7 +255,13 @@ export async function withoutToolResultsOf(
             ]),
           ),
         },
-        { $set: { ...change, updatedAt: new Date() }, $inc: { contentRev: 1 } },
+        {
+          $set: { ...withoutNotes(change), updatedAt: new Date() },
+          ...(notes.length > 0 && {
+            $unset: Object.fromEntries(notes.map((k) => [k, ''])),
+          }),
+          $inc: { contentRev: 1 },
+        },
         session ? { session } : {},
       );
       if (one.modifiedCount === 1 && read.sessionId != null) {
@@ -584,6 +601,16 @@ const named = async (
 /** The label fields, and the sender beside them: with it a row of a chat that was handed over says whose it is. */
 const LABEL_READ_FIELDS = [...MESSAGE_LABEL_FIELDS, 'senderId'].join(' ');
 
+/** What `listStepsOfRuns` reads: of a step, what `STEP_KEYS` names; below its sub-steps, all of it. */
+const STEP_READ_FIELDS = [
+  'runId',
+  'removedAt',
+  'sourcesRead',
+  ...STEP_KEYS.map((key) => `parts.${key}`),
+  ...STEP_KEYS.map((key) => `parts.parts.${key}`),
+  'parts.parts.parts',
+].join(' ');
+
 /** Rows read with `LABEL_READ_FIELDS`, as `asOfItsOwner` names them, without the sender. */
 const labelRows = async (
   read: readonly object[],
@@ -685,6 +712,8 @@ const visibilityOf = (v: string | null | undefined): 'private' | 'project' =>
 const sessionTypeOf = (
   t: string | null | undefined,
 ): 'chat' | 'agent' | null => (t === 'chat' || t === 'agent' ? t : null);
+
+const HANDOVER_BATCH = 10_000;
 
 export class MongoConversationRepository implements ConversationRepository {
   internalSessionFields(): ReadonlySet<string> {
@@ -1731,9 +1760,9 @@ export class MongoConversationRepository implements ConversationRepository {
     patch: TurnSessionPatch,
     tx?: Tx,
   ): Promise<boolean> {
-    const $set: Record<string, unknown> = {
-      lastActivityAt: patch.lastActivityAt,
-    };
+    const $set: Record<string, unknown> = {};
+    if (patch.lastActivityAt !== undefined)
+      $set.lastActivityAt = patch.lastActivityAt;
     if (patch.title !== undefined) $set.title = patch.title;
     if (patch.status !== undefined) $set.status = patch.status;
     if (patch.failReason !== undefined) $set.failReason = patch.failReason;
@@ -2324,10 +2353,15 @@ export class MongoConversationRepository implements ConversationRepository {
     orgId: string,
     userId: string,
     deletedAt: number,
+    keep: readonly string[] = [],
   ): Promise<number> {
     if (!validIds(orgId, userId)) return 0;
     return this.softDeleteWhere(
-      { orgId: oid(orgId), userId: oid(userId) },
+      {
+        orgId: oid(orgId),
+        userId: oid(userId),
+        ...(keep.length > 0 ? { _id: { $nin: oids([...keep]) } } : {}),
+      },
       null,
       undefined,
       deletedAt,
@@ -2508,6 +2542,18 @@ export class MongoConversationRepository implements ConversationRepository {
       },
       { $set: { status: r.previousStatus } },
     ).lean();
+  }
+
+  async holdRun(
+    r: Pick<RunReservation, 'sessionId' | 'runId'>,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const held = await ChatSession.updateOne(
+      { _id: r.sessionId, orgId: ambientOrg(), activeRunId: r.runId },
+      { $set: { lastActivityAt: Date.now() } },
+      { ...opts(tx), timestamps: false },
+    );
+    return held.matchedCount === 1;
   }
 
   async touchRun(id: string, runId?: string): Promise<void> {
@@ -2755,7 +2801,7 @@ export class MongoConversationRepository implements ConversationRepository {
     messageId: string,
     orgId: string,
     sessionId: string,
-    content: string,
+    content: string | null,
     files?: QuestionFiles,
     tx?: Tx,
     writer?: QuestionWriter,
@@ -3003,6 +3049,43 @@ export class MongoConversationRepository implements ConversationRepository {
       .lean()
       .exec();
     return labelRows(rows, orgId);
+  }
+
+  async listStepsOfRuns(
+    orgId: string,
+    sessionId: string,
+    runIds: string[],
+  ): Promise<RunStepsRow[]> {
+    if (
+      runIds.length === 0 ||
+      !mongoose.isValidObjectId(orgId) ||
+      !mongoose.isValidObjectId(sessionId)
+    )
+      return [];
+    const rows = await ChatSessionMessage.find(
+      asQueryFilter<IChatSessionMessageDocument>({
+        orgId: oid(orgId),
+        sessionId: oid(sessionId),
+        messageType: { $in: ['bot_response', 'error'] },
+        runId: { $in: runIds },
+      }),
+    )
+      .select(STEP_READ_FIELDS)
+      .lean<
+        Array<{
+          runId: string;
+          removedAt?: Date | null;
+          parts?: unknown[];
+          sourcesRead?: unknown;
+        }>
+      >()
+      .exec();
+    return rows.map(({ runId, removedAt, parts, sourcesRead }) => ({
+      runId,
+      removed: removedAt != null,
+      ...(parts != null && { parts }),
+      ...(sourcesRead != null && { sourcesRead }),
+    }));
   }
 
   async findOpeningMessage(
@@ -3777,7 +3860,13 @@ export class MongoConversationRepository implements ConversationRepository {
     );
     const result = await ChatSession.updateOne(
       { _id: id, orgId },
-      Object.keys($set).length > 0 ? { $set } : {},
+      {
+        ...(Object.keys($set).length > 0 && { $set }),
+        // Pinned to the harness, the chat is its turn's: no run that took it before is its last any more.
+        ...(patch.harnessVersion !== undefined && {
+          $unset: { activeRunId: 1 },
+        }),
+      },
       opts(tx),
     );
     return result.matchedCount === 1;
@@ -4561,32 +4650,71 @@ export class MongoConversationRepository implements ConversationRepository {
     return found !== null;
   }
 
+  /** The org's rows that carry one of `recordIds` (`rowsCarrying`), outside `exceptSessionId` when given. */
+  private async carryingRows(
+    orgId: string,
+    recordIds: readonly string[],
+    ownerOf: ReadonlyMap<string, string>,
+    exceptSessionId?: string,
+    liveOnly = false,
+  ): Promise<CarryingRow[]> {
+    const wanted = new Set(recordIds);
+    const messages = await ChatSessionMessage.find(
+      {
+        orgId: oid(orgId),
+        'attachments.recordId': { $in: [...wanted] },
+        ...(exceptSessionId !== undefined
+          ? { sessionId: { $ne: oid(exceptSessionId) } }
+          : {}),
+      },
+      QUESTION_FILE_FIELDS,
+    )
+      .read('primary')
+      .lean<FileMessage[]>();
+    if (messages.length === 0) return [];
+    const chats = new Map(
+      (
+        await ChatSession.find(
+          {
+            orgId: oid(orgId),
+            _id: {
+              $in: [...new Set(messages.map((m) => String(m.sessionId)))].map(
+                oid,
+              ),
+            },
+          },
+          { metadata: 1, isDeleted: 1 },
+        )
+          .read('primary')
+          .lean<
+            Array<
+              Pick<FileSession, 'metadata'> & {
+                _id: mongoose.Types.ObjectId;
+                isDeleted?: boolean;
+              }
+            >
+          >()
+      ).map((chat) => [String(chat._id), chat]),
+    );
+    const rows = messages.flatMap((message): CarryingRow[] => {
+      const sessionId = String(message.sessionId);
+      const chat = chats.get(sessionId);
+      if (liveOnly && (!chat || chat.isDeleted === true)) return [];
+      return (message.attachments ?? [])
+        .filter(({ recordId }) => wanted.has(recordId))
+        .map(({ recordId }) => carryingRow(message, sessionId, recordId, chat));
+    });
+    return rowsCarrying(rows, ownerOf);
+  }
+
   async findAttachmentCarriers(
     orgId: string,
     recordIds: readonly string[],
+    ownerOf: ReadonlyMap<string, string> = new Map(),
   ): Promise<Map<string, string>> {
-    const carried = new Map<string, string>();
-    if (!validIds(orgId) || recordIds.length === 0) return carried;
-    const wanted = new Set(recordIds);
-    const messages = await ChatSessionMessage.find(
-      { orgId: oid(orgId), 'attachments.recordId': { $in: [...wanted] } },
-      { sessionId: 1, 'attachments.recordId': 1 },
-    )
-      .read('primary')
-      .lean<
-        Array<{
-          sessionId: mongoose.Types.ObjectId;
-          attachments?: Array<{ recordId: string }>;
-        }>
-      >();
-    for (const message of messages) {
-      for (const attachment of message.attachments ?? []) {
-        const id = attachment.recordId;
-        if (wanted.has(id) && !carried.has(id))
-          carried.set(id, String(message.sessionId));
-      }
-    }
-    return carried;
+    if (!validIds(orgId) || recordIds.length === 0) return new Map();
+    const rows = await this.carryingRows(orgId, recordIds, ownerOf);
+    return new Map(rows.map((row) => [row.recordId, row.sessionId]));
   }
 
   async listOwnedChatsHolding(
@@ -4720,22 +4848,118 @@ export class MongoConversationRepository implements ConversationRepository {
   async listOwnedForHandover(
     orgId: string,
     userId: string,
-  ): Promise<Array<{ sessionId: string; shared: boolean }>> {
+    tx?: Tx,
+  ): Promise<OwnedForHandover[]> {
     if (!validIds(orgId, userId)) return [];
     const owned = await ChatSession.find(
       { orgId: oid(orgId), userId: oid(userId), isDeleted: { $ne: true } },
-      { _id: 1, isShared: 1, sharedWith: 1 },
+      {
+        _id: 1,
+        isShared: 1,
+        sharedWith: 1,
+        projectId: 1,
+        projectVisibility: 1,
+      },
+      opts(tx),
     )
       .sort({ _id: 1 })
+      // The whole list is read, so one reply rather than the driver's default first batch of 101 and a getMore.
+      .batchSize(HANDOVER_BATCH)
       .read('primary')
       .lean<
-        Array<{ _id: unknown; isShared?: boolean; sharedWith?: unknown[] }>
+        Array<{
+          _id: unknown;
+          isShared?: boolean;
+          sharedWith?: unknown[];
+          projectId?: mongoose.Types.ObjectId;
+          projectVisibility?: string;
+        }>
       >();
     return owned.map((session) => ({
       sessionId: String(session._id),
       shared:
         session.isShared === true && (session.sharedWith ?? []).length > 0,
+      ...(session.projectId && session.projectVisibility === 'project'
+        ? { projectId: String(session.projectId) }
+        : {}),
     }));
+  }
+
+  async closeToProjects(
+    orgId: string,
+    userId: string,
+    projectIds: readonly string[],
+    tx?: Tx,
+  ): Promise<number> {
+    const projects = projectIds.filter((id) =>
+      mongoose.Types.ObjectId.isValid(id),
+    );
+    if (projects.length === 0 || !validIds(orgId, userId)) return 0;
+    return inChangeUnit(tx, async (unit) => {
+      const open = {
+        orgId: oid(orgId),
+        userId: oid(userId),
+        projectId: { $in: oids(projects) },
+        projectVisibility: 'project' as const,
+      };
+      const ids = (
+        await ChatSession.find(open, { _id: 1 }, opts(unit))
+          .batchSize(HANDOVER_BATCH)
+          .lean()
+      ).map((r) => String(r._id));
+      if (ids.length === 0) return 0;
+      const { modifiedCount } = await ChatSession.updateMany(
+        { ...open, _id: { $in: oids(ids) } },
+        {
+          $set: { projectVisibility: 'private' },
+          $unset: { projectVisibleAt: '' },
+        },
+        opts(unit),
+      );
+      await this.sessionsChanged(orgId, 'session.visibility', ids, unit);
+      return modifiedCount;
+    });
+  }
+
+  async unlinkTakenFrom(
+    orgId: string,
+    userId: string,
+    projectId: string,
+  ): Promise<string[]> {
+    if (!validIds(orgId, userId, projectId)) return [];
+    return inChangeUnit(undefined, async (unit) => {
+      const taken = {
+        orgId: oid(orgId),
+        userId: { $ne: oid(userId) },
+        projectId: oid(projectId),
+        isDeleted: { $ne: true },
+        [`metadata.${HANDED_OVER}.from`]: userId,
+      };
+      const ids = (
+        await ChatSession.find(taken, { _id: 1 }, opts(unit))
+          .batchSize(HANDOVER_BATCH)
+          .lean()
+      ).map((r) => String(r._id));
+      // One conditional write each, so an id is returned only for a chat this call took out.
+      const out: string[] = [];
+      for (const id of ids) {
+        const { modifiedCount } = await ChatSession.updateOne(
+          { ...taken, _id: oid(id) },
+          {
+            $unset: {
+              projectId: '',
+              projectVisibility: '',
+              projectVisibleAt: '',
+            },
+          },
+          opts(unit),
+        );
+        if (modifiedCount === 1) out.push(id);
+      }
+      if (out.length > 0)
+        await this.sessionsChanged(orgId, 'session.project', out, unit);
+      return out;
+    });
   }
 
   async listTakenFrom(
@@ -5127,46 +5351,21 @@ export class MongoConversationRepository implements ConversationRepository {
     orgId: string,
     recordIds: readonly string[],
     exceptSessionId?: string,
-    { liveOnly = false }: { liveOnly?: boolean } = {},
+    {
+      liveOnly = false,
+      ownerOf = new Map(),
+    }: { liveOnly?: boolean; ownerOf?: ReadonlyMap<string, string> } = {},
   ): Promise<string[]> {
     if (!validIds(orgId) || recordIds.length === 0) return [];
     if (exceptSessionId !== undefined && !validIds(exceptSessionId)) return [];
     const wanted = new Set(recordIds);
-    const messages = await ChatSessionMessage.find(
-      {
-        orgId: oid(orgId),
-        'attachments.recordId': { $in: [...wanted] },
-        ...(exceptSessionId !== undefined
-          ? { sessionId: { $ne: oid(exceptSessionId) } }
-          : {}),
-      },
-      { sessionId: 1, 'attachments.recordId': 1 },
-    )
-      .read('primary')
-      .lean<
-        Array<{
-          sessionId?: unknown;
-          attachments?: Array<{ recordId?: string }>;
-        }>
-      >();
-    const live = liveOnly
-      ? new Set(
-          (
-            await ChatSession.find(
-              {
-                orgId: oid(orgId),
-                _id: {
-                  $in: [...new Set(messages.map((m) => m.sessionId))] as never,
-                },
-                isDeleted: { $ne: true },
-              },
-              { _id: 1 },
-            )
-              .read('primary')
-              .lean()
-          ).map((s) => String(s._id)),
-        )
-      : null;
+    const rows = await this.carryingRows(
+      orgId,
+      recordIds,
+      ownerOf,
+      exceptSessionId,
+      liveOnly,
+    );
     // A chat not migrated yet carries its attachments only in its legacy copy.
     // shortcut: no index on the legacy attachment path, so this reads the org's unmigrated chats; fine while they drain.
     const legacyFilter = {
@@ -5190,15 +5389,10 @@ export class MongoConversationRepository implements ConversationRepository {
           >(),
       ),
     );
-    const carried = new Set<string>();
-    for (const message of [
-      ...messages.filter(
-        (m) =>
-          live === null ||
-          live.has(String(m.sessionId as { toString(): string })),
-      ),
-      ...legacy.flat().flatMap((chat) => chat.messages ?? []),
-    ]) {
+    const carried = new Set(rows.map((row) => row.recordId));
+    for (const message of legacy
+      .flat()
+      .flatMap((chat) => chat.messages ?? [])) {
       for (const attachment of message.attachments ?? []) {
         if (attachment.recordId && wanted.has(attachment.recordId))
           carried.add(attachment.recordId);

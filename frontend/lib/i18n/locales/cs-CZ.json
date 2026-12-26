@@ -148,6 +148,7 @@
       "quarantined": "Tento běh opakovaně selhával a byl zastaven. Odešlete zprávu znovu a zkuste to ještě jednou.",
       "capabilityLost": "Nástroj nebo připojení, které tento agent potřebuje, už není k dispozici. Zkuste to znovu; pokud se to opakuje, obraťte se na správce.",
       "modelNoLongerConfigured": "Model AI, který tato konverzace používala, už není nastaven. Odešlete zprávu znovu a pokračujte s aktuálním modelem, nebo požádejte správce o kontrolu Modelů AI.",
+      "historyChanged": "Dřívější odpověď v tomto chatu už pro vás není dostupná, proto se tato úloha zastavila. Odešlete zprávu znovu a spusťte ji bez této odpovědi.",
       "engineUnavailable": "Programovací engine tohoto agenta teď na tomto nasazení nemůže běžet. Nic se neprovedlo. Obraťte se na správce.",
       "mcpUnavailable": "MCP servery teď nejsou dostupné. Zkuste to za minutu znovu; pokud se to opakuje, obraťte se na správce.",
       "mcpToolWithdrawn_one": "{{servers}} už nenabízí nástroj, který tento úkol používal, a proto se úkol zastavil. Pošlete zprávu znovu a pokračujte bez něj, nebo požádejte správce, ať nástroje aplikace zkontroluje.",
@@ -1979,6 +1980,7 @@
       "failed": "Do běžící úlohy to nelze přidat. Až úloha skončí, odešlete to znovu.",
       "send": "Přidat do běžící úlohy",
       "you": "Přidali jste",
+      "asker": "Přidala osoba, která se ptala",
       "notTaken": "Úloha skončila dřív, než mohla tuto zprávu použít."
     },
     "continuePrivately": {
@@ -2112,7 +2114,7 @@
     "mentionYourApps": "Vaše aplikace",
     "mentionCollections": "Kolekce",
     "sourceUnavailable": "Zdroj, který nemůžete otevřít",
-    "notSentChatChanged": "Vaše otázka nebyla odeslána, protože se chat mezitím změnil. Položte ji znovu v chatu, do kterého patří.",
+    "notSentChatChanged": "Vaše otázka nebyla odeslána, protože se chat mezitím změnil nebo se začala psát jiná odpověď. Položte ji znovu v chatu, do kterého patří.",
     "nothingOpen": {
       "picked": "Nemůžete otevřít žádný ze zdrojů, na které je tento chat omezen. Vyberte jiné zdroje, nebo odeberte tyto a ptejte se ve všem, co můžete otevřít.",
       "question": "Nemůžete otevřít žádný ze zdrojů, ve kterých byla tato otázka položena. Vyberte jiné zdroje a zeptejte se znovu."
@@ -2748,6 +2750,8 @@
         "alreadyMembersSkipped_other": "{{count}} adres už patří členům, proto na ně nebyly odeslány pozvánky.",
         "noSeatsTitle": "Nebyli pozváni všichni",
         "noSeatsDescription": "Pro adresy, které zůstaly v seznamu, nebylo volné místo. Až budou odebráni uživatelé nebo přidána místa, odešlete pozvánky znovu.",
+        "noSeatsForDescription": "Pro tyto adresy nebylo volné místo: {{emails}}. Až budou odebráni uživatelé nebo přidána místa, odešlete pozvánky znovu.",
+        "notRestoredDescription": "Tyto osoby se teď nepodařilo vrátit zpět: {{emails}}. Za chvíli odešlete pozvánky znovu.",
         "alreadyMembersTitle": "Už jsou členy – pozvánky nebyly odeslány",
         "alreadyMembersDescription_one": "Tato adresa už patří aktivnímu členovi.",
         "alreadyMembersDescription_few": "Všechny adresy už patří aktivním členům.",

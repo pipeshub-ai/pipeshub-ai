@@ -146,6 +146,7 @@
       "quarantined": "This run kept failing and was stopped. Send your message again to try once more.",
       "capabilityLost": "A tool or connection this agent needs is no longer available. Try again; if it keeps happening, ask your admin.",
       "modelNoLongerConfigured": "The AI model this conversation was using is no longer set up. Send your message again to continue on a current model, or ask your admin to check AI Models.",
+      "historyChanged": "An earlier answer in this chat is no longer available to you, so this task stopped. Send your message again to run it without that answer.",
       "engineUnavailable": "This agent's coding engine can't run on this deployment right now. Nothing was done. Ask your admin.",
       "mcpUnavailable": "MCP servers can't be reached right now. Try again in a minute; if it keeps happening, ask your admin.",
       "mcpToolWithdrawn_one": "{{servers}} no longer offers a tool this task was using, so the task stopped. Send your message again to continue without it, or ask your admin to review the app's tools.",
@@ -1927,6 +1928,7 @@
       "failed": "Couldn't add this to the running task. Send it again when the task finishes.",
       "send": "Add to the running task",
       "you": "You added",
+      "asker": "Added by the person who asked",
       "notTaken": "The task ended before it could use this message."
     },
     "continuePrivately": {
@@ -2058,7 +2060,7 @@
     "mentionYourApps": "Your apps",
     "mentionCollections": "Collections",
     "sourceUnavailable": "A source you can't open",
-    "notSentChatChanged": "Your question wasn't sent, because the chat changed in the meantime. Ask it again in the chat it belongs to.",
+    "notSentChatChanged": "Your question wasn't sent, because the chat changed or another answer started in the meantime. Ask it again in the chat it belongs to.",
     "nothingOpen": {
       "picked": "You can't open any of the sources this chat is limited to. Choose other sources, or remove these to ask in everything you can open.",
       "question": "You can't open any of the sources this question was asked in. Choose other sources, then ask again."
@@ -2648,6 +2650,8 @@
         "alreadyMembersSkipped_other": "{{count}} addresses already belong to members, so no invites were sent to them.",
         "noSeatsTitle": "Not everyone was invited",
         "noSeatsDescription": "There was no free seat for the addresses still listed. Once users are removed or seats are added, send again.",
+        "noSeatsForDescription": "There was no free seat for these addresses: {{emails}}. Once users are removed or seats are added, send again.",
+        "notRestoredDescription": "These people could not be brought back just now: {{emails}}. Send again in a moment.",
         "alreadyMembersTitle": "Already members — no invites sent",
         "alreadyMembersDescription_one": "This address already belongs to an active member.",
         "alreadyMembersDescription_other": "Every address already belongs to an active member.",

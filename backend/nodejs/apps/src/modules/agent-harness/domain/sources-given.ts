@@ -1,9 +1,13 @@
+import { allItRead } from './sources-read';
+
 /**
  * The sources of the earlier answers an answer's run was given as the chat's history (`sourcesGiven` on its row). An
  * answer may repeat, translate or sum up what an earlier one said without reading or citing anything itself, so it is
  * judged by these as well as by its own. Decided when the turn's history is built, from the turns its model gets, and
  * kept apart from what the run read (`SourcesRead`) and from its citations: no list of sources shows them. Pure.
  */
+import type { HarnessRun } from './execution';
+
 export interface SourcesGiven {
   /** Record ids those answers used, sorted, each once. */
   recordIds: string[];
@@ -22,13 +26,35 @@ export interface SourcesGiven {
    */
   read?: string[];
   /**
+   * What those runs read as a service agent's own identity, by agent: `read` holds these ids too. The answer stays, for
+   * its asker as for anyone, only while the agent can still open them.
+   */
+  asAgents?: AgentSources[];
+  /**
+   * Those of `read` the asker may never have been able to open: what a service agent read as itself, and the sources
+   * of an answer a regeneration leaves. The asker could open every other id here when the turn started.
+   */
+  mayLack?: string[];
+  /**
    * Not all those runs read is named (a connector action, code, a live item, an incomplete list, or too many ids to
    * keep): the answer is unconfirmed for everyone but its asker.
    */
   readCut?: true;
   /**
+   * Beside `readCut`: these name all that reached those answers all the same. The AI backend knows what code was given,
+   * which an answer's steps don't say (`SourcesRead.allNamed`). Said only when it holds for every one of them.
+   */
+  allNamed?: true;
+  /**
+   * Beside `readCut`, when it is there only for answers from before these lists were kept, each given as its text alone:
+   * another reader of the chat then sees this answer by what is named here, while the chat shows them every answer
+   * before it. It says nothing for a file made of them, for results given again, or for a copy.
+   */
+  olderText?: true;
+  /**
    * Set beside `complete: false` when that is only because there were too many to keep. Its asker is then judged by the
-   * earlier answers of their chat, as an answer from before these were kept is: the answer goes once one of those does.
+   * earlier answers of their chat too, as an answer from before these were kept is: the answer goes once one of those
+   * does.
    */
   tooMany?: true;
   /** A memory reached the run of one of those answers, or it can't say (`SourcesRead.memories`). */
@@ -37,7 +63,51 @@ export interface SourcesGiven {
   complete: boolean;
 }
 
-/** Ids and addresses an answer keeps at most; past it none is kept (`tooMany`), and it is unconfirmed for others. */
+/** What earlier answers used of what their runs read as one service agent. */
+export interface AgentSources {
+  agentKey: string;
+  /** Record ids those answers show, or all their runs read where they show no source. */
+  recordIds: string[];
+  /** Record ids their runs read beside those. */
+  read?: string[];
+}
+
+/** Whether a stored list names every source of the earlier answers its run was given, for a reader who did not ask. */
+export const listsAllGiven = (value: unknown): boolean => {
+  const given = parseSourcesGiven(value);
+  return (
+    given?.complete === true &&
+    given.tooMany !== true &&
+    (given.readCut !== true || given.allNamed === true)
+  );
+};
+
+/**
+ * Whether a run was handed sources before it read anything itself: a file or a record its question names, or what the
+ * earlier answers it was given used. A source picked as a filter only narrows a search, so it is none.
+ * A run without its question can't say.
+ */
+export function broughtSources(
+  run: Pick<HarnessRun, 'input' | 'sourcesGiven'>,
+): boolean {
+  const { input, sourcesGiven: given } = run;
+  if (!input) return true;
+  const lists: ReadonlyArray<readonly unknown[] | undefined> = [
+    input.attachments,
+    input.recordIds,
+    input.inputArtifacts,
+    given?.recordIds,
+    given?.urls,
+    given?.read,
+  ];
+  return (
+    lists.some((list) => list !== undefined && list.length > 0) ||
+    given?.complete === false ||
+    given?.readCut === true
+  );
+}
+
+/** Ids and addresses an answer keeps at most; past it only the first ids are (`tooMany`), and it is unconfirmed for others. */
 export const MAX_SOURCES_GIVEN = 2000;
 /** Ids kept at most of what counts for everyone but the asker (`read`). */
 export const MAX_READ_GIVEN = 1000;
@@ -51,7 +121,49 @@ const texts = (value: unknown): string[] | undefined =>
 const sorted = (values: Iterable<string>): string[] =>
   [...new Set(values)].sort();
 
+const joinAgentSources = (parts: readonly AgentSources[]): AgentSources[] =>
+  sorted(parts.map((part) => part.agentKey)).map((agentKey) => {
+    const mine = parts.filter((part) => part.agentKey === agentKey);
+    const recordIds = sorted(mine.flatMap((part) => part.recordIds));
+    const named = new Set(recordIds);
+    const read = sorted(
+      mine.flatMap((part) => part.read ?? []).filter((id) => !named.has(id)),
+    );
+    return { agentKey, recordIds, ...(read.length > 0 && { read }) };
+  });
+
+const parseAgentSources = (value: unknown): AgentSources[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const out: AgentSources[] = [];
+  for (const item of value as unknown[]) {
+    const entry = (item ?? {}) as Record<string, unknown>;
+    const recordIds = texts(entry.recordIds);
+    const read = texts(entry.read ?? []);
+    if (
+      typeof entry.agentKey !== 'string' ||
+      entry.agentKey === '' ||
+      recordIds === undefined ||
+      read === undefined
+    )
+      return undefined;
+    out.push({
+      agentKey: entry.agentKey,
+      recordIds,
+      ...(read.length > 0 && { read }),
+    });
+  }
+  return out;
+};
+
 /** The sources of every one of `parts`; incomplete when one of them is, or when there are too many to keep. */
+/** Whether a file made of what `part` stands for names all it can repeat. */
+const namesAllGiven = (part: SourcesGiven): boolean =>
+  (part.complete && part.readCut !== true) || part.allNamed === true;
+
+/**
+ * The sources of every one of `parts`; incomplete when one of them is, or when there are too many to keep. What is
+ * known stays named even then: a file made of them closes with it.
+ */
 export function joinSourcesGiven(
   parts: Iterable<SourcesGiven | undefined>,
 ): SourcesGiven {
@@ -68,37 +180,96 @@ export function joinSourcesGiven(
       .flatMap((part) => part.unopened ?? [])
       .filter((id) => !wasPicked.has(id)),
   );
-  const isOver =
-    recordIds.length + urls.length + picked.length + unopened.length >
+  const asAgents = joinAgentSources(all.flatMap((part) => part.asAgents ?? []));
+  const agentIds = asAgents.reduce(
+    (n, part) => n + part.recordIds.length + (part.read ?? []).length,
+    0,
+  );
+  // An agent's ids decide for the asker too: with too many of them, the chat's earlier answers do (`tooMany`).
+  const over =
+    recordIds.length +
+      urls.length +
+      picked.length +
+      unopened.length +
+      agentIds >
     MAX_SOURCES_GIVEN;
   const tooMany =
-    (isOver || all.some((part) => part.tooMany === true)) &&
+    (over || all.some((part) => part.tooMany === true)) &&
     all.every((part) => part.complete || part.tooMany === true);
-  if (isOver)
-    return {
-      recordIds: [],
-      readCut: true,
-      ...(tooMany && { tooMany }),
-      complete: false,
-    };
   const used = new Set(recordIds);
   const read = sorted(
     all.flatMap((part) => part.read ?? []).filter((id) => !used.has(id)),
   );
-  const cut =
-    read.length > MAX_READ_GIVEN || all.some((part) => part.readCut === true);
+  // One part's word that the asker could open an id is enough.
+  const opened = new Set(
+    all.flatMap((part) => {
+      const lack = new Set(part.mayLack ?? []);
+      return (part.read ?? []).filter((id) => !lack.has(id));
+    }),
+  );
+  const overRead = read.length > MAX_READ_GIVEN;
+  // The ids the asker could open go first: those are the ones a file of theirs must name.
+  const kept = overRead
+    ? sorted(
+        [
+          ...read.filter((id) => opened.has(id)),
+          ...read.filter((id) => !opened.has(id)),
+        ].slice(0, MAX_READ_GIVEN),
+      )
+    : read;
+  const mayLack = kept.filter((id) => !opened.has(id));
+  const cut = over || overRead || all.some((part) => part.readCut === true);
+  const complete = !over && all.every((part) => part.complete);
+  const allNamed = !over && !overRead && all.every(namesAllGiven);
+  const olderText =
+    cut &&
+    complete &&
+    !overRead &&
+    !allNamed &&
+    all.every((part) => namesAllGiven(part) || part.olderText === true);
   return {
-    recordIds,
-    ...(urls.length > 0 && { urls }),
-    ...(picked.length > 0 && { picked }),
-    ...(unopened.length > 0 && { unopened }),
-    ...(cut ? { readCut: true as const } : read.length > 0 && { read }),
+    recordIds: over ? recordIds.slice(0, MAX_SOURCES_GIVEN) : recordIds,
+    ...(!over && urls.length > 0 && { urls }),
+    ...(!over && picked.length > 0 && { picked }),
+    ...(!over && unopened.length > 0 && { unopened }),
+    ...(kept.length > 0 && { read: kept }),
+    // Past the limit an agent's ids go: the chat's earlier answers decide in their place.
+    ...(!over && asAgents.length > 0 && { asAgents }),
+    ...(mayLack.length > 0 && { mayLack }),
+    ...(cut && { readCut: true as const }),
+    ...(allNamed && (cut || !complete) && { allNamed: true as const }),
+    ...(olderText && { olderText }),
     ...(tooMany && { tooMany }),
     ...(all.some((part) => part.memories === true) && {
       memories: true as const,
     }),
-    complete: all.every((part) => part.complete),
+    complete,
   };
+}
+
+/**
+ * What a run is told of its history, for the files it makes: a file can repeat an earlier answer as an answer can, and
+ * opens with these records. Whoever reads the file, what those runs read counts, used or not; the used ones go first,
+ * so a file that can't keep them all keeps those. `mayLack` are those the file's owner may never have been able to open.
+ * Never shown.
+ */
+export function sourcesGivenToRun(
+  given: SourcesGiven,
+): Pick<SourcesGiven, 'recordIds' | 'mayLack' | 'complete'> {
+  return {
+    recordIds: [...new Set([...given.recordIds, ...(given.read ?? [])])],
+    ...(given.mayLack !== undefined && { mayLack: given.mayLack }),
+    complete: namesAllGiven(given),
+  };
+}
+
+/** The records of `given` its asker could open when the turn started, those the answers used first. */
+export function openedByAsker(given: SourcesGiven): string[] {
+  const lack = new Set(given.mayLack ?? []);
+  return [
+    ...given.recordIds,
+    ...(given.read ?? []).filter((id) => !lack.has(id)),
+  ];
 }
 
 /** A stored `sourcesGiven`; undefined when the row has none (written before it was recorded), incomplete when malformed. */
@@ -110,12 +281,16 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
   const picked = texts(given.picked ?? []);
   const unopened = texts(given.unopened ?? []);
   const read = texts(given.read ?? []);
+  const asAgents = parseAgentSources(given.asAgents ?? []);
+  const mayLack = texts(given.mayLack ?? []);
   if (
     recordIds === undefined ||
     urls === undefined ||
     picked === undefined ||
     unopened === undefined ||
-    read === undefined
+    read === undefined ||
+    asAgents === undefined ||
+    mayLack === undefined
   )
     return { recordIds: [], readCut: true, complete: false };
   return {
@@ -124,12 +299,44 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(picked.length > 0 && { picked }),
     ...(unopened.length > 0 && { unopened }),
     ...(read.length > 0 && { read }),
+    ...(asAgents.length > 0 && { asAgents }),
+    ...(mayLack.length > 0 && { mayLack }),
     ...(given.readCut === true && { readCut: true as const }),
+    ...(given.allNamed === true && { allNamed: true as const }),
+    ...(given.olderText === true && { olderText: true as const }),
     ...(given.tooMany === true &&
       given.complete !== true && { tooMany: true as const }),
     ...(given.memories === true && { memories: true as const }),
     complete: given.complete === true,
   };
+}
+
+/**
+ * Every record an answer's words may rest on: what its own run read and what the earlier answers it was given used, in
+ * any way. Undefined when either is not known in full, or names something other than a record.
+ */
+export function allBehind(row: {
+  sourcesRead?: unknown;
+  sourcesGiven?: unknown;
+}): string[] | undefined {
+  const read = allItRead(row.sourcesRead);
+  const given = parseSourcesGiven(row.sourcesGiven);
+  if (
+    read === undefined ||
+    given?.complete !== true ||
+    given.readCut === true ||
+    given.urls !== undefined
+  )
+    return undefined;
+  return [
+    ...new Set([
+      ...read,
+      ...given.recordIds,
+      ...(given.picked ?? []),
+      ...(given.unopened ?? []),
+      ...(given.read ?? []),
+    ]),
+  ];
 }
 
 /** `given` for a turn whose question picked `picks`, of which `closed` were not open to its asker as they asked. */
@@ -158,29 +365,56 @@ export function withSourcesLeft(
   given: SourcesGiven,
   left: SourcesGiven,
 ): SourcesGiven {
+  const read = [...left.recordIds, ...(left.read ?? [])];
   return joinSourcesGiven([
     given,
     {
       recordIds: [],
-      read: [...left.recordIds, ...(left.read ?? [])],
+      read,
+      mayLack: read,
       ...((left.readCut === true ||
         !left.complete ||
         (left.urls ?? []).length > 0) && { readCut: true as const }),
+      ...(left.allNamed === true && { allNamed: true as const }),
       ...(left.memories === true && { memories: true as const }),
       complete: true,
     },
   ]);
 }
 
-/** `value` as a copy for someone other than its asker keeps it: all its runs read counts for them. */
-export function sourcesGivenToOthers(value: unknown): SourcesGiven | undefined {
+/**
+ * `value` as a copy for someone other than its asker keeps it: all its runs read counts for them, whoever read it. What
+ * a service agent read is theirs to be able to open, so the copy is not asked about the agent. `inChat`: for a later
+ * answer of the same chat, where `olderText` still holds; a copy goes without it.
+ */
+export function sourcesGivenToOthers(
+  value: unknown,
+  inChat = false,
+): SourcesGiven | undefined {
   const given = parseSourcesGiven(value);
   if (given === undefined) return undefined;
   // Nobody else is judged by the earlier answers of the chat: too many to keep is unknown to them.
-  const { read, readCut, unopened, tooMany: _tooMany, ...rest } = given;
+  const {
+    read,
+    readCut,
+    allNamed,
+    olderText,
+    unopened,
+    mayLack: _mayLack,
+    tooMany: _tooMany,
+    asAgents: _asAgents,
+    ...rest
+  } = given;
+  const known = allNamed === true && { allNamed };
+  const older = inChat && olderText === true;
   return joinSourcesGiven([
-    rest,
+    { ...rest, ...known },
     { recordIds: [], picked: unopened ?? [], complete: true },
-    { recordIds: read ?? [], complete: readCut !== true },
+    {
+      recordIds: read ?? [],
+      complete: readCut !== true || older,
+      ...known,
+      ...(older && { readCut: true as const, olderText }),
+    },
   ]);
 }

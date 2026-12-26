@@ -1,11 +1,18 @@
 """Connector delete: what else it stops, and what it leaves for the reconciler."""
+import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import fakeredis.aioredis
 import pytest
 
+from app.connectors.services import event_service
 from app.connectors.services.event_service import EventService
+from app.connectors.services.storage_release import _connector_finisher
+from app.connectors.sources.localKB.handlers.delete_lease import (
+    FINISHER_OWNER,
+    lease_key,
+)
 from app.modules.indexing import replay_set
 
 MODULE = "app.connectors.services.event_service"
@@ -94,6 +101,105 @@ class TestConnectorDeletedHook:
         hook.assert_not_awaited()
 
 
+class Leases:
+    """The two lease calls of a settings store, on one dict."""
+
+    def __init__(self, config: AsyncMock) -> None:
+        self.kv: dict[str, dict] = {}
+        config.create_config_if_absent, config.set_config = self.create, self.put
+        config.get_config, config.delete_config = self.read, self.drop
+
+    async def create(self, key: str, value: dict, **_k: object) -> bool:
+        return self.kv.setdefault(key, value) is value
+
+    async def put(self, key: str, value: dict, **_k: object) -> bool:
+        self.kv[key] = value
+        return True
+
+    async def read(self, key: str, default: object = None, **_k: object) -> object:
+        return self.kv.get(key, default)
+
+    async def drop(self, key: str) -> bool:
+        return self.kv.pop(key, None) is not None
+
+
+class TestAFailedDeleteAndTheFinisher:
+    """A delete that fails before it removed anything puts the connector back. The storage-release loop's finisher must not
+    delete the connector in that moment: its records and grants would be gone from a connector shown as active."""
+
+    @staticmethod
+    def _finisher(svc: EventService) -> object:
+        return _connector_finisher(MagicMock(), svc.graph_provider, AsyncMock(), None, svc.app_container.config_service.return_value)
+
+    @pytest.mark.asyncio
+    async def test_the_finisher_deletes_nothing_while_the_connector_is_put_back(self) -> None:
+        svc = _service({"success": False, "error": "refused"})
+        Leases(svc.app_container.config_service.return_value)
+        finish, answers = self._finisher(svc), []
+
+        async def put_back(*_a: object, **_k: object) -> None:
+            answers.append(await finish("o1", "c1"))  # the loop's turn comes here: the graph still says DELETING
+
+        svc.graph_provider.batch_upsert_nodes = put_back
+        assert await _delete(svc, MagicMock()) is True
+        assert answers == [{"success": False}]
+        svc.graph_provider.delete_connector_instance.assert_awaited_once()  # the event's own, no second one
+
+    @pytest.mark.asyncio
+    async def test_the_event_neither_deletes_nor_puts_back_under_the_finisher(self) -> None:
+        svc = _service({"success": False, "error": "refused"})
+        leases = Leases(svc.app_container.config_service.return_value)
+        leases.kv[lease_key("c1")] = {"owner": f"{FINISHER_OWNER}1"}
+
+        assert await _delete(svc, MagicMock()) is False
+        svc.graph_provider.delete_connector_instance.assert_not_awaited()
+        svc.graph_provider.batch_upsert_nodes.assert_not_awaited()
+        assert lease_key("c1") in leases.kv
+
+    @pytest.mark.asyncio
+    async def test_a_delete_that_cannot_read_the_holder_still_gets_finished(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The holder may be a delete event that died before it recorded an intent, and this event's redeliveries end too."""
+        svc = _service({"success": True})
+        config = svc.app_container.config_service.return_value
+        Leases(config).kv[lease_key("c1")] = {"owner": "connector-delete:dead"}
+        config.get_config = AsyncMock(side_effect=ConnectionError("kv down"))
+        recorded = AsyncMock()
+        monkeypatch.setattr(f"{MODULE}.read_pending_storage_release", AsyncMock(side_effect=[ConnectionError("kv down"), None]))
+        others = {n: AsyncMock() for n in ("record_pending_entity_cleanup", "record_pending_late_write_sweep")}
+        for name, stub in (others | {"record_pending_storage_release": recorded}).items():
+            monkeypatch.setattr(f"{MODULE}.{name}", stub)
+        monkeypatch.setattr(f"{MODULE}._OWED_DELETE_RETRY_SECONDS", (0.0, 0.0))
+
+        assert await _delete(svc, None) is False
+        svc.graph_provider.delete_connector_instance.assert_not_awaited()
+        await asyncio.gather(*event_service._storage_release_tasks)
+        recorded.assert_awaited_once()
+        for stub in others.values():
+            stub.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_delete_without_a_lease_does_not_put_back_what_the_finisher_is_deleting(self) -> None:
+        """The store did not take the lease, so the finisher could start beside this delete."""
+        svc = _service({"success": False, "partial": False, "error": "read failed"})
+        config = svc.app_container.config_service.return_value
+        leases = Leases(config)
+        config.create_config_if_absent = AsyncMock(side_effect=RuntimeError("kv down"))
+        leases.kv[lease_key("c1")] = {"owner": f"{FINISHER_OWNER}1"}
+        with patch(f"{MODULE}.record_pending_entity_cleanup", AsyncMock()), \
+                patch(f"{MODULE}.record_pending_storage_release", AsyncMock()), \
+                patch(f"{MODULE}.record_pending_late_write_sweep", AsyncMock()):
+            assert await _delete(svc, None) is False
+        svc.graph_provider.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_lease_goes_once_the_connector_is_back(self) -> None:
+        svc = _service({"success": False, "error": "refused"})
+        leases = Leases(svc.app_container.config_service.return_value)
+        assert await _delete(svc, MagicMock()) is True
+        svc.graph_provider.batch_upsert_nodes.assert_awaited_once()
+        assert lease_key("c1") not in leases.kv
+
+
 class TestDeletedConnectorLeavesNoCacheEntries:
     @pytest.mark.asyncio
     async def test_cache_entries_and_epoch_are_dropped_after_success(self) -> None:
@@ -110,6 +216,41 @@ class TestDeletedConnectorLeavesNoCacheEntries:
         notify.assert_not_awaited()
 
 
+class TestDeleteLease:
+    """While the delete runs, the storage-release loop must see it and neither start a second copy nor finish one that is
+    about to be put back."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("result", [{"success": True}, {"success": False, "partial": True, "error": "x"}])
+    async def test_the_lease_is_held_from_the_intent_until_the_graph_delete_ends(self, result: dict) -> None:
+        svc = _service(result)
+        held: list[bool] = []
+        leases: set[str] = set()
+        config = svc.app_container.config_service.return_value
+
+        async def take(key: str, *_a: object, **_k: object) -> bool:
+            leases.add(key)
+            return True
+
+        async def drop(key: str) -> bool:
+            leases.discard(key)
+            return True
+
+        async def delete(**_k: object) -> dict:
+            held.append(lease_key("c1") in leases)
+            return result
+
+        async def record(*_a: object, **_k: object) -> None:
+            held.append(lease_key("c1") in leases)
+
+        config.create_config_if_absent, config.delete_config = take, drop
+        svc.graph_provider.delete_connector_instance = delete
+
+        with patch(f"{MODULE}.record_pending_storage_release", record):
+            assert await _delete(svc, MagicMock()) is result["success"]
+        assert held == [True, True] and lease_key("c1") not in leases
+
+
 class TestPartialDelete:
     @pytest.mark.asyncio
     async def test_partial_result_stays_deleting(self) -> None:
@@ -123,7 +264,7 @@ class TestPartialDelete:
     async def test_failure_before_deleting_started_reverts(self) -> None:
         svc = _service({"success": False, "partial": False, "error": "read failed"})
 
-        assert await _delete(svc, MagicMock()) is False
+        assert await _delete(svc, MagicMock()) is True
 
         (nodes, _), _ = svc.graph_provider.batch_upsert_nodes.await_args
         assert nodes[0]["status"] is None
@@ -165,13 +306,13 @@ class TestConversationTextGoesWithTheConnector:
 
         svc = _service({"success": True})
         svc.graph_provider.get_records_by_status = AsyncMock(side_effect=ConnectionError("graph down"))
-        assert await _delete(svc, None) is False
+        assert await _delete(svc, None) is True  # put back
         svc.graph_provider.delete_connector_instance.assert_not_awaited()
 
         svc = _service({"success": True})
         svc.graph_provider.get_records_by_status = AsyncMock(return_value=[SimpleNamespace(id="r1")])
         with patch(f"{MODULE}.record_redaction_intent", AsyncMock(side_effect=RedactionIntentError("kv down"))):
-            assert await _delete(svc, None) is False
+            assert await _delete(svc, None) is True
         svc.graph_provider.delete_connector_instance.assert_not_awaited()
 
 
@@ -241,7 +382,87 @@ class TestDeleteNotices:
 
         svc.app_container.kafka_service = MagicMock(return_value=MagicMock(publish_notification=publish))
 
-        assert await self._delete_as(svc, "u1") is False
+        assert await self._delete_as(svc, "u1") is True
 
         [notice] = sent
         assert (notice["orgId"], notice["severity"], notice["recipientUserIds"]) == ("o1", "error", ["u1"])
+
+
+INTENTS = ("record_pending_entity_cleanup", "record_pending_storage_release", "record_pending_late_write_sweep")
+
+
+class TestADeleteThatMayHaveRemovedSomething:
+    """A connector that lost part of its data is never shown as active again, and never left DELETING with nobody to finish it."""
+
+    @staticmethod
+    def _intents(monkeypatch: pytest.MonkeyPatch, *, earlier: list, fail: str | None = None) -> dict[str, AsyncMock]:
+        """``earlier``: what each read of the storage-release intent answers. ``fail``: the intent the store refuses."""
+        monkeypatch.setattr(f"{MODULE}.read_pending_storage_release", AsyncMock(side_effect=earlier))
+        stubs = {name: AsyncMock(side_effect=RuntimeError("kv down") if name == fail else None) for name in INTENTS}
+        for name, stub in stubs.items():
+            monkeypatch.setattr(f"{MODULE}.{name}", stub)
+        return stubs
+
+    @pytest.mark.asyncio
+    async def test_an_earlier_attempt_nobody_can_ask_about_is_not_put_back_and_its_delete_is_owed(self, monkeypatch) -> None:
+        stubs = self._intents(
+            monkeypatch, earlier=[ConnectionError("kv down"), ConnectionError("kv down"), None], fail="record_pending_entity_cleanup",
+        )
+        stubs["record_pending_entity_cleanup"].side_effect = [RuntimeError("kv down"), None]  # it answers again later
+        monkeypatch.setattr(f"{MODULE}._OWED_DELETE_RETRY_SECONDS", (0.0,))
+        svc = _service({"success": True})
+
+        assert await _delete(svc, None) is False
+        svc.graph_provider.batch_upsert_nodes.assert_not_awaited()
+        svc.graph_provider.delete_connector_instance.assert_not_awaited()
+
+        await asyncio.gather(*event_service._storage_release_tasks)
+        stubs["record_pending_storage_release"].assert_awaited_once()
+        assert stubs["record_pending_storage_release"].await_args.kwargs["connector_id"] == "c1"
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_answers_again_and_knows_no_earlier_attempt_lets_it_be_put_back(self, monkeypatch) -> None:
+        self._intents(monkeypatch, earlier=[ConnectionError("kv down"), None, None], fail="record_pending_entity_cleanup")
+        svc = _service({"success": True})
+
+        assert await _delete(svc, None) is True
+        (nodes, _), _ = svc.graph_provider.batch_upsert_nodes.await_args
+        assert nodes[0]["status"] is None
+
+    @staticmethod
+    async def _delete_local_repo(svc: EventService, remove_mirror: AsyncMock) -> bool:
+        with patch(f"{MODULE}.get_coordinator", return_value=None), patch(f"{MODULE}.remove_mirror", remove_mirror), \
+                patch(f"{MODULE}.reindex_task_manager", MagicMock(cancel_by_prefix=AsyncMock())):
+            return await svc._handle_delete(
+                "localrepository", {"orgId": "o1", "connectorId": "c1", "connectorType": "Local Repository"},
+            )
+
+    @pytest.mark.asyncio
+    async def test_the_pushed_files_stay_until_the_intents_are_recorded(self, monkeypatch) -> None:
+        self._intents(monkeypatch, earlier=[None, None], fail="record_pending_entity_cleanup")
+        svc, removed = _service({"success": True}), AsyncMock(return_value=True)
+
+        assert await self._delete_local_repo(svc, removed) is True
+        removed.assert_not_awaited()
+        svc.graph_provider.batch_upsert_nodes.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_connector_whose_pushed_files_went_is_not_put_back(self, monkeypatch) -> None:
+        self._intents(monkeypatch, earlier=[None])
+        monkeypatch.setattr(f"{MODULE}.connector_record_ids", AsyncMock(side_effect=ConnectionError("graph down")))
+        svc, removed = _service({"success": True}), AsyncMock(return_value=True)
+
+        assert await self._delete_local_repo(svc, removed) is False
+        removed.assert_awaited_once()
+        svc.graph_provider.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_put_back_the_store_refuses_keeps_the_intent(self, monkeypatch) -> None:
+        self._intents(monkeypatch, earlier=[None, {"connectorId": "c1"}])
+        clear = AsyncMock(return_value=True)
+        monkeypatch.setattr(f"{MODULE}.clear_pending_storage_release", clear)
+        svc = _service({"success": False, "partial": False, "error": "refused"})
+        svc.graph_provider.batch_upsert_nodes = AsyncMock(return_value=False)
+
+        assert await _delete(svc, None) is False
+        clear.assert_not_awaited()

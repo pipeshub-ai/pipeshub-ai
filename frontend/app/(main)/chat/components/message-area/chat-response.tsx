@@ -111,7 +111,7 @@ import { useChatStore } from '../../store';
 import { toast } from '@/lib/store/toast-store';
 import { askedAgainHere, checkSources } from '../../utils/check-sources';
 import { isPlainChat, nothingOpenIn, openChatNow, openTurnScope, picksAreClosed, sayNothingOpen } from '../../utils/open-scope';
-import { resendApplied, resendScope } from '../../utils/restore-applied-filters';
+import { lostPicks, resendApplied, resendScope } from '../../utils/restore-applied-filters';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { debugLog } from '../../debug-logger';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -519,10 +519,10 @@ export const ChatResponse = React.memo(function ChatResponse({
     // and the question goes without the others.
     let scope = appliedFilters;
     const plain = isPlainChat(useChatStore.getState(), answerSlotId);
-    if (plain && scope && hasAnyFilter(scope)) {
+    if (plain && scope && (hasAnyFilter(scope) || lostPicks(scope))) {
       const openChat = openChatNow();
       setCheckingSources(true);
-      await checkSources(scope);
+      await checkSources(hasAnyFilter(scope) ? scope : useChatStore.getState().settings.filters);
       setCheckingSources(false);
       slot = useChatStore.getState().slots[answerSlotId];
       // Another chat was opened, or another answer started: it is not asked there.
@@ -560,8 +560,11 @@ export const ChatResponse = React.memo(function ChatResponse({
         : { apps: [], kb: [] };
     }
     // Every project source off goes with the turn's own scope, not with what the picker holds now.
-    if (allProjectSourcesOff(slot, appliedFilters)) request.noSources = true;
-    else delete request.noSources;
+    // Said on the question too: the chat may have left the project since.
+    if (allProjectSourcesOff(slot, appliedFilters)) {
+      request.noSources = true;
+      if (request.appliedFilters) request.appliedFilters.narrowed = true;
+    } else delete request.noSources;
     if (attachments && attachments.length > 0) request.attachments = attachments;
     void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, scope));
   }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain, checkingSources, t]);
@@ -923,6 +926,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   // While the next answer streams, the streamed citations are that answer's: the row's own are the saved ones.
   const earlierMaps = isStreaming ? citationMaps : effectiveCitationMaps;
   const earlierCited = useMemo(() => citedEarlierReplies(earlier, earlierMaps), [earlier, earlierMaps]);
+  const earlierAnswers = useMemo(() => [...earlierCited.values()], [earlierCited]);
   // BGUI-2: the turn's jobs are drawn once, after its steps (`TurnJobs`); the steps leave them out.
   const isJob = useIsJobPart();
   const jobParts = useMemo(() => visibleActivityParts.filter(isJob), [visibleActivityParts, isJob]);
@@ -1223,9 +1227,6 @@ export const ChatResponse = React.memo(function ChatResponse({
         return;
       }
     }
-    // The failed copy gives way to the question asked again, so it shows once. A busy chat may not take the send, so it stays.
-    const rows = slot && rowId && !slot.isStreaming && !slot.remoteRunInProgress ? withoutFailedTurn(slot.messages, rowId) : null;
-    if (rows && slotId) updateSlot(slotId, { messages: rows });
     // A turn with every project source off is sent again with its own empty scope, whatever the picker holds now.
     onRetry?.({
       question,
@@ -1233,6 +1234,8 @@ export const ChatResponse = React.memo(function ChatResponse({
       collections,
       appliedFilters,
       ...(allProjectSourcesOff(slot, appliedFilters) ? { exactScope: true } : {}),
+      // The failed copy gives way to the question once it goes (`runtime`): a send that is refused leaves it.
+      ...(slot && rowId && withoutFailedTurn(slot.messages, rowId) ? { failedReply: rowId } : {}),
     });
   };
 
@@ -1853,6 +1856,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       leadingActions={leadingActions}
       room={ext.roomToolbar}
       content={speakContent}
+      earlierAnswers={earlierAnswers}
       citationMaps={effectiveCitationMaps}
       // A /run answer is the command's exit status: no model ran, so none is named.
       modelInfo={sentRunLine(question) === null ? modelInfo : undefined}
