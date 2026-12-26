@@ -545,8 +545,6 @@ class ToolExecutor:
                     public_reason=None if final.success else final.public_reason,
                     retry_after_s=None if final.success else final.retry_after_s,
                 )
-                # The code only (invalid_call, not_found, ...): it tells a refused call from a broken tool, never its args.
-                ended.error_code = known_code(final_result.error_code)
 
             if invocation is not None:
                 await self._invocation_journal.finish(  # pyright: ignore[reportOptionalMemberAccess]
@@ -554,6 +552,9 @@ class ToolExecutor:
                     result=final_result.model_dump(mode="json"),
                     success=not final_result.is_error,
                 )
+            # The code only (invalid_call, not_found, ...): it tells a refused call from a broken tool, never its args.
+            # Set once the outcome is journalled: a call that raises there has no code.
+            ended.error_code = known_code(final_result.error_code)
             return final_result
         except BaseException:
             if invocation is not None:

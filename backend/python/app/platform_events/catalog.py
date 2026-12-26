@@ -1751,7 +1751,7 @@ _event(
 )
 _event(
     "tool.call.completed",
-    "One call of an agent's tool ended: success, failure or skipped (denied, or waiting for approval). tool: the registered tool's name, or unregistered for a name the model made up; kind: builtin, mcp, openapi or sub_agent; error_code: why a failed result failed (unavailable, timeout, rate_limited, auth, not_found, invalid_call, policy_blocked, or failed when the tool named no reason), None for any other end, a blocked result and a call that raised. Never an argument, an output or an error's text",
+    "One call of an agent's tool ended: success, failure or skipped (denied, or waiting for approval). tool: the registered tool's name, or unregistered for a name the model made up; kind: builtin, mcp, openapi or sub_agent; error_code: why a failed result failed (unavailable, timeout, rate_limited, auth, not_found, invalid_call, or failed when the tool named no reason), None for any other end, a blocked result and a call that raised. Never an argument, an output or an error's text",
     "tool",
     "kind",
     "org_id",
