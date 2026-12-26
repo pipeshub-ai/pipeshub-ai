@@ -370,3 +370,17 @@ class TestGroupedRowHits:
         from app.utils.record_block_selection import _hits_from_search
 
         assert _hits_from_search(self._response({"blockIndex": 1, "rowBlockIds": ["row-1", "row-2"]}), "v1") == [1]
+
+
+@pytest.mark.parametrize(("block", "heading"), [
+    # A stored level alone, with no sub-type and no "#" in the text, marks a heading.
+    ({"type": "text", "data": "Key parameters", "heading_level": 2}, True),
+    ({"type": "text", "data": "Pump manual", "heading_level": 0}, True),
+    ({"type": "text", "sub_type": "heading", "data": "Key parameters"}, True),
+    ({"type": "text", "data": "## Key parameters"}, True),
+    ({"type": "text", "data": "Flow rate 40 l/min.", "heading_level": None}, False),
+])
+def test_a_heading_is_known_by_its_stored_level_too(block: dict, heading: bool) -> None:
+    from app.utils.record_block_selection import _is_heading
+
+    assert _is_heading(block) is heading

@@ -34,7 +34,7 @@ services:
         soft: 60000
         hard: 60000
     ports:
-      - "17687:7687"
+      - "127.0.0.1:17687:7687"
     environment:
       - NEO4J_AUTH=neo4j/ensure-it-pass
       # The default waits for a lock forever. test_partial_write_failures_real_backends
@@ -69,7 +69,7 @@ services:
         soft: 65536
         hard: 65536
     ports:
-      - "18529:8529"
+      - "127.0.0.1:18529:8529"
     environment:
       - ARANGO_ROOT_PASSWORD=ensure-it-pass
       # ArangoDB sizes itself from the host's RAM, not the container's; tell it the limit set below (the same literal).

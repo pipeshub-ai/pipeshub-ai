@@ -5,12 +5,17 @@
  *
  * The AI backend sends it with the answer of a turn on today's loop (`sourcesRead` in `complete`); a durable run's is
  * read here from its journal, the records each tool call added to the citation state (`x.pipeshub.citations.recorded`).
+ * What it was told of earlier work counts too: a memory it was given or looked up, and text an earlier run wrote for the
+ * agent, each with the sources of the turn it was written in (`x.pipeshub.memory.recalled`, `skillLabels`).
  * Public web results name no record and are left out. A chat message, an item that names no record, a list past
  * `MAX_SOURCES_READ`, or a child run too deep to read leaves it incomplete: another person's answer is then unconfirmed
  * for them.
  */
 import { isChatCitation } from '../../../libs/repositories/conversation/citation-fields';
 import type { JournalEvent } from './journal';
+import { MEMORY_RECALLED_EVENT } from './memory';
+import type { SourcesGiven } from './sources-given';
+import { parseTurnLabel } from './turn-labels';
 
 export interface SourcesRead {
   /** Record ids, sorted, each once; a live item's temporary id (`live:`) too, which no record check can decide. */
@@ -18,10 +23,25 @@ export interface SourcesRead {
   /** False when the run read something these ids do not name. */
   complete: boolean;
   /**
+   * These ids, with what the answers before it used (`SourcesGiven`), are all that reached the answer: the AI backend's
+   * own account of the run, which knows what its code and its sub-agents were given. An answer can say nothing that did
+   * not reach its run, so what holds for a file made of it holds for its own text and for a later answer given it: who
+   * can open every one of them may read it. It is no word for an item among them that no check can decide (a live item),
+   * and it is only for the lists of the row it is stored on.
+   */
+  allNamed?: true;
+  /**
    * The run read all of them as a service agent's own identity, not as the asker: the agent's users read what it
    * found, so the asker's own answer is judged without them (`readAsAgent`). Another person's is judged by them all.
    */
   asAgent?: boolean;
+  /**
+   * Those of `recordIds` that the run itself never read: an earlier turn had, which a memory or a skill it was given was
+   * learned in. They say nothing of whom the run read as, so `asAgent` is not said of them (`readAsAgent`).
+   */
+  told?: string[];
+  /** A memory reached the run or a sub-agent of it, also where the answer's label is incomplete and names none. */
+  memories?: true;
   /** The knowledge limit of the token that asked: the run could reach nothing outside it (`madeWithin`). */
   within?: KnowledgeScope;
 }
@@ -37,6 +57,9 @@ export interface KnowledgeScope {
 export const MAX_SOURCES_READ = 2000;
 
 const CITATIONS_EVENT = 'x.pipeshub.citations.recorded';
+const ANSWER_FINALIZED = 'x.pipeshub.answer.finalized';
+/** Among `skillLabels`: the worker's list of all that reached the answer it is written with. It told the run nothing. */
+const ANSWER_SOURCES = 'harness/answer_sources';
 
 type Json = Record<string, unknown>;
 
@@ -54,6 +77,8 @@ const firstText = (item: Json, keys: readonly string[]): string | undefined => {
 /** Collects record ids; `add` says false once the item named nothing a record check can decide. */
 class Collector {
   private readonly ids = new Set<string>();
+  /** What earlier turns had read, whoever read it: it doesn't change whom this run read as. */
+  private readonly told = new Set<string>();
   private complete = true;
   /** Whether every id so far was read as the agent, and whether the next ones are. */
   private asAgent = true;
@@ -96,6 +121,22 @@ class Collector {
     else this.complete = false;
   }
 
+  /** Text an earlier turn wrote, with that turn's label; `entries` are one journaled list of them. */
+  earlier(entries: unknown): void {
+    if (!Array.isArray(entries)) {
+      this.complete = false;
+      return;
+    }
+    for (const entry of entries as unknown[]) {
+      const label = isObject(entry) ? parseTurnLabel(entry.label) : null;
+      if (label?.complete !== true) this.complete = false;
+      for (const source of label?.sources ?? []) {
+        if (source.kind === 'live') this.complete = false;
+        else this.told.add(source.recordId);
+      }
+    }
+  }
+
   unknown(): void {
     this.complete = false;
   }
@@ -103,27 +144,77 @@ class Collector {
   merge(other: SourcesRead | undefined): void {
     if (other === undefined) return;
     this.readBy(other.asAgent === true);
-    for (const id of other.recordIds) this.add(id);
+    const told = new Set(other.told ?? []);
+    for (const id of other.recordIds) {
+      if (told.has(id)) this.told.add(id);
+      else this.add(id);
+    }
     if (!other.complete) this.complete = false;
   }
 
   result(): SourcesRead | undefined {
-    if (this.ids.size === 0 && this.complete) return undefined;
-    const sorted = [...this.ids].sort();
-    const asAgent = this.asAgent && sorted.length > 0;
+    const sorted = [...new Set([...this.ids, ...this.told])].sort();
+    if (sorted.length === 0 && this.complete) return undefined;
+    const asAgent = this.asAgent && this.ids.size > 0;
+    const recordIds = sorted.slice(0, MAX_SOURCES_READ);
+    const told = recordIds.filter((id) => !this.ids.has(id));
     return {
-      recordIds: sorted.slice(0, MAX_SOURCES_READ),
+      recordIds,
       complete: this.complete && sorted.length <= MAX_SOURCES_READ,
       ...(asAgent && { asAgent }),
+      ...(told.length > 0 && { told }),
     };
   }
 }
 
 type RunEvent = Pick<JournalEvent, 'type' | 'runId' | 'data'>;
 
+const listsAnswer = (entry: unknown): entry is Json =>
+  isObject(entry) && entry.skill === ANSWER_SOURCES;
+
+/**
+ * `read` with `allNamed` when the worker listed, right before the answer the run ended with, all that reached it, and
+ * every record of that list is in `read` or in what the answer was `given`: a reader who can open those then has all of
+ * it. An answer of another attempt, a later one, or a record that neither names, is no such word. Where the run named
+ * nothing itself, the list is what says that it read nothing.
+ */
+export function withAllNamed(
+  read: SourcesRead | undefined,
+  given: SourcesGiven | undefined,
+  events: ReadonlyArray<
+    RunEvent & Pick<JournalEvent, 'seq' | 'attemptId' | 'writer'>
+  >,
+  runId: string,
+): SourcesRead | undefined {
+  if (given === undefined || read?.complete === false) return read;
+  const own = events.filter((event) => event.runId === runId);
+  const answer = own.filter((event) => event.type === ANSWER_FINALIZED).pop();
+  const said = own.find(
+    (event) =>
+      answer !== undefined &&
+      event.type === CITATIONS_EVENT &&
+      event.seq === answer.seq - 1 &&
+      event.attemptId === answer.attemptId,
+  );
+  const entries: unknown = said?.data?.skillLabels;
+  const entry = Array.isArray(entries) ? entries.find(listsAnswer) : undefined;
+  const label = parseTurnLabel(entry?.label);
+  if (label?.complete !== true || label.unnamedReads !== false) return read;
+  const named = new Set([
+    ...(read?.recordIds ?? []),
+    ...given.recordIds,
+    ...(given.read ?? []),
+  ]);
+  return label.sources.every(
+    (source) => source.kind !== 'live' && named.has(source.recordId),
+  )
+    ? { ...(read ?? { recordIds: [], complete: true }), allNamed: true }
+    : read;
+}
+
 /**
  * What `runId`'s own tool calls read, from its journal; `children` are its child runs' (`sourcesReadOfRun` each, or
- * undefined for a child that could not be read). Undefined when the run read no record.
+ * null for a child that can't say what it read). Undefined when the run read no record.
  */
 export function sourcesReadOfRun(
   events: readonly RunEvent[],
@@ -132,8 +223,10 @@ export function sourcesReadOfRun(
 ): SourcesRead | undefined {
   const out = new Collector();
   for (const event of events) {
-    if (event.type !== CITATIONS_EVENT || event.runId !== runId) continue;
+    if (event.runId !== runId) continue;
     const data = event.data;
+    if (event.type === MEMORY_RECALLED_EVENT) out.earlier(data?.['entries']);
+    if (event.type !== CITATIONS_EVENT) continue;
     if (!isObject(data)) continue;
     out.readBy(data.asAgent === true);
     if (isObject(data.records)) {
@@ -145,6 +238,12 @@ export function sourcesReadOfRun(
     }
     const known = data.knownRecordIds;
     if (Array.isArray(known)) for (const id of known) out.id(id);
+    if (data.skillLabels !== undefined)
+      out.earlier(
+        Array.isArray(data.skillLabels)
+          ? data.skillLabels.filter((entry) => !listsAnswer(entry))
+          : data.skillLabels,
+      );
   }
   for (const child of children) {
     // A child that could not be read read something nobody can name.
@@ -152,6 +251,37 @@ export function sourcesReadOfRun(
     else out.merge(child);
   }
   return out.result();
+}
+
+/**
+ * What a run that named no record keeps (`sourcesReadOfRun` undefined): an empty list, or nothing when its journal
+ * can't say so. A worker records a call's citation state only when there is some, so a call that recorded none read
+ * nothing if the run's own label is complete, and is unknown if it is not: a call whose citations could not be prepared
+ * leaves the same silence. What one call recorded says nothing of another.
+ */
+export function readNothingOf(
+  events: readonly RunEvent[],
+  runId: string,
+): SourcesRead | undefined {
+  const own = events.filter((event) => event.runId === runId);
+  // Counted, not matched: an intent names its invocation, what a call recorded may name the model's id of the call.
+  const count = (type: string, id: string): number =>
+    new Set(
+      own.flatMap((event) =>
+        event.type === type && typeof event.data?.[id] === 'string'
+          ? [event.data[id]]
+          : [],
+      ),
+    ).size;
+  const known =
+    count(CITATIONS_EVENT, 'callId') >= count('tool.intent', 'invocationId') ||
+    own.some(
+      (event) =>
+        event.type === ANSWER_FINALIZED &&
+        (event.data?.['label'] as { complete?: unknown } | undefined)
+          ?.complete === true,
+    );
+  return known ? { recordIds: [], complete: true } : undefined;
 }
 
 const sameIds = (a: unknown, b: readonly string[]): boolean =>
@@ -180,17 +310,25 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
     value.complete === true &&
     recordIds.length === value.recordIds.length &&
     recordIds.length <= MAX_SOURCES_READ;
+  const told = Array.isArray(value.told)
+    ? value.told.filter((id): id is string => typeof id === 'string')
+    : [];
   return {
     recordIds: recordIds.slice(0, MAX_SOURCES_READ),
     complete,
+    ...(complete && value.allNamed === true && { allNamed: true as const }),
     ...(value.asAgent === true && { asAgent: true }),
+    ...(told.length > 0 && { told }),
+    ...(value.memories === true && { memories: true as const }),
   };
 }
 
 /** What a stored `sourcesRead` says its run read as a service agent (`SourcesRead.asAgent`); undefined when none. */
 export function readAsAgent(value: unknown): ReadonlySet<string> | undefined {
   const read = parseSourcesRead(value);
-  return read?.asAgent === true ? new Set(read.recordIds) : undefined;
+  if (read?.asAgent !== true) return undefined;
+  const told = new Set(read.told ?? []);
+  return new Set(read.recordIds.filter((id) => !told.has(id)));
 }
 
 /** `value` as another person's copy keeps it: their run read as the agent for them, not for the copy's owner. */

@@ -363,6 +363,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -445,6 +446,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -526,6 +528,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -556,6 +559,7 @@
      "info": "function",
      "warn": "function"
     },
+    "recheckHistory": "function",
     "roles": "undefined",
     "rules": {
      "class": "Object",
@@ -603,6 +607,22 @@
    },
    "timelines": {
     "class": "RunTimelineService",
+    "citations": {
+     "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
+     "logger": {
+      "class": "Object",
+      "debug": "function",
+      "error": "function",
+      "info": "function",
+      "warn": "function"
+     },
+     "records": "null"
+    },
     "journal": {
      "class": "AuditedJournalStore",
      "audit": {
@@ -644,6 +664,14 @@
       "class": "Object",
       "expr": "function",
       "read": "function"
+     }
+    },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
      }
     },
     "runs": {
@@ -711,6 +739,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -811,6 +840,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -1060,6 +1090,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -1335,6 +1366,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -1674,6 +1706,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -1952,6 +1985,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -2271,6 +2305,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -2386,6 +2421,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -2524,6 +2560,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -3266,6 +3303,7 @@
     "maxBytes": "number",
     "pageSize": "number"
    },
+   "senderHistory": "function",
    "store": {
     "class": "MongoExecutionStore",
     "approverNotices": "null",
@@ -3584,6 +3622,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -3651,6 +3690,14 @@
       "read": "function"
      }
     },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
+     }
+    },
     "runs": {
      "class": "SessionRunService",
      "clock": "function",
@@ -3716,6 +3763,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -3750,6 +3798,12 @@
     },
     "timelines": {
      "class": "RunTimelineService",
+     "citations": {
+      "class": "SharedCitationService",
+      "holders": "Object",
+      "logger": "Object",
+      "records": "null"
+     },
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
@@ -3768,6 +3822,11 @@
       "class": "MongoBudgetLedger",
       "costs": "null",
       "time": "Object"
+     },
+     "ownRuns": {
+      "class": "OwnRunViews",
+      "check": "function",
+      "runs": "Object"
      },
      "runs": {
       "class": "SessionRunService",
@@ -4122,6 +4181,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -4230,6 +4290,22 @@
    "sessions": "fake:sessions",
    "timelines": {
     "class": "RunTimelineService",
+    "citations": {
+     "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
+     "logger": {
+      "class": "Object",
+      "debug": "function",
+      "error": "function",
+      "info": "function",
+      "warn": "function"
+     },
+     "records": "null"
+    },
     "journal": {
      "class": "AuditedJournalStore",
      "audit": {
@@ -4271,6 +4347,14 @@
       "class": "Object",
       "expr": "function",
       "read": "function"
+     }
+    },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
      }
     },
     "runs": {
@@ -4338,6 +4422,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -4438,6 +4523,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -4931,10 +5017,12 @@
     ]
    },
    "questionAnswered": "function",
+   "questionSources": "fake:questionSources",
    "references": "undefined",
    "repin": "function",
    "repositories": "undefined",
    "roles": "undefined",
+   "senderHistory": "function",
    "store": {
     "class": "MongoRunAdmissionStore",
     "conversations": "fake:conversations",
@@ -5339,6 +5427,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -5584,6 +5673,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -5626,6 +5716,14 @@
      ]
     },
     "logger": "undefined",
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
+     }
+    },
     "runs": {
      "class": "SessionRunService",
      "clock": "function",
@@ -5691,6 +5789,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -5793,6 +5892,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -5822,6 +5922,14 @@
      }
     },
     "mayWatch": "function",
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
+     }
+    },
     "runs": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -5851,6 +5959,25 @@
   },
   "AgentHarnessRunTimelines": {
    "class": "RunTimelineService",
+   "citations": {
+    "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
+    "logger": {
+     "class": "Object",
+     "debug": "function",
+     "error": "function",
+     "info": "function",
+     "warn": "function"
+    },
+    "records": "null"
+   },
    "journal": {
     "class": "AuditedJournalStore",
     "audit": {
@@ -5921,6 +6048,14 @@
      "class": "Object",
      "expr": "function",
      "read": "function"
+    }
+   },
+   "ownRuns": {
+    "class": "OwnRunViews",
+    "check": "function",
+    "runs": {
+     "class": "Object",
+     "get": "function"
     }
    },
    "runs": {
@@ -6135,6 +6270,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -6257,6 +6393,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -6447,6 +6584,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -6741,6 +6879,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -6943,6 +7082,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -7025,6 +7165,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -7218,6 +7359,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -7278,6 +7420,7 @@
     "info": "function",
     "warn": "function"
    },
+   "recheckHistory": "function",
    "roles": "undefined",
    "rules": {
     "class": "Object",
@@ -7709,6 +7852,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -7865,6 +8009,7 @@
       "movedListeners": [],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [],
@@ -7886,6 +8031,14 @@
    "class": "SessionWorkspaceService",
    "audit": "function",
    "objects": "undefined",
+   "ownRuns": {
+    "class": "OwnRunViews",
+    "check": "function",
+    "runs": {
+     "class": "Object",
+     "get": "function"
+    }
+   },
    "sessions": "fake:sessions",
    "workspaces": {
     "class": "WorkspaceService",
@@ -8060,6 +8213,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -8478,6 +8632,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -8971,6 +9126,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -9057,6 +9213,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -9139,6 +9296,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -9156,6 +9314,7 @@
      "wakeup": "fake:wakeup"
     },
     "logger": "fake:logger",
+    "recheckHistory": "function",
     "roles": "fake:roles",
     "rules": {
      "class": "Object",
@@ -9200,6 +9359,16 @@
    },
    "timelines": {
     "class": "RunTimelineService",
+    "citations": {
+     "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
+     "logger": "fake:logger",
+     "records": "fake:recordAccess"
+    },
     "journal": {
      "class": "AuditedJournalStore",
      "audit": {
@@ -9239,6 +9408,14 @@
       "class": "Object",
       "expr": "function",
       "read": "function"
+     }
+    },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
      }
     },
     "runs": {
@@ -9311,6 +9488,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -9412,6 +9590,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -9675,6 +9854,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -9953,6 +10133,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -10340,6 +10521,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -10793,6 +10975,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -11060,6 +11243,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -11359,6 +11543,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -11942,6 +12127,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -12092,6 +12278,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -12814,6 +13001,7 @@
     "maxBytes": "number",
     "pageSize": "number"
    },
+   "senderHistory": "function",
    "store": {
     "class": "MongoExecutionStore",
     "approverNotices": "null",
@@ -13309,6 +13497,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -13626,6 +13815,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -13690,6 +13880,14 @@
       "class": "Object",
       "expr": "function",
       "read": "function"
+     }
+    },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
      }
     },
     "runs": {
@@ -13762,6 +13960,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -13798,6 +13997,12 @@
     },
     "timelines": {
      "class": "RunTimelineService",
+     "citations": {
+      "class": "SharedCitationService",
+      "holders": "Object",
+      "logger": "fake:logger",
+      "records": "fake:recordAccess"
+     },
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
@@ -13816,6 +14021,11 @@
       "class": "MongoBudgetLedger",
       "costs": "null",
       "time": "Object"
+     },
+     "ownRuns": {
+      "class": "OwnRunViews",
+      "check": "function",
+      "runs": "Object"
      },
      "runs": {
       "class": "SessionRunService",
@@ -14139,6 +14349,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -14530,6 +14741,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -14638,6 +14850,16 @@
    "sessions": "fake:sessions",
    "timelines": {
     "class": "RunTimelineService",
+    "citations": {
+     "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
+     "logger": "fake:logger",
+     "records": "fake:recordAccess"
+    },
     "journal": {
      "class": "AuditedJournalStore",
      "audit": {
@@ -14677,6 +14899,14 @@
       "class": "Object",
       "expr": "function",
       "read": "function"
+     }
+    },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
      }
     },
     "runs": {
@@ -14749,6 +14979,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -14850,6 +15081,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -15132,6 +15364,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -15281,6 +15514,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -15354,6 +15588,14 @@
      ]
     },
     "logger": "fake:logger",
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
+     }
+    },
     "runs": {
      "class": "SessionRunService",
      "clock": "function",
@@ -15424,6 +15666,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -16384,6 +16627,7 @@
     ]
    },
    "questionAnswered": "function",
+   "questionSources": "fake:questionSources",
    "references": "fake:recordAccess",
    "repin": "function",
    "repositories": {
@@ -16427,6 +16671,7 @@
     }
    },
    "roles": "fake:roles",
+   "senderHistory": "function",
    "store": {
     "class": "MongoRunAdmissionStore",
     "conversations": "fake:conversations",
@@ -16806,6 +17051,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -17051,6 +17297,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -17092,6 +17339,14 @@
      ]
     },
     "logger": "fake:logger",
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
+     }
+    },
     "runs": {
      "class": "SessionRunService",
      "clock": "function",
@@ -17162,6 +17417,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -17265,6 +17521,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -17300,6 +17557,14 @@
      "class": "Object",
      "agents": "null",
      "chats": "fake:auditNames.chats"
+    },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
+     }
     },
     "runs": {
      "class": "MongoExecutionStore",
@@ -17391,6 +17656,14 @@
    },
    "liveBus": "fake:liveBus",
    "logger": "fake:logger",
+   "ownRuns": {
+    "class": "OwnRunViews",
+    "check": "function",
+    "runs": {
+     "class": "Object",
+     "get": "function"
+    }
+   },
    "runJournal": {
     "class": "RunJournalReader",
     "bytes": "number",
@@ -17487,6 +17760,19 @@
   },
   "AgentHarnessRunTimelines": {
    "class": "RunTimelineService",
+   "citations": {
+    "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
+    "logger": "fake:logger",
+    "records": "fake:recordAccess"
+   },
    "journal": {
     "class": "AuditedJournalStore",
     "audit": {
@@ -17549,6 +17835,14 @@
      "class": "Object",
      "expr": "function",
      "read": "function"
+    }
+   },
+   "ownRuns": {
+    "class": "OwnRunViews",
+    "check": "function",
+    "runs": {
+     "class": "Object",
+     "get": "function"
     }
    },
    "runs": {
@@ -17767,6 +18061,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -17893,6 +18188,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -18083,6 +18379,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -18179,9 +18476,11 @@
      },
      "digests": {
       "class": "RunTimelineService",
+      "citations": "SharedCitationService",
       "journal": "AuditedJournalStore",
       "journals": "JournalService",
       "ledger": "MongoBudgetLedger",
+      "ownRuns": "OwnRunViews",
       "runs": "SessionRunService",
       "spend": "RunSpendReader",
       "usageSource": "Object",
@@ -18377,7 +18676,8 @@
       "repository": "MongoWorkspaceRepository",
       "runs": "ExecutionService",
       "writers": "MongoWorkspaceWriterStore"
-     }
+     },
+     "shown": "function"
     }
    }
   },
@@ -18620,6 +18920,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -18825,6 +19126,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -18911,6 +19213,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -19099,6 +19402,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -19143,6 +19447,7 @@
     "wakeup": "fake:wakeup"
    },
    "logger": "fake:logger",
+   "recheckHistory": "function",
    "roles": "fake:roles",
    "rules": {
     "class": "Object",
@@ -19460,6 +19765,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -19823,6 +20129,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -20144,6 +20451,7 @@
       ],
       "resolveSpec": "function",
       "runJournal": "RunJournalReader",
+      "senderHistory": "function",
       "store": "MongoExecutionStore",
       "sweptTranscripts": "Object",
       "unlabelledListeners": [
@@ -20167,6 +20475,14 @@
    "class": "SessionWorkspaceService",
    "audit": "function",
    "objects": "function",
+   "ownRuns": {
+    "class": "OwnRunViews",
+    "check": "function",
+    "runs": {
+     "class": "Object",
+     "get": "function"
+    }
+   },
    "sessions": "fake:sessions",
    "workspaces": {
     "class": "WorkspaceService",
@@ -20339,6 +20655,7 @@
       "maxBytes": "number",
       "pageSize": "number"
      },
+     "senderHistory": "function",
      "store": {
       "class": "MongoExecutionStore",
       "approverNotices": "null",
@@ -20732,6 +21049,7 @@
      "maxBytes": "number",
      "pageSize": "number"
     },
+    "senderHistory": "function",
     "store": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",

@@ -146,6 +146,7 @@
       "quarantined": "此次執行多次失敗，已被停止。請重新傳送訊息再試一次。",
       "capabilityLost": "此代理所需的工具或連線已無法使用。請重試；如果問題持續發生，請聯絡你的管理員。",
       "modelNoLongerConfigured": "此對話使用的 AI 模型已不再設定。請重新傳送訊息以使用目前的模型繼續，或請管理員檢查 AI 模型設定。",
+      "historyChanged": "此對話中較早的一則回答已不再對您可用，因此任務已停止。請重新傳送訊息，在不使用該回答的情況下執行。",
       "engineUnavailable": "此代理的程式碼引擎目前無法在此部署上執行。未執行任何操作。請聯絡你的管理員。",
       "mcpUnavailable": "目前無法連線 MCP 伺服器。請一分鐘後重試；如果問題持續發生，請聯絡你的管理員。",
       "mcpToolWithdrawn_one": "{{servers}} 不再提供此任務正在使用的一個工具，因此任務已停止。重新傳送訊息即可在沒有該工具的情況下繼續，或請管理員檢查該應用程式的工具。",
@@ -1665,7 +1666,22 @@
         "noProjects": "您還沒有任何專案",
         "removeOption": "無專案",
         "moving": "移動中…",
-        "moveFailed": "移動對話失敗"
+        "moveFailed": "移動對話失敗",
+        "checkingReaders": "正在檢查誰可以閱讀此對話…",
+        "readersUnknown": "無法檢查誰可以閱讀此對話。如果其目前專案中的人可以閱讀，那麼所有能開啟 {{project}} 的人也將可以閱讀。",
+        "staysPrivate": "此對話仍為私密。{{project}} 中的人只有在您與他們分享後才能閱讀。",
+        "opensToProject": "所有能開啟 {{project}} 的人都將可以閱讀此對話。",
+        "opensToOrganization": "您組織中的任何人都可以開啟 {{project}}，因此所有人都將可以閱讀此對話。"
+      },
+      "chatAccess": {
+        "label": "{{project}} 中的人",
+        "labelUnnamed": "此專案中的人",
+        "private": "無存取權限",
+        "project": "可檢視",
+        "privateHint": "只有在您與他們分享後，他們才能閱讀此對話。",
+        "projectHint": "所有能開啟該專案的人都可以閱讀此對話。",
+        "loadFailed": "無法檢查專案中的人是否可以閱讀此對話。請關閉此面板後重新開啟。",
+        "saveFailed": "無法變更誰可以閱讀此對話"
       },
       "deleteDialog": {
         "title": "刪除此專案？",
@@ -6350,7 +6366,8 @@
         "turnedOff": "已關閉電子郵件",
         "turnedOn": "已開啟電子郵件",
         "deleted": "已刪除 SMTP 設定",
-        "actionFailed": "無法更新 SMTP 設定，請再試一次。"
+        "actionFailed": "無法更新 SMTP 設定，請再試一次。",
+        "needsOtherSignIn": "請先新增另一種登入方式"
       },
       "fields": {
         "host": "SMTP 主機 *",
@@ -11992,6 +12009,8 @@
     "unsupportedMediaType": "不支援此類型的檔案或內容。",
     "notImplemented": "伺服器目前尚不支援此操作。",
     "uploadFailed": "上傳未成功。請再試一次；如果仍然失敗，請聯絡你的管理員。",
+    "appSessionRenewed": "您的工作階段已更新，因此這次的內容並未送出。請再試一次。",
+    "appSessionSignInAgain": "目前的工作階段無法完成此操作。請登出後重新登入，再試一次。",
     "stream": {
       "sessionExpired": "你的工作階段已過期。請重新登入以繼續。",
       "forbidden": "你無權存取此內容。如有需要，請聯絡工作區管理員。",

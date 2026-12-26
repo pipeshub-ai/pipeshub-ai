@@ -279,8 +279,14 @@ def sign_in_problem(error: object) -> str | None:
     return problem
 
 
-async def notify_sync_outcome(connector: Any, error: BaseException | None, skipped: dict[str, int]) -> None:  # noqa: ANN401
-    """One notification per run: a failed sign-in, a failed run, or what was skipped after errors."""
+async def notify_sync_outcome(
+    connector: Any,  # noqa: ANN401
+    error: BaseException | None,
+    skipped: dict[str, int],
+    refused_mailboxes: list[str] | None = None,
+) -> None:
+    """One notification per run: a failed sign-in, a failed run, or what was not synced: the counts
+    skipped after errors, and by address the picked shared mailboxes Microsoft refused to open."""
     if error is not None:
         problem = sign_in_problem(error)
         if problem:
@@ -299,12 +305,22 @@ async def notify_sync_outcome(connector: Any, error: BaseException | None, skipp
                 "if it keeps failing, check the connector's configuration and the logs.",
             )
         return
+    parts = []
     counts = [f"{kind} {count}" for kind, count in skipped.items() if count]
     if counts:
+        parts.append(f"Skipped after errors: {', '.join(counts)}. They are retried on the next sync.")
+    if refused_mailboxes:
+        # Every address, not a shortened list: each one is something for the person to check.
+        parts.append(
+            "Microsoft refused access to these shared mailboxes, or does not know them, so their mail is not "
+            f"synced: {', '.join(sorted(set(refused_mailboxes)))}. Check each address, and that you can open the mailbox in Outlook. "
+            "If both are right, sign in again on the connector's Authorize tab."
+        )
+    if parts:
         await connector.notify(
             type=NotificationType.CONNECTOR_SYNC_ERROR, severity=NotificationSeverity.WARNING,
             title=connector._notification_title("some mail was not synced"),
-            message=f"Skipped after errors: {', '.join(counts)}. They are retried on the next sync.",
+            message=" ".join(parts),
         )
 
 
@@ -360,6 +376,20 @@ class OutlookFolderInventoryMixin:
     _pending_removals: list[Any] | None = None
     _pending_full_reads: list[Any] | None = None
     _full_sync_incomplete: bool = False
+    _changes_to_retry: int = 0  # mail changes that failed this run; their folders keep the old delta link
+
+    def _log_sync_end(self, name: str) -> None:
+        """The run's last line: a success only when nothing failed, otherwise how much did."""
+        counts = [f"{kind} skipped {count}" for kind, count in self._skipped.items() if count]
+        refused = len(getattr(self, "_refused_mailboxes", ()))  # only the personal connector has them
+        if refused:
+            counts.append(f"shared mailboxes refused {refused}")
+        if self._changes_to_retry:
+            counts.append(f"mail changes to retry {self._changes_to_retry}")
+        if counts or self._full_sync_incomplete:
+            self.logger.info("%s sync finished in part: %s", name, ", ".join(counts) or "not everything could be read")
+        else:
+            self.logger.info("%s sync completed successfully", name)
 
     def _folder_sync_point_key(self, user: AppUser, folder_id: str) -> str:
         """The sync point holding a folder's delta link."""
@@ -582,6 +612,7 @@ class OutlookFolderInventoryMixin:
         self.logger.warning(
             f"Folder {folder_id}: {len(failed_ids)} change(s) failed; keeping the delta link to retry them"
         )
+        self._changes_to_retry += len(failed_ids)
         await self.email_delta_sync_point.update_sync_point(
             sync_point_key, {OutlookSyncPointKeys.HELD_BACK_RUNS: held + 1},
         )

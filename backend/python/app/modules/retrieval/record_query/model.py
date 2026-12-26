@@ -840,6 +840,9 @@ class RecordQueryResult(BaseModel):
     no_state_category: dict[str, int] = Field(default_factory=dict)
     # How many of those a state category condition could not judge (counted in ``unknown`` too).
     no_state_category_unjudged: int = 0
+    # Archived records the asker can open that matched and were left out (``policy.ARCHIVED_NOT_COUNTED``); a lower
+    # bound when the answer is approximate.
+    archived_not_counted: int = 0
     rows: list[dict[str, Any]] = Field(default_factory=list)
     # Where ``rows`` starts among the matches, for "records 21-40 of 57".
     offset: int = 0
