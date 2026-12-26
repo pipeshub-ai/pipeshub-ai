@@ -1882,7 +1882,8 @@ def _resume_result(answers: str, *, typed: bool, files: str = "") -> dict[str, s
     if _NO_PREFERENCE in answers:
         next_step += (
             f" Where the answer is {_NO_PREFERENCE}, the user skipped it: use your best guess "
-            "and say in one line which you chose."
+            "and say in one line which you chose. Not for who a write goes to: a skip does not confirm a person or "
+            "an address, so do not write to them."
         )
     return {"status": "answered", "answers": answers, "next": next_step}
 
