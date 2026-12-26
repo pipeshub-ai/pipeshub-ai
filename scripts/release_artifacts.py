@@ -153,10 +153,19 @@ _CHART_CAPABILITIES = re.compile(r'^image:\n(?:(?:[ #].*)?\n)*?  capabilities:[ 
 _AUTO_CAPABILITIES = re.compile(r'if has "auto" \$caps -\}\}\n(.*?)\n\{\{- end -\}\}\n', re.S)
 
 
+# The statements that block may hold. Any other one stops the release: a name it adds would go unchecked.
+_AUTO_ADDS = re.compile(r'\$caps = (?:concat \$caps \(list((?: "[a-z0-9-]+")+)\)|append \$caps( "[a-z0-9-]+"))')
+_AUTO_CONDITION = re.compile(r'if include "[\w.-]+" \.root|end')
+
+
 def _auto_capabilities(repo: Path) -> set[str]:
     found = _AUTO_CAPABILITIES.search((repo / CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8"))
-    names = {name for group in re.findall(r'(?:\(list|append \$caps)((?: "[a-z-]+")+)', found[1] if found else "")
-             for name in re.findall(r'"([a-z-]+)"', group)}
+    names: set[str] = set()
+    for statement in re.findall(r"\{\{-?\s*(.*?)\s*-?\}\}", found[1], re.S) if found else []:
+        if _AUTO_ADDS.fullmatch(statement):
+            names |= set(re.findall(r'"([^"]+)"', statement))
+        elif not _AUTO_CONDITION.fullmatch(statement):
+            raise SystemExit(f"::error::release_artifacts.py cannot read what image.capabilities=auto adds in _helpers.tpl: {statement}")
     if not names:
         raise SystemExit("::error::the chart's _helpers.tpl does not say what image.capabilities=auto stands for")
     return names
