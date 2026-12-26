@@ -1188,7 +1188,14 @@ describe('licence: trial, development key, purchase and renewal through the bill
     const settle = () =>
       new Promise<void>((resolve) => setTimeout(resolve, 50));
     try {
+      // The first check fails, so no upgrade record is written: it goes on looking.
+      const read = sinon.stub(store, 'read').rejects(new Error('not up yet'));
       startLicenseCheck(store, store.updateStored);
+      await settle();
+      clock.tick(FIRST_REPORT_RECHECK_MS);
+      await settle();
+      read.restore();
+      clock.tick(FIRST_REPORT_RECHECK_MS);
       await settle();
       expect((await licenseStatus(store)).upgradeGrace).to.deep.include({
         affected: null,
@@ -1240,7 +1247,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       );
     beforeEach(registered);
 
-    it('installs its key at the next check once paid, and forgets the checkout', async () => {
+    it('installs its key at the next check once paid, and forgets the checkout when its page is closed', async () => {
       await started(60_000);
       replies[`GET ${PAID}`] = answer('open');
       await collect();
@@ -1251,9 +1258,16 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect((await installedLicenses(store)).map((l) => l.file)).to.deep.equal(
         [key],
       );
-      expect(await store.read(CHECKOUT_KEY)).to.deep.equal({ checkouts: [] });
+      // The buyer comes back only now: the return page still learns that it is paid.
+      const back = await route('checkout/poll', { checkoutId: CHECKOUT });
+      expect([back.status, back.json.checkout]).to.deep.equal([200, 'paid']);
+      // One who never does: not asked about again until the payment page has long closed, then forgotten.
+      await started(60_000);
       await collect(10 * 60_000);
-      expect(polls()).to.equal(2);
+      expect(polls()).to.equal(3);
+      await collect(2 * REFRESH_RETRY_MS);
+      expect(polls()).to.equal(4);
+      expect(await store.read(CHECKOUT_KEY)).to.deep.equal({ checkouts: [] });
     });
 
     it('waits for a bank debit once an hour, and gives up after two weeks', async () => {

@@ -12,7 +12,11 @@ import {
 } from 'express';
 import { z } from 'zod';
 import type { Container } from 'inversify';
-import { spawnDetached, systemTick } from '../../../libs/context/orgContext';
+import {
+  detachedInterval,
+  spawnDetached,
+  systemTick,
+} from '../../../libs/context/orgContext';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { NotFoundError } from '../../../libs/errors/http.errors';
 import {
@@ -829,9 +833,11 @@ async function awaitingFirstReport(
   licenseStore: LicenseStore,
 ): Promise<boolean> {
   try {
-    return (await licenseStatus(licenseStore)).upgradeGrace?.affected === null;
+    const { upgradeGrace } = await licenseStatus(licenseStore);
+    // No record yet: the first check is still running, or failed.
+    return upgradeGrace === null || upgradeGrace.affected === null;
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -854,15 +860,17 @@ export function startLicenseCheck(
   });
   timer.unref();
   let left = LICENSE_CHECK_INTERVAL_MS / FIRST_REPORT_RECHECK_MS;
-  const soon = systemTick((): void => {
-    left -= 1;
-    void awaitingFirstReport(licenseStore).then((waiting) => {
-      if (waiting) void checkLicense(licenseStore, updateStored);
-      if (!waiting || left <= 0) stopFirstReportCheck();
-    });
-  }, 'license-first-report');
-  firstReport = spawnDetached(() => setInterval(soon, FIRST_REPORT_RECHECK_MS));
-  firstReport.unref();
+  firstReport = detachedInterval(
+    () => {
+      left -= 1;
+      void awaitingFirstReport(licenseStore).then((waiting) => {
+        if (waiting) void checkLicense(licenseStore, updateStored);
+        if (!waiting || left <= 0) stopFirstReportCheck();
+      });
+    },
+    FIRST_REPORT_RECHECK_MS,
+    { name: 'license-first-report' },
+  );
 }
 
 function stopFirstReportCheck(): void {

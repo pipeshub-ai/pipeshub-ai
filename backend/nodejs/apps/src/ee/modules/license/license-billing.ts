@@ -905,8 +905,11 @@ export async function collectPaidCheckouts(
       const answer = await pollCheckout(store, { checkoutId: id });
       if (answer.status === 'paid') {
         await install(answer.key);
-        await forgetCheckout(update, id);
         result.installed += 1;
+        // The buyer may still be on the way back, and the return page asks about this checkout: kept until it can't.
+        if (age < PAYMENT_PAGE_MS)
+          nextCollect.set(id, Date.parse(startedAt) + PAYMENT_PAGE_MS);
+        else await forgetCheckout(update, id);
       } else if (answer.status !== 'open' && answer.status !== 'processing') {
         // Closed for good, as far as this page goes: its key, if it is paid through a sales link, comes by email.
         nextCollect.set(id, Infinity);
