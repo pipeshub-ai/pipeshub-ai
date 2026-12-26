@@ -164,13 +164,10 @@ STATS_CONNECTOR = """/* pipeshub:graph.get_connector_stats */ WITH RECURSIVE g(i
       AND coalesce((n.doc->>'isDeleted')::boolean, false) = false AND NOT coalesce(n.doc->>'mimeType', '') = ANY($3::text[])
     GROUP BY 1, 2, 3, 4, 5"""
 
-# The stored reasons of the records the kept counts hold under a reasoned status: graph.stats_records keeps no reason. By connectorId, as the progress counts
-# (count_connector_records_by_status) read them.
-STATS_REASONS = """/* pipeshub:graph.get_connector_stats_reasons */ SELECT n.doc->>'indexingStatus' AS "indexingStatus", n.doc->>'reason' AS reason, count(*) AS cnt
-    FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'connectorId' = $2 AND n.doc->>'indexingStatus' = ANY($3::text[])
-      AND coalesce((n.doc->>'isInternal')::boolean, false) = false AND coalesce((n.doc->>'isPlaceholder')::boolean, false) = false
-      AND coalesce((n.doc->>'isDeleted')::boolean, false) = false AND NOT coalesce(n.doc->>'mimeType', '') = ANY($4::text[])
-    GROUP BY 1, 2"""
+# The stored reasons of the records the kept counts hold under a reasoned status: graph.stats_records keeps no reason. Through the vetted read the progress
+# counts use (count_connector_records_by_status): row-level security keeps a plain statement from the connector's index.
+STATS_REASONS = """/* pipeshub:graph.get_connector_stats_reasons */ SELECT status AS "indexingStatus", reason, cnt
+    FROM graph.records_count_by_status($1, $2::text[], $3::text[], true)"""
 
 
 # get_linked_records under date bounds: the undated statement with each linked record (``v``) held to $5..$8 (created gte/lte, updated gte/lte;
@@ -1324,9 +1321,10 @@ class LookupsMixin(PgBase):
                     kept = await connector_stats.read(tx, org, connector_id)
                     if kept is None:
                         return None, None
-                    return kept, await tx.fetch(STATS_REASONS, org, connector_id, list(STATS_REASONED_STATUSES), FOLDER_MIME_TYPES)
+                    return kept, await tx.fetch(STATS_REASONS, connector_id, list(STATS_REASONED_STATUSES), FOLDER_MIME_TYPES)
                 # the kept counts and their reasons, in one snapshot (a caller's transaction reads statement by statement, so it walks); None: the walk answers
-                kept, reasons = (None, None) if transaction else await self._q(kept_counts, None, isolation="repeatable_read")
+                # and so does an id the reasons' vetted read refuses
+                kept, reasons = (None, None) if transaction or not 0 < len(connector_id) <= 200 else await self._q(kept_counts, None, isolation="repeatable_read")
                 rows = kept if kept is not None else await self._lrows(STATS_KB if is_kb else STATS_CONNECTOR, org, connector_id, FOLDER_MIME_TYPES,
                                                                        list(STATS_REASONED_STATUSES), transaction=transaction)
             result = build_connector_stats_response([dict(r) for r in rows], statuses, org_id, connector_id, origin="COLLECTION" if is_kb else "CONNECTOR",
