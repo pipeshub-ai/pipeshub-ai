@@ -43,6 +43,8 @@ export interface ConversationFixture {
   storeRawRedactionVersion(orgId: string, recordId: string, version: number): Promise<void>;
   /** The chat's rev and the row's change stamp, read outside the repository: a quiet close must move neither. */
   stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number; updatedAt?: number }>;
+  /** Resolves once a redaction waits for a row another unit holds. Absent where the store can't tell: the test waits a moment. */
+  redactionWaits?(): Promise<void>;
   /** The same store's citation verification rows (CIT-3b: they go with their citations). */
   verifications: CitationVerificationWriter;
 }
@@ -4358,14 +4360,14 @@ export function describeConversationContract(fx: ConversationFixture): void {
           direct: { records: ['gone', 'kept'], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] },
         };
         const mixedText = 'Carol earns 185k [1]. Q3 grew 12% [2].';
-        const proseWorld = async () => {
+        const proseWorld = async (over: Partial<NewSession> = {}) => {
           const org = fx.newId(), user = fx.newId();
           const [gone, kept] = await repo.createCitations([
             { content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'gone') },
             { content: 'Q3 grew 12%', chunkIndex: 2, citationType: 'vectordb|document', metadata: meta(org, 'kept') },
           ]);
           const both = [{ citationId: gone!._id }, { citationId: kept!._id }];
-          const s = await open(org, user);
+          const s = await open(org, user, over);
           const [mixed, only, steered, citesOnly, readOnly, unrelated] = await repo.appendMessages(s._id, org, [
             botMsg(mixedText, {
               citations: both, sourcesRead: { recordIds: ['gone', 'kept'], complete: true }, runId: 'run-1', provenance: LABEL,
@@ -4432,7 +4434,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
 
         it('a unit that takes a card before its answer and a redaction, which takes them the other way round, both finish', async function () {
           this.timeout(30_000);
-          const w = await proseWorld();
+          // No other run holds the chat: none could be reserved then.
+          const w = await proseWorld({ status: 'Complete' });
           const before = await rowOf(w, w.readOnly._id);
           expect(before.content, 'the answer names the record').to.not.equal('');
           const run = (await repo.reserveRun(CHAT, w.s._id, actor(w.org, w.user), 300))!;
@@ -4450,18 +4453,19 @@ export function describeConversationContract(fx: ConversationFixture): void {
               // It takes the answers and waits for the card; the answer below is then asked for the other way round.
               redaction = repo.redactRecordText(w.org, ['gone']);
               redaction.catch(() => undefined);
-              await new Promise((resolve) => setTimeout(resolve, 500));
+              if (fx.redactionWaits) await fx.redactionWaits();
+              else await new Promise((resolve) => setTimeout(resolve, 500));
             }
             expect(await repo.replaceMessage(w.readOnly._id, w.org, botMsg('the new answer', { sourcesRead: { recordIds: ['kept'], complete: true } } as Partial<NewMessage>), tx)).to.not.equal(null);
           }, { org: w.org, user: w.user });
           await redaction;
           stop();
-          if (fx.transactional) expect(deadlocks + attempts - 1, 'the two met').to.be.greaterThan(0);
           const rows = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto);
           expect(rows.map((r) => r._id)).to.not.include(w.card._id);
           expect((await rowOf(w, w.readOnly._id)).content, 'it reads another record only').to.equal('the new answer');
           expect((await rowOf(w, w.mixed._id)).content).to.equal('');
           expect(JSON.stringify(rows)).to.not.include('185k');
+          if (fx.transactional) expect(deadlocks + attempts - 1, 'the two met').to.be.greaterThan(0);
         });
 
         it('goes whole though it cited and read a kept record too: its text, steps, reasoning, follow-ups, references and sources', async () => {
