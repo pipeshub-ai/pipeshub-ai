@@ -53,7 +53,8 @@ export const answersShownTo =
 
 /**
  * The runs whose answer's steps and list allow it to a reader who did not ask (`labelMayLack`). Every asked answer after
- * one that is left out is left out too: it was made with that one.
+ * one that is left out is left out too: it was made with that one. A removed answer says nothing of itself any more, so
+ * it is left out, with every one whose run began before its removal.
  */
 export const countedAnswers: CountedAnswers = async ({
   orgId,
@@ -68,10 +69,21 @@ export const countedAnswers: CountedAnswers = async ({
   );
   const out = new Set<string>();
   const inOrder = [...rows].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  const timeOf = (at: unknown): number => new Date(at as string).getTime();
+  /** When a run's first row was written. */
+  const begun = new Map<string, number>();
+  for (const { runId, createdAt } of inOrder)
+    if (runId !== undefined && !begun.has(runId))
+      begun.set(runId, timeOf(createdAt));
+  let removed: number | undefined;
   for (const row of inOrder) {
     if (row.runId === undefined || !asked.has(row.runId)) continue;
-    // A removed answer keeps no steps to ask.
-    if (row.removedAt !== undefined) continue;
+    if (row.removedAt != null) {
+      removed = Math.max(removed ?? 0, timeOf(row.removedAt));
+      continue;
+    }
+    if (removed !== undefined && !((begun.get(row.runId) ?? 0) > removed))
+      break;
     // A harness run's label says nothing of an agent's own sign-in.
     if (labelMayLack(row, { tagset: 0, direct: { agents: [] } })) break;
     out.add(row.runId);
