@@ -56,6 +56,9 @@ class ConfiguredMemoryEmbedder:
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         return [list(v) for v in await self.client.aembed_documents(list(texts))]
 
+    async def embed_query(self, text: str) -> list[float]:
+        return list(await self.client.aembed_query(text))
+
 
 class MemoryIndexHost:
     """Builds the projector on first use and again when the embedding model changes; routes wake-ups and rounds to it."""

@@ -23,15 +23,16 @@ import hashlib
 import json
 import re
 import shlex
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from harness_core.context.results import cap_text
+from harness_core.context.results import cap_text, result_batch
 from harness_core.gateway.disclosure import CALL_TOOL, unwrap_call
 from harness_core.workspace.sync.storage_classes import TOOL_RESULTS_DIR
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
 
     from pydantic import JsonValue
 
@@ -77,6 +78,26 @@ def endpoint_result_cap(endpoint: object) -> int:
     return endpoint.max_result_chars if isinstance(endpoint, CapsResults) else ENGINE_RESULT_CAP_CHARS
 
 
+def _called(tool: str, arguments: Mapping[str, JsonValue]) -> str:
+    """The tool a call runs: a call through ``call_tool`` runs the tool it names."""
+    called = unwrap_call(arguments) if tool == CALL_TOOL else (tool, arguments)
+    return called[0] if isinstance(called, tuple) else tool
+
+
+@contextmanager
+def engine_result_batch(
+    endpoint: object, *, tool: str, arguments: Mapping[str, JsonValue], full_result: bool
+) -> Iterator[None]:
+    """Runs a gateway call knowing how much of its result the engine will read, so a tool that pages fits its page
+    to that instead of having the middle cut out of it. Nothing is said where the result reaches the engine whole:
+    asked for whole (``ph``), or shelved."""
+    if full_result or (isinstance(endpoint, ShelvesResults) and endpoint.shelves(_called(tool, arguments))):
+        yield
+        return
+    with result_batch(1, None, max_chars=endpoint_result_cap(endpoint)):
+        yield
+
+
 def _hint(tool: str, arguments: Mapping[str, JsonValue], total: int) -> str:
     raw = json.dumps(dict(arguments), ensure_ascii=False, separators=(",", ":"))
     args = shlex.quote(raw) if len(raw) <= _MAX_COMMAND_ARGS else "'<the same arguments>'"
@@ -96,7 +117,8 @@ def cap_engine_result(
     text = result.text
     if result.is_error or len(text) <= max_chars:
         return result
-    return replace(result, text=cap_text(text, max_chars) + _hint(tool, arguments, len(text)))
+    shortened = cap_text(text, max_chars, _called(tool, arguments))
+    return replace(result, text=shortened + _hint(tool, arguments, len(text)))
 
 
 def shelf_name(tool: str, invocation_id: str | None, text: str) -> str:
@@ -130,8 +152,7 @@ async def bound_engine_result(
     if result.is_error or len(result.text) <= max_chars:
         return result
     if isinstance(endpoint, ShelvesResults):
-        called = unwrap_call(arguments) if tool == CALL_TOOL else (tool, arguments)
-        name = called[0] if isinstance(called, tuple) else tool
+        name = _called(tool, arguments)
         if endpoint.shelves(name):
             path = await endpoint.shelve(shelf_name(name, result.invocation_id, result.text), result.text)
             if path is not None:
@@ -154,6 +175,7 @@ __all__ = [
     "endpoint_result_cap",
     "run_result_cap",
     "cap_engine_result",
+    "engine_result_batch",
     "shelf_name",
     "shelved_result",
     "wants_full_result",

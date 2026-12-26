@@ -189,6 +189,7 @@ def route_microsoft_http(monkeypatch: pytest.MonkeyPatch, stub: MicrosoftCloudSt
         return httpx.AsyncClient(transport=httpx.MockTransport(stub))
 
     monkeypatch.setattr(KiotaClientFactory, "get_default_client", staticmethod(_default_client))
+    monkeypatch.setattr("app.sources.client.microsoft.send_safe_middleware.http1_client", _default_client)
 
     def _credential(**kwargs: str) -> ClientSecretCredential:
         session = requests.Session()

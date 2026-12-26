@@ -37,6 +37,9 @@ from app.sources.client.http.send_ambiguity import (
 from app.sources.client.resilience import parse_retry_after, report_source_answered
 
 GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default"
+# Of every Graph client, the read-only one included (see http1_client).
+HTTP1_TIMEOUT = httpx.Timeout(DEFAULT_REQUEST_TIMEOUT, connect=DEFAULT_CONNECTION_TIMEOUT)
+HTTP1_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=100)
 
 if TYPE_CHECKING:
     from azure.core.credentials_async import AsyncTokenCredential  # type: ignore
@@ -93,6 +96,16 @@ class SendReportHandler(BaseMiddleware):
         return response
 
 
+def http1_client() -> httpx.AsyncClient:
+    """kiota's default client, on HTTP/1.1: one connection for each open request.
+
+    kiota asks for HTTP/2. Microsoft closes such a connection after 20 to 30 s and would still answer what is open on it,
+    but httpcore drops all of that, so requests sent in parallel fail. As many idle connections are kept as may be open:
+    with httpx's default of 20, more than 20 requests at once would connect anew nearly every time.
+    """
+    return httpx.AsyncClient(timeout=HTTP1_TIMEOUT, limits=HTTP1_LIMITS)
+
+
 def send_safe_graph_adapter(
     authentication_provider: AuthenticationProvider, *, resilience: ResiliencePolicy | None = None,
     read_only: ReadOnlyGuard | None = None,
@@ -107,10 +120,8 @@ def send_safe_graph_adapter(
     ]
     if resilience is not None:
         middleware.append(ResilienceHandler(resilience))
-    guarded = None if read_only is None else read_only.httpx_client(
-        timeout=httpx.Timeout(DEFAULT_REQUEST_TIMEOUT, connect=DEFAULT_CONNECTION_TIMEOUT), http2=True,
-    )
-    client = KiotaClientFactory.create_with_custom_middleware([*middleware, SendReportHandler()], client=guarded)
+    http = http1_client() if read_only is None else read_only.httpx_client(timeout=HTTP1_TIMEOUT, limits=HTTP1_LIMITS)
+    client = KiotaClientFactory.create_with_custom_middleware([*middleware, SendReportHandler()], http)
     return HttpxRequestAdapter(authentication_provider=authentication_provider, http_client=client)
 
 
@@ -130,5 +141,6 @@ __all__ = [
     "SendReportHandler",
     "SendSafeRetryHandler",
     "credential_graph_adapter",
+    "http1_client",
     "send_safe_graph_adapter",
 ]
