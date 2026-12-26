@@ -3707,6 +3707,36 @@ describe('UserController', () => {
         expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError);
       });
 
+      for (const [what, gone] of [
+        ['refused, and the account stays', false],
+        ['made by another delete', true],
+      ] as const) {
+        it(`moves no project, there or back, when the removal is ${what}`, async () => {
+          const transferOwner = sinon.stub().resolves(['p1']);
+          const upsertMembers = sinon.stub().resolves(null);
+          const list = sinon.stub().resolves({
+            rows: [{ _id: 'p1', visibility: 'private', members: [{ principalId: req.user.userId, principalType: 'user', role: 'viewer' }] }],
+            total: 1,
+          });
+          setProjectRepository({ transferOwner, upsertMembers, list, listWithLinkedKb: async () => [] } as never);
+          removal.restore();
+          removal = sinon.stub(Users, 'findOneAndUpdate').callsFake((() => ({
+            exec: async () => {
+              mockUser.isDeleted = gone;
+              return null;
+            },
+          })) as any);
+
+          await deleting(null).deleteUser(req, res, next);
+
+          expect(next.calledOnce).to.be.true;
+          expect(removal.called).to.be.true;
+          expect(list.called, 'the project was planned for the hand-over').to.be.true;
+          expect(transferOwner.called).to.be.false;
+          expect(upsertMembers.called, 'nor is anybody added to it').to.be.false;
+        });
+      }
+
       it('keeps the memberships when taking the access again fails, so a second delete tries it again', async () => {
         end.onSecondCall().rejects(new Error('upstream timeout'));
         const leave = ProjectService.removeUserFromAllProjects as sinon.SinonStub;
