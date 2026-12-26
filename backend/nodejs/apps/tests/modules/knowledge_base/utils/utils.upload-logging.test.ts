@@ -168,7 +168,9 @@ describe('knowledge base upload logging', () => {
   describe('a signed-URL upload started by createPlaceholderDocument', () => {
     const nodeEnv = process.env.NODE_ENV
     afterEach(() => {
-      process.env.NODE_ENV = nodeEnv
+      // an unset NODE_ENV is put back unset: assigning undefined would set the text 'undefined'
+      if (nodeEnv === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = nodeEnv
     })
 
     it('names the missing header, not the storage settings, when Azure refuses a direct upload for it', async () => {
