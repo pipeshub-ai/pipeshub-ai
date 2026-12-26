@@ -164,7 +164,8 @@ class CollectionManifestStore:
         return dict(self._kept)
 
     async def record(
-        self, entry: ManagedCollection, *, only_if_absent: bool = False, only_if_still: ManagedCollection | None = None
+        self, entry: ManagedCollection, *, only_if_absent: bool = False, over_malformed: bool = False,
+        only_if_still: ManagedCollection | None = None,
     ) -> bool:
         """Add or update one entry, never touching another collection's. Answers whether it wrote.
 
@@ -176,6 +177,7 @@ class CollectionManifestStore:
         decided the entry was missing may have read a store that failed, and replacing the entry would erase the
         embedding model it names. A stored value this release cannot read (a newer release's shape, say) counts as an
         entry: it may name the model, and ``ensure_collection``, which knows the model, is the one to replace it.
+        That one adds ``over_malformed``: an unreadable value that names no model then counts as absent.
 
         ``only_if_still`` writes only while the stored entry is exactly that one, checked in the write itself (a
         compare-and-set on the collection's key, or its create-if-absent), so another process's write since the
@@ -192,7 +194,7 @@ class CollectionManifestStore:
                 if (
                     stored == entry
                     or (only_if_still is not None and stored != only_if_still)
-                    or (only_if_absent and (stored is not None or entry.name in seen.malformed))
+                    or (only_if_absent and (stored is not None or (entry.name in seen.malformed and not over_malformed)))
                 ):
                     return False
                 if stored is not None and stored.collection_type not in ("", entry.collection_type):

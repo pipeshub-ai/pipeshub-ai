@@ -689,15 +689,10 @@ class CollectionRegistry:
         if ticket is None:
             # No epoch orders this write against another writer's, so it adds the entry or replaces the one judged above.
             # One recorded since, maybe for another model, is judged like any other.
-            if known == entry or await self._manifest_store.record(
-                entry, only_if_absent=known is None, only_if_still=known
+            # A stored value that names no model leaves nothing to judge, so it is replaced like an absent one.
+            if known != entry and not await self._manifest_store.record(
+                entry, only_if_absent=known is None, over_malformed=True, only_if_still=known
             ):
-                return
-            now = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
-            if now is None and name not in self._manifest_store.kept():
-                # What stands there names no model: nothing to judge, and this write knows the model.
-                await self._manifest_store.record(entry)
-            else:
                 await self._record_in_manifest(name, ctx, embedding_size)
             return
         await self._manifest_store.record(entry)

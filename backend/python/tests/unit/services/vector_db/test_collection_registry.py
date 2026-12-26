@@ -1,5 +1,6 @@
 """Unit tests for app.services.vector_db.collection_registry.CollectionRegistry."""
 
+import asyncio
 from dataclasses import asdict
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -869,6 +870,43 @@ async def test_an_entry_that_names_no_model_is_replaced_by_a_write(monkeypatch: 
 
 
 @pytest.mark.asyncio
+async def test_two_writers_over_an_entry_that_names_no_model_never_both_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each reads the malformed entry before the other writes: the one that loses is judged by the other's entry, so it
+    relabels the empty collection in a new epoch instead of writing over it."""
+    monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+    config = _make_config_service()
+    await config.set_config(MANIFEST_ENTRY_PREFIX + "records", {"name": "records"})
+    read = config.get_config.side_effect
+
+    async def read_in_turns(*args: object, **kwargs: object) -> object:
+        await asyncio.sleep(0)
+        return await read(*args, **kwargs)
+
+    config.get_config.side_effect = read_in_turns
+    vdb = _make_vdb(exists=True, dimension=1024)
+    vdb.get_collection_info.side_effect = None
+    vdb.get_collection_info.return_value = VectorCollectionInfo("records", exists=True, dense_dimension=1024, points_count=0)
+    registries = [_make_registry(vector_db_service=vdb, config_service=config) for _ in range(2)]
+    epochs = type(registries[0]._pins().epochs)
+    begin = epochs.begin_reset
+    begun = []
+
+    async def begin_reset(self: object, name: str, model: str) -> object:
+        begun.append(model)
+        return await begin(self, name, model)
+
+    monkeypatch.setattr(epochs, "begin_reset", begin_reset)
+    models = ["BAAI/bge-m3", "BAAI/bge-large-en-v1.5"]
+    await asyncio.gather(*(
+        registry._record_in_manifest("records", RecordContext(org_id="org-1", embedding_model=model), 1024)
+        for registry, model in zip(registries, models, strict=True)
+    ))
+    assert len(begun) == 1
+    entries = await registries[0]._manifest_store.list(fresh=True, strict=True)
+    assert [entry.embedding_model for entry in entries] == begun
+
+
+@pytest.mark.asyncio
 async def test_an_entry_whose_model_is_not_a_name_is_refused_without_an_error_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
     config = _make_config_service()
@@ -900,7 +938,9 @@ class TestSearchingEveryCollectionOfAType:
             "slack_entities": {"name": "slack_entities", "embedding_model": "BAAI/bge-large-en-v1.5"},
         }.items():
             await config.set_config(MANIFEST_ENTRY_PREFIX + name, payload)
-        registry = _make_registry(vector_db_service=_make_vdb(exists=True, dimension=1024), config_service=config)
+        vdb = _make_vdb(exists=True, dimension=1024)
+        vdb.collection_exists = AsyncMock(return_value=True)
+        registry = _make_registry(vector_db_service=vdb, config_service=config)
         registry._strategy = PerConnectorTypeStrategy()
         return registry
 
