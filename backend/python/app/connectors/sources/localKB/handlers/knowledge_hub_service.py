@@ -946,9 +946,17 @@ class KnowledgeHubService:
                 error_class.log_failure(self.logger, "kh_plan_keeper.record_open_failed", exc, level=logging.WARNING, include_error_text=False)
         full = ["counts", "permissions", "breadcrumbs", "availableFilters"]
         main = {"limit": 50, "sort_by": "updatedAt", "sort_order": "desc", "include": full}
+        # Each set of filters, with or without counts, is a statement of its own to plan. The filters' values are parameters:
+        # one origin plans for the other.
+        root = {"limit": 20, "sort_by": "updatedAt", "sort_order": "desc"}
+        collections = {"node_types": [NodeType.APP.value], "origins": [OriginType.COLLECTION.value], "flattened": False}
         requests: list[dict[str, Any]] = [
             main,
-            {"limit": 20, "sort_by": "updatedAt", "sort_order": "desc", "include": ["counts"]},
+            {**root, "include": ["counts"]},
+            root,  # the chat's mention menu
+            {**root, **collections},  # the chat's collections and connectors tabs
+            {**root, **collections, "include": ["counts"]},  # the collections page
+            {**root, "origins": [OriginType.CONNECTOR.value], "flattened": False},  # the agent builder
         ]
         for parent_type, key in (("app", "appId"), ("recordGroup", "groupId"), ("record", "recordId")):
             if sample.get(key) is None:  # a collection's sample has no record group
