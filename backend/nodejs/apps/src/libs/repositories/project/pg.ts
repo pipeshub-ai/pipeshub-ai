@@ -26,6 +26,7 @@ import type {
   ProjectDto,
   ProjectListQuery,
   ProjectMemberInput,
+  ProjectMemberRole,
   ProjectPatch,
   ProjectRepository,
 } from './types';
@@ -425,12 +426,18 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     id: string,
     members: ProjectMemberInput[],
     addedBy: string,
+    opts: { onlyNew?: boolean; ownerUserId?: string; tx?: Tx } = {},
   ): Promise<ProjectDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
-    return inUnit(undefined, { write: true }, async (k) => {
+    return inUnit(opts.tx, { write: true }, async (k) => {
       const project = await lockLive(k, oid);
       if (!project) return null;
+      if (
+        opts.ownerUserId !== undefined &&
+        project.user_id !== oidOf(opts.ownerUserId)
+      )
+        return null;
       const by = oidOf(addedBy);
       let added = 0;
       for (const m of members) {
@@ -449,9 +456,18 @@ export class PgProjectRepository implements ProjectRepository, Importable {
         const { rows } = await k.query<{ inserted: boolean }>(
           `/* pipeshub:content.project_member_upsert */ INSERT INTO content.project_members (org_id, project_id, principal_type, principal_id, role, added_by, added_at, pos)
              VALUES ($1, $2::text, $3, $4::text, $5, $6::text, $7, (SELECT COALESCE(max(pos) + 1, 0) FROM content.project_members WHERE org_id = $1 AND project_id = $2::text))
-             ON CONFLICT (org_id, project_id, principal_type, principal_id) DO UPDATE SET role = EXCLUDED.role
+             ON CONFLICT (org_id, project_id, principal_type, principal_id) DO UPDATE SET role = EXCLUDED.role WHERE NOT $8::boolean
              RETURNING (xmax = 0) AS inserted`,
-          [k.orgId, oid, m.principalType, who, m.role, by, touchedAt()],
+          [
+            k.orgId,
+            oid,
+            m.principalType,
+            who,
+            m.role,
+            by,
+            touchedAt(),
+            opts.onlyNew ?? false,
+          ],
         );
         if (rows[0]?.inserted) added += 1;
       }
@@ -487,6 +503,25 @@ export class PgProjectRepository implements ProjectRepository, Importable {
         [k.orgId, oid, gone.rowCount ? 1 : 0, touchedAt()],
       );
       return load(k, oid);
+    });
+  }
+
+  async listWithLinkedKb(
+    orgId: string,
+    onlyIds?: string[],
+  ): Promise<ProjectDto[]> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<Row>(
+        fill(
+          `/* pipeshub:content.project_linked */ SELECT @{COLUMNS} WHERE p.org_id = $1 AND NOT p.is_deleted AND p.linked_knowledge_base_id IS NOT NULL
+           AND ($2::text[] IS NULL OR p.id = ANY($2::text[]))
+           ORDER BY p.id`,
+          { COLUMNS },
+        ),
+        [k.orgId, onlyIds ?? null],
+      );
+      return rows.map(dto);
     });
   }
 
@@ -546,11 +581,13 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     toUserId: string,
     onlyIds?: string[],
     signal?: AbortSignal,
+    onMemberDropped?: (projectId: string, role: ProjectMemberRole) => void,
   ): Promise<string[]> {
     const from = oidOf(fromUserId);
     const to = oidOf(toUserId);
     if (!from || !to) return [];
-    return inUnit(undefined, { write: true }, async (k) => {
+    let dropped: { project_id: string; role: ProjectMemberRole }[] = [];
+    const moved = await inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       signal?.throwIfAborted();
       const { rows } = await k.query<{ id: string }>(
@@ -562,12 +599,15 @@ export class PgProjectRepository implements ProjectRepository, Importable {
       signal?.throwIfAborted();
       if (ids.length > 0)
         // The owner is implicit, never a member row.
-        await k.query(
-          "/* pipeshub:content.project_drop_new_owner_member */ DELETE FROM content.project_members WHERE org_id = $1 AND project_id = ANY($2::text[]) AND principal_type = 'user' AND principal_id = $3",
+        ({ rows: dropped } = await k.query<(typeof dropped)[number]>(
+          "/* pipeshub:content.project_drop_new_owner_member */ DELETE FROM content.project_members WHERE org_id = $1 AND project_id = ANY($2::text[]) AND principal_type = 'user' AND principal_id = $3 RETURNING project_id, role",
           [k.orgId, ids, to],
-        );
+        ));
       return ids;
     });
+    for (const { project_id, role } of dropped)
+      onMemberDropped?.(project_id, role);
+    return moved;
   }
 
   async listAccessibleIds(

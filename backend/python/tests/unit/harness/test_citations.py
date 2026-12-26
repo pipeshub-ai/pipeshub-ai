@@ -340,3 +340,9 @@ def test_a_fresh_journal_on_the_same_state_names_every_record_again() -> None:
     assert saved is not None
     for _ in range(2):
         assert CitationJournal(_context(state)).delta() == {"records": saved["records"]}
+
+
+def test_a_ref_restored_for_an_address_already_known_is_not_given_to_another() -> None:
+    mapper = CitationRefMapper()
+    mapper.restore([("https://e.com/\ufffd", "ref1"), ("https://e.com/\ufffd", "ref2")])
+    assert mapper.get_or_create_ref("https://e.com/new") == "ref3"
