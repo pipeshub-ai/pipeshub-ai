@@ -214,6 +214,7 @@ describe('HarnessSessionForkStore', () => {
         contentFormat: 'MARKDOWN',
         confidence: 'High',
         followUpQuestions: [{ question: 'next?' }],
+        label: { not: 'a label' },
       });
       expect(answer!.citations).to.deep.equal([
         {

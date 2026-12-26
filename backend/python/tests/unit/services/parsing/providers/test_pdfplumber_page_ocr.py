@@ -139,7 +139,7 @@ async def test_over_cap_pages_are_the_lower_scoring_ones_and_are_listed(small_12
     with fake_vlm() as sent, event_calls("document.page.left_unread", "reason", to=counter.inc):
         read = await _processor(ai_config()).parse_document_with_page_ocr("x.pdf", small_12)
     assert sent == [1, 2]
-    assert read.ocr_pages == [8, 10], "the dense pages are read, not the first two by number"
+    assert read.ocr_pages == [8, 10], "the pages with more drawn on them are read, not the first two by number"
     assert read.unread_pages == [3, 5]
     assert [c.args for c in counter.inc.call_args_list] == [("over_cap",), ("over_cap",)]
 
