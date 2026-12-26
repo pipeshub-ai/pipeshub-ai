@@ -934,6 +934,24 @@ class LinearGraphQLOperations:
             "description": "Further pages of an issue's comments"
         },
 
+        "issueLabels": {
+            "query": """
+                query issueLabels($first: Int, $after: String, $filter: IssueLabelFilter, $includeArchived: Boolean, $orderBy: PaginationOrderBy) {
+                    issueLabels(first: $first, after: $after, filter: $filter, includeArchived: $includeArchived, orderBy: $orderBy) {
+                        nodes {
+                            id name isGroup createdAt archivedAt parent { id } team { id }
+                        }
+                        pageInfo {
+                            hasNextPage
+                            endCursor
+                        }
+                    }
+                }
+            """,
+            "fragments": [],
+            "description": "The workspace's and its teams' issue labels, label groups included"
+        },
+
         "labelsOfIssue": {
             "query": """
                 query labelsOfIssue($id: String!, $first: Int, $after: String) {

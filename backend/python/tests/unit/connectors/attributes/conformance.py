@@ -265,10 +265,13 @@ def check_hidden_twin(case: ConformanceCase) -> None:
 
 def check_source_scoped_only(case: ConformanceCase) -> None:
     found, values = _all_values(case)
+    kinds = {s.field_id: s.kind for raw in case.definitions if (s := case.source.field_spec(raw)) is not None}
     for d in found.definitions:
         parsed = keys.parse_key(d.key)
         assert parsed.scope == case.connector_id, f"{d.key} is not scoped to the connector"
-        assert d.key == keys.make_key(case.connector_id, source_field_id(d)), f"{d.key} is not the source field's key"
+        fid = source_field_id(d)
+        parts = (kinds[fid], fid) if kinds[fid] else (fid,)
+        assert d.key == keys.make_key(case.connector_id, *parts), f"{d.key} is not the source field's key"
         assert d.origin == "connector" and d.claim_methods == (ClaimMethod.CONNECTOR,), f"{d.key}: not a connector fact"
     defined = {d.key for d in found.definitions}
     assert all(set(v) <= defined for v in values), "a value under a key with no definition"

@@ -115,6 +115,16 @@ class Cycle:
 
 
 @dataclass(eq=False)
+class Label:
+    name: str
+    group: Label | None = None
+    is_group: bool = False
+    team: Team | None = None
+    created_at: int = 0
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))
+
+
+@dataclass(eq=False)
 class Issue:
     team: Team
     title: str
@@ -125,6 +135,7 @@ class Issue:
     comments: list[Comment] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     documents: list[Document] = field(default_factory=list)
+    labels: list[Label] = field(default_factory=list)
     trashed: bool = False
     archived_at: int | None = None
     created_at: int = 0
@@ -174,6 +185,7 @@ class LinearWorkspace:
         self.issues: list[Issue] = []
         self.projects: list[Project] = []
         self.cycles: list[Cycle] = []
+        self.labels: list[Label] = []
         self.uploads: dict[str, bytes] = {}
         self.sync_user: User | None = None
         self.token = f"lin_api_{uuid.uuid4().hex}"
@@ -231,6 +243,11 @@ class LinearWorkspace:
                       created_at=now, updated_at=now)
         self.cycles.append(cycle)
         return cycle
+
+    def label(self, name: str, *, group: Label | None = None, is_group: bool = False, team: Team | None = None) -> Label:
+        label = Label(name, group, is_group, team, created_at=self.tick(1000))
+        self.labels.append(label)
+        return label
 
     def upload(self, filename: str, content: bytes) -> str:
         url = f"https://{UPLOAD_HOST}/{self.org_id}/{uuid.uuid4()}/{filename}"
@@ -447,6 +464,10 @@ class LinearWorkspace:
         cycles.sort(key=lambda c: c.created_at, reverse=True)
         return _page([self._cycle(c) for c in cycles], args)
 
+    def _root_issueLabels(self, args: dict[str, Any]) -> dict[str, Any]:
+        labels = [x for x in self.labels if x.team is None or self.can_see_team(self.sync_user, x.team)]
+        return _page([self._label(x) for x in labels], args)
+
     def _root_projectUpdates(self, args: dict[str, Any]) -> dict[str, Any]:
         _matches({}, args.get("filter"), allow={"updatedAt", "createdAt", "project"})
         return _page([], args)
@@ -527,6 +548,12 @@ class LinearWorkspace:
                 "createdAt": _iso(comment.created_at), "updatedAt": _iso(comment.updated_at),
                 "parent": None, "user": self._user(comment.user)}
 
+    @staticmethod
+    def _label(label: Label) -> dict[str, Any]:
+        return {"id": label.id, "name": label.name, "isGroup": label.is_group, "createdAt": _iso(label.created_at),
+                "archivedAt": None, "parent": {"id": label.group.id} if label.group else None,
+                "team": {"id": label.team.id} if label.team else None}
+
     def _issue(self, issue: Issue) -> dict[str, Any]:
         children = [c for c in self.issues if c.parent is issue and self.can_see_team(self.sync_user, c.team)]
         return {
@@ -539,7 +566,8 @@ class LinearWorkspace:
             "cycle": {"id": issue.cycle.id, "name": issue.cycle.name or None, "number": issue.cycle.number}
             if issue.cycle else None,
             "assignee": None, "creator": None, "team": self._team(issue.team),
-            "labels": {"nodes": []},
+            "labelIds": [x.id for x in issue.labels],
+            "labels": {"nodes": [self._label(x) for x in issue.labels]},
             "parent": {"id": issue.parent.id, "identifier": issue.parent.identifier} if issue.parent else None,
             "children": {"nodes": [{"id": c.id, "identifier": c.identifier} for c in children]},
             "relations": {"nodes": []},

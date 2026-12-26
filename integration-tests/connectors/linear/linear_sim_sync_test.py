@@ -37,6 +37,7 @@ from connectors.linear.sim_world import LinearWorld, succeeded
 SYNC_OPERATIONS = {
     "organization", "viewer", "users", "teams", "issues", "issue", "document", "Attachments", "Documents", "Projects",
     "Project", "TrashedIssues", "projectIds", "issueIds", "attachmentIds", "documentIds", "teamCycles",
+    "issueLabels",
 }
 
 

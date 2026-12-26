@@ -55,6 +55,7 @@ CHANGES = {
     "documentIds": [{"op": "delete_document", "document": "pd1"}],
     "teamCycles": [{"op": "add_cycle", "team": "ENG", "key": "waiting-cycle", "name": "Waiting", "start_day": -1,
                     "end_day": 13}],
+    "issueLabels": [{"op": "add_label", "key": "waiting-label", "name": "Waiting"}],
 }
 
 
