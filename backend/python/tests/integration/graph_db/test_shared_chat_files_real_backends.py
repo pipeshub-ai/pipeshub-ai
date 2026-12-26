@@ -21,6 +21,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 from tests.support.shared_chats import SharedChats
 
@@ -43,6 +44,7 @@ async def _world(backend: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
         if (disconnect := getattr(graph, "disconnect", None)) is not None:
             cleanup.push_async_callback(disconnect)
         world = ChatFiles(graph, f"org-{uuid.uuid4().hex[:10]}")
+        await cleanup.enter_async_context(org_document(graph, world.org))
         cleanup.push_async_callback(world.remove)
         yield world
 

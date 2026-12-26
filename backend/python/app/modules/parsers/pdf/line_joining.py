@@ -22,12 +22,14 @@ if TYPE_CHECKING:
 
 # A citation or footnote ("TION[1, p. 4]", "TION(Smith,2020)"), over a line end too, or cut by the end of the block: what is in the
 # brackets says nothing about the word being a code. Round brackets only after something ("FORM-" / "(123)" is a code), and never a
-# long number ("TW(48061)").
+# long number ("TW(48061)"), also one that wraps ("TW(480" / "61)").
+_LONG_NUMBER = r"(?:\d\n?){5}"
 _MARK = re.compile(
-    r"\[(?!\d{5})(?:[^\[\]]*\]|[^\[\]]{0,80}\Z)|(?<=[\w\])])\((?!\d{5})(?:[^()]*\)|[^()]{0,80}\Z)"
+    rf"\[(?!{_LONG_NUMBER})(?:[^\[\]]*\]|[^\[\]]{{0,80}}\Z)"
+    rf"|(?<=[\w\])])\((?!{_LONG_NUMBER})(?:[^()]*\)|[^()]{{0,80}}\Z)"
 )
-# What is printed without a space, a line end after a hyphen included.
-_TOKEN = re.compile(r"(?:\S|(?<=-)\n)+")
+# What is printed without a space, a line end after a hyphen or inside a long number in brackets included.
+_TOKEN = re.compile(rf"(?:[(\[](?={_LONG_NUMBER})\d+(?:\n\d+)*|\S|(?<=-)\n)+")
 _WRAP = re.compile(r"([\w\])])-\n(?=(\S))")
 # The number of a list item right before a word ("1)INTRODUC-").
 _LIST_NUMBER = re.compile(r"^\(?\d{1,4}[a-z]?[\])]")

@@ -193,6 +193,7 @@ set +e
   PIPESHUB_VERSION="${BASE_VERSION}${SUFFIX}" \
   PIPESHUB_PROJECT="$PROJECT" \
   PIPESHUB_PORT="$PORT" \
+  PIPESHUB_ALLOW_UNHEALTHY=1 \
     bash ./install.sh --yes
 )
 ec=$?
@@ -239,6 +240,7 @@ set +e
 (
   cd "$WORK"
   PIPESHUB_PROJECT="$PROJECT" \
+  PIPESHUB_ALLOW_UNHEALTHY=1 \
     bash ./install.sh --yes --upgrade
 )
 ec=$?

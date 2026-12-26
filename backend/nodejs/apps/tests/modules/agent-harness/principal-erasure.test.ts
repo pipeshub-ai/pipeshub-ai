@@ -7,6 +7,7 @@
  * removed while a pass was in flight stops the pass.
  */
 import { expect } from 'chai';
+import { Container } from 'inversify';
 import sinon from 'sinon';
 import {
   ORG_JOB_WITHOUT_STEPS_WAIT_MS,
@@ -14,6 +15,11 @@ import {
   type OrgErasureSteps,
 } from '../../../src/modules/agent-harness/application/principal-erasure';
 import { ImmediateOrgErasureSteps } from '../../../src/modules/agent-harness/application/org-erasure-steps';
+import { sandboxBrokerEndpoint } from '../../../src/modules/agent-harness/adapters/configuration/sandbox-broker-endpoint';
+import { HttpSandboxReaper } from '../../../src/modules/agent-harness/adapters/http/http-sandbox-reaper';
+import { bindSandboxReaper } from '../../../src/modules/agent-harness/binders/sandbox';
+import { AGENT_HARNESS_AUTHORITY, AGENT_HARNESS_SANDBOX_REAPER } from '../../../src/modules/agent-harness/binders/tokens';
+import { envGuard } from '../../helpers/env-guard';
 import { MongoOrgData } from '../../../src/libs/repositories/agent-harness/principal-erasure/mongo';
 import { dataKeyRing } from './support/data-protection';
 import { PrincipalErasureJob, PrincipalErasureStep } from '../../../src/modules/agent-harness/domain/principal-erasure';
@@ -430,6 +436,10 @@ describe("a moved conversation's workspace is reopened to its new owner, or retr
 });
 
 describe('CLEANUP-G1: the built-in org steps erase a deleted org at once', () => {
+  const env = envGuard();
+  beforeEach(() => env.snapshot());
+  afterEach(() => env.restore());
+
   function orgWorld() {
     const calls: string[] = [];
     const log = (name: string, value: unknown) => async () => {
@@ -489,6 +499,46 @@ describe('CLEANUP-G1: the built-in org steps erase a deleted org at once', () =>
     expect(w.calls.indexOf('destroyDataKeys')).to.be.lessThan(w.calls.indexOf('eraseAudit'));
     // The deletion request announced the org's deletion; the job does not announce it again.
     expect(w.calls).to.not.include('announced');
+  });
+
+  /** What the container gives an erasure as its broker, with no address stored. */
+  const boundReaper = (): HttpSandboxReaper | null => {
+    const container = new Container();
+    container.bind(AGENT_HARNESS_AUTHORITY).toConstantValue({ workerCredential: async () => 'worker-cred' });
+    bindSandboxReaper({
+      container,
+      dependencies: { sandboxBrokerEndpoint: () => sandboxBrokerEndpoint({ get: async () => null }) },
+    } as never);
+    return container.isBound(AGENT_HARNESS_SANDBOX_REAPER)
+      ? container.get<HttpSandboxReaper>(AGENT_HARNESS_SANDBOX_REAPER)
+      : null;
+  };
+
+  it('an unset broker address is not "no broker": the job stays at the step', async () => {
+    delete process.env.SANDBOX_BROKER_BACKEND;
+    const w = orgWorld();
+    const reaper = boundReaper();
+    const h = harness(orgJob(), new ImmediateOrgErasureSteps({ ...w.parts, reaper, sandboxes: reaper } as never));
+    await h.runner.tick(NOW);
+    expect(h.stored()).to.deep.include({ step: 'end_sandboxes', failures: 1 });
+  });
+
+  it('on a deployment that says it has no sandbox broker the erasure runs to its end', async () => {
+    process.env.SANDBOX_BROKER_BACKEND = '';
+    const w = orgWorld();
+    const none = boundReaper();
+    const h = harness(orgJob({ auditRetentionDays: 0 }), new ImmediateOrgErasureSteps({ ...w.parts, reaper: none, sandboxes: none } as never));
+    for (let pass = 0; pass < 5 && h.stored() !== null; pass += 1) await h.runner.tick(NOW);
+    expect(h.stored()).to.equal(null);
+    expect(w.calls).to.include('eraseStores');
+  });
+
+  it('a broker that cannot be reached is asked again: the job stays at the step', async () => {
+    const w = orgWorld();
+    const down = new HttpSandboxReaper(async () => 'http://broker', async () => 'worker-cred', sinon.stub().rejects(new Error('refused')) as never);
+    const h = harness(orgJob(), new ImmediateOrgErasureSteps({ ...w.parts, reaper: down } as never));
+    await h.runner.tick(NOW);
+    expect(h.stored()).to.deep.include({ step: 'end_sandboxes', failures: 1 });
   });
 
   it('keeps the audit chain for the retention period the job names, then erases it', async () => {
