@@ -104,8 +104,10 @@ class NormalizationContext:
 # A date in numbers with its year last: "26/08/2026", "n.7-3-26". A year-first date is matched whole and has no groups, so
 # nothing inside "2024-01-01/2024-03-31" is taken for one. The dotted form is left out: it is day first anywhere.
 _YEAR_LAST = re.compile(r"(?<!\w)(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}|(\d{1,2})([/-])(\d{1,2})\2(\d{4}|\d{2}))\b")
-# What a text needs before its language decides: "Due date" alone is detected as Italian, "Maria Rossi, start date" too.
-_LANGUAGE_LETTERS = 19  # letters: a short sentence, more than a label
+# What a text needs before its language decides. Capitalised words are left out first: with "San Francisco" in it a short
+# English line is detected as Italian.
+_WORD = re.compile(r"[^\W\d_]+")
+_LANGUAGE_LETTERS = 15  # letters in the other words: "Due date" alone is detected as Italian
 _LEAD_OVER_ENGLISH = 10  # how many times likelier than English
 # Languages whose own order for such a date is not day first, or not one order.
 _NOT_DAY_FIRST = frozenset({"en", "zh", "ja", "ko"})
@@ -144,11 +146,13 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     )
 
     sample = "\n".join(texts).strip()[:_DETECTION_SAMPLE_CHARS]
-    if sum(map(str.isalpha, sample)) < _LANGUAGE_LETTERS:
+    words = [word for word in _WORD.findall(sample) if not word[0].isupper()]
+    if sum(map(len, words)) < _LANGUAGE_LETTERS:
         return False
-    likely = language_confidences(sample)
+    likely = language_confidences(" ".join(words))
     language = next(iter(likely), "en")
-    return language not in _NOT_DAY_FIRST and likely[language] >= _LEAD_OVER_ENGLISH * likely.get("en", 0)
+    # A language the detector does not know gives every other one 0.
+    return language not in _NOT_DAY_FIRST and likely[language] > _LEAD_OVER_ENGLISH * likely.get("en", 0)
 
 
 def _day_first_as_iso(found: re.Match[str]) -> str:
