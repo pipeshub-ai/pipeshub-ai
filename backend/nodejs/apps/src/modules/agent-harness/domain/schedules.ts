@@ -6,7 +6,7 @@
  * and admission's own receipt per idempotency key.
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { type CronExpression, parseExpression } from 'cron-parser';
+import { type CronExpression, CronExpressionParser } from 'cron-parser';
 import { ERROR_CODES } from '../contracts/generated/ext/pipeshub/errors';
 import { HarnessScheduleRefusedError } from './errors';
 import type { RunInputSnapshot } from './execution';
@@ -372,7 +372,7 @@ function cronIterator(
   timeZone: string,
   at: number,
 ): CronExpression {
-  return parseExpression(cron, { currentDate: new Date(at), tz: timeZone });
+  return CronExpressionParser.parse(cron, { currentDate: new Date(at), tz: timeZone });
 }
 
 /** The first slot strictly after `after`, or null when the cron never fires again. */

@@ -130,6 +130,10 @@
   "overrides": {
     "postcss": "^8.5.23",
     "ws": "^8.23.0",
-    "katex": "$katex"
+    "katex": "$katex",
+    "semver@~7.7.3": "^7.8.6",
+    "jsdom": {
+      "parse5": "^8.1.1"
+    }
   }
 }
