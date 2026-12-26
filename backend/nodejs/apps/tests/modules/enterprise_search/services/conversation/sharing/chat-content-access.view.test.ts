@@ -96,7 +96,9 @@ describe('a viewer’s file permission syncs', () => {
     })
     const access = new RecordPermissionChatContentAccess()
 
-    for (const over of [{}, { earlierOwnerIds: ['eeeeeeeeeeeeeeeeeeeeeeee'], viewerId: 'aaaaaaaaaaaaaaaaaaaaaaaa' }]) {
+    // A chat taken over looks twice; the second look finds the second used up, and its timer still takes 1 ms.
+    const taken = { earlierOwnerIds: ['eeeeeeeeeeeeeeeeeeeeeeee'], viewerId: 'aaaaaaaaaaaaaaaaaaaaaaaa' }
+    for (const [over, left] of [[{}, 2000], [taken, 1999]] as const) {
       sent.length = 0
       let done = false
       const viewed = access.viewed(view(over)).then(() => { done = true })
@@ -105,7 +107,7 @@ describe('a viewer’s file permission syncs', () => {
       await clock.tickAsync(3)
       expect(done, 'the view goes on').to.equal(true)
       // Not known whose they are: no attachment is asked for, and the made files get what is left of the budget.
-      expect(sent).to.deep.equal([['artifacts', 2000]])
+      expect(sent).to.deep.equal([['artifacts', left]])
       await viewed
     }
     expect([rows.callCount, holding.callCount]).to.deep.equal([2, 1])
@@ -194,6 +196,31 @@ describe('a viewer’s file permission syncs', () => {
     expect(started.slice(2)).to.deep.equal(['artifacts', 'artifacts'])
     for (const done of release) done()
     await viewed
+  })
+
+  it('the artifacts of a chat taken over get what the attachments left of the budget, and are always asked for', async () => {
+    const [bob, carol] = ['eeeeeeeeeeeeeeeeeeeeeeee', 'cccccccccccccccccccccccc']
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    pageStored()
+    sinon.stub(getConversationRepository(), 'listOwnedChatsHolding').resolves([{ sessionId: view().conversationId, recordIds: ['att-1'] }])
+    const sent: Array<[string, number]> = []
+    let attachmentsTake = 0
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: { uri: string; timeoutMs?: number }) {
+      const records = this.uri.split('/').at(-2)!
+      sent.push([records, this.timeoutMs!])
+      if (records === 'attachments') await new Promise((resolve) => setTimeout(resolve, attachmentsTake))
+      return { statusCode: 200, data: {}, msg: '' } as never
+    })
+
+    for (const [take, left] of [[0, 3000], [1200, 1800], [2500, 500]] as const) {
+      sent.length = 0
+      attachmentsTake = take
+      const viewed = new RecordPermissionChatContentAccess().viewed(view({ earlierOwnerIds: [bob], viewerId: carol }))
+      await clock.tickAsync(take)
+      await viewed
+      expect(sent).to.deep.equal([['attachments', 2500], ['attachments', 2500], ['artifacts', left], ['artifacts', left]])
+      expect(take + left, 'one budget for the whole view').to.equal(3000)
+    }
   })
 
   it('each owner of a chat taken over is asked for the files the chat holds for them, not for others it names', async () => {

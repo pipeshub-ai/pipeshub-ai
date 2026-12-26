@@ -36,6 +36,12 @@ const CONVERSATION_VIEW_PERMISSION_SYNC_TIMEOUT_MS = 3_000;
 /** Of that budget, what a view waits for the store to say whose the chat's files are; the syncs get what is left. */
 const CONVERSATION_VIEW_LOOKUP_TIMEOUT_MS = 1_000;
 
+/**
+ * Of that budget, what the attachments of a chat that was taken over leave for the made files asked for after them, so
+ * page 1 always asks for those and the view still waits for one budget at most.
+ */
+const CONVERSATION_VIEW_LAST_SYNC_TIMEOUT_MS = 500;
+
 const field = (value: unknown, key: string): unknown =>
   typeof value === 'object' && value !== null
     ? (value as Record<string, unknown>)[key]
@@ -419,22 +425,30 @@ export class RecordPermissionChatContentAccess implements IChatContentAccess {
         [...owners].map((owner) => this.syncsOnView(view, owner, lookupsEnd)),
       )
     ).flat();
-    const timeoutMs =
-      CONVERSATION_VIEW_PERMISSION_SYNC_TIMEOUT_MS -
-      Math.min(Date.now() - opened, CONVERSATION_VIEW_LOOKUP_TIMEOUT_MS);
-    const syncs = asks.map((ask) => ({ ...ask, timeoutMs }));
+    /** The syncs that start now, each with what is left of the view's budget but `kept`, which later ones need. */
+    const send = (syncs: ConversationPermissionSyncOptions[], kept = 0) => {
+      const left =
+        CONVERSATION_VIEW_PERMISSION_SYNC_TIMEOUT_MS -
+        (Date.now() - opened) -
+        kept;
+      // A late timer may have used a little more: the call still goes out.
+      const timeoutMs = Math.max(left, CONVERSATION_VIEW_LAST_SYNC_TIMEOUT_MS);
+      return Promise.all(
+        syncs.map((sync) => syncOnView({ ...sync, timeoutMs })),
+      );
+    };
     if (earlierOwnerIds.length === 0) {
       // Side by side: a slow service holds the read for one sync's budget, and none while they keep failing.
-      await Promise.all(syncs.map(syncOnView));
+      await send(asks);
       return;
     }
     // Every owner's attachments first: a file made from one is given only to a reader of it, and one owner's file may
     // come from another's attachment.
-    for (const records of ['attachments', 'artifacts'] as const) {
-      await Promise.all(
-        syncs.filter((sync) => sync.records === records).map(syncOnView),
-      );
-    }
+    await send(
+      asks.filter((ask) => ask.records === 'attachments'),
+      CONVERSATION_VIEW_LAST_SYNC_TIMEOUT_MS,
+    );
+    await send(asks.filter((ask) => ask.records === 'artifacts'));
   }
 
   /** What a view asks for in one file owner's name. */
