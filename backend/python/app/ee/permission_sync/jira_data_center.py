@@ -431,7 +431,8 @@ class JiraDataCenterPermissionsMixin:
                                 "applicationRole '%s' unresolvable (403) — granting the configuring user direct access on %s",
                                 role_key, project_key
                             )
-                    elif self._app_roles_unread:
+                    elif self._app_roles_unread or self._app_roles_forbidden:
+                        # Unread, or refused (403) with no configuring user email to grant instead.
                         # The role's groups are unknown, not none: run_sync keeps this project's
                         # stored access, or saves what was read when nothing is stored.
                         self._projects_naming_unread_roles.add(project_key)
