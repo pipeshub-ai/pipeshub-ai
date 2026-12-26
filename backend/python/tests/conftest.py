@@ -198,6 +198,16 @@ def _no_deployment_switch_left_behind(request: pytest.FixtureRequest) -> Iterato
 
 
 @pytest.fixture(autouse=True)
+def _no_pinned_profile_epoch() -> Iterator[None]:
+    """The deployment-profile epoch is pinned once per process and database (``app.core.db.uow._boot_epoch``): a test that started a database on
+    one epoch would otherwise refuse every database a later test in the worker starts on another."""
+    yield
+    module = sys.modules.get("app.core.db.uow")
+    if module is not None:
+        module._boot_epoch.clear()
+
+
+@pytest.fixture(autouse=True)
 def _telemetry_consent_on() -> None:
     # A test whose stored config switches Data Collection off would leave it off for later tests.
     set_collection_consent(True)

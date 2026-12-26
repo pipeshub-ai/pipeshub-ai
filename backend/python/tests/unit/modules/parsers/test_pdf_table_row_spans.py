@@ -17,6 +17,7 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegion,
     LayoutRegionType,
     _detect_tables,
+    _extract_table_and_spans,
     _grid_and_spans_by_projection,
     _known_row_spans,
     _merge_regions,
@@ -92,13 +93,23 @@ class TestGridBuildersKeepRowSpans:
         _assert_spans_hold_their_rows(spans, ROW_TOPS[:4])
 
     def test_a_word_outside_every_cell_stretches_the_row_it_joins(self) -> None:
-        # The region reaches below the last rule; the word there joins the last row's text,
+        # The crop reaches below the last rule; the word there joins the last row's text,
         # so the last row's box must reach it too.
         page = _page(_ruled_table_pdf([("A", "B", "C"), ("1", "2", "3"), ("4", "5", "6"), ("7", "8", "9")], below="continued"))
-        grid, spans = _reextract_grid_and_spans(page, (COLS[0], ROW_TOPS[0], COLS[-1], ROW_TOPS[-1] + 20.0), PAGE_W, PAGE_H)
+        crop = page.within_bbox((COLS[0] - 2.0, ROW_TOPS[0] - 2.0, COLS[-1] + 2.0, ROW_TOPS[-1] + 20.0))
+        grid, spans = _extract_table_and_spans(crop)
         last = next(i for i, row in enumerate(grid) if any("continued" in (c or "") for c in row))
         assert spans[last][1] > ROW_TOPS[-1] + 5.0
         assert spans[0] == pytest.approx((ROW_TOPS[0], ROW_TOPS[1]), abs=1.0)
+
+    def test_a_box_matched_to_a_ruled_table_leaves_the_word_below_out_and_keeps_its_spans(self) -> None:
+        # Re-extracting a box matches the ruled table and publishes its own extent: the word
+        # below stays text, and each row cites its own rule band.
+        page = _page(_ruled_table_pdf([("A", "B", "C"), ("1", "2", "3"), ("4", "5", "6"), ("7", "8", "9")], below="continued"))
+        grid, spans = _reextract_grid_and_spans(page, (COLS[0], ROW_TOPS[0], COLS[-1], ROW_TOPS[-1] + 20.0), PAGE_W, PAGE_H)
+        assert not any("continued" in (c or "") for row in grid for c in row)
+        assert grid[-1] == ["7", "8", "9"]
+        _assert_spans_hold_their_rows(spans, ROW_TOPS[:4])
 
     def test_projection_rows_span_their_words(self) -> None:
         def word(text: str, x0: float, top: float) -> dict[str, object]:

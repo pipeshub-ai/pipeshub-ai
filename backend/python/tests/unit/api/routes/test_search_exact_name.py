@@ -18,6 +18,8 @@ import pytest
 import app.edition_config  # noqa: F401
 from app.api.routes import search as search_route
 from app.api.routes.search import SearchQuery, search
+from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE
+from app.modules.retrieval.retrieval_service import SEARCH_STORAGE_OUTAGE_MESSAGE
 from app.modules.retrieval.title_hits import NameMatches, UnindexedMatch
 
 ROUTE = "app.api.routes.search"
@@ -300,3 +302,42 @@ class TestTheRequestsDeadline:
             )
         assert response.status_code == code
         assert _ids(json.loads(response.body)) == [h["metadata"]["recordId"] for h in content["searchResults"]]
+
+
+STORAGE_DOWN = {
+    "searchResults": [], "records": [], "status": "storage_unavailable", "status_code": 503,
+    "message": SEARCH_STORAGE_OUTAGE_MESSAGE, "searchIncomplete": STORAGE_INCOMPLETE_MESSAGE, "searchDegraded": True,
+}
+
+
+class TestAStorageOutage:
+    """A storage failure in either search is said, and never costs what the other one found."""
+
+    @pytest.mark.asyncio
+    async def test_in_the_named_search_keeps_the_answer_and_says_why_it_is_incomplete(self) -> None:
+        status, body, _ = await _search(_answer("r0"), STORAGE_DOWN)
+        assert status == 200 and _ids(body) == ["r0"]
+        assert body["searchDegraded"] is True
+        assert body["searchIncomplete"] == body["message"] == STORAGE_INCOMPLETE_MESSAGE
+
+    @pytest.mark.asyncio
+    async def test_in_a_later_named_read_keeps_what_was_found_and_says_why_it_is_incomplete(self) -> None:
+        async def second_read_fails(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+            return _answer("a") if "v-a" in kwargs["virtual_record_ids_from_tool"] else dict(STORAGE_DOWN)
+
+        status, body, _ = await _search(_answer("r0"), second_read_fails, exact=("v-a", "v-b"))
+        assert status == 200 and _ids(body) == ["a", "r0"]
+        assert body["searchDegraded"] is True
+        assert body["searchIncomplete"] == body["message"] == STORAGE_INCOMPLETE_MESSAGE
+
+    @pytest.mark.asyncio
+    async def test_in_the_content_search_keeps_the_file_found_by_name(self) -> None:
+        status, body, _ = await _search(STORAGE_DOWN, _answer("ferry"))
+        assert status == 200 and body["status"] == "success" and _ids(body) == ["ferry"]
+        assert body["searchIncomplete"] == body["message"] == STORAGE_INCOMPLETE_MESSAGE
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("named", [STORAGE_DOWN, DOWN, EMPTY])
+    async def test_with_nothing_found_by_name_either_stays_the_outage(self, named: dict[str, Any]) -> None:
+        status, body, _ = await _search(STORAGE_DOWN, named)
+        assert (status, body["status"], body["message"]) == (503, "storage_unavailable", SEARCH_STORAGE_OUTAGE_MESSAGE)

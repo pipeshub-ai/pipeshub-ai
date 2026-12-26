@@ -1,11 +1,17 @@
 import re
 import uuid
 from collections.abc import Collection, Iterable, Mapping
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 
 from app.agents.capability_sync import sync_capabilities
 from app.api.middlewares.auth import (
@@ -14,7 +20,7 @@ from app.api.middlewares.auth import (
     service_token_org,
 )
 from app.api.middlewares.caller_role import fetch_caller_role
-from app.api.request_body import json_object
+from app.api.request_body import json_object, read_json_object
 from app.api.routes.control_plane_directory import directory_events
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
@@ -29,12 +35,17 @@ from app.harness.memory_graph import MAX_PAGE as CHAT_NODE_PAGE
 from app.harness.memory_graph import ChatNode, MemoryGraph
 from app.services.cache.invalidation_hooks import (
     notify_connector_sync_completed,
+    notify_kb_records_changed,
     notify_principals_changed,
 )
 from app.services.graph_db.user_email_identity import GraphUserEmailConflictError
 from app.services.personal_instance_erasure import (
     PersonalDataRemainsError,
     erase_personal_instances,
+)
+from app.services.principal_lifecycle.project_access import (
+    end_project_file_access,
+    give_back_project_file_access,
 )
 from app.utils.error_class import error_text, log_failure
 from app.utils.logger import create_logger
@@ -163,8 +174,9 @@ async def _validate_owner_removal(
     transaction: str | None = None,
 ) -> int:
     """
-    Validate that removing owners won't leave the team without any owners.
-    Raises HTTPException if validation fails; returns how many owners the removal takes.
+    Validate that taking the role from owners won't leave the team without one who is active:
+    a removed or deactivated owner cannot manage it.
+    Raises HTTPException if validation fails; returns how many active owners the removal takes.
     """
     if not user_ids_to_remove:
         return 0
@@ -181,15 +193,16 @@ async def _validate_owner_removal(
     owners_being_removed = validation_data.get("owners_being_removed", [])
     total_owner_count = validation_data.get("total_owner_count", 0)
 
+    active_removed = len(set(owners_being_removed) - set(validation_data.get("inactive_owners", [])))
     if owners_being_removed:
-        remaining_owners = total_owner_count - len(owners_being_removed)
+        remaining_owners = total_owner_count - active_removed
         if remaining_owners < 1:
             raise HTTPException(
                 status_code=400,
                 detail="Cannot remove all owners from the team. At least one owner must remain."
             )
-        log(f"Removing {len(owners_being_removed)} Owner(s) from team {team_id} (remaining owners: {remaining_owners})")
-    return len(owners_being_removed)
+        log(f"Taking {len(owners_being_removed)} Owner(s) from team {team_id} (remaining owners: {remaining_owners})")
+    return active_removed
 
 
 async def _validate_and_filter_owner_updates(
@@ -199,6 +212,7 @@ async def _validate_and_filter_owner_updates(
     logger,
     *,
     removing: Collection[str] = (),
+    lowered: Collection[str] = (),
     owners_removed: int = 0,
     transaction: str | None = None,
 ) -> tuple[list, int]:
@@ -262,12 +276,15 @@ async def _validate_and_filter_owner_updates(
         owner_update = filtered_updates[0]  # Only one item, so direct access
         if owner_update.get("role") != "OWNER":
             # Owner is being downgraded - check minimum requirement using already fetched count
-            if total_owner_count <= 1:
+            # An owner in ``lowered`` is in ``owners_removed`` already.
+            counted = owner_user_id not in lowered and owner_user_id not in result_data.get("inactive_owners", [])
+            remaining_owners = total_owner_count - (1 if counted else 0)
+            if remaining_owners < 1:
                 raise HTTPException(
                     status_code=400,
                     detail="Cannot remove all owners from the team. At least one owner must remain."
                 )
-            log(f"Downgrading Owner {owner_user_id} to {owner_update.get('role')} on team {team_id} (remaining owners: {total_owner_count - 1})")
+            log(f"Downgrading Owner {owner_user_id} to {owner_update.get('role')} on team {team_id} (remaining owners: {remaining_owners})")
 
     return filtered_updates, total_owner_count
 
@@ -279,15 +296,18 @@ async def _owner_rules_allow(
     valid_user_roles: list,
     logger: "Logger",
     transaction: str | None = None,
+    *,
+    lowered: Collection[str] = (),
 ) -> list:
-    """The role changes to write, once removing these people and making these changes still leaves the team an owner.
+    """The role changes to write, once removing these people and making these changes still leaves the team an active owner.
+    ``lowered`` are the people added with a role below OWNER: one who owns the team already loses that role.
     Raises the owner rules' 400s (and 404 for a team that is gone)."""
-    owners_removed = await _validate_owner_removal(graph_provider, team_id, remove_keys, logger, transaction)
+    owners_removed = await _validate_owner_removal(graph_provider, team_id, [*remove_keys, *lowered], logger, transaction)
     if not valid_user_roles:
         return []
     role_changes, _ = await _validate_and_filter_owner_updates(
         graph_provider, team_id, valid_user_roles, logger,
-        removing=set(remove_keys), owners_removed=owners_removed, transaction=transaction,
+        removing=set(remove_keys), lowered=lowered, owners_removed=owners_removed, transaction=transaction,
     )
     return role_changes
 
@@ -340,7 +360,6 @@ async def create_team(request: Request) -> JSONResponse:
     logger = services["logger"]
 
     body_dict = json_object(await request.body())
-    logger.info(f"Creating team: {body_dict}")
 
     user_info = {
         "userId": request.state.user.get("userId"),
@@ -371,7 +390,6 @@ async def create_team(request: Request) -> JSONResponse:
         role = body_dict.get("role", "READER")
         user_roles = [{"userId": uid, "role": role} for uid in body_dict.get("userIds", [])]
 
-    logger.info(f"Creating team with users: body_dict: {body_dict}")
     user_team_edges = []
     creator_key = user['_key']
     creator_mongo_id = user_info.get("userId")
@@ -422,7 +440,8 @@ async def create_team(request: Request) -> JSONResponse:
             "createdAtTimestamp": get_epoch_timestamp_in_ms(),
             "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
         })
-    logger.info(f"User team edges: {user_team_edges}")
+    # Counts only, as update_team: the body holds the team's name, its description and people's ids.
+    logger.info("Creating team %s with %d members", team_key, len(user_team_edges))
 
     async def write_team(tx_store: "TransactionStore") -> None:
         if not await tx_store.batch_upsert_nodes([team_body], CollectionNames.TEAMS.value):
@@ -442,7 +461,7 @@ async def create_team(request: Request) -> JSONResponse:
     finally:
         # Membership edges decide what people can read; the viewer-scope cache version moves with them.
         await _principals_changed([creator_mongo_id, *member_mongo_ids])
-    logger.info(f"Team created successfully: {team_body}")
+    logger.info("Team %s created", team_key)
 
     # The team is committed by now. The providers answer None to a failed read, and
     # any error response makes the dashboard say "try again", which would create
@@ -627,8 +646,6 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
         ]
         if update_user_roles and not valid_user_roles:
             logger.warning("No valid user roles to update")
-        await _owner_rules_allow(graph_provider, team_id, remove_graph_keys, valid_user_roles, logger)
-
         # Add users if specified, skipping the caller's own edge so their role is
         # kept; an administrator who is not yet in the team has none to keep.
         caller_mongo_id = user_info.get("userId")
@@ -648,6 +665,8 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
                 "createdAtTimestamp": get_epoch_timestamp_in_ms(),
                 "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
             })
+        lowered = [str(edge["from_id"]) for edge in user_team_edges if edge["role"] != "OWNER"]
+        await _owner_rules_allow(graph_provider, team_id, remove_graph_keys, valid_user_roles, logger, lowered=lowered)
 
         applied: list[str] = []       # logged once the transaction commits, not for an attempt it rolls back
 
@@ -660,7 +679,9 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
             if not await graph_provider.update_node(team_id, CollectionNames.TEAMS.value, updates, transaction=txn):
                 raise HTTPException(status_code=404, detail="Team not found")
             # Judged again on what this attempt commits against: a re-run must not replay a decision another edit has since made wrong.
-            role_changes = await _owner_rules_allow(graph_provider, team_id, remove_graph_keys, valid_user_roles, logger, txn)
+            role_changes = await _owner_rules_allow(
+                graph_provider, team_id, remove_graph_keys, valid_user_roles, logger, txn, lowered=lowered,
+            )
             if remove_graph_keys:
                 members_written = True
                 deleted_list = await graph_provider.delete_team_member_edges(
@@ -1193,6 +1214,142 @@ async def erase_personal_instances_route(request: Request, body: PersonalInstanc
         # The control plane drops the user's installations now; a deleted org's go with its stores.
         await sync_capabilities(config_service, org_id)
     return JSONResponse(status_code=200, content=erased)
+
+
+class ProjectAccessLimitRequest(BaseModel):
+    """The most a project gives on its file collection: its people, each with a role, and its teams. All required, no org.
+
+    ``ownerGone``: the owner can't be given the files now, as they are gone or deactivated, so no other owner is kept for them."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    collectionId: str = Field(min_length=1, max_length=128)
+    users: dict[str, Literal["OWNER", "WRITER", "READER"]]
+    teamIds: list[str]
+    ownerGone: bool = False
+
+    @field_validator("users")
+    @classmethod
+    def _one_owner(cls, users: dict[str, str]) -> dict[str, str]:
+        if list(users.values()).count("OWNER") != 1 or "" in users:
+            raise ValueError("a project has one owner")
+        return users
+
+
+@router.post(
+    "/internal/project-access/limit",
+    # The scope Node ends a removed principal's access with: this route, too, can only take access away.
+    dependencies=[Depends(require_service_token(TokenScopes.PRINCIPAL_ERASE))],
+)
+async def limit_project_access_route(request: Request) -> JSONResponse:
+    """Bring the grants on a project's file collection down to what the project gives; it never adds one or raises a role.
+
+    Node's background check calls it, for people who don't have to be signed in or active. The org is the token's, never the
+    body's: a collection of another org, or one that holds no project's files, answers as a missing one. A body that doesn't say
+    who may open the files is refused: it never means nobody or everybody.
+    """
+    services = await get_services(request)
+    logger = services["logger"]
+    org_id = service_token_org(request.state.user)
+    try:
+        body = ProjectAccessLimitRequest.model_validate(await read_json_object(request))
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail="The body must name the collection, its people with their roles and its teams") from e
+    # An owner who is gone keeps what lower role they hold.
+    users = {u: "WRITER" if body.ownerGone and role == "OWNER" else role for u, role in body.users.items()}
+    try:
+        limited = await services["graph_provider"].limit_project_files_access(body.collectionId, org_id, users, body.teamIds)
+    except Exception as e:
+        logger.error("project_access.limit_failed orgId=%s errorType=%s", org_id, type(e).__name__)
+        raise HTTPException(status_code=503, detail="The access could not be limited yet; try again") from e
+    if limited is None:
+        # Not a 404, which a service without this route answers too.
+        return JSONResponse(status_code=200, content={"found": False})
+    if limited["closed"] or limited["lowered"]:
+        await notify_kb_records_changed(body.collectionId, scope_org=org_id)
+        logger.info("project_access.limited orgId=%s closed=%d lowered=%d", org_id, limited["closed"], limited["lowered"])
+    return JSONResponse(status_code=200, content={"found": True, **limited})
+
+
+class ProjectAccessEndRequest(BaseModel):
+    """Whose own access to project files ends, the collections of the projects that stay theirs, and whether the account
+    is about to come back. Those have no default: a caller that could not tell must not have an owner's access taken. What
+    was given at ``givenBefore`` (epoch ms) or later stays."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    userId: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+    keep: list[str]
+    restore: bool
+    givenBefore: int | None = Field(default=None, gt=0)
+
+
+class ProjectAccessTaken(BaseModel):
+    """The person's own access to one collection: the role of their grant and whether they were a member of it."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: str = Field(min_length=1, max_length=128)
+    role: str | None = Field(pattern=r"^[A-Z]{1,32}$")
+    listed: bool
+
+
+class ProjectAccessGiveBackRequest(BaseModel):
+    """Whose access comes back, and what was taken."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    userId: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+    taken: list[ProjectAccessTaken]
+
+
+@router.post(
+    "/internal/project-access/end",
+    dependencies=[Depends(require_service_token(TokenScopes.PRINCIPAL_ERASE))],
+)
+async def end_project_access_route(request: Request, body: ProjectAccessEndRequest) -> JSONResponse:
+    """Take a person's own access to the hidden file collections of projects, except those in ``keep``.
+
+    Node calls it before it removes an account and before it restores one, and again after a failure. The org is the
+    token's, never the body's; a user that org does not have answers as one with nothing to take.
+    """
+    services = await get_services(request)
+    logger = services["logger"]
+    org_id = service_token_org(request.state.user)
+    try:
+        taken = await end_project_file_access(
+            services["graph_provider"], request.app.container.config_service(), org_id, body.userId, keep=body.keep,
+            restore=body.restore, given_before=body.givenBefore,
+        )
+    except Exception as e:
+        logger.error("project_access.end_failed orgId=%s userId=%s errorType=%s", org_id, body.userId, type(e).__name__)
+        raise HTTPException(status_code=503, detail="The access could not be ended yet; try again") from e
+    logger.info("project_access.ended orgId=%s userId=%s collections=%d", org_id, body.userId, len(taken))
+    return JSONResponse(status_code=200, content={"closed": len(taken), "taken": taken})
+
+
+@router.post(
+    "/internal/project-access/give-back",
+    dependencies=[Depends(require_service_token(TokenScopes.PRINCIPAL_ERASE))],
+)
+async def give_back_project_access_route(request: Request, body: ProjectAccessGiveBackRequest) -> JSONResponse:
+    """Give a person back what ``/internal/project-access/end`` took, as their account was not removed after all.
+
+    The org is the token's; a user or a collection that org does not have gets nothing. What the person was given since
+    stays as it is.
+    """
+    services = await get_services(request)
+    logger = services["logger"]
+    org_id = service_token_org(request.state.user)
+    try:
+        given = await give_back_project_file_access(
+            services["graph_provider"], org_id, body.userId, [t.model_dump() for t in body.taken],
+        )
+    except Exception as e:
+        logger.error("project_access.give_back_failed orgId=%s userId=%s errorType=%s", org_id, body.userId, type(e).__name__)
+        raise HTTPException(status_code=503, detail="The access could not be given back yet; try again") from e
+    logger.info("project_access.given_back orgId=%s userId=%s collections=%d", org_id, body.userId, given)
+    return JSONResponse(status_code=200, content={"given": given})
 
 
 _CHAT_RECORD_ID = r"^chat:[A-Za-z0-9_-]{1,128}$"

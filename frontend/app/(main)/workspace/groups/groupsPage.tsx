@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 import { useNewestRequest } from '@/lib/hooks/use-newest-request';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { formatDate } from '@/lib/utils/formatters';
@@ -98,8 +99,11 @@ function GroupsPageContent() {
 
   // ── Fetch groups (server-paginated + server-filtered) ──────────────────
   const beginRequest = useNewestRequest();
+  // The page, search and filters whose rows are shown: a refresh of them that fails keeps the rows.
+  const shownView = useRef<string | null>(null);
   const fetchGroups = useCallback(async () => {
     const isStale = beginRequest();
+    const view = JSON.stringify([page, limit, searchQuery, filters]);
     setLoading(true);
     setError(null);
     try {
@@ -112,10 +116,13 @@ function GroupsPageContent() {
       });
       if (isStale()) return;
       setGroups(result.groups, result.totalCount);
+      shownView.current = result.groups.length > 0 ? view : null;
     } catch (err: unknown) {
       if (isStale()) return;
       const message = getUserFacingErrorMessage(err, 'Failed to load groups');
-      setError(message);
+      // Access was taken away: the rows go too, and a later failure does not bring them back.
+      if (apiErrorStatus(err) === 403) shownView.current = null;
+      if (shownView.current !== view) setError(message);
     } finally {
       if (!isStale()) setLoading(false);
     }

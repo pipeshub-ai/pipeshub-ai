@@ -95,6 +95,22 @@ class RecordingGraph:
         self.doc.update(updates)
         return True  # as every store answers for a node it found
 
+    async def update_node_fields_if(
+        self, key: str, _collection: str, updates: dict[str, Any], conditions: Any, transaction: object = None,  # noqa: ANN401
+        *, unset: Any = (),  # noqa: ANN401
+    ) -> bool:
+        from app.services.graph_db.conditions import holds
+
+        if self.fail_writes:
+            raise ConnectionError("graph down")
+        if not all(holds(c, self.doc) for c in conditions):
+            return False
+        self.flags.append(updates["isAuthenticated"])
+        self.doc.update(updates)
+        for field in unset:
+            self.doc.pop(field, None)
+        return True
+
 
 class _Container:
     def __init__(self, config: ConfigurationService, graph: RecordingGraph) -> None:
@@ -348,6 +364,20 @@ async def test_a_sign_in_clears_the_revoked_time_and_then_drops_the_connectors_c
     assert seen == [{"args": (CONNECTOR_ID, "o1"), "revoked": None}]
 
 
+async def test_a_sign_in_removes_a_switch_off_notice_still_owed_in_the_same_write(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Switched off for the revoked sign-in this replaces, with its notice not yet sent: the owner signs in, so the notice that
+    it is off must never follow. Removed with the revoked time, in the one statement, and not left null."""
+    _exchange(monkeypatch, _new_token)
+    monkeypatch.setattr(routes, "notify_connector_permissions_changed", AsyncMock())
+    world.graph.doc.update({"credentialsRevokedAt": 5, "isAuthenticated": False, "switchOffNoticePendingAt": 6})
+
+    assert (await world.callback())["success"] is True
+    assert "switchOffNoticePendingAt" not in world.graph.doc
+    assert (world.graph.doc["isAuthenticated"], world.graph.doc.get("credentialsRevokedAt")) == (True, None)
+
+
 async def test_a_sign_in_whose_write_fails_drops_no_caches(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     _exchange(monkeypatch, _new_token)
     world.graph.fail_writes = True
@@ -356,3 +386,17 @@ async def test_a_sign_in_whose_write_fails_drops_no_caches(world: World, monkeyp
 
     assert (await world.callback())["error"] == "temporarily_unavailable"
     notify.assert_not_awaited()
+
+
+async def test_an_admin_does_not_replace_the_credentials_of_anothers_personal_connector(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _exchange(monkeypatch, _new_token)
+    world.graph.doc.update(scope="personal", createdBy="u2")
+    monkeypatch.setattr(ConnectorRegistry, "_can_access_connector", AsyncMock(return_value=True))  # shared with them
+
+    response = await world.client.get(
+        PATH, params={"base_url": "https://app.example", "code": "auth-code", "state": _state()})
+
+    assert response.json()["success"] is False
+    assert (calls, world.kv.saved()["credentials"]) == ([], OLD)

@@ -37,13 +37,17 @@ SEEDS = [0, 1, 2, _FRESH]
 
 @pytest.mark.parametrize("seed", SEEDS)
 async def test_rows_total_and_groups_equal_the_oracle(seed: int) -> None:
-    world = random_world(random.Random(seed))
-    graph = RowsGraph(world)
+    rng = random.Random(seed)
     checked = 0
-    for user in world.users():
-        for body in bodies(graph):
-            checked += await assert_matches_oracle(graph, user, body)
-    assert checked > 0, f"seed {seed}: hollow world, nothing readable"
+    for _ in range(20):  # in about one world in seven no user can read anything: it is checked too, then another is drawn
+        world = random_world(rng)
+        graph = RowsGraph(world)
+        for user in world.users():
+            for body in bodies(graph):
+                checked += await assert_matches_oracle(graph, user, body)
+        if checked:
+            break
+    assert checked > 0, f"seed {seed}: hollow worlds, nothing readable"
 
 
 @pytest.mark.parametrize("size", [100, 1_000])
@@ -213,7 +217,16 @@ async def test_one_node_check_never_carries_more_than_a_batch_of_ids_and_copies_
     nodes = [c[1]["nodes"] for c in graph.calls if c[0] == "check_access_rows" and c[1]["nodes"]]
     assert max(nodes) <= 10 and sum(nodes) >= 25, nodes
     pages = [c[1] for c in graph.calls if c[0] == "get_vrid_copies"]
-    assert {p["limit"] for p in pages} == {10} and len(pages) >= 3, pages
+    assert {p["limit"] for p in pages} == {11} and len(pages) == 3, pages  # 28 copies: 10, 10, 8 (a row past each page)
+
+
+async def test_copies_that_fill_a_page_exactly_take_one_read_per_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """20 copies at a page of 10: two copies reads, never a third that only finds nothing (each read asks for a row past the page)."""
+    monkeypatch.setattr(engine, "CHECK_BATCH", 10)
+    graph, u = _shape([(f"c{i:02d}", "AB"[i % 2], "readable" if i == 19 else "hidden") for i in range(20)])
+    answer = await ask(graph, u, {"columns": ["connector"]})
+    assert answer["total"] == 1 and answer["rows"][0]["recordId"] == graph.ns.id("c19")
+    assert [c[1]["limit"] for c in graph.calls if c[0] == "get_vrid_copies"] == [11, 11]
 
 
 async def test_a_scoped_fallback_cites_a_readable_copy_in_the_asked_connector() -> None:

@@ -169,3 +169,18 @@ describe('a citation still on its ref is never a web page of its own', () => {
     expect(out.citationMaps.sourcesOrder).toHaveLength(0);
   });
 });
+
+describe('a figure the model wrote as link text', () => {
+  it.each([
+    ['The team closed [527](ref1) tickets.', 'The team closed 527 tickets.', 'The team closed 527 [1] tickets.'],
+    ['The team closed [1,250](ref1) tickets.', 'The team closed 1,250 tickets.', 'The team closed 1,250 [1] tickets.'],
+  ])('stays in the sentence: %j', (raw, settled, streamed) => {
+    expect(citedAnswer(raw, emptyCitationMaps()).text).toBe(settled);
+    expect(citedAnswer(raw, emptyCitationMaps(), { streaming: true }).text).toBe(streamed);
+  });
+
+  it('is told from a citation number, which goes when it has no source', () => {
+    expect(citedAnswer('As planned [42](ref1).', emptyCitationMaps()).text).toBe('As planned.');
+    expect(citedAnswer('As planned [124](ref124).', emptyCitationMaps()).text).toBe('As planned.');
+  });
+});

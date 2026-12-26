@@ -53,6 +53,9 @@ from app.services.graph_db.common.utils import (
     PermittedEntityRows,
 )
 from app.services.graph_db.taxonomy import taxonomy_links
+from app.utils.error_class import log_failure
+from app.utils.turn_memo import call_memo
+from harness_core.deadline import extra_s
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Coroutine, Iterable, Mapping
@@ -126,9 +129,6 @@ SEARCH_SCOPE_MAX_RECORDS = 500
 SEARCH_SCOPE_MAX_SCAN = 2000
 # Readable records one count reaches before it reports "at least" instead of a total.
 COUNT_MAX_RECORDS = 1000
-
-_ACCESS_CONTEXT_CACHE_KEY = "_kg_entity_access_context"
-
 
 _T = TypeVar("_T")
 
@@ -275,7 +275,6 @@ class _Probe:
 
 
 async def get_entity_access_context(
-    state: dict[str, Any] | None,
     graph_provider: "IGraphDBProvider | None",
     *,
     org_id: str,
@@ -285,8 +284,11 @@ async def get_entity_access_context(
     exclude_app_ids: Iterable[str] | None = None,
     filters: Mapping[str, Any] | None = None,
 ) -> EntityAccessContext:
-    """Resolve (or reuse for this request) the apps and record groups the
-    user can reach, narrowed to the agent's configured sources.
+    """Resolve the apps and record groups the user can reach now, narrowed to
+    the agent's configured sources.
+
+    Read again for every tool call; several uses inside one call share one read
+    (``turn_memo.call_memo``). Outside a tool call each use reads for itself.
 
     ``strict`` with no sources reaches nothing, as in retrieval: without it an
     empty scope means every app the user can access, which would widen a
@@ -306,16 +308,8 @@ async def get_entity_access_context(
     scope = tuple(sorted({s for s in (source_ids or ()) if s}))
     excluded = frozenset(a for a in (exclude_app_ids or ()) if a)
     limited = limits_rows(filters)
-    cache_key = (
-        scope, bool(strict) and not scope, tuple(sorted(excluded)),
-        row_limit_key(filters) if limited else (),
-    )
-    cache = state.get(_ACCESS_CONTEXT_CACHE_KEY) if state is not None else None
-    if isinstance(cache, dict) and cache_key in cache:
-        return cache[cache_key]
-
     if strict and not scope:
-        context = EntityAccessContext(
+        return EntityAccessContext(
             org_id=org_id,
             user_key="",
             app_level_app_ids=frozenset(),
@@ -326,17 +320,16 @@ async def get_entity_access_context(
             # still a limit, so an empty answer says it searched only that.
             row_scopes=(SelectionScope(),) if limited else (),
         )
-    else:
+
+    async def read() -> EntityAccessContext:
         context = await _load_access_context(graph_provider, org_id, user_id, scope, excluded)
         if limited:
             context = replace(context, row_scopes=await _row_scopes(graph_provider, context, filters))
+        return context
 
-    if state is not None:
-        if not isinstance(cache, dict):
-            cache = {}
-            state[_ACCESS_CONTEXT_CACHE_KEY] = cache
-        cache[cache_key] = context
-    return context
+    return await call_memo(
+        ("entity_access_context", org_id, user_id, scope, excluded, row_limit_key(filters) if limited else ()), read,
+    )
 
 
 async def _load_access_context(
@@ -517,6 +510,59 @@ async def admitted_node_ids(
         return frozenset(check.node_ids_in_scope if context.row_scopes else check.node_ids)
     except Exception as exc:
         raise EntityAccessError("Entity access check failed") from exc
+
+
+# Only this module holds it, so only ``admit`` and ``AdmittedIds.for_system_job`` can build an ``AdmittedIds``.
+_MINT = object()
+
+
+@dataclass(frozen=True)
+class AdmittedIds:
+    """Record ids the access check admitted for one asker in one org: the proof a
+    read of record facts (field values, names, people, links) takes instead of
+    bare ids, so no fact is read for a record the check has not admitted. Built
+    only by ``admit`` and, for a job with no asker, ``for_system_job``."""
+
+    org_id: str
+    user_key: str | None  # None: a system job, no asker
+    ids: tuple[str, ...]
+    _mint: object = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self._mint is not _MINT:
+            raise TypeError("AdmittedIds is built only by admit() or AdmittedIds.for_system_job()")
+
+    @classmethod
+    def for_system_job(cls, org_id: str, ids: Iterable[str]) -> AdmittedIds:
+        """For a job that reads records with no asker (the record index backfill), never for a request.
+        A static guard keeps its callers to an allowlist."""
+        return cls(org_id, None, tuple(dict.fromkeys(i for i in ids if i)), _MINT)
+
+    def restrict(self, ids: Iterable[str]) -> AdmittedIds:
+        """The ids of ``ids`` this proof admits, in that order: narrowing a proof keeps it one."""
+        held = set(self.ids)
+        return replace(self, ids=tuple(dict.fromkeys(i for i in ids if i in held)))
+
+    def merged(self, other: AdmittedIds) -> AdmittedIds:
+        """Both proofs' ids; both must be for the same asker in the same org."""
+        if (other.org_id, other.user_key) != (self.org_id, self.user_key):
+            raise ValueError("admitted ids of another asker or org")
+        return replace(self, ids=tuple(dict.fromkeys((*self.ids, *other.ids))))
+
+    def check_org(self, org_id: str) -> None:
+        """Raises unless these ids were admitted in ``org_id``."""
+        if self.org_id != org_id:
+            raise ValueError("admitted ids are for another org")
+
+
+async def admit(
+    graph_provider: "IGraphDBProvider", context: EntityAccessContext, ids: Iterable[str],
+) -> AdmittedIds:
+    """The ids among ``ids`` the access check admits (``admitted_node_ids``, same
+    errors), in their order, as the proof a record fact read takes."""
+    wanted = [i for i in dict.fromkeys(ids) if i]
+    admitted = await admitted_node_ids(graph_provider, context, wanted) if wanted else frozenset()
+    return AdmittedIds(context.org_id, context.user_key, tuple(i for i in wanted if i in admitted), _MINT)
 
 
 # The loop holds tasks weakly: a grants read is held here until it ends, also after its context let it go.
@@ -1239,6 +1285,42 @@ def spellings_on(rows: Iterable[dict[str, Any]]) -> dict[str, str]:
     }
 
 
+async def readable_names(
+    graph_provider: "IGraphDBProvider",
+    org_id: str,
+    names: Mapping[str, str],
+    types: Mapping[str, str],
+    record_ids: Iterable[str],
+) -> dict[str, str]:
+    """Names shown earlier in the run (``names``, entity id -> name) as they may be shown beside ``record_ids``,
+    records the caller can read now that link the entities.
+
+    A node named by whichever record created it (``EXTRACTED_ENTITY_TYPES``, a named entity) keeps its name only when
+    one of them spells it so, takes their spelling otherwise, and is left out when none does or the lookup fails.
+    Other types keep the name: a readable record links the node it belongs to."""
+    shown = {i: n for i, n in names.items()
+             if types.get(i) not in EXTRACTED_ENTITY_TYPES and types.get(i) != NAMED_ENTITY_TYPE}
+    named = sorted(i for i in names if types.get(i) == NAMED_ENTITY_TYPE)
+    extracted = {i for i in names if types.get(i) in EXTRACTED_ENTITY_TYPES}
+    keys = sorted({r for r in record_ids if r})
+    if not keys or not (named or extracted):
+        return shown
+    try:
+        async with asyncio.timeout(extra_s(NAME_LOOKUP_MIN_SECONDS)):
+            shown.update(await readable_spellings(graph_provider, org_id, named, keys))
+            links = taxonomy_links(await graph_provider.get_record_taxonomy_links(keys)) if extracted else []
+    except Exception as exc:
+        # Only the name is lost: the listing stands without it.
+        log_failure(logger, "entity_names.read_failed", exc, level=logging.WARNING, include_error_text=False, org_id=org_id)
+        return shown
+    own: dict[str, list[str]] = {}
+    for link in links:
+        if link.entity_id in extracted:
+            own.setdefault(link.entity_id, []).extend(link.spellings)
+    shown.update({i: names[i] if names[i] in spelled else spelled[0] for i, spelled in own.items() if spelled})
+    return shown
+
+
 def _record_indexing(probe: _Probe) -> dict[str, Any]:
     """``EntityHit``'s indexing fields from the graph row of a record hit."""
     if probe.entity_type != RECORD_ENTITY_TYPE or not probe.permitted:
@@ -1840,6 +1922,8 @@ async def _list_ref_records(
 
 
 __all__ = [
+    "AdmittedIds",
+    "admit",
     "COUNT_MAX_RECORDS",
     "RecordCount",
     "count_accessible_entity_records",

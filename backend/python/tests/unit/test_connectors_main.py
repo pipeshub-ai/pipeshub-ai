@@ -434,6 +434,7 @@ class TestResumeSyncServices:
         gp.get_org_apps = AsyncMock(return_value=apps)
         gp.get_users = AsyncMock(return_value=[{"_key": "user1"}])
         gp.update_node = AsyncMock()
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
         gp.get_document = AsyncMock(side_effect=lambda cid, *a, **k: next((x for x in apps if x["_key"] == cid), None))
         return mock_container, _make_data_store(gp), gp
 
@@ -453,8 +454,9 @@ class TestResumeSyncServices:
         ):
             container.resume_store_task = None
             assert await resume_sync_services(container, ds) is True
-        queued = [c for c in gp.update_node.await_args_list if c.args[0] == "owed"]
+        queued = [c for c in gp.update_node_fields_if_match.await_args_list if c.args[0] == "owed"]
         assert queued and queued[0].args[2]["pendingResync"] is True, "the failed start is left for the drain"
+        gp.update_node.assert_not_awaited()  # a compare-and-set on the row as read, never a blind write
 
     async def test_phase_a_builds_every_connector_and_starts_none(self) -> None:
         from app.connectors_main import _build_connectors
@@ -975,6 +977,18 @@ class TestOptionalComponentRetry:
         loud = [r for r in caplog.records if r.levelno >= logging.WARNING]
         assert len(loud) == cm._RETRY_ALERT_AT_ATTEMPT
         assert [r.levelno for r in loud] == [logging.WARNING] * (cm._RETRY_ALERT_AT_ATTEMPT - 1) + [logging.ERROR]
+
+    async def test_health_names_the_error_and_not_its_text(self) -> None:
+        """Anyone may read /health: a driver's message can hold an internal address or a password."""
+        import app.connectors_main as cm
+
+        cm._start_retrying("code_graph", AsyncMock(), logging.getLogger("t"), RuntimeError("bolt://neo4j:pw@10.0.0.5"))
+        try:
+            assert cm._component_status["code_graph"]["error"] == "RuntimeError"
+            assert b"10.0.0.5" not in (await cm.health_check()).body
+        finally:
+            cm._retry_tasks.pop().cancel()
+            cm._component_status.clear()
 
     async def test_shutdown_cancels_a_pending_retry(self) -> None:
         import asyncio

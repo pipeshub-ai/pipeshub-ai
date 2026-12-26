@@ -67,6 +67,15 @@ describe('Logger: call-site fields, the stack rule and LOG_FORMAT=json', () => {
       expect(consoleLine(record())).to.include('- sync_run.end | status=200 duration_ms=12 outcome=success')
     })
 
+    it('citation_id is a field the text line prints; free text under that name stays metadata', () => {
+      Logger.getInstance({ service: 'X' }).warn('citation_verify.write_failed', { citation_id: 'c-1', error_class: 'internal' })
+      expect(record()).to.include({ citation_id: 'c-1', error_class: 'internal' })
+      expect(consoleLine(record())).to.include('citation_verify.write_failed | error_class=internal citation_id=c-1')
+      Logger.getInstance({ service: 'X' }).warn('citation_verify.write_failed', { citation_id: 'Jane Doe <jane@x.io>' })
+      expect(record(1)).to.not.have.property('citation_id')
+      expect(consoleLine(record(1))).to.not.include('citation_id=')
+    })
+
     it('a value of the wrong type stays in metadata, so a field always means the same thing', () => {
       Logger.getInstance().info('x', {
         status: 'healthy', reason: 'Request failed: upstream said no', method: 'S256', outcome: 'snapshot_failed', target: 'John Doe',

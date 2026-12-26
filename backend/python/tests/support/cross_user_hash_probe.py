@@ -64,6 +64,8 @@ def _patches(stack: ExitStack) -> None:
     stack.enter_context(patch("app.agents.actions.knowledge_graph.location.resolve_ancestor_locations", AsyncMock(return_value={})))
     stack.enter_context(patch.object(mod, "describe_search_records", AsyncMock()))
     stack.enter_context(patch("app.utils.chat_helpers.record_artifact_reader", lambda _b: _Reader()))
+    # When a record was read (a citation's `fetchedAt`) is the wall clock's: one fixed time, so runs differ only by what is compared.
+    stack.enter_context(patch("app.utils.citation_fields.read_time", lambda: "2026-12-17T10:00:00.000Z"))
     stack.enter_context(patch("app.modules.retrieval.context.builder.enrich_virtual_record_id_to_result_with_fk_children", new=AsyncMock()))
     stack.enter_context(patch("app.modules.retrieval.context.builder.enrich_records_with_graph_context", new=AsyncMock()))
 

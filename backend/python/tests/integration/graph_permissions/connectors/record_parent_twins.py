@@ -90,6 +90,18 @@ SHAPES: dict[str, Shape] = {
 }
 
 
+def _nextcloud_path(chain: list[str], own: str, *, is_file: bool) -> str:
+    return "/" + "/".join([*chain, own])                                      # the WebDAV path under the user's root
+
+
+#: A source whose access was taken to be the container's (its stored path was answered as stored): only the census
+#: builds it, so the twins' strict expectations per shape stay as they are.
+EXTRA_SHAPES: dict[str, Shape] = {
+    "nextcloud": Shape(Connectors.NEXTCLOUD, "NEXTCLOUD", "Nextcloud", False, _nextcloud_path,
+                       lambda chain, own, rid: f"https://cloud.acme.test/index.php/f/{rid}"),
+}
+
+
 @dataclass
 class World:
     org_id: str
@@ -141,7 +153,7 @@ async def build_world(backend: Any, org_id: str, shape_name: str, kind: str, var
     """One world. ``kind`` is ``name`` (``variant`` is the hidden folder's name) or ``exists`` (``variant`` is
     ``with`` or ``without`` the hidden folder). ``hide_link``: the file hides its link, as an object-store
     connector writes it."""
-    shape = SHAPES[shape_name]
+    shape = {**SHAPES, **EXTRA_SHAPES}[shape_name]
     provider = backend.provider
     processor, _ = build_processor(provider, org_id)
     connector_id = f"conn-{_suffix()}"
@@ -705,3 +717,66 @@ async def case_group_write_back_keeps_the_source_name(writer: Any, reader: Any, 
     after = dict(await reader.get_document(group.id, CollectionNames.RECORD_GROUPS.value) or {})
     assert after.get("groupName") == "Ops Drive renamed", after        # the write happened
     assert after.get("connectorName") is None, after
+
+
+# -- the census: every surface that answers record documents --------------------------------------------------------
+
+async def retrieve_api(provider: Any, w: World, person: str) -> dict:  # noqa: ANN401
+    """``POST /retrieve`` for the person, the vector search answering with the stored file (as ``search_api``)."""
+    from app.api.routes import search as routes
+    from app.exceptions.fastapi_responses import Status
+
+    stored = dict(await provider.get_document(w.file.id, CollectionNames.RECORDS.value) or {})
+    vrid = f"v-{w.file.id}"
+    retrieval = MagicMock()
+    retrieval.search_with_filters = AsyncMock(return_value={
+        "searchResults": [{"content": "Quarterly numbers", "score": 0.9, "virtual_record_id": vrid, "block_index": 0,
+                           "metadata": _hit_metadata(stored, w.file.id)}],
+        "records": [dict(stored)], "virtual_to_record_map": {vrid: dict(stored)},
+        "status": Status.SUCCESS.value, "status_code": 200,
+    })
+    retrieval.blob_store = None
+    response = await routes.retrieve(request=_request(w.users[person][1], w.org_id), body=routes.RetrieveQuery(query="numbers"),
+                                     retrieval_service=retrieval, graph_provider=provider)
+    body = json.loads(response.body)
+    assert response.status_code == 200, body
+    return body
+
+
+#: Every HTTP route that answers record documents (``tests/unit/api/test_record_docs_census.py`` keeps this list whole),
+#: each driven as the route runs it, with the org bound as the auth middleware binds it.
+CENSUS_SURFACES: dict[str, Any] = {
+    "GET /api/v1/records/{record_id}": record_api,
+    "POST /api/v1/search": search_api,
+    "POST /api/v1/retrieve": retrieve_api,
+    "PUT /api/v1/kb/record/{record_id}": update_api,
+    "GET /api/v1/knowledge-hub/nodes": knowledge_hub,
+}
+
+
+async def _told_as(reader: Any, w: World, person: str, surface: Any) -> object:  # noqa: ANN401
+    from app.core.org_context import OrgContext, bind
+
+    with bind(OrgContext(w.org_id, w.users[person][1], "user", "jwt", f"census-{person}")):
+        return await surface(reader, w, person)
+
+
+async def case_census(writer: Any, reader: Any, org_id: str, shape: str) -> None:  # noqa: ANN401
+    """A file-only reader (Cal) is told no folder, drive or root above the file on any surface: no name, no id, no
+    source id, no path segment. A reader of every container (Ana) is told the parent and the path (the control)."""
+    w = await build_world(writer, org_id, shape, "name", HIDDEN_NAMES[0])
+    group = await writer.provider.get_record_group_by_external_id(w.connector_id, w.drive)
+    above = {role: rec for role, rec in w.records.items() if role != "file"}
+    marks = {f"{role} {kind}": mark for role, rec in above.items()
+             for kind, mark in (("name", rec.record_name), ("id", rec.id), ("source id", rec.external_record_id))
+             if mark and (kind != "name" or rec.record_name != ROOT)}
+    marks |= {"drive id": group.id if group else None, "drive source id": w.drive}
+    for name, surface in CENSUS_SURFACES.items():
+        told = json.dumps(await _told_as(reader, w, "cal", surface), default=str)
+        leaked = sorted(label for label, mark in marks.items() if mark and mark.lower() in told.lower())
+        assert not leaked, (shape, name, leaked)
+    record = _record(await _told_as(reader, w, "ana", record_api))
+    assert record.get("parentNodeId") == w.records["hidden"].id, (shape, record.get("parentNodeId"))
+    path = (record.get("fileRecord") or {}).get("path")
+    if SHAPES.get(shape, EXTRA_SHAPES.get(shape)).path(["x"], FILE, is_file=True) is not None:
+        assert path and HIDDEN_NAMES[0] in path, (shape, path)

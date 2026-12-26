@@ -89,6 +89,8 @@ KINDS = {
 
 # The EXPLAIN that plans a cold statement before its read (`_kh_explain`): it reads nothing, and PROFILE cannot wrap it.
 _PLAN_ONLY = re.compile(r"^\s*(?:CYPHER replan=\w+\s+)?EXPLAIN\s")
+# The server's start time (`_kh_server_restarted`), read at most every 30 s, whichever request comes next.
+_START_TIME = "CALL dbms.queryJmx('java.lang:type=Runtime')"
 
 
 class _Sent:
@@ -100,7 +102,7 @@ class _Sent:
         execute, check = hub.graph.client.execute_query, hub.graph.check_access
 
         async def keep(query: str, parameters: dict | None = None, *a: Any, **k: Any) -> Any:  # noqa: ANN401
-            if not _PLAN_ONLY.match(query):
+            if not _PLAN_ONLY.match(query) and not query.startswith(_START_TIME):
                 self.statements.append((query, parameters or {}))
             return await execute(query, parameters, *a, **k)
 

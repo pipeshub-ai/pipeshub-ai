@@ -26,6 +26,7 @@ from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
     mark_connector_paused,
 )
+from app.connectors.core.sync.run_context import withhold_from_reindex
 from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.models.entities import CodeFileRecord, FileRecord, Record, RecordType
 from app.sources.external.github.github_async import rate_limit_reserve_exempt
@@ -185,6 +186,7 @@ class StreamingHelper:
                 try:
                     fresh = await self._check_and_fetch_updated_for_reindex(record)
                     if fresh is REINDEX_SKIP:
+                        withhold_from_reindex(record.id)
                         continue
                     if fresh:
                         updated_pairs.append(fresh)

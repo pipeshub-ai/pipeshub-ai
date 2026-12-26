@@ -195,11 +195,9 @@ class TestMarkConnectorUnauthenticated:
         await svc._mark_connector_unauthenticated("conn1")
 
         mock_task.cancel.assert_called_once()
-        gp.update_node_fields_if.assert_awaited_once()
-        call_args = gp.update_node_fields_if.call_args
-        updates = call_args[0][2]
-        assert updates["isAuthenticated"] is False
-        assert "isActive" not in updates
+        switch_off, turned_off = (call.args[2] for call in gp.update_node_fields_if.await_args_list)
+        assert switch_off["isAuthenticated"] is False and "isActive" not in switch_off
+        assert turned_off["isActive"] is False and set(turned_off) == {"isActive", "switchOffNoticePendingAt"}
 
     @pytest.mark.asyncio
     async def test_app_disabled_fails_sets_is_active_false(self):

@@ -39,16 +39,14 @@ from app.modules.attributes.resolver import (
 from app.modules.attributes.rows import definition_from_row, definition_to_row
 from app.modules.record_index import packs
 from app.modules.record_index.catalog import (
-    AttributeCatalog,
-    definitions_from_rows,
     definitions_to_rows,
 )
-from app.modules.record_index.document import build_document
 from app.modules.record_index.pack_api import AttributeType as PackType
 from app.modules.record_index.pack_api import KindRule, check_pack, pack_attribute
 from app.modules.record_index.stores import CATALOG_ROOT
 from app.utils.encryption.encryption_service import EncryptionService
 from tests.support.in_memory_config import InMemoryConfigService
+from tests.unit.modules.attributes.fixtures import v1_store_c2c731c5 as frozen
 
 #: etcd's default request limit.
 ETCD_MAX_REQUEST = 1_572_864
@@ -85,12 +83,8 @@ def test_a_row_only_or_restricted_definition_never_reaches_a_v1_reader() -> None
     config = _Config()
     plain, row_only, restricted = _d("plain"), _d("rowonly", row_only=True), _d("secret", visibility=Visibility.RESTRICTED)
     asyncio.run(_store(config).save_scope("org", "j-1", [plain, row_only, restricted]))
-    v1 = AttributeCatalog("org")
-    v1.add(definitions_from_rows(config.values[f"{CATALOG_ROOT}/org/j-1/00000"]))
-    assert [d.key for d in v1.visible(["j-1"])] == ["j-1/plain"]
-    doc = build_document({"_key": "r1", "connectorId": "j-1"}, org_id="org", record_version=1, access={}, catalog=v1,
-                         source_attributes={"j-1/rowonly": "per-row value", "j-1/secret": "x", "j-1/plain": "ok"})
-    assert doc.attr_kw == ["j-1/plain=ok"]
+    # The oldest v1-only build reads the sealed scope as no definitions at all.
+    assert asyncio.run(frozen.ConfigCatalogStore(config).load("org")) == []
     # The v2 reader still holds all three, each with its flag.
     loaded = {d.key: d for d in asyncio.run(_store(config).load("org"))}
     assert loaded["j-1/rowonly"].row_only and loaded["j-1/secret"].visibility is Visibility.RESTRICTED

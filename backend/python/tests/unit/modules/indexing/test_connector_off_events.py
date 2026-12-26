@@ -35,7 +35,7 @@ from app.services.messaging.connector_off import (
 )
 from app.services.messaging.kafka.handlers import record as record_module
 from app.services.messaging.kafka.handlers.record import RecordEventHandler
-from app.utils.user_errors import CONNECTOR_OFF
+from app.utils.user_errors import CONNECTOR_OFF, INDEXING_STOPPED
 from tests.support.fake_connector_graph import FakeConnectorGraph
 
 NEW = EventTypes.NEW_RECORD.value
@@ -91,6 +91,10 @@ class TestReadTimeOutcome:
 
     def test_a_queued_record_of_a_removed_connector_is_settled_without_a_write(self) -> None:
         assert read_time_outcome(NEW, _payload(), _record(), REMOVED) is ReadTimeOutcome.SETTLE
+
+    def test_a_record_stopped_by_hand_is_left_to_the_handler(self) -> None:
+        stopped = _record(indexingStatus="AUTO_INDEX_OFF", reason=INDEXING_STOPPED)
+        assert read_time_outcome(NEW, _payload(), stopped, OFF) is ReadTimeOutcome.PASS
 
     def test_a_vector_store_rebuild_is_never_settled(self) -> None:
         """The rebuild deliberately re-embeds disabled connectors from blob."""
@@ -907,3 +911,39 @@ def test_a_record_parked_while_off_is_skipped_when_its_connector_waits_for_manua
     record = {"indexingStatus": _OFF, "reason": CONNECTOR_OFF}
     assert auto_indexing_turned_off(EventTypes.NEW_RECORD.value, {}, record, held_for_manual=True)
     assert not auto_indexing_turned_off(EventTypes.NEW_RECORD.value, {"forceReindex": True}, record, held_for_manual=True)
+
+
+async def test_a_record_moved_to_another_connector_before_the_write_is_left_to_the_handler() -> None:
+    """The write is tied to the connector the batch judged: a record moved to a connector that is on, with its status
+    unchanged, is not marked not indexed on the old connector's state."""
+    graph = FakeConnectorGraph()
+    graph.add_connector("conn-off", active=False)
+    graph.add_connector("conn-on", active=True)
+    graph.add_record("r1", "conn-off")
+    read = graph.get_nodes_by_field_in
+
+    async def read_then_move(collection: str, *args: Any, **kwargs: Any) -> list[dict]:  # noqa: ANN401
+        docs = await read(collection, *args, **kwargs)
+        if collection == "records":
+            docs = [dict(d) for d in docs]      # the batch's snapshot
+            graph.records["r1"]["connectorId"] = "conn-on"
+        return docs
+
+    graph.get_nodes_by_field_in = read_then_move
+
+    result = await _filter(graph).settle([_message()])
+
+    assert result.settled == frozenset()
+    assert graph.records["r1"]["indexingStatus"] == ProgressStatus.QUEUED.value
+    assert "reason" not in graph.records["r1"]
+
+
+@pytest.mark.parametrize("state", [ConnectorState.OFF, ConnectorState.REMOVED])
+def test_a_parse_now_request_is_left_to_the_handler_which_owes_it_an_outcome(state: ConnectorState) -> None:
+    """The handler marks a parse-now request FAILED on a turned-off connector; settling it at read time would leave the
+    waiting reader with no outcome."""
+    states = _states(**{"conn-off": state})
+    payload = _payload(parseNow=True)
+    assert read_time_outcome(REINDEX, payload, _record(), states) is ReadTimeOutcome.PASS
+    assert read_time_outcome(REINDEX, payload, None, states) is ReadTimeOutcome.PASS
+    assert read_time_outcome(REINDEX, _payload(), _record(), states) is not ReadTimeOutcome.PASS

@@ -165,3 +165,9 @@ def test_the_adapter_keeps_a_plain_method_plain_and_restores_the_class() -> None
 
     assert asyncio.run(adapted.read()) == "Base"
     assert type(provider) is Production
+
+
+# The census: no surface that answers record documents names a container the reader cannot open.
+@pytest.mark.parametrize("shape", [*SHAPES, *sorted(twins.EXTRA_SHAPES)])
+async def test_no_surface_names_a_container_the_reader_cannot_open(stores, shape: str) -> None:
+    await twins.case_census(*stores, ORG, shape)

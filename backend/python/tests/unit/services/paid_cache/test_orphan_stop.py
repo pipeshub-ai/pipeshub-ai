@@ -303,7 +303,7 @@ async def test_the_markers_are_read_with_single_key_gets_so_a_cluster_serves_the
 
 
 async def test_parallel_checks_when_the_read_fails_make_one_read_and_share_the_failure(world: Any) -> None:  # noqa: ANN401
-    """QA-G32B-2: the failed read opens the retry window for every caller that waited on it; no one reads again."""
+    """The failed read opens the retry window for every caller that waited on it; no one reads again."""
     world.guard.wm_record = "100"
     await _delete_marker(world, "200")
     world.graph.delay = 0.05
@@ -315,7 +315,7 @@ async def test_parallel_checks_when_the_read_fails_make_one_read_and_share_the_f
 
 
 async def test_a_hung_graph_read_is_bounded_fails_open_and_stalls_no_caller_beyond_the_bound(world: Any) -> None:  # noqa: ANN401
-    """QA-G32B-2: 8 parallel callers, the graph never answers. One read, the timeout fails it open, the watermark stays,
+    """8 parallel callers, the graph never answers. One read, the timeout fails it open, the watermark stays,
     nothing is stopped, and the next calls inside the retry window do not wait at all."""
     assert DeliveryGuard.__dataclass_fields__["probe_timeout_s"].default == orphan.PROBE_TIMEOUT_S <= 5.0
     world.guard.probe_timeout_s = 0.2

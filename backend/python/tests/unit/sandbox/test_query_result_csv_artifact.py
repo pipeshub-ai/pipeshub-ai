@@ -31,6 +31,7 @@ from app.services.artifact_registry.access import (
 )
 from app.services.artifact_registry.versioning import compute_content_hash
 from app.services.record_content import RecordAccessDeniedError, TieredRecordAuthorizer
+from tests.support.shared_chats import SharedChats
 
 from ..services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
@@ -196,8 +197,9 @@ def _record_view(entry: dict[str, Any]) -> SimpleNamespace:
 
 
 class TestSharingTheConversation:
-    async def test_share_grants_reader_and_unshare_revokes_it(self) -> None:
+    async def test_share_grants_reader_and_unshare_revokes_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         graph, blob, registry = _setup()
+        chats = SharedChats(monkeypatch)
         entry = await _export(graph, blob)
         record_id = entry["recordId"]
         colleague = Actor(org_id=ORG, user_id=COLLEAGUE)
@@ -207,11 +209,17 @@ class TestSharingTheConversation:
 
         assert await _grant_reader_permissions(graph, ORG, OWNER, [COLLEAGUE], shared) == 1
         assert _permission_edges(graph, record_id) == {"ukey-owner": "OWNER", "ukey-colleague": "READER"}
+        chats.opens = {(ORG, COLLEAGUE, record_id)}
         await registry.get_download_url(actor=colleague, artifact_id=record_id)
         await TieredRecordAuthorizer(graph, NoChatContentAccess()).authorize(colleague, _record_view(entry))
 
         with pytest.raises(AccessDeniedError):
             await registry.get_download_url(actor=Actor(org_id=ORG, user_id=STRANGER), artifact_id=record_id)
+
+        # Out of the chat, the grant it left opens nothing, before anything is revoked.
+        chats.opens = set()
+        with pytest.raises(AccessDeniedError):
+            await registry.get_download_url(actor=colleague, artifact_id=record_id)
 
         assert await _revoke_reader_permissions(graph, ORG, OWNER, [COLLEAGUE], shared) == 1
         with pytest.raises(AccessDeniedError):

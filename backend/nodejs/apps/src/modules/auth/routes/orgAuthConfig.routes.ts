@@ -19,6 +19,7 @@ import { getSignInGate } from '../../../libs/edition/sign-in-gate';
 import { currentOrgContext } from '../../../libs/context/orgContext';
 import { getOrgAuthConfigRepository } from '../../../libs/repositories/org-auth-config';
 import { withHeldMethodsKept } from '../utils/removedSignInMethods';
+import { judgingFailsClosed } from '../utils/signInMethodsThatWork';
 import {
   BadRequestError,
   ForbiddenError,
@@ -52,9 +53,9 @@ export const signInMethodRenamed = (type: string, now: string): string =>
 export const signInMethodUnsupported = (type: string): string =>
   `"${type}" sign-in isn't supported. Use password, email OTP, Google or Microsoft sign-in instead.`;
 export const signInMethodUnavailable = (type: string): string =>
-  `"${type}" sign-in is not available: the license key here does not cover it. Choose another method, or enter a license key that covers it.`;
+  `"${type}" sign-in is not available: the license here does not cover it, or this installation has more users than its license covers. Choose another method, or check the License page.`;
 export const SAML_KEPT_IN_ONE_STEP =
-  'This workspace has SAML single sign-on saved, which is held back until a license key covers SSO. While it is held back, the sign-in policy can be changed only when it is one step, before and after the change, so SAML stays exactly where it was. Save a one-step policy, or enter a license key that covers SSO first.';
+  'This workspace has SAML single sign-on saved, which is held back: the license here does not cover it, or this installation has more users than its license covers. While it is held back, the sign-in policy can be changed only when it is one step, before and after the change, so SAML stays exactly where it was. Save a one-step policy, or check the License page first.';
 export const SAML_IN_MULTI_STEP_POLICY =
   "SAML single sign-on can't be combined with other sign-in steps yet. Use SAML on its own as a one-step sign-in, or remove it from the policy.";
 
@@ -197,12 +198,13 @@ export function createOrgAuthConfigRouter(container: Container) {
           if (kept === null) throw new BadRequestError(SAML_KEPT_IN_ONE_STEP);
           (req.body as { authMethod: unknown }).authMethod = kept;
         }
-        // What the admin sent, without the held-back methods: nobody can sign in with those now.
-        await userAccountController.assertEveryStepUsable(
-          steps,
-          String(currentOrgContext().orgId),
+        const orgId = String(currentOrgContext().orgId);
+        await userAccountController.updateAuthMethod(req, res, next, () =>
+          // What the admin sent, without the held-back methods: nobody can sign in with those now.
+          judgingFailsClosed(() =>
+            userAccountController.assertEveryStepUsable(steps, orgId),
+          ),
         );
-        await userAccountController.updateAuthMethod(req, res, next);
       } catch (error) {
         next(error);
       }

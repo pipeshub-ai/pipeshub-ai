@@ -22,7 +22,7 @@ from test_security_profile import DEFAULT
 DEEP = "/api/v1/health"
 LIVE = "/api/v1/health/live"
 READY = "/api/v1/health/ready"
-PRESETS = ("values-cloud.yaml", "values-eks.yaml", "values-eks-single-az.yaml", "values-local.yaml")
+PRESETS = ("values-aks.yaml", "values-cloud.yaml", "values-eks.yaml", "values-gke.yaml", "values-eks-single-az.yaml", "values-local.yaml")
 DEFAULT_CAPS = ("sandbox-broker", "secret-key-file", "agent-harness")
 
 

@@ -705,6 +705,7 @@ class TestAFailedCallIsLoggedSafely:
             "tool": "mcp_jira_mcp_search", "tool_call_id": "t1", "mcp_server_id": "inst-1",
             "outcome": "failure", "reason": "tool_error", "kind": "mcp",
             "error_class": "upstream_5xx", "mcp_reason": "unreachable", "error_type": "HTTPStatusError",
+            "error_code": "unavailable",
         }
 
     async def test_a_401_says_so(self, caplog: pytest.LogCaptureFixture) -> None:

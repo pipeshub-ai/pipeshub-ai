@@ -47,19 +47,23 @@ from helper.admin_route_table import (
     PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY,
     PYTHON_LIVE_ACCESS_ONLY,
     NODE_REFUSAL_MESSAGE,
-    SWITCHED_OFF,
 )
 from helper.admin_routes import (
     NODE_SRC,
+    DiscoveredRoute,
     REPO,
     PYTHON_APP,
     admin_routes_in_file,
     discover_admin_routes,
+    discover_admin_routes_in_source,
+    node_routes,
+    reader_differences,
+    validated_after_admin,
     discover_python_admin_handlers,
     discover_python_routes,
-    PROVABLE_UNSERVED_METHODS,
     router_mounts,
     routes_serving,
+    routes_serving_in_source,
 )
 from helper.admin_route_conditional_table import (
     ADMIN,
@@ -148,17 +152,18 @@ def test_a_malformed_admin_request_only_goes_where_a_validator_stops_it() -> Non
     it. A ``same`` write relies on aiming at an id that does not exist, so its
     path must have one.
     """
-    discovered = {(r.method, r.path): r for r in discover_admin_routes()}
+    chains: dict[tuple[str, str], list[DiscoveredRoute]] = {}
+    for route in discover_admin_routes():
+        chains.setdefault((route.method, route.path), []).append(route)
     # A route this tree does not serve can write nothing, but its row must say why a stack refuses it (SWITCHED_OFF).
     unserved = [
         row.id for row in NODE_ADMIN_ROUTES
-        if row.key not in discovered and not any(row.path.startswith(rule.path_prefix) for rule in SWITCHED_OFF)
+        if row.key not in chains and not any(row.path.startswith(rule.path_prefix) for rule in SWITCHED_OFF)
     ]
     assert not unserved, f"These rows name routes the source does not serve: {unserved}"
     unguarded = [
         row.id for row in NODE_ADMIN_ROUTES
-        if row.admin == "invalid" and row.key in discovered
-        and "ValidationMiddleware.validate" not in discovered[row.key].after_admin
+        if row.admin == "invalid" and row.key in chains and not validated_after_admin(row.method, row.path)
     ]
     assert not unguarded, (
         f"These rows send a malformed admin request, but nothing after the admin "
@@ -172,22 +177,18 @@ def test_a_malformed_admin_request_only_goes_where_a_validator_stops_it() -> Non
 
 
 def _unserved_problems(
-    entries: tuple[NotServed, ...], rows: tuple[AdminRoute, ...], node_src: Path = NODE_SRC,
+    entries: tuple[NotServed, ...], rows: tuple[AdminRoute, ...], inventory: list[dict] | None = None,
 ) -> list[str]:
-    """What is wrong with each ``NOT_SERVED`` entry: no reason, no row it takes out, a method whose absence the source
-    reader cannot prove, or a route the tree still serves."""
+    """What is wrong with each ``NOT_SERVED`` entry: no reason, no row it takes out, or a route the route inventory
+    still lists."""
     listed = {row.key for row in rows}
     problems = []
     for entry in entries:
         if not entry.why:
             problems.append(f"{entry.id}: says no reason")
-        if entry.method not in PROVABLE_UNSERVED_METHODS:
-            problems.append(
-                f"{entry.id}: only {sorted(PROVABLE_UNSERVED_METHODS)} rows can be proven unserved until the generated"
-                " route inventory (#8323)")
         if entry.key not in listed:
             problems.append(f"{entry.id}: names no row of the table")
-        if served := routes_serving(entry.method, entry.path, node_src):
+        if served := routes_serving(entry.method, entry.path, inventory):
             problems.append(f"{entry.id}: is served by {served}")
     return problems
 
@@ -201,77 +202,114 @@ def test_every_unserved_entry_takes_out_a_row_whose_route_is_not_served() -> Non
     )
 
 
-def test_an_unserved_entry_fails_while_any_router_serves_its_route(tmp_path: Path) -> None:
-    _write(tmp_path, "app.ts", """
-        this.app.use('/api/v1/settings', createSettingsRouter(container));
-    """)
-    _write(tmp_path, "settings.routes.ts", """
-        export function createSettingsRouter() {
-          const router = Router();
-          router.put('/value', userAdminCheck, ValidationMiddleware.validate(schema), handler);
-          router.patch('/open', handler);
-          return router;
-        }
-    """)
-    _write(tmp_path, "loose.routes.ts", """
-        export function createLooseRouter() {
-          const router = Router();
-          router.delete('/settings/elsewhere', handler);
-          return router;
-        }
-    """)
-    rows = tuple(AdminRoute(method, f"/api/v1/settings/{name}") for method, name in (
-        ("PUT", "value"), ("PATCH", "open"), ("DELETE", "elsewhere"), ("POST", "gone"), ("PATCH", "gone")))
+def test_an_unserved_entry_fails_while_the_inventory_lists_a_route_that_answers_it() -> None:
+    inventory = [
+        {"method": "PUT", "path": "/api/v1/settings/value", "middleware": ["authenticate", "userAdminCheck"]},
+        {"method": "PATCH", "path": "/api/v1/settings/open", "middleware": []},  # served, its admin check dropped
+        {"method": "DELETE", "path": "/api/v1/users/special", "middleware": ["userAdminCheck"]},
+        {"method": "ALL", "path": "/api/v1/proxy/:rest", "middleware": []},
+    ]
+    rows = tuple(AdminRoute(method, path) for method, path in (
+        ("PUT", "/api/v1/settings/value"), ("PATCH", "/api/v1/settings/open"), ("DELETE", "/api/v1/users/:id"),
+        ("POST", "/api/v1/proxy/run"), ("POST", "/api/v1/settings/gone"), ("GET", "/api/v1/settings/gone")))
     entries = (
-        NotServed("PUT", "/api/v1/settings/value", "replaced"),  # still served, with its admin check
-        NotServed("PATCH", "/api/v1/settings/open", "replaced"),  # still served, its admin check dropped
-        NotServed("DELETE", "/api/v1/settings/elsewhere", "replaced"),  # served by a router whose mount is unread
+        NotServed("PUT", "/api/v1/settings/value", "replaced"),
+        NotServed("PATCH", "/api/v1/settings/open", "replaced"),
+        NotServed("DELETE", "/api/v1/users/:id", "replaced"),  # a fixed route the listed path covers
+        NotServed("POST", "/api/v1/proxy/run", "replaced"),  # a route for every method
         NotServed("POST", "/api/v1/settings/gone", ""),
         NotServed("POST", "/api/v1/settings/never-listed", "replaced"),
-        NotServed("PATCH", "/api/v1/settings/gone", "replaced"),  # the one entry that holds
+        NotServed("GET", "/api/v1/settings/gone", "replaced"),  # the one entry that holds
     )
-    # The method refusal is pinned on its own below; here the other checks.
-    problems = [
-        p.replace(f"{tmp_path}/", "") for p in _unserved_problems(entries, rows, tmp_path) if "can be proven" not in p]
-    assert problems == [
-        "PUT /api/v1/settings/value: is served by ['settings.routes.ts']",
-        "PATCH /api/v1/settings/open: is served by ['settings.routes.ts']",
-        "DELETE /api/v1/settings/elsewhere: is served by ['loose.routes.ts']",
+    assert _unserved_problems(entries, rows, inventory) == [
+        "PUT /api/v1/settings/value: is served by ['PUT /api/v1/settings/value']",
+        "PATCH /api/v1/settings/open: is served by ['PATCH /api/v1/settings/open']",
+        "DELETE /api/v1/users/:id: is served by ['DELETE /api/v1/users/special']",
+        "POST /api/v1/proxy/run: is served by ['ALL /api/v1/proxy/:rest']",
         "POST /api/v1/settings/gone: says no reason",
         "POST /api/v1/settings/never-listed: names no row of the table",
     ]
 
 
-@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "DELETE"])
-def test_an_entry_for_a_method_the_reader_cannot_prove_is_refused_even_when_nothing_serves_it(
-    tmp_path: Path, method: str,
-) -> None:
-    """Only PATCH absences are provable from the source until #8323: an entry for any other method is refused on its
-    method, not left to whatever the reader happens to find, so it cannot take out a row whose route is still served."""
-    _write(tmp_path, "app.ts", "this.app.use('/api/v1/settings', createSettingsRouter(container));\n")
-    _write(tmp_path, "settings.routes.ts", """
-        export function createSettingsRouter() {
-          const router = Router();
-          return router;
-        }
-    """)
-    row = AdminRoute(method, "/api/v1/settings/gone")
-    assert not routes_serving(method, row.path, tmp_path)
-    assert _unserved_problems((NotServed(method, row.path, "replaced"),), (row,), tmp_path) == [
-        f"{method} /api/v1/settings/gone: only ['PATCH'] rows can be proven unserved until the generated route inventory (#8323)",
+def test_admin_routes_are_read_from_the_inventory_with_their_middleware_chain() -> None:
+    inventory = [
+        {"method": "PUT", "path": "/api/v1/x", "middleware": ["authenticate", "requireScopes", "userAdminCheck", "validateRequest"]},
+        {"method": "GET", "path": "/api/v1/x", "middleware": ["authenticate"]},
+        {"method": "POST", "path": "/api/v1/platform", "middleware": ["platformAdminCheck"]},
     ]
-    patch_row = AdminRoute("PATCH", row.path)
-    assert _unserved_problems((NotServed("PATCH", row.path, "replaced"),), (patch_row,), tmp_path) == []
+    routes = {(r.method, r.path): r for r in discover_admin_routes(inventory)}
+    assert set(routes) == {("PUT", "/api/v1/x"), ("POST", "/api/v1/platform")}
+    assert routes[("PUT", "/api/v1/x")].before_admin == ("authenticate", "requireScopes")
+    assert routes[("PUT", "/api/v1/x")].after_admin == ("validateRequest",)
 
 
-@pytest.mark.parametrize("method", sorted(PROVABLE_UNSERVED_METHODS))
-def test_this_tree_can_prove_a_route_of_each_provable_method_unserved(method: str) -> None:
-    """``PROVABLE_UNSERVED_METHODS`` holds only while no route of the method on this tree reads as serving every path
-    (an ``all`` route, or a root or template route behind a mount the reader does not follow). Such a route would make
-    every entry of the method fail as still served; this names the cause instead."""
-    assert routes_serving(method, "/api/v1/configurationManager/no-such-route") == [], (
-        f"a {method} route on this tree reads as serving every path, so {method} absences can no longer be proven: "
-        "take it out of PROVABLE_UNSERVED_METHODS or pin the route's mount")
+def test_a_route_registered_twice_gives_each_admin_chain() -> None:
+    inventory = [
+        {"method": "GET", "path": "/api/v1/x", "middleware": ["<anonymous>", "authenticate", "userAdminCheck"]},
+        {"method": "GET", "path": "/api/v1/x", "middleware": ["noStore", "authenticate", "userAdminCheck", "validateRequest"]},
+    ]
+    assert sorted((r.before_admin, r.after_admin) for r in discover_admin_routes(inventory)) == [
+        (("<anonymous>", "authenticate"), ()),
+        (("noStore", "authenticate"), ("validateRequest",)),
+    ]
+
+
+def test_the_inventory_lists_the_routes_the_admin_table_needs() -> None:
+    routes = node_routes()
+    assert len(routes) >= _MIN_NODE_ROUTES
+    # "modes" is there only in a build served in modes that cannot run together (routes-of-this-build.ts BUILD_MODES).
+    assert all({"method", "path", "middleware"} <= set(r) <= {"method", "path", "middleware", "modes"} for r in routes)
+
+
+# The source reader is kept only as a cross-check of the inventory until it is deleted (#8323). Every admin route
+# one finds and the other does not is listed with why (SOURCE_READER_DIFFERS, which a suite extension may add to),
+# or is a NOT_SERVED row, which the inventory has shown is not served; anything else fails.
+
+
+def test_the_source_reader_and_the_inventory_agree_on_admin_routes() -> None:
+    problems = reader_differences(
+        discover_admin_routes(), discover_admin_routes_in_source(), {entry.key for entry in NOT_SERVED})
+    assert not problems, "\n".join(problems)
+
+
+def _found(method: str, path: str, *after_admin: str, source: str = "node_routes.json") -> DiscoveredRoute:
+    return DiscoveredRoute(method=method, path=path, source=source, before_admin=("authenticate",), after_admin=after_admin)
+
+
+def test_a_listed_difference_whose_route_is_not_served_is_not_stale() -> None:
+    """A build that drops a router lists its routes NOT_SERVED; the shared difference for one of them, which it cannot
+    take out, must not then fail as gone."""
+    differs = {("POST", "/api/v1/gone"): "variable path", ("POST", "/api/v1/kept"): "variable path"}
+    kept = [_found("POST", "/api/v1/kept", "validateRequest")]
+
+    assert reader_differences(kept, [], {("POST", "/api/v1/gone")}, differs) == []
+    assert reader_differences(kept, [], set(), differs) == ["this listed difference is gone; remove it: POST /api/v1/gone"]
+
+
+def test_the_readers_are_compared_on_every_chain_of_a_route() -> None:
+    """The inventory keeps one entry per chain: a chain with no validator after the admin check is a disagreement even
+    when the route's last chain has one."""
+    inventory = [_found("PUT", "/api/v1/x"), _found("PUT", "/api/v1/x", "validateRequest")]
+    source = [_found("PUT", "/api/v1/x", "ValidationMiddleware.validate", source="x.ts")]
+
+    assert reader_differences(inventory, source, set(), {}) == [
+        "the readers disagree on a validator after the admin check: PUT /api/v1/x"]
+    assert reader_differences(inventory[1:], source, set(), {}) == []
+
+
+def test_a_malformed_admin_request_must_be_validated_on_every_registration_of_its_route() -> None:
+    """A route registered once with an admin check and a validator and once without either may hand an admin's
+    malformed request to the second, which nothing validates."""
+    guarded = {"method": "PUT", "path": "/api/v1/x", "middleware": ["authenticate", "userAdminCheck", "validateRequest"]}
+    bare = {"method": "PUT", "path": "/api/v1/x", "middleware": ["authenticate"]}
+    validated_bare = {"method": "PUT", "path": "/api/v1/x", "middleware": ["authenticate", "validateRequest"]}
+    before_admin_only = {"method": "PUT", "path": "/api/v1/x", "middleware": ["validateRequest", "userAdminCheck"]}
+
+    assert validated_after_admin("PUT", "/api/v1/x", [guarded]) is True
+    assert validated_after_admin("PUT", "/api/v1/x", [guarded, bare]) is False
+    assert validated_after_admin("PUT", "/api/v1/x", [guarded, validated_bare]) is True
+    assert validated_after_admin("PUT", "/api/v1/x", [before_admin_only]) is False
+    assert validated_after_admin("PUT", "/api/v1/x", []) is False
 
 
 # Each tree serves the route it is checked for, in a way the reader cannot pin to one mount; what it cannot read
@@ -372,10 +410,10 @@ _MAY_SERVE = {
 
 
 @pytest.mark.parametrize("case", sorted(_MAY_SERVE))
-def test_what_the_reader_cannot_pin_to_a_mount_reads_as_served(tmp_path: Path, case: str) -> None:
+def test_what_the_source_reader_cannot_pin_to_a_mount_reads_as_served(tmp_path: Path, case: str) -> None:
     method, path, body = _MAY_SERVE[case]
     _write(tmp_path, "routes.ts", body)
-    assert routes_serving(method, path, tmp_path) == [str(tmp_path / "routes.ts")]
+    assert routes_serving_in_source(method, path, tmp_path) == [str(tmp_path / "routes.ts")]
 
 
 def test_a_route_pinned_to_its_mounts_is_served_only_there(tmp_path: Path) -> None:
@@ -391,14 +429,35 @@ def test_a_route_pinned_to_its_mounts_is_served_only_there(tmp_path: Path) -> No
           return router;
         }
     """)
-    assert routes_serving("PATCH", "/api/v1/settings", tmp_path)
-    assert routes_serving("PATCH", "/api/v1/settings/:id/value", tmp_path)
-    assert not routes_serving("PATCH", "/api/v1/other", tmp_path)
-    assert not routes_serving("PATCH", "/api/v1/settings/a/b/value", tmp_path)
-    assert not routes_serving("GET", "/api/v1/settings", tmp_path)
+    assert routes_serving_in_source("PATCH", "/api/v1/settings", tmp_path)
+    assert routes_serving_in_source("PATCH", "/api/v1/settings/:id/value", tmp_path)
+    assert not routes_serving_in_source("PATCH", "/api/v1/other", tmp_path)
+    assert not routes_serving_in_source("PATCH", "/api/v1/settings/a/b/value", tmp_path)
+    assert not routes_serving_in_source("GET", "/api/v1/settings", tmp_path)
     # A path the reader cannot read still sits under its router's mount.
-    assert routes_serving("PUT", "/api/v1/settings/a/b", tmp_path)
-    assert not routes_serving("PUT", "/api/v1/other/value", tmp_path)
+    assert routes_serving_in_source("PUT", "/api/v1/settings/a/b", tmp_path)
+    assert not routes_serving_in_source("PUT", "/api/v1/other/value", tmp_path)
+
+
+def test_a_route_answers_a_path_in_any_case_and_a_get_route_answers_head(tmp_path: Path) -> None:
+    """As Express dispatches: its routers ignore case, and a GET route serves HEAD."""
+    inventory = [{"method": "GET", "path": "/api/v1/orgAuthConfig/authMethods", "middleware": []}]
+    assert routes_serving("GET", "/api/v1/orgauthconfig/AUTHMETHODS", inventory) == ["GET /api/v1/orgAuthConfig/authMethods"]
+    assert routes_serving("HEAD", "/api/v1/orgAuthConfig/authMethods", inventory) == ["GET /api/v1/orgAuthConfig/authMethods"]
+    assert routes_serving("POST", "/api/v1/orgAuthConfig/authMethods", inventory) == []
+    _write(tmp_path, "app.ts", """
+        this.app.use('/api/v1/orgAuthConfig', createOrgAuthRouter(container));
+    """)
+    _write(tmp_path, "routes.ts", """
+        export function createOrgAuthRouter() {
+          const router = Router();
+          router.get('/authMethods', handler);
+          return router;
+        }
+    """)
+    assert routes_serving_in_source("GET", "/api/v1/ORGAUTHCONFIG/authmethods", tmp_path)
+    assert routes_serving_in_source("HEAD", "/api/v1/orgAuthConfig/authMethods", tmp_path)
+    assert not routes_serving_in_source("POST", "/api/v1/orgAuthConfig/authMethods", tmp_path)
 
 
 def test_a_router_mounted_on_a_mounted_router_is_pinned_to_the_joined_prefix(tmp_path: Path) -> None:
@@ -417,8 +476,8 @@ def test_a_router_mounted_on_a_mounted_router_is_pinned_to_the_joined_prefix(tmp
           return router;
         }
     """)
-    assert routes_serving("PATCH", "/api/v1/org/links/:linkId", tmp_path)
-    assert not routes_serving("PATCH", "/api/v1/settings/value", tmp_path)
+    assert routes_serving_in_source("PATCH", "/api/v1/org/links/:linkId", tmp_path)
+    assert not routes_serving_in_source("PATCH", "/api/v1/settings/value", tmp_path)
 
 
 @pytest.mark.parametrize("mount, own", [
@@ -435,8 +494,8 @@ def test_paths_and_mounts_that_differ_only_in_case_are_the_same_route(tmp_path: 
           return router;
         }}
     """)
-    assert routes_serving("PATCH", "/api/v1/configurationManager/metricsCollection/pushInterval", tmp_path)
-    assert not routes_serving("PATCH", "/api/v1/configurationManager/metricsCollection/other", tmp_path)
+    assert routes_serving_in_source("PATCH", "/api/v1/configurationManager/metricsCollection/pushInterval", tmp_path)
+    assert not routes_serving_in_source("PATCH", "/api/v1/configurationManager/metricsCollection/other", tmp_path)
 
 
 @pytest.mark.parametrize("where", ["after", "between"])
@@ -472,12 +531,12 @@ def test_a_helper_outside_every_factory_body_is_not_pinned_to_the_factory_before
           return router;
         }
     """)
-    assert routes_serving("PATCH", "/api/v1/configurationManager/metricsCollection/pushInterval", tmp_path) == [
+    assert routes_serving_in_source("PATCH", "/api/v1/configurationManager/metricsCollection/pushInterval", tmp_path) == [
         str(tmp_path / "helpers.ts")
     ]
     # The factory's own route is still pinned to its mount.
-    assert routes_serving("GET", "/api/v1/other/x", tmp_path) == [str(tmp_path / "helpers.ts")]
-    assert not routes_serving("GET", "/api/v1/configurationManager/x", tmp_path)
+    assert routes_serving_in_source("GET", "/api/v1/other/x", tmp_path) == [str(tmp_path / "helpers.ts")]
+    assert not routes_serving_in_source("GET", "/api/v1/configurationManager/x", tmp_path)
 
 
 _APP_SOURCE = "backend/nodejs/apps/src/app.ts"
@@ -489,29 +548,14 @@ _NO_SUCH_PARAMETERIZED_ROUTE = "/api/v1/definitely-not-a-route/:id"
 
 @pytest.mark.parametrize("method", ["GET", "POST", "PUT", "PATCH", "DELETE"])
 def test_a_route_this_tree_does_not_serve_reads_as_not_served(method: str) -> None:
-    # A router with a root, catch-all or named path must not answer for every path of its method: then no
-    # NOT_SERVED entry for that method could ever hold. A parameterized row is checked for the methods whose entries
-    # the inventory check takes: a router behind a mount the reader does not follow may still match it for another.
-    paths = _NO_SUCH_ROUTES + ((_NO_SUCH_PARAMETERIZED_ROUTE,) if method in PROVABLE_UNSERVED_METHODS else ())
+    # No inventory route may answer for every path of its method: then no NOT_SERVED entry for that method could
+    # ever hold. The inventory proves an absence for every method, a parameterized path included.
+    paths = (*_NO_SUCH_ROUTES, _NO_SUCH_PARAMETERIZED_ROUTE)
     for path in paths:
-        served = routes_serving(method, path)
-        if method == "GET":
-            # The app answers a GET no route takes with its single-page shell (``app.get('*', ...)``): that one is served.
-            served = [source for source in served if source != _APP_SOURCE]
-        assert served == [], f"{method} {path}"
+        assert routes_serving(method, path) == [], f"{method} {path}"
     rows = tuple(AdminRoute(method, path) for path in paths)
     entries = tuple(NotServed(method, path, "replaced") for path in paths)
-    problems = _unserved_problems(entries, rows)
-    # The inventory check still takes NOT_SERVED entries only for the methods in PROVABLE_UNSERVED_METHODS, which
-    # issue #8323 widens.
-    if method in PROVABLE_UNSERVED_METHODS:
-        assert problems == []
-    else:
-        # Each entry is refused for its method (a GET one also as served by the app's shell).
-        assert problems and all(
-            any(p.startswith(f"{entry.id}:") and "can be proven unserved until the generated route inventory" in p for p in problems)
-            for entry in entries
-        ), problems
+    assert _unserved_problems(entries, rows) == []
 
 
 _SETTINGS = "this.app.use('/api/v1/settings', createSettingsRouter(container));\n"
@@ -605,7 +649,7 @@ _UNFOLLOWED = {
 def test_a_served_route_the_reader_cannot_follow_reads_as_served(form: str, tmp_path: Path) -> None:
     for name, body in _UNFOLLOWED[form].items():
         _write(tmp_path, name, body)
-    assert routes_serving("PATCH", "/api/v1/settings/items/:id", tmp_path), form
+    assert routes_serving_in_source("PATCH", "/api/v1/settings/items/:id", tmp_path), form
 
 
 def test_middleware_that_hands_every_request_on_serves_nothing_itself(tmp_path: Path) -> None:
@@ -624,8 +668,8 @@ def test_middleware_that_hands_every_request_on_serves_nothing_itself(tmp_path: 
           return router;
         }
     """)
-    assert not routes_serving("PATCH", "/api/v1/settings/items/:id", tmp_path)
-    assert not routes_serving("PATCH", "/api/v1/settings/other/x", tmp_path)
+    assert not routes_serving_in_source("PATCH", "/api/v1/settings/items/:id", tmp_path)
+    assert not routes_serving_in_source("PATCH", "/api/v1/settings/other/x", tmp_path)
 
 
 def test_a_router_a_plug_in_mounts_at_a_constant_pins_the_helpers_handed_it(tmp_path: Path) -> None:
@@ -655,9 +699,9 @@ def test_a_router_a_plug_in_mounts_at_a_constant_pins_the_helpers_handed_it(tmp_
           router.patch('/:id', h);
         }
     """)
-    assert routes_serving("POST", "/api/v1/reports", tmp_path) == [str(tmp_path / "routes.ts")]
-    assert not routes_serving("POST", "/api/v1/configurationManager/no-such-route", tmp_path)
-    assert not routes_serving("PATCH", "/api/v1/definitely-not-a-route/:id", tmp_path)
+    assert routes_serving_in_source("POST", "/api/v1/reports", tmp_path) == [str(tmp_path / "routes.ts")]
+    assert not routes_serving_in_source("POST", "/api/v1/configurationManager/no-such-route", tmp_path)
+    assert not routes_serving_in_source("PATCH", "/api/v1/definitely-not-a-route/:id", tmp_path)
 
 
 def test_a_router_a_factory_returns_through_a_helper_or_an_arrow_is_pinned_to_its_mount(tmp_path: Path) -> None:
@@ -675,8 +719,8 @@ def test_a_router_a_factory_returns_through_a_helper_or_an_arrow_is_pinned_to_it
           return router;
         }
     """)
-    assert routes_serving("PATCH", "/api/v1/plane/x/y", tmp_path) == [str(tmp_path / "plane.ts")]
-    assert not routes_serving("PATCH", "/api/v1/configurationManager/no-such-route", tmp_path)
+    assert routes_serving_in_source("PATCH", "/api/v1/plane/x/y", tmp_path) == [str(tmp_path / "plane.ts")]
+    assert not routes_serving_in_source("PATCH", "/api/v1/configurationManager/no-such-route", tmp_path)
 
 
 def test_every_patch_route_on_a_router_held_in_another_name_reads_as_served_on_this_tree() -> None:
@@ -691,14 +735,14 @@ def test_every_patch_route_on_a_router_held_in_another_name_reads_as_served_on_t
         for name in {m.group(1) for m in held.finditer(text)} - {"router"}:
             for route in re.finditer(rf"(?<![\w.]){re.escape(name)}\s*\.\s*patch\s*\(\s*'([^']+)'", text):
                 found.append((str(source.relative_to(REPO)), route.group(1)))
-    missing = [(source, path) for source, path in found if source not in routes_serving("PATCH", "/api/v1/any" + path)]
+    missing = [(source, path) for source, path in found if source not in routes_serving_in_source("PATCH", "/api/v1/any" + path)]
     assert missing == []
 
 
-def test_every_served_row_of_a_provable_method_reads_as_served_on_this_tree() -> None:
-    # The other half of the check above, on the same tree: a reader that answered [] for every path would let any
-    # NOT_SERVED entry of these methods hold, including one for a route that is still served.
-    rows = [row for row in NODE_ADMIN_ROUTES if row.method in PROVABLE_UNSERVED_METHODS]
+def test_every_served_admin_row_reads_as_served_on_this_tree() -> None:
+    # The other half of the check above, on the same tree: an inventory that answered [] for every path would let any
+    # NOT_SERVED entry hold, including one for a route that is still served.
+    rows = list(NODE_ADMIN_ROUTES)
     assert rows
     assert [row.id for row in rows if not routes_serving(row.method, row.path)] == []
 
@@ -851,11 +895,11 @@ def test_a_route_the_reader_pins_answers_only_its_own_path(tmp_path: Path, case:
     for name, body in _PINNED[case].items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         _write(tmp_path, name, body)
-    assert routes_serving("PATCH", "/api/v1/settings/value", tmp_path)
+    assert routes_serving_in_source("PATCH", "/api/v1/settings/value", tmp_path)
     for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
-        assert routes_serving(method, "/api/v1/settings/no-such-route", tmp_path) == [], method
+        assert routes_serving_in_source(method, "/api/v1/settings/no-such-route", tmp_path) == [], method
         # A route the reader could not pin would match this under some prefix.
-        assert routes_serving(method, "/api/v1/elsewhere/:id", tmp_path) == [], method
+        assert routes_serving_in_source(method, "/api/v1/elsewhere/:id", tmp_path) == [], method
 
 
 # Shapes the reader still cannot pin: their routes must keep reading as served for any path.
@@ -896,7 +940,7 @@ def test_what_the_reader_still_cannot_pin_reads_as_served(tmp_path: Path, case: 
     _write(tmp_path, "app.ts", "this.app.use('/api/v1/elsewhere', createOuterRouter(container));\n"
            "this.app.use('/api/v1/elsewhere', createSettingsRouter(container));" if "inside" in case else "")
     _write(tmp_path, "routes.ts", _STILL_UNPINNED[case])
-    assert routes_serving("PATCH", "/api/v1/settings/value", tmp_path) == [str(tmp_path / "routes.ts")]
+    assert routes_serving_in_source("PATCH", "/api/v1/settings/value", tmp_path) == [str(tmp_path / "routes.ts")]
 
 
 # Another caller of a helper the reader pins; with it, the helper may be handed a router mounted anywhere.
@@ -941,8 +985,8 @@ def test_a_helper_with_a_caller_the_reader_cannot_follow_reads_as_served(tmp_pat
             }
         """)
     _write(with_caller, "other.ts", _HELPER_NOT_PINNED[case])
-    assert routes_serving("PATCH", "/api/v1/settings/value", alone) == []  # pinned at /api/v1/other
-    assert routes_serving("PATCH", "/api/v1/settings/value", with_caller) == [str(with_caller / "routes.ts")]
+    assert routes_serving_in_source("PATCH", "/api/v1/settings/value", alone) == []  # pinned at /api/v1/other
+    assert routes_serving_in_source("PATCH", "/api/v1/settings/value", with_caller) == [str(with_caller / "routes.ts")]
 
 
 def test_a_row_whose_route_is_gone_still_fails_unless_it_is_taken_out(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1074,6 +1118,26 @@ def test_the_python_reader_follows_only_this_module_s_functions(tmp_path: Path) 
     }
 
 
+def test_a_check_picked_when_it_is_called_is_followed(tmp_path: Path) -> None:
+    _write(tmp_path, "routes.py", """
+        async def setter_is_admin(request, check=None):
+            return bool(await (check or _check_user_is_admin)(request))
+
+        async def fetch_either(request, load=None):
+            return await (load or load_default)(request)
+
+        @router.post("/picked")
+        async def picked(request):
+            if not await setter_is_admin(request):
+                raise HTTPException(status_code=403)
+
+        @router.get("/no-check")
+        async def no_check(request):
+            return await fetch_either(request)
+    """)
+    assert discover_python_admin_handlers(tmp_path) == {"routes.py::picked": "POST /picked"}
+
+
 def test_the_reader_finds_inline_and_router_wide_admin_checks(tmp_path: Path) -> None:
     source = _write(tmp_path, "sample.routes.ts", """
         export function createSampleRouter(container: Container) {
@@ -1186,7 +1250,7 @@ def test_a_factory_handed_to_serve_with_replaces_the_routes_module_s_own(tmp_pat
         import { createExtraSettingsRouter } from './routes';
         export function register() { serveSettingsWith(createExtraSettingsRouter); }
     """)
-    routes = discover_admin_routes(tmp_path)
+    routes = discover_admin_routes_in_source(tmp_path)
     assert [(r.method, r.path, r.source.endswith("extra/routes.ts"), r.after_admin) for r in routes] == [
         ("PUT", "/api/v1/settings/value", True, ("recordChange",)),
     ]
@@ -1214,6 +1278,38 @@ def test_a_router_built_on_first_use_is_found_at_its_prefix(tmp_path: Path) -> N
         }
     """)
     assert router_mounts(tmp_path) == {"createLazyRouter": {"/api/v1/lazy"}}
+
+
+def test_a_mount_reads_its_own_module_s_constant_when_another_module_gives_the_name_another_value(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "notices").mkdir()
+    _write(tmp_path, "reports/boot.ts", """
+        export const REPORTS_PATH = '/api/v1/reports';
+        export function mountRoutes(app) {
+          app.use(REPORTS_PATH, createReportsRouter(container));
+        }
+    """)
+    _write(tmp_path, "reports/mount.ts", """
+        import { REPORTS_PATH as BASE } from './boot';
+        export function mountRoutes(app) {
+          app.use(BASE, createReportsExportRouter(container));
+        }
+    """)
+    # A link in a mail, not a mount: a module-level constant of the same name with another value.
+    _write(tmp_path, "notices/mail.ts", """
+        const REPORTS_PATH = '/workspace/reports/';
+    """)
+    _write(tmp_path, "notices/boot.ts", """
+        export function mountRoutes(app) {
+          app.use(REPORTS_PATH, createNoticesRouter(container));
+        }
+    """)
+    assert router_mounts(tmp_path) == {
+        "createReportsRouter": {"/api/v1/reports"},
+        "createReportsExportRouter": {"/api/v1/reports"},
+    }
 
 
 def _conditional_rows() -> dict[str, ConditionalRoute]:
@@ -1408,7 +1504,7 @@ def test_each_router_in_a_file_gets_its_own_prefix(tmp_path: Path) -> None:
           return router;
         }
     """)
-    assert {(r.method, r.path) for r in discover_admin_routes(tmp_path)} == {
+    assert {(r.method, r.path) for r in discover_admin_routes_in_source(tmp_path)} == {
         ("GET", "/api/v1/first/:id"), ("PUT", "/api/v1/other/:id"),
     }
 
@@ -1439,7 +1535,7 @@ def test_an_admin_router_whose_prefix_cannot_be_read_is_named(tmp_path: Path, mo
         }
     """)
     with pytest.raises(AssertionError, match=r"mixed\.routes\.ts \(createGatedRouter\)"):
-        discover_admin_routes(tmp_path)
+        discover_admin_routes_in_source(tmp_path)
 
 
 _REPO = Path(__file__).resolve().parents[2]

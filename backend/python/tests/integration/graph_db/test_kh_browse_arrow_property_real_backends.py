@@ -43,6 +43,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 
 if TYPE_CHECKING:
@@ -255,12 +256,13 @@ async def test_an_arrow_is_on_exactly_when_opening_the_row_lists_something(backe
     listed = 0
     for i in range(WORLDS):
         w = _World(backend, uuid.uuid4().hex[:10], lambda i=i, seed=rnd.random(): _world(i, random.Random(seed)))
-        await w.seed()
-        try:
-            wrong = await _arrows_vs_expansions(w, f"pa{i}")
-            listed += 1
-        finally:
-            await w.remove()
+        async with org_document(backend, w.org):
+            await w.seed()
+            try:
+                wrong = await _arrows_vs_expansions(w, f"pa{i}")
+                listed += 1
+            finally:
+                await w.remove()
         if wrong:
             failures.append((i, [(w.plain(n), arrow, [w.plain(o) for o in opened]) for n, arrow, opened in wrong]))
 

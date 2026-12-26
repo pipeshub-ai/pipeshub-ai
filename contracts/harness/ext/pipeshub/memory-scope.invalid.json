@@ -1,0 +1,23 @@
+[
+  {
+    "description": "a scope kind outside the set",
+    "instance": {
+      "kind": "everyone",
+      "id": "x"
+    }
+  },
+  {
+    "description": "a scope names its place",
+    "instance": {
+      "kind": "person"
+    }
+  },
+  {
+    "description": "no container or audience is carried on a scope",
+    "instance": {
+      "kind": "project",
+      "id": "p1",
+      "audience": "members"
+    }
+  }
+]

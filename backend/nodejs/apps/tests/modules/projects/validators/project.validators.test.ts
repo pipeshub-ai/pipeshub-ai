@@ -219,6 +219,17 @@ describe('projects/validators/project.validators', () => {
       expect(result.success).to.equal(true)
     })
 
+    it('takes back every stand-in a read can hold, and still at most 200 other sources', () => {
+      const accepts = (body: Record<string, unknown>) =>
+        updateProjectSchema.safeParse({ params: { projectId: VALID_OID }, body }).success
+      const ids = (start: string, count: number) => Array.from({ length: count }, (_, i) => `${start}${i}`)
+      const standIns = ids('hidden-', 450)
+      expect(accepts({ knowledgeScope: { kb: ids('kb-', 200), records: standIns } })).to.equal(true)
+      expect(accepts({ removeSources: standIns })).to.equal(true)
+      expect(accepts({ knowledgeScope: { kb: ids('kb-', 201) } })).to.equal(false)
+      expect(createProjectSchema.safeParse({ body: { name: 'P', knowledgeScope: { records: standIns } } }).success).to.equal(false)
+    })
+
     it('rejects an invalid projectId param', () => {
       const result = updateProjectSchema.safeParse({
         params: { projectId: 'not-an-object-id' },

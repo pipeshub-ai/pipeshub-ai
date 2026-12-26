@@ -88,6 +88,24 @@ async def test_a_metadata_key_merge_keeps_the_rest_of_the_metadata() -> None:
     assert "SET payload = pt.payload || $3::jsonb," in shallow
 
 
+@pytest.mark.asyncio
+async def test_a_write_that_could_drop_the_metadata_puts_the_promoted_keys_back() -> None:
+    """An overwrite, or a merge naming the whole metadata object, would otherwise leave a promoted column (``said_at`` that a
+    range reads, the partition, owner, item, status) holding a value the payload no longer carries."""
+    tx = RecordingTx()
+    await writes.merge_payload(tx, A, 1, {"only": 1}, None, [uuid.UUID(int=1)], replace=True)
+    await writes.merge_payload(tx, A, 1, {"metadata": {"note": "x"}}, None, [uuid.UUID(int=1)])
+    await writes.merge_payload(tx, A, 1, {"metadata.note": "x"}, None, [uuid.UUID(int=1)])
+    await writes.merge_payload(tx, A, 1, {"k": 1}, None, [uuid.UUID(int=1)])
+    overwrite, whole, by_key, shallow = tx.sql
+    for sql in (overwrite, whole):
+        assert "jsonb_object_agg(m.k, m.v)" in sql and "'saidAt'" in sql and "'{metadata}'" in sql
+    for sql in (by_key, shallow):      # neither can drop a key: the stored metadata is merged into, never replaced
+        assert "jsonb_object_agg" not in sql
+    with pytest.raises(PgVectorError, match="metadata is an object"):
+        writes._merge_args({"metadata": "flat"})
+
+
 def test_a_payload_merge_cannot_move_a_point() -> None:
     with pytest.raises(PgVectorError, match="may not change"):
         writes._merge_args({"metadata": {"blockId": "other"}})

@@ -73,6 +73,45 @@ describe('ToolsMcpCard', () => {
     expect(screen.getByText('List issues')).toBeTruthy();
   });
 
+  it("lists a tool that is not the person's own without naming it, and removes only that one", async () => {
+    for (const groups of [mcpGroups, []]) {
+      loaded({ toolGroups: [], mcpGroups: groups });
+      const onChange = vi.fn();
+      render(
+        <Theme>
+          <ToolsMcpCard selectedTools={['hidden-1', 'hidden-2']} canEdit onChange={onChange} />
+        </Theme>,
+      );
+      expect(document.body.innerHTML).not.toContain('hidden-1');
+      fireEvent.click(screen.getAllByRole('checkbox', { name: "A tool you can't use" })[0]!);
+      const update = onChange.mock.calls[0]![0] as (previous: string[]) => string[];
+      expect(update(['slack.send', 'hidden-1', 'hidden-2'])).toEqual(['slack.send', 'hidden-2']);
+      cleanup();
+    }
+  });
+
+  it("keeps every other entry as it is stored, with its server's id, when a tool or a group is ticked or unticked", async () => {
+    loaded({ toolGroups: [], mcpGroups });
+    const onChange = vi.fn();
+    render(
+      <Theme>
+        <ToolsMcpCard selectedTools={['hidden-1']} canEdit onChange={onChange} />
+      </Theme>,
+    );
+    const stored = ['srv-mine:mcp_git_hub_list', 'hidden-1', 'inst-1:mcp_github_list_issues'];
+    const after = (previous: string[]) => (onChange.mock.calls.at(-1)![0] as (previous: string[]) => string[])(previous);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: "A tool you can't use" }));
+    expect(after(stored)).toEqual(['srv-mine:mcp_git_hub_list', 'inst-1:mcp_github_list_issues']);
+
+    fireEvent.click(screen.getByText('GitHub'));
+    expect(after(stored)).toEqual([...stored, 'mcp_github_create_pr', 'mcp_github_delete_repo']);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
+    fireEvent.click(screen.getByText('List issues'));
+    expect(after(stored)).toEqual(['srv-mine:mcp_git_hub_list', 'hidden-1']);
+  });
+
   it('groups tools by what they do, shows descriptions, and marks destructive ones as needing approval', async () => {
     loaded({ toolGroups: [], mcpGroups });
     render(

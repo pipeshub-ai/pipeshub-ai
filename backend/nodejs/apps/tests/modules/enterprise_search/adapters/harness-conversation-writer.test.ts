@@ -114,6 +114,17 @@ describe('HarnessConversationWriter', () => {
     expect(update.firstCall.args).to.deep.equal([{ _id: run.sessionId, orgId: run.orgId }, { $inc: { nextSeq: 1, rev: 1 } }, { session: tx }]);
   });
 
+  it('a question asked again is stored with whose files it carries', async () => {
+    const { rows } = session(stored);
+    const filesPutBy = [{ recordId: 'file-1', userId: '507f191e810c19729de860ec' }];
+    await new HarnessConversationWriter().appendUserTurn(
+      { orgId: run.orgId, sessionId: run.sessionId } as never,
+      { query: 'again?', chatMode: 'quick', attachments: [{ recordId: 'file-1' }], filesPutBy },
+      { id: 'tx' } as never,
+    );
+    expect(rows()[0]!.filesPutBy).to.deep.equal(filesPutBy);
+  });
+
   it('stores an answer as the legacy row writer does: each row stamped from the session, the answer sealed', async () => {
     const { update, rows } = session(stored);
     await new HarnessConversationWriter().saveRunTranscript(
@@ -170,6 +181,23 @@ describe('HarnessConversationWriter', () => {
       expect(write.$set).to.deep.include({ status: 'Failed', failReason: 'It kept failing.' });
       const errors = write.$push!.conversationErrors as { $each: Array<Record<string, unknown>> };
       expect(errors.$each[0]).to.deep.include({ message: 'It kept failing.', errorType: 'quarantined' });
+    });
+
+    it('names what the run read beside the answers it keeps', async () => {
+      const { rows } = session(stored);
+      const sourcesRead = { recordIds: ['rec-1'], complete: true };
+      await new HarnessConversationWriter().saveRunTranscript(
+        run,
+        {
+          kind: 'failure',
+          code: 'quarantined',
+          message: 'It kept failing.',
+          parts: [{ type: 'text', content: 'An essay.', runId: run.runId }, input],
+          sourcesRead,
+        },
+        {} as never,
+      );
+      expect(rows()[0]).to.deep.include({ messageType: 'error', sourcesRead });
     });
 
     it('writes the error message as before when the run left none', async () => {

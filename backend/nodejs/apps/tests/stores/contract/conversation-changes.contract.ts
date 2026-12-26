@@ -175,6 +175,21 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         expect((await kinds(w.org, w.s._id)).slice(2)).to.deep.equal(['messages.rewritten']);
       });
 
+      it("the same words asked by a chat's new owner tell its readers: the question is theirs now", async () => {
+        const w = await chat();
+        const heir = fx.newId();
+        await repo.transferOwners(w.org, [w.s._id], w.user, heir);
+        const before = (await kinds(w.org, w.s._id)).length;
+        const edit = (userId: string) =>
+          repo.updateUserQueryContent(w.question, w.org, w.s._id, 'hi', { attachments: [], putBy: userId }, undefined, { userId });
+        await edit(heir);
+        expect((await kinds(w.org, w.s._id)).slice(before)).to.deep.equal(['messages.rewritten']);
+        expect((await fx.changeRowsOf(w.org, w.s._id)).at(-1)!.messageIds).to.deep.equal([w.question]);
+        expect((await versionOf(w.org, w.question))?.contentRev, 'its words are as they were').to.equal(0);
+        await edit(heir);
+        expect((await kinds(w.org, w.s._id)).length, 'theirs already').to.equal(before + 1);
+      });
+
       it('a question edit that differs only by U+0000 is the same text: no revision, no notice', async () => {
         const w = await chat();
         await repo.updateUserQueryContent(w.question, w.org, w.s._id, 'edited');
@@ -734,6 +749,23 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         for (const v of read) {
           expect(v.session.projectId).to.equal(project);
           expect(v.session.audience).to.deep.equal({ owner: w.user, shareUsers: [bob], shareTeams: [], openProject: project });
+        }
+      });
+
+      it('an owner hand-over that lands while the read is under way pairs the new owner with the author it recorded', async () => {
+        const w = await chat();
+        const heir = fx.newId();
+        const read = await fx.betweenReads(
+          () => repo.currentPartVersions(w.org, [w.question, w.answer]),
+          async () => {
+            expect(await repo.transferOwners(w.org, [w.s._id], w.user, heir)).to.deep.equal([w.s._id]);
+          },
+        );
+        expect(read).to.have.length(2);
+        for (const v of read) {
+          // A row naming no author is registered under the owner beside it unless it carries the recorded one.
+          expect(v.session.ownerId, v.messageType).to.equal(heir);
+          expect((v.metadata as Record<string, unknown> | undefined)?.partAuthorId, v.messageType).to.equal(w.user);
         }
       });
 

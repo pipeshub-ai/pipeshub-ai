@@ -233,8 +233,12 @@ class TestRechecksBeforeParsing:
     async def test_a_status_that_is_not_parsed_on_demand_is_dropped(self, status: str) -> None:
         await self._assert_dropped(Harness(_record(indexingStatus=status)), marked=True)
 
-    async def test_a_removed_connector_writes_nothing(self) -> None:
-        await self._assert_dropped(Harness(_record(), connector={}))
+    async def test_a_removed_connector_writes_only_the_failed_marker(self) -> None:
+        """No run will write the marker the reader waits for, so it is told at once; the record's status is not written."""
+        harness = Harness(_record(), connector={})
+        await self._assert_dropped(harness, marked=True)
+        (marker,) = harness.writes()
+        assert marker["parseNowReason"] == record_module.CONNECTOR_REMOVED
 
 
 @pytest.mark.asyncio

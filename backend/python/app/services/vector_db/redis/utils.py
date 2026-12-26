@@ -123,6 +123,12 @@ def field_conditions_to_redis_query(conditions: List[FieldCondition]) -> str:
     for cond in conditions:
         field = cond.key  # already has "metadata." prefix
         redis_field = "@" + field.replace(".", "_")  # dots not allowed in field names
+        if cond.is_range():
+            # A NUMERIC field: ``(`` makes the end exclusive, so the range is closed-open.
+            low = "-inf" if cond.gte is None else str(int(cond.gte))
+            high = "+inf" if cond.lt is None else f"({int(cond.lt)}"
+            parts.append(f"{redis_field}:[{low} {high}]")
+            continue
         if cond.values_count_lte is not None:
             # RediSearch TAG fields carry no length predicate. Callers must peel
             # these off with split_values_count_conditions() and apply them to

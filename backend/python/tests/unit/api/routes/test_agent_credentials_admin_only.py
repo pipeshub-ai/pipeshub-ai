@@ -264,11 +264,14 @@ class TestAConfirmationCoversOnlyTheCredentialItWasGivenOver:
         account = _confirmations().credential_account(record)
         assert not _confirmations().admits_credential(seen[0], INSTANCE, account)
 
+    @pytest.mark.parametrize("failing_delete", [
+        AsyncMock(return_value=False), AsyncMock(side_effect=ConnectionError("store unreachable")),
+    ], ids=["kept", "unreachable"])
     async def test_a_second_retirement_that_fails_leaves_a_confirmation_that_covers_nothing_new(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self, monkeypatch: pytest.MonkeyPatch, failing_delete: AsyncMock,
     ) -> None:
         """The route answers 503 with the new credential stored and the old confirmation still there: no run can
-        use that confirmation for the new credential."""
+        use that confirmation for the new credential. No ``Retry-After``: the save must not be sent again."""
         monkeypatch.setattr(edition_config, "agent_credentials_admin_only", False)
         config = _config()
         await _save_credential("editor", config)
@@ -278,7 +281,7 @@ class TestAConfirmationCoversOnlyTheCredentialItWasGivenOver:
 
         async def save_then_fail_deletes(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
             saved = await save(*args, **kwargs)
-            config.delete_config = AsyncMock(return_value=False)  # type: ignore[method-assign]
+            config.delete_config = failing_delete  # type: ignore[method-assign]
             return saved
 
         # The first retirement must not drop the mark, as if an admin confirmed again right after it.
@@ -289,6 +292,7 @@ class TestAConfirmationCoversOnlyTheCredentialItWasGivenOver:
         config.delete_config = original_delete  # type: ignore[method-assign]
 
         assert caught.value.status_code == 503
+        assert "Retry-After" not in (caught.value.headers or {})
         confirmation = await _confirmations().read_confirmation(config, ORG, AGENT)
         (record,) = _stored(config)
         assert confirmation is not None

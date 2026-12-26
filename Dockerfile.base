@@ -7,8 +7,9 @@
 #
 # CI: test workflows pull ghcr.io/pipeshub-ai/pipeshub-ai-base:{python-deps,runtime}
 # (falling back to Docker Hub) before building the app image; avoid unconditional
-# Dockerfile.base builds in CI (slow). .github/workflows/base-images.yml copies these
-# Docker Hub tags to GHCR daily; run it (mode=mirror) to sync sooner after publishing.
+# Dockerfile.base builds in CI (slow). Releases and CI use the digests in
+# contracts/supply-chain/release-bases.json; .github/workflows/base-images.yml rebuilds
+# the bases weekly, proposes new digests and points the GHCR tags at the pinned ones.
 #
 # Incremental rebuild (when only a few packages change in pyproject.toml):
 #   Pass the currently-published image as PYTHON_DEPS_BASE so pip skips packages already at
@@ -75,13 +76,17 @@ ARG PYTHON_DEPS_BASE=build-base
 FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-runtime
 # npm 11.21.3 bundles tar 7.5.22; 7.5.24 (same dependencies) fixes CVE-2026-140242 in the archives npm and npx
 # unpack. Swapped here, in the stage every image copies npm from, so no copy of npm keeps the old tar.
+# The pack and install at the end prove that npm still packs and unpacks archives with it.
 RUN cd /tmp && npm pack --silent tar@7.5.24 && \
     test "$(node -p "'sha512-'+require('crypto').createHash('sha512').update(require('fs').readFileSync('tar-7.5.24.tgz')).digest('base64')")" \
         = "sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==" && \
     dir=/usr/local/lib/node_modules/npm/node_modules/tar && rm -rf "$dir" && mkdir -p "$dir" && \
     tar -xzf tar-7.5.24.tgz -C "$dir" --strip-components=1 && rm -f tar-7.5.24.tgz && \
     test "$(node -p "require('$dir/package.json').version")" = 7.5.24 && \
-    npm --version && rm -rf /root/.npm
+    mkdir -p /tmp/npm-check/use && cd /tmp/npm-check && printf '{"name":"npm-check","version":"1.0.0"}' > package.json && \
+    npm pack --silent && cd use && printf '{"name":"use","version":"1.0.0","dependencies":{"npm-check":"file:../npm-check-1.0.0.tgz"}}' > package.json && \
+    npm install --package-lock-only --ignore-scripts --offline --no-audit --no-fund --silent && npm ci --ignore-scripts --offline --no-audit --no-fund --silent && \
+    test -f node_modules/npm-check/package.json && cd / && rm -rf /tmp/npm-check /root/.npm
 
 # Pinned by digest (SEC-SC-11); Dependabot moves the digest and the tag together.
 FROM python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f AS build-base
