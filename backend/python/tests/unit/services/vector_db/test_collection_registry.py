@@ -1057,3 +1057,43 @@ class TestADamagedEntryNamingItsModel:
                 RecordContext(org_id="org-1", embedding_model="BAAI/bge-large-en-v1.5"), embedding_size=1024
             )
         assert (await config.get_config(MANIFEST_ENTRY_PREFIX + "records")) == damaged
+
+
+class TestADamagedEntryIsRebuiltWithItsModel:
+    """The registry rebuilds a damaged records entry that names its model, with that model and the collection's width,
+    so it stops blocking strict readers (deletes, rebuilds, model changes) without anyone editing the store."""
+
+    MODEL = "BAAI/bge-m3"
+    DAMAGED = {"name": "records", "embedding_model": "BAAI/bge-m3"}
+
+    async def _world(self, *, exists: bool = True):  # noqa: ANN202
+        config = _make_config_service()
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", dict(self.DAMAGED))
+        vdb = _make_vdb(exists=exists, dimension=1024)
+        return _make_registry(vector_db_service=vdb, config_service=config), config
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("strict", [False, True], ids=["periodic-listing", "strict-reader"])
+    async def test_a_listing_rebuilds_it(self, strict) -> None:
+        registry, _config = await self._world()
+
+        managed = await registry.list_managed_collections(fresh=True, strict=strict)
+
+        assert [(m.name, m.embedding_model, m.embedding_dimension) for m in managed] == [("records", self.MODEL, 1024)]
+        assert await registry._manifest_store.list(fresh=True, strict=True) == managed
+
+    @pytest.mark.asyncio
+    async def test_without_its_collection_a_strict_reader_still_refuses(self) -> None:
+        registry, config = await self._world(exists=False)
+
+        with pytest.raises(ValueError):
+            await registry.list_managed_collections(fresh=True, strict=True)
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "records") == self.DAMAGED
+
+    @pytest.mark.asyncio
+    async def test_a_batch_of_another_model_is_refused_and_one_of_its_model_is_not(self) -> None:
+        registry, _config = await self._world()  # no deployment mode: a missing model alone would refuse nothing
+
+        with pytest.raises(EmbedderMismatchError):
+            await registry.check_writer_model("records", "text-embedding-3-small")
+        await registry.check_writer_model("records", self.MODEL)

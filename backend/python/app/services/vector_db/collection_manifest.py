@@ -31,6 +31,8 @@ a tombstone there.
 
 import asyncio
 import contextlib
+import json
+import logging
 import time
 from dataclasses import asdict, dataclass, fields
 
@@ -40,6 +42,7 @@ from app.config.configuration_service import (
     delete_config_or_raise,
 )
 from app.core.org_context import spawn_in_request
+from app.utils.logging_fields import log_event
 
 # The whole-map value of earlier releases: read, never written.
 MANIFEST_CONFIG_KEY = "/services/vectordb/collection_manifest"
@@ -93,7 +96,10 @@ _ENTRY_FIELDS = frozenset(f.name for f in fields(ManagedCollection))
 
 def _entry_from(payload: object) -> ManagedCollection:
     """An entry from its stored value. A field this release does not know (a newer release wrote it, and this one runs
-    after a rollback) is ignored, so the entry, and the model it names, is still read; raises when it cannot be."""
+    after a rollback) is ignored, so the entry, and the model it names, is still read; raises when it cannot be.
+
+    So a field added to ``ManagedCollection`` must be optional, and its absence must mean what an entry meant before
+    it: a release without the field reads the entry as it always did."""
     if not isinstance(payload, dict):
         raise TypeError(f"a {type(payload).__name__}, not a mapping")
     return ManagedCollection(**{key: value for key, value in payload.items() if key in _ENTRY_FIELDS})
@@ -121,6 +127,8 @@ class CollectionManifestStore:
         self._malformed: dict[str, object] = {}
         # Unreadable entries that name a model (see _read): collection -> the model it names.
         self._kept: dict[str, str] = {}
+        # The kept values already warned about: the manifest is read every few seconds, and one line per value is enough.
+        self._warned: set[str] = set()
 
     @property
     def config_service(self):  # noqa: ANN201
@@ -159,6 +167,7 @@ class CollectionManifestStore:
         *,
         only_if_absent: bool = False,
         only_if_still: ManagedCollection | None = None,
+        restore_unreadable: bool = False,
     ) -> bool:
         """Add or update one entry, never touching another collection's. Answers whether it wrote.
 
@@ -171,6 +180,10 @@ class CollectionManifestStore:
         embedding model it names. A stored value this release cannot read (a newer release's shape, say) counts as an
         entry: it may name the model, and ``ensure_collection``, which knows the model, is the one to replace it.
 
+        ``restore_unreadable`` writes only over an entry that cannot be read but names a model (``unreadable_models``),
+        and only while the key still holds the value read, so whoever rebuilt the entry with that model replaces exactly
+        what was read and nothing a writer recorded since.
+
         ``only_if_still`` writes only while the stored entry is exactly that one, checked in the write itself (a
         compare-and-set on the collection's key, or its create-if-absent), so another process's write since the
         caller looked is never replaced: restoring a lost model must not overwrite a model a writer just recorded.
@@ -182,6 +195,8 @@ class CollectionManifestStore:
                 # Taken before any await: a concurrent fresh read on this store replaces the shared copy.
                 seen = self._seen()
                 existing = entries.get(entry.name)
+                if restore_unreadable and entry.name not in seen.kept:
+                    return False
                 if (
                     existing == entry
                     or (
@@ -209,7 +224,7 @@ class CollectionManifestStore:
                 # Adoption and a restore write only while the key still holds the value as read (not as this release
                 # would write it: a key stored without a field parses as the entry and would never equal its asdict()),
                 # so a writer that recorded the collection since is never replaced.
-                conditional = only_if_absent or only_if_still is not None
+                conditional = only_if_absent or only_if_still is not None or restore_unreadable
                 if not await self._put(key, asdict(entry), only_if=seen.own_raw[entry.name] if conditional else None):
                     if only_if_still is not None:
                         self._cache = None  # another process wrote the key since the read: the next read is fresh
@@ -227,7 +242,7 @@ class CollectionManifestStore:
             # A read that failed raises rather than report a forget that did not happen.
             entries = await self._read(fresh=True, raise_if_unreadable=True)
             seen = self._seen()
-            if name not in entries:
+            if name not in entries and name not in seen.kept:  # a kept entry is the collection's, and goes with it
                 return
             await self._repair(seen)
             key = MANIFEST_ENTRY_PREFIX + name
@@ -404,9 +419,10 @@ class CollectionManifestStore:
                 if _names_a_model(payload):
                     # It may be the only statement of which model built the collection: never removed by a write
                     # that does not know the model, and a strict reader (a model change, a delete) keeps refusing.
-                    self._logger.warning(
-                        "Leaving unreadable collection manifest entry for %s: it names an embedding model", name
-                    )
+                    warned = f"{name}\0{json.dumps(payload, sort_keys=True, default=str)}"
+                    if warned not in self._warned:
+                        self._warned.add(warned)
+                        log_event(self._logger, "vector.manifest.entry_kept", level=logging.WARNING, collection=name)
                     kept[name] = payload["embedding_model"]
                     continue
                 self._logger.warning(

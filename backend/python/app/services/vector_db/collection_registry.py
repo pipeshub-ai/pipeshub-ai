@@ -399,7 +399,19 @@ class CollectionRegistry:
         # the manifest lives in the KV store, whose reads answer a failure as
         # "empty", so an unreadable store would otherwise reach callers as a
         # deployment with nothing in it.
-        managed = await self._manifest_store.list(fresh=fresh, strict=strict)
+        try:
+            managed = await self._manifest_store.list(fresh=fresh, strict=strict)
+        except ValueError:
+            # A strict read refuses an entry it cannot use. One that names its collection's model is rebuilt first,
+            # with that model, and only then is the refusal final: this is how such an entry stops blocking deletes,
+            # rebuilds and model changes.
+            await self._manifest_store.list(fresh=True)  # what the store holds, read leniently
+            if not await self._restore_unreadable_entries(strict=True):
+                raise
+            managed = await self._manifest_store.list(fresh=True, strict=True)
+        else:
+            if self._manifest_store.unreadable_models() and await self._restore_unreadable_entries(strict=strict):
+                managed = await self._manifest_store.list(fresh=True, strict=strict)
         if managed:
             return managed
         try:
@@ -411,6 +423,45 @@ class CollectionRegistry:
             # reachability; callers degrade to "nothing managed".
             self._logger.warning("Could not probe for untracked collections: %s", error_text(e))
         return await self._manifest_store.list(fresh=True, strict=strict)
+
+    async def _restore_unreadable_entries(self, *, strict: bool) -> bool:
+        """Rebuild the records collection's entry that this release cannot read but that names the collection's model,
+        with that model and the collection's width as the vector store reports it. Answers whether it wrote.
+
+        Until then strict readers refuse (they act on what is missing) and the entry is the only statement of which
+        model built the collection, so it is neither dropped nor left to block deletes and rebuilds for good. Records
+        only, as adoption: the other collections' owners record their own entries. An entry whose collection is gone is
+        left as it is: ``forget`` removes it with the collection, and a collection being created records its own entry.
+        """
+        kept = self._manifest_store.unreadable_models()
+        if not kept or self._strategy.required_axes:
+            return False
+        name = self.resolve_write_collection(RecordContext(org_id="", collection_type=CollectionType.RECORDS))
+        model = kept.get(name)
+        if model is None:
+            return False
+        try:
+            dimension = await self._existing_dimension(name)
+            if dimension is None:
+                return False
+            restored = await self._manifest_store.record(
+                ManagedCollection(
+                    name=name,
+                    collection_type=CollectionType.RECORDS.value,
+                    embedding_dimension=dimension,
+                    strategy_name=self.strategy_name,
+                    embedding_model=model,
+                ),
+                restore_unreadable=True,
+            )
+        except Exception as e:
+            if strict:
+                raise
+            self._logger.warning("Could not rebuild an unreadable manifest entry: %s", error_text(e))
+            return False
+        if restored:
+            log_event(self._logger, "vector.manifest.entry_rebuilt", collection=name, embedding_model=model)
+        return restored
 
     async def _adopt_untracked_collections(self) -> None:
         """Bring pre-manifest collections under management, once.
@@ -720,7 +771,9 @@ class CollectionRegistry:
         if fence is not None and fence.model is not None and not same_embedder(fence.model, model):
             raise EmbedderMismatchError(name)
         existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
-        if existing is not None and existing.embedding_model and not same_embedder(existing.embedding_model, model):
+        # An entry the read could not use still names the model that built the collection (no await since the read).
+        stored = existing.embedding_model if existing else self._manifest_store.unreadable_models().get(name)
+        if stored and not same_embedder(stored, model):
             raise EmbedderMismatchError(name)
 
     async def _holds_points(self, name: str) -> bool:

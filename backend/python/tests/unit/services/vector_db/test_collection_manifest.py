@@ -816,3 +816,99 @@ class TestAnEntryThatNamesItsModelIsNeverLost:
 
         assert await _store(kv).record(right) is True
         assert await _store(kv).list(fresh=True, strict=True) == [right]
+
+
+class TestAKeptEntryIsClearedAndRebuiltOnlyOnPurpose:
+    """A kept entry (unreadable, names a model) goes with its collection, is replaced only by a rebuild of exactly the
+    value read, and is warned about once, not on every read."""
+
+    MODEL = "BAAI/bge-m3"
+    DAMAGED = {"name": "a", "embedding_model": "BAAI/bge-m3"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("legacy", [False, True], ids=["own-key", "whole-map-value-only"])
+    async def test_forget_removes_it(self, legacy) -> None:
+        kv = FakeKV()
+        if legacy:
+            kv.data[MANIFEST_CONFIG_KEY] = {"a": dict(self.DAMAGED)}
+        else:
+            kv.data[MANIFEST_ENTRY_PREFIX + "a"] = dict(self.DAMAGED)
+
+        await _store(kv).forget("a")
+
+        assert kv.names() == set()
+        assert await _store(kv).list(fresh=True, strict=True) == []
+
+    @pytest.mark.asyncio
+    async def test_a_rebuild_writes_only_over_a_kept_entry(self) -> None:
+        kv = FakeKV()
+        rebuilt = ManagedCollection("a", "records", 1024, "single", self.MODEL)
+        assert await _store(kv).record(rebuilt, restore_unreadable=True) is False  # nothing kept: nothing written
+        assert kv.data == {}
+        kv.data[MANIFEST_ENTRY_PREFIX + "a"] = dict(self.DAMAGED)
+        assert await _store(kv).record(rebuilt, restore_unreadable=True) is True
+        assert await _store(kv).list(fresh=True, strict=True) == [rebuilt]
+
+    @pytest.mark.asyncio
+    async def test_a_rebuild_never_replaces_a_writer_meanwhile(self) -> None:
+        kv = FakeKV()
+        key = MANIFEST_ENTRY_PREFIX + "a"
+        kv.data[key] = dict(self.DAMAGED)
+        writer = asdict(ManagedCollection("a", "records", 768, "single", self.MODEL))
+        rebuilder = kv.as_config_service()
+        put = rebuilder.update_config
+
+        async def writer_first(k, *args, **kwargs):  # noqa: ANN202
+            if k == key and kv.data[k] == self.DAMAGED:
+                kv.data[k] = writer  # the collection's own writer records it after the rebuild read the damaged value
+            return await put(k, *args, **kwargs)
+
+        rebuilder.update_config = writer_first
+        restored = await CollectionManifestStore(rebuilder, MagicMock()).record(
+            ManagedCollection("a", "records", 1024, "single", self.MODEL), restore_unreadable=True
+        )
+
+        assert restored is False
+        assert kv.data[key] == writer
+
+    @pytest.mark.asyncio
+    async def test_it_is_warned_about_once(self) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_ENTRY_PREFIX + "a"] = dict(self.DAMAGED)
+        logger = MagicMock()
+        logger.isEnabledFor.return_value = True
+        store = CollectionManifestStore(kv.as_config_service(), logger)
+        for _ in range(3):
+            await store.list(fresh=True)
+        kept_lines = [c for c in logger.log.call_args_list if c.args[1:2] == ("vector.manifest.entry_kept",)]
+        assert len(kept_lines) == 1
+
+
+class TestTheConditionalRepairsLeaveWhatChanged:
+    @pytest.mark.asyncio
+    async def test_adoption_leaves_an_unreadable_value_that_names_no_model(self) -> None:
+        kv = FakeKV()
+        key = MANIFEST_ENTRY_PREFIX + "a"
+        kv.data[key] = {"unexpected_field": True}
+
+        assert await _store(kv).record(_entry("a"), only_if_absent=True) is False
+        assert kv.data[key] == {"unexpected_field": True}  # repaired by the next write that is not an adoption
+
+    @pytest.mark.asyncio
+    async def test_an_unusable_whole_map_value_replaced_since_the_read_is_kept(self) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_CONFIG_KEY] = ["not", "a", "mapping"]
+        replacement = {"b": asdict(_entry("b"))}
+        writer = kv.as_config_service()
+        read_for_update = writer.read_config_for_update
+
+        async def replaced_after_the_read(k, *args, **kwargs):  # noqa: ANN202
+            snapshot = await read_for_update(k, *args, **kwargs)
+            if k == MANIFEST_CONFIG_KEY and isinstance(kv.data.get(k), list):
+                kv.data[k] = replacement  # another process wrote a usable value after the repair read
+            return snapshot
+
+        writer.read_config_for_update = replaced_after_the_read
+        await CollectionManifestStore(writer, MagicMock()).record(_entry("c"))
+
+        assert kv.data[MANIFEST_CONFIG_KEY] == replacement
