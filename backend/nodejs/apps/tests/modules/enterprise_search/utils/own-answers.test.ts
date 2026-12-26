@@ -428,8 +428,7 @@ describe("the harness's checks of a person's own answers", () => {
 
               expect(shown, 'the page').to.include('It is open.')
               expect(off, 'off').to.deep.equal(['It is open.'])
-              expect(on, 'on: no more than the page').to.deep.equal(on.filter((words) => shown.includes(words)))
-              expect(on, 'on').to.include('It is open.')
+              expect(on, 'on').to.deep.equal(['It is open.'])
             })
     })
 
