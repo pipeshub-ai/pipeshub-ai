@@ -42,11 +42,6 @@ class SearchBusy(PgVectorError):
     An empty list would read as "nothing matched"; the search retry answers this as a timeout instead."""
 
 
-class SparseLegUnavailable(PgVectorError):
-    """A request ranked by its sparse vector alone reached a collection that keeps no sparse vectors. An empty list would read as
-    "no passage holds these words"; this collection cannot say."""
-
-
 class LexicalSearchTimeout(PgVectorError):
     """The lexical leg did not answer within its budget (waiting for a connection and running the statement together). The caller
     may continue without it; nothing was returned."""

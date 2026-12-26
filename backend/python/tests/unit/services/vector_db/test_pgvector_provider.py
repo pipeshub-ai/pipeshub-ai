@@ -581,7 +581,7 @@ async def test_a_words_only_request_to_a_collection_without_sparse_vectors_is_re
     """A collection created with sparse vectors off cannot rank by words: an empty answer would read as "no passage holds them"."""
     from app.services.vector_db.models import HybridSearchRequest, SparseVector
     from app.services.vector_db.pgvector.catalog import CollectionRow
-    from app.services.vector_db.pgvector.errors import SparseLegUnavailable
+    from app.services.vector_db.errors import SparseLegUnavailable
 
     svc, calls = searcher
     svc._catalog.require_collection = AsyncMock(return_value=CollectionRow(7, "records", False, False, "v", "ready"))

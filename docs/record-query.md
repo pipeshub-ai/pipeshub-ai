@@ -1125,8 +1125,13 @@ after the engine, on the first page only).
   (same filter and access check, the sparse vector computed in the query
   process) and the step is `words_only`: the answer says the order matches
   words, not meaning (`WORDS_ONLY_RANKING` in `record_query/policy.py`), and
-  it is never reported as a ranking by meaning. A store that keeps no sparse
-  vectors (OpenSearch, Redis), or a question with no word the sparse index
+  it is never reported as a ranking by meaning. The wait also ends 1 second
+  before the deadline (`TEXT_SEARCH_RESERVE_SECONDS`), however long the count
+  and the scope read took, and a second search of the same question does not
+  wait again. Ending the wait frees this search, not the embedding server: an
+  encode the server already started runs to its end there. A store that keeps no sparse
+  vectors (OpenSearch, Redis, a pgvector collection made without them), or a
+  question with no word the sparse index
   keeps, leaves the ranking out (`did_not_run`, reason `timeout`).
 - **Text alone** (no `where`, no sources) ranks the records the user can open and is
   not a count; grouping, aggregates other than count, `describe` and

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
 
 import pytest
@@ -39,6 +40,7 @@ class Fake:
     lookup_degraded: bool = False
     slow: float = 0.0
     calls: list[tuple] = field(default_factory=list)
+    dense_bys: list[float | None] = field(default_factory=list)
 
     def exact_cap(self) -> int:
         return self.cap
@@ -47,8 +49,9 @@ class Fake:
         self.calls.append(("count", tuple(vrids)))
         return self.points if self.points is not None else sum(len(self.chunks.get(v, [])) for v in vrids)
 
-    async def hybrid(self, query: str, vrids: list[str] | None, *, exact: bool, limit: int) -> Hits:
+    async def hybrid(self, query: str, vrids: list[str] | None, *, exact: bool, limit: int, dense_by: float | None = None) -> Hits:
         self.calls.append(("hybrid", query, None if vrids is None else tuple(vrids), exact, limit))
+        self.dense_bys.append(dense_by)
         await asyncio.sleep(self.slow)
         state = (self.exact_state or self.hybrid_state) if exact else self.hybrid_state
         if state != "ok":
@@ -161,7 +164,7 @@ class _Hanging(Fake):
     started: asyncio.Event = field(default_factory=asyncio.Event)
     cancelled: list[str] = field(default_factory=list)
 
-    async def hybrid(self, query: str, vrids: list[str] | None, *, exact: bool, limit: int) -> Hits:
+    async def hybrid(self, query: str, vrids: list[str] | None, *, exact: bool, limit: int, dense_by: float | None = None) -> Hits:
         self.started.set()
         try:
             await asyncio.Event().wait()
@@ -349,7 +352,7 @@ async def test_text_step_logs_counts_and_enums_never_the_text(caplog: pytest.Log
 
 async def test_a_search_that_raises_leaves_the_ranking_undone_and_the_call_answers() -> None:
     class Raising(Fake):
-        async def hybrid(self, query: str, vrids: list[str] | None, *, exact: bool, limit: int) -> Hits:
+        async def hybrid(self, query: str, vrids: list[str] | None, *, exact: bool, limit: int, dense_by: float | None = None) -> Hits:
             raise RuntimeError("store down")
 
     out = await _run(Raising(chunks={"a": ["x"]}), _matches("a"))
@@ -423,3 +426,31 @@ async def test_matches_already_filtered_never_ask_for_holders() -> None:
 
     out = await run_text_step(TextPart.model_validate({"phrases": ["gateway"]}), _matches("a"), fake, keep_holders=keep)
     assert out.contains[0].count == 1
+
+
+# ---- the embed's wait and the step's deadline ----
+
+async def test_time_spent_counting_the_matches_comes_off_the_embeds_wait_not_the_searches() -> None:
+    """The count and the scope read come before the embed. Its wait ends early enough to search, or a ranking by words runs out
+    of the deadline and the answer says the text step did not run."""
+    began = time.monotonic()
+    fake = Fake(chunks={"a": ["x"]}, order=["a"])
+    await _run(fake, _matches("a"))
+    (dense_by,) = fake.dense_bys
+    ended = time.monotonic()
+    assert dense_by is not None
+    left = ts.TEXT_DEADLINE_SECONDS - ts.TEXT_SEARCH_RESERVE_SECONDS
+    assert began + left <= dense_by <= ended + left
+    assert ts.TEXT_EMBED_WAIT_SECONDS + ts.TEXT_SEARCH_RESERVE_SECONDS < ts.TEXT_DEADLINE_SECONDS
+
+
+async def test_the_search_after_an_exact_refusal_does_not_wait_for_the_embed_a_second_time() -> None:
+    """Two waits of 2 s are the whole deadline: the second search of the same question keeps the first one's end."""
+    fake = Fake(chunks={"a": ["x"]}, order=["a"], exact_state="refused", words_only=True)
+    began = time.monotonic()
+    out = await _run(fake, _matches("a"))
+    ended = time.monotonic()
+    first, second = fake.dense_bys
+    assert out.step is ts.TextStep.WORDS_ONLY
+    assert first is not None and second is not None and second < first
+    assert second <= ended + ts.TEXT_EMBED_WAIT_SECONDS and second >= began + ts.TEXT_EMBED_WAIT_SECONDS

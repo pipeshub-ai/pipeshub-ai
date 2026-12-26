@@ -106,12 +106,19 @@ async def test_every_text_outcome_has_its_fixed_line(world: dict[str, Any], outc
     assert line in text and text.splitlines()[0].startswith("Total: 3 ")
 
 
-async def test_a_words_only_ranking_is_labelled_so_and_never_as_one_by_meaning(world: dict[str, Any]) -> None:
-    world["outcome"] = TextOutcome(TextStep.WORDS_ONLY, ranked=["r1"], ranked_within=RankedWithin.FILTER)
+@pytest.mark.parametrize(("within", "header"), [
+    (RankedWithin.FILTER, "WORDS_IN_FILTER"), (RankedWithin.TOP_PASSAGES, "WORDS_IN_TOP_PASSAGES"),
+    (RankedWithin.SCOPE, "WORDS_IN_SCOPE"),
+])
+async def test_a_words_only_ranking_is_labelled_so_and_never_as_one_by_meaning(
+    world: dict[str, Any], within: RankedWithin, header: str,
+) -> None:
+    world["outcome"] = TextOutcome(TextStep.WORDS_ONLY, ranked=["r1"], ranked_within=within)
     _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"about": "refunds"})
     lines = text.splitlines()
     label = lines.index(WORDS_ONLY_RANKING)
-    assert lines[label + 1] == op.RANKED_IN_FILTER.format(about="refunds") and "Checkout slow" in lines[label + 2]
+    assert lines[label + 1] == getattr(op, header).format(about="refunds") and "Checkout slow" in lines[label + 2]
+    assert "relevan" not in lines[label + 1]
     assert lines[0].startswith("Total: 3 ") and op.TEXT_DID_NOT_RUN.split("(")[0] not in text
     world["outcome"] = TextOutcome(ranked=["r1"], ranked_within=RankedWithin.FILTER)
     _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"about": "refunds"})

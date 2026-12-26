@@ -25,6 +25,7 @@ from app.services.permissions.scope_fields import (
     SCOPE_FIELDS_VERSION,
     current_scope_generation,
 )
+from app.services.vector_db.errors import SparseLegUnavailable
 from app.services.vector_db.filters import (
     build_filter_expression,
     build_generic_conditions,
@@ -69,7 +70,6 @@ from app.services.vector_db.pgvector.errors import (
     PgVectorUnsupportedError,
     SearchBusy,
     SpaceMismatch,
-    SparseLegUnavailable,
     classify_pg_search_error,
 )
 from app.services.vector_db.pgvector.placement import OwnLeafPolicy, PlacementPolicy

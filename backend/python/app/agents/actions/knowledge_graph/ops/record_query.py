@@ -215,6 +215,16 @@ RANKED_IN_SCOPE = (
     'No filter: ranked by relevance to "{about}" among the records you can open; this is not a count. To count, name a '
     "condition (source, type, project, date)."
 )
+# The same three for a ranking by the question's words alone (``WORDS_ONLY``): never called relevance.
+WORDS_IN_FILTER = 'Ranked by the words of "{about}" among every match (an order, not a count):'
+WORDS_IN_TOP_PASSAGES = (
+    'Ranked among the passages that best match the words of "{about}" that you can read, matches only (an order over part of '
+    "the matches, not a count; a narrower filter ranks every match):"
+)
+WORDS_IN_SCOPE = (
+    'No filter: ranked by the words of "{about}" among the records you can open; this is not a count. To count, name a '
+    "condition (source, type, project, date)."
+)
 NARROW_TO_RANK = (
     'Too many matching passages to rank them all by "{about}"; narrow the filter (project, type, date) to rank them. '
     "The total above stands."
@@ -548,14 +558,18 @@ class _TextSearcher:
     async def count_points(self, virtual_record_ids: list[str]) -> int:
         return await self.retrieval.count_record_points(self.org_id, self.user_id, virtual_record_ids)
 
-    async def hybrid(self, query: str, virtual_record_ids: list[str] | None, *, exact: bool, limit: int) -> Hits:
+    async def hybrid(
+        self, query: str, virtual_record_ids: list[str] | None, *, exact: bool, limit: int,
+        dense_by: float | None = None,
+    ) -> Hits:
         turn: dict[str, Any] = {} if virtual_record_ids is not None else {
             "time_range": self.time_range, "people_self_user_id": self.self_user_id,
         }
         groups = {**self.groups, **(self.people if virtual_record_ids is None else {})}
         found = await self.retrieval.search_with_filters(
             queries=[query], org_id=self.org_id, user_id=self.user_id, limit=limit, filter_groups=groups,
-            virtual_record_ids_from_tool=virtual_record_ids, exact=exact, dense_wait_seconds=TEXT_EMBED_WAIT_SECONDS, **turn,
+            virtual_record_ids_from_tool=virtual_record_ids, exact=exact, dense_wait_seconds=TEXT_EMBED_WAIT_SECONDS,
+            dense_by=dense_by, **turn,
         )
         if not isinstance(found, dict):
             return Hits([], "failed")
@@ -1222,9 +1236,13 @@ def _text_lines(
     elif result.text_step == TextStep.NARROW_TO_RANK.value:
         lines.append(NARROW_TO_RANK.format(about=about))
     elif about:
-        header = {RankedWithin.FILTER.value: RANKED_IN_FILTER, RankedWithin.TOP_PASSAGES.value: RANKED_IN_TOP_PASSAGES,
-                  RankedWithin.SCOPE.value: RANKED_IN_SCOPE}.get(result.ranked_within or "", RANKED_IN_FILTER)
-        if result.text_step == TextStep.WORDS_ONLY.value:
+        words_only = result.text_step == TextStep.WORDS_ONLY.value
+        in_filter, in_top_passages, in_scope = (
+            (WORDS_IN_FILTER, WORDS_IN_TOP_PASSAGES, WORDS_IN_SCOPE) if words_only
+            else (RANKED_IN_FILTER, RANKED_IN_TOP_PASSAGES, RANKED_IN_SCOPE))
+        header = {RankedWithin.TOP_PASSAGES.value: in_top_passages,
+                  RankedWithin.SCOPE.value: in_scope}.get(result.ranked_within or "", in_filter)
+        if words_only:
             lines.append(WORDS_ONLY_RANKING)
         lines.append(header.format(about=about) + ("" if result.ranked else " none."))
         lines += [_listed(row, cite_refs, shortener) for row in result.ranked]

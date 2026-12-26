@@ -96,8 +96,13 @@ def test_no_query_method_hands_its_text_to_a_document_method() -> None:
 
 # ---- the client marks queries, end to end over HTTP ----
 
-def _server_client(seen: list[httpx.Request]):  # noqa: ANN202
+def _server_client(seen: list[httpx.Request], monkeypatch: pytest.MonkeyPatch):  # noqa: ANN202
     from app.utils.embedding_server_client import EmbeddingServerEmbeddings
+
+    # A proxy in the environment gets its own transport, which the mock below does not replace.
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
 
     def answer(request: httpx.Request) -> httpx.Response:
         seen.append(request)
@@ -115,22 +120,22 @@ def _priority(request: httpx.Request) -> str | None:
     return request.headers.get(EMBEDDING_PRIORITY_HEADER)
 
 
-async def test_the_local_server_client_marks_a_query_and_not_a_document_batch() -> None:
+async def test_the_local_server_client_marks_a_query_and_not_a_document_batch(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[httpx.Request] = []
-    client = _server_client(seen)
+    client = _server_client(seen, monkeypatch)
     await client.aembed_query("checkout latency")
     await client.aembed_documents(["a passage"])
     await asyncio.to_thread(client.embed_query, "checkout latency")
     assert [_priority(r) for r in seen] == [EMBEDDING_PRIORITY_QUERY, None, EMBEDDING_PRIORITY_QUERY]
 
 
-async def test_a_memory_search_question_reaches_the_server_marked_as_a_query() -> None:
+async def test_a_memory_search_question_reaches_the_server_marked_as_a_query(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.modules.memory_index.host import ConfiguredMemoryEmbedder
     from app.modules.memory_index.search import MemorySearch
     from tests.support.memory_index_contract import PERSON
 
     seen: list[httpx.Request] = []
-    embedder = ConfiguredMemoryEmbedder(_server_client(seen), "m", 2)
+    embedder = ConfiguredMemoryEmbedder(_server_client(seen, monkeypatch), "m", 2)
     search = MemorySearch(index=object(), embedder=embedder, logger=logging.getLogger("t"))  # type: ignore[arg-type]
     assert await search._dense_query("what did I say about refunds", "org-1", PERSON) == [0.5, 0.5]
     assert [_priority(r) for r in seen] == [EMBEDDING_PRIORITY_QUERY]

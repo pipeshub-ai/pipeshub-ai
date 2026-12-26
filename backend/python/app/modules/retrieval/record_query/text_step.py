@@ -54,6 +54,9 @@ TEXT_DEADLINE_SECONDS = 4.0
 # How long the question's dense embed may take inside the deadline. Past it the search runs its sparse leg alone (``WORDS_ONLY``),
 # leaving the rest of the deadline for the access check and the search; a store with no sparse leg leaves the ranking undone.
 TEXT_EMBED_WAIT_SECONDS = 2.0
+# Kept of the deadline for the search itself: counting the matches and reading the scope come before the embed, so its wait also ends
+# this long before the deadline, and a ranking by words is not lost to time spent waiting for one by meaning.
+TEXT_SEARCH_RESERVE_SECONDS = 1.0
 # Lookups one phrase may take inside the matches. A phrase whose rarest word is in a few percent of the matches' chunks completes
 # in a handful; one made of common words does not complete at any bound worth paying for, and is reported as "at least".
 MAX_PHRASE_LOOKUPS = 32
@@ -98,13 +101,15 @@ class ScopeLookupRefused(Exception):
 class TextSearcher(Protocol):
     """The searches the step makes, all within the user's scope and permissions. ``lexical`` with no virtual records
     raises ``ScopeLookupRefused`` when the turn's people or dates cannot hold it. ``hybrid`` gives the question's dense embed
-    ``TEXT_EMBED_WAIT_SECONDS``."""
+    ``TEXT_EMBED_WAIT_SECONDS``, and never past ``dense_by`` (``time.monotonic``)."""
 
     def exact_cap(self) -> int: ...
 
     async def count_points(self, virtual_record_ids: list[str]) -> int: ...
 
-    async def hybrid(self, query: str, virtual_record_ids: list[str] | None, *, exact: bool, limit: int) -> Hits: ...
+    async def hybrid(
+        self, query: str, virtual_record_ids: list[str] | None, *, exact: bool, limit: int, dense_by: float | None = None,
+    ) -> Hits: ...
 
     async def lexical(self, word: str, virtual_record_ids: list[str] | None) -> LexicalSearchResult: ...
 
@@ -249,21 +254,24 @@ def _ranking(hits: Hits, ranked: list[str], within: RankedWithin) -> TextOutcome
 
 async def _rank(
     about: str, vrids: list[str] | None, first_copy: dict[str, str] | None, searcher: TextSearcher, *, inside: bool, limit: int,
+    dense_by: float,
 ) -> TextOutcome:
     if vrids is None:
-        hits = await searcher.hybrid(about, None, exact=False, limit=limit)
+        hits = await searcher.hybrid(about, None, exact=False, limit=limit, dense_by=dense_by)
         if hits.state != "ok":
             return TextOutcome(TextStep.DID_NOT_RUN, reason=hits.state)
         return _ranking(hits, _ranked(hits, None, limit), RankedWithin.SCOPE)
     if inside:
         if not vrids:
             return TextOutcome(ranked_within=RankedWithin.FILTER)
-        hits = await searcher.hybrid(about, vrids, exact=True, limit=limit)
+        waited_until = time.monotonic() + TEXT_EMBED_WAIT_SECONDS
+        hits = await searcher.hybrid(about, vrids, exact=True, limit=limit, dense_by=dense_by)
         if hits.state == "ok":
             return _ranking(hits, _ranked(hits, first_copy, limit), RankedWithin.FILTER)
         if hits.state != "refused":
             return TextOutcome(TextStep.DID_NOT_RUN, reason=hits.state)
-    hits = await searcher.hybrid(about, None, exact=False, limit=TOP_PASSAGES_DEPTH)
+        dense_by = min(dense_by, waited_until)     # the same question: its embed is not waited for twice
+    hits = await searcher.hybrid(about, None, exact=False, limit=TOP_PASSAGES_DEPTH, dense_by=dense_by)
     if hits.state != "ok":
         return TextOutcome(TextStep.DID_NOT_RUN, reason=hits.state)
     ranked = _ranked(hits, first_copy, limit)
@@ -337,7 +345,8 @@ async def run_text_step(
     phrases = [_Phrase(p) for p in text.phrases]
     jobs: dict[asyncio.Task, str] = {}
     if text.about:
-        rank = _busy() if busy else _rank(text.about, vrids, first_copy, searcher, inside=inside, limit=limit)
+        rank = _busy() if busy else _rank(text.about, vrids, first_copy, searcher, inside=inside, limit=limit,
+                                          dense_by=started + deadline_seconds - TEXT_SEARCH_RESERVE_SECONDS)
         jobs[spawn_in_request(rank, name="record-query-text-rank")] = "rank"
     part_size = searcher.exact_cap() if vrids else 0
     for state in phrases:
@@ -387,7 +396,7 @@ async def run_text_step(
 
 
 __all__ = [
-    "MAX_PHRASE_LOOKUPS", "TEXT_DEADLINE_SECONDS", "TEXT_EMBED_WAIT_SECONDS", "TOP_PASSAGES_DEPTH", "Hits", "Match", "RankedWithin",
+    "MAX_PHRASE_LOOKUPS", "TEXT_DEADLINE_SECONDS", "TEXT_EMBED_WAIT_SECONDS", "TEXT_SEARCH_RESERVE_SECONDS", "TOP_PASSAGES_DEPTH", "Hits", "Match", "RankedWithin",
     "ScopeLookupRefused", "TextOutcome",
     "TextSearcher", "TextStep", "run_text_step",
 ]

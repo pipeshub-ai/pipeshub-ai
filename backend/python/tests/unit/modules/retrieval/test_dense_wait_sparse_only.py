@@ -6,6 +6,7 @@ the wall clock."""
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,13 +14,15 @@ from qdrant_client import models
 
 from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval import retrieval_service as rs
-from app.modules.retrieval.narrowing_chunks import merge_chunk_responses
+from app.modules.retrieval.lexical_search import LexicalSearchUnavailableError
+from app.modules.retrieval.narrowing_chunks import join_flags, merge_chunk_responses
 from app.modules.retrieval.record_query.text_step import (
     TEXT_DEADLINE_SECONDS,
     TEXT_EMBED_WAIT_SECONDS,
 )
 from app.modules.retrieval.retrieval_service import DenseEmbedLate, _QueryPlan
-from app.services.vector_db.models import SparseVector
+from app.services.vector_db.errors import SparseLegUnavailable
+from app.services.vector_db.models import HybridSearchRequest, SparseVector
 from app.services.vector_db.opensearch.opensearch import _OS_CAPABILITIES
 from app.services.vector_db.pgvector.pgvector import _CAPABILITIES as _PG_CAPABILITIES
 from app.services.vector_db.qdrant.qdrant import _QDRANT_CAPABILITIES
@@ -251,3 +254,64 @@ def test_a_merge_of_parts_keeps_the_words_only_flag_of_any_part() -> None:
         {"status": Status.SUCCESS.value, "searchResults": [], "records": [], "virtual_to_record_map": {}, "sparseOnly": True},
     ]
     assert merge_chunk_responses(parts, 10).get("sparseOnly") is True
+
+
+def test_the_search_that_makes_the_final_order_says_how_it_was_made() -> None:
+    """A chunk ranked by words picked candidates; the search that then ordered them by meaning is not a words-only ranking, and
+    one that ran on words alone still is."""
+    earlier = {"status": Status.SUCCESS.value, "searchResults": [], "sparseOnly": True, "searchIncomplete": "partial"}
+    by_meaning = join_flags({"status": Status.SUCCESS.value, "searchResults": []}, earlier)
+    assert "sparseOnly" not in by_meaning and by_meaning["searchIncomplete"] == "partial"
+    assert join_flags({"status": Status.SUCCESS.value, "sparseOnly": True}, {})["sparseOnly"] is True
+
+
+async def test_a_dense_failure_does_not_wait_for_the_sparse_vectors(clock: FakeClock) -> None:
+    async def refused() -> list[float]:
+        raise ValueError("bad input")
+
+    never = asyncio.Event()
+    ended: list[str] = []
+
+    class Slow:
+        async def embed_query(self, _text: str) -> SparseVector:
+            try:
+                await never.wait()
+            finally:
+                ended.append("ended")
+            return SPARSE
+
+    with pytest.raises(ValueError, match="bad input"):
+        await asyncio.wait_for(rs._embed_within(["q"], [refused()], Slow(), 2.0), timeout=5)
+    assert ended == ["ended"]
+
+
+async def test_the_wait_ends_at_the_callers_moment_and_a_cached_vector_needs_none(
+    retrieval_service, mock_vector_db_service, clock: FakeClock,
+) -> None:
+    service = _service(retrieval_service, mock_vector_db_service, clock, takes=30.0, capabilities=_QDRANT_CAPABILITIES)
+    past = _QueryPlan(dense_wait=TEXT_EMBED_WAIT_SECONDS, dense_by=time.monotonic() - 1)
+    await _search(service, clock, past, advance=0.0)                   # no two seconds: the caller's moment has passed
+    assert past.sparse_only
+    service._query_embeddings.put("org-1", getattr(service, "_cached_embedding_config_hash", None), "checkout latency", DENSE)
+    cached = _QueryPlan(dense_wait=TEXT_EMBED_WAIT_SECONDS, dense_by=time.monotonic() - 1)
+    with patch.object(rs, "instruct_query", side_effect=lambda _model, query: query):
+        await _search(service, clock, cached, advance=0.0)
+    assert not cached.sparse_only and _sent(mock_vector_db_service)[0].dense_query == DENSE
+
+
+async def test_when_no_collection_can_rank_by_words_the_ranking_is_late_not_a_server_error(
+    retrieval_service, mock_graph_provider,
+) -> None:
+    _readable(mock_graph_provider)
+    retrieval_service._execute_parallel_searches = AsyncMock(side_effect=SparseLegUnavailable("no sparse vectors"))
+    result = await retrieval_service.search_with_filters(queries=["q"], user_id="u1", org_id="o1", dense_wait_seconds=1.5)
+    assert result["status"] == Status.SEARCH_TIMED_OUT.value and result["denseLate"] is True
+
+
+async def test_a_keyword_lookup_no_collection_can_run_says_there_is_no_lexical_index(
+    retrieval_service, mock_vector_db_service,
+) -> None:
+    request = HybridSearchRequest(dense_query=None, sparse_query=SPARSE, filter=models.Filter(must=[]), limit=10)
+    mock_vector_db_service.query_nearest_points.side_effect = SparseLegUnavailable("no sparse vectors")
+    with pytest.raises(LexicalSearchUnavailableError):
+        await retrieval_service._lexical_fan_out(["one", "two"], [request], 10)
