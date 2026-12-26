@@ -39,6 +39,18 @@ describe('agent-harness: SharedArtifactService (SS0)', () => {
     expect(JSON.stringify(log.lines)).to.not.include('a-');
   });
 
+  it('the versions open are each credential’s own', async () => {
+    const artifacts = new InMemoryArtifactReadAccess()
+      .grantVersions('Bearer viewer', 'a', [1])
+      .grantVersions('Bearer other', 'a', [1, 2])
+      .grant('Bearer third', 'a');
+    const openTo = async (authorization: string) =>
+      (await artifacts.decide({ ...viewer, authorization, artifactIds: ['a'] })).get('a');
+    expect(await openTo('Bearer viewer')).to.deep.equal({ status: 'readable', openVersions: [1] });
+    expect(await openTo('Bearer other')).to.deep.equal({ status: 'readable', openVersions: [1, 2] });
+    expect(await openTo('Bearer third')).to.deep.equal({ status: 'readable' });
+  });
+
   it('no artifacts: nothing asked, nothing logged', async () => {
     const artifacts = new InMemoryArtifactReadAccess();
     const log = recording();

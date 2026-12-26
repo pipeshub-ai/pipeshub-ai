@@ -21,7 +21,8 @@ export class InMemoryArtifactReadAccess implements ArtifactReadAccess {
   dropAnswers = false;
   private readonly readable = new Map<string, Set<string>>();
   private readonly denied = new Set<string>();
-  private readonly open = new Map<string, readonly number[]>();
+  /** By credential, as `readable`. */
+  private readonly open = new Map<string, Map<string, readonly number[]>>();
 
   grant(authorization: string, ...artifactIds: string[]): this {
     const granted = this.readable.get(authorization) ?? new Set<string>();
@@ -36,7 +37,9 @@ export class InMemoryArtifactReadAccess implements ArtifactReadAccess {
     artifactId: string,
     versions: readonly number[],
   ): this {
-    this.open.set(artifactId, versions);
+    const opened =
+      this.open.get(authorization) ?? new Map<string, readonly number[]>();
+    this.open.set(authorization, opened.set(artifactId, versions));
     return this.grant(authorization, artifactId);
   }
 
@@ -60,7 +63,7 @@ export class InMemoryArtifactReadAccess implements ArtifactReadAccess {
     if (this.dropAnswers) return decided;
     const granted = this.readable.get(query.authorization) ?? new Set<string>();
     for (const id of query.artifactIds) {
-      const openVersions = this.open.get(id);
+      const openVersions = this.open.get(query.authorization)?.get(id);
       decided.set(
         id,
         granted.has(id)

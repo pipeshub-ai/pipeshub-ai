@@ -16,6 +16,7 @@ import {
   HarnessConflictError,
   HarnessDecisionRefusedError,
   HarnessNotFoundError,
+  HistoryUncheckedError,
 } from '../../../src/modules/agent-harness/domain/errors';
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import { transportError } from '../../../src/modules/agent-harness/transport/errors';
@@ -121,6 +122,35 @@ describe('DECIDE409: deciding as a person', () => {
     const { service } = world({ recheckHistory });
     await service.decideAll(batch({ decision: 'denied', actorId: 'the-owner', authorization: 'Bearer other' }));
     expect(recheckHistory.calledOnceWithExactly(RUN, undefined)).to.equal(true);
+  });
+
+  it('sent again while the check cannot answer: a decision already stored is answered to who may decide it, and only that', async () => {
+    const unchecked = () => sinon.stub().rejects(new HistoryUncheckedError());
+    const all = new Map(SEVEN.map((id) => [id, 'approved']));
+    const refusedWith = (w: ReturnType<typeof world>, over: Partial<DecideInteractions> = {}) =>
+      w.service.decideAll(batch(over)).catch((error: unknown) => error);
+
+    const again = world({ recheckHistory: unchecked(), decided: all });
+    expect(await again.service.decideAll(batch())).to.deep.equal({
+      receipt: null,
+      interactions: SEVEN.map((interactionId) => ({ interactionId, decision: 'approved', alreadyDecided: true })),
+    });
+    expect(again.resolveAll.called).to.equal(false);
+
+    // One of them still open: that decision would set the run going.
+    const partly = world({ recheckHistory: unchecked(), decided: new Map([...all].slice(1)) });
+    expect(await refusedWith(partly)).to.be.instanceOf(HistoryUncheckedError);
+    expect(partly.resolveAll.called).to.equal(false);
+
+    // No participant of the chat, or one who may not decide it, is told nothing of it.
+    const stranger = world({ recheckHistory: unchecked(), decided: all, access: null });
+    expect(await refusedWith(stranger, { actorId: 'someone-else' })).to.be.instanceOf(HarnessNotFoundError);
+    const reader = world({ recheckHistory: unchecked(), decided: all, access: { audience: 'participant' }, role: 'viewer' });
+    expect(await refusedWith(reader, { actorId: 'someone-else' })).to.be.instanceOf(HarnessDecisionRefusedError);
+    for (const refused of [stranger, reader]) expect(refused.interactionDecisions.called).to.equal(false);
+
+    const ended = world({ recheckHistory: sinon.stub().rejects(new HarnessConflictError('RUN_ENDED', 'Send your message again')), decided: all });
+    expect(await refusedWith(ended)).to.have.property('code', 'RUN_ENDED');
   });
 
   it('SD-2: the batch command id names the set, not its order, and is not any card’s own', () => {

@@ -61,7 +61,7 @@ class _Graph:
     def calls(self) -> list[str]:
         return [*self._graph_calls, *(rid for _, _, rid in self.access.asked_about)]
 
-    async def get_typed_records_batch(self, record_ids: list[str]) -> dict:
+    async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict:
         self._graph_calls.append(repr(record_ids))
         if self.fail:
             raise ConnectionError("graph down")

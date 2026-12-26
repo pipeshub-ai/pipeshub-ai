@@ -233,17 +233,19 @@ class AccessPolicy:
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
         return record
 
-    async def opens_every_version(self, actor: Actor, artifact_id: str) -> bool:
+    async def opens_every_version(self, actor: Actor, artifact_id: str, *, newest: int) -> bool:
         """Whether `actor` opens every version of `artifact_id` now: through their
         own PERMISSION edge (the owner; any reader where graph edges grant chat
         content) rather than version by version through `ChatContentAccess`, and
-        with none of them withheld (`source_access`)."""
+        with none of them withheld (`source_access`). `newest`: the current version
+        the caller's own check read; not when another was written since."""
         if not await self._grants_by_edge(actor, artifact_id):
             return False
         withheld = await self._withheld(actor, artifact_id)
-        # Read after the check: a version written meanwhile is counted, and one with nothing recorded yet is closed.
-        record = await self._record(actor, artifact_id)
-        return not any(version in withheld for version in range(1, _current_version(record) + 1))
+        # Read after the check: what a version written meanwhile was made from may not be recorded yet.
+        if _current_version(await self._record(actor, artifact_id)) != newest:
+            return False
+        return not any(version in withheld for version in range(1, newest + 1))
 
     async def owned_by(self, actor: Actor, artifact_ids: Sequence[str]) -> set[str]:
         """Those of `artifact_ids` `actor` holds the OWNER edge on; none when the actor cannot be resolved."""

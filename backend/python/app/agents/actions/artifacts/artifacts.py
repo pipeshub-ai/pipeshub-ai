@@ -167,12 +167,14 @@ def _is_artifact(record: Any) -> bool:  # noqa: ANN401
     return getattr(record_type, "value", record_type) == RecordType.ARTIFACT.value
 
 
-async def _opens_every_version(graph_provider: Any, actor: Actor, record: Any) -> bool:  # noqa: ANN401
+async def _opens_every_version(graph_provider: Any, actor: Actor, record: Any, served: int | None) -> bool:  # noqa: ANN401
     """Whether `actor` opens every version of the artifact `record` through their own edge (its owner), not version
-    by version through the chat's check."""
+    by version through the chat's check, and `served`, the one they were allowed, is its newest."""
     from app.services.artifact_registry.access import AccessPolicy
 
-    return await AccessPolicy(graph_provider).opens_every_version(actor, str(getattr(record, "id", "") or ""))
+    return await AccessPolicy(graph_provider).opens_every_version(
+        actor, str(getattr(record, "id", "") or ""), newest=served or 1,
+    )
 
 
 # Ceiling on artifact text returned to the model in one call. Generous enough
@@ -780,10 +782,16 @@ class ArtifactManager:
             # of a chat file. Someone else's file gets the signed-in link instead, which serves each viewer a version
             # they may open when it is opened.
             try:
-                signed = not _is_artifact(record) or (
-                    served is None and await _opens_every_version(graph_provider, self._record_actor(), record)
-                )
-                url = await blob_store.get_download_url(org_id, record.external_record_id) if signed else None
+                signed, pinned = True, {}
+                if _is_artifact(record):
+                    from app.services.artifact_registry.versioning import (
+                        resolve_storage_version,
+                    )
+
+                    signed = await _opens_every_version(graph_provider, self._record_actor(), record, served)
+                    if signed:
+                        pinned = {"version": resolve_storage_version(served, getattr(record, "versions", None), served)}
+                url = await blob_store.get_download_url(org_id, record.external_record_id, **pinned) if signed else None
             except Exception as exc:
                 log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, step="signed_url", include_error_text=False)
                 return _refused("Failed to generate a download URL", "unavailable", "signed_url_failed", classify_error(exc))

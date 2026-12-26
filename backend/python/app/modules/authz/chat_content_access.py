@@ -183,9 +183,10 @@ async def resolve_read_access(
     An allow from `access` alone returns a minimal details dict flagged `viaChatContentPdp`.
     `version` is the version of an artifact being read; None means its current one,
     unless `newest_readable`: then a caller who may open only some versions is given
-    the newest of those, named in the details as `SERVED_VERSION`, which is the
-    version a caller that serves the content must serve. A graph read that fails
-    raises: it is not an answer of no access.
+    the newest of those. With no version asked, the details of an artifact name the
+    version the check covered as `SERVED_VERSION`, which is the one a caller that
+    serves the content must serve. A graph read that fails raises: it is not an
+    answer of no access.
     """
     if not user_id or not org_id:
         return None
@@ -207,7 +208,8 @@ async def resolve_read_access(
     served: int | None = None
     if not await access.can_read_chat_content(
         graph, user_id=user_id, org_id=org_id, record=record,
-        conversation_id=conversation_id, acl_version=acl_version, version=version,
+        conversation_id=conversation_id, acl_version=acl_version,
+        version=_version_of(record) if version is None and _is_artifact(record) else version,
     ):
         if not (newest_readable and version is None):
             return None
@@ -263,19 +265,22 @@ async def _open_version(
         withheld_versions,
     )
 
-    closed = (await withheld_versions(graph, Actor(org_id=org_id, user_id=user_id), [record_id])).get(record_id)
-    if closed is None:
-        return details
-    if isinstance(stored, dict) and 1 in closed:
-        # Named with the first version.
-        details = {**details, "record": {**stored, "recordName": neutral_name(stored.get("mimeType"))}}
+    closed = (await withheld_versions(graph, Actor(org_id=org_id, user_id=user_id), [record_id])).get(
+        record_id, frozenset(),
+    )
     current = _version_of(record) or _version_of(stored) or 1
-    if (details.get(SERVED_VERSION) or version or current) not in closed:
-        return details
-    if version is not None or not newest_readable:
-        return None
-    served = newest_open(range(1, current + 1) if readable is None else await readable(), closed)
-    return None if served is None else {**details, SERVED_VERSION: served}
+    served: int | None = details.get(SERVED_VERSION) or version or current
+    if served in closed:
+        if version is not None or not newest_readable:
+            return None
+        served = newest_open(range(1, current + 1) if readable is None else await readable(), closed)
+        if served is None:
+            return None
+    if isinstance(stored, dict) and 1 in closed:
+        # Named with the first version; the type stored is the newest one's.
+        mime = stored.get("mimeType") if served == _version_of(stored) else None
+        details = {**details, "record": {**stored, "recordName": neutral_name(mime)}}
+    return details if version is not None else {**details, SERVED_VERSION: served}
 
 
 def _is_artifact(record: object) -> bool:

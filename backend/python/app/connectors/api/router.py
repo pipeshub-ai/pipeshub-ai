@@ -2589,6 +2589,13 @@ async def _authorize_record_read(
     if record.record_type == RecordType.ARTIFACT and granted:
         # A converted file is saved under the record's name: the one the reader is told.
         record.record_name = (granted.get("record") or {}).get("recordName") or record.record_name
+        # And as the type of the version served: the record's own is the newest one's.
+        if version != (getattr(record, "version", None) or 1):
+            entry = next((
+                e for e in deserialize_artifact_versions(getattr(record, "versions", None))
+                if e.get("registryVersion") == version
+            ), {})
+            record.mime_type = entry.get("mimeType") or record.mime_type
     await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
     await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
     if isinstance(record, ArtifactRecord):

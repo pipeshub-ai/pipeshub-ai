@@ -86,9 +86,9 @@ class TieredRecordAuthorizer:
     ) -> int | None:
         """Authorize `actor` to read `record`, of an artifact `version`. Raises
         `RecordAccessDeniedError` on denial. Returns the version to read: `version`
-        as asked (None: the current one), or, of an artifact whose current version
-        the chat-content tier refuses, the newest the actor may open when none was
-        asked.
+        as asked, or, of an artifact when none was asked, the one this check covered:
+        the current one of `record`, or the newest the actor may open where that is
+        refused. The read asks for exactly that version.
 
         Raises `RecordNotFoundError` for a record in the trash, and
         `RecordContentUnavailableError` when the graph could not answer the
@@ -107,9 +107,10 @@ class TieredRecordAuthorizer:
         record_id = _record_id(record)
         withheld = await self._withheld(actor, record) if record_id and _is_artifact(record) else frozenset()
         current = _version(record)
+        covered = current if version is None and _is_artifact(record) else version
         if permitted and (access.graph_grants_chat_content or not is_chat_content(record)):
             if (version or current) not in withheld:
-                return version
+                return covered
             older = [v for v in range(1, current) if v not in withheld] if version is None else []
             if older:
                 return older[-1]
@@ -124,10 +125,10 @@ class TieredRecordAuthorizer:
                 "acl_version": getattr(actor, "acl_version", None),
             }
             if (
-                await access.can_read_chat_content(self._graph, **lookup, version=version)
+                await access.can_read_chat_content(self._graph, **lookup, version=covered)
                 and (version or current) not in withheld
             ):
-                return version
+                return covered
             if version is None and _is_artifact(record):
                 # The current version is not theirs: the newest one that is.
                 readable = await access.readable_chat_versions(self._graph, **lookup)
@@ -259,7 +260,7 @@ class TieredRecordAuthorizer:
         wanted = list(dict.fromkeys(rid for rid in record_ids if rid))
         if not wanted:
             return set(), set(), {}
-        records = await self._graph.get_typed_records_batch(wanted)
+        records = await self._graph.get_typed_records_batch(wanted, raise_on_error=True)
         in_org = {rid for rid in wanted if rid in records and _same_org(actor, records[rid])}
         live = [rid for rid in wanted if rid in in_org and is_live_record(records[rid])]
         # The access check reads a container's id as it reads a record's, bound to the actor's org.
