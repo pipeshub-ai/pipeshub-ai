@@ -1264,6 +1264,8 @@
     "temporaryChatTooltip": "Avvia una chat temporanea. Non viene salvata nella cronologia né nella ricerca.",
     "temporaryChatClose": "Chiudi chat temporanea",
     "temporaryChatDeleted": "Chat temporanea eliminata",
+    "temporaryChatDeleteFailed": "Impossibile eliminare la chat temporanea",
+    "temporaryChatDeleteFailedDescription": "Riproveremo alla prossima apertura dell'app e dopo 24 ore.",
     "temporaryChatNoticeSaved": "Non comparirà nella cronologia delle chat né nella ricerca, e non può essere condivisa, fissata o duplicata.",
     "temporaryChatNoticeDeleted": "Viene eliminata quando la chiudi e comunque dopo 24 ore. Un aggiornamento della pagina la mantiene.",
     "temporaryChatPlaceholder": "Chiedi qualsiasi cosa. Questa chat non verrà salvata",
@@ -1697,6 +1699,7 @@
         "visibilityPrivateOwner": "Privato per il proprietario",
         "toolsStatusNone": "Nessuno abilitato",
         "toolsSubtitle": "Le chat in questo progetto possono usare solo gli strumenti che selezioni qui.",
+        "toolUnavailable": "Uno strumento che non puoi usare",
         "toolKind": {
           "read": "Legge dati",
           "write": "Apporta modifiche",
@@ -2054,6 +2057,11 @@
     "mentionYourApps": "Le tue app",
     "mentionCollections": "Raccolte",
     "sourceUnavailable": "Una fonte che non puoi aprire",
+    "notSentChatChanged": "La tua domanda non è stata inviata perché nel frattempo la chat è cambiata. Falla di nuovo nella chat a cui appartiene.",
+    "nothingOpen": {
+      "picked": "Non puoi aprire nessuna delle fonti a cui è limitata questa chat. Scegli altre fonti oppure rimuovi queste per chiedere in tutto ciò che puoi aprire.",
+      "question": "Non puoi aprire nessuna delle fonti in cui è stata posta questa domanda. Scegli altre fonti, poi chiedi di nuovo."
+    },
     "sourceLoading": "Caricamento…",
     "mentionBack": "Indietro",
     "mentionRemove": "Rimuovi {{name}}",
@@ -8743,7 +8751,7 @@
       "about": "Un ricordo su di te",
       "here": "Un ricordo di questa conversazione",
       "unknown": "Uno dei tuoi ricordi",
-      "note": "Non verrà più usato né salvato di nuovo da una menzione, a meno che tu non lo conservi."
+      "note": "Il ricordo viene così eliminato. Se se ne parla di nuovo in una chat, può essere salvato di nuovo."
     }
   },
   "connectCard": {
@@ -9873,7 +9881,7 @@
     },
     "confirmDelete": {
       "title": "Eliminare questa memoria?",
-      "message": "Viene eliminata subito e nessuna esecuzione successiva la userà."
+      "message": "Viene eliminata subito. Se se ne parla di nuovo in una chat, può essere salvata di nuovo."
     },
     "refusal": {
       "notFound": "Questa memoria non esiste più.",

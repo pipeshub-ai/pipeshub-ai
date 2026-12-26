@@ -672,10 +672,9 @@ def _cypher_shown_weburl(v: str) -> str:
 
 
 def _cypher_kh_date(v: str, source: str, ingest: str) -> str:
-    """A knowledge hub date: the source's own for a connector node, the upload's
-    for a collection item (its source date is the file's, not when it was added)."""
-    return (f"CASE WHEN {v}.connectorName = 'KB' THEN coalesce({v}.{ingest}, 0) "
-            f"ELSE coalesce({v}.{source}, {v}.{ingest}, 0) END")
+    """A knowledge hub date: the node's own source date when it has one (a collection item's is the file's own date),
+    else when it was added or synced, else 0. The same for every node, as PostgreSQL's ``listing_ts``."""
+    return f"coalesce({v}.{source}, {v}.{ingest}, 0)"
 
 
 _APP_CHECK_CHUNK = 2000  # records of an app-level app handed to check_access at once, as on PostgreSQL
@@ -1349,6 +1348,12 @@ _CYPHER_WALK_CHILDREN = (
     "UNION "
     f"WITH p, kh_up WHERE NOT kh_up MATCH (p)-[kh_wh:NODE_RELATION]->(r) WHERE elementId(r) > $after AND {_WALK_HIERARCHY} AND {_WALK_RULE}"
     " AND EXISTS { (r)-[:INHERIT_PERMISSIONS]->(p) } RETURN r } RETURN r } "
+)
+# One such hop read from the child up, for a read pinned to given records: it must keep exactly the records the walk down reaches, so a
+# child the walk does not go on to (no hierarchy edge beside the inheritance edge, deleted, or a rule that stops inheritance) ends the climb.
+_CYPHER_WALK_UP_HOP = (
+    "((kh_wc)-[:INHERIT_PERMISSIONS]->(kh_wp) "
+    f"WHERE {_WALK_RULE.replace('r.', 'kh_wc.')} AND EXISTS {{ (kh_wp)-[kh_wh:NODE_RELATION]->(kh_wc) WHERE {_WALK_HIERARCHY} }})"
 )
 _VRID_COPIES_INDEX = "record_virtual_record_id"
 _VRID_COPIES_HINT = "USING INDEX SEEK r:Record(virtualRecordId)"
@@ -11086,6 +11091,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         with_dates: bool = False,
         limit: int | None = None,
         virtual_record_ids: list[str] | None = None,
+        listed_whole: set[str] | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId for a specific connector with all permission paths.
@@ -11094,6 +11100,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         its time bounds read, for a shared timeline walk (``dated_scope``);
         with ``limit`` too, at most that many rows (``record_filter_readable``).
         With ``limit``, of an app-level App at most ``limit`` records are asked of check_access; one left over raises ``ReadBudgetExceeded``.
+        With ``listed_whole``, the connector id is added to it when this read takes the app-level arm (the gate and the model as this
+        statement read them): what it returns of the App is then exactly what ``check_access`` admits.
         With ``virtual_record_ids``, only the records of those ids, each kept when a seed is among its inheritance
         ancestors within the walk's depth: the records the walk down from the seeds reaches, read from the records up
         (of an app-level App, its records of those ids, each decided by ``check_access``).
@@ -11253,6 +11261,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # hierarchy or under a group that declares its own scope (RULE-K01, RULE-K02). Of such an app, the candidates are its
             # records of the request's orgId, and ``check_access`` decides each, so the read is what the check admits.
             app_wide = bool(seed_rows and seed_rows[0].get("appWide"))
+            if app_wide and listed_whole is not None:
+                listed_whole.add(connector_id)
             user_key = seed_rows[0].get("userKey") if app_wide else None
             held: dict[str, Any] = {}      # the user's access context, read once for check_access and the grants below
             decide = self._admitted_payloads(user_key, org_id, held) if app_wide else None
@@ -11278,7 +11288,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 # Of an app-level app, as in the whole read: a member is kept as read, and only the others are asked of check_access.
                 member = f", {_CYPHER_APP_MEMBER} AS member" if decide else ""
                 pinned = {**parameters, "vrids": virtual_record_ids, "seeds": seeds, "declaredScope": declared_scope}
-                arms = ["AND r.orgId = $orgId" if app_wide else f"""MATCH (r)-[:INHERIT_PERMISSIONS*0..{hops}]->(a)
+                arms = ["AND r.orgId = $orgId" if app_wide else f"""MATCH (r) {_CYPHER_WALK_UP_HOP}{{0,{hops}}} (a)
                     WHERE elementId(a) IN $seeds"""] if seeds else []
                 if declared_scope:
                     arms.append("AND EXISTS { (r)-[:BELONGS_TO]->(kh_dg:RecordGroup) WHERE kh_dg.id IN $declaredScope }")
@@ -12259,8 +12269,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         """See :meth:`IGraphDBProvider.record_filter_readable`: the walks of ``get_accessible_virtual_record_copies``,
         one at a time, each with ``LIMIT READ_BUDGET_FACTOR * ceiling + 1``, and, for every Collection or app-level
         connector of the search the user passes the gate of (``_kh_gate_cypher``), every record of it
-        (``_app_member_rows``): ``check_access`` admits each of those, whichever grant passed the gate, and the
-        enumeration follows only some of the grants. Past ``ceiling`` vrids it is incomplete."""
+        (``_app_member_rows``): ``check_access`` may admit any of those, whichever grant passed the gate, and the
+        enumeration follows only some of the grants. An app-level connector's own records are left out of that read when its
+        connector read above listed it whole (``listed_whole``): that read decided the gate and the model in the statement that
+        listed it, and lists exactly what the check admits. Past ``ceiling`` vrids it is incomplete."""
         if not connector_ids:
             return [], True
         user = await self._asking_user(user_id, org_id, raise_on_error=True)
@@ -12269,21 +12281,22 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         row_limit = READ_BUDGET_FACTOR * max(1, int(ceiling)) + 1
         tr = dict(time_range) if time_range else None
         try:
+            listed: set[str] = set()
             found = await self._accessible_virtual_ids(
                 user_id, org_id, record_filter_scope(filters, connector_ids), tr, raise_on_error=True,
-                exclude_app_ids=exclude_app_ids, copies=True, row_limit=row_limit,
+                exclude_app_ids=exclude_app_ids, copies=True, row_limit=row_limit, listed_whole=listed,
             )
         except ReadBudgetExceeded:
             return [], False
         if found is None:
             return [], False
-        wide = gate_opens_every_record(
-            await self.get_gated_apps(str(user.get("id") or user.get("_key") or ""), org_id), connector_ids, exclude_app_ids)
+        gated = await self.get_gated_apps(str(user.get("id") or user.get("_key") or ""), org_id)
+        wide = gate_opens_every_record(gated, connector_ids, exclude_app_ids)
         # an app whose members must each be checked is read by the connector read above alone, which asks check_access of all of them
         wide = [a for a in wide if await self._app_members_need_no_check(org_id, a)]
         members = await bounded_vrids(
             [functools.partial(self._app_member_rows, org_id, app_id, tr, row_limit, filed=filed)
-             for app_id in wide for filed in (False, True)], tr, row_limit)
+             for app_id in wide for filed in (False, True) if filed or app_id not in listed], tr, row_limit)
         if members is None:
             return [], False
         found = set(found) | members
@@ -12323,6 +12336,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         copies: bool = False,
         row_limit: int | None = None,
         pinned: list[str] | None = None,
+        listed_whole: set[str] | None = None,
     ) -> Any:  # noqa: ANN401
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
@@ -12446,7 +12460,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 if copies and row_limit is not None:
                     return lambda: self._get_virtual_ids_for_connector(  # type: ignore[return-value]
                         user_id, org_id, connector_id, metadata_filters, time_range=time_range,
-                        raise_on_error=True, with_dates=True, limit=row_limit,
+                        raise_on_error=True, with_dates=True, limit=row_limit, listed_whole=listed_whole,
                     )
                 if copies:
                     return rows_within(

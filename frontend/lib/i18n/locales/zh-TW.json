@@ -1243,6 +1243,8 @@
     "temporaryChatTooltip": "開始臨時聊天。不會儲存到歷史紀錄或搜尋中。",
     "temporaryChatClose": "關閉臨時聊天",
     "temporaryChatDeleted": "臨時聊天已刪除",
+    "temporaryChatDeleteFailed": "無法刪除臨時聊天",
+    "temporaryChatDeleteFailedDescription": "下次開啟應用程式時以及 24 小時後，我們會再次嘗試刪除。",
     "temporaryChatNoticeSaved": "它不會出現在聊天歷史或搜尋中，也無法分享、置頂或分叉。",
     "temporaryChatNoticeDeleted": "關閉後即刪除，最遲 24 小時後刪除。重新整理頁面會保留它。",
     "temporaryChatPlaceholder": "隨便問點什麼。此聊天不會被儲存",
@@ -1626,6 +1628,7 @@
         "visibilityPrivateOwner": "僅擁有者可見",
         "toolsStatusNone": "未啟用",
         "toolsSubtitle": "此專案中的對話只能使用您在此勾選的工具。",
+        "toolUnavailable": "你無法使用的工具",
         "toolKind": {
           "read": "讀取資料",
           "write": "進行變更",
@@ -2021,6 +2024,11 @@
     "mentionYourApps": "你的應用程式",
     "mentionCollections": "集合",
     "sourceUnavailable": "你無法開啟的來源",
+    "notSentChatChanged": "你的問題未傳送，因為聊天在此期間有所變動。請在該問題所屬的聊天中重新提問。",
+    "nothingOpen": {
+      "picked": "此聊天所限定的來源你都無法開啟。請選擇其他來源，或移除這些來源，以便在你可以開啟的所有內容中提問。",
+      "question": "提出此問題時所用的來源你都無法開啟。請選擇其他來源，然後重新提問。"
+    },
     "sourceLoading": "載入中…",
     "mentionBack": "返回",
     "mentionRemove": "移除 {{name}}",
@@ -8516,7 +8524,7 @@
       "about": "關於你的一則記憶",
       "here": "此對話中的一則記憶",
       "unknown": "你的一則記憶",
-      "note": "除非你保留它，否則它不會再被使用，也不會因再次提及而被重新儲存。"
+      "note": "這會刪除該記憶。如果在對話中再次提到，它可能會被重新儲存。"
     }
   },
   "codeTaskCard": {
@@ -9634,7 +9642,7 @@
     },
     "confirmDelete": {
       "title": "要刪除這則記憶嗎？",
-      "message": "它會立即被刪除，之後的工作不會再使用它。"
+      "message": "它會立即被刪除。如果在對話中再次提到，它可能會被重新儲存。"
     },
     "refusal": {
       "notFound": "這則記憶已不存在。",

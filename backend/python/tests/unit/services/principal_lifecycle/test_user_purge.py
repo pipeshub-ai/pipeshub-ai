@@ -341,6 +341,7 @@ async def test_a_team_the_user_alone_owned_still_has_an_owner_after_the_purge(di
     assert g.edge("permission", "users", "uk", "teams", "t1") is None
     assert g.edge("permission", "users", "hk", "teams", "t1")["role"] == "OWNER"
 
+
 async def test_a_chat_file_still_says_whose_it_was_once_the_account_is_gone(dirs: list) -> None:
     g, kv = _world(), FakeKv({})
     upload = {"orgId": ORG, "recordType": "FILE", "connectorName": "ATTACHMENTS"}

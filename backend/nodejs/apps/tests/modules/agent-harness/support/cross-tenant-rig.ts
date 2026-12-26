@@ -85,6 +85,7 @@ import { DefaultConversationGuards } from '../../../../src/modules/enterprise_se
 import { RepositoryConversationHistory } from '../../../../src/modules/enterprise_search/services/conversation/persistence/message-history';
 import { ProjectServiceAccessAdapter } from '../../../../src/modules/projects/services/project-access.adapter';
 import { MongoUserDirectory } from '../../../../src/modules/user_management/services/user-directory.service';
+import { createCodingEnginePreferences } from '../../../../src/libs/repositories/agent-harness/coding-engine-preferences';
 
 export type Role = 'owner' | 'peer' | 'admin' | 'member' | 'orgAdmin';
 
@@ -247,6 +248,10 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     users: new MongoUserDirectory(),
     appConfig: container.get('AppConfig'),
   });
+  // Every switchable harness route is mounted, so the sweep covers each: the packet's gate binds only with its switch on.
+  const personalChoices = createCodingEnginePreferences();
+  const packetSwitch = process.env.HARNESS_MEMORY_PACKET;
+  process.env.HARNESS_MEMORY_PACKET = 'true';
   bindAgentHarness(container, {
     sessions: new HarnessChatSessionRepository(),
     conversations: new HarnessConversationWriter(),
@@ -274,7 +279,14 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     orgMembers: approverDirectory,
     auditNames: { members: new HarnessMemberProfiles(), chats: new HarnessChatTitles() },
     approvalSettings: { document: approvals },
-    memory: { policies: createMemoryPolicyStore(store, platformCipher) },
+    // The person's choices and the agents' opt-ins bind the serve gate, and with the switch on the packet's gate.
+    memory: { policies: createMemoryPolicyStore(store, platformCipher), choices: personalChoices, optIns: personalChoices },
+    // Binds the memory index authority, so its worker-only routes are mounted and swept; the rig starts no consumer.
+    memoryParts: {
+      consumer: () => {
+        throw new Error('the cross-tenant rig starts no part consumer');
+      },
+    },
     modelAccounts: new ModelAccountVault(kv, platformCipher),
     modelAccess: { models: new InMemoryConfiguredModels() },
     codingEnginePreferences: new MongoCodingEnginePreferences(),
@@ -299,6 +311,8 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
       agentDeletions: { committed: async () => false },
     },
   } as never);
+  if (packetSwitch === undefined) delete process.env.HARNESS_MEMORY_PACKET;
+  else process.env.HARNESS_MEMORY_PACKET = packetSwitch;
   await prepareAgentHarnessStore(logger, process.env, container.get(AGENT_HARNESS_CAPABILITIES));
   await prepareAgentHarnessAuthority(container, logger);
   const authority = container.get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY);

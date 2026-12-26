@@ -1224,6 +1224,8 @@
     "temporaryChatTooltip": "Temporären Chat starten. Er wird nicht in Verlauf oder Suche gespeichert.",
     "temporaryChatClose": "Temporären Chat schließen",
     "temporaryChatDeleted": "Temporärer Chat gelöscht",
+    "temporaryChatDeleteFailed": "Temporärer Chat konnte nicht gelöscht werden",
+    "temporaryChatDeleteFailedDescription": "Wir versuchen es erneut, wenn Sie die App das nächste Mal öffnen, und nach 24 Stunden.",
     "temporaryChatNoticeSaved": "Er erscheint weder im Verlauf noch in der Suche und kann nicht geteilt, angeheftet oder abgezweigt werden.",
     "temporaryChatNoticeDeleted": "Er wird beim Schließen gelöscht, spätestens nach 24 Stunden. Beim Neuladen bleibt er erhalten.",
     "temporaryChatPlaceholder": "Frag etwas. Dieser Chat wird nicht gespeichert",
@@ -1605,6 +1607,7 @@
         "visibilityPrivateOwner": "Privat für den Eigentümer",
         "toolsStatusNone": "Keine aktiviert",
         "toolsSubtitle": "Chats in diesem Projekt können nur die hier angehakten Tools verwenden.",
+        "toolUnavailable": "Ein Tool, das du nicht verwenden kannst",
         "toolKind": {
           "read": "Liest Daten",
           "write": "Nimmt Änderungen vor",
@@ -2005,6 +2008,11 @@
     "mentionYourApps": "Ihre Apps",
     "mentionCollections": "Sammlungen",
     "sourceUnavailable": "Eine Quelle, die du nicht öffnen kannst",
+    "notSentChatChanged": "Deine Frage wurde nicht gesendet, weil sich der Chat inzwischen geändert hat. Stell sie noch einmal in dem Chat, zu dem sie gehört.",
+    "nothingOpen": {
+      "picked": "Du kannst keine der Quellen öffnen, auf die dieser Chat beschränkt ist. Wähle andere Quellen aus oder entferne diese, um in allem zu fragen, was du öffnen kannst.",
+      "question": "Du kannst keine der Quellen öffnen, in denen diese Frage gestellt wurde. Wähle andere Quellen aus und frag dann noch einmal."
+    },
     "sourceLoading": "Wird geladen…",
     "mentionBack": "Zurück",
     "mentionRemove": "{{name}} entfernen",
@@ -8548,7 +8556,7 @@
       "about": "Eine Erinnerung über dich",
       "here": "Eine Erinnerung aus dieser Unterhaltung",
       "unknown": "Eine deiner Erinnerungen",
-      "note": "Sie wird nicht mehr verwendet und auch nicht durch eine Erwähnung erneut gespeichert, es sei denn, du behältst sie."
+      "note": "Die Erinnerung wird dadurch gelöscht. Wenn das Thema in einem Chat wieder vorkommt, kann sie erneut gespeichert werden."
     }
   },
   "codeTaskCard": {
@@ -9699,7 +9707,7 @@
     },
     "confirmDelete": {
       "title": "Diese Erinnerung löschen?",
-      "message": "Sie wird jetzt gelöscht und von keinem späteren Lauf mehr verwendet."
+      "message": "Sie wird jetzt gelöscht. Wenn das Thema in einem Chat wieder vorkommt, kann sie erneut gespeichert werden."
     },
     "refusal": {
       "notFound": "Diese Erinnerung existiert nicht mehr.",

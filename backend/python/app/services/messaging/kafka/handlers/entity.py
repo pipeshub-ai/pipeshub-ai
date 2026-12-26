@@ -35,6 +35,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_processor.indexing_off_deindex import (
     manual_indexing_on,
 )
+from app.connectors.core.base.data_processor.link_catchup import carried_stamp
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
@@ -835,6 +836,7 @@ class EntityEventService(BaseEventService):
                         # The boot resume reads a start time against the claim store's clock.
                         stamps[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = run_start_stamp(connector_id)
                         stamps.update(start_clock_fields(connector_id, stamps[ConnectorStateKeys.LAST_SYNC_STARTED_AT]))
+                        stamps.update(carried_stamp(app, stamps[ConnectorStateKeys.LAST_SYNC_STARTED_AT]))
                     ensure_written(await asyncio.wait_for(self.graph_provider.batch_upsert_nodes(
                         [{"id": connector_id, **stamps}], CollectionNames.APPS.value,
                     ), USER_LINK_MARK_TTL_MS / 4000), "the user-link pass mark")
@@ -873,8 +875,9 @@ class EntityEventService(BaseEventService):
                 user_id = existing_user.get("id") or existing_user.get("_key")
                 new_email = payload["email"]
                 # A removed account that gave up its address keeps the one it got: an update from before, delivered late,
-                # must not take the address, and the source accounts at it, back from the account that has it now.
-                if existing_user.get("isActive") is False and existing_user.get("email") == released_address(str(payload["userId"])):
+                # must not take the address, and the source accounts at it, back from the account that has it now. Its state is not
+                # asked: the removal itself may still be on its way, and a restore writes the address with the active state.
+                if existing_user.get("email") == released_address(str(payload["userId"])):
                     new_email = existing_user["email"]
                 # Never in the upsert below: written only while the account is as it was read, and one that gives up its
                 # address meanwhile is read again.
@@ -1089,9 +1092,9 @@ class EntityEventService(BaseEventService):
 
     async def _relink_source_accounts(self, org_id: str, email: str, user_key: str | None = None) -> None:
         """Link the user with this address to the source accounts that hold it, in every connector that keeps its accounts in the graph
-        (the same rule as a user sync: one live account per connector, or none). With ``user_key`` (an address change), the connectors
-        the user is linked in now are relinked too, so a link made for its old address goes. A connector with the setting off is not
-        touched."""
+        (the same rule as a user sync: one live account per connector, or none). With ``user_key`` that user is the one linked, whoever
+        else still holds the address, and the connectors it is linked in now are relinked too, so a link made for its old address goes.
+        A connector with the setting off is not touched."""
         from app.connectors.core.base.data_processor.source_accounts import (
             SourceAccountGraph,
             graph_mode_key,
@@ -1113,7 +1116,7 @@ class EntityEventService(BaseEventService):
             if not (isinstance(mode, dict) and mode.get("enabled") is True):
                 continue
             async with self.graph_data_store.transaction() as tx_store:
-                await SourceAccountGraph(connector_id, org_id, self.logger).relink(tx_store, [address])
+                await SourceAccountGraph(connector_id, org_id, self.logger).relink(tx_store, [address], user_key=user_key)
 
     async def _after_user_deactivated(self, payload: dict, user_key: str) -> None:
         """What a delete or a suspend adds to the deactivation (``reason``; an event without one, from an older sender,

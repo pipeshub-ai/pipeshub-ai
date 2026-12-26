@@ -922,7 +922,7 @@ class Chart(Sandbox):
         job = jobs("main.yml")["connector-coverage"]
         self.assertIn(job["name"], required)
         self.assertNotIn("if", job)
-        self.assertTrue(any("discover -s scripts -p 'test_*.py'" in step.get("run", "") for step in job["steps"]))
+        self.assertTrue(any("scripts/run_script_tests.py" in step.get("run", "") for step in job["steps"]))
         message = release.unlisted_message(["templates/new.yaml"])
         self.assertIn(str(release.CHART_FILES), message)
         self.assertTrue(message.endswith("\ntemplates/new.yaml"), message)
@@ -1081,7 +1081,7 @@ class PrepareRelease(Sandbox):
     def open_pr(self, version: str, base: str, heads: bool, chart: bool) -> subprocess.CompletedProcess[str]:
         source = self.chart("1.3.0", "1.3.0")
         (self.dir / "heads").mkdir(exist_ok=True)
-        (self.dir / "heads" / "released_heads.json").write_text(json.dumps({"release": f"v{version}", "epochs": {"a": 1}}))
+        (self.dir / "heads" / "released_heads.json").write_text(json.dumps({"release": f"v{version}", "epochs": {"a": 1}, "edited": []}))
         self.stub("gh", f"""case "$*" in
   *raw+json*) cat "{source}" ;;
   *'-X PUT'*) for arg; do case "$arg" in content=*) path=$4; printf '%s' "${{arg#content=}}" | /usr/bin/base64 --decode > "{self.dir}/put-${{path##*/}}" ;; esac; done; echo c1 ;;
