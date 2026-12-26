@@ -14,6 +14,15 @@ export interface AzureBlobStorageConfig {
   accountKey: string,
   endpointSuffix: string,
   containerName: string,
+  // Absent: sign in with the key or connection string above. 'identity': no key, Microsoft Entra ID.
+  authMethod?: string;
+}
+
+export interface GcsStorageConfig {
+  bucketName: string;
+  // 'applicationDefault' or 'serviceAccountKey'; there is no default.
+  authMethod: string;
+  serviceAccountKey?: string;
 }
 
 export interface LocalStorageConfig {
