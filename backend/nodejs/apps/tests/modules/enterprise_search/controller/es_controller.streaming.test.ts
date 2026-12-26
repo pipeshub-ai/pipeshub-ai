@@ -9,7 +9,7 @@ import { NOT_ALLOWED, NOT_ALLOWED_TEXT, notAllowed, withTestAdminRefusals } from
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, settle } from './chat-test-harness'
-import { AGENT_KEY, Flow, ORG, OWNER, RUN, SEEDED_ANSWER, StreamHandler, appConfig, delta, finalAnswer, flows as requestFlows, seedConversation, sendAgain, startStream, type Run, asOwnerRequest } from './streaming-flows'
+import { AGENT_KEY, Flow, ORG, OWNER, RUN, SEEDED_ANSWER, StreamHandler, appConfig, delta, finalAnswer, flows as requestFlows, seedConversation, sendAgain, startStream, type Run, asOwnerRequest, overFailure } from './streaming-flows'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
@@ -111,7 +111,7 @@ describe('es_controller streaming answers', () => {
       })
 
       it('shows an error the AI service reports mid-answer exactly once and keeps its reason on the conversation', async () => {
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         const reason = 'This conversation is too long for the selected model. Start a new chat to continue.'
 
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('Partial'))
@@ -153,7 +153,7 @@ describe('es_controller streaming answers', () => {
 
       it('abandons a run nobody came back to after the detached-run cap, keeping what the user already saw', async () => {
         const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
 
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('The roadmap '))
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('[sub-agent notes]', { runId: 'run-child', parentRunId: RUN }))
@@ -229,7 +229,7 @@ describe('es_controller streaming answers', () => {
 
       it('abandons a run still waiting for the AI service to respond when the cap expires, as stopped and without retrying', async () => {
         const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-        const run = await startStream(flow, controllerModule, (ai) => ai.stallOpen(), { wait: false })
+        const run = await startStream(overFailure(flow), controllerModule, (ai) => ai.stallOpen(), { wait: false })
         await settle(10)
 
         run.res.disconnect()
@@ -333,7 +333,7 @@ describe('es_controller streaming answers', () => {
         })
 
         it('partway through a run keeps its code on the stored row, as one before the run does', async () => {
-          const run = await startStream(flow)
+          const run = await startStream(overFailure(flow))
 
           run.ai.send('RUN_FINISHED', {
             runId: RUN,
@@ -365,7 +365,7 @@ describe('es_controller streaming answers', () => {
       })
 
       it('any other classified failure stores its code for the web app to word (ERR-UX)', async () => {
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
 
         run.ai.send('RUN_FINISHED', {
           runId: RUN,
@@ -608,7 +608,7 @@ describe('es_controller streaming answers', () => {
 
   for (const flow of flows.filter((f) => f.regenerate)) {
     it(`${flow.name}: a database that refuses the connection while saving is reported as unavailable, once`, async () => {
-      const run = await startStream(flow)
+      const run = await startStream(overFailure(flow))
       const replace = ChatSessionMessage.findOneAndReplace as unknown as sinon.SinonStub
       replace.onCall(replace.callCount).rejects(
         Object.assign(new Error('connect ECONNREFUSED 10.0.0.7:27017'), { cause: { code: 'ECONNREFUSED' } }),

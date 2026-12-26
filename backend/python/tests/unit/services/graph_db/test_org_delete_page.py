@@ -11,6 +11,7 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org
+from app.services.graph_db import attr_rev
 from app.services.graph_db.common.org_delete import (
     count_org_nodes_generic,
     sweep_org_page,
@@ -35,6 +36,14 @@ class FakeGraph:
         self.type_edges: dict[str, list[str]] = {}
         #: Other edges: (edge collection, "from collection/key", "to collection/key").
         self.edges: list[tuple[str, str, str]] = []
+        self.scope_rows: list[tuple[str, str]] = []
+
+    async def log_scope_deletion(self, org_id, scope, connector_id=None, transaction=None) -> None:
+        self.scope_rows.append((org_id, scope))
+
+    async def purge_deletion_log(self, org_id) -> int:
+        self.scope_rows.append((org_id, "purged"))
+        return 0
 
     async def list_node_collections(self) -> list[str]:
         return sorted(self.docs)
@@ -124,6 +133,8 @@ async def test_records_first_then_collections_then_apps_then_the_org_node() -> N
     assert order[-2:] == [APPS, ORGS]
     assert graph.docs[ORGS] == []
     assert graph.forgotten == ["c1"]
+    assert graph.scope_rows[-1] == ("o1", "purged"), "the erase ends by removing the org's deletion log rows"
+    assert set(graph.scope_rows[:-1]) == {("o1", "org")}, "every page writes the org's deletion log row first"
     # Another org's nodes are never touched.
     assert graph.docs[RECORDS] == [{"_key": "other", "orgId": "o2"}]
     assert graph.docs[APPS] == [{"_key": "c9", "orgId": "o2"}]
@@ -254,6 +265,9 @@ class PgTx:
             rows = [n for n in self.nodes if n == (ORGS, "o1")]
         return [{"coll": c, "id": i} for c, i in rows]
 
+    async def execute(self, sql: str, *args: object) -> None:
+        self.sql.append(sql)
+
     async def fetchval(self, sql: str, *args: object) -> int:
         self.sql.append(sql)
         if "org_erase_edges" in sql:
@@ -283,18 +297,22 @@ def _pg(tx: PgTx, monkeypatch) -> PostgresGraphProvider:
 
 @pytest.mark.asyncio
 async def test_pg_erases_the_partition_org_node_last_then_stray_edges(monkeypatch) -> None:
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
     tx = PgTx([(RECORDS, "r1"), (RECORDS, "r2"), (CollectionNames.BLOCKS.value, "b1"), (ORGS, "o1")], edges=3)
     p = _pg(tx, monkeypatch)
     with for_org("o1", job="t"):
         assert await p.count_org_nodes("o1") == 4
         assert await p.delete_org_data_page("o1", 2) == 2
         assert (ORGS, "o1") in tx.nodes
+        assert any("deletion_log_scope" in q for q in tx.sql), "the page writes the org's deletion log row"
         assert await p.delete_org_data_page("o1", 2) == 1
         assert tx.nodes == [(ORGS, "o1")]
         assert await p.delete_org_data_page("o1", 2) == 1  # the org node
         assert await p.delete_org_data_page("o1", 2) == 2  # edges no node holds
         assert await p.delete_org_data_page("o1", 2) == 1
+        assert not any("deletion_log_purge" in q for q in tx.sql)
         assert await p.delete_org_data_page("o1", 2) == 0
+        assert "deletion_log_purge" in tx.sql[-1], "the erase ends by removing the org's deletion log rows"
         assert await p.count_org_nodes("o1") == 0
 
 

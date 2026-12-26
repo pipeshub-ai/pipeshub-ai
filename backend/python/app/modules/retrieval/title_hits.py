@@ -6,13 +6,17 @@ entry in the entity index, and a search over those entries finds it by name or
 meaning. Each hit passes the same graph permission check as any entity hit
 (``entity_permissions.search_entities_for_user``); this module only keeps the
 ones whose content is not readable yet and shapes them for the model and for
-the public search response, labelled with ``utils.not_indexed``.
+the public search response, labelled with ``utils.not_indexed``. The indexed
+records named exactly as the query are reported beside them (``NameMatches.exact``),
+for a caller that puts their passages first.
 """
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
+from app.config import file_types
 from app.config.constants.arangodb import FOLDER_MIME_TYPES
 from app.modules.retrieval.entity_permissions import (
     RECORD_ENTITY_TYPE,
@@ -33,12 +37,15 @@ if TYPE_CHECKING:
 # kept, so the vector search reads more than the caller shows.
 TITLE_SEARCH_TOP_K = 25
 MAX_UNINDEXED_MATCHES = 10
+# Many records can share a name ("README"); more of them would leave a page no other results.
+MAX_EXACT_NAMES = 5
 # Cosine of the query to a record name below which the record is not a match.
 # Measured with text-embedding-3-small: meaning matches 0.50-0.95 ("staff policy
 # document" to "Employee handbook" 0.59), near misses up to 0.37, gibberish up to
 # 0.25, unrelated text up to 0.17. Other models spread differently; re-measure.
 MIN_TITLE_COSINE = 0.45
 _MAX_NAME_CHARS = 200
+_UPLOAD_MIMES = file_types.node_upload_table()
 
 TITLE_BLOCK_HEADER = (
     "Records whose names match, but whose content is not indexed yet "
@@ -76,6 +83,59 @@ class UnindexedMatch:
             "indexingStatus": self.indexing_status,
             "note": self.note,
         }
+
+
+class NameMatches(list[UnindexedMatch]):
+    """The unindexed matches, and in ``exact`` the virtual record ids of the indexed
+    records whose name is the query, best first."""
+
+    def __init__(self, matches: Iterable[UnindexedMatch] = (), *, exact: tuple[str, ...] = ()) -> None:
+        super().__init__(matches)
+        self.exact = exact
+
+
+def _plain_name(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def _without_extension(name: str) -> tuple[str, file_types.FileType | None, str]:
+    """``name`` cut before its extension, the file type and the extension; type None when it ends in no known one."""
+    stem, _, extension = name.rpartition(".")
+    kind = file_types.by_extension(extension) if stem.strip() else None
+    return (stem, kind, extension) if kind is not None else (name, None, "")
+
+
+def is_named(name: object, mime_type: object, query: str) -> bool:
+    """Whether ``query`` is the name of a record called ``name`` of type ``mime_type``.
+
+    An upload is stored without its extension and a synced file with it. A typed extension the record's name lacks
+    must be the record's own type: "budget.xlsx" is not the "budget" that is a PDF. A stored one may be left out by the
+    person, except in a source file, where it is part of the name ("node.js" is not "node")."""
+    stored, typed = _plain_name(str(name or "")), _plain_name(query.strip().strip("\"“”"))
+    if not stored or not typed:
+        return False
+    if stored == typed:
+        return True
+    stem, kind, extension = _without_extension(typed)
+    if kind is not None and stem == stored:
+        mimes = {*kind.mimes, kind.alias_mime, _UPLOAD_MIMES.get(extension)} - {None}
+        return isinstance(mime_type, str) and file_types.normalize_mime(mime_type) in {
+            file_types.normalize_mime(mime) for mime in mimes
+        }
+    stem, kind, _ = _without_extension(stored)
+    return kind is not None and not (kind.grammar or kind.code_language) and stem == typed
+
+
+def exact_names(hits: Iterable[EntityHit], query: str) -> tuple[str, ...]:
+    """The virtual record ids of the indexed record hits named exactly as ``query``, best first."""
+    ranked = sorted(hits, key=lambda h: (-h.score, h.entity_id))
+    rows = [h.records[0] for h in ranked if h.entity_type == RECORD_ENTITY_TYPE and h.indexed and h.records]
+    vids = [
+        row["virtualRecordId"] for row in rows
+        if row.get("virtualRecordId") and row.get("mimeType") not in FOLDER_MIME_TYPES
+        and is_named(row.get("recordName"), row.get("mimeType"), query)
+    ]
+    return tuple(dict.fromkeys(vids))[:MAX_EXACT_NAMES]
 
 
 def _one_line(name: str) -> str:
@@ -118,8 +178,9 @@ async def find_unindexed_matches(
     query: str,
     *,
     limit: int = MAX_UNINDEXED_MATCHES,
-) -> list[UnindexedMatch]:
-    """Permitted records matching ``query`` by name whose content is not indexed.
+) -> NameMatches:
+    """Permitted records matching ``query`` by name whose content is not indexed,
+    and beside them the indexed ones named exactly so (``NameMatches.exact``).
 
     Raises what ``search_entities_for_user`` raises: ``EntitySearchTimedOut``
     and ``EntityAccessError``. Callers add a gap note; content results stand.
@@ -130,15 +191,17 @@ async def find_unindexed_matches(
         allowed_types=frozenset({RECORD_ENTITY_TYPE}),
     )
     candidates = unindexed_matches(hits, context, TITLE_SEARCH_TOP_K)
+    exact = exact_names(hits, query)
     if not candidates:
-        return []
+        return NameMatches(exact=exact)
     # The hit scores are rank fused (the best hit scores the same for any query),
     # so relevance is the dense cosine of the query to the name.
     cosines = await store.dense_similarities(query, [m.name for m in candidates])
-    return [
+    matches = [
         m for m, cosine in zip(candidates, cosines)
         if cosine >= MIN_TITLE_COSINE
-    ][:limit]
+    ]
+    return NameMatches(matches[:limit], exact=exact)
 
 
 @dataclass(frozen=True)

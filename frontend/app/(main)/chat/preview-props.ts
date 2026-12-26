@@ -27,6 +27,7 @@ export function chatPreviewProps(previewFile: ChatPreviewFile) {
     jumpSeq: previewFile.jumpSeq,
     hideFileDetails: previewFile.hideFileDetails,
     showDownload: previewFile.showDownload,
+    onDownload: previewFile.onDownload,
     latestVersion: previewFile.latestVersion,
     onVersionChange: previewFile.onVersionChange,
     isSwitchingVersion: previewFile.isSwitchingVersion,

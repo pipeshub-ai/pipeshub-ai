@@ -17,7 +17,7 @@ import re
 import psycopg
 from psycopg import sql as pgsql
 
-from db.lib.vetted import Fn
+from db.lib.vetted import PLANNER_GUARD, Fn
 
 SEQ_SCAN = re.compile(r"Seq Scan on (?:\"?\w+\"?\.)?\"?(\w+)\"?")
 MIN_ROWS = 1000
@@ -77,18 +77,22 @@ def explain_sql(fn: Fn, args: list) -> str:
     sql = m.group(1).replace("v_org", "NULLIF(current_setting('app.org_id', true), '')")
     for a, v in zip(fn.args, args, strict=False):
         lit = "NULL" if v is None else str(v) if isinstance(v, int) and not isinstance(v, bool) else "'" + str(v).replace("'", "''") + "'"
-        sql = re.sub(rf"\b{a.name}\b", lit, sql)
+        sql = re.sub(rf"\b{a.name}\b", lambda _m, lit=lit: lit, sql)       # a function: re.sub would read a backslash in the text as an escape
     return sql
 
 
-def plan_explain(admin: psycopg.Connection, vetted_role: str, org: str, sql: str, user: str | None = None) -> str:
-    """EXPLAIN as the schema's vetted role. The connection's user must be allowed to SET ROLE to it (CI: a superuser)."""
-    with admin.transaction():
+def plan_explain(admin: psycopg.Connection, vetted_role: str, org: str, sql: str, user: str | None = None,
+                 settings: tuple[str, ...] = ()) -> str:
+    """EXPLAIN as the schema's vetted role. The connection's user must be allowed to SET ROLE to it (CI: a superuser).
+    ``settings`` ("name=value") are the planner settings the function itself carries: the bare query does not inherit them.
+    Rolled back, not released: a released savepoint keeps transaction-local settings, so the guard, the role and the GUCs
+    would stay for whatever the caller's transaction runs next."""
+    with admin.transaction(force_rollback=True):
+        for name, _, value in (s.partition("=") for s in settings):
+            admin.execute("SELECT set_config(%s, %s, true)", (name, value))
         admin.execute(pgsql.SQL("SET LOCAL ROLE {}").format(pgsql.Identifier(vetted_role)))
         admin.execute("SELECT set_config('app.org_id', %s, true), set_config('app.user_id', %s, true)", (org, user or ""))
-        plan = "\n".join(r[0] for r in admin.execute("EXPLAIN (COSTS OFF) " + sql))
-        admin.execute("RESET ROLE")
-        return plan
+        return "\n".join(r[0] for r in admin.execute(pgsql.Composed([pgsql.SQL("EXPLAIN (COSTS OFF) "), pgsql.SQL(sql)])))
 
 
 def check_plans(admin: psycopg.Connection, fn: Fn, org: str, call_sql: str, args: list, role: str, index: str | None = None,
@@ -106,6 +110,6 @@ def check_plans(admin: psycopg.Connection, fn: Fn, org: str, call_sql: str, args
             if index:
                 out += [f"call {i + 1} does not use index {index}" for i in (0, 6) if not plan_uses_index(plans[i], index)]
             return out
-    plan = plan_explain(admin, fn.owner, org, explain_sql(fn, args), user)
+    plan = plan_explain(admin, fn.owner, org, explain_sql(fn, args), user, settings=PLANNER_GUARD if fn.planner_guard else ())
     out = [f"EXPLAIN scans {t} sequentially ({big[t]} rows)" for t in seq_scanned(plan, big)]
     return out + ([f"EXPLAIN does not use index {index}"] if index and not plan_uses_index(plan, index) else [])

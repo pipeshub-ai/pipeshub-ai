@@ -556,7 +556,7 @@ class MSGraphClient:
             if hasattr(result, 'odata_delta_link') and result.odata_delta_link:
                 response['delta_link'] = result.odata_delta_link
 
-            self.logger.info(f"Retrieved delta response with {len(response['drive_items'])} items")
+            self.logger.debug(f"Retrieved delta response with {len(response['drive_items'])} items")
             return response
 
         except Exception as ex:
@@ -610,7 +610,7 @@ class MSGraphClient:
                 if hasattr(result, 'odata_delta_link') and result.odata_delta_link:
                     response['delta_link'] = result.odata_delta_link
 
-                self.logger.info(f"Retrieved delta response with {len(response['drive_items'])} items")
+                self.logger.debug(f"Retrieved delta response with {len(response['drive_items'])} items")
                 return response
 
         except Exception as ex:
@@ -662,7 +662,7 @@ class MSGraphClient:
                 if hasattr(result, 'odata_delta_link') and result.odata_delta_link:
                     response['delta_link'] = result.odata_delta_link
 
-            self.logger.info(f"Retrieved groups delta response with {len(response['groups'])} groups")
+            self.logger.debug(f"Retrieved groups delta response with {len(response['groups'])} groups")
             return response
 
         except Exception as ex:
@@ -701,7 +701,7 @@ class MSGraphClient:
                 else:
                     break
 
-            self.logger.info(f"Retrieved {len(permissions)} permissions for file ID {item_id}.")
+            self.logger.debug(f"Retrieved {len(permissions)} permissions for file ID {item_id}.")
             return permissions
         except ODataError as e:
             log_skipped_part(self.logger, e, f"Error fetching file permissions for File ID {item_id}: {e}")
@@ -744,7 +744,7 @@ class MSGraphClient:
                 else:
                     break
 
-            self.logger.info(f"Retrieved {len(children)} children for folder {folder_id}")
+            self.logger.debug(f"Retrieved {len(children)} children for folder {folder_id}")
             return children
 
         except ODataError as e:

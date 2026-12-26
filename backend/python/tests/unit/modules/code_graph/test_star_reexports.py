@@ -213,3 +213,18 @@ async def test_a_base_through_an_alias_is_the_module_level_import(graph, index_f
     assert _targets(graph, INHERITS, "app/user.py") == {"pkg1/models.py::class:Model", "pkg2/models.py::class:Model"}
     a = next(e for e in graph.code_edges(INHERITS) if graph.blocks[e["_from"].split("/", 1)[1]]["name"] == "A")
     assert graph.blocks[a["_to"].split("/", 1)[1]]["recordId"] == "pkg1m"
+
+
+@pytest.mark.parametrize("decoy", [True, False])
+async def test_a_base_through_an_aliased_reexport_is_the_defining_class(graph, index_file, decoy) -> None:
+    # `from .x import A as B` in the package, then `class C(pkg.B)`: no class is named B, so a candidate by that
+    # name was another file's `B` (or nothing), while the base chain already reached A.
+    await index_file("recP", "pkg/__init__.py", b"from .x import A as B\n", "python")
+    await index_file("recX", "pkg/x.py", b"class A:\n    def hello(self):\n        return 1\n", "python")
+    if decoy:
+        await index_file("recO", "other/b.py", b"class B:\n    pass\n", "python")
+    await index_file("recU", "app/u.py", b"import pkg\n\n\nclass C(pkg.B):\n    def go(self):\n"
+                                         b"        return self.hello()\n", "python")
+    await _build(graph)
+    assert _targets(graph, INHERITS, "app/u.py") == {"pkg/x.py::class:A"}
+    assert _targets(graph, CALLS, "app/u.py") == {"pkg/x.py::method:A.hello"}

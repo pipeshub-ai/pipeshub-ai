@@ -1,4 +1,4 @@
-# backend/db test lock: requirements.lock plus pytest, for the migration tests. Hashed: install with
+# backend/db test lock: requirements.lock plus pytest and squawk-cli, for the migration tests and db.lint. Hashed: install with
 #   pip install --require-hashes --no-deps -r backend/db/requirements-test.lock
 # Regenerate from requirements-test.in with uv pip compile --generate-hashes --universal --python-version 3.12.
 alembic==1.20.0 \
@@ -409,6 +409,16 @@ sqlalchemy==2.1.5 \
     # via
     #   -r requirements.txt
     #   alembic
+squawk-cli==2.76.0 \
+    --hash=sha256:1adb43445bf8e3f9f30c115abc5a366a4076e364c173dc3e7dae5f3249662be1 \
+    --hash=sha256:1ba27465be07cb3cd3e60be31b2faf627b9773fe3e05e3eb485d9061c4725bd3 \
+    --hash=sha256:20365382a31aac29803092d2fb42bfc57b20290145bc9bcb66d04da9a40b354e \
+    --hash=sha256:5132166900ece2c4d35f898f76047b2dc37987ea7cf0dbff9756ebd1caa5e2a4 \
+    --hash=sha256:724ad6d08e92ed9ba2e3457c50fa14c921693ac704682d4c74346ee3bf564a11 \
+    --hash=sha256:965aff061befe81bd1ac099181d687533ed83999da74287458737b5cde627bb0 \
+    --hash=sha256:b073c19e92b3f53edb3eac8d51f7531e46326823452a93d319606be0ae553842 \
+    --hash=sha256:ea4335de1dc7c7eb604b8e6bfb0698e464f64f3492cf2ed91d72474fa7127708
+    # via -r requirements-test.in
 typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
     --hash=sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5

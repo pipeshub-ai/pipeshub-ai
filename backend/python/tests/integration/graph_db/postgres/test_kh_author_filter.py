@@ -1,6 +1,6 @@
 """PostgreSQL: the Knowledge listing's Author filter and Author options give the same answers as Neo4j and ArangoDB
 (``kh_author_support``'s oracle, which ``test_kh_author_filter_real_backends.py`` holds both of them to). The filter is a
-probe of ``graph.edges`` by its primary key from each listed row (OW-04: no denormalised column).
+probe of ``graph.edges`` by its primary key from each listed row (no denormalised column).
 
 Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_POOLER=none.
 """
@@ -63,6 +63,10 @@ async def test_author_ids_lists_p1_k1(kit: cases.Kit) -> None:
 async def test_dates_hold_records_not_containers(kit: cases.Kit) -> None:
     """A chat turn's dates bound records only: an old folder with a new file in it still opens onto that file."""
     await cases.check_dates_hold_records_not_containers(kit)
+
+
+async def test_a_collection_item_is_dated_by_its_own_date_first(kit: cases.Kit) -> None:
+    await cases.check_collection_items_are_dated_by_their_own_date(kit)
 
 
 async def test_a_dated_listing_keeps_one_clock(kit: cases.Kit) -> None:

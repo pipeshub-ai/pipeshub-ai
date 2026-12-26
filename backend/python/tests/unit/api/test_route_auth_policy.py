@@ -10,10 +10,12 @@ when a reviewed table names a route that does not exist.
 """
 
 import importlib
+from collections.abc import Iterable
 
 import pytest
-from fastapi import APIRouter
+from fastapi import APIRouter, FastAPI
 from fastapi.routing import APIRoute
+from starlette.routing import BaseRoute, Mount, Route
 
 # The service mains load the edition seams before any router; app.edition_config and
 # app.api.routes.search import each other, so importing a router first would fail.
@@ -33,6 +35,7 @@ _ROUTERS = {
     "toolsets": ("app.api.routes.toolsets", "router"),
     "health": ("app.api.routes.health", "router"),
     "record_access": ("app.api.routes.record_access", "router"),
+    "record_rows": ("app.api.routes.record_rows", "router"),
     "control_plane_drivers": ("app.api.routes.control_plane_drivers", "router"),
     "ai_models_registry": ("app.api.routes.ai_models_registry", "router"),
     "code_graph": ("app.api.routes.code_graph", "router"),
@@ -64,6 +67,7 @@ _ROUTERS = {
         "permission_explain_router",
     ),
     "user_access": ("app.connectors.api.user_access_router", "user_access_router"),
+    "citation_verification": ("app.api.routes.citation_verification", "router"),
 }
 
 # Router routes the middleware never authenticates (the main's EXCLUDE_PATHS), so a
@@ -104,6 +108,9 @@ _SERVICE_TOKEN_ROUTES = {
     ("agent", "GET", "/{agent_id}/internal/deletion"): {"agent:erase"},
     # WP-51: the usage report and budget notices name agents by key, for the token's org only.
     ("agent", "POST", "/internal/names"): {"agent:names"},
+    # MEM-V2-CIT-3b: Node's citation checks, for the token's org only.
+    ("citation_verification", "POST", "/citations/internal/verify"): {"citation:verify"},
+    ("citation_verification", "POST", "/citations/internal/locate-blocks"): {"citation:verify"},
     # Node's control plane (CPD-7): one org's legacy capability facts for its migration and sync.
     ("control_plane_drivers", "GET", "/legacy/capabilities"): {"capabilities:read"},
     ("control_plane_drivers", "GET", "/directory/users/{userId}/teams"): {"directory:read"},
@@ -152,7 +159,13 @@ _SERVICE_TOKEN_ROUTES = {
     ("entity", "PATCH", "/api/v1/entity/user/email"): {"entity:user:write"},
     # Node user and org deletion (C-14): a deleted principal's personal toolset and MCP instances.
     ("entity", "POST", "/api/v1/entity/internal/personal-instances/erase"): {"principal:erase"},
+    # Node user deletion and restore: the person's own access to project files, org from the token.
+    ("entity", "POST", "/api/v1/entity/internal/project-access/end"): {"principal:erase"},
+    ("entity", "POST", "/api/v1/entity/internal/project-access/give-back"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
+    # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes in memory's own graph collection.
+    ("entity", "GET", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},
+    ("entity", "POST", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},
     ("extraction", "POST", "/api/v1/extract/entities"): {"document:classify"},
 }
 # The knowledge hub's two browse routes admit the edition's browse scopes; none here (app/edition.py).
@@ -190,7 +203,9 @@ def _methods(route: APIRoute) -> list[str]:
 
 
 def _listed(owner: str, route: APIRoute, table: set[tuple[str, str, str]]) -> bool:
-    return any((owner, method, route.path) in table for method in _methods(route))
+    """Every method is in the table: a reviewed GET says nothing of a POST at its path."""
+    methods = _methods(route)
+    return bool(methods) and all((owner, method, route.path) in table for method in methods)
 
 
 def _service_scopes(route: APIRoute) -> set[str]:
@@ -263,56 +278,125 @@ def test_every_router_a_service_imports_is_listed(main: str) -> None:
     assert not missing, f"{main} imports routers missing from _ROUTERS: {missing}"
 
 
-@pytest.mark.parametrize("main", sorted(_SKIPS_TOKEN_AUTH))
-def test_every_route_a_service_serves_is_checked(main: str) -> None:
-    """A served route is skipped by the middleware exactly when it is reviewed token-free;
-    every other one is walked through _ROUTERS, or declared in the main with a policy (and,
-    if that policy admits a service token, listed in _SERVICE_TOKEN_ROUTES)."""
-    module = importlib.import_module(main)
-    app = module.app
+def _is_docs_route(app: FastAPI, route: BaseRoute) -> bool:
+    """FastAPI's own docs pages; anything else served at their paths is not."""
     docs = {app.openapi_url, app.docs_url, app.swagger_ui_oauth2_redirect_url, app.redoc_url}
-    # include_router copies a route but keeps its endpoint function.
-    walked = {route.endpoint for _, route in _ROUTES}
-    token_free = {
-        route.endpoint for name, route in _ROUTES if _listed(name, route, _TOKEN_FREE_ROUTES)
-    }
+    return type(route) is Route and route.path in docs and route.endpoint.__module__ == "fastapi.applications"
+
+
+def _walked_as(served: APIRoute) -> tuple[str, APIRoute] | None:
+    """The route of a listed router that ``served`` was included from. include_router copies a
+    route under a prefix and keeps its endpoint, methods and token policies; the same endpoint
+    registered another way is another route, which no router test checked."""
+    policies = _policies(served)
+    return next(
+        (
+            (name, route)
+            for name, route in _ROUTES
+            if route.endpoint is served.endpoint
+            and route.methods == served.methods
+            and served.path.endswith(route.path)
+            and all(policy in policies for policy in _policies(route))
+        ),
+        None,
+    )
+
+
+def _served_route_problems(main: str, app: FastAPI, routes: Iterable[BaseRoute]) -> list[str]:
+    module = importlib.import_module(main)
     problems = []
-    for route in app.routes:
+    admitted = {}
+    for route in routes:
         if not isinstance(route, APIRoute):
-            if getattr(route, "path", None) not in docs:
+            if not _is_docs_route(app, route):
                 problems.append(
                     f"not an APIRoute, so no test checks it; serve it from a router in _ROUTERS: {route!r}"
                 )
             continue
         where = f"{_methods(route)} {route.path} ({route.endpoint.__module__})"
         skipped = _SKIPS_TOKEN_AUTH[main](module, route.path)
-        free = route.endpoint in token_free or _listed(main, route, _TOKEN_FREE_APP_ROUTES)
+        walked = _walked_as(route)
+        free = _listed(main, route, _TOKEN_FREE_APP_ROUTES) or (
+            walked is not None and _listed(*walked, _TOKEN_FREE_ROUTES)
+        )
         if skipped and not free:
             problems.append(
                 "the middleware skips it but it is not in _TOKEN_FREE_ROUTES (router route) "
-                f"or _TOKEN_FREE_APP_ROUTES (app route): {where}"
+                f"or _TOKEN_FREE_APP_ROUTES (app route), for every method: {where}"
             )
         elif free and not skipped:
             problems.append(
                 "listed in _TOKEN_FREE_ROUTES or _TOKEN_FREE_APP_ROUTES but the middleware "
                 f"authenticates it; drop the entry or add the path to the main's skip list: {where}"
             )
-        elif skipped or route.endpoint in walked:
+        elif skipped or walked:
             continue
         elif route.endpoint.__module__ != main or not _policies(route):
             problems.append(
                 "no test checks its token policy; add its router to _ROUTERS, "
                 f"or give the app route a token policy: {where}"
             )
-        elif any(policy.kind == "service" or policy.service_scopes for policy in _policies(route)) and any(
-            _SERVICE_TOKEN_ROUTES.get((main, method, route.path)) != _service_scopes(route)
-            for method in _methods(route)
-        ):
-            problems.append(
-                f"admits a service token but is not in _SERVICE_TOKEN_ROUTES as ({main!r}, method, path) "
-                f"with scopes {sorted(_service_scopes(route))}: {where}"
-            )
+        elif any(policy.kind == "service" or policy.service_scopes for policy in _policies(route)):
+            admitted.update({(main, method, route.path): _service_scopes(route) for method in _methods(route)})
+    reviewed = {key: scopes for key, scopes in _SERVICE_TOKEN_ROUTES.items() if key[0] == main}
+    if admitted != reviewed:
+        problems.append(
+            f"the app's own routes admit service tokens as {admitted}, but _SERVICE_TOKEN_ROUTES has {reviewed}"
+        )
+    return problems
+
+
+@pytest.mark.parametrize("main", sorted(_SKIPS_TOKEN_AUTH))
+def test_every_route_a_service_serves_is_checked(main: str) -> None:
+    """A served route is skipped by the middleware exactly when it is reviewed token-free;
+    every other one is walked through _ROUTERS, or declared in the main with a policy (and,
+    exactly when that policy admits a service token, listed in _SERVICE_TOKEN_ROUTES)."""
+    app = importlib.import_module(main).app
+    problems = _served_route_problems(main, app, app.routes)
     assert not problems, f"{main}: {problems}"
+
+
+def _planted(kind: str, app: FastAPI) -> BaseRoute:
+    listed = next(route for name, route in _ROUTES if name == "openai_models")
+    health = next(route for route in app.routes if route.path == "/health")
+    return {
+        "a method nobody reviewed on a token-free path": lambda: APIRoute(
+            "/health", health.endpoint, methods=["GET", "POST"]
+        ),
+        "a mount at a docs path": lambda: Mount("/docs", app=FastAPI()),
+        "a page of ours at a docs path": lambda: Route("/docs", health.endpoint),
+        "a listed router's endpoint under another path, without its policy": lambda: APIRoute(
+            "/api/v1/models-alias", listed.endpoint, methods=sorted(listed.methods)
+        ),
+        "a listed router's endpoint at its own path, without its policy": lambda: APIRoute(
+            f"/v1{listed.path}", listed.endpoint, methods=sorted(listed.methods)
+        ),
+    }[kind]()
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "a method nobody reviewed on a token-free path",
+        "a mount at a docs path",
+        "a page of ours at a docs path",
+        "a listed router's endpoint under another path, without its policy",
+        "a listed router's endpoint at its own path, without its policy",
+    ],
+)
+def test_an_unreviewed_route_is_reported(kind: str) -> None:
+    app = importlib.import_module("app.query_main").app
+    assert len(_served_route_problems("app.query_main", app, [*app.routes, _planted(kind, app)])) == 1
+
+
+def test_a_reviewed_service_admission_the_app_route_no_longer_makes_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = importlib.import_module("app.connectors_main").app
+    monkeypatch.setitem(
+        _SERVICE_TOKEN_ROUTES, ("app.connectors_main", "GET", "/health/vector-db/memory"), {"config:read"}
+    )
+    assert len(_served_route_problems("app.connectors_main", app, app.routes)) == 1
 
 
 def test_every_reviewed_entry_names_a_route() -> None:

@@ -323,6 +323,11 @@ class CollectionNames(Enum):
     # Storage mappings
     VIRTUAL_RECORD_TO_DOC_ID_MAPPING = "virtualRecordToDocIdMapping"
     STAGE_STATES = "stageStates"
+    # Link keys: the key nodes references and targets meet at, each holder's link state, and the edges between
+    # records and key nodes (kinds REFERS_TO, LIVES_AT, LIVED_AT). Written and read by the connectors service only.
+    LINK_KEYS = "linkKeys"
+    LINK_STATES = "linkStates"
+    LINK_REFS = "linkRefs"
     # Agent Builder collections
     AGENT_TEMPLATES = "agentTemplates"
     AGENT_INSTANCES = "agentInstances"
@@ -383,6 +388,10 @@ class ExtensionTypes(Enum):
     JPEG = "jpeg"
     WEBP = "webp"
     SVG = "svg"
+    GIF = "gif"
+    BMP = "bmp"
+    TIFF = "tiff"
+    TIF = "tif"
     HEIC = "heic"
     HEIF = "heif"
     EPUB = "epub"
@@ -484,6 +493,8 @@ class MimeTypes(Enum):
     HEIF = "image/heif"
     ZIP = "application/zip"
     GIF = "image/gif"
+    BMP = "image/bmp"
+    TIFF = "image/tiff"
     EPUB = "application/epub+zip"
     PYTHON = "text/x-python"
     PYTHON_SCRIPT = "text/x-python-script"
@@ -682,6 +693,22 @@ class ProgressStatus(Enum):
     # The file needs a password to open. Terminal: only a new version of the
     # file (or, later, a password) changes the outcome, so nothing retries it.
     PASSWORD_PROTECTED = "PASSWORD_PROTECTED"
+
+
+# Where indexing leaves a record it has finished with: every status but the ones still waiting or running, and FAILED,
+# which the pipeline may take up again.
+INDEXING_SETTLED_STATUSES = [
+    status.value
+    for status in ProgressStatus
+    if status
+    not in (
+        ProgressStatus.NOT_STARTED,
+        ProgressStatus.QUEUED,
+        ProgressStatus.PAUSED,
+        ProgressStatus.IN_PROGRESS,
+        ProgressStatus.FAILED,
+    )
+]
 
 
 class DeleteSource(str, Enum):

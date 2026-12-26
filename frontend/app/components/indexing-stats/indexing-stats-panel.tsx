@@ -344,7 +344,7 @@ export function IndexingStatsPanel({
 }
 
 // Helper components
-function StatusActionButton({
+export function StatusActionButton({
   label,
   icon,
   onClick,

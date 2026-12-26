@@ -274,6 +274,9 @@ export const selectAgentHarnessPaused = (s: Pick<FeatureFlagsState, 'agentHarnes
 /** Whether to look for and reattach to an in-flight durable run. */
 export const selectAgentHarnessResumeEnabled = (s: Pick<FeatureFlagsState, 'agentHarness'>) =>
   s.agentHarness?.resumeInFlightRuns === true;
+/** The server has said what the harness serves. Until then a "no" above means "not loaded yet". */
+export const selectAgentHarnessKnown = (s: Pick<FeatureFlagsState, 'agentHarness' | 'flags' | 'readFailed'>) =>
+  s.agentHarness !== null || selectFeatureFlagsKnown(s);
 
 /**
  * Labs `ENABLE_SCHEDULED_RUNS` (P8a) alone (ADR-SCH-02 D1): a firing runs on the harness where the org has it and as

@@ -8,6 +8,8 @@ const context = (extra: Record<string, unknown> = {}) => ({
   conversationId: 'c1',
   previousConversations: [{ role: 'user_query', content: 'earlier' }],
   isNewConversation: false,
+  inProject: false,
+  measurementFrames: false,
   ...extra,
 })
 
@@ -78,13 +80,24 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       expect(payload).not.to.have.property('agentCapabilities')
     })
 
-    it('forwards includeRetrievalContext on a non-agent assistant turn', () => {
+    it('forwards includeRetrievalContext on a non-agent assistant turn of a caller who may have it', () => {
       const { payload } = buildAiChatRequest(
         { kind: 'assistant' },
         { query: 'q', chatMode: 'internal_search', includeRetrievalContext: true },
-        context(),
+        context({ measurementFrames: true }),
       )
       expect(payload.includeRetrievalContext).to.equal(true)
+    })
+
+    it("drops a member's includeRetrievalContext on every kind of turn", () => {
+      for (const target of [{ kind: 'assistant' }, { kind: 'agent', agentKey: 'a1' }] as const) {
+        const { payload } = buildAiChatRequest(
+          target,
+          { query: 'q', chatMode: 'internal_search', includeRetrievalContext: true },
+          context(),
+        )
+        expect(payload).not.to.have.property('includeRetrievalContext')
+      }
     })
 
     it('forwards keywordSearchBudget on assistant, assistant-agent and agent turns', () => {
@@ -195,12 +208,30 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
         linkedKnowledgeBaseId: 'linked-kb',
       } as never)
       const turn = (body: Record<string, unknown>) =>
-        buildAiChatRequest({ kind: 'assistant' }, { query: 'q', ...body }, context({ project: {} as never }))
+        buildAiChatRequest({ kind: 'assistant' }, { query: 'q', ...body }, context({ project: {} as never, inProject: true }))
           .payload.filters
 
       expect(turn({ noSources: true })).to.deep.include({ apps: [], kb: ['linked-kb'] })
+      // A loaded project counts by itself.
+      const loaded = buildAiChatRequest({ kind: 'assistant' }, { query: 'q', noSources: true }, context({ project: {} as never, inProject: false }))
+      expect(loaded.payload.filters).to.deep.include({ apps: [], kb: ['linked-kb'] })
       // Nothing sent and nothing turned off is the whole project.
       expect(turn({})).to.deep.include({ apps: ['app-1'], kb: ['kb-1', 'linked-kb'] })
+    })
+
+    it('every source turned off counts only in a project, also when that is not loaded', () => {
+      const strict = (target: Parameters<typeof buildAiChatRequest>[0], more: object = {}, body: object = { noSources: true }) =>
+        buildAiChatRequest(target, { query: 'q', ...body }, context(more)).payload.strictScope
+
+      expect(strict({ kind: 'assistant' }, { inProject: true })).to.equal(true)
+      expect(strict({ kind: 'assistant' }, { inProject: true }, {})).to.equal(undefined)
+      expect(strict({ kind: 'assistant' })).to.equal(undefined)
+      expect(strict({ kind: 'agent', agentKey: 'a1' })).to.equal(undefined)
+      expect(strict({ kind: 'assistant' }, {}, { noSources: true, appliedFilters: { apps: [], kb: [] } })).to.equal(undefined)
+      expect(strict({ kind: 'assistant' }, {}, { noSources: true, appliedFilters: { apps: [], kb: [], narrowed: false } })).to.equal(undefined)
+      // Asked in a project the chat has left since: none stays none.
+      expect(strict({ kind: 'assistant' }, {}, { noSources: true, appliedFilters: { apps: [], kb: [], narrowed: true } })).to.equal(true)
+      expect(strict({ kind: 'assistant' }, {}, { filters: { strictScope: true } }), 'asked for in the filters').to.equal(true)
     })
   })
 })

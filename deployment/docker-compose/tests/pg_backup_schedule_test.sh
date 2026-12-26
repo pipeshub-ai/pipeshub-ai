@@ -287,9 +287,9 @@ push() { # [env assignments...] -> archive-push output; the gap directory says w
 }
 marked() { [ -n "$(ls -A "$gaps" 2>/dev/null)" ] && echo marked || echo none; }
 drop="WARN: dropped WAL file '000000010000000000000001' because archive queue exceeded 4GiB"
-check "archive queue capped at 4GiB by default" "$(push | head -1)" "queue max: 4GiB"
-check "a cap from pgbackrest.env is kept" "$(push PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX=20GiB | head -1)" "queue max: 20GiB"
-check "an empty cap means no cap" "$(push PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX= | head -1)" "queue max: unset"
+check "archive queue capped at 4GiB by default" "$(push | sed -n 1p)" "queue max: 4GiB"
+check "a cap from pgbackrest.env is kept" "$(push PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX=20GiB | sed -n 1p)" "queue max: 20GiB"
+check "an empty cap means no cap" "$(push PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX= | sed -n 1p)" "queue max: unset"
 push >/dev/null
 check "a pushed segment marks no gap" "$(marked)" none
 push STUB_PUSH_OUT="$drop" >/dev/null; rc=$?
@@ -313,9 +313,9 @@ check "each dropped segment adds its own mark" "$(ls "$gaps" | tr '\n' ' ')" "00
 set +e; push STUB_PUSH_RC=82 >/dev/null; rc=$?; set -e
 check "a failed push fails the archive_command" "$rc" 82
 # scripts/pg-restore.sh finds the installer's compose files: a stand-in docker prints the COMPOSE_FILE it was given and fails
-mkdir -p "$work/install/scripts"; cp "$here/scripts/pg-restore.sh" "$here/scripts/pipeshub-compose.sh" "$work/install/scripts/"
+mkdir -p "$work/install/scripts"; cp "$here/scripts/pg-restore.sh" "$here/scripts/pg-restore-compare.pl" "$here/scripts/pipeshub-compose.sh" "$work/install/scripts/"
 printf '#!/bin/sh\necho "docker called" >&2; echo "COMPOSE_FILE=${COMPOSE_FILE:-}" >&2; exit 1\n' > "$work/docker"; chmod +x "$work/docker"
-restore_files() { (cd "$work/install" && env -u COMPOSE_FILE PATH="$work:$PATH" "$@" bash scripts/pg-restore.sh latest 2>&1 | sed -n 's/^COMPOSE_FILE=//p' | head -1); }
+restore_files() { (cd "$work/install" && env -u COMPOSE_FILE PATH="$work:$PATH" "$@" bash scripts/pg-restore.sh latest 2>&1 | sed -n 's/^COMPOSE_FILE=//p' | sed -n 1p); }
 printf 'PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml:docker-compose.postgres-backup.yml\n' > "$work/install/.env"
 check "pg-restore.sh takes the installer's compose files from .env" "$(restore_files)" \
   "docker-compose.yml:docker-compose.postgres-docstore.yml:docker-compose.postgres-backup.yml"
@@ -328,13 +328,17 @@ check "a COMPOSE_FILE in .env is left to Compose" "$(restore_files)" ""
 printf 'COMPOSE_PROJECT_NAME=pipeshub-ai\n' > "$work/install/.env"
 check "a .env with neither key: pg-restore.sh goes on to Compose" \
   "$(cd "$work/install" && env -u COMPOSE_FILE PATH="$work:$PATH" bash scripts/pg-restore.sh latest 2>&1 | grep -c 'docker called')" 1
-# a stand-in stack whose `pgbackrest restore` fails: the volume the script made is removed, and no other
+# a stand-in stack whose `pgbackrest restore` fails: the volume the script made is removed, and no other. Its two services are alike,
+# so the configuration check goes through (tests/postgres_restore_copy_exec_test.sh covers the check itself)
 cat > "$work/docker" <<'EOF'
 #!/bin/sh
-echo "$*" >> "$STUB_LOG"
+printf '%s\n' "$*" >> "$STUB_LOG"
 case "$*" in
   "compose config") echo "name: qa" ;;
   "compose config --services") echo pg-backup ;;
+  "compose config --format json pg-backup pg-restore-copy")
+    printf '{\n  "services": {\n    "pg-backup": {\n      "image": "qa"\n    },\n    "pg-restore-copy": {\n      "image": "qa"\n    }\n  }\n}\n' ;;
+  "run "*" --entrypoint perl qa -e "*) while [ "$1" != -e ]; do shift; done; exec perl -e "$2" ;;
   "volume inspect "*) [ -n "${STUB_VOLUME_EXISTS:-}" ] ;;
   *" pgbackrest restore"*) echo "stand-in: restore failed" >&2; exit 42 ;;
 esac

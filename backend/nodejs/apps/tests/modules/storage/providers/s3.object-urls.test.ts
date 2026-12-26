@@ -319,7 +319,7 @@ describe('AmazonS3Adapter stored object URLs', () => {
       } catch (error) {
         expect(error).to.be.instanceOf(StorageUrlParseError)
         const e = error as StorageUrlParseError
-        expect(e.code).to.match(/STORAGE_URL_UNPARSEABLE$/)
+        expect(e.code).to.equal('STORAGE_URL_UNPARSEABLE')
         expect(e.metadata).to.include({ bucket: 'pipeshub', region: 'us-east-1', origin: 'http://evil.example:8333', documentId: 'doc-7' })
         expect(e.metadata).to.not.have.property('url')
         expect(JSON.stringify(e.metadata)).to.not.match(/zephyr|sekret|other\/|pw/)
@@ -349,7 +349,8 @@ describe('AmazonS3Adapter stored object URLs', () => {
         // The access line is written when the response finishes, after the client has the body.
         await new Promise((resolve) => setTimeout(resolve, 50))
         const lines = JSON.stringify(recordsOf(records, id))
-        expect(lines).to.include('STORAGE_URL_UNPARSEABLE')
+        expect(lines).to.include('"STORAGE_URL_UNPARSEABLE"')
+        expect(lines).to.not.include('STORAGE_STORAGE_')
         for (const text of [lines, body]) {
           expect(text).to.not.include('sekret')
           expect(text).to.not.include('zephyr')

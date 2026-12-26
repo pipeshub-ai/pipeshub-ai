@@ -133,6 +133,13 @@ async def _turns_apart(db: KernelDB, org: str, apps: list[str], due: dict[tuple[
     return made + (1 if any(k[0] == org for k in turns) else 0)
 
 
+def next_turn_in(due: dict[tuple[str, str], float], now: float, *, since: float) -> float:
+    """Seconds until a connector waiting on a retry (``due``) or held back by the net (``_HELD``) may take its turn; inf when none waits. ``since``: when the pass
+    that looked at the connectors began. A time that passed during it counts as now (the pass may have looked before it came); one that passed before it does not:
+    the pass saw it, so that connector's turn has started or it is no longer a candidate, and counting it would keep the loop at its poll for ever."""
+    return min((max(t - now, 0.0) for t in (*due.values(), *_HELD.values()) if since < t < _NEVER), default=_NEVER)
+
+
 def _may_turn(org: str, app: str, due: dict[tuple[str, str], float], now: float) -> bool:
     """The connector's turn has come: not waiting on a retry (``due``) nor held back by the net (``_HELD``)."""
     return due.get((org, app), 0.0) <= now and _HELD.get((org, app), 0.0) <= now

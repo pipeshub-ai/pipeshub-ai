@@ -95,6 +95,12 @@ class Store(Protocol):
 
     async def load_more(self, world: World) -> None: ...
 
+    async def remove_node_only(self, org: str, key: str, collection: str) -> None: ...
+
+    async def add_user_node(self, org: str, key: str, email: str, name: str) -> None: ...
+
+    async def add_stray_membership(self, org: str, user: str) -> None: ...
+
 
 _LOG = logging.getLogger("people-lookup-it")
 
@@ -249,6 +255,48 @@ async def check_members_listed_after_linked_people(store: Store) -> None:
     assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False), (PRIYANKA, False)], got
 
 
+async def check_member_whose_node_is_gone(store: Store) -> None:
+    """A membership edge that outlives its user node (ArangoDB keeps the edge when only the document is removed) is no
+    member: the picker still lists the others instead of failing with a 503."""
+    world = lookup_world()
+    await _load(store, world)
+    await store.remove_node_only(store.org(ORG_A), PRIYANKA, "users")
+    got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR, members=True)
+    assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False)], got
+
+
+async def check_other_orgs_dangling_member(store: Store) -> None:
+    """Another org's member whose node is gone: that org's lookup answers (no 503) and this org's list is unchanged."""
+    bob = "u-bob-globex"
+    world = lookup_world()
+    world.users[bob] = {**_user(bob, ORG_B, "bob@globex.test"), "name": "Bob Brown"}
+    await _load(store, world)
+    await store.remove_node_only(store.org(ORG_B), bob, "users")
+    assert await lookup(store, world, ORG_B, SAM, "bo", AUTHOR, members=True) == []
+    got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR, members=True)
+    assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False), (PRIYANKA, False)], got
+
+
+async def check_reused_key_of_a_dangling_member(store: Store) -> None:
+    """A removed member's edge into this org stays, and another org writes a user under the same key: this org lists
+    nobody for it, the other org's user is not its member."""
+    world = lookup_world()
+    await _load(store, world)
+    await store.remove_node_only(store.org(ORG_A), PRIYANKA, "users")
+    await store.add_user_node(store.org(ORG_B), PRIYANKA, "priyanka@globex.test", "Priyanka Das")
+    got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR, members=True)
+    assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False)], got
+
+
+async def check_stray_membership_edge_from_another_org(store: Store) -> None:
+    """Another org's user with a membership edge into this org is not listed by this org."""
+    world = lookup_world()
+    await _load(store, world)
+    await store.add_stray_membership(store.org(ORG_A), SAM)
+    got = await lookup(store, world, ORG_A, ARJUN, "sam", AUTHOR, members=True)
+    assert got == [], got
+
+
 async def check_outsider_only_for_readers_of_p2(store: Store) -> None:
     """TS-PPL-05 (D4): Lena, not a member, is listed by name to Arjun, who reads P2, and to nobody else."""
     world = lookup_world()
@@ -328,9 +376,9 @@ def _with_many_unreadable(world: World, count: int) -> World:
 
 
 async def check_no_match_unreadable_and_other_org_alike(store: Store, rounds: int = 15) -> dict[str, float]:
-    """TS-ISO-02 / TS-ISO-04 / R1-1: no match, a random name, a person with only unreadable records (30, and 1,000)
+    """TS-ISO-02 / TS-ISO-04: no match, a random name, a person with only unreadable records (30, and 1,000)
     and another org's person all answer the same (empty). The time may differ: the lookup probes the named people's
-    records under one deadline, and a deadline counts as timing (scale review R1-10). Returns the
+    records under one deadline, and a deadline counts as timing. Returns the
     medians, for the report."""
     world = _with_many_unreadable(lookup_world(), 1000)
     await _load(store, world)
@@ -407,7 +455,7 @@ async def check_connector_ids_narrow(store: Store) -> None:
 
 
 async def check_matching_parity(store: Store) -> None:
-    """R1-10 on a real store: the bounded lookup answers as the lookup it replaces
+    """On a real store, the bounded lookup answers as the lookup it replaces
     (``people_filter.readable_people_named`` over the reader-checked map), for exact and prefix names, emails, the
     caller and namesakes known only through unreadable records."""
     from app.core.org_context import OrgContext, bind
@@ -457,7 +505,7 @@ def crowded_world() -> World:
 
 
 async def check_no_cap_exact_hit_or_namesake_decides(store: Store) -> None:
-    """R1-2/R1-3/R1-4 by name: 220 unreadable namesakes, an unreadable exact "Priya" and an unreadable node of
+    """By name: 220 unreadable namesakes, an unreadable exact "Priya" and an unreadable node of
     Priya's email under another name change nothing. Every answer equals the one with unreadable records (and the nodes
     they leave linked to nothing) deleted, and Priya is listed under her own name."""
     world = crowded_world()
@@ -489,7 +537,7 @@ def two_app_world() -> World:
 
 
 async def check_agent_scope(store: Store) -> None:
-    """TS-PPL-03 / R1-5: with an agent whose knowledge is the first connector, Xavier (readable only through X2, in the
+    """TS-PPL-03: with an agent whose knowledge is the first connector, Xavier (readable only through X2, in the
     second) is not listed and Priya (P1, first connector) is; without the agent both are. An agent with no source lists
     no one. The agent's filters come from the real ``_resolve_turn_filters``, read as the caller."""
     world = two_app_world()

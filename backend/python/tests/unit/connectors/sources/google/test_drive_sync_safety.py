@@ -13,6 +13,12 @@ from google.auth.exceptions import RefreshError
 from googleapiclient.errors import HttpError
 
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.sync_point.checkpoint_hold import (
+    HELD_RUNS_FIELD,
+    MAX_HELD_RUNS,
+    hold_again,
+    released,
+)
 from app.connectors.sources.google.common.access_problems import (
     AccessProblem,
     classify_access_problem,
@@ -21,12 +27,6 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
     ServiceAccountKeyError,
 )
 from app.connectors.sources.google.drive.team.user_status import UserStatusTracker
-from app.connectors.sources.google.drive.utils.checkpoint_hold import (
-    HELD_RUNS_FIELD,
-    MAX_HELD_RUNS,
-    hold_again,
-    released,
-)
 from app.connectors.sources.google.drive.utils.drive_full_sync_reconciler import (
     FullSyncLedger,
 )
@@ -46,6 +46,7 @@ from app.connectors.sources.google.drive.utils.native_revisions import (
     native_content_changed,
 )
 from app.models.entities import AppUser
+from tests.support.log_capture import warnings_of
 
 LOGGER = logging.getLogger("drive-sync-safety")
 
@@ -343,9 +344,13 @@ class TestRunReport:
 
         assert conn._create_personal_record_group.await_count == 4
         assert conn._run_report.refused_users == {"refused1@acme.example", "refused2@acme.example"}
-        errors = [c for c in conn.logger.error.call_args_list if "My Drive" in str(c.args[0])]
-        assert len(errors) == 1 and "broken@acme.example" in errors[0].args[0]
-        assert errors[0].kwargs.get("exc_info") is True
+        skipped = [c for c in warnings_of(conn.logger) if "My Drive" in str(c)]
+        assert len(skipped) == 1 and "broken@acme.example" in str(skipped[0])
+        assert not skipped[0].kwargs.get("exc_info")  # an upstream failure: no stack
+        assert not [c for c in conn.logger.log.call_args_list if c.args[0] >= logging.ERROR]
+        conn.logger.error.assert_not_called()
+        conn.logger.exception.assert_not_called()
+        conn.logger.critical.assert_not_called()
         assert len(sent) == 1 and "s1" in sent[0]["message"]
 
     async def test_syncing_users_reports_refused_users_once_and_keeps_the_others_errors(self, monkeypatch) -> None:
@@ -357,6 +362,7 @@ class TestRunReport:
 
         monkeypatch.setattr(team_connector.asyncio, "sleep", AsyncMock())
         conn = object.__new__(team_connector.GoogleDriveTeamConnector)
+        conn.connector_id = "conn-1"
         conn.logger = MagicMock()
         conn.max_concurrent_batches = 10
         conn._sync_ledger = MagicMock()
@@ -377,8 +383,12 @@ class TestRunReport:
 
         await conn._process_users_in_batches(users)
 
-        errors = conn.logger.error.call_args_list
-        assert len(errors) == 1 and "broken@acme.example" in errors[0].args[0]
+        skipped = [c for c in warnings_of(conn.logger) if "broken@acme.example" in str(c)]
+        assert len(skipped) == 1
+        assert not [c for c in conn.logger.log.call_args_list if c.args[0] >= logging.ERROR]
+        conn.logger.error.assert_not_called()
+        conn.logger.exception.assert_not_called()
+        conn.logger.critical.assert_not_called()
         conn._sync_ledger.note_incomplete.assert_called()
         assert [c.args[0] for c in conn.logger.warning.call_args_list if "batch failed" in c.args[0]] == [
             "1 user sync(s) in this batch failed"
@@ -508,6 +518,39 @@ class TestCheckpointHold:
         assert hold_again(point) is None
         assert released(point) == {HELD_RUNS_FIELD: 0}
         assert released({}) == {}
+
+
+class TestProvenOwnerGrant:
+    async def test_the_owner_grant_names_the_owner_by_the_permission_id_the_metadata_gives(self) -> None:
+        """At a re-used address the metadata's owner may be the earlier account. Named by its own permissionId, that
+        grant fails closed; named by the address's current Directory id, it would reach the current holder."""
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        from app.ee.permission_sync.google_drive_workspace import (
+            GoogleDriveWorkspacePermissionsMixin,
+        )
+        from tests.support.address_handoff import handed_over
+
+        accounts = await handed_over("drive-1", "ana@x.com", "dir-old", "dir-new")
+        await accounts.note_other_ids([("ana@x.com", "dir-new", "perm-new")])
+        stub = SimpleNamespace(
+            _empty_list_lock=asyncio.Lock(), _empty_list_counted={"f1"}, _empty_list_readers={},
+            _load_empty_list_runs=AsyncMock(return_value={"f1": MAX_HELD_RUNS}), _save_empty_list_runs=AsyncMock(),
+            _is_inactive_email=lambda _email: False, _listed_id=lambda _email: "dir-new", logger=MagicMock(),
+        )
+
+        async def owner_grant(permission_id: str) -> object:
+            batch, _, _ = await GoogleDriveWorkspacePermissionsMixin._proven_grants_after_held_runs(
+                stub, "f1", {"owners": [{"emailAddress": "ana@x.com", "permissionId": permission_id}]}, None)
+            [grant] = list(batch)
+            return grant
+
+        earlier, current = await owner_grant("perm-old"), await owner_grant("perm-new")
+
+        assert earlier.external_id == "perm-old" and not accounts.holds(earlier.email, earlier.external_id)
+        assert current.external_id == "perm-new" and accounts.holds(current.email, current.external_id)
 
 
 class TestNativeRevisions:

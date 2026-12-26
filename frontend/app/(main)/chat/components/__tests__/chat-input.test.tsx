@@ -5,6 +5,7 @@ import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 import { PromptLibraryApi } from '@/chat/components/prompt-library/api';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { checkUploadReady, uploadKnownReady } from '@/lib/api/upload-readiness';
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 const streaming = vi.hoisted(() => ({
@@ -205,10 +206,12 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/mobile-query-options-shee
 }));
 
 import { ChatInput } from '../chat-input';
-import { ASSISTANT_CTX, useChatStore } from '@/chat/store';
+import { ASSISTANT_CTX, projectCapabilitiesKey, useChatStore } from '@/chat/store';
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
 import { useCommandStore } from '@/lib/store/command-store';
 import { toast, useToastStore } from '@/lib/store/toast-store';
+import { sayNothingOpen } from '@/chat/utils/open-scope';
+import { restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
 import { useCommandCatalog } from '@/chat/commands';
 import { useWorkspaceHeads } from '@/chat/builtin-results';
 import { chatSlots, useAuthStore } from '@/config';
@@ -1143,6 +1146,29 @@ describe('ChatInput — attachments', () => {
     expect(screen.queryByText('Drop files here')).toBeNull();
   });
 
+  it('asks about setup at the upload box, and opens the picker only when nothing is missing', async () => {
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    renderInput({ onUploadFile: vi.fn() });
+    openPlusMenu();
+    fireEvent.click(screen.getByText('Attach files'));
+
+    await act(async () => {});
+    // The box itself, below its heading.
+    const box = () => screen.getByText(/^Supports:/);
+    vi.mocked(checkUploadReady).mockClear();
+    vi.mocked(uploadKnownReady).mockReturnValueOnce(false);
+    vi.mocked(checkUploadReady).mockResolvedValueOnce(false);
+    fireEvent.click(box());
+    await act(async () => {});
+    expect(checkUploadReady).toHaveBeenCalledWith('attachment');
+    expect(click).not.toHaveBeenCalled();
+
+    vi.mocked(uploadKnownReady).mockReturnValueOnce(true);
+    fireEvent.click(box());
+    expect(click).toHaveBeenCalledTimes(1);
+    click.mockRestore();
+  });
+
   it('opens the upload area from the + menu and shows the attachment limits', () => {
     renderInput({ onUploadFile: vi.fn() });
 
@@ -2061,6 +2087,63 @@ describe('ChatInput — @ in agent and project chats', () => {
     expect(onSend.mock.calls[0][2]).toEqual([expect.objectContaining({ id: 'brief' })]);
   });
 
+  it("says under the box when none of a plain chat's sources can be opened, until another is picked", () => {
+    useChatStore.setState({
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
+    });
+    renderInput();
+    expect(screen.getByTestId('nothing-open').textContent).toContain("You can't open any of the sources this chat is limited to.");
+    // Said there already, so not in a toast too; without the line the toast says it.
+    const toasts = () => useToastStore.getState().toasts.length;
+    const before = toasts();
+    sayNothingOpen('picked');
+    expect(toasts()).toBe(before);
+    act(() => useChatStore.getState().setFilters({ apps: ['lost', 'open'], kb: [] }));
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+    act(() => sayNothingOpen('picked'));
+    expect(toasts()).toBe(before + 1);
+  });
+
+  it('says it in a toast while a panel stands where the line would be', () => {
+    useChatStore.setState({
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
+    });
+    renderInput();
+    const before = useToastStore.getState().toasts.length;
+    fireEvent.click(screen.getAllByTestId('chat-model-selector')[0]);
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+    act(() => sayNothingOpen('picked'));
+    expect(useToastStore.getState().toasts.length).toBe(before + 1);
+  });
+
+  it('puts two refused questions back in the order they were asked', async () => {
+    const refusals: Array<(ok: boolean) => void> = [];
+    const onSend = vi.fn(() => new Promise<boolean>((resolve) => refusals.push(resolve)));
+    renderInput({ onSend });
+    for (const question of ['first', 'second']) {
+      type(question);
+      fireEvent.click(sendButton());
+    }
+    type('typed since');
+    expect(refusals).toHaveLength(2);
+    await act(async () => refusals[0](false));
+    await act(async () => refusals[1](false));
+    expect(composer().value).toBe('first\nsecond\ntyped since');
+  });
+
+  it('a source deleted since shows as a chip without its name, and can be removed', () => {
+    const gone = { id: 'gone', name: 'Old handbook', nodeType: 'app', connector: 'KB', deleted: true };
+    restoreAppliedFilters({ apps: [gone], kb: [] }, false);
+    renderInput();
+    expect(screen.getByTestId('nothing-open')).toBeTruthy();
+    expect(screen.queryByText('Old handbook')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: "Remove A source you can't open" }));
+    expect(useChatStore.getState().settings.filters.apps).toEqual([]);
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+  });
+
   it('names no chip outside a project chat, and sends every chip', () => {
     const doc = { id: 'old-doc', name: 'Old doc', nodeType: 'record', connector: 'KB' };
     useChatStore.setState({ collectionMetaCache: { 'old-doc': { name: 'Old doc', nodeType: 'record', connector: 'KB', ancestorIds: ['other-collection'] } } });
@@ -2072,6 +2155,83 @@ describe('ChatInput — @ in agent and project chats', () => {
     expect(screen.queryByTestId('mention-outside-project')).toBeNull();
     fireEvent.click(sendButton());
     expect(onSend.mock.calls[0][2]).toEqual([expect.objectContaining({ id: 'old-doc' })]);
+  });
+
+  describe('with Internal search off', () => {
+    const doc = { id: 'handbook', name: 'Handbook', nodeType: 'recordGroup', connector: 'KB' };
+    const nameSource = () =>
+      act(() => {
+        mentionField.latest?.onChange(`${insertMention('', 0, 0, doc)}what changed`);
+        mentionField.latest?.onMentionsChange([doc]);
+      });
+    const internalSearch = () => useChatStore.getState().settings.agentCapabilities.internalSearch;
+    beforeEach(() => {
+      const { settings } = useChatStore.getState();
+      useChatStore.setState({ settings: { ...settings, queryMode: 'agent' } });
+      useChatStore.getState().setAgentCapabilities({ internalSearch: false });
+    });
+    afterEach(() => useChatStore.getState().setAgentCapabilities({ internalSearch: true }));
+
+    it('says a named source is not searched, and turns it on only when asked', () => {
+      renderInput();
+      expect(screen.getByTestId('sources-not-searched').textContent).toBe('');
+      nameSource();
+      expect(screen.getByTestId('sources-not-searched').textContent).toContain('Internal search is off');
+      expect(internalSearch()).toBe(false);
+
+      const turnOn = screen.getByRole('button', { name: 'Turn on internal search' });
+      expect(turnOn.className).toContain('touch-size');
+      fireEvent.click(turnOn);
+      expect(internalSearch()).toBe(true);
+      expect(screen.queryByTestId('sources-not-searched')).toBeNull();
+      expect(document.activeElement).toBe(composer());
+    });
+
+    it('says it for a source the chat has selected', () => {
+      useChatStore.getState().setFilters({ apps: ['app-1'], kb: [] });
+      renderInput();
+      expect(screen.getByTestId('sources-not-searched').textContent).toContain('Internal search is off');
+    });
+
+    it('says it for the sources left on in a project chat, not for the project’s own or for none', () => {
+      useChatStore.setState({ projectScope: projectScope({ apps: ['app-1', 'app-2'], kb: [] }) });
+      useChatStore.getState().setScopedAgentCapabilities(projectCapabilitiesKey('p1'), { internalSearch: false });
+      renderInput();
+      const notice = () => screen.getByTestId('sources-not-searched').textContent;
+      const leaveOn = (scope: { apps: string[]; kb: string[]; records?: string[] } | null) =>
+        act(() => useChatStore.getState().setProjectKnowledgeScope(scope));
+      expect(notice()).toBe('');
+      leaveOn({ apps: ['app-1'], kb: [] });
+      expect(notice()).toContain('Internal search is off');
+      leaveOn({ apps: [], kb: [], records: ['folder-1'] });
+      expect(notice()).toContain('Internal search is off');
+      leaveOn({ apps: [], kb: [] });
+      expect(notice()).toBe('');
+      leaveOn(null);
+      expect(notice()).toBe('');
+    });
+
+    it('turns on a project chat’s own switch, not the general one', () => {
+      useChatStore.setState({ projectScope: projectScope({ apps: ['app-1'], kb: [] }) });
+      const key = projectCapabilitiesKey('p1');
+      useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      renderInput();
+      expect(screen.getByTestId('sources-not-searched').textContent).toBe('');
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(true);
+      expect(internalSearch()).toBe(false);
+    });
+  });
+
+  it('says nothing about a named source while Internal search is on', () => {
+    const doc = { id: 'handbook', name: 'Handbook', nodeType: 'recordGroup', connector: 'KB' };
+    renderInput();
+    act(() => {
+      mentionField.latest?.onChange(`${insertMention('', 0, 0, doc)}what changed`);
+      mentionField.latest?.onMentionsChange([doc]);
+    });
+    expect(screen.queryByTestId('sources-not-searched')).toBeNull();
   });
 
   it('offers no @ in an agent chat; the agent’s knowledge comes first', () => {
@@ -2134,6 +2294,29 @@ describe('ChatInput — @ in agent and project chats', () => {
       for (const old of ['Old app name', 'Secret plan', 'Old group']) expect(everything, old).not.toContain(old);
       for (const id of IDS) expect(everything, id).not.toContain(id);
     });
+
+    for (const phone of [false, true]) {
+      it(`takes one off on a ${phone ? 'phone' : 'desktop'} and still lists the one that cannot be opened, never its id`, () => {
+        device.isMobile = phone;
+        const hidden = 'hidden-0123456789abcdef';
+        useChatStore.setState({
+          projectScope: projectScope({ apps: ['app-1'], kb: ['kb-1'], records: [hidden] }),
+          projectKnowledgeScope: null,
+          collectionMetaCache: {
+            'app-1': { name: 'Jira', nodeType: 'app', connector: 'JIRA', ancestorIds: [] },
+            'kb-1': { name: 'Specs', nodeType: 'app', connector: 'KB', ancestorIds: [] },
+            [hidden]: { name: '', nodeType: 'hidden', connector: '', unavailable: true },
+          },
+          collectionNamesCache: { 'app-1': 'Jira', 'kb-1': 'Specs' },
+        });
+        renderInput();
+        fireEvent.click(screen.getByRole('button', { name: /remove.*specs/i }));
+        expect(useChatStore.getState().projectKnowledgeScope).toMatchObject({ apps: ['app-1'], kb: [] });
+        expect(screen.queryByText('Specs')).toBeNull();
+        expect(screen.getByText("A source you can't open")).toBeTruthy();
+        expect(shown()).not.toContain('hidden-');
+      });
+    }
   });
 });
 
@@ -3236,7 +3419,7 @@ describe('CTL-7: the "New agent harness" switch in the + menu', () => {
 
 // A new agent chat's first turn runs on the harness when the switch is on (the client sends no `harness` field and
 // the server routes it there) or when the agent needs it. The gate rows follow that, before the first message.
-describe('GATE-1: the harness gate rows in a new agent chat', () => {
+describe('the harness gate rows in a new agent chat', () => {
   const ON = { useHarness: true, harnessMajor: 2, reason: 'enabled', resumeInFlightRuns: true, harnessOn: true };
   // The file's own opener: the + menu opens the same way it does everywhere else here.
   const openMenu = openPlusMenu;
@@ -3758,6 +3941,20 @@ describe('ChatInput — keeping an unsent message', () => {
     await act(async () => {});
 
     expect(composer().value).toBe('Not sent yet');
+  });
+
+  it('a refused send comes back before what was typed since, and both are the draft', async () => {
+    openConversation('conv-1');
+    let finishSend!: (ok: boolean) => void;
+    renderInput({ persistDraft: true, onSend: vi.fn(() => new Promise<boolean>((resolve) => (finishSend = resolve))) });
+    type('Not sent yet');
+    fireEvent.click(sendButton());
+    type('typed since');
+    await act(async () => finishSend(false));
+    pause();
+
+    expect(composer().value).toBe('Not sent yet\ntyped since');
+    expect(loadDraft(KEY_CONV_1)).toBe('Not sent yet\ntyped since');
   });
 
   it('keeps text typed while a new chat is still answering', () => {

@@ -1,0 +1,5 @@
+{
+  "description": "The EKS preset as the installers set it: values-eks.yaml with hardened=true.",
+  "values": ["deployment/helm/pipeshub-ai/values-eks.yaml"],
+  "set": ["hardened=true"]
+}

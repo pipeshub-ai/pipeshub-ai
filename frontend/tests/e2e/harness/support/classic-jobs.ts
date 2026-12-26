@@ -640,6 +640,47 @@ export async function useLook(page: Page, look: Look): Promise<void> {
 }
 
 /**
+ * Runs `check` on the page at `url` in a look. A phone look gets a touch screen, which some controls need to be 44 px
+ * and only a new context can have. Each page load replaces the session cookie, so only one of the two pages is open at
+ * a time and the phone's cookie is handed back. `preparePhone` runs on the phone's page before it loads `url`, for
+ * the routes the spec serves.
+ */
+export async function inLook(
+  page: Page,
+  look: Look,
+  url: string,
+  check: (view: Page) => Promise<void>,
+  preparePhone?: (phone: Page) => Promise<unknown>,
+): Promise<void> {
+  if (look.viewport.width > 428) {
+    await page.goto(url);
+    await useLook(page, look);
+    await check(page);
+    return;
+  }
+  await page.goto('about:blank');
+  const context = await page.context().browser()!.newContext({
+    storageState: await page.context().storageState(),
+    viewport: look.viewport,
+    isMobile: true,
+    hasTouch: true,
+  });
+  try {
+    await pinScriptedModel(context);
+    const phone = await context.newPage();
+    await preparePhone?.(phone);
+    await phone.goto(url);
+    await useLook(phone, look);
+    expect(await phone.evaluate(() => matchMedia('(pointer: coarse)').matches), 'the phone has a touch screen').toBe(true);
+    await check(phone);
+  } finally {
+    await page.context().addCookies(await context.cookies());
+    await context.close();
+  }
+  await page.goto(url);
+}
+
+/**
  * Saves a picture for the evidence when the lane gives a folder (`E2E_UI_CASE_SHOTS=/work/pw/<dir>` on run.sh);
  * otherwise does nothing. Waits for the icon font first, so a
  * picture never shows the icons' names.

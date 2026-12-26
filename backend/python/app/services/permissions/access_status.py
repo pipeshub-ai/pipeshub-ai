@@ -13,10 +13,12 @@ from typing import TYPE_CHECKING, Any
 from app.connectors.core.constants import ConnectorStateKeys as K
 from app.services.permissions.currency import (
     RUNNING,
+    SWITCH_AGAIN,
     app_is_current,
     app_is_served,
     chosen_mode,
     effective_mode,
+    switched_in,
 )
 from app.services.permissions.mode import AclFilterMode
 from app.services.permissions.pending import PendingUnreadable, parse
@@ -62,7 +64,7 @@ def store_serves_scope_filter() -> bool:
 
 def blockers(default: AclFilterMode, *, store_serves: bool) -> list[str]:
     """Why no connector of this deployment can be searched with the scope filter, whatever its own mode: `serving_off` (``ACL_FILTER_MODE`` is
-    legacy, so scope-filter serving is disabled; ``ACL_SCOPE_FIELDS`` may still write the stamps ahead of it), `store_unsupported` (the vector
+    legacy, so scope-filter serving is disabled; the stamps are still written ahead of it), `store_unsupported` (the vector
     store has no scope filter). A connector whose stamps are not current yet is not
     blocked: each search reads it with the legacy filter until they are."""
     return [code for code, on in (("serving_off", default is AclFilterMode.LEGACY), ("store_unsupported", not store_serves)) if on]
@@ -72,6 +74,8 @@ def filter_state(app: Mapping[str, Any], default: AclFilterMode, *, store_serves
     """The connector's own mode, the one its next search uses (`scopes` only while nothing blocks it and its stamps are served now), and the
     blockers. Read from the same app document the serving plan reads."""
     found = blockers(default, store_serves=store_serves)
+    if chosen_mode(app) == "scopes" and not switched_in(app):
+        found = [*found, SWITCH_AGAIN]      # a plain `scopes`, not one the mode route switched: read legacy until an admin switches it again
     scoped = not found and effective_mode(app, default) is AclFilterMode.SCOPES and app_is_served(app)
     return {"mode": chosen_mode(app), "effective": "scopes" if scoped else "legacy", "blockers": found}
 

@@ -796,6 +796,12 @@ async def test_chat_does_not_pull_in_a_trashed_table_through_a_foreign_key(world
     # The trash keeps the foreign-key edges and the stored content until the purge.
     connector_id = f"postgres-{uuid.uuid4().hex[:10]}"
     world.connectors.append(connector_id)
+    now = get_epoch_timestamp_in_ms()
+    await world.graph.batch_upsert_nodes(
+        [{"id": connector_id, "name": "Shop", "type": Connectors.POSTGRESQL.value, "appGroup": "Databases", "scope": "team",
+          "isActive": True, "orgId": world.org_id, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=APPS,
+    )
     for name in ("customers", "orders"):
         world.ids[name] = f"{name}-{uuid.uuid4().hex[:12]}"
     await world.processor.on_new_records([(_table(world, "customers", connector_id), [])])

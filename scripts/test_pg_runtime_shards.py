@@ -148,7 +148,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(shards.estimates([new], {})[new], shards.HEAVY_SECONDS, "with nothing measured, a case is assumed slow")
 
     def test_a_new_heavy_test_in_a_file_that_holds_heavy_ones_is_estimated_as_heavy(self) -> None:
-        # review 41, R41-3: a new test in an existing file used to be estimated at the file's median (0.6-0.9 s), so a 600 s one passed `check`
+        # a new test in an existing file used to be estimated at the file's median (0.6-0.9 s), so a 600 s one passed `check`
         browse = f"{G}/test_kh_browse.py"
         known = [f"{browse}::test_quick[{n}]" for n in range(30)] + [f"{browse}::test_world"]
         durations = {**dict.fromkeys(known[:-1], 0.7), known[-1]: 300.0}
@@ -157,7 +157,7 @@ class PlanTest(unittest.TestCase):
         self.assertGreaterEqual(got, shards.HEAVY_SECONDS)
         self.assertLessEqual(got, shards.UNMEASURED_FILE_CAP_SECONDS)
         owner = shards.plan([*known, new], durations)
-        self.assertEqual(owner[new], shards.BASE_SHARD, "a new test of a pinned file stays pinned, whatever its estimate (R43-2); `report` flags it when it runs long")
+        self.assertEqual(owner[new], shards.BASE_SHARD, "a new test of a pinned file stays pinned, whatever its estimate; `report` flags it when it runs long")
 
     def test_new_files_are_spread_not_dropped_whole_into_one_shard(self) -> None:
         for count, each in ((12, 60.0), (20, 50.0)):                        # the counter-examples of review 36: 12 x 60 s and 20 x 50 s
@@ -264,8 +264,10 @@ class BudgetTest(unittest.TestCase):
         open_shards = shards.SHARDS - 1                                                       # the base shard takes only the pinned files
         # every open shard 30 s under the budget, in heavy cases; a thousand small ones keep the folder's p90 (a new case's estimate) near nothing
         per = (shards.BUDGET_SECONDS - 30) / 12
-        room_two = int((shards.BUDGET_SECONDS - 30 - shards.SHARD_EXTRA_SECONDS[2]) // per)                # shard 2 also runs the other suites
-        heavy = [f"{G}/test_h{n:03d}.py::test_a" for n in range((open_shards - 1) * 12 + room_two)]
+        # a shard that also runs other suites (SHARD_EXTRA_SECONDS) has that much less room
+        room = sum(int((shards.BUDGET_SECONDS - 30 - shards.SHARD_EXTRA_SECONDS.get(k, 0)) // per)
+                   for k in range(shards.BASE_SHARD + 1, shards.SHARDS + 1))
+        heavy = [f"{G}/test_h{n:03d}.py::test_a" for n in range(room)]
         small = [f"{G}/test_s{n:04d}.py::test_a" for n in range(1500)]
         measured = {**dict.fromkeys(heavy, per), **dict.fromkeys(small, 0.01)}
         ids = [*heavy, *small]

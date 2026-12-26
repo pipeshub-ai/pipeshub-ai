@@ -33,7 +33,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 logger = logging.getLogger("index-diet-it")
 OFF = ProgressStatus.AUTO_INDEX_OFF.value
 OLD = [r.name for r in RETIRED_INDEXES]
-NEW = ["block_connector_name_folded", "record_parked_flag"]
+GATED = [r.name for r in RETIRED_INDEXES if not r.any_fleet]      # an older member may need these: they wait for a verdict
+NEW = ["block_connector_name_folded", "record_parked_flag", "record_duplicate_reconcile_flag"]
 SCANS = {"Sort", "Top", "PartialTop", "NodeByLabelScan", "AllNodesScan"}
 
 
@@ -66,6 +67,20 @@ async def neo(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Neo4jProvider]:
 async def indexes(p: Neo4jProvider) -> dict[str, str]:
     rows = await p.client.execute_query("SHOW INDEXES YIELD name, state RETURN name, state")
     return {r["name"]: r["state"] for r in rows}
+
+
+async def create_retired(p: Neo4jProvider) -> None:
+    """Every retired index, as a store of an older release has them."""
+    for name, props in {
+        "block_org_record_qualified_name": "n.orgId, n.recordId, n.qualifiedName", "block_org_qualified_name": "n.orgId, n.qualifiedName",
+        "block_org_group_name": "n.orgId, n.recordGroupId, n.name", "block_org_connector_name_folded": "n.orgId, n.connectorId, n.nameFolded",
+        "record_duplicate_reconcile_pending": "n.duplicateReconcilePending, n.duplicateReconcileDueAt",
+        "record_parked_while_off": "n.connectorId, n.indexingStatus, n.reason, n.id",
+    }.items():
+        await p.client.execute_query(f"CREATE INDEX {name} IF NOT EXISTS FOR (n:{'Block' if name.startswith('block') else 'Record'}) ON ({props})")
+    await p.client.execute_query("CALL db.awaitIndexes(120)")
+    have = await indexes(p)
+    assert all(name in have for name in OLD), [n for n in OLD if n not in have]
 
 
 async def settle(p: Neo4jProvider) -> None:
@@ -123,12 +138,15 @@ class Captured:
 # ---- the guard on the real store ----------------------------------------------------------------------------------------------------
 
 
-async def test_an_unknown_or_older_fleet_keeps_every_index_and_a_clean_one_retires_them_and_they_stay_retired(neo: Neo4jProvider) -> None:
+async def test_an_unknown_or_older_fleet_keeps_what_it_may_need_and_a_clean_one_retires_the_rest_and_they_stay_retired(neo: Neo4jProvider) -> None:
     for verdict in (UnknownFleet(), Fleet(SCHEMA_GENERATION - 1)):
+        await create_retired(neo)
         neo.fleet_verdict = verdict
         assert await neo.ensure_schema()
+        await neo.client.execute_query("CALL db.awaitIndexes(60)")
+        assert await neo.ensure_schema()      # the replacements are online now
         have = await indexes(neo)
-        assert all(name in have for name in OLD), [n for n in OLD if n not in have]
+        assert [n for n in OLD if n in have] == GATED
         assert all(name in have for name in NEW)
 
     neo.fleet_verdict = Fleet(SCHEMA_GENERATION)
@@ -203,13 +221,44 @@ async def test_the_resolve_of_a_symbol_still_finds_it_by_name_inside_the_file(ne
         await neo.client.execute_query("MATCH (n:Block {runTag: $run}) DETACH DELETE n", parameters={"run": run})
 
 
-async def test_the_channel_lookup_that_187_was_thought_to_serve_has_an_index_without_it(neo: Neo4jProvider) -> None:
+async def test_the_messages_of_one_channel_are_read_by_their_index_and_not_from_the_whole_connector(neo: Neo4jProvider) -> None:
+    run = uuid.uuid4().hex[:8]
     neo.fleet_verdict = Fleet(SCHEMA_GENERATION)
     await neo.ensure_schema()
-    assert "record_message_channel" not in await indexes(neo)
-    # neo4j_provider.py: MATCH (r:Record {connectorId: $connector_id, externalGroupId: $channel_id})
-    _, ops, plan = await profile(neo, "MATCH (r:Record {connectorId: $c, externalGroupId: $g}) RETURN r", c="c", g="g")
-    assert "NodeIndexSeek" in ops and not ({"NodeByLabelScan", "AllNodesScan"} & set(ops)), plan
+    messages = [record(f"{run}-{i}", run, run, "COMPLETED", run, recordType="MESSAGE", externalGroupId=f"ch{i % 200}", connectorName="SLACK",
+                       version=0, updatedAtTimestamp=1, sourceCreatedAtTimestamp=i, sourceLastModifiedTimestamp=i) for i in range(4_000)]
+    await neo.client.execute_query("UNWIND $rows AS row CREATE (n:Record) SET n = row", parameters={"rows": messages})
+    try:
+        await settle(neo)
+        async with Captured(neo) as cap:
+            found = await neo.get_slack_message_records_in_span(run, "ch7", 0, 10_000)
+        assert len(found) == 20
+        hits, ops, plan = await cap.profile("externalGroupId: $group_id")
+        assert "Record(recordType, externalGroupId)" in plan and not ({"NodeByLabelScan", "AllNodesScan"} & set(ops)), plan
+        assert hits < 1_000, ("20 messages of 4,000", hits)
+    finally:
+        await neo.client.execute_query("MATCH (n:Record {runTag: $run}) DETACH DELETE n", parameters={"run": run})
+
+
+async def test_the_reconcile_sweep_reads_the_pending_records_alone_and_one_with_no_due_time_counts_as_due(neo: Neo4jProvider) -> None:
+    run = uuid.uuid4().hex[:8]
+    await neo.ensure_schema()
+    await neo.client.execute_query(
+        "UNWIND range(0, 3999) AS i CREATE (n:Record {id: $run + '-' + toString(i), orgId: $run, runTag: $run}) "
+        "SET n += CASE i WHEN 1 THEN {duplicateReconcilePending: true} WHEN 2 THEN {duplicateReconcilePending: true, duplicateReconcileDueAt: 50} "
+        "WHEN 3 THEN {duplicateReconcilePending: true, duplicateReconcileDueAt: 500} WHEN 4 THEN {duplicateReconcilePending: false} "
+        "WHEN 5 THEN {duplicateReconcilePending: true, isDeleted: true} ELSE {} END",
+        parameters={"run": run})
+    try:
+        await settle(neo)
+        async with Captured(neo) as cap:
+            rows = await neo.get_records_pending_duplicate_reconcile(due_before_ms=100, limit=1_000)
+        assert {r["_key"] for r in rows if r["orgId"] == run} == {f"{run}-1", f"{run}-2"}
+        hits, ops, plan = await cap.profile("duplicateReconcilePending")
+        assert "Record(duplicateReconcilePending)" in plan and "NodeByLabelScan" not in ops, plan
+        assert hits < 500, ("4 pending records of 4,000", hits)
+    finally:
+        await neo.client.execute_query("MATCH (n:Record {runTag: $run}) DETACH DELETE n", parameters={"run": run})
 
 
 # ---- the flag ----------------------------------------------------------------------------------------------------------------
@@ -384,11 +433,11 @@ class FleetThatTurnsOlder:
         return SCHEMA_GENERATION if self.calls <= self.clean else 0
 
 
-@pytest.mark.parametrize("clean", [len(RETIRED_INDEXES), len(RETIRED_INDEXES) + 2])
+@pytest.mark.parametrize("clean", [len(GATED)])
 async def test_a_verdict_that_turns_older_during_the_start_retires_nothing_in_that_pass(neo: Neo4jProvider, clean: int) -> None:
     neo.fleet_verdict = UnknownFleet()
     assert await neo.ensure_schema()
-    await neo.client.execute_query("CALL db.awaitIndexes(120)")
+    await create_retired(neo)
     fleet = FleetThatTurnsOlder(clean)
     neo.fleet_verdict = fleet
     assert await neo.ensure_schema()
@@ -405,7 +454,7 @@ async def test_a_drop_that_fails_is_logged_and_the_rest_of_the_start_and_the_oth
 
     neo.fleet_verdict = UnknownFleet()
     assert await neo.ensure_schema()
-    await neo.client.execute_query("CALL db.awaitIndexes(120)")
+    await create_retired(neo)
     real = neo.client.execute_query
 
     async def flaky(query: str, parameters: dict[str, Any] | None = None, *a: Any, **k: Any) -> Any:  # noqa: ANN401

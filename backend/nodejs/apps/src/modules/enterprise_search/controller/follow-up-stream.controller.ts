@@ -27,6 +27,7 @@ import {
 import { AGUI_PROTOCOL, AGUIEventType, frameAGUI } from '../utils/agui';
 import { startAIStream } from '../utils/ai-stream';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { userFacingChatError } from '../utils/chat-error-messages';
 import { emitTurnStarted } from '../utils/compare-turn';
 import {
@@ -207,7 +208,13 @@ export const followUpStream = (
             ...context.aiPayload,
           },
           project: context.project,
+          inProject: turn.conversation.projectId != null,
           guestAgent: responder.respondingAgentKey !== undefined,
+          measurementFrames:
+            body.includeRetrievalContext === true &&
+            (await mayReceiveMeasurementFrames(
+              'user' in req ? req.user : undefined,
+            )),
         },
       );
       if (turn.conversation.projectId) {

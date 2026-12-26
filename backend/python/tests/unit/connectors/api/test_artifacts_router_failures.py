@@ -11,6 +11,10 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app.connectors.api.artifacts_router import artifacts_router, get_graph_provider
+from app.modules.authz.chat_content_access import NoChatContentAccess
+from app.services.janitor.node_call import NodeCallError
+from app.utils.user_messages import DATABASE_UNREACHABLE
+from tests.support.shared_chats import SharedChats
 
 
 @pytest.fixture
@@ -65,3 +69,35 @@ def test_an_empty_gallery_is_still_a_200(client, graph):
     response = client.get("/api/v1/artifacts")
     assert response.status_code == 200
     assert response.json()["items"] == []
+
+
+@pytest.mark.parametrize("failure", [
+    # An API service from before the route answers 404.
+    pytest.param(NodeCallError("Node answered 404"), id="no such route"),
+    pytest.param(NodeCallError("Node answered 500"), id="failed"),
+    pytest.param(NodeCallError("the service token secret is not available"), id="no secret"),
+    pytest.param(TimeoutError(), id="too slow"),
+])
+@pytest.mark.parametrize("path", ["/api/v1/artifacts", "/api/v1/artifacts/art-1", "/api/v1/artifacts/art-1/versions"])
+def test_a_chat_file_whose_chat_could_not_be_checked_is_a_503(
+    client: TestClient, graph: AsyncMock, monkeypatch: pytest.MonkeyPatch, path: str, failure: Exception,
+) -> None:
+    monkeypatch.setattr("app.services.artifact_registry.gallery.get_chat_content_access", NoChatContentAccess)
+    SharedChats(monkeypatch).failure = failure
+    row = {"id": "art-1", "version": 1, "artifactDoc": {"artifactType": "IMAGE"}, "permission": {"role": "READER"}}
+    graph.list_accessible_artifacts = AsyncMock(return_value=([row], {"mine": 0, "shared": 1}))
+    graph.get_artifact_detail = AsyncMock(return_value=row)
+    graph.get_edges_to_node = AsyncMock(return_value=[
+        {"from_id": "owner-key", "from_collection": "users", "role": "OWNER"},
+        {"from_id": "user-key", "from_collection": "users", "role": "READER"},
+    ])
+    graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda _collection, _field, ids, **_: [
+        {"id": i, "userId": f"u-{i}"} for i in ids
+    ])
+    graph.get_user_team_roles = AsyncMock(return_value=[])
+
+    response = client.get(path)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": DATABASE_UNREACHABLE}
+    assert response.headers["Retry-After"] == "5"

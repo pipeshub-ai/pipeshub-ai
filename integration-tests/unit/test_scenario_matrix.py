@@ -11,22 +11,28 @@ pinning without a stack:
   ``None`` fields and wait forever;
 * a round runs once per connector and replays its failure to every test that
   depends on it, rather than re-running a half-applied set of source changes;
-* "the vectors hold the new text" means the old text is gone too.
+* "the vectors hold the new text" means the old text is gone too;
+* "deleted" means in the trash and hidden, and only the last test waits for the
+  purge.
 
 The fake graph and vector store below return exactly what the real ones return:
 ``get_record_by_name`` gives the node's properties (camelCase, ``id`` on Neo4j,
 ``_key`` on ArangoDB), ``get_record_by_external_id`` gives a ``FileRecord``
-model, and vector texts are the ``page_content`` strings of the chunks.
+model, and vector texts are the ``page_content`` strings of the chunks. An item
+gone at the source goes to a trash that keeps its node and vectors, as the
+product's does: a fake that deleted for good would hide a check that never looks.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import connectors.scenario_matrix as sm
+import helper.graph_provider_utils as gpu
 from app.config.constants.arangodb import Connectors, OriginTypes
 from app.models.entities import FileRecord, RecordType
 from connectors.scenario_matrix import (
@@ -197,14 +203,19 @@ class _Source:
     ``lag`` syncs, like a change feed that has not caught up yet.
     """
 
-    def __init__(self, lag: int = 0, *, placeholder_on_delete: bool = False, index_names: bool = False) -> None:
+    def __init__(
+        self, lag: int = 0, *, placeholder_on_delete: bool = False, index_names: bool = False,
+        hard_delete: bool = False,
+    ) -> None:
         self.lag = lag
+        self.hard_delete = hard_delete
         # Like the Web crawler: a gone page still linked is listed again as a failed page.
         self.placeholder_on_delete = placeholder_on_delete
         # Like a connector that indexes a page's heading or a table's DDL with its body.
         self.index_names = index_names
         self.files: dict[str, dict[str, Any]] = {}
         self.graph: dict[str, dict[str, Any]] = {}
+        self.trash: dict[str, dict[str, Any]] = {}
         self.vectors: dict[str, list[str]] = {}
         self.syncs = 0
 
@@ -226,12 +237,26 @@ class _Source:
             if self.graph[ext]["indexingStatus"] == "FAILED":
                 continue
             gone = self.graph.pop(ext)
-            self.vectors.pop(gone["virtualRecordId"], None)
+            if self.hard_delete:
+                self.vectors.pop(gone["virtualRecordId"], None)
+            else:
+                self.trash[gone["id"]] = {
+                    **gone, "isDeleted": True, "deleteSource": "CONNECTOR", "deletedAtTimestamp": 1_790_000_000_000,
+                }
             if self.placeholder_on_delete:
                 self.graph[ext] = _node(
                     id=f"placeholder-{ext}", recordName=gone["recordName"], virtualRecordId=None,
                     indexingStatus="FAILED", externalRecordId=ext, externalRevisionId=None,
                 )
+
+    def purge(self) -> None:
+        for record in self.trash.values():
+            self.vectors.pop(record["virtualRecordId"], None)
+        self.trash.clear()
+
+    def reachable(self, record_id: str, virtual_record_id: str) -> bool:
+        """What search and opening a record answer: live records only, whatever the vectors still hold."""
+        return any(n["id"] == record_id and n["virtualRecordId"] == virtual_record_id for n in self.graph.values())
 
 
 class _Graph:
@@ -251,6 +276,14 @@ class _Graph:
     async def get_record_by_name(self, connector_id: str, name: str) -> dict[str, Any] | None:
         return next((dict(n) for n in self.source.graph.values() if n["recordName"] == name), None)
 
+    async def fetch_record_names(self, connector_id: str) -> list[str]:
+        return [n["recordName"] for n in self.source.graph.values()]
+
+    async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        assert collection == "records" and raise_on_error, "a failed read must not pass for a deleted record"
+        live = next((n for n in self.source.graph.values() if n["id"] == key), None)
+        return live or self.source.trash.get(key)
+
 
 class _Vectors:
     def __init__(self, source: _Source) -> None:
@@ -258,6 +291,31 @@ class _Vectors:
 
     async def content_texts(self, vrid: str) -> list[str]:
         return list(self.source.vectors.get(vrid, []))
+
+    async def assert_embeddings_gone(self, vrid: str, timeout: int) -> None:
+        assert vrid not in self.source.vectors, f"embeddings of {vrid} are left"
+
+
+class _Filed:
+    """MongoDB and blob storage, as far as the purge check asks: where each record's content is, and that it went."""
+
+    def __init__(self, source: _Source) -> None:
+        self.source = source
+        self.asked_while_live: list[str] = []
+
+    async def envelope_path(self, org_id: str, vrid: str, *, within: str) -> str:
+        assert any(n["virtualRecordId"] == vrid for n in self.source.graph.values()), f"{vrid} was asked for too late"
+        self.asked_while_live.append(vrid)
+        return f"{within}/{vrid}"
+
+    async def storage_vendor_under_path(self, prefix: str) -> str:
+        return "local"
+
+    async def assert_blobs_gone(self, prefix: str, vendor: str, timeout: int) -> None:
+        assert prefix.rsplit("/", 1)[-1] not in self.source.vectors
+
+    async def assert_documents_under_path_gone(self, prefix: str, timeout: int) -> None:
+        assert prefix.rsplit("/", 1)[-1] not in self.source.vectors
 
 
 class _Adapter(ScenarioAdapter):
@@ -290,9 +348,26 @@ class _Adapter(ScenarioAdapter):
     async def trigger_incremental_sync(self) -> None:
         self.src.sync()
 
+    async def trigger_full_sync(self) -> None:
+        self.src.sync()
+
+
+@pytest.fixture(autouse=True)
+def _items_can_be_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """There is no product to ask; a test about who reaches an item installs its answers (``product_answers``)."""
+
+    async def reachable(**_: object) -> None:
+        return None
+
+    monkeypatch.setattr(sm, "assert_reachable", reachable)
+
 
 def _run(src: _Source, unsupported: dict[str, str], adapter: _Adapter | None = None) -> MatrixRun:
-    run = MatrixRun(adapter or _Adapter(src), unsupported=unsupported, vector=_Vectors(src))  # type: ignore[arg-type]
+    stores = _Filed(src)
+    run = MatrixRun(  # type: ignore[arg-type]
+        adapter or _Adapter(src), unsupported=unsupported, vector=_Vectors(src), blob=stores, mongo=stores,
+        storage_layout_exempt="no storage layout here",
+    )
 
     async def settle() -> None:
         return None
@@ -345,6 +420,53 @@ async def test_vectors_that_still_hold_the_old_text_do_not_count(monkeypatch) ->
     src.vectors[view.virtual_record_id] = ["new mxnew", "leftover mxold"]
     with pytest.raises(AssertionError, match=r"old text still present: \['mxold'\]"):
         await run.wait_vectors_hold(item, "mxnew", absent=["mxold"], timeout=1)
+
+
+class _QueuedGraph(_Graph):
+    """Indexing works through records synced before the item, one per look at the queue, then the item."""
+
+    def __init__(self, source: _Source, ahead: int, *, stops_after: int | None = None) -> None:
+        super().__init__(source)
+        self.ahead, self.stops_after, self.indexed = ahead, stops_after, 0
+
+    async def fetch_records_by_type(self, connector_id: str, record_type: str) -> list[dict[str, Any]]:
+        if self.stops_after is None or self.indexed < self.stops_after:
+            self.indexed += 1
+        item, = self.source.graph.values()
+        item["indexingStatus"] = "COMPLETED" if self.indexed > self.ahead else "QUEUED"
+        return [_node(indexingStatus="COMPLETED" if n < self.indexed else "QUEUED") for n in range(self.ahead)] + [item]
+
+
+async def _queued_item(monkeypatch: pytest.MonkeyPatch, **queue: int) -> tuple[MatrixRun, SourceItem, SimpleNamespace]:
+    """An item the sync left QUEUED, on a clock that only the wait's own sleeps move."""
+    clock = SimpleNamespace(now=0.0)
+
+    async def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    monkeypatch.setattr(gpu, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr(gpu, "asyncio", SimpleNamespace(sleep=sleep))
+    src = _Source()
+    run = _run(src, _NO_SHARE_OR_FILTER)
+    item = await run.adapter.create_item(Role.KEEP, "text", "mx1")
+    src.sync()
+    src.graph[item.external_id]["indexingStatus"] = "QUEUED"
+    run.graph = _QueuedGraph(src, **queue)  # type: ignore[assignment]
+    return run, item, clock
+
+
+async def test_an_item_queued_behind_the_first_sync_gets_its_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    run, item, clock = await _queued_item(monkeypatch, ahead=200)
+    view = await run.wait_indexed(item)
+    assert view.indexing_status == "COMPLETED"
+    assert clock.now > sm.INDEX_TIMEOUT_SEC, "the queue was short enough for a fixed wait, so this proves nothing"
+
+
+async def test_an_item_whose_queue_stands_still_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    run, item, clock = await _queued_item(monkeypatch, ahead=200, stops_after=20)
+    with pytest.raises(AssertionError, match=r"was not indexed \(status QUEUED\).*20 done ahead of it and none in the last 300s"):
+        await run.wait_indexed(item)
+    assert clock.now < 2 * sm.INDEX_TIMEOUT_SEC
 
 
 class _WebLikeAdapter(_Adapter):
@@ -679,3 +801,177 @@ async def test_a_graph_that_never_saw_the_move_fails_it(monkeypatch) -> None:
     old = "records/c/kept/move-x.txt"
     with pytest.raises(AssertionError, match="not in folder"):
         await _moved_run(old, old).assert_content_followed(Role.MOVE)
+
+
+# --------------------------------------------------------------------- #
+# Deleted: in the trash and hidden, purged later
+# --------------------------------------------------------------------- #
+
+
+ProductAnswers = Callable[[_Source], list[tuple[str, str]]]
+
+
+@pytest.fixture
+def product_answers(monkeypatch: pytest.MonkeyPatch) -> ProductAnswers:
+    """Search and opening a record, answered from a fake source; returns who was asked about, and how."""
+
+    def _install(src: _Source) -> list[tuple[str, str]]:
+        asked: list[tuple[str, str]] = []
+
+        async def hidden(*, record_id: str, virtual_record_id: str, what: str, **_: object) -> None:
+            asked.append(("hidden", what))
+            assert not src.reachable(record_id, virtual_record_id), f"{what} can still be reached"
+
+        async def reachable(*, record_id: str, virtual_record_id: str, what: str, **_: object) -> None:
+            asked.append(("reachable", what))
+            assert src.reachable(record_id, virtual_record_id), f"{what} cannot be reached"
+
+        async def found(_run: MatrixRun, item: SourceItem, view: RecordView) -> None:
+            assert src.reachable(view.id, view.virtual_record_id or ""), f"{item.record_name} cannot be found"
+
+        monkeypatch.setattr(sm, "assert_hidden", hidden)
+        monkeypatch.setattr(sm, "assert_reachable", reachable)
+        monkeypatch.setattr(sm, "_admin_can_find", found)
+        return asked
+
+    return _install
+
+
+async def test_a_deleted_item_passes_once_it_is_in_the_trash_and_hidden(product_answers: ProductAnswers) -> None:
+    src = _Source()
+    asked = product_answers(src)
+    run = _run(src, _NO_SHARE_OR_FILTER)
+
+    await ConnectorScenarioMatrix().test_matrix_incr_delete(run)
+
+    deleted, keep = run.item(Role.DELETE).record_name, run.item(Role.KEEP).record_name
+    # The same person reached it before, and still reaches another item, so being refused this one means something.
+    assert asked == [("reachable", f"Fake: '{deleted}'"), ("hidden", f"Fake: '{deleted}'"), ("reachable", f"Fake: '{keep}'")]
+    assert src.trash and src.vectors[run.added[Role.DELETE].virtual_record_id], "nothing waited for the purge"
+
+
+async def test_a_delete_is_still_judged_after_the_purge_took_the_record(product_answers: ProductAnswers) -> None:
+    """The test runs minutes after the round that deleted the item, when the purge may be done."""
+    src = _Source()
+    product_answers(src)
+    run = _run(src, _NO_SHARE_OR_FILTER)
+    await run.mutate_round()
+    src.purge()
+
+    await ConnectorScenarioMatrix().test_matrix_incr_delete(run)
+
+
+async def test_a_known_bug_delete_that_lands_after_all_is_judged_like_any_other(product_answers: ProductAnswers) -> None:
+    """The round does not watch for it, so the record is read by the test itself; the strict xfail then reports the fix."""
+    src = _Source()
+    product_answers(src)
+    run = _run(src, _NO_SHARE_OR_FILTER)
+    run.known_bugs = {"incr_delete": "a delete never reaches the graph"}
+    await ConnectorScenarioMatrix().test_matrix_incr_delete(run)
+
+
+async def test_an_item_deleted_for_good_or_still_reachable_fails(product_answers: ProductAnswers) -> None:
+    src = _Source(hard_delete=True)
+    product_answers(src)
+    with pytest.raises(AssertionError, match="gone from the graph, not in the trash"):
+        await ConnectorScenarioMatrix().test_matrix_incr_delete(_run(src, _NO_SHARE_OR_FILTER))
+
+    src = _Source()
+    product_answers(src)
+    src.reachable = lambda *_: True  # type: ignore[method-assign]
+    with pytest.raises(AssertionError, match="can still be reached"):
+        await ConnectorScenarioMatrix().test_matrix_incr_delete(_run(src, _NO_SHARE_OR_FILTER))
+
+
+async def test_a_removal_proves_nothing_about_an_item_its_owner_never_reached(product_answers: ProductAnswers) -> None:
+    class _Filtering(_Adapter):
+        async def exclusion_filter(self, excluded: SourceItem, kept: list[SourceItem]) -> dict[str, Any]:
+            return {}
+
+        async def apply_filters(self, filters: dict[str, Any]) -> None:
+            raise AssertionError("the filter was applied to an item nobody could reach")
+
+    for check, unsupported in (
+        (ConnectorScenarioMatrix().test_matrix_incr_delete, _NO_SHARE_OR_FILTER),
+        (ConnectorScenarioMatrix().test_matrix_filter_change,
+         {k: v for k, v in _NO_SHARE_OR_FILTER.items() if k != Action.SET_FILTER.value}),
+    ):
+        src = _Source()
+        product_answers(src)
+        src.reachable = lambda *_: False  # type: ignore[method-assign]
+        with pytest.raises(AssertionError, match="cannot be reached"):
+            await check(_run(src, unsupported, _Filtering(src)))
+
+
+async def test_a_full_sync_keeps_a_deleted_item_hidden_whether_or_not_it_was_purged(product_answers: ProductAnswers) -> None:
+    src = _Source()
+    asked = product_answers(src)
+    run = _run(src, _NO_SHARE_OR_FILTER)
+    await ConnectorScenarioMatrix().test_matrix_full_sync(run)
+    src.purge()
+    await ConnectorScenarioMatrix().test_matrix_full_sync(run)
+    what = f"Fake: '{run.item(Role.DELETE).record_name}'"
+    assert asked == [("reachable", what), ("hidden", what), ("hidden", what)]
+
+    deleted = run.added[Role.DELETE]
+    live = src.reachable
+    src.reachable = lambda rid, vrid: rid == deleted.id or live(rid, vrid)  # type: ignore[method-assign]
+    with pytest.raises(AssertionError, match="can still be reached"):
+        await ConnectorScenarioMatrix().test_matrix_full_sync(run)
+
+
+async def test_a_filter_sends_the_excluded_item_to_the_trash(product_answers: ProductAnswers) -> None:
+    class _Filtering(_Adapter):
+        async def exclusion_filter(self, excluded: SourceItem, kept: list[SourceItem]) -> dict[str, Any]:
+            return {"leave_out": excluded.key}
+
+        async def apply_filters(self, filters: dict[str, Any]) -> None:
+            del self.src.files[filters["leave_out"]]
+            self.src.sync()
+
+    supported = {k: v for k, v in _NO_SHARE_OR_FILTER.items() if k != Action.SET_FILTER.value}
+    src = _Source()
+    product_answers(src)
+    run = _run(src, supported, _Filtering(src))
+    await ConnectorScenarioMatrix().test_matrix_filter_change(run)
+    assert [r["recordName"] for r in src.trash.values()] == [run.item(Role.FILTERED).record_name]
+
+    src = _Source(hard_delete=True)
+    product_answers(src)
+    with pytest.raises(AssertionError, match="gone from the graph, not in the trash"):
+        await ConnectorScenarioMatrix().test_matrix_filter_change(_run(src, supported, _Filtering(src)))
+
+
+async def test_the_purge_is_checked_on_the_deleted_item_in_every_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    from helper import cross_store
+
+    monkeypatch.setattr(cross_store, "_POLL_INTERVAL", 0.01)
+    # The default is read from the stack's environment, which a unit test has none of.
+    monkeypatch.setattr(sm, "wait_purged", lambda *a, **k: cross_store.assert_fully_deleted(*a, **k, timeout=0.2))
+    src = _Source()
+    run = _run(src, _NO_SHARE_OR_FILTER)
+    with pytest.raises(AssertionError, match=r"(?s)left data behind in 4 of 4 stores.*in the trash"):
+        await ConnectorScenarioMatrix().test_matrix_purge(run)
+    # Read before the delete: nothing says where the content was once the record is gone.
+    assert run.mongo.asked_while_live == [run.added[Role.DELETE].virtual_record_id]
+
+    src.purge()
+    await ConnectorScenarioMatrix().test_matrix_purge(run)
+
+    known = _run(_Source(), _NO_SHARE_OR_FILTER)
+    known.known_bugs = {"incr_delete": "a delete never reaches the graph"}
+    with pytest.raises(pytest.skip.Exception, match="never reaches the trash"):
+        await ConnectorScenarioMatrix().test_matrix_purge(known)
+
+
+def test_only_the_last_test_waits_for_the_purge() -> None:
+    marks = {
+        name: {m.name: m for m in fn.pytestmark}
+        for name, fn in vars(ConnectorScenarioMatrix).items() if name.startswith("test_matrix_")
+    }
+    waits = [name for name, m in marks.items() if "skipif" in m]
+    assert waits == ["test_matrix_purge"]
+    order = {name: m["order"].args[0] for name, m in marks.items()}
+    assert order["test_matrix_purge"] == max(order.values())
+    assert _names(static_marks_for(type("NoDelete", (_Scheduled,), {"UNSUPPORTED": {Action.DELETE.value: "read only"}}),
+                                   ConnectorScenarioMatrix.test_matrix_purge)) == ["skip"]

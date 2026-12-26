@@ -1,6 +1,7 @@
 """The record stages write the stored record only while the record is on the job's revision,
 and each writes only its own section of it, whichever finishes first."""
 
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -553,6 +554,33 @@ async def test_a_delete_that_starts_mid_run_stops_the_next_write() -> None:
     with pytest.raises(ConnectorBeingDeleted):
         await io.save(_job(), ["rec-1"], SemanticMetadata(summary="s"))
     assert blob.saves == 0
+
+
+async def _trash(io: GraphClassifyIO | GraphEntitiesIO) -> None:
+    document = await io._graph.get_document("rec-1", CollectionNames.RECORDS.value)
+    document["isDeleted"] = True
+
+
+@pytest.mark.parametrize("io_for", [_classify_io, _entities_io])
+@pytest.mark.asyncio
+async def test_a_record_in_the_trash_is_not_a_stages_to_work_on(io_for: Callable[[_Blob], GraphClassifyIO | GraphEntitiesIO]) -> None:
+    """No current record ends the run before the model is asked. A restore indexes the record again, which claims the stage again."""
+    io = io_for(_Blob({"block_containers": {"blocks": [], "block_groups": []}}))
+    assert await io.current_record_ids(_job()) == ["rec-1"]
+    await _trash(io)
+    assert await io.current_record_ids(_job()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_record_trashed_mid_run_is_not_written() -> None:
+    blob, sink = _Blob({"block_containers": {"blocks": [], "block_groups": []}}), _sink()
+    io = _classify_io(blob, sink=sink)
+    record_ids = await io.current_record_ids(_job())
+    await _trash(io)
+    with pytest.raises(RevisionSuperseded):
+        await io.save(_job(), record_ids, SemanticMetadata(summary="s"))
+    assert blob.saves == 0
+    sink.write_enrichment.assert_not_awaited()
 
 
 @pytest.mark.asyncio
