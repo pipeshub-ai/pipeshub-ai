@@ -957,7 +957,7 @@ def _stored_view(row: StoredRow) -> SimpleNamespace:
     return SimpleNamespace(
         external_revision_id=row.revision, mime_type=row.mime, record_name=row.name, indexing_status=row.status,
         is_placeholder=row.placeholder, is_deleted=row.trashed, delete_source=delete_source,
-        reason=None,  # not in the row: a file stopped by hand counts as one to publish, and the save itself then leaves it stopped
+        reason=row.reason,
     )
 
 
@@ -2974,7 +2974,9 @@ class DataSourceEntitiesProcessor:
         )
 
     @classmethod
-    def _keeps_stored_indexing(cls, record: Record, existing_record: Record, *, reindex_restored: bool) -> bool:
+    def _keeps_stored_indexing(
+        cls, record: Record, existing_record: Record, *, reindex_restored: bool, content_changed: bool = False,
+    ) -> bool:
         """Whether a connector save leaves the stored indexing state as it is.
 
         It does when the content indexing saw is unchanged and the stored status
@@ -2998,7 +3000,8 @@ class DataSourceEntitiesProcessor:
         if stored == ProgressStatus.QUEUED.value:
             return record.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value
         if stored == ProgressStatus.AUTO_INDEX_OFF.value and existing_record.reason == INDEXING_STOPPED:
-            return True  # stopped by hand: a sync of the same content does not start it again
+            # stopped by hand: a sync of the same content does not start it again. The caller can know of a change the revision does not show.
+            return not content_changed
         return stored in INDEXING_OUTCOME_STATUSES or stored in INDEXING_PENDING_STATUSES
 
     @staticmethod
@@ -3061,7 +3064,9 @@ class DataSourceEntitiesProcessor:
         keeps = False
         status = record.indexing_status
         if record.origin != OriginTypes.UPLOAD:
-            keeps = cls._keeps_stored_indexing(record, existing_record, reindex_restored=reindex_restored) or (
+            keeps = cls._keeps_stored_indexing(
+                record, existing_record, reindex_restored=reindex_restored, content_changed=content_changed,
+            ) or (
                 # A write that publishes no event changes no state: a re-queue with no event behind it strands the record.
                 not publishes_event and not content_changed and not reindex_restored
                 and record.indexing_status in _SYNC_DEFAULT_STATUSES

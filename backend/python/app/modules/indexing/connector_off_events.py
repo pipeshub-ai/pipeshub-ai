@@ -332,6 +332,8 @@ def read_time_outcome(
         return ReadTimeOutcome.SETTLE
     if clears_embeddings_first(event_type, payload) or already_indexed(event_type, payload, record):
         return ReadTimeOutcome.PASS
+    if indexing_stopped(payload, record):     # the handler keeps its reason; CONNECTOR_OFF would have it indexed at the turn-on
+        return ReadTimeOutcome.PASS
     connector_id = gating_connector_id(record)
     if connector_id is None:
         return ReadTimeOutcome.PASS

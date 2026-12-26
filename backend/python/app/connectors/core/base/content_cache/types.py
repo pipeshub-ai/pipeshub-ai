@@ -50,6 +50,7 @@ class StoredRow:
     # under another external id than its path implies (a rename onto another row). Classify then HOLDs the entry, and
     # the full processor decides after the content is cached.
     undecidable: bool = False
+    reason: str | None = None  # why the record has its status: one stopped by hand is not published again
 
     @classmethod
     def from_record(
@@ -78,6 +79,7 @@ class StoredRow:
             name=getattr(record, "record_name", "") or "",
             undecidable=(org_id is not None and stored_org not in (None, org_id))
             or (external_id is not None and stored_external not in (None, external_id)),
+            reason=getattr(record, "reason", None),
         )
 
 

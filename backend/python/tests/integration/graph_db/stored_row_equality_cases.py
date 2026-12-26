@@ -25,7 +25,7 @@ def expected(s: Scenario, world: World) -> StoredRow:
     return StoredRow(
         record_id=world.ids[s.path], path=s.path.encode(), sha=s.sha, status=status or "", placeholder=s.placeholder,
         trashed=s.trashed_by is not None, delete_source=s.trashed_by, origin="CONNECTOR", revision=s.revision or s.sha,
-        mime=s.mime, name=s.path.rsplit("/", 1)[-1], undecidable=s.foreign_external_id is not None,
+        mime=s.mime, name=s.path.rsplit("/", 1)[-1], undecidable=s.foreign_external_id is not None, reason=s.reason,
     )
 
 

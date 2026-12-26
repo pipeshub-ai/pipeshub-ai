@@ -787,6 +787,19 @@ class TestUnchangedRecordsAreNotRepublished:
             assert (record.indexing_status, record.reason) == (status, INDEXING_STOPPED)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("content_changed", "sent"), [(True, 1), (False, 0)])
+    async def test_a_known_content_change_starts_a_record_stopped_by_hand_at_the_same_revision(self, content_changed, sent) -> None:
+        existing = self._existing("rev-1", ProgressStatus.AUTO_INDEX_OFF.value)
+        existing.reason = INDEXING_STOPPED
+        proc, _ = self._proc_with_existing(existing)
+        record = _make_record()
+        record.external_revision_id = "rev-1"
+
+        await proc.on_record_content_update(record, content_changed=content_changed)
+
+        assert proc.messaging_producer.send_message.await_count == sent
+
+    @pytest.mark.asyncio
     async def test_an_unchanged_upload_save_keeps_a_record_stopped_by_hand(self) -> None:
         existing = self._existing("rev-1", ProgressStatus.AUTO_INDEX_OFF.value)
         existing.origin = OriginTypes.UPLOAD
