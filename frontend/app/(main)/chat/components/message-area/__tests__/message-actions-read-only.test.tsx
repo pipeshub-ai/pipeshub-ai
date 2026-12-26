@@ -160,6 +160,15 @@ describe('message actions copy answer', () => {
     );
   });
 
+  it('keeps the empty line between two replies when the second starts with a source marker', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { userAgent: 'test', clipboard: { writeText } });
+    renderActions({ content: '[1] Second reply.', earlierAnswers: [{ text: 'First reply.' }] });
+    fireEvent.click(document.querySelector('[data-icon="content_copy"]')!.closest('button')!);
+    fireEvent.click(await screen.findByText('chat.onlyTextWithoutCitations'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('First reply.\n\nSecond reply.'));
+  });
+
   it('confirms a copy that worked, with no error', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { userAgent: 'test', clipboard: { writeText } });
