@@ -131,6 +131,7 @@ const registrationFrom = (
       ...(v.authorUserId !== undefined ? { authorUserId: v.authorUserId } : {}),
       ...(v.requestedBy !== undefined ? { requestedBy: v.requestedBy } : {}),
       ...(v.foreignTurn === true ? { foreignTurn: true } : {}),
+      ...(v.copied === true ? { copied: true } : {}),
       ...(v.metadata !== undefined ? { metadata: v.metadata } : {}),
     },
     {
@@ -286,6 +287,8 @@ export class PartIngestion {
         .map((v) => [`${v.sessionId}:${v.messageId}`, v]),
     );
     const registrations: PartRegistration[] = [];
+    /** Live rows that are not registered (no part, or an erased member's words): a holder of one goes. */
+    const leftOut = new Map<string, string[]>();
     const ready: Array<(typeof work)[number] & { put: PartRegistration[] }> =
       [];
     for (const w of work) {
@@ -293,6 +296,7 @@ export class PartIngestion {
       const authors = new Map(w.holders.map((h) => [h.messageId, h.authorId]));
       try {
         const put: PartRegistration[] = [];
+        const noPart: string[] = [];
         for (const message of w.messages) {
           const version = versions.get(`${sessionId}:${message._id}`);
           if (version === undefined) continue;
@@ -302,8 +306,10 @@ export class PartIngestion {
             authors.get(message._id),
           );
           if (registration !== null) put.push(registration);
+          else noPart.push(message._id);
         }
         registrations.push(...put);
+        leftOut.set(sessionId, noPart);
         ready.push({ ...w, put });
       } catch (error) {
         if (!(error instanceof PartPoisonError)) throw error;
@@ -316,15 +322,15 @@ export class PartIngestion {
         : await this.erasedAuthors(orgId, [
             ...new Set(registrations.map((r) => r.part.authorId)),
           ]);
-    const leftOut = new Map<string, string[]>();
     if (erased.size > 0) {
       for (const w of ready) {
-        leftOut.set(
-          w.target.sessionId,
-          w.put
-            .filter((r) => erased.has(r.part.authorId))
-            .map((r) => r.holder.messageId),
-        );
+        leftOut
+          .get(w.target.sessionId)
+          ?.push(
+            ...w.put
+              .filter((r) => erased.has(r.part.authorId))
+              .map((r) => r.holder.messageId),
+          );
         w.put = w.put.filter((r) => !erased.has(r.part.authorId));
       }
     }
@@ -355,16 +361,19 @@ export class PartIngestion {
             ? (w.target.messageIds ?? [])
             : w.holders.map((h) => h.messageId)
         ).filter((id) => !put.has(id));
-        const erasedHere = new Set(leftOut.get(sessionId) ?? []);
+        const leftOutHere = new Set(leftOut.get(sessionId) ?? []);
         const gone = [
           ...(await this.goneOf(
             orgId,
             sessionId,
-            candidates.filter((id) => !erasedHere.has(id)),
+            candidates.filter((id) => !leftOutHere.has(id)),
           )),
-          ...w.holders
-            .filter((h) => erasedHere.has(h.messageId))
-            .map((h) => h.messageId),
+          ...(await this.stillLeftOut(
+            orgId,
+            w.state,
+            erased,
+            w.holders.filter((h) => leftOutHere.has(h.messageId)),
+          )),
         ];
         const removed =
           gone.length === 0
@@ -509,6 +518,28 @@ export class PartIngestion {
       await this.registry.setSessionState(orgId, sessionId, want);
       last = want;
     }
+  }
+
+  /**
+   * Of the rows this sync left out, those that still are: an edit since says whose words a row holds now, and the edit's
+   * own sync registers it. A row that names nobody stays the author's it was registered with, as in the first look.
+   */
+  private async stillLeftOut(
+    orgId: string,
+    state: SessionState,
+    erased: ReadonlySet<string>,
+    holders: readonly StoredHolder[],
+  ): Promise<string[]> {
+    if (holders.length === 0) return [];
+    const authors = new Map(holders.map((h) => [h.messageId, h.authorId]));
+    const ids = [...authors.keys()];
+    const now = new Set<string>();
+    for (const v of await this.conversations.currentPartVersions(orgId, ids)) {
+      if (v.removed) continue;
+      const r = registrationFrom(v, state, authors.get(v.messageId));
+      if (r !== null && !erased.has(r.part.authorId)) now.add(v.messageId);
+    }
+    return ids.filter((id) => !now.has(id));
   }
 
   /** Of `ids`, the rows the store no longer has live in this conversation (deleted, retired, or never a part). */
