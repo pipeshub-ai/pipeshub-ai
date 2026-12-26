@@ -2082,7 +2082,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         coverage = CoverageStore(self.config_service)
         org_id = self.data_entities_processor.org_id
         try:
-            if INDEXED not in (await coverage.load(org_id, self.connector_id)).values():
+            if INDEXED not in (await coverage.load_stored(org_id, self.connector_id)).values():
                 return True
             await self._owe_every_value(self._label_group_team_ids)
             await coverage.update(org_id, self.connector_id, lambda states: {
