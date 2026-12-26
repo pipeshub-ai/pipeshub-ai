@@ -64,6 +64,12 @@ describe('env-leak-global: a test file that leaves process.env changed fails', (
   });
 
   it('lets a listed file keep the keys it is listed with, and no others', () => {
-    expect(unlistedChanges(['tests/nowhere.test.ts'], {}, { X: '1' })).to.deep.equal(['X (set)']);
+    const leaks = { 'tests/listed.test.ts': { keys: ['LISTED'], reason: 'a test entry' } };
+    const after = { LISTED: '1', OTHER: '1' };
+    expect(unlistedChanges(['tests/listed.test.ts'], {}, after, leaks)).to.deep.equal(['OTHER (set)']);
+    expect(unlistedChanges(['tests/unlisted.test.ts'], {}, after, leaks), "another file's entry does not cover it").to.deep.equal([
+      'LISTED (set)',
+      'OTHER (set)',
+    ]);
   });
 });

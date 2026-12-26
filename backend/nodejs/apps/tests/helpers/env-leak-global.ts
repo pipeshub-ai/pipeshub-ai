@@ -19,9 +19,10 @@ import path from 'node:path';
 import type { Context } from 'mocha';
 
 type Env = Record<string, string | undefined>;
+type KnownLeaks = Readonly<Record<string, { keys: readonly string[]; reason: string }>>;
 
 /** Files that still leave keys behind, by path from `backend/nodejs/apps`, with why. Shrink it; never add silently. */
-export const KNOWN_LEAKS: Readonly<Record<string, { keys: readonly string[]; reason: string }>> = {};
+export const KNOWN_LEAKS: KnownLeaks = {};
 
 const ROOT = path.resolve(__dirname, '../..');
 
@@ -40,9 +41,14 @@ export const changedKeys = (before: Env, after: Env): string[] =>
     .sort()
     .map((key) => `${key} (${before[key] === undefined ? 'set' : after[key] === undefined ? 'deleted' : 'changed'})`);
 
-/** The keys *files* left changed that no `KNOWN_LEAKS` entry of theirs lists. */
-export const unlistedChanges = (files: readonly string[], before: Env, after: Env): string[] => {
-  const known = new Set([...Object.keys(NOT_A_TEST_FILE), ...files.flatMap((file) => KNOWN_LEAKS[file]?.keys ?? [])]);
+/** The keys *files* left changed that no entry of theirs in *leaks* lists. */
+export const unlistedChanges = (
+  files: readonly string[],
+  before: Env,
+  after: Env,
+  leaks: KnownLeaks = KNOWN_LEAKS,
+): string[] => {
+  const known = new Set([...Object.keys(NOT_A_TEST_FILE), ...files.flatMap((file) => leaks[file]?.keys ?? [])]);
   return changedKeys(before, after).filter((entry) => !known.has(entry.slice(0, entry.indexOf(' '))));
 };
 
