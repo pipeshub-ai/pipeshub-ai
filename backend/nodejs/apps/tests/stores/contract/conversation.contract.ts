@@ -4458,7 +4458,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
             await repo.retireMessages(w.s._id, w.org, [w.card._id], w.user, tx);
             if (!redaction) {
               // It takes the answers and waits for the card; the answer below is then asked for the other way round.
-              redaction = repo.redactRecordText(w.org, ['gone']);
+              // In a unit of its own: started here it would join this one, and never meet it.
+              redaction = outsideUnit(() => repo.redactRecordText(w.org, ['gone']));
               redaction.catch(() => undefined);
               // One that never waits did not meet the unit: `met` says so, and the rows still have to be right.
               if (fx.redactionWaits) await fx.redactionWaits().catch(() => undefined);
