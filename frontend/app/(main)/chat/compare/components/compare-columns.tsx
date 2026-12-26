@@ -215,7 +215,7 @@ export function CompareColumns({
     canChoose && status === 'done' ? () => void chooseAnswer(slotId, which) : undefined;
 
   const error =
-    turn.chooseError === 'conflict'
+    turn.chooseError === 'conflict' && !turn.chooseReason
       ? t('chat.compare.chooseConflict')
       : turn.chooseError
         ? withReason(t('chat.compare.chooseFailed'), turn.chooseReason)

@@ -12,7 +12,7 @@ import {
   PreparedJournalAppend,
   PreparedJournalEvent,
 } from '../domain/journal';
-import { JournalStore } from '../ports/journal-store';
+import { JournalStore, RunReadOptions } from '../ports/journal-store';
 import { EnvelopeCipher } from './envelope-cipher';
 import {
   harnessLogMeta,
@@ -91,9 +91,10 @@ export class SealedJournalStore<Tx> implements JournalStore<Tx> {
     runId: string,
     afterSeq: number,
     limit: number,
+    options?: RunReadOptions<Tx>,
   ): Promise<JournalEvent[]> {
     return this.openAll(
-      await this.inner.readRun(orgId, runId, afterSeq, limit),
+      await this.inner.readRun(orgId, runId, afterSeq, limit, options),
     );
   }
 

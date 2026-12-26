@@ -1,6 +1,9 @@
+import type { StoredAnswer } from '../domain/started-actions';
 import type { TurnLabel } from '../domain/turn-labels';
 import { randomUUID } from 'node:crypto';
+import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import {
+  copiedParts,
   ForkCitationData,
   ForkedMessageFields,
   ForkKey,
@@ -39,6 +42,10 @@ export interface InMemoryMessage {
   messageType: string;
   senderId: string | null;
   content: string;
+  /** What the answer's run replied before `content` (`ForkSourceMessage.earlier`). */
+  earlier?: ForkSourceMessage['earlier'];
+  /** A copied answer's transcript. */
+  parts?: object[];
   /** Ids into `citations`. */
   citations: Array<{
     citationId: string;
@@ -52,6 +59,8 @@ export interface InMemoryMessage {
   copied?: boolean;
   /** A durable run's answer: its turn's label (P2.5a). */
   label?: TurnLabel;
+  /** An answer as it is asked whether it ran an action. */
+  stored?: StoredAnswer;
   /** Whatever else a source message held (tool rows, reasoning, …); never copied. */
   extra?: Record<string, unknown>;
 }
@@ -138,7 +147,9 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
               return [{ ...use, data }];
             }),
             fields: message.fields,
+            ...(message.earlier !== undefined && { earlier: message.earlier }),
             label: message.label ?? null,
+            ...(message.stored !== undefined && { stored: message.stored }),
             ...(message.copied === true ? { copied: true } : {}),
           }),
         ),
@@ -158,6 +169,18 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
         messageType: message.messageType,
         senderId: null,
         content: message.content,
+        ...copiedParts(message),
+        ...(message.earlier !== undefined && {
+          // What the persistent stores read back from the stored transcript.
+          earlier: structuredClone(message.earlier).map((part) =>
+            part.type === 'text'
+              ? part
+              : {
+                  ...part,
+                  othersContent: splitQuotedSelection(part.content).question,
+                },
+          ),
+        }),
         citations: message.citations.map(({ data, ...use }) => ({
           ...use,
           citationId: this.addCitation(data),

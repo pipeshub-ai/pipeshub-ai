@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import { PgHarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/pg';
-import { ConversationRepository, setConversationRepository } from '../../../src/libs/repositories/conversation';
+import { ConversationRepository, getConversationRepository, setConversationRepository } from '../../../src/libs/repositories/conversation';
 import type { Tx } from '../../../src/libs/repositories/uow';
 
 /**
@@ -24,6 +24,7 @@ interface Row {
   content: string;
   modelInfo?: { chatMode: string };
   attachments?: unknown[];
+  parts?: unknown[];
 }
 
 const question = (n: number, content: string): Row => ({
@@ -45,6 +46,7 @@ const row = (n: number, messageType: 'bot_response' | 'error', content: string):
 const chat = (rows: Row[], putBy: Array<{ recordId: string; userId: string }> = []): Row[] => {
   const held = [...rows];
   const repository = {
+    findLive: async () => null,
     findMessage: async (sessionId: string, orgId: string, messageId: string) =>
       sessionId === SESSION && orgId === ORG ? (held.find((r) => r._id === messageId) ?? null) : null,
     listMessages: async (sessionId: string, q: { orgId: string; limit?: number; order?: 'asc' | 'desc' }) => {
@@ -72,9 +74,53 @@ describe('Try again on a failed answer, as the PostgreSQL conversation writer ta
 
   it("a failed run's error row is an answer a regenerate may name; a question is not", async () => {
     chat([question(1, 'What is the leave policy?'), row(2, 'bot_response', 'Twenty-five days.'), question(3, 'And for contractors?'), row(4, 'error', FAILED)]);
-    expect(await writer.hasAnswer(ref, id(4), TX), 'the error row').to.equal(true);
-    expect(await writer.hasAnswer(ref, id(2), TX), 'an answer').to.equal(true);
-    expect(await writer.hasAnswer(ref, id(3), TX), 'a question').to.equal(false);
+    expect(await writer.findAnswer(ref, id(4), TX), 'the error row').to.not.equal(null);
+    expect(await writer.findAnswer(ref, id(2), TX), 'an answer').to.not.equal(null);
+    expect(await writer.findAnswer(ref, id(3), TX), 'a question').to.equal(null);
+  });
+
+  it("the answer comes with what other models answered to its question, of this organisation's branches", async () => {
+    const rowsHeld = chat([question(1, 'Hi'), row(2, 'bot_response', 'Hello.'), question(3, 'Create it'), row(4, 'bot_response', 'Created.')]);
+    const held = getConversationRepository();
+    let status = 'Complete';
+    const branches: Record<string, { from: number; rows: Row[] }> = {
+      // Each begins with a copy of what came before its question.
+      same: { from: 3, rows: [question(11, 'Hi'), row(12, 'bot_response', 'Hello.'), question(13, 'Create it'), { ...row(14, 'bot_response', 'Me too.'), runId: 'run-b' } as Row] },
+      earlier: { from: 1, rows: [question(21, 'Hi'), { ...row(22, 'bot_response', 'Hey.'), runId: 'run-c' } as Row] },
+    };
+    setConversationRepository({
+      ...held,
+      findLive: async (scope: { kind: string }) => (scope.kind === 'chat' ? { _id: SESSION, orgId: ORG } : null),
+      listBranches: async (...asked: unknown[]) => {
+        expect(asked).to.deep.equal([ORG, SESSION, undefined, TX]);
+        return Object.entries(branches).map(([_id, { from }]) => ({ _id, orgId: ORG, metadata: { compareFromSeq: from }, status, lastActivityAt: Date.now() }));
+      },
+      countMessages: async (_id: string, _org: string, q: { maxSeq: number }) => q.maxSeq,
+      listMessages: async (
+        sessionId: string,
+        q: { orgId: string; skip?: number; messageTypes?: string[]; afterSeq?: number; maxSeq?: number },
+      ) => {
+        if (sessionId === SESSION && q.afterSeq === undefined) return held.listMessages(sessionId, q as never);
+        const rows = branches[sessionId]?.rows ?? (await held.listMessages(SESSION, { orgId: q.orgId } as never)).map(({ dto }) => dto as never as Row);
+        return rows
+          .filter((r) => (q.messageTypes?.includes(r.messageType) ?? true) && r.seq > (q.afterSeq ?? 0) && r.seq <= (q.maxSeq ?? Infinity))
+          .slice(q.skip ?? 0)
+          .map((dto) => ({ dto }));
+      },
+    } as unknown as ConversationRepository);
+    const answer = await writer.findAnswer(ref, id(4), TX);
+    expect(answer?.compared?.map(({ runId }) => runId)).to.deep.equal(['run-b']);
+    expect(answer).to.not.have.property('comparing');
+    status = 'Inprogress';
+    expect(await writer.findAnswer(ref, id(4), TX), 'one that is still answering').to.include({ comparing: true });
+    status = 'Complete';
+
+    // Generated again, the question stands in a new row further down; its comparison still counts, until the next question.
+    await writer.retractLastAnswer(ref, id(4), TX);
+    rowsHeld.push(question(5, 'Create it'), row(6, 'bot_response', 'Created again.'));
+    expect((await writer.findAnswer(ref, id(6), TX))?.compared?.map(({ runId }) => runId)).to.deep.equal(['run-b']);
+    rowsHeld.push(question(7, 'Thanks'), row(8, 'bot_response', 'Welcome.'));
+    expect(await writer.findAnswer(ref, id(8), TX)).to.not.have.property('compared');
   });
 
   it('the newest answer being a failure, its turn is taken back and its question is asked again', async () => {
@@ -115,5 +161,29 @@ describe('Try again on a failed answer, as the PostgreSQL conversation writer ta
     ]);
     expect(await writer.retractLastAnswer(ref, id(2), TX)).to.equal(null);
     expect(held).to.have.length(4);
+  });
+
+  it('the messages added while the answer was written come with the question, taken or not, each with its files', async () => {
+    const file = { recordId: 'rec-1', recordName: 'policy.pdf' };
+    chat([
+      question(1, 'What is the leave policy?'),
+      {
+        ...row(2, 'error', FAILED),
+        parts: [
+          { type: 'user_input', content: 'And for contractors?', messageSeq: 1, attachments: [file] },
+          { type: 'text', content: 'Ten days.' },
+          { type: 'user_input', content: 'And in 2025?', messageSeq: 2, consumed: false },
+        ],
+      },
+    ]);
+    expect((await writer.retractLastAnswer(ref, id(2), TX))?.added).to.deep.equal([
+      { query: 'And for contractors?', attachments: [file] },
+      { query: 'And in 2025?', attachments: [] },
+    ]);
+  });
+
+  it('an answer nothing was added to has none', async () => {
+    chat([question(1, 'What is the leave policy?'), row(2, 'bot_response', 'Twenty-five days.')]);
+    expect((await writer.retractLastAnswer(ref, id(2), TX))?.added).to.deep.equal([]);
   });
 });

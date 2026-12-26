@@ -1643,6 +1643,8 @@ export type ToolCallPartStatus = 'running' | 'completed' | 'failed' | 'blocked' 
 export type ApprovalStubStatus = 'approved' | 'not_run' | 'denied' | 'expired';
 
 export interface MessagePart {
+  /** `user_input` of another person's answer: whether someone other than the reader added the message. */
+  askedByOther?: boolean;
   /** `text`: an answer a failed run gave earlier, withheld from its asker as a whole answer is (`answerHidden`). */
   answerHidden?: ConversationMessage['answerHidden'];
   /** `user_input`: a message the user sent while the run worked, where the run took it. */
@@ -1722,7 +1724,7 @@ export interface MessagePart {
   step?: ToolStepFacts;
   /** On an `awaiting_approval` call: what the approval card shows. */
   approval?: ToolApprovalDetails;
-  /** The call a person approved, run when they answered. */
+  /** A call a person approved on a card, or one that acts outside the chat and ran without a card. */
   approved?: boolean;
   /** How a call that waited for approval was settled (Python `tool_approvals.Outcome.answer`). */
   approvalAnswer?: 'allowed' | 'declined' | 'expired';

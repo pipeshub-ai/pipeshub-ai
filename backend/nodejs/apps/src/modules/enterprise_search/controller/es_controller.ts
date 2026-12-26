@@ -26,7 +26,6 @@ import {
   editedTitles,
   isOwnersTurn,
   retireMessagesById,
-  hasAskUserQuestionTool,
   classifiedFailureReason,
   holdsAnswer,
   isClassifiedFailureAnswer,
@@ -106,7 +105,6 @@ import {
   IChatSessionDocument,
   IMessage,
   IMessageDocument,
-  IMessagePart,
   TurnSession,
 } from '../types/conversation.interfaces';
 import { IConversation } from '../types/conversation.interfaces';
@@ -163,6 +161,7 @@ import {
 import {
   DEFAULT_CHECK_TIMEOUT_MS,
   idOf as idOfValue,
+  rowAuthorOf,
   includableRows,
   readerView,
   repliedRowOf,
@@ -220,6 +219,15 @@ import type { AgentErasureQueue } from '../../agent-harness/ports/agent-erasures
 import { AGENT_DELETE_CONFIRM_AFTER_MS } from '../../agent-harness/domain/session-erasure';
 import { revokeDeletedConversationAccess } from '../lifecycle/access-revocation';
 import { principalRefFor } from '../../agent-harness/domain/run-spec';
+import {
+  addedByAnother,
+  addedMessagesRefusal,
+} from '../../agent-harness/application/ask-again';
+import {
+  ranApprovedCall,
+  refuseRepeatedAction,
+} from '../../agent-harness/application/started-actions';
+import { withFailedTries } from '../../agent-harness/domain/started-actions';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
 import {
   scheduledConversationOrigin,
@@ -277,6 +285,15 @@ import {
 } from '../utils/fork-conversation';
 import { TURN_DATE_KEYS } from '../../../libs/validators/turn-dates';
 import { questionAskedAgain } from '../utils/question-asked-again';
+import {
+  isAskUserQuestionAnswer,
+  isToolApprovalAnswer,
+} from '../utils/card-answers';
+import { comparedAnswers } from '../utils/compared-answers';
+import {
+  CARD_TURN_ROWS,
+  findQuestionBehindCard,
+} from '../utils/question-card-turn';
 import { ArtifactCopier, ArtifactCopyOutcome } from '../utils/fork-artifacts';
 import { withForeignRunsDetached } from '../utils/copied-runs';
 import { executeConnectorCommand } from '../../tokens_manager/utils/connector.utils';
@@ -647,8 +664,6 @@ export function buildSearchResponseForClient(
 }
 
 const AGENT_LIST_PAGE_LIMIT = 200;
-/** Rows of the regenerated turn read from its question on, to find the cards around its answer; a longer turn keeps them. */
-const REGENERATE_TURN_ROWS = 50;
 const AGENT_ARCHIVES_INITIAL_CHAT_LIMIT = 5;
 const AGENT_ARCHIVES_INITIAL_AGENT_LIMIT = 5;
 
@@ -756,6 +771,7 @@ import { tellSharedUsersOfArchive } from '../services/conversation/sharing/share
 export { startAIStream };
 
 export { hydrateScopedRequestAsUser } from '../utils/scoped-request';
+export { isAskUserQuestionAnswer, isToolApprovalAnswer };
 
 export { handleBackendError };
 
@@ -2586,134 +2602,6 @@ interface RegenerationConfig {
   buildAIEndpoint: (appConfig: AppConfig, agentKey?: string) => string;
 }
 
-/** The app's answer to a tool approval card (Python `TOOL_APPROVAL_RESUME_PREFIX`): it carried on the turn that stopped on the card. */
-export function isToolApprovalAnswer(
-  query: string | undefined | null,
-): boolean {
-  return (
-    typeof query === 'string' && query.trimStart().startsWith('Tool approval:')
-  );
-}
-
-/** The answers to a question card (Python `ASK_USER_QUESTION_RESUME_PREFIX`): saved as a question of their own, shown on the card's row. */
-export function isAskUserQuestionAnswer(
-  query: string | undefined | null,
-): boolean {
-  return (
-    typeof query === 'string' &&
-    query.trimStart().startsWith('User selections:')
-  );
-}
-
-/** The question a turn was first asked, and what the turn saved after it, when it went through a question card. */
-interface CardTurnQuestion<Id = string> {
-  question: IMessage & { _id: Id };
-  /** Rows between that question and the turn's last answer: the card, its answers, earlier replies. */
-  intermediateIds: Id[];
-  /** Whether the turn's answers each follow a stored question card. Text alone does not make a card turn. */
-  hasCard: boolean;
-}
-
-/** Whether a row holds the questions of a card: stamped on a reply, or saved as a `tool_call` row. */
-const rowHoldsQuestionCard = (row: IMessage): boolean =>
-  hasAskUserQuestionTool(row) ||
-  (row.parts ?? []).some(
-    (part) =>
-      part.type === 'tool_call' &&
-      Boolean(part.toolName?.includes('ask_user_question')),
-  );
-
-/**
- * A card turn is saved as several rows: the question, a reply holding the card, the card's answers
- * (a `user_query` of their own) and the reply to them. The chat shows them as one question, so an
- * edit must reach the first row, not the answers.
- *
- * @param older the rows before the turn's last answer, newest first
- * @returns null when no question of the turn is found, or the turn answered an approval card
- */
-export function findQuestionBehindCard<Id = string>(
-  older: Array<IMessage & { _id: Id }>,
-): CardTurnQuestion<Id> | null {
-  const intermediateIds: Id[] = [];
-  let hasCard = false;
-  for (const [i, row] of older.entries()) {
-    if (row.messageType === 'user_query') {
-      if (
-        isAskUserQuestionAnswer(row.content) &&
-        (answersCardBefore(older, i) || repeatsCardAnswers(older, i))
-      ) {
-        intermediateIds.push(row._id);
-        hasCard = true;
-        continue;
-      }
-      if (isToolApprovalAnswer(row.content)) return null;
-      return { question: row, intermediateIds, hasCard };
-    }
-    intermediateIds.push(row._id);
-  }
-  return null;
-}
-
-/**
- * Whether the row of answers at `older[i]` answers a card: the reply just before it holds one, or the
- * `tool_call` rows beside that reply do. A card an earlier turn asked does not make a question the
- * reader typed with the same first words into answers.
- */
-function answersCardBefore(
-  older: Array<IMessage & { _id: unknown }>,
-  i: number,
-): boolean {
-  for (const row of older.slice(i + 1)) {
-    if (rowHoldsQuestionCard(row)) return true;
-    if (row.messageType !== 'tool_call') return false;
-  }
-  return false;
-}
-
-/**
- * The questions a row of card answers quotes, when the whole row is written the way the app
- * writes them (`User selections:` then `1. "question" → answer`, one line per question); empty
- * when any line is something else, so text typed around answers is never read as answers.
- */
-function quotedCardQuestions(content: string | undefined | null): Set<string> {
-  const questions = new Set<string>();
-  const body = (content ?? '').trimStart().replace(/^User selections:\s*/, '');
-  const lines = body.split('\n').filter((line) => line.trim() !== '');
-  for (const [index, line] of lines.entries()) {
-    const match = /^(\d+)\.\s+"(.+?)"\s+→/.exec(line.trim());
-    const question = match?.[2]?.trim();
-    if (!question || Number(match?.[1]) !== index + 1) return new Set<string>();
-    questions.add(question);
-  }
-  return questions;
-}
-
-/**
- * Whether the row of answers at `older[i]` answers again a card the same turn already answered:
- * a card can be sent twice, and the second send follows a reply with no card next to it. No row
- * records which send made it, so the text decides: written as the app writes answers, and every
- * question it quotes answered earlier in the turn by answers that do follow a card. A question
- * the reader typed with the same first words, or that asks anything else, stays its own.
- */
-function repeatsCardAnswers(
-  older: Array<IMessage & { _id: unknown }>,
-  i: number,
-): boolean {
-  const quoted = quotedCardQuestions(older[i]?.content);
-  if (quoted.size === 0) return false;
-  const answeredInTurn = new Set<string>();
-  for (let j = i + 1; j < older.length; j += 1) {
-    const row = older[j];
-    if (row?.messageType !== 'user_query') continue;
-    if (!isAskUserQuestionAnswer(row.content) || !answersCardBefore(older, j))
-      break;
-    for (const question of quotedCardQuestions(row.content)) {
-      answeredInTurn.add(question);
-    }
-  }
-  return [...quoted].every((question) => answeredInTurn.has(question));
-}
-
 /** Whether two lists name the same files, whatever their order. */
 export function sameAttachmentFiles(
   a: Array<{ recordId: string }> | undefined | null,
@@ -2739,16 +2627,10 @@ export function uniqueAttachmentFiles<T extends { recordId: string }>(
   });
 }
 
-/** Whether a reply's transcript holds a tool call a person approved (`IMessagePart.approved`). */
-export function ranApprovedCall(
-  parts: IMessagePart[] | undefined | null,
-): boolean {
-  return (parts ?? []).some(
-    (part) =>
-      (part.type === 'tool_call' && part.approved === true) ||
-      ranApprovedCall(part.parts),
-  );
-}
+/** Whether messages were added while the answer was written: they are in the chat only in its row. */
+const hasAddedMessage = (row: Pick<IMessage, 'parts'>): boolean =>
+  (row.parts ?? []).some((part) => part.type === 'user_input');
+
 /** A row of the turn being regenerated, as the lean reads return it. */
 type TurnRow = IMessage & { _id: string; seq: number };
 
@@ -3053,11 +2935,21 @@ async function regenerateAnswersInternal(
         'Can only regenerate the last message in the conversation',
       );
     }
-    if (ranApprovedCall(lastBot.parts)) {
-      throw new BadRequestError(
-        'This reply ran an action you approved. Regenerating it could run that action again, so ask again instead.',
+    const refuseIfActed = (answer: TurnRow): Promise<void> =>
+      refuseRepeatedAction(
+        deps.runJournal?.(),
+        row.orgId,
+        withFailedTries(answer, row.conversationErrors),
+        tx,
       );
-    }
+    await refuseIfActed(lastBot);
+    // Nor when another model's answer to the same question acted, or may yet.
+    await refuseRepeatedAction(
+      deps.runJournal?.(),
+      row.orgId,
+      await comparedAnswers(row, lastBot.seq, tx),
+      tx,
+    );
 
     const [userQuery] = await rowsOf(
       { messageTypes: ['user_query'], maxSeq: lastBot.seq - 1 },
@@ -3076,14 +2968,49 @@ async function regenerateAnswersInternal(
     // before it, so an edit goes to that question and the whole card turn is asked again.
     // Whether the request is an edit is decided by the caller; a missing question only matters then.
     const looksLikeCardAnswer = isAskUserQuestionAnswer(userQuery.content);
+    const cardTurn = looksLikeCardAnswer
+      ? await rowsOf({ maxSeq: lastBot.seq - 1 }, -1, CARD_TURN_ROWS)
+      : [];
     const behindCard = looksLikeCardAnswer
-      ? findQuestionBehindCard(
-          await rowsOf({ maxSeq: lastBot.seq - 1 }, -1, REGENERATE_TURN_ROWS),
-        )
+      ? findQuestionBehindCard(cardTurn)
       : null;
     // Only a stored card makes a card turn: a question the reader typed with the same first words has none.
     const cardEdit = behindCard?.hasCard ? behindCard : null;
     const editBlocked = looksLikeCardAnswer && behindCard === null;
+    // Unless only the card's answers change, the whole card turn is asked again: its earlier replies count too.
+    if (cardEdit && !replacementAnswers) {
+      const { seq } = cardEdit.question as TurnRow;
+      for (const reply of await rowsOf(
+        {
+          messageTypes: ['bot_response', 'error'],
+          afterSeq: seq,
+          maxSeq: lastBot.seq - 1,
+        },
+        -1,
+        CARD_TURN_ROWS,
+      ))
+        await refuseIfActed(reply);
+    }
+    // This loop asks one question again: the messages added to its answer, or to an earlier reply of the card
+    // turn that is asked again whole, would leave the chat with it.
+    if (
+      hasAddedMessage(lastBot) ||
+      (!replacementAnswers &&
+        cardTurn.some(
+          (row) =>
+            cardEdit?.intermediateIds.includes(row._id) && hasAddedMessage(row),
+        ))
+    ) {
+      const askedBy = [lastBot, userQuery]
+        .map((asked) => rowAuthorOf(asked, idOfValue(asked.senderId)))
+        .find((asker) => asker !== undefined);
+      throw addedMessagesRefusal(
+        (askedBy ?? String(conversation.userId)) === String(userId) &&
+          ![lastBot, ...cardTurn].some((row) =>
+            addedByAnother(row.parts, String(userId)),
+          ),
+      );
+    }
     // A question after the newest answer has none of its own (a run that never got to answer), so
     // the answer found here belongs to an older question than the last one.
     const newerQuestion =
@@ -3110,7 +3037,7 @@ async function regenerateAnswersInternal(
 
     // The turn as it stands before the regeneration overwrites it, oldest first.
     const staleAskToolCallIds = staleAskUserQuestionToolCallIds(
-      await rowsOf({ afterSeq: userQuery.seq - 1 }, 1, REGENERATE_TURN_ROWS),
+      await rowsOf({ afterSeq: userQuery.seq - 1 }, 1, CARD_TURN_ROWS),
       lastBot._id,
     );
 
@@ -3309,6 +3236,9 @@ async function regenerateAnswersInternal(
       ...sentRunId(req.body),
       ...(regenGuest !== undefined && { respondingAgentKey: regenGuest }),
       replaces: messageId,
+      ranAction: () =>
+        ranApprovedCall(contentAccumulator.getParts()) ||
+        ranApprovedCall(completeData?.parts),
       ...(editedQuery !== null && { editedQuestion: editedQuery }),
       // Its question's: what the turn is kept to holds for every row it writes again.
       ...(userQuery.agentUsersOnly !== undefined && {
@@ -4330,6 +4260,7 @@ interface ForkTarget {
   copyArtifacts: ArtifactCopier;
   /** Removes the artifacts copied under a fork that could not be created. */
   discardArtifacts: (forkId: string) => Promise<void>;
+  runJournal: ConversationTurnDeps['runJournal'];
 }
 
 const FORK_ARTIFACT_COPY_BATCH = 50;
@@ -4463,6 +4394,7 @@ const runFork = async (
         artifacts,
         rowFilter,
         callerIdentityOf(req),
+        target.runJournal?.(),
       ),
     );
     // After the commit: a redaction that cleared the source after the copy read it. A fork whose repair failed is
@@ -4534,7 +4466,7 @@ const runFork = async (
  * a fork of the room never copies them.
  */
 export const forkConversation =
-  (appConfig: AppConfig) =>
+  (appConfig: AppConfig, runJournal?: ConversationTurnDeps['runJournal']) =>
   (
     req: AuthenticatedUserRequest,
     res: Response,
@@ -4543,6 +4475,7 @@ export const forkConversation =
     runFork(req, res, next, {
       label: 'conversation',
       fields: { sessionType: 'chat' },
+      runJournal,
       copyArtifacts: forkArtifactCopier(appConfig, req),
       discardArtifacts: (forkId) =>
         deleteConversationArtifacts(appConfig, forkId, req),
@@ -4552,7 +4485,7 @@ export const forkConversation =
 
 /** Guarded as `forkConversation` is. */
 export const forkAgentConversation =
-  (appConfig: AppConfig) =>
+  (appConfig: AppConfig, runJournal?: ConversationTurnDeps['runJournal']) =>
   async (
     req: AuthenticatedUserRequest,
     res: Response,
@@ -4566,6 +4499,7 @@ export const forkAgentConversation =
     await runFork(req, res, next, {
       label: 'agent conversation',
       fields: { sessionType: 'agent', agentKey },
+      runJournal,
       copyArtifacts: forkArtifactCopier(appConfig, req),
       discardArtifacts: (forkId) =>
         deleteConversationArtifacts(appConfig, forkId, req),

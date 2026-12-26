@@ -3650,6 +3650,9 @@ components:
           description: >-
             UX3. Regenerate the conversation's last answer: in the admission's transaction that answer and
             its question leave the conversation, and the question as stored (not `query`) is asked again.
+            The messages added while the answer was written wait on the new run, in their order.
+            Someone the conversation is shared with regenerates only an answer they asked for; any other is 404.
+            400 when the answer has messages another person added, or a run of this version can't be given them.
             Only on an existing session; 409 HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST when `messageId` is not
             the last answer, 409 HTTP_AGENT_HARNESS_RUN_ACTIVE while a run is active.
           properties:
@@ -15497,6 +15500,10 @@ components:
         when omitted the model selection and execution context from the
         original message are reused.
 
+        Messages added while the answer was written are asked again with the
+        question by a durable run. Any other run, and an edit, asks one question
+        only: there such an answer is refused and the chat stays as it was.
+
         Supported fields:
         - `attachments` — optional files of the edited question, replacing the
           stored ones (an empty list removes them all); omitted keeps them.
@@ -15550,9 +15557,11 @@ components:
           maxLength: 100000
           description: |
             The edited question to answer in place of the stored one. Only the
-            last question of a conversation can be edited, and not one that ran
-            an approved action or is itself a tool-approval or question-card
-            answer. A turn that went through an answered question card can be
+            last question of a conversation can be edited, and not one whose
+            answer ran an action or that is itself a tool-approval or question-card
+            answer. An answer saved before actions were marked on it may not say
+            that it ran one, so its question may still be edited: do not rely on
+            this refusal alone to keep an action from running again. A turn that went through an answered question card can be
             edited: the question is rewritten and the whole turn, including its
             card and the card's answers, is replaced by the new answer. A card
             turn that spans more than 50 saved rows cannot be edited; the
@@ -16304,7 +16313,7 @@ components:
       properties:
         type:
           type: string
-          enum: [text, reasoning, tool_call, sub_agent, notice]
+          enum: [text, reasoning, tool_call, sub_agent, user_input, notice]
         content:
           type: string
         code:
@@ -16376,13 +16385,32 @@ components:
             `text` part followed by a `user_input` part the run took
             (`consumed` is not `false`), with nothing between them but
             `reasoning`, `plan`, `notice` or `context_compacted` parts, can
-            be its answer to the message before; a failed or stopped run marks it `keptAnswer`. Every
+            be its answer to the message before. A failed or stopped run marks such an answer `keptAnswer`,
+            except where the run still ended with an answer that has the citations (see `keptAnswer`). Every
             other root `text` part is an abandoned preamble turn. Never set on
             child parts nested under a `sub_agent`.
         keptAnswer:
           type: boolean
           description: |
             On a `text` part of a run that failed or was stopped: an answer the run gave before a message it then took.
+            Absent when a stopped run was still finished with an answer, or a failed one has citations: those citations
+            cover the earlier answers too, and only their place tells them apart (see `isFinal`).
+        messageSeq:
+          type: integer
+          description: "On a `user_input` part: the message's number in its run."
+        consumed:
+          type: boolean
+          description: "On a `user_input` part: `false` when the run ended before it took the message."
+        attachments:
+          type: array
+          description: "On a `user_input` part: the files the message named, those the reader can open."
+          items:
+            $ref: '#/components/schemas/ChatAttachmentRef'
+        askedByOther:
+          type: boolean
+          description: |
+            On a `user_input` part of an answer someone else reads, or keeps a copy of: whether someone other than the
+            reader added the message.
         answerHidden:
           allOf:
             - $ref: '#/components/schemas/HiddenAnswer'
@@ -62470,7 +62498,7 @@ paths:
                     type: string
                     format: objectId
         '400':
-          description: Invalid body, or the conversation is an agent chat.
+          description: Invalid body, the conversation is an agent chat, or an answer to the question already ran an action.
           content:
             application/json:
               schema:
@@ -62562,8 +62590,9 @@ paths:
         repeat). A branch id replaces the conversation's messages from the compared
         question onward with the branch's turn (question, answer, tool calls, citations,
         model, parts), sets the conversation's status and model from the branch, and
-        deletes the branches; the client then refetches the conversation. A conversation
-        that is only waiting on a question card may be chosen over. Requires the
+        deletes the branches; the client then refetches the conversation. A branch of an
+        earlier question stays while it is still being answered, or when its answer ran an
+        action. A conversation that is only waiting on a question card may be chosen over. Requires the
         `ENABLE_CHAT_COMPARE` feature flag; owner only.
       operationId: chooseCompare
       security:
@@ -62601,7 +62630,7 @@ paths:
                     type: boolean
                     description: True when the conversation has no branch left, i.e. the choice was already made.
         '400':
-          description: Invalid body, or the conversation is an agent chat.
+          description: Invalid body, the conversation is an agent chat, or the answer that would be removed ran an action and the kept one did not.
           content:
             application/json:
               schema:

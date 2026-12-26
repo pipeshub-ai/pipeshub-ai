@@ -59,10 +59,12 @@ import {
   assertReferencesChecked,
   inputQueuedEvent,
   noRunToSteer,
+  queuedAgain,
   steeringConflict,
   steeringFeatures,
   assertSteeredByActor,
   steeringRefusal,
+  type AddedMessage,
 } from '../../../../modules/agent-harness/domain/steering';
 import {
   JournalPreparer,
@@ -110,6 +112,10 @@ import {
   ConversationWriter,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
+import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
+import { assertMayAskAgain } from '../../../../modules/agent-harness/application/ask-again';
+import { refuseRepeatedAction } from '../../../../modules/agent-harness/application/started-actions';
+import { runExists } from '../execution/mongo';
 import { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
 import { JournalEventInput } from '../../../../modules/agent-harness/domain/journal';
 import {
@@ -320,6 +326,7 @@ export class MongoRunAdmissionStore
         let sourcesGiven = command.sourcesGiven;
         let imported: ImportPlan | null = null;
         let binding: SessionBinding | null = null;
+        let replaced: StoredAnswer | null = null;
         // The session's counters and ledger as this transaction leaves them: the turn's write needs no read of it.
         let accounted: AccountedConversation = {
           lastSeq: 0,
@@ -357,15 +364,19 @@ export class MongoRunAdmissionStore
           );
           if (binding === null) throw new HarnessNotFoundError();
           accounted = binding.accounted;
-          if (
-            command.regenerate !== undefined &&
-            !(await this.conversations.hasAnswer(
+          if (command.regenerate !== undefined) {
+            replaced = await this.conversations.findAnswer(
               { orgId: command.orgId, sessionId },
               command.regenerate.messageId,
               mongoTx(mongoSession),
-            ))
-          ) {
-            throw new HarnessNotFoundError();
+            );
+            if (replaced === null) throw new HarnessNotFoundError();
+            assertMayAskAgain(replaced, {
+              actorId: command.actorId,
+              harnessMajor: command.harnessMajor,
+              ownerId: binding.ownerId,
+              role,
+            });
           }
           const active = await AgentRunModel.findOne({
             activeSessionKey: activeSessionKey(command.orgId, sessionId),
@@ -445,13 +456,25 @@ export class MongoRunAdmissionStore
             ? { command: command.input.command }
             : {}),
         };
-        if (command.regenerate !== undefined) {
-          const asked = await this.conversations.retractLastAnswer(
+        let added: AddedMessage[] = [];
+        if (command.regenerate !== undefined && replaced !== null) {
+          await refuseRepeatedAction<Tx>(
+            {
+              hasRun: runExists,
+              readRun: (...read) => this.journal.readRun(...read),
+            },
+            command.orgId,
+            replaced,
+            mongoTx(mongoSession),
+          );
+          const retracted = await this.conversations.retractLastAnswer(
             { orgId: command.orgId, sessionId },
             command.regenerate.messageId,
             mongoTx(mongoSession),
           );
-          if (asked === null) throw notLastAnswer();
+          if (retracted === null) throw notLastAnswer();
+          const { added: messages, ...asked } = retracted;
+          added = messages;
           ({ turn, input } = turnAskedAgain(
             command,
             asked,
@@ -628,6 +651,9 @@ export class MongoRunAdmissionStore
           command.pinnedHistory !== undefined,
         );
         if (requires !== undefined) run.requires = requires;
+        // The messages added to the replaced answer wait on this run, in the unit that removed them.
+        const again = queuedAgain(run, added);
+        Object.assign(run, again.fields);
         if (command.resolved !== undefined) {
           // The linearisation point (02-lld §6.3): a control-plane write committed after the pin was read refuses it.
           assertPinCurrent(
@@ -703,8 +729,21 @@ export class MongoRunAdmissionStore
             ),
             mongoTx(mongoSession),
           );
+          if (again.events.length > 0) {
+            await this.journal.append(
+              await this.journals.prepare(
+                nodeAppend(run, again.events),
+                mongoSession,
+              ),
+              mongoTx(mongoSession),
+            );
+          }
         }
 
+        const journalled = [
+          ...sessionJournalFeatures(run, command),
+          ...again.features,
+        ];
         const counter = await AgentEventCounterModel.findOneAndUpdate(
           { orgId: command.orgId, sessionId },
           {
@@ -712,10 +751,10 @@ export class MongoRunAdmissionStore
             $addToSet: {
               actors: command.actorId,
               // Every later run of the session folds this run's sessionRole (SS1 rule), and what its gates journal.
-              ...(sessionJournalFeatures(run, command).length > 0
+              ...(journalled.length > 0
                 ? {
                     journalFeatures: {
-                      $each: sessionJournalFeatures(run, command),
+                      $each: journalled,
                     },
                   }
                 : {}),

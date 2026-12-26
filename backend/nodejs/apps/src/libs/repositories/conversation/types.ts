@@ -1320,11 +1320,11 @@ export interface ConversationRepository {
     projectIds: string[],
     scope?: ListScope,
   ): Promise<Map<string, number>>;
-  /** Compare models: the hidden branches of a chat that its owner started, oldest first. */
+  /** Compare models: the hidden branches of a chat that `userId` started, or anyone when not given, oldest first. */
   listBranches(
     orgId: string,
     parentId: string,
-    userId: string,
+    userId: string | undefined,
     tx?: Tx,
   ): Promise<ChatSessionDto[]>;
   /** Compare models: every branch the user started, in any chat, last touched before `beforeMs`. */
@@ -1630,6 +1630,12 @@ export interface ConversationRepository {
     feedback: unknown,
     tx?: Tx,
   ): Promise<MessageDto | null>;
+  /**
+   * Records on an answer that stays that a failed try to generate it again carried out an action
+   * (`metadata.ranAction`): for as long as the answer is there, unlike the chat's list of failures, which keeps only
+   * the newest. Not stamped: neither its text nor who can read it changes.
+   */
+  markAnswerActed(messageId: string, orgId: string, tx?: Tx): Promise<void>;
   /**
    * Messages of the org by id, in any of its chats and removed ones included, with their labels: for the
    * reader check only. Ids that are not messages of the org are left out.

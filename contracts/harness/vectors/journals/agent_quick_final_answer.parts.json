@@ -14,6 +14,7 @@
    "status": "completed",
    "runId": "run-golden",
    "argsSummary": "Search Docs: \"paid leave\"",
+   "approved": true,
    "resultPreview": "{\"query\": \"paid leave\", \"hits\": [{\"title\": \"Leave policy\", \"excerpt\": \"25 days of paid leave.\"}]}",
    "resultSummary": "Completed successfully"
   },

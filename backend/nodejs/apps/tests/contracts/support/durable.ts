@@ -243,6 +243,17 @@ function normalizeValue(value: unknown, ids: Map<string, string>, key?: string):
   return value
 }
 
+/**
+ * Durable frames as the legacy goldens could say them: a durable call that acted is marked (`approved`), the goldens'
+ * loop marked none. Only for a comparison with a golden; two durable streams are compared with the mark.
+ */
+export function withoutActionMarks<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(withoutActionMarks) as T
+  if (value === null || typeof value !== 'object') return value
+  const fields = Object.entries(value).filter(([k]) => !(k === 'approved' && 'toolCallId' in value))
+  return Object.fromEntries(fields.map(([k, v]) => [k, withoutActionMarks(v)])) as T
+}
+
 const isAnswerDelta = (frame: AguiFrame): boolean =>
   frame.type === 'STATE_DELTA' && ((frame.delta as Array<{ path: string }>) ?? []).some((op) => op.path === '/normalizedAnswer')
 
@@ -273,7 +284,7 @@ export function normalizeFrames(frames: AguiFrame[], opts: { goal?: string } = {
     let shaped: AguiFrame = frame
     if (frame.type === 'TEXT_MESSAGE_CONTENT') shaped = { ...frame, delta: stripModelAuthoredMarkers(String(frame.delta)) }
     if (frame.type === 'RUN_FINISHED') shaped = { type: 'RUN_FINISHED', result: '<conversation>' }
-    // The one additive difference: the owner's first frame names its run (LAT1), which a legacy turn has none of.
+    // An additive difference: the owner's first frame names its run (LAT1), which a legacy turn has none of.
     if (frame.type === 'CUSTOM' && frame.name === 'conversation_created') {
       const value = { ...(frame.value as Record<string, unknown>) }
       delete value['runId']

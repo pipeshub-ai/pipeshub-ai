@@ -728,6 +728,19 @@ export async function retireRows(
   return { retired: ids.length, citationIds, ids };
 }
 
+/** Records on an answer that a failed try to generate it again acted (`markAnswerActed`). Not stamped. */
+export async function putActed(
+  messageId: string,
+  orgId: string,
+  tx?: Tx,
+): Promise<void> {
+  await ChatSessionMessage.findOneAndUpdate(
+    { _id: messageId, orgId, ...NOT_REMOVED },
+    { $set: { 'metadata.ranAction': 'yes' } },
+    { session: sessionOf(tx) },
+  );
+}
+
 /**
  * Records one user's feedback on a message, replacing any entry they gave before, in one atomic update. Not stamped: a
  * reader only ever sees their own vote.

@@ -124,7 +124,7 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
 
   it('a question that is itself a copy keeps only a recorded author: its own fields can name who copied it', () => {
     const copied = (messageType: string, more: Record<string, unknown> = {}): ForkSourceMessage =>
-      sourceMessage({ messageType, content: 'words', citations: [], copied: true, ...more });
+      sourceMessage({ messageType, content: 'words', citations: [], copied: true, ...more }, []);
     const authors = (...source: ForkSourceMessage[]): unknown[] =>
       forkTranscript(source, OWNER, OWNER).map((m) => m.fields.metadata?.[PART_AUTHOR_FIELD]);
     expect(authors(copied('user_query', { authorUserId: OWNER }))).to.deep.equal([undefined]);
@@ -193,6 +193,27 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
   const legacy = '::artifact[c.pdf](https://signed/url){application/pdf|doc-C|C}';
   const short = '::artifact[d.png](https://x)';
   const download = '::download_conversation_task[e.csv](https://files/e)';
+
+  it('a copy with the earlier replies of another person names the files they came after, for whoever it is shown to next', () => {
+    const sourcesRead = { recordIds: ['rec-A'], complete: true, callsCounted: true };
+    const message: ForkSourceMessage = {
+      messageType: 'bot_response',
+      senderId: OWNER,
+      content: 'Two.',
+      citations: [],
+      fields: { sourcesRead },
+      earlier: [
+        { type: 'user_input', content: 'Read this', attachments: [{ recordId: 'rec-F' }] },
+        { type: 'text', content: 'One.' },
+        { type: 'user_input', content: 'And?', attachments: [{ recordId: 'rec-LAST' }] },
+      ],
+    };
+    const listOf = (who: string, ...passing: string[]): unknown =>
+      forkTranscript([message], who, OWNER, new Set(passing))[0]!.fields.sourcesRead;
+    expect(listOf(BOB, '0', 'earlier:0')).to.deep.equal({ ...sourcesRead, recordIds: ['rec-A', 'rec-F'] });
+    expect(listOf(BOB, '0'), 'the last reply alone').to.deep.equal(sourcesRead);
+    expect(listOf(OWNER), 'her own').to.deep.equal(sourcesRead);
+  });
 
   it('FK-2: every marker form gives its artifact and version, once', () => {
     expect(markerArtifactRefs(`${full} ${noUrl} ${legacy} ${short} ${download} ${full}`)).to.deep.equal([
@@ -275,9 +296,12 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
           fields: {
             ...(typeof m.extra?.['confidence'] === 'string' ? { confidence: m.extra['confidence'] } : {}),
             ...(m.extra?.['appliedFilters'] !== undefined ? { appliedFilters: m.extra['appliedFilters'] as Record<string, unknown> } : {}),
+            ...(m.extra?.['sourcesRead'] !== undefined ? { sourcesRead: m.extra['sourcesRead'] } : {}),
           },
+          earlier: sourceMessage({ messageType: m.messageType, content: m.content, ...m.extra }, []).earlier,
           ...(m.extra !== undefined ? { extra: m.extra } : {}),
           ...(m.label !== undefined ? { label: m.label } : {}),
+          ...(m.messageType === 'bot_response' ? { stored: { ...m.extra, ...(m.failedTryActed && { actedSince: true }) } } : {}),
         })),
       });
       return Promise.resolve(sessionId);
@@ -316,9 +340,11 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
             content: m.content,
             senderId: m.senderId,
             foreignTurn: m.foreignTurn === true,
+            ranAction: m.fields.metadata?.['ranAction'],
             copied: m.copied === true,
             ...(m.fields.appliedFilters ? { appliedFilters: m.fields.appliedFilters } : {}),
             citations: m.citations.map((c) => ({ citationId: c.citationId, data: store.citations.get(c.citationId) ?? null })),
+            ...(m.parts !== undefined && { parts: m.parts }),
             fields: [
               'messageType',
               'content',

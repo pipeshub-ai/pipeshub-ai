@@ -207,6 +207,18 @@ class TestToolCallTranslation:
         assert starts[0]["approved"] is True
         assert "approved" not in starts[1]
 
+    async def test_a_call_allowed_after_its_start_is_named_by_its_own_event(self) -> None:
+        emitter, sink = _make_emitter()
+
+        await emitter.emit(_event(EventType.TOOL_CALL_ALLOWED, {"tool": "x", "tool_call_id": "call-1"}, run_context=_CHILD_CTX))
+
+        (call,) = sink.write.await_args_list
+        assert call.args[0]["event"] == "CUSTOM"
+        assert call.args[0]["data"] == {
+            "type": "CUSTOM", "name": "tool_call_allowed", "runId": _CHILD_CTX.run_id,
+            "value": {"toolCallId": "call-1", "toolCallName": "x"},
+        }
+
     async def test_a_call_refused_for_lost_access_says_why_on_its_start(self) -> None:
         """So the asker's card can say why the call they approved didn't run."""
         emitter, sink = _make_emitter()

@@ -3549,6 +3549,24 @@ export class PgConversationRepository
     });
   }
 
+  async markAnswerActed(
+    messageId: string,
+    orgId: string,
+    tx?: Tx,
+  ): Promise<void> {
+    const oid = oidOf(messageId);
+    if (!oid) return;
+    await inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await k.query(
+        `/* pipeshub:conversation.mark_answer_acted */ UPDATE conversation.chat_messages m
+            SET metadata = COALESCE(m.metadata, '{}'::jsonb) || '{"ranAction": "yes"}'::jsonb, updated_at = $3
+          WHERE m.org_id = $1 AND m.id = $2::text AND m.removed_at IS NULL`,
+        [k.orgId, oid, new Date()],
+      );
+    });
+  }
+
   async listAnswerClosures(
     orgId: string,
     keys: string[],

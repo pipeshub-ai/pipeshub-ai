@@ -9,7 +9,12 @@ import type {
 } from './execution';
 import type { JournalEventInput } from './journal';
 import type { CheckedSource } from '../projection/citation-source';
-import { attemptAccepts, WorkerFeature } from './worker-compat';
+import {
+  attemptAccepts,
+  requirementsOf,
+  withFeature,
+  WorkerFeature,
+} from './worker-compat';
 import { principalRefFor } from './run-spec';
 
 /**
@@ -186,6 +191,60 @@ export function inputQueuedEvent(
         ? { recordIds: [...input.recordIds] }
         : {}),
     },
+  };
+}
+
+/** A message added while a run answered: its text and its files, as the saved answer shows them. */
+export type AddedMessage = Pick<RunInputSnapshot, 'query' | 'attachments'>;
+
+/**
+ * The messages added while a saved answer was written, in their order: those its run took and those it ended before.
+ * One it never took is asked too: had it been sent again since, this answer would not be the last one.
+ */
+export const addedMessages = (
+  parts:
+    | ReadonlyArray<{ type: string; content?: string; attachments?: unknown }>
+    | null
+    | undefined,
+): AddedMessage[] =>
+  (parts ?? [])
+    .filter((part) => part.type === 'user_input')
+    .map((part) => ({
+      query: part.content ?? '',
+      attachments: (Array.isArray(part.attachments)
+        ? part.attachments
+        : []) as Array<Record<string, unknown>>,
+    }));
+
+/**
+ * The messages of a turn being generated again wait on its new run from the start, numbered as messages sent to a
+ * running one are. Their files are read as the run's actor when the worker takes them: one it may not open is left
+ * out and named, the text stays.
+ */
+export function queuedAgain(
+  run: Pick<HarnessRun, 'actorId' | 'requires'>,
+  added: readonly AddedMessage[],
+): {
+  fields: Pick<HarnessRun, 'inputSeq' | 'pendingInputs' | 'requires'>;
+  events: JournalEventInput[];
+  features: WorkerFeature[];
+} {
+  if (added.length === 0) return { fields: {}, events: [], features: [] };
+  const inputs = added.map((message) => ({ ...message, recordIds: [] }));
+  const features = [...new Set(inputs.flatMap(steeringFeatures))];
+  return {
+    fields: {
+      inputSeq: inputs.length,
+      pendingInputs: inputs.map((_, at) => at + 1),
+      requires: {
+        ...run.requires,
+        ...withFeature(requirementsOf(run), ...features),
+      },
+    },
+    events: inputs.map((input, at) =>
+      inputQueuedEvent(at + 1, input, run.actorId),
+    ),
+    features,
   };
 }
 

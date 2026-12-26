@@ -1556,7 +1556,11 @@ export function buildExternalStoreConfig(
 
       // Sending on without choosing keeps the primary answer and drops the branch.
       const settling = settleBeforeSend(targetSlotId);
-      if (settling) await settling;
+      if (settling && !(await settling)) {
+        // The compare view says why; the words go back to the box they came from.
+        useChatStore.getState().updateSlot(targetSlotId, { composerRestore: displayQuery });
+        return;
+      }
 
       const msgAttachments = msgAttachmentsEarly;
 

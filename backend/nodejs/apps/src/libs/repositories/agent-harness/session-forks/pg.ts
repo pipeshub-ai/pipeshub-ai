@@ -2,6 +2,7 @@ import { getConversationRepository, type NewMessage } from '../../conversation';
 import { wasFirstAnothers } from '../../conversation/chat-files';
 import type { Tx } from '../../uow';
 import {
+  copiedParts,
   type ForkKey,
   forkRecordId,
   type ForkResult,
@@ -107,7 +108,10 @@ export class PgHarnessSessionForkStore implements SessionForkStore<Tx> {
           : null,
         durable: sessionIs.durable(row),
         messages: messages.map((message) =>
-          sourceMessage(message.dto as unknown as Record<string, unknown>),
+          sourceMessage(
+            message.dto as unknown as Record<string, unknown>,
+            row.session.conversationErrors,
+          ),
         ),
       };
     });
@@ -182,6 +186,7 @@ export class PgHarnessSessionForkStore implements SessionForkStore<Tx> {
           ({
             messageType: message.messageType,
             content: message.content,
+            ...copiedParts(message),
             ...message.fields,
             ...copiedAt(message.fields),
             citations: message.citations.map(({ data: _data, ...use }) => ({

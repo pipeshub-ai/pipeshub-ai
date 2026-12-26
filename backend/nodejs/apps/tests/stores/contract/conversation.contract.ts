@@ -1861,6 +1861,19 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.listMessagesOfSessions([s._id], { orgId: org })).get(s._id)).to.have.length(1);
     });
 
+    it('markAnswerActed stays on the answer, in its own organization only, beside what its metadata held', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const [a, b] = await repo.appendMessages(s._id, org, [botMsg('a', { metadata: { modelVersion: 'v1' } } as never), botMsg('b')]);
+      const metadataOf = async (id: string) => (await repo.findMessage(s._id, org, id))?.metadata as Record<string, unknown> | undefined;
+      await repo.markAnswerActed(a!._id, fx.newId());
+      expect((await metadataOf(a!._id))?.ranAction).to.equal(undefined);
+      await repo.markAnswerActed(a!._id, org);
+      await repo.markAnswerActed(b!._id, org);
+      expect(await metadataOf(a!._id)).to.deep.include({ modelVersion: 'v1', ranAction: 'yes' });
+      expect(await metadataOf(b!._id)).to.deep.include({ ranAction: 'yes' });
+    });
+
     it('appendFeedback replaces the entry the same person gave before', async () => {
       const org = fx.newId(), user = fx.newId(), other = fx.newId();
       const s = await open(org, user);

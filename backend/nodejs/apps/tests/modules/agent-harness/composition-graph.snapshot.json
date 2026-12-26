@@ -18533,6 +18533,11 @@
    "now": "function",
    "options": {
     "class": "Object",
+    "actions": {
+     "class": "Object",
+     "hasRun": "function",
+     "readRun": "function"
+    },
     "artifacts": {
      "class": "SharedArtifactService",
      "artifacts": "fake:artifactAccess",

@@ -4,7 +4,7 @@ import {
   PreparedJournalAppend,
 } from '../domain/journal';
 import { referencedPayloads } from '../domain/payload-references';
-import { JournalStore } from '../ports/journal-store';
+import { JournalStore, RunReadOptions } from '../ports/journal-store';
 import { PayloadReferences } from '../ports/payload-store';
 
 /**
@@ -53,7 +53,8 @@ export class PayloadReferencingJournalStore<Tx> implements JournalStore<Tx> {
     runId: string,
     afterSeq: number,
     limit: number,
+    options?: RunReadOptions<Tx>,
   ): Promise<JournalEvent[]> {
-    return this.inner.readRun(orgId, runId, afterSeq, limit);
+    return this.inner.readRun(orgId, runId, afterSeq, limit, options);
   }
 }

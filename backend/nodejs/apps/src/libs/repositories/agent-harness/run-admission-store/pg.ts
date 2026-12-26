@@ -47,10 +47,12 @@ import {
   assertReferencesChecked,
   inputQueuedEvent,
   noRunToSteer,
+  queuedAgain,
   steeringConflict,
   steeringFeatures,
   assertSteeredByActor,
   steeringRefusal,
+  type AddedMessage,
 } from '../../../../modules/agent-harness/domain/steering';
 import {
   requirementsOf,
@@ -100,6 +102,10 @@ import {
   ConversationWriter,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
+import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
+import { assertMayAskAgain } from '../../../../modules/agent-harness/application/ask-again';
+import { refuseRepeatedAction } from '../../../../modules/agent-harness/application/started-actions';
+import { pgRunExists } from '../execution/pg';
 import { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
 import { JournalEventInput } from '../../../../modules/agent-harness/domain/journal';
 import {
@@ -369,6 +375,7 @@ export class PgRunAdmissionStore
     let sourcesGiven = command.sourcesGiven;
     let imported: ImportPlan | null = null;
     let binding: SessionBinding | null = null;
+    let replaced: StoredAnswer | null = null;
     // The session's counter and ledger as this unit leaves them: the turn's write needs no read of it.
     let accounted: AccountedConversation = { lastSeq: 0, ledger: EMPTY_LEDGER };
     const sessionScope = {
@@ -403,15 +410,19 @@ export class PgRunAdmissionStore
       );
       if (binding === null) throw new HarnessNotFoundError();
       accounted = binding.accounted;
-      if (
-        command.regenerate !== undefined &&
-        !(await this.conversations.hasAnswer(
+      if (command.regenerate !== undefined) {
+        replaced = await this.conversations.findAnswer(
           { orgId: command.orgId, sessionId },
           command.regenerate.messageId,
           tx,
-        ))
-      ) {
-        throw new HarnessNotFoundError();
+        );
+        if (replaced === null) throw new HarnessNotFoundError();
+        assertMayAskAgain(replaced, {
+          actorId: command.actorId,
+          harnessMajor: command.harnessMajor,
+          ownerId: binding.ownerId,
+          role,
+        });
       }
       const active = await this.activeRun(k, command.orgId, sessionId, true);
       if (active !== null) {
@@ -467,13 +478,25 @@ export class PgRunAdmissionStore
         ? { command: command.input.command }
         : {}),
     };
-    if (command.regenerate !== undefined) {
-      const asked = await this.conversations.retractLastAnswer(
+    let added: AddedMessage[] = [];
+    if (command.regenerate !== undefined && replaced !== null) {
+      await refuseRepeatedAction(
+        {
+          hasRun: pgRunExists,
+          readRun: (...read) => this.journal.readRun(...read),
+        },
+        command.orgId,
+        replaced,
+        tx,
+      );
+      const retracted = await this.conversations.retractLastAnswer(
         { orgId: command.orgId, sessionId },
         command.regenerate.messageId,
         tx,
       );
-      if (asked === null) throw notLastAnswer();
+      if (retracted === null) throw notLastAnswer();
+      const { added: messages, ...asked } = retracted;
+      added = messages;
       ({ turn, input } = turnAskedAgain(
         command,
         asked,
@@ -631,6 +654,9 @@ export class PgRunAdmissionStore
       command.pinnedHistory !== undefined,
     );
     if (requires !== undefined) run.requires = requires;
+    // The messages added to the replaced answer wait on this run, in the unit that removed them.
+    const again = queuedAgain(run, added);
+    Object.assign(run, again.fields);
     if (command.resolved !== undefined) {
       // The linearisation point (02-lld §6.3): a control-plane write committed after the pin was read refuses it.
       assertPinCurrent(command, await this.heads.heads(command.orgId, tx));
@@ -691,13 +717,19 @@ export class PgRunAdmissionStore
         ),
         tx,
       );
+      if (again.events.length > 0) {
+        await this.journal.append(
+          await this.journals.prepare(nodeAppend(run, again.events), tx),
+          tx,
+        );
+      }
     }
 
     // Every later run of the session folds this run's sessionRole (SS1 rule), and what its gates journal.
     const counter = await bumpSessionCounter(k, command.orgId, sessionId, {
       events: 1,
       actors: [command.actorId],
-      features: sessionJournalFeatures(run, command),
+      features: [...sessionJournalFeatures(run, command), ...again.features],
     });
     const eventSeq = counter.nextEventSeq;
     await insertRunEvents(k, [

@@ -956,7 +956,7 @@ export function createConversationalRouter(container: Container): Router {
     ValidationMiddleware.validate(compareBranchParamsSchema),
     // Reading is enough to reach the chat; the handler compares only on the caller's own.
     guards.authorize('read', 'chat'),
-    createCompareBranchHandler(compareArtifacts),
+    createCompareBranchHandler(compareArtifacts, turnDeps.runJournal),
   );
 
   /**
@@ -986,7 +986,7 @@ export function createConversationalRouter(container: Container): Router {
     requireChatCompareEnabled,
     ValidationMiddleware.validate(compareChooseParamsSchema),
     guards.authorize('read', 'chat'),
-    chooseCompare(compareArtifacts),
+    chooseCompare(compareArtifacts, turnDeps.runJournal),
   );
 
   /**
@@ -999,7 +999,7 @@ export function createConversationalRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONVERSATION_CHAT),
     ValidationMiddleware.validate(forkConversationParamsSchema),
     guards.authorize('fork', 'chat'),
-    forkConversation(appConfig),
+    forkConversation(appConfig, turnDeps.runJournal),
   );
 
   /**
@@ -1618,7 +1618,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
     ValidationMiddleware.validate(forkAgentConversationParamsSchema),
     guards.authorize('fork', 'agent'),
-    forkAgentConversation(appConfig),
+    forkAgentConversation(appConfig, turnDeps.runJournal),
   );
 
   /**

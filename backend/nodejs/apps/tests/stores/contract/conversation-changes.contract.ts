@@ -111,6 +111,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         const other = await open(w.org, w.user, {}, { ...userMsg('with a file'), attachments: [{ recordId: 'up-1', recordName: 'f' }] } as NewMessage);
         const before = (await fx.changeRowsOf(w.org, w.s._id)).length;
         await repo.appendFeedback(w.answer, w.org, { isHelpful: true, feedbackProvider: w.user, source: 'user' } as never);
+        await repo.markAnswerActed(w.answer, w.org);
         await repo.renameSession({ kind: 'chat' }, w.s._id, w.org, 'renamed');
         await repo.setTitle(w.s._id, 'titled');
         await repo.setHarnessFields(w.s._id, w.org, { harnessVersion: 'durable-v1' });

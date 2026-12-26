@@ -209,7 +209,7 @@ and the agent stays. That flow is kept. On top of it:
 - **Where nobody can answer** (Slack, API, MCP gateway, non-streaming), a tool that would ask is
   denied unless the person set it to Pre-approved.
 - `MCP_TOOL_APPROVALS=false` turns approvals off.
-- A reply that answered a card, or ran an approved action, can't be regenerated, since that
+- A reply that answered a card, or ran an action (approved or allowed without a card), can't be regenerated, since that
   could answer it or run it again.
 
 **Users' own servers and agent tool selection**

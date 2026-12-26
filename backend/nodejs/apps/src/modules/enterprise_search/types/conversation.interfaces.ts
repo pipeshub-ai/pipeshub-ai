@@ -90,6 +90,8 @@ interface IMessageMetadata {
   reason?: string;
   /** A turn of another member copied into a fork: who said it, for the memory parts registry only. */
   partAuthorId?: string;
+  /** An answer copied from another chat: whether it ran an action there. */
+  ranAction?: 'yes' | 'unknown';
 }
 
 // Reference data item for follow-up queries (stores IDs that were in the response)
@@ -229,6 +231,10 @@ export interface IMessagePart {
   /** `user_input`: the message's number in its run; `consumed: false` if the run never took it. */
   messageSeq?: number;
   consumed?: boolean;
+  /** `user_input` of a copy of another person's answer: who added the message. Stored, never in a response. */
+  askedBy?: string;
+  /** `askedBy` as a reader is given it: whether someone other than the reader added the message. */
+  askedByOther?: boolean;
   /**
    * `text` of a failed or stopped run's row: an answer the run gave before a message it then took. The row has no citations, so
    * its asker reads the text only while they can read what the run read (`sourcesRead`).
@@ -243,7 +249,7 @@ export interface IMessagePart {
   args?: string;
   /** Human-readable summary of `args`, computed server-side (see PipesHubToolSummarizer). */
   argsSummary?: string;
-  /** The call a person approved, run when they answered. */
+  /** A call a person approved on a card, or one that acts outside the chat and ran without a card. */
   approved?: boolean;
   /** How a call that waited for approval was settled (Python `tool_approvals.Outcome.answer`). */
   approvalAnswer?: 'allowed' | 'declined' | 'expired';

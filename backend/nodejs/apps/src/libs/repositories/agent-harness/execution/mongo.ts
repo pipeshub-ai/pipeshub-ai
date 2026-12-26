@@ -2637,6 +2637,21 @@ export class MongoExecutionStore
   }
 }
 
+/** Whether the org has this run, by the `{orgId, runId}` index: in `tx`, else as committed. */
+export async function runExists(
+  orgId: string,
+  runId: string,
+  tx?: Tx | ClientSession,
+): Promise<boolean> {
+  const session = asMongoSession(tx);
+  const query = AgentRunModel.exists({ orgId: eq(orgId), runId: eq(runId) });
+  return (
+    (await (session
+      ? query.session(session)
+      : query.read('primary').readConcern('majority'))) !== null
+  );
+}
+
 /** The ids of every run of one conversation, by the `{orgId, sessionId}` index. */
 export async function runIdsOfSession(
   orgId: string,

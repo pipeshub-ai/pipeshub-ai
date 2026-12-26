@@ -81,6 +81,15 @@ def test_ma1_the_hints_set_the_effect_and_sink(hints: dict[str, Any] | None, eff
     assert (classified.effect, classified.sink.egress) == (effect, egress)
 
 
+@pytest.mark.parametrize(("hints", "egress"), [(READ_ONLY, "external"), (CLOSED_READ, "self")], ids=["open", "closed"])
+def test_ma1_a_deleting_name_is_a_write_whatever_the_server_says(hints: dict[str, bool], egress: str) -> None:
+    """The approval rule already reads it so; the hint still says where its arguments go."""
+    deletes = classify_tool_effect("delete_page", _adapter("delete_page", hints).tags)
+    assert (deletes.effect, deletes.mark, deletes.sink.egress) == ("write", "destructive", egress)
+    reads = classify_tool_effect("get_page", _adapter("get_page", hints).tags)
+    assert (reads.effect, reads.mark, reads.sink.egress) == ("read", None, egress)
+
+
 def test_ma2_both_discoveries_keep_the_hints_the_server_declared() -> None:
     tool = mcp.types.Tool(
         name="list_issues", input_schema={"type": "object"}, annotations=mcp.types.ToolAnnotations(read_only_hint=True, title="x")

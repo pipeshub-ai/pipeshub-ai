@@ -74,7 +74,7 @@ export function findToolApproval(parts: MessagePart[] | undefined): ToolApproval
   return found;
 }
 
-/** Whether a reply ran a call a person approved: regenerating it could run that call again. */
+/** Whether a reply ran a call that acts outside the chat, with a card or without: regenerating could run it again. */
 export function hasApprovedCall(parts: MessagePart[] | undefined): boolean {
   return (parts ?? []).some((part) => (part.type === 'tool_call' && part.approved === true) || hasApprovedCall(part.parts));
 }

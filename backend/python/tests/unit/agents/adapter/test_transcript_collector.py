@@ -298,6 +298,34 @@ class TestToolCallParts:
         assert "resultView" not in part
 
 
+    async def test_a_call_allowed_after_its_start_is_kept_as_approved_however_it_ends(self) -> None:
+        collector = TranscriptCollector()
+
+        for call_id in ("c1", "c2", "c3"):
+            await collector.emit(_event(EventType.TOOL_CALL_START, {"tool": "x", "args": {}, "tool_call_id": call_id}))
+        await collector.emit(_event(EventType.TOOL_CALL_ALLOWED, {"tool": "x", "tool_call_id": "c1"}))
+        await collector.emit(_event(EventType.TOOL_CALL_END, {"tool": "x", "content": "", "is_error": True, "tool_call_id": "c1"}))
+        await collector.emit(_event(EventType.TOOL_CALL_END, {"tool": "x", "content": "", "is_error": False, "tool_call_id": "c2"}))
+        # The run was stopped while this one ran.
+        await collector.emit(_event(EventType.TOOL_CALL_ALLOWED, {"tool": "x", "tool_call_id": "c3"}))
+
+        assert [(p["status"], p.get("approved")) for p in collector.parts] == [
+            ("failed", True), ("completed", None), ("running", True),
+        ]
+        # Nobody answered a card: the row must not say anyone did.
+        assert all("approvalAnswer" not in p for p in collector.parts)
+
+    async def test_a_sub_agents_allowed_call_is_kept_as_approved(self) -> None:
+        collector = TranscriptCollector()
+
+        await collector.emit(_event(EventType.RUN_STARTED, {}))
+        await collector.emit(_event(EventType.RUN_STARTED, {}, run_context=_CHILD_CTX))
+        await collector.emit(_event(EventType.TOOL_CALL_START, {"tool": "x", "args": {}, "tool_call_id": "c1"}, run_context=_CHILD_CTX))
+        await collector.emit(_event(EventType.TOOL_CALL_ALLOWED, {"tool": "x", "tool_call_id": "c1"}, run_context=_CHILD_CTX))
+
+        assert collector.parts[0]["parts"][0]["approved"] is True
+
+
 class TestSubAgentNesting:
     async def test_child_activity_nests_under_sub_agent_part(self) -> None:
         collector = TranscriptCollector()

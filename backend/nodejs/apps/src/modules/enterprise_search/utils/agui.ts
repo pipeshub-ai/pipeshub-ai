@@ -45,6 +45,12 @@ export const frameAGUI = (
   fields: Record<string, unknown> = {},
 ): string => `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
 
+/**
+ * The AG-UI custom event that names a call which acts outside the chat once every check let it through, whoever
+ * allowed it: its `TOOL_CALL_START` came before the checks. Its reply is not generated again.
+ */
+export const TOOL_CALL_ALLOWED = 'tool_call_allowed';
+
 /** AG-UI type names this proxy layer needs to recognize on the wire. */
 export const AGUIEventType = {
   RUN_STARTED: 'RUN_STARTED',

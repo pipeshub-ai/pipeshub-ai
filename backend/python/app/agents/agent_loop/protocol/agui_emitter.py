@@ -298,6 +298,13 @@ class AGUIEventEmitter(EventEmitter):
                 frame(AGUIEventType.REASONING_END, runId=run_id),
             ]
 
+        if event.event_type == EventType.TOOL_CALL_ALLOWED:
+            # Its TOOL_CALL_START was sent before the checks; a client that doesn't know this name ignores it.
+            return [frame(
+                AGUIEventType.CUSTOM, name="tool_call_allowed", runId=run_id,
+                value={"toolCallId": payload.get("tool_call_id"), "toolCallName": payload.get("tool", "tool")},
+            )]
+
         if event.event_type == EventType.TOOL_UNAVAILABLE:
             return [frame(AGUIEventType.CUSTOM, name="tool_unavailable", value=dict(payload), runId=run_id)]
 

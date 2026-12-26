@@ -112,7 +112,7 @@ import {
   type AccessNotice,
 } from '@/app/components/feedback/access-notice';
 import {
-  discardCompare,
+  settleBeforeSend,
   onPrimaryTurnStarted,
 } from './compare/compare-controller';
 import {
@@ -134,6 +134,8 @@ import {
   type RunOnServer,
 } from './utils/follow-dropped-run';
 import {
+  giveBackText,
+  giveBackWithFiles,
   holdQueue,
   keepHeldQuestion,
   queuedItemOf,
@@ -2468,6 +2470,16 @@ export async function streamMessageForSlot(
   }
 }
 
+/** Where a regenerate was asked, kept while the other answer of a comparison goes: the person may open another chat meanwhile. */
+interface RegenerateAskedFrom {
+  /** The composer an edit was written in. */
+  boxSlotId: string;
+  /** The agent the page named then; null for none. */
+  agentIdFromUrl: string | null;
+  /** The page's picks then: sources, tools, project and mode. */
+  page: ReturnType<typeof useChatStore.getState>;
+}
+
 /**
  * Regenerate a bot response for a specific slot.
  *
@@ -2489,13 +2501,21 @@ export async function streamRegenerateForSlot(
   edit?: { query: string; attachments?: AttachmentRef[] },
   /** Changed answers to the question card the reply followed: the turn is re-run with them. */
   answers?: string,
+  askedFrom?: RegenerateAskedFrom,
 ): Promise<void> {
-  const store = useChatStore.getState();
-  const slot = store.slots[slotId];
+  const store = askedFrom?.page ?? useChatStore.getState();
+  const slot = useChatStore.getState().slots[slotId];
   if (!slot || !slot.convId) return;
   if (slot.remoteRunInProgress) return;
   // Where an edit was written, which is not this slot for an answer on a slot of its own: its words go back there.
-  const editBoxSlotId = store.activeSlotId ?? slotId;
+  const editBoxSlotId = askedFrom?.boxSlotId ?? store.activeSlotId ?? slotId;
+  const agentInUrl = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('agentId') : null;
+  const agentIdFromUrl = askedFrom ? askedFrom.agentIdFromUrl : agentInUrl?.trim() ? agentInUrl : null;
+  /** An edit that was not asked: its words go back to the box, and with files it waits above the box, which takes only words. */
+  const giveEditBack = (): void => {
+    if (edit?.attachments?.length) giveBackWithFiles(editBoxSlotId, edit, i18n.t('chat.editNotSaved'));
+    else if (edit) giveBackText(editBoxSlotId, edit.query);
+  };
 
   // A plain chat's question is not asked again in sources the person can't open any more, nor, with none left, in all.
   if (isPlainChat(store, slotId) && store.settings.queryMode !== 'web-search') {
@@ -2508,14 +2528,29 @@ export async function streamRegenerateForSlot(
         return streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, edit, answers);
       }
       if (here) sayNothingOpen(originalFilters ? 'question' : 'picked');
-      if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
+      giveEditBack();
       return;
     }
     originalFilters &&= withoutClosedSources(originalFilters, store.collectionMetaCache);
   }
 
-  // Rebuilding the primary answer leaves nothing to compare against.
-  discardCompare(slotId);
+  // Rebuilding the primary answer leaves nothing to compare against, so the other answer goes first. When the server
+  // keeps it, both stay with its reason and nothing is asked.
+  const settling = settleBeforeSend(slotId);
+  if (settling) {
+    if (await settling) {
+      // Asked for twice meanwhile: the first one is already being answered, and an edit goes back to its box.
+      if (!useChatStore.getState().slots[slotId]?.isStreaming) {
+        return streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, edit, answers, {
+          boxSlotId: editBoxSlotId,
+          agentIdFromUrl,
+          page: store,
+        });
+      }
+    }
+    giveEditBack();
+    return;
+  }
   const editConvId = slot.convId;
   const preEditMessages = slot.messages;
   const preEditPending = slot.pendingAskUserQuestion;
@@ -2538,9 +2573,9 @@ export async function streamRegenerateForSlot(
     turnIsAskedAgain
       ? { messages: preEditMessages, pendingAskUserQuestion: preEditPending }
       : { pendingAskUserQuestion: preEditPending };
-  /** An edit the server did not take: the question goes back as it was, so the new words go back to the box. */
+  /** An edit the server did not take: the question goes back as it was, so the new one is given back. */
   const keepRefusedEdit = (error: unknown): void => {
-    if (edit && editWasNotTaken(error)) useChatStore.getState().updateSlot(editBoxSlotId, { composerRestore: edit.query });
+    if (edit && editWasNotTaken(error)) giveEditBack();
   };
 
   /** Said once the slot is settled. A run that may still be going on the server (`dropped`) has not failed. */
@@ -2567,18 +2602,15 @@ export async function streamRegenerateForSlot(
   // Derive the effective agent id early — the slot may not have it yet when
   // the URL carries the agentId (first message in a fresh tab).  All context-
   // scoped lookups (model, reasoning effort) must use the same resolved id.
-  const rawAgentIdFromUrl =
-    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('agentId') : null;
-  const agentIdFromUrl = rawAgentIdFromUrl?.trim() ? rawAgentIdFromUrl : null;
   const slotAgentId = slot.threadAgentId?.trim() || null;
   const threadAgentId = slotAgentId ?? agentIdFromUrl;
 
   const regenCtxKey = ctxKeyFromAgent(threadAgentId ?? null);
   // The tools picked when the regenerate was asked: leaving the chat while the models load clears the pick, and none
   // picked means all of them.
-  const { agentStreamTools: agentToolsSel, projectScope } = useChatStore.getState();
+  const { agentStreamTools: agentToolsSel, projectScope } = store;
   const regenProjectId = slot.projectId ?? projectScope?.projectId ?? null;
-  const toolsSel = assistantStreamTools(useChatStore.getState(), regenProjectId);
+  const toolsSel = assistantStreamTools(store, regenProjectId);
   let resolvedModel: ModelOverride | null =
     modelOverride ?? getEffectiveModel(regenCtxKey);
   if (!resolvedModel) {

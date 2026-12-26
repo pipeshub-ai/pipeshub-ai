@@ -51,6 +51,8 @@ config.chatSlots = defaultChatSlots;
 const { ChatInputWrapper } = await import('../chat-input-wrapper');
 const { useChatStore } = await import('@/chat/store');
 const { useToastStore } = await import('@/lib/store/toast-store');
+const { useCompareStore } = await import('@/chat/compare/compare-store');
+const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { MAX_QUEUED_SENDS, queueOf, queueSend } = await import('@/chat/utils/queued-send');
 
 const initialChat = useChatStore.getState();
@@ -82,6 +84,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   runtime.append.mockReset();
+  useCompareStore.setState({ turns: {} });
   useChatStore.setState(initialChat, true);
 });
 
@@ -132,6 +135,26 @@ describe('ChatInputWrapper: the questions queue', () => {
 
     expect(queueOf(slot(slotId))).toHaveLength(MAX_QUEUED_SENDS);
     expect(useToastStore.getState().toasts).toHaveLength(1);
+  });
+
+  it.each([
+    ['refused', 400, false],
+    ['done', 200, true],
+  ])('a compare left unchosen: the box keeps the message and its files unless the choice goes through (%s)', async (_n, status, goes) => {
+    const slotId = streamingChat();
+    useChatStore.getState().updateSlot(slotId, { isStreaming: false });
+    fakeApi({ 'POST /api/v1/conversations/conv-1/compare/choose': { status, data: { ok: true } } });
+    useCompareStore.setState({
+      turns: { [slotId]: { turnId: 1, parentConvId: 'conv-1', branchConvId: 'branch-1', branchSlotId: null, userMessageId: 'u1', choosing: false } as never },
+    });
+    const onSend = mount();
+
+    await act(async () => {
+      expect(await onSend('And Q4?', [{ recordId: 'r1' }])).toBe(goes ? undefined : false);
+    });
+
+    expect(runtime.append).toHaveBeenCalledTimes(goes ? 1 : 0);
+    expect(Boolean(useCompareStore.getState().turns[slotId])).toBe(!goes);
   });
 
   it('takes five at most', () => {

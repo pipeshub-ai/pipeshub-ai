@@ -1,5 +1,7 @@
 import type { RunCommand } from '../domain/commands';
 import { HarnessRun } from '../domain/execution';
+import type { StoredAnswer } from '../domain/started-actions';
+import type { AddedMessage } from '../domain/steering';
 import type { SourcesRead } from '../domain/sources-read';
 import type { TurnLabel } from '../domain/turn-labels';
 import type { AccountedConversation } from '../domain/session-import';
@@ -35,6 +37,11 @@ export interface RetractedQuestion extends UserTurn {
   questionId: string;
   /** Who asked it; absent when the row names no one: the chat owner's. */
   askedBy?: string;
+}
+
+/** The turn a regenerate took back: its question, and the messages added while it was answered, in their order. */
+export interface RetractedTurn extends RetractedQuestion {
+  added: AddedMessage[];
 }
 
 export type ConversationStatus = 'Complete' | 'Failed';
@@ -91,17 +98,22 @@ export interface ConversationWriter<Tx = unknown> {
   ): Promise<string>;
 
   /**
-   * Whether `answerId` is an answer of this conversation in this org. Asked
-   * before anything about the conversation's runs, so an id from elsewhere is
-   * not found rather than told the conversation's state (QA-26).
+   * The answer `answerId` of this conversation in this org, null when it is
+   * none: the run that wrote it, its steps and who asked for it. Asked before anything about
+   * the conversation's runs, so an id from elsewhere is not found rather than told the conversation's state (QA-26).
    * The error row a failed run left in its place is an answer too.
    */
-  hasAnswer(ref: ConversationRef, answerId: string, tx: Tx): Promise<boolean>;
+  findAnswer(
+    ref: ConversationRef,
+    answerId: string,
+    tx: Tx,
+  ): Promise<StoredAnswer | null>;
 
   /**
    * Regenerate (UX3): when `answerId` is the conversation's last answer,
    * removes that turn (its question, the answer and any rows between) and
-   * returns the question as stored, to be asked again. Null otherwise; nothing
+   * returns the question as stored, to be asked again, with the messages
+   * added to it (`added`), which wait on the new run. Null otherwise; nothing
    * is removed. Not an accounted harness write, so the next import realigns
    * the journal's history to the conversation (MG-2c).
    * That answer may be the error row a failed run left in its place.
@@ -110,7 +122,7 @@ export interface ConversationWriter<Tx = unknown> {
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<RetractedQuestion | null>;
+  ): Promise<RetractedTurn | null>;
 
   /**
    * Persists the final answer for a completed run. False when the run's
