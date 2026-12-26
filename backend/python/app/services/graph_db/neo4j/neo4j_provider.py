@@ -15209,11 +15209,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         if not org_id or not self.client:
             return 0
         deleted = 0
+        # A composite index serves only a query on all its properties, so the code files' (orgId, id) index needs a filter on id too:
+        # every id is above ''. The other type labels have no such index; there the filter could only draw the plan to every org's ids.
+        code_file_label = collection_to_label(CollectionNames.CODE_FILES.value)
         for label in self._record_type_labels():
+            by_id = "t.id > '' AND " if label == code_file_label else ""
             results = await self.client.execute_query(
                 f"""
                 MATCH (t:`{label}` {{orgId: $org_id}})
-                WHERE NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
+                WHERE {by_id}NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
                   AND NOT EXISTS {{ MATCH (:Record)-[:IS_OF_TYPE]->(t) }}
                 WITH t, t.id AS id
                 DETACH DELETE t
@@ -17259,11 +17263,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # its records stay out. A record in several groups (a Drive file and a
             # sharee's Shared-with-Me group) counts once. A folder is told by the
             # record's own mimeType, not a hop to its File node.
+            # Groups are found by connectorId and walked UP to the App: records hang
+            # from a group by the same relationship, so a walk down reads every record
+            # just to find the groups. The App is compared outside the pattern, so the
+            # planner cannot start the walk from it. A group that a sync created from a
+            # record may have no orgId.
             linkage = (
                 "MATCH (:App {id: $connector_id})<-[:BELONGS_TO]-(r:Record)"
                 if is_kb
-                else "MATCH (:App {id: $connector_id})<-[:BELONGS_TO*1..10]-(:RecordGroup)"
-                     "<-[:BELONGS_TO]-(r:Record)"
+                else "MATCH (g:RecordGroup {connectorId: $connector_id}) "
+                     "WHERE coalesce(g.orgId, '') IN ['', $org_id] "
+                     "AND $connector_id IN [(g)-[:BELONGS_TO*1..10]->(a:App) | a.id] "
+                     "WITH g MATCH (g)<-[:BELONGS_TO]-(r:Record)"
             )
             # Named entities have no record field: their stage state on the record's revision, by id.
             entities_match = (
@@ -17292,6 +17303,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 query,
                 parameters={
                     "connector_id": connector_id,
+                    "org_id": org_id,
                     "folder_mime_types": FOLDER_MIME_TYPES,
                     "reasoned_statuses": list(STATS_REASONED_STATUSES),
                 },

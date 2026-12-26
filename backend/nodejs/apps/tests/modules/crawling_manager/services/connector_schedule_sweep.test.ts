@@ -1,7 +1,10 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
+import { Queue, Worker } from 'bullmq'
+import { Logger } from '../../../../src/libs/services/logger.service'
 import { ConnectorScheduleSweepService } from '../../../../src/modules/crawling_manager/services/connector_schedule_sweep'
+import { crawlingRedisProvider } from '../../../../src/modules/crawling_manager/services/crawling_queue'
 import * as scheduledConnectorsClient from '../../../../src/modules/crawling_manager/utils/scheduled_connectors_client'
 import { ScheduledConnectorRecord } from '../../../../src/modules/crawling_manager/utils/scheduled_connectors_client'
 import { buildCrawlingScheduleFromSync } from '../../../../src/modules/crawling_manager/utils/schedule_config_mapper'
@@ -456,4 +459,78 @@ describe('ConnectorScheduleSweepService', () => {
     expect((sweeper as any).queue).to.be.null
     expect((sweeper as any).worker).to.be.null
   })
+
+  const refused = new Error('connect ECONNREFUSED')
+
+  /** The sweep started on fake Redis clients, with the lines its queue or worker listener writes from here on. */
+  const startedOnRedis = async (source: 'queue' | 'worker') => {
+    sinon.stub(Queue.prototype, 'upsertJobScheduler').resolves()
+    sinon.stub(Queue.prototype, 'add').resolves()
+    sinon.stub(Worker.prototype, 'run').resolves()
+    const createClient = sinon.spy(crawlingRedisProvider(REDIS_CONFIG as any), 'createClient')
+    const clock = sinon.useFakeTimers({ toFake: ['Date'] })
+    const lines: { level: string; meta: any }[] = []
+    for (const level of ['warn', 'error'] as const) {
+      sinon.stub(Logger.prototype, level).callsFake((message: string, meta?: any) => {
+        if (message === `Connector schedule sweep ${source} error`) lines.push({ level, meta })
+      })
+    }
+    await sweeper.start()
+    const emitter = (sweeper as any)[source]
+    const client = createClient.returnValues[source === 'queue' ? 0 : 1] as any
+    // The fake client cannot answer BullMQ's own set-up; a quiet spell ends whatever that reported.
+    await new Promise((resolve) => setImmediate(resolve))
+    clock.tick(60_000)
+    lines.length = 0
+    const failFor = (ms: number) => {
+      for (let t = 0; t < ms; t += 2_000) {
+        emitter.emit('error', refused)
+        clock.tick(2_000)
+      }
+    }
+    return { clock, lines, emitter, client, failFor }
+  }
+
+  it('logs every next run the worker could not schedule at ERROR, also during a Redis outage', async () => {
+    const { lines, emitter, failFor } = await startedOnRedis('worker')
+    const notScheduled = new Error(
+      'Failed to add repeatable job for next iteration: connect ECONNREFUSED',
+    )
+
+    failFor(4_000)
+    emitter.emit('error', notScheduled)
+    failFor(4_000)
+
+    expect(lines).to.deep.equal([
+      { level: 'warn', meta: { error: refused } },
+      { level: 'error', meta: { error: notScheduled } },
+    ])
+  })
+
+  for (const source of ['queue', 'worker'] as const) {
+    it(`logs an outage of the ${source} soon after its client was ready again as a new one`, async () => {
+      const { lines, client, failFor } = await startedOnRedis(source)
+
+      failFor(40_000)
+      expect(lines.map((l) => l.level)).to.deep.equal(['warn', 'error'])
+
+      client.emit('ready')
+      failFor(40_000)
+      expect(lines.map((l) => l.level)).to.deep.equal(['warn', 'error', 'warn', 'error'])
+    })
+
+    it(`logs a Redis outage seen by the ${source} once at WARN, and once at ERROR when it lasts`, async () => {
+      const { clock, lines, failFor } = await startedOnRedis(source)
+
+      failFor(10_000)
+      expect(lines).to.deep.equal([{ level: 'warn', meta: { error: refused } }])
+
+      failFor(60_000)
+      expect(lines.map((l) => l.level)).to.deep.equal(['warn', 'error'])
+
+      clock.tick(60_000)
+      failFor(10_000)
+      expect(lines.map((l) => l.level)).to.deep.equal(['warn', 'error', 'warn'])
+    })
+  }
 })

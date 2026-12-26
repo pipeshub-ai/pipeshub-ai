@@ -71,6 +71,41 @@ describe('OutageLevel: a WARNING per failure, one ERROR once it has lasted', () 
     }
   });
 
+  it('oncePerOutage logs the first failure when the clock moves on while it is handled, and only that one', () => {
+    let at = 1_000;
+    sinon.stub(Date, 'now').callsFake(() => at++);
+    try {
+      const levels: string[] = [];
+      const onError = oncePerOutage((level) => levels.push(level));
+      onError(new Error('ECONNREFUSED'));
+      onError(new Error('ECONNREFUSED'));
+      expect(levels).to.deep.equal(['warn']);
+    } finally {
+      sinon.restore();
+    }
+  });
+
+  it('oncePerOutage logs an outage that begins soon after a recovery as a new one', () => {
+    const clock = sinon.useFakeTimers();
+    try {
+      const levels: string[] = [];
+      const onError = oncePerOutage((level) => levels.push(level));
+      const failFor = (ms: number): void => {
+        for (let t = 0; t <= ms; t += 2_000) {
+          onError(new Error('ECONNREFUSED'));
+          clock.tick(2_000);
+        }
+      };
+      failFor(30_000);
+      expect(levels).to.deep.equal(['warn', 'error']);
+      onError.recovered();
+      failFor(30_000);
+      expect(levels).to.deep.equal(['warn', 'error', 'warn', 'error']);
+    } finally {
+      clock.restore();
+    }
+  });
+
   it('failures far apart are separate blips, never an outage', () => {
     const o = outage();
     for (let i = 0; i < 5; i += 1) {

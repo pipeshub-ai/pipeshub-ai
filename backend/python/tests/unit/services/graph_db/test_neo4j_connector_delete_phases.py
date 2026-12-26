@@ -237,6 +237,28 @@ async def test_the_type_nodes_a_connector_delete_collects_are_named_by_their_col
     assert set(asked) == {collection_to_label(c) for c in RECORD_TYPE_COLLECTION_MAPPING.values()}
 
 
+@pytest.mark.asyncio
+async def test_the_orphan_sweep_filters_code_files_on_both_properties_of_their_org_index() -> None:
+    """The (orgId, id) index serves only a query on both; the other type labels have no such index and keep the org filter alone."""
+    from app.config.constants.arangodb import CollectionNames
+    from app.config.constants.neo4j import collection_to_label
+
+    p = Neo4jProvider.__new__(Neo4jProvider)
+    p.logger = MagicMock()
+    p.client = MagicMock(execute_query=AsyncMock(return_value=[]))
+
+    assert await p._sweep_orphan_type_docs_for_org("org") == 0
+
+    by_org = [c for c in p.client.execute_query.await_args_list if "{orgId: $org_id}" in c.args[0]]
+    assert len(by_org) == len(p._record_type_labels())
+    assert all(c.kwargs["parameters"] == {"org_id": "org"} for c in by_org)
+    assert all("NOT EXISTS { MATCH (:Record {id: t.id}) }" in c.args[0] for c in by_org)
+    assert all("AND NOT EXISTS { MATCH (:Record)-[:IS_OF_TYPE]->(t) }" in c.args[0] for c in by_org)
+    code_file = collection_to_label(CollectionNames.CODE_FILES.value)
+    assert [c.args[0].split("`")[1] for c in by_org if "WHERE t.id > '' AND NOT EXISTS" in c.args[0]] == [code_file]
+    assert any("ON (n.orgId, n.id)" in q and f"(n:{code_file})" in q for q in p._generate_performance_indexes())
+
+
 def _batch_provider(errors: list[BaseException]) -> tuple[Neo4jProvider, AsyncMock]:
     p = Neo4jProvider.__new__(Neo4jProvider)
     p.logger = MagicMock()
