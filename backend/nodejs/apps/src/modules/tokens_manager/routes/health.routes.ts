@@ -11,7 +11,7 @@ import { Logger } from '../../../libs/services/logger.service';
 import { classifyError } from '../../../libs/utils/error-class';
 import { OutageLevel } from '../../../libs/utils/outage-level';
 import { detachedInterval } from '../../../libs/context/orgContext';
-import { probeServiceHealth } from './health-ready.route';
+import { probeServiceHealth, SERVING_STATUSES } from './health-ready.route';
 import { safeCause } from '../../../libs/errors/backend-error';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import axios from 'axios';
@@ -889,13 +889,17 @@ export function createHealthRouter(
       const [aiResp, connectorResp, indexingResp, doclingResp, embeddingResp] =
         await baseSettled;
 
-      const isServiceHealthy = (res: PromiseSettledResult<any>) =>
+      const isServiceHealthy = (
+        res: PromiseSettledResult<any>,
+        upStatuses: readonly string[] = ['healthy'],
+      ) =>
         res.status === 'fulfilled' &&
         res.value.status === 200 &&
-        res.value.data?.status === 'healthy';
+        upStatuses.includes(res.value.data?.status);
 
       const aiOk = isServiceHealthy(aiResp);
-      const connectorOk = isServiceHealthy(connectorResp);
+      // It answers 200 `degraded` while an optional part is down or syncs resume, and still serves.
+      const connectorOk = isServiceHealthy(connectorResp, SERVING_STATUSES);
       const indexingOk = isServiceHealthy(indexingResp);
       const doclingOk = isServiceHealthy(doclingResp);
       const embeddingOk = isServiceHealthy(embeddingResp);

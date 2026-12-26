@@ -1802,6 +1802,44 @@ describe('tokens_manager/routes/health.routes', () => {
       expect(jsonArg.status).to.equal('unhealthy')
     })
 
+    it('counts a connector service answering 200 degraded as up, and no other service', async () => {
+      sinon.stub(axiosModule, 'get').callsFake((url: string) =>
+        Promise.resolve({
+          status: 200,
+          data: { status: url.includes('8088') || url.includes('8091') ? 'degraded' : 'healthy' },
+        }),
+      )
+
+      const handler = findHandler('/services', 'get')
+      const res = mockRes()
+
+      await handler({}, res, sinon.stub())
+
+      const jsonArg = res.json.firstCall.args[0]
+      expect(jsonArg.status).to.equal('healthy')
+      expect(jsonArg.services.query).to.equal('healthy')
+      expect(jsonArg.services.connector).to.equal('healthy')
+      expect(jsonArg.services.indexing).to.equal('unhealthy')
+    })
+
+    it('reports the connector service unhealthy when its 200 names a status that is not serving', async () => {
+      sinon.stub(axiosModule, 'get').callsFake((url: string) =>
+        Promise.resolve({
+          status: 200,
+          data: { status: url.includes('8088') ? 'fail' : 'healthy' },
+        }),
+      )
+
+      const handler = findHandler('/services', 'get')
+      const res = mockRes()
+
+      await handler({}, res, sinon.stub())
+
+      const jsonArg = res.json.firstCall.args[0]
+      expect(jsonArg.status).to.equal('unhealthy')
+      expect(jsonArg.services.connector).to.equal('unhealthy')
+    })
+
     it('should handle unexpected error in overall try-catch', async () => {
       // Make Promise.allSettled itself throw by breaking axiosModule
       sinon.stub(axiosModule, 'get').throws(new Error('Unexpected'))
