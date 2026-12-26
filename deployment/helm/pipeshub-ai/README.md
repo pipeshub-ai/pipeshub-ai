@@ -883,6 +883,7 @@ With External Secrets, an `existingSecret` that names the Secret this release cr
 
 The sandbox broker gets `REDIS_DB` and `REDIS_KV_PREFIX` as the app does, from `extraEnv` or one `extraEnvFrom` source.
 With several `extraEnvFrom` sources and no cluster access (`helm template`, Argo CD), set the two in `extraEnv`.
+In broker mode an `extraEnv` value of either that refers to another variable with `$(...)` is refused.
 
 With `networkPolicy.enabled`, a store whose address is inside `networkPolicy.clusterCidrs` needs a
 `networkPolicy.extraEgress` rule. The same is needed for any external store when

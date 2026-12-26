@@ -525,3 +525,30 @@ For more information, visit: https://pipeshub.com
 External stores: {{ join ", " . }}. A render without cluster access (helm template, Argo CD) cannot check that the data
 was moved or that their Secrets exist: check both yourself before you switch a running release, in either direction.
 {{- end }}
+{{- $clear := "crosses the network unencrypted" }}
+{{- if and ((.Values.redis).external).enabled .Values.redis.auth.enabled (not (.Values.redis.clientTls).enabled) }}
+
+WARNING: External Redis: its password {{ $clear }}. Set redis.clientTls.enabled=true if the server offers TLS.
+{{- end }}
+{{- if and (include "pipeshub-ai.external.qdrant" .) (not (include "pipeshub-ai.external.qdrantTls" .)) }}
+
+WARNING: External Qdrant: its API key {{ $clear }} (qdrant.external.tls.enabled=false).
+{{- end }}
+{{- if and (include "pipeshub-ai.external.neo4j" .) (not (include "pipeshub-ai.external.neo4jTls" .)) (not (regexMatch "^(neo4j|bolt)\\+s" (toString .Values.neo4j.external.uri))) }}
+
+WARNING: External Neo4j: its password {{ $clear }} (neo4j.external.tls.enabled=false).
+{{- end }}
+{{- if include "pipeshub-ai.external.mongodb" . }}
+{{- /* The URI is in the operator's Secret; it is read only to look at its TLS setting and never printed. */ -}}
+{{- $m := .Values.mongodb.external }}
+{{- $data := (include "pipeshub-ai.live.secret" (dict "root" . "name" $m.existingSecret) | fromJson).data | default dict }}
+{{- $uri := index $data ($m.uriKey | default "mongodb-uri") | default "" | b64dec }}
+{{- if not $uri }}
+
+External MongoDB: the chart cannot read its URI here. Unless it starts with mongodb+srv:// or sets tls=true, its
+password {{ $clear }}.
+{{- else if not (or (regexMatch "(?i)[?&](tls|ssl)=true(&|$)" $uri) (and (hasPrefix "mongodb+srv://" $uri) (not (regexMatch "(?i)[?&](tls|ssl)=false(&|$)" $uri)))) }}
+
+WARNING: External MongoDB: its password {{ $clear }}. Add tls=true to the URI if the server offers TLS.
+{{- end }}
+{{- end }}

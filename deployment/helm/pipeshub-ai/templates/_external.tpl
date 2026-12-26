@@ -64,11 +64,16 @@ With several, the last one the cluster shows to hold it wins; where the cluster 
   {{- range $extraEnv -}}
     {{- if eq (toString .name) $name -}}{{- $entry = . -}}{{- end -}}
   {{- end -}}
+  {{- /* Kubernetes expands $(OTHER) from the app's own list, which the broker does not have; $$( is a literal. */ -}}
+  {{- if regexMatch "(^|[^$])([$][$])*[$][(]" (toString ($entry.value | default "")) -}}
+    {{- fail (printf "extraEnv sets %s with a $(...) reference, which the sandbox broker cannot resolve: write the value out." $name) -}}
+  {{- end -}}
   {{- if not $entry -}}
     {{- $sources := list -}}
     {{- range $root.Values.extraEnvFrom -}}
       {{- $prefix := .prefix | default "" -}}
-      {{- if hasPrefix $prefix $name -}}
+      {{- /* A prefix that is the whole name leaves no key to ask for. */ -}}
+      {{- if and (hasPrefix $prefix $name) (ne $prefix $name) -}}
         {{- $key := trimPrefix $prefix $name -}}
         {{- with .configMapRef -}}{{- $sources = append $sources (dict "kind" "configMap" "from" "configMapKeyRef" "name" .name "key" $key) -}}{{- end -}}
         {{- with .secretRef -}}{{- $sources = append $sources (dict "kind" "secret" "from" "secretKeyRef" "name" .name "key" $key) -}}{{- end -}}
@@ -383,7 +388,7 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
       {{- end -}}
       {{- if and $broker (ne (toString (get $broker "value")) "kafka") -}}
         {{- $runs := ternary "a broker named by valueFrom, which cannot be read" (printf "%q" (toString (get $broker "value"))) (hasKey $broker "valueFrom") -}}
-        {{- fail (printf "kafka.external.enabled=true on a release that runs on %s is not supported: the app keeps the Kafka settings it stored, without these brokers, and queued events would be left behind. Keep the current broker, or install anew on empty stores." $runs) -}}
+        {{- fail (printf "kafka.external.enabled=true on a release that runs on %s is not supported: the app keeps the Kafka settings it stored, without these brokers, and queued events would be left behind. Keep the current broker, or install anew on empty stores (if this release never started, helm uninstall it first)." $runs) -}}
       {{- end -}}
     {{- end -}}
   {{- end -}}

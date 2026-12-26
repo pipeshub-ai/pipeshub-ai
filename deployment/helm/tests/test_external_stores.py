@@ -7,6 +7,7 @@ refused. The checks render the chart (skipped when helm is not on PATH).
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import shutil
@@ -500,6 +501,7 @@ class RefusalConditionsTest(SwitchingBase):
                 {"env": [{"name": "MESSAGE_BROKER", "value": broker}]}]}}}})
         refused = self.upgrade(*KAFKA, "--set-json", running("redis"))
         self.assertIn("on a release that runs on", refused.stderr)
+        self.assertIn("helm uninstall", refused.stderr)
         self.assertIn("install anew on empty stores", refused.stderr)
         self.assertEqual(self.upgrade(*KAFKA, "--set-json", running("kafka")).returncode, 0)
         self.assertIn("install anew on empty stores", self.upgrade(*KAFKA, "--set", "probeKafka=true").stderr)
@@ -594,6 +596,74 @@ class RefusalConditionsTest(SwitchingBase):
             self.assertNotEqual(refused.returncode, 0, setting)
             self.assertIn(setting, refused.stderr)
         self.assertNotIn("NEO4J_TLS_ENABLED", env(pods(render(*NEO4J))["ci-pipeshub-ai"]))  # neo4j+s brings its own
+
+    def notes(self, *args: str) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            chart = Path(tmp) / "chart"
+            shutil.copytree(self.chart, chart)
+            text = (chart / "templates" / "NOTES.txt").read_text(encoding="utf-8")
+            (chart / "templates" / "NOTES.txt").unlink()
+            (chart / "templates" / "_zz_notes.tpl").write_text('{{- define "zz.notes" -}}\n' + text + "\n{{- end }}\n", encoding="utf-8")
+            (chart / "templates" / "zz-notes.yaml").write_text('notes: {{ include "zz.notes" . | toJson }}\n', encoding="utf-8")
+            done = helm(*args, "--show-only", "templates/zz-notes.yaml", chart=chart)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return " ".join(yaml.safe_load(done.stdout)["notes"].split())
+
+    def test_notes_say_when_a_password_crosses_unencrypted(self) -> None:
+        warned = "crosses the network unencrypted"
+        self.assertIn(f"External Redis: its password {warned}", self.notes(*REDIS))
+        self.assertNotIn(warned, self.notes(*REDIS, "--set", "redis.clientTls.enabled=true"))
+        off = self.notes(*QDRANT, *NEO4J, "--set", "qdrant.external.tls.enabled=false",
+                         "--set", "neo4j.external.tls.enabled=false", "--set", "neo4j.external.uri=bolt://g.example.com:7687")
+        self.assertIn(f"External Qdrant: its API key {warned}", off)
+        self.assertIn(f"External Neo4j: its password {warned}", off)
+        self.assertNotIn(warned, self.notes(*QDRANT, *NEO4J))
+
+        def mongo(uri: str) -> str:
+            held = {"my-mongo": {"data": {"mongodb-uri": base64.b64encode(uri.encode()).decode()}}}
+            return self.notes(*MONGO, "--set", "probeCluster=true", "--set-json", "probeSecrets=" + json.dumps(held))
+
+        for uri, encrypted in (("mongodb://u:hunter2@db:27017/", False), ("mongodb+srv://u:hunter2@db/?tls=false", False),
+                               ("mongodb+srv://u:hunter2@db/", True), ("mongodb://u:hunter2@db/?replicaSet=r&TLS=true", True),
+                               ("mongodb://u:hunter2@db/?ssl=true", True)):
+            with self.subTest(uri=uri):
+                text = mongo(uri)
+                self.assertEqual(f"External MongoDB: its password {warned}" in text, not encrypted)
+                self.assertNotIn("hunter2", text)
+        # Without cluster access the URI cannot be read.
+        self.assertIn("External MongoDB: the chart cannot read its URI here", self.notes(*MONGO))
+
+    def test_a_redis_variable_the_broker_cannot_resolve_is_refused(self) -> None:
+        broker = ["--set", "config.sandboxMode=broker", "--set", "sandbox.dind.enabled=true"]
+        for name in ("REDIS_DB", "REDIS_KV_PREFIX"):
+            with self.subTest(name=name):
+                refused = helm(*broker, "--set-json", "extraEnv=" + json.dumps([{"name": name, "value": "$(MINE)"}]))
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(f"extraEnv sets {name} with a $(...) reference", refused.stderr)
+        escaped = helm(*broker, "--set-json", "extraEnv=" + json.dumps([{"name": "REDIS_KV_PREFIX", "value": "a$$(b):"}]))
+        self.assertEqual(escaped.returncode, 0, escaped.stderr)
+        prefix = render(*broker, "--set-json", 'extraEnvFrom=[{"prefix":"REDIS_DB","secretRef":{"name":"s"}}]')
+        got = env(pods(prefix)["ci-pipeshub-ai-sandbox-broker"])
+        self.assertNotIn("REDIS_DB", got)
+
+    def test_tls_stays_on_when_the_tls_block_is_missing(self) -> None:
+        got = env(pods(render(*QDRANT, *NEO4J, "--set", "neo4j.external.uri=bolt://g.example.com:7687", *NEWER,
+                              "--set", "qdrant.external.tls=null", "--set", "neo4j.external.tls=null"))["ci-pipeshub-ai"])
+        self.assertEqual((got["QDRANT_TLS_ENABLED"]["value"], got["NEO4J_TLS_ENABLED"]["value"]), ("true", "true"))
+
+    def test_the_claim_follows_the_release_name_rule_and_guards_the_replica_set_switch(self) -> None:
+        claims = subprocess.run(["helm", "template", "my-mongodb", str(SCRATCH), *SECRETS, "--set", "mongodb.architecture=standalone"],
+                                capture_output=True, text=True, timeout=120, check=True).stdout
+        names = [d["metadata"]["name"] for d in yaml.safe_load_all(claims) if d and d["kind"] == "PersistentVolumeClaim"]
+        self.assertIn("my-mongodb", names)
+        refused = subprocess.run(["helm", "template", "my-mongodb", str(self.chart), "--is-upgrade", *SECRETS,
+                                  "--set", "mongodb.auth.replicaSetKey=k", *MONGO, "--set", "probeClaim.metadata.name=my-mongodb",
+                                  "--set", "probeClaim.metadata.annotations.meta\\.helm\\.sh/release-name=my-mongodb"],
+                                 capture_output=True, text=True, timeout=120, check=False)
+        self.assertIn("annotate pvc my-mongodb helm.sh/resource-policy=keep", refused.stderr)
+        switch = self.upgrade("--set", "mongodb.architecture=replicaset", "--set", "mongodb.nameOverride=docs",
+                              "--set", "probeClaim.metadata.name=ci-docs")
+        self.assertIn("PVC ci-docs holds data from a standalone MongoDB", switch.stderr)
 
     def test_no_new_right_is_needed_to_read_secrets(self) -> None:
         templates = "".join(p.read_text(encoding="utf-8") for p in (CHART / "templates").iterdir() if p.is_file())
