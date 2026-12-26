@@ -695,8 +695,12 @@ describe('es_controller temporary chat', () => {
       call(controller.purgeTemporaryConversation(appConfig) as JsonHandler, { params: { conversationId } })
     /** The other outputs of a chat, gone with the org's service tokens; as the owner they are refused (`artifacts`). */
     const outputs = { artifacts: { eraseConversation: async () => ({ remaining: false }) }, purgeFolders: async () => {} } as never
-    const sweep = (signal?: AbortSignal, cursor: Record<string, unknown> = {}) =>
-      createTemporaryChatSweepTask(appConfig, outputs).runBatch({
+    const sweep = (
+      signal?: AbortSignal,
+      cursor: Record<string, unknown> = {},
+      task = createTemporaryChatSweepTask(appConfig, outputs),
+    ) =>
+      task.runBatch({
         signal,
         now: new Date(),
         task: { enabled: true, dryRun: false },
@@ -770,6 +774,32 @@ describe('es_controller temporary chat', () => {
       await sweep(late.signal)
       expect(service.sent).to.deep.equal([])
       expect(rows.size).to.equal(1)
+    })
+
+    it('a chat with many kept files gets on with each batch the runner gives up, and ends', async () => {
+      const ids = Array.from({ length: 2 * ATTACHMENT_ERASE_PAGE + 1 }, (_, i) => `att-${i}`)
+      const { rows, service } = chatWith(ids, ids)
+      const task = createTemporaryChatSweepTask(appConfig, outputs)
+      let runner = new AbortController()
+      const answer = globalThis.fetch
+      // Each batch has time for one page of marks.
+      ;(globalThis.fetch as sinon.SinonStub).restore()
+      sinon.stub(globalThis, 'fetch').callsFake(async (input, init) => {
+        const out = await answer(input, init)
+        if (String(input).endsWith('/attachments/sent')) runner.abort()
+        return out
+      })
+      for (let batch = 0; batch < 3; batch += 1) {
+        runner = new AbortController()
+        await sweep(runner.signal, {}, task)
+        expect(rows.size, 'the chat stays until its files are done with').to.equal(1)
+      }
+      expect(service.sent, 'each kept file is marked once').to.deep.equal(ids)
+
+      runner = new AbortController()
+      expect(await sweep(runner.signal, {}, task)).to.include({ deleted: 1, failed: 0 })
+      expect(service.erases, 'a file another chat carries is never asked to be erased').to.deep.equal([])
+      expect([...service.files.keys()]).to.deep.equal([...ids, 'cited-only'])
     })
 
     it('a failed deletion keeps the chat, and the sweep finishes it', async () => {

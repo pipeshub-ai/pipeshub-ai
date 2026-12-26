@@ -24,13 +24,15 @@ const MAX_UPLOAD_ID_LENGTH = 128;
  * owner, leaving what another live chat carries. The person's own delete of an upload cannot serve here: it refuses
  * one a stored message carries, and the messages must outlive the files so that a retry still finds them. Throws when
  * the files could not be erased. A file the query service refuses (not this owner's upload) stays and is no failure. An
- * aborted `signal` ends it before the next page, also with a throw; what is left is found again.
+ * aborted `signal` ends it before the next page, also with a throw; what is left is found again. `alreadySent` collects
+ * the kept uploads marked as sent, and those in it are not asked for again: an interrupted caller passes it once more.
  */
 export async function deleteTemporaryChatAttachments(
   appConfig: AppConfig,
   conversationId: string,
   owner: { orgId: string; userId: string },
   signal?: AbortSignal,
+  alreadySent = new Set<string>(),
 ): Promise<void> {
   const repo = getConversationRepository();
   const refs = (
@@ -57,13 +59,12 @@ export async function deleteTemporaryChatAttachments(
       signal,
     );
     // An upload still marked as waiting for a message would go with the conversation's unsent uploads.
-    for (let at = 0; at < kept.length; at += ATTACHMENT_ERASE_PAGE) {
+    const unmarked = kept.filter((id) => !alreadySent.has(id));
+    for (let at = 0; at < unmarked.length; at += ATTACHMENT_ERASE_PAGE) {
       signal?.throwIfAborted();
-      await eraser.markSent(
-        owner.orgId,
-        conversationId,
-        kept.slice(at, at + ATTACHMENT_ERASE_PAGE),
-      );
+      const page = unmarked.slice(at, at + ATTACHMENT_ERASE_PAGE);
+      await eraser.markSent(owner.orgId, conversationId, page);
+      page.forEach((id) => alreadySent.add(id));
     }
     if (erased.attachmentsRefused !== undefined) {
       logger.warn(
