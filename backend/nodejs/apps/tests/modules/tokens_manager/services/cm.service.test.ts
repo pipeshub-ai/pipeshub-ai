@@ -1,3 +1,6 @@
+import path from 'path'
+import os from 'os'
+import fs from 'fs'
 import { casViaSet } from '../../../helpers/mock-kv-store';
 import 'reflect-metadata'
 import { SecretUnavailable } from '../../../../src/libs/errors/encryption.errors'
@@ -21,7 +24,11 @@ import {
 } from '../../../../src/modules/tokens_manager/services/cm.service'
 import { envGuard } from '../../../helpers/env-guard'
 import * as organisationsModule from '../../../../src/libs/config/organisations'
-import { emptyStartCode } from '../../../../src/libs/config/empty-redis-guard'
+import {
+  claimEmptyStart,
+  emptyStartCode,
+  OTHER_START_WAIT,
+} from '../../../../src/libs/config/empty-redis-guard'
 import { DefaultMcpScopes } from '../../../../src/modules/oauth_provider/config/scopes.config'
 
 describe('tokens_manager/services/cm.service', () => {
@@ -1179,6 +1186,40 @@ describe('tokens_manager/services/cm.service', () => {
         process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
         await configService.getJwtSecret()
         expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+      })
+
+      describe('with a code another replica has just used', () => {
+        let dir: string
+
+        beforeEach(() => {
+          dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-claim-'))
+          process.env.PIPESHUB_DATA_DIR = dir
+          process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
+          claimEmptyStart(process.env)
+          sinon.stub(OTHER_START_WAIT, 'ms').value(1)
+        })
+        afterEach(() => fs.rmSync(dir, { recursive: true, force: true }))
+
+        it('waits for the entry that replica is writing, and refuses nothing', async () => {
+          const entry = 'encrypted:' + JSON.stringify({ jwtSecret: 'theirs' })
+          let reads = 0
+          mockKvStore.get.callsFake(async (key: string) => (key === '/services/secretKeys' && ++reads > 3 ? entry : null))
+          expect(await configService.getJwtSecret()).to.equal('theirs')
+          expect(orgs.called).to.be.false
+        })
+
+        it('refuses with the next code where the entry does not come', async () => {
+          sinon.stub(OTHER_START_WAIT, 'attempts').value(2)
+          const error = await configService.getJwtSecret().then(() => undefined, (e: Error) => e)
+          expect(error?.message).to.contain('already used').and.contain(emptyStartCode(process.env))
+          expect(mockKvStore.compareAndSet.called).to.be.false
+        })
+      })
+
+      it('notes the recovery records as used once it has made the entry', async () => {
+        mockKvStore.listKeysInDirectory.resolves(['/recovery/quarantine/2026-12-26T10-00-00.000000Z/services/secretKeys'])
+        await configService.getJwtSecret()
+        expect(mockKvStore.set.calledWith('/recovery/usedRegeneration', '2026-12-26T10-00-00.000000Z')).to.be.true
       })
 
       it('asks the document store nothing where the entry is there, readable or not', async () => {

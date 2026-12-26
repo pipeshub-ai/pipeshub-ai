@@ -38,7 +38,7 @@ import logging
 import os
 import socket
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.config.key_fence import (
@@ -62,9 +62,12 @@ from app.config.secret_keys import (
     writes_encrypted,
 )
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 NO_HTTP_APP = "an operator command run once by hand; it opens no HTTP server"
 AUDIT_PREFIX = "/recovery/audit/"
+SECRET_KEYS = "/services/secretKeys"
+USED_REGENERATION = "/recovery/usedRegeneration"
 QUARANTINE_PREFIX = "/recovery/quarantine/"
 EXIT_OK, EXIT_ERROR, EXIT_UNREADABLE, EXIT_REFUSED = 0, 2, 3, 4
 STRATEGY_KEY = "/services/vectordb/collection_strategy"
@@ -94,8 +97,11 @@ class Refused(Exception):
     """A guard refused the command; nothing was changed."""
 
 
+_STAMP = "%Y-%m-%dT%H-%M-%S.%fZ"
+
+
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S.%fZ")
+    return datetime.now(timezone.utc).strftime(_STAMP)
 
 
 def _os_user() -> str:
@@ -150,6 +156,17 @@ class Recovery:
 
     def say(self, line: str) -> None:
         print(line, file=self.out)
+
+    async def _new_stamp(self) -> str:
+        """This run's stamp, later than that of every quarantine record there is, whatever this machine's clock says:
+        a start takes only a record newer than the ones it has seen for leave to make the value again."""
+        stamps = [k[len(QUARANTINE_PREFIX):].split("/", 1)[0] for k in await self.raw.get_all_keys()
+                  if isinstance(k, str) and k.startswith(QUARANTINE_PREFIX)]
+        now, newest = _now(), max(stamps, default="")
+        if now > newest:
+            return now
+        last = datetime.strptime(newest, _STAMP).replace(tzinfo=timezone.utc)
+        return (last + timedelta(microseconds=1)).strftime(_STAMP)
 
     # --- reading ---------------------------------------------------------------------------------------------------
     async def unreadable(self) -> dict[str, str]:
@@ -296,7 +313,7 @@ class Recovery:
         if not targets:
             self.say("no unreadable start-up value or migration marker can be regenerated")
             return EXIT_OK
-        ts = _now()
+        ts = await self._new_stamp()
         for key in targets:
             effect = _effect(key)
             self.say(f"will regenerate {key}" + (f": {effect}" if effect else ""))
@@ -386,7 +403,7 @@ class Recovery:
                     "Restore it with the key that wrote it (adopt-key, then restore)"
                 ) from None
             originals.append((key, original))
-        now = _now()
+        now = await self._new_stamp()
         audit_key = await self.audit(
             "restore", {"from": ts, "overRegenerated": over_regenerated, "keys": sorted(k for k, _ in originals)}, ts=now)
         restored, refused = [], []
@@ -399,6 +416,9 @@ class Recovery:
             if current is not None:
                 await self._quarantine(now, {key: "replaced by restore"}, audit_key)
                 current = await self.raw.get_raw(key)
+            if key == SECRET_KEYS:
+                # before the entry: a run that stops between the two leaves a start that asks, not one that makes new ones
+                await self._note_records_used(ts)
             # The exact bytes quarantined, written without the backend's serializer (this key reads them, checked above),
             # with the fence compared in the same store operation.
             if await self.guard.cas(self.raw, key, current, RawBytes(original)):
@@ -409,6 +429,24 @@ class Recovery:
         await self.complete(audit_key, {"restored": restored, "refused": refused})
         self.say(f"restored {len(restored)} value(s)")
         return EXIT_OK if not refused else EXIT_REFUSED
+
+    async def _note_records_used(self, restored_from: str) -> None:
+        """Tells the next start (nodejs empty-redis-guard.ts) that no quarantine record there is now says that the
+        entry is meant to be missing: restore is putting it back. Stored as the bare stamp, which that start reads."""
+        try:
+            stamps = [k[len(QUARANTINE_PREFIX):-len(SECRET_KEYS)] for k in await self.raw.get_all_keys()
+                      if isinstance(k, str) and k.startswith(QUARANTINE_PREFIX) and k.endswith(SECRET_KEYS)]
+            current = await self.raw.get_raw(USED_REGENERATION)
+            noted = await self.guard.cas(self.raw, USED_REGENERATION, current, RawBytes(max(stamps).encode()))
+        except Exception as e:  # a note that fails must not stop the restore
+            log.warning("could not write %s: %s", USED_REGENERATION, error_text(e))
+            noted = False
+        if not noted:
+            self.say(
+                f"warning: {USED_REGENERATION} could not be written. Until it is, losing "
+                f"{SECRET_KEYS} lets the app create new signing secrets without asking. Run "
+                f"`restore {restored_from} --over-regenerated --yes` again."
+            )
 
     async def set_strategy(self, name: str, collections: list[str] | None) -> int:
         from app.services.vector_db.strategies import CollectionStrategyFactory
@@ -430,7 +468,7 @@ class Recovery:
                 pass
             else:
                 raise Refused("the strategy is readable already; it is never changed this way")
-        ts = _now()
+        ts = await self._new_stamp()
         audit_key = await self.audit("set-strategy", {"strategy": name, "keys": [STRATEGY_KEY]}, ts=ts)
         if current is not None:
             await self._quarantine(ts, {STRATEGY_KEY: "unreadable"}, audit_key)

@@ -129,7 +129,7 @@ export function readRecord(file: string): StoreRecord {
 }
 
 /** So that a rename in it survives a crash. Not every file system allows it, and the rename has happened either way. */
-function syncDirectory(dir: string): void {
+export function syncDirectory(dir: string): void {
   try {
     const fd = fs.openSync(dir, 'r');
     try {

@@ -42,7 +42,10 @@ import { resetPlugins } from '../src/libs/plugins';
 import * as metricsRefreshModule from '../src/plugins/telemetry/metrics.refresh.service';
 import { KeyValueStoreFactory } from '../src/libs/keyValueStore/keyValueStoreFactory';
 import { KeyValueStoreService } from '../src/libs/services/keyValueStore.service';
-import { emptyStartCode } from '../src/libs/config/empty-redis-guard';
+import {
+  emptyStartCode,
+  OTHER_START_WAIT,
+} from '../src/libs/config/empty-redis-guard';
 import { ConfigService } from '../src/modules/tokens_manager/services/cm.service';
 import * as organisationsModule from '../src/libs/config/organisations';
 import * as dataEditionModule from '../src/libs/config/data-edition';
@@ -2081,6 +2084,7 @@ describe('Application', () => {
         await new Application().recordStores();
 
         held.clear();
+        sandbox.stub(OTHER_START_WAIT, 'attempts').value(0);
         expect(await refused())
           .to.contain('has an organisation')
           .and.not.contain(accepted);

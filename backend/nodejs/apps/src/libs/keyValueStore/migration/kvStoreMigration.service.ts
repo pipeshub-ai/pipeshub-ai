@@ -1,5 +1,6 @@
 import { Etcd3 } from 'etcd3';
 import { etcdCredentials, type EtcdTlsFiles } from '../etcd-tls';
+import { USED_REGENERATION } from '../../config/empty-redis-guard';
 import { redisKvNames, type RedisKvNames } from '../providers/redisKvNames';
 import { withCause } from '../../errors/base.error';
 import { Logger } from '../../services/logger.service';
@@ -78,10 +79,16 @@ export const GENERATED_KEYS: readonly string[] = [
   '/services/indexing/spendGuard/hmacKey',
 ];
 
+/** What this Redis records about itself: never copied, and no difference between the two stores. */
+const BOOKKEEPING_KEYS: readonly string[] = [
+  MIGRATION_FLAG_KEY,
+  USED_REGENERATION,
+];
+
 /** The names etcd holds, without their values: every value at once would be held in memory for nothing. */
 async function etcdKeys(etcd: Etcd3): Promise<string[]> {
   const names = await etcd.getAll().keys();
-  return names.filter((name) => name !== MIGRATION_FLAG_KEY);
+  return names.filter((name) => !BOOKKEEPING_KEYS.includes(name));
 }
 
 /**
@@ -471,7 +478,7 @@ export class KVStoreMigrationService {
       let noTtl = false;
       for await (const key of provider.scanKeys(names.pattern())) {
         const name = key.slice(names.prefix.length);
-        if (name === MIGRATION_FLAG_KEY) continue;
+        if (BOOKKEEPING_KEYS.includes(name)) continue;
         // -1: no expiry. The app needs no TTL right of its own, so a user without it has every key counted, which
         // can only stop or warn more.
         const expiry = await redis.ttl(key).catch((error: unknown) => {
@@ -582,7 +589,17 @@ export class KVStoreMigrationService {
       // Get all keys from etcd
       const allKeys = await etcdKeys(etcd);
       this.logger.info(`Found ${allKeys.length} keys in etcd`);
-      if (requires !== undefined && !allKeys.includes(requires)) {
+      // listed is not enough: a key that goes, or comes under a lease, gives no value
+      let given: string | null = null;
+      if (requires !== undefined && allKeys.includes(requires)) {
+        try {
+          given = await etcdSetting(etcd, requires);
+        } catch (error) {
+          result.error = `etcd stopped answering at ${requires}: ${(error as Error).message}. Nothing was copied. Start again with etcd running and reachable at ETCD_URL.`;
+          return result;
+        }
+      }
+      if (requires !== undefined && given === null) {
         this.logger.warn(
           `etcd holds no ${requires}, so nothing was copied from it`,
         );
@@ -725,6 +742,15 @@ export class KVStoreMigrationService {
       // Set the migration flag. `missing`: the mark written for them must not outlast a copy that ran to its end.
       const emptyCounts = markEmpty && nothingFound;
       if (emptyCounts || result.migratedKeys.length > 0 || missing.length > 0) {
+        // whichever read or write lost it: a copy is done only where Redis itself holds it. The mark stays, and the
+        // next start asks etcd again.
+        if (
+          requires !== undefined &&
+          (await redis.get(names.key(requires))) === null
+        ) {
+          result.error = `etcd no longer holds ${requires}, so the copy is not finished. Start again.`;
+          return result;
+        }
         await this.setMigrationCompleted();
         await this.publishCacheInvalidation();
       }

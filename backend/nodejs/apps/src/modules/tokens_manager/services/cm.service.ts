@@ -20,9 +20,8 @@ import { envFlag } from '../../../libs/utils/env-flags';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 
 import {
-  assertMayCreateSettings,
-  countEmptyStart,
-  holdsNoSettings,
+  prepareToMakeSettings,
+  noteEntryHeld,
 } from '../../../libs/config/empty-redis-guard';
 import {
   KeyValueStoreType,
@@ -724,17 +723,17 @@ export class ConfigService {
     const { storeType } = this.configManagerConfig as ReturnType<
       typeof loadConfigurationManagerConfig
     >;
-    const creating =
-      storeType === KeyValueStoreType.toString(StoreType.Redis) &&
-      (await holdsNoSettings(this.keyValueStoreService));
-    if (creating) await assertMayCreateSettings(process.env);
+    if (storeType === KeyValueStoreType.toString(StoreType.Redis))
+      await prepareToMakeSettings(process.env, this.keyValueStoreService);
     let value = '';
+    const entry = { made: false };
     try {
       await updateConfig<Record<string, string>>(
         this.keyValueStoreService,
         this.encryptionService,
         configPaths.secretKeys,
         (current) => {
+          entry.made = !current;
           const parsedKeys: Record<string, string> = { ...(current ?? {}) };
           let dirty = this.applySigningSecretsRotation(parsedKeys);
           if (!parsedKeys[field]) {
@@ -756,7 +755,8 @@ export class ConfigService {
       }
       throw error;
     }
-    if (creating) countEmptyStart(process.env);
+    if (entry.made && storeType === KeyValueStoreType.toString(StoreType.Redis))
+      await noteEntryHeld(this.keyValueStoreService, true);
     return value;
   }
 

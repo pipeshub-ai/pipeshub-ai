@@ -134,6 +134,8 @@ import {
   emptyInstallRefusal,
   emptyStartAccepted,
   emptyStartCode,
+  noteEntryHeld,
+  waitForOtherStart,
   holdsNoSettings,
   isExistingInstall,
 } from './libs/config/empty-redis-guard';
@@ -1871,6 +1873,8 @@ export class Application {
     // below has brought them, or on a printed code. The move code already accepts Redis as it is.
     const settings = (): KeyValueStoreService =>
       KeyValueStoreService.getInstance(configurationManagerConfig);
+    if (!declinesEtcd(process.env))
+      await waitForOtherStart(process.env, settings());
     const lost =
       !declinesEtcd(process.env) &&
       (await holdsNoSettings(settings())) &&
@@ -1890,9 +1894,19 @@ export class Application {
       );
       return;
     }
-    await this.copyFromEtcd(migration, migrationConfig, lost);
+    await this.copyFromEtcd(
+      migration,
+      migrationConfig,
+      lost,
+      async () => lost && (await holdsNoSettings(settings())),
+    );
 
+    // another replica may have used the code since it was looked at above
+    if (lost) await waitForOtherStart(process.env, settings());
     const stillLost = lost && (await holdsNoSettings(settings()));
+    // after the copy, which can bring the entry and recovery records with it
+    if (!stillLost && !declinesEtcd(process.env))
+      await noteEntryHeld(settings());
     const recorded = etcdCopy(process.env) === 'never';
     // Whichever way the step above ended, a part of a copy is not run on: etcd may have gone, or never been asked
     if (await migration.isCopyUnfinished())
@@ -1917,6 +1931,7 @@ export class Application {
     migration: KVStoreMigrationService,
     migrationConfig: MigrationConfig,
     lost: boolean,
+    stillLost: () => Promise<boolean>,
   ): Promise<void> {
     const logger = Logger.getInstance(loggerConfig);
     // only an install with a namespace can have had its copy made outside it
@@ -2024,6 +2039,8 @@ export class Application {
           ? etcdNotCompared(process.env, prefix)
           : etcdCopiedEarlier(process.env, prefix, differences);
       }
+      // the record leaves etcd only once Redis has the entry: it can still be copied from there until then
+      if (await stillLost()) return;
       const warning = recordEtcdCopy(process.env);
       if (warning) logger.warn(warning);
     }
