@@ -107,6 +107,7 @@ from app.services.graph_db.common.record_query_rows import (
     never_has_text,
 )
 from app.utils import clock
+from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import utc_day
 
@@ -368,9 +369,13 @@ async def run_record_query(
     if parents is not None:
         await parents.name_groups(result, query, deadline=deadline)
     if not result.total and not result.approximate:
-        result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,
-                                           window=window, walk_node_cap=walk_node_cap, deadline=deadline,
-                                           declarations=declarations, query_id=qid, apps=apps_read)
+        try:
+            result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,
+                                               window=window, walk_node_cap=walk_node_cap, deadline=deadline,
+                                               declarations=declarations, query_id=qid, apps=apps_read)
+        except EntityAccessError as exc:
+            # The count is finished, every record of it decided by access checks that answered: it stands without a pointer.
+            log_failure(logger, "record_query.pointer_not_read", exc, level=logging.WARNING, include_error_text=False)
     logger.info(
         "record query %s org=%s scans=%d scanned=%d admitted=%d total=%d approximate=%s stopped=%s "
         "not_classified=%d ms=%d",
@@ -433,18 +438,29 @@ async def resolve_extensions(
         if resolution.walk is None:
             return resolution
         roots = resolution.walk.root_ids
-        read = {str(row["_key"]) for row in await ctx.read_rows(list(roots))}
-        kept = tuple(r for r in roots if r in read)
+        # An id the extension read was decided then, for the same asker and apps; only the others are read here.
+        if unread := [r for r in roots if r not in read]:
+            await read_rows(unread)
+        kept = tuple(r for r in roots if read[r])
         if not kept:
             return Resolution(note=resolution.note)
         return resolution if kept == roots else replace(resolution, walk=replace(resolution.walk, root_ids=kept))
 
     ctx = _resolve_context(graph_provider, context, query_id=query_id, timeout_seconds=timeout_seconds,
                            declarations=declarations, apps=apps)
+    read: dict[str, bool] = {}  # each id asked for, and whether its row was given
+
+    async def read_rows(ids: list[str]) -> list[Row]:
+        rows = await ctx.read_rows(ids)
+        given = {str(row["_key"]) for row in rows}
+        read.update({i: i in given for i in ids})
+        return rows
+
+    noting = replace(ctx, read_rows=read_rows)
     conditions = registry().conditions
     for cond in _added(resolved):
         try:
-            resolution = await from_readable_roots(await conditions[cond.name].resolve(cond.value, ctx))
+            resolution = await from_readable_roots(await conditions[cond.name].resolve(cond.value, noting))
         except ConditionNotRunnable as exc:
             raise QueryNotRunnable(str(exc)) from exc
         if resolution.walk is not None and resolution.walk.max_nodes > walk_node_cap:

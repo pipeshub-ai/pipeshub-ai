@@ -702,7 +702,8 @@ one declared twice, fails at load.
   `where` list, at most once, and parsed by the extension's model. Before
   the scan the engine asks the extension to resolve it, handing it a reader
   that returns rows only of records the user can open, in the apps the
-  request reads. It resolves to the
+  request reads. The engine reads each root of the walk that the
+  extension did not read, and drops the roots with no row. It resolves to the
   record query's own conditions (pushed down and evaluated as if written)
   and/or a `Walk(root_ids, record_types, depth, link_relations,
   link_direction, root_children, max_nodes)`, or to nothing, which reads
@@ -834,7 +835,9 @@ with sub-items adds "it has N sub-items you can open: use inside"; `inside`
 a record with no sub-items but with links adds the reverse pointer. N counts
 only admitted records of the apps the request reads (from the depth-1 walk,
 under its cap, else "at least N"), and no line is said when it is 0, so a
-hidden record never changes the answer.
+hidden record never changes the answer. A read that fails for a pointer costs
+the pointer, never the finished answer (`record_query.pointer_not_read` in the
+log); a read that fails before the count is finished fails the query.
 
 **Depth.** A walk deeper than one level always carries one fixed sentence,
 "counts sub-items reachable through records you can open", whether or not

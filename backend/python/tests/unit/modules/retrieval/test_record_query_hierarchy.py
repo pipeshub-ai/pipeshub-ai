@@ -24,6 +24,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
+from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.record_query import engine, extensions, policy
 from app.modules.retrieval.record_query.engine import QueryNotRunnable, run_record_query
 from app.modules.retrieval.record_query.inside import InsideValue
@@ -35,7 +36,11 @@ from app.modules.retrieval.record_query.membership import (
 )
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_types import MembershipKind
-from tests.support.log_capture import assert_not_logged, assert_text_free
+from tests.support.log_capture import (
+    assert_not_logged,
+    assert_text_free,
+    failure_line,
+)
 from tests.unit.modules.retrieval.record_query_conformance.graph import (
     Node,
     WorkGraph,
@@ -143,6 +148,16 @@ async def test_a_named_parent_the_asker_cannot_open_is_not_counted_and_opens_not
     # HT lies below the epic only through the hidden story.
     _, below = await ask(g, [{"field": "parent", "in": ["E", "HT"]}])
     assert ids(below) == {"S1", "S2", "S3", "S4", "S5"}
+
+
+async def test_the_named_parents_are_read_once() -> None:
+    g = tracker()
+    # H is closed to the asker, "none" names nothing: neither is asked for again.
+    _, result = await ask(g, [{"field": "parent", "in": ["H", "E", "none"]}])
+    assert result.total == 5
+    assert g.facts_read.count("E") == 1
+    # The roots, then the records the walk reached.
+    assert [c for c in g.calls if c in ("check", "rows")] == ["check", "rows", "check", "rows"]
 
 
 async def test_a_walk_from_nested_parents_stopped_at_its_cap_is_approximate() -> None:
@@ -533,6 +548,68 @@ async def test_the_pointer_to_links_names_the_record_whose_links_it_counts(
     # The question the pointer gives finds as many as it says.
     pointed, _ = await answer({"linked_to": {"ids": ["T1"]}})
     assert pointed.matched_ids == {"P", "E"}
+
+
+def _each_read_counted(g: WorkGraph, monkeypatch: pytest.MonkeyPatch, *, fail_at: int | None = None,
+                       error: Exception | None = None) -> tuple[list[str], list[int]]:
+    """The reads of one query on ``g`` in order, the one at ``fail_at`` failing, and how many there were when the
+    count was finished and its pointer lines began."""
+    reads: list[str] = []
+    finished: list[int] = []
+
+    def counted(name: str, real: Any) -> Any:  # noqa: ANN401
+        async def read(*args: Any, **kw: Any) -> Any:  # noqa: ANN401
+            reads.append(name)
+            if len(reads) - 1 == fail_at:
+                raise error
+            return await real(*args, **kw)
+        return read
+
+    for name in ("get_knowledge_hub_access_v3", "check_access", "get_record_query_candidates", "get_record_query_rows"):
+        monkeypatch.setattr(g, name, counted(name, getattr(g, name)))
+    guards = engine._zero_guards
+
+    async def noted(*args: Any, **kw: Any) -> list[str]:  # noqa: ANN401
+        finished.append(len(reads))
+        return await guards(*args, **kw)
+
+    monkeypatch.setattr(engine, "_zero_guards", noted)
+    return reads, finished
+
+
+@pytest.mark.parametrize("error", [RuntimeError, TimeoutError], ids=["failed", "timed out"])
+@pytest.mark.parametrize(("where", "pointer"), [
+    ({"inside": {"id": "zq-leaf"}}, policy.INSIDE_ZERO_GUARD.format(record_id="zq-leaf", n="1")),
+    ({"linked_to": {"ids": ["zq-epic"]}}, policy.LINKED_ZERO_GUARD.format(record_id="zq-epic", n="1")),
+], ids=["links of an inside root", "sub-items of a linked record"])
+async def test_a_failed_read_for_a_pointer_costs_the_pointer_and_not_the_answer(
+    where: dict[str, Any], pointer: str, error: type[Exception], caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def answer(fail_at: int | None = None) -> tuple[Any, int, int]:
+        g = WorkGraph()
+        g.add(Node("zq-epic", "Name of zq-epic", item_type="EPIC"))
+        g.add(Node("zq-story", "Name of zq-story", item_type="STORY"), "zq-epic")
+        g.add(Node("zq-leaf", "Name of zq-leaf", item_type="STORY"))
+        g.add(Node("zq-page", "Name of zq-page", record_type="CONFLUENCE_PAGE", state=None))
+        g.links.append(("zq-leaf", "zq-page", "LINKED_TO"))
+        with pytest.MonkeyPatch.context() as patch:
+            reads, finished = _each_read_counted(g, patch, fail_at=fail_at, error=error("no answer for zq-epic"))
+            _, result = await ask(g, [where])
+        return result, *finished, len(reads)
+
+    whole, finished, reads = await answer()
+    assert whole.total == 0 and pointer in whole.notes and 0 < finished < reads
+    # Before the count is finished a failed read, of access or of rows, is never read as "none".
+    for fail_at in range(finished):
+        with pytest.raises(EntityAccessError):
+            await answer(fail_at)
+    for fail_at in range(finished, reads):
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            result, _, _ = await answer(fail_at)
+        assert result == whole.model_copy(update={"notes": [n for n in whole.notes if n != pointer]}), fail_at
+        failure_line(caplog.records, "record_query.pointer_not_read", "timeout" if error is TimeoutError else "internal",
+                     logging.WARNING, "zq-", handler="run_record_query")
 
 
 async def test_zero_guards_count_only_what_the_asker_can_open() -> None:
