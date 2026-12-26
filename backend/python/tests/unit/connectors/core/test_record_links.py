@@ -501,8 +501,11 @@ class TestMarkdownProse:
         assert weburls[0] == "https://docs.example.com/spec"
 
     @pytest.mark.parametrize("unit", ["[a]: /x\n", "[a][b] ", "[[a]", "https://", " www.a"])
-    def test_definitions_references_and_bare_urls_cost_linear_time(self, unit: str) -> None:
-        _assert_linear_time(lambda chars: (unit * (chars // len(unit) + 1))[:chars] + "\n\n[b]: /x")
+    @pytest.mark.parametrize("definition", ["[b]: /x\n\n", ""], ids=["defined", "undefined"])
+    def test_definitions_references_and_bare_urls_cost_linear_time(self, unit: str, definition: str) -> None:
+        # The definition comes first: after the text, the cut at the limit removes it from the long text only, and a
+        # reference without its definition takes more steps, so the two sizes would not be the same kind of text.
+        _assert_linear_time(lambda chars: definition + (unit * (chars // len(unit) + 1))[: chars - len(definition)])
 
     @pytest.mark.parametrize("unit", ["[a]\n\n", "[a][a]\n\n", "[b] [a]\n\n"])
     def test_a_reference_repeated_in_many_paragraphs_costs_linear_time(self, unit: str) -> None:
