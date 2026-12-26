@@ -609,13 +609,27 @@ class ArtifactRegistryService:
 
     async def _content_at(self, actor: Actor, artifact_id: str, record: dict, version: int) -> bytes:
         """The bytes of `version` of a record the caller already authorized for it."""
-        storage_version = await self._resolve_storage_version(artifact_id, record, version)
         from app.agents.actions.util.blob_staging import fetch_blob_bytes
 
-        return await fetch_blob_bytes(
-            org_id=actor.org_id, config_service=self._blob_store.config_service,
-            storage_document_id=record["externalRecordId"], version=storage_version,
-        )
+        from .access import ArtifactNotFoundError
+        from .versioning import VersionNotStoredError, read_version
+
+        async def read(index: int | None) -> bytes:
+            return await fetch_blob_bytes(
+                org_id=actor.org_id, config_service=self._blob_store.config_service,
+                storage_document_id=record["externalRecordId"], version=index,
+            )
+
+        doc = await self._graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True) or {}
+        storage_version = await self._resolve_storage_version(artifact_id, record, version, doc)
+        try:
+            return await read_version(
+                version=version, index=storage_version, versions=doc.get("versions"),
+                content_hash=doc.get("contentHash"), read=read,
+                history=lambda: self._blob_store.get_document_version_history(actor.org_id, record["externalRecordId"]),
+            )
+        except VersionNotStoredError as exc:
+            raise ArtifactNotFoundError(f"Artifact {artifact_id}: {exc}") from exc
 
     async def _discard_copy(self, artifact_id: str) -> None:
         try:
@@ -788,13 +802,7 @@ class ArtifactRegistryService:
         """The bytes of `version`, or with none asked of the newest version `actor` may open."""
         record, served = await self._access.authorize_version(actor, artifact_id, version)
         await _note_read_by_id(self._graph_provider, artifact_id, served, record)
-        storage_version = await self._resolve_storage_version(artifact_id, record, served)
-        from app.agents.actions.util.blob_staging import fetch_blob_bytes
-
-        return await fetch_blob_bytes(
-            org_id=actor.org_id, config_service=self._blob_store.config_service,
-            storage_document_id=record["externalRecordId"], version=storage_version,
-        )
+        return await self._content_at(actor, artifact_id, record, served)
 
     async def get_download_url(
         self, *, actor: Actor, artifact_id: str, version: int | None = None, ttl_s: int = 600,
@@ -803,13 +811,17 @@ class ArtifactRegistryService:
 
         A signed link serves its storage object as it is when the link is opened,
         for the link's whole life, and the current version's object takes every
-        later version. So only a reader who opens every version gets one; anyone
-        else gets the signed-in link, which is checked for each viewer when opened."""
+        later version. So only a reader who opens every version gets one, and only
+        to a version storage has an index for; anyone else, and a file's only
+        version, gets the signed-in link, which is checked for each viewer when opened."""
         record, served = await self._access.authorize_version(actor, artifact_id, version)
         await _note_read_by_id(self._graph_provider, artifact_id, served, record)
-        if await self._access.opens_every_version(actor, artifact_id, newest=int(record.get("version") or 1)):
-            storage_version = await self._resolve_storage_version(artifact_id, record, served)
-            signed = await self._urls.get_download_url(
+        newest = int(record.get("version") or 1)
+        # A file's only version has no index where storage can sign.
+        if newest > 1 and await self._access.opens_every_version(actor, artifact_id, newest=newest):
+            doc = await self._graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value)
+            storage_version = await self._resolve_storage_version(artifact_id, record, served, doc or {})
+            signed = None if storage_version is None else await self._urls.get_download_url(
                 org_id=actor.org_id, document_id=record["externalRecordId"], version=storage_version, ttl_s=ttl_s,
             )
             if signed:
@@ -825,26 +837,20 @@ class ArtifactRegistryService:
         await _note_read_by_id(self._graph_provider, artifact_id, version)
 
     async def _resolve_storage_version(
-        self, artifact_id: str, record: dict, version: int | None,
+        self, artifact_id: str, record: dict, version: int, artifact_doc: dict,
     ) -> int | None:
-        """Fetch this artifact's `versions` bookkeeping and delegate the
-        actual mapping decision to `versioning.resolve_storage_version` —
+        """Delegate the mapping decision to `versioning.resolve_storage_version` —
         the one place that logic lives (also used directly by the
-        connectors' stream route, which already has `versions` in hand and
-        skips this graph fetch).
+        connectors' stream route) — over the `versions` bookkeeping of
+        `artifact_doc`.
 
         An unmappable version falls through to
         `recover_and_persist_version_mapping` before 404ing, so an artifact
         whose bookkeeping was lost to a failed graph write still serves its
         older versions."""
         current_version = record.get("version", 1)
-        # A file with one version has no index in storage yet.
-        if version is None or version == current_version == 1:
-            return None
-        artifact_doc = await self._graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value)
-        versions = deserialize_artifact_versions((artifact_doc or {}).get("versions"))
         try:
-            return resolve_storage_version(current_version, versions, version)
+            return resolve_storage_version(current_version, artifact_doc.get("versions"), version)
         except VersionMappingNotFoundError as e:
             recovered = await recover_and_persist_version_mapping(
                 graph_provider=self._graph_provider, blob_store=self._blob_store,
