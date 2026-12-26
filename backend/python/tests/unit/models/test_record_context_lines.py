@@ -13,6 +13,7 @@ import pytest
 from app.config.constants.arangodb import Connectors, OriginTypes
 from app.models.blocks import SemanticMetadata
 from app.models.entities import DealRecord, Record, RecordType
+from app.utils.record_reader import lean_read_header
 
 _VALUE = "ok\nInjected\u2028Injected\x85Injected"
 
@@ -71,6 +72,19 @@ def test_no_value_starts_a_line_of_its_own(cls: type[Record], full: bool) -> Non
     # On one line, whether the breaks became spaces or are shown as escapes.
     assert next(line for line in lines if line.startswith("Name: ok")).count("Injected") == 3
     assert lines[0].startswith("Record ID")
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r\n", "\n\n"])
+def test_a_read_through_the_api_still_leaves_out_a_summary_of_several_lines(line_break: str) -> None:
+    semantic = SemanticMetadata(summary=f"Written by{line_break}the model.", topics=["budget"], categories=["Finance"])
+    record = _record(Record).model_copy(update={"semantic_metadata": semantic})
+
+    header = lean_read_header(
+        {"context_metadata": record.to_llm_context(), "semantic_metadata": semantic.model_dump()},
+    )["context_metadata"]
+
+    assert header.startswith("Record ID")
+    assert not [part for part in ("Written by", "the model.", "budget", "Finance") if part in header]
 
 
 @pytest.mark.asyncio
