@@ -564,7 +564,7 @@ class TestEditFailureRetryGuidance:
         assert ".png" not in data["retry_guidance"]
 
     @pytest.mark.asyncio
-    async def test_guidance_is_generic_when_the_source_has_no_name(self):
+    async def test_guidance_is_generic_when_the_source_has_no_name(self) -> None:
         mod, mock_adapter, fake_config, mock_registry = self._safety_rejection_setup(None)
         tool = mod.ImageGenerator(_make_state())
 

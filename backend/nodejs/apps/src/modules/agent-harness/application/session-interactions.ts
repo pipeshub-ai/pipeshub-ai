@@ -80,7 +80,7 @@ export interface DecideInteraction extends SessionExecutionScope {
    * the decision's command id: the run sees a one-time decision.
    */
   remember?: boolean;
-  /** The decider's own credential, which saves their rule. */
+  /** The decider's own credential, which saves their rule and, for the run's actor, checks what the run was given. */
   authorization?: string;
 }
 
@@ -179,6 +179,11 @@ export interface SessionInteractionServiceOptions {
   /** FLOWGRANT: takes a conversation grant to the conversation's other runs; absent, it holds where it was given. */
   grants?: Pick<ConversationGrantReach<unknown>, 'reach'> &
     Partial<Pick<ConversationGrantReach<unknown>, 'answerHeld'>>;
+  /**
+   * Whether what the run was given of its chat may still be told to its actor (`ExecutionService.recheckHistory`), with
+   * the actor's own credential when they are the one deciding; throws when the run ended for it, or can't be checked.
+   */
+  recheckHistory?: (run: HarnessRun, authorization?: string) => Promise<void>;
 }
 
 /**
@@ -196,6 +201,7 @@ export class SessionInteractionService {
   private readonly toolRules: ToolRuleWriter | undefined;
   private readonly rules: ApprovalRules;
   private readonly grants: SessionInteractionServiceOptions['grants'];
+  private readonly recheckHistory: SessionInteractionServiceOptions['recheckHistory'];
 
   constructor(options: SessionInteractionServiceOptions) {
     this.executions = options.executions;
@@ -207,6 +213,7 @@ export class SessionInteractionService {
     this.toolRules = options.toolRules;
     this.rules = options.rules ?? usualApprovalRules;
     this.grants = options.grants;
+    this.recheckHistory = options.recheckHistory;
   }
 
   /**
@@ -374,6 +381,11 @@ export class SessionInteractionService {
         EDIT_HAS_SECRET_MESSAGE,
       );
     }
+    // Any decision sets the run going, a denial too: its model reads the chat's earlier answers again.
+    await this.recheckHistory?.(
+      subject,
+      decider.isRunActor ? command.authorization : undefined,
+    );
     const fenceFor = (ids: readonly string[]): CommitFence | undefined =>
       this.decisionFence(command, decider, participant, rules, ids);
     // An ask a rule says needs several approvals is counted, and resolved by the approval that completes it.

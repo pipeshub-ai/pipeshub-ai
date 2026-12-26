@@ -258,6 +258,7 @@ async def _open_version(
         return details
     from app.services.artifact_registry.models import Actor
     from app.services.artifact_registry.source_access import (
+        neutral_name,
         newest_open,
         withheld_versions,
     )
@@ -265,6 +266,9 @@ async def _open_version(
     closed = (await withheld_versions(graph, Actor(org_id=org_id, user_id=user_id), [record_id])).get(record_id)
     if closed is None:
         return details
+    if isinstance(stored, dict) and 1 in closed:
+        # Named with the first version.
+        details = {**details, "record": {**stored, "recordName": neutral_name(stored.get("mimeType"))}}
     current = _version_of(record) or _version_of(stored) or 1
     if (details.get(SERVED_VERSION) or version or current) not in closed:
         return details

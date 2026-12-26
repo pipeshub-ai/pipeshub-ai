@@ -54,6 +54,7 @@ function world(
     access?: { audience: string } | null;
     role?: string;
     approvers?: ConstructorParameters<typeof SessionInteractionService>[0]['approvers'];
+    recheckHistory?: sinon.SinonStub;
   } = {},
 ) {
   const run = options.run ?? RUN;
@@ -74,6 +75,7 @@ function world(
     } as never,
     roles: { roleOf: sinon.stub().resolves(options.role ?? 'owner') },
     approvers: options.approvers ?? new InMemoryApproverDirectory(new Map(), new Map()),
+    ...(options.recheckHistory !== undefined && { recheckHistory: options.recheckHistory }),
   });
   return { service, resolveAll, interactionDecisions };
 }
@@ -97,6 +99,28 @@ describe('DECIDE409: deciding as a person', () => {
     expect(decided.interactions).to.deep.equal(
       SEVEN.map((interactionId) => ({ interactionId, decision: 'approved' })),
     );
+  });
+
+  it('approved or denied, what the run was given of its chat is checked first, with the credential of its own person; a run that ended takes no decision', async () => {
+    for (const decision of ['approved', 'denied'] as const) {
+      const recheckHistory = sinon.stub().resolves();
+      const { service, resolveAll } = world({ recheckHistory });
+      await service.decideAll(batch({ decision, authorization: 'Bearer own' }));
+      expect(recheckHistory.calledOnceWithExactly(RUN, 'Bearer own')).to.equal(true);
+      expect(recheckHistory.calledBefore(resolveAll)).to.equal(true);
+
+      const ended = world({
+        recheckHistory: sinon.stub().rejects(new HarnessConflictError('RUN_ENDED', 'Send your message again')),
+      });
+      const refused = await ended.service.decideAll(batch({ decision })).catch((error: unknown) => error);
+      expect(refused).to.have.property('code', 'RUN_ENDED');
+      expect(ended.resolveAll.called).to.equal(false);
+    }
+    // Another person who may decide it: their credential says nothing of what the run's own person may read.
+    const recheckHistory = sinon.stub().resolves();
+    const { service } = world({ recheckHistory });
+    await service.decideAll(batch({ decision: 'denied', actorId: 'the-owner', authorization: 'Bearer other' }));
+    expect(recheckHistory.calledOnceWithExactly(RUN, undefined)).to.equal(true);
   });
 
   it('SD-2: the batch command id names the set, not its order, and is not any card’s own', () => {
