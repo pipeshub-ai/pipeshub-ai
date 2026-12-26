@@ -145,7 +145,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const removedSourcesRef = useRef(new Set<string>());
   /** The same for tools that are not the person's own. */
   const removedToolsRef = useRef(new Set<string>());
-  /** Edits and finished saves so far, so a reload can tell what has changed here since it was asked for. */
+  /** Edits and finished saves so far, so a reload can tell what has changed here since it was asked for. `rest`: answers
+   *  to a save, which hold the whole project. */
   const changesRef = useRef({ tools: 0, scope: 0, rest: 0 });
   /** Whether a save of the list is under way: what a reload answers may be from before it. */
   const savingRef = useRef({ tools: false, scope: false });
@@ -255,8 +256,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   /** A PATCH response, minus tool or knowledge scope lists that newer local changes have already moved past. */
   const applyServerProject = useCallback(
     (updated: ProjectDetail) => {
-      changesRef.current.rest += 1;
       const pendingScope = scopeRef.current;
+      changesRef.current.rest += 1;
       setProject({
         ...updated,
         tools: toolsRef.current,
@@ -897,7 +898,11 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
                 isEditingInstructions={isEditingInstructions}
                 isSavingInstructions={isSavingInstructions}
                 onInstructionsDraftChange={setInstructionsDraft}
-                onStartEditInstructions={() => setIsEditingInstructions(true)}
+                onStartEditInstructions={() => {
+                  // They may have changed since the page opened.
+                  setInstructionsDraft(project.instructions ?? '');
+                  setIsEditingInstructions(true);
+                }}
                 onCancelEditInstructions={() => {
                   setInstructionsDraft(project.instructions ?? '');
                   setIsEditingInstructions(false);
