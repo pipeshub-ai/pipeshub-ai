@@ -1793,7 +1793,7 @@ export function ChatInput({
   }, [handleShowRegenBar, handleShowEditQuery, handleShowQuoteBar, handleFillComposer]);
 
   // An edit whose sources are asked about again. `words` and `files`: as they are now, since they can still be changed
-  // meanwhile. `open`: not closed yet; `left`: closed by a switch to another chat, not by the person.
+  // meanwhile. `open`: not closed yet; `left`: closed by a switch to another chat or with the box itself, not by the person.
   const askingSourcesRef = useRef<{
     action: NonNullable<ActiveMessageAction>;
     words: string;
@@ -1802,6 +1802,14 @@ export function ChatInput({
     open: boolean;
     left: boolean;
   } | null>(null);
+
+  // The box goes while an edit's sources are asked about: the edit is given back as after a switch, to the box that comes.
+  useEffect(
+    () => () => {
+      if (askingSourcesRef.current?.open) askingSourcesRef.current.left = true;
+    },
+    [],
+  );
 
   // Dismiss message action on slot switch
   useEffect(() => {

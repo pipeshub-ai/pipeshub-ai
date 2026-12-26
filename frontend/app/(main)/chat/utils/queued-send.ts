@@ -55,13 +55,19 @@ function boxSlotOf(slotId: string): string {
   return activeSlotId && chatExtension.queue.pairedSlotId(slots, slotId) === activeSlotId ? activeSlotId : slotId;
 }
 
+/** Leaves a text for a slot's box, with any that still waits for it: while an edit is open the box takes none. */
+function leaveForBox(slotId: string, text: string): void {
+  const { slots, updateSlot } = useChatStore.getState();
+  updateSlot(slotId, { composerRestore: withGivenBack(text, slots[slotId]?.composerRestore ?? '') });
+}
+
 /**
  * A text goes back to the box of the chat it was written in. While another chat is in front nobody saves that chat's
  * draft, so the text joins the stored one too and a reload does not lose it; the box takes it once.
  */
 export function giveBackText(slotId: string, text: string): void {
-  const { activeSlotId, slots, updateSlot } = useChatStore.getState();
-  updateSlot(slotId, { composerRestore: text });
+  const { activeSlotId, slots } = useChatStore.getState();
+  leaveForBox(slotId, text);
   const slot = slots[slotId];
   if (slotId === activeSlotId || !slot?.convId) return;
   const key = buildDraftKey({ userId: getCurrentUserId(), convId: slot.convId, agentId: slot.threadAgentId });
@@ -110,7 +116,7 @@ export function queueSend(slotId: string, message: QueuedMessage): boolean {
   const slot = slotOf(slotId);
   if (!slot) return false;
   if (queuedWithPair(slotId) >= MAX_QUEUED_SENDS) {
-    useChatStore.getState().updateSlot(boxSlotOf(slotId), { composerRestore: message.query });
+    leaveForBox(boxSlotOf(slotId), message.query);
     toast.error(i18n.t('chat.queue.full', { count: MAX_QUEUED_SENDS }));
     return false;
   }
@@ -214,7 +220,7 @@ export function editQueued(slotId: string, id: string): void {
   const item = queueOf(slot).find((q) => q.clientMessageId === id);
   if (!slot || !item) return;
   removeQueued(slotId, id);
-  useChatStore.getState().updateSlot(boxSlotOf(slotId), { composerRestore: item.query });
+  leaveForBox(boxSlotOf(slotId), item.query);
 }
 
 export function clearQueue(slotId: string): void {
