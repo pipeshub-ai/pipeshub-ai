@@ -494,6 +494,41 @@ class TestApplyLiveTicketContextMetadata:
         check.assert_awaited_once_with(graph_provider, {"k1", "k2"}, "u1", "org")
 
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("limit", "named"), [(None, ["k1"]), ({"apps": [], "kb": []}, [])])
+    async def test_the_issues_a_live_ticket_names_are_among_what_the_answer_read(self, limit, named) -> None:
+        """k2 is a placeholder and k3 is not the reader's: neither is named, nor counted. Under a limit the lines go."""
+        from app.services.graph_db.interface.graph_db_provider import AccessCheck
+        from app.utils.chat_helpers import note_read_neighbours
+        from app.utils.fetch_full_record import _apply_live_ticket_context_metadata
+
+        async def live_fields(**kwargs) -> str:
+            shown = await kwargs["readable_issue_ids"]("conn", {"1", "2", "3"})
+            return "\n".join(["Record ID: ticket-1", *(f"* Parent: {i}" for i in sorted(shown))])
+
+        ticket = MagicMock(spec=TicketRecord)
+        ticket.to_llm_context_with_live_fields = AsyncMock(side_effect=live_fields)
+        graph = AsyncMock()
+        graph.get_record_key_by_external_id = AsyncMock(side_effect=lambda ext, _conn: f"k{ext}")
+        graph.check_access = AsyncMock(
+            return_value=AccessCheck(node_ids=frozenset({"k1", "k2"}), placeholder_ids=frozenset({"k2"}))
+        )
+        record = {"id": "ticket-1", "record_type": "TICKET", "connector_id": "conn"}
+        with patch("app.utils.fetch_full_record.create_record_instance_from_dict", return_value=ticket), \
+                patch("app.utils.chat_helpers.get_caller_user", AsyncMock(return_value={"id": "uk"})):
+            await _apply_live_ticket_context_metadata(
+                record, config_service=MagicMock(), graph_provider=graph, frontend_url=None,
+                org_id="org", user_id="u1", connection_sources=limit,
+            )
+
+        state: dict = {}
+        with patch("app.utils.chat_helpers.note_named") as noted:
+            note_read_neighbours(state, record)
+        noted.assert_called_once_with(state, records=named)
+        assert ("* Parent: 1" in record["context_metadata"]) is bool(named)
+        assert "* Parent: 2" not in record["context_metadata"]
+
+
 class TestReadableIssueIdsFailClosed:
     async def _fn(self, lookup, *, user_id: str = "u1", org_id: str = "org") -> tuple:
         from app.utils.fetch_full_record import _apply_live_ticket_context_metadata

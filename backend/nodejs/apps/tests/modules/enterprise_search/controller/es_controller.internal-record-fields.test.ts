@@ -216,6 +216,7 @@ describe('records in search responses and history carry no internal field', () =
   })
 
   it('PATCH /search/:id/share returns none from a stored copy', async () => {
+    aiAnswers({})
     sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
     useRepository({
       findVisible: async () => savedSearch() as any,

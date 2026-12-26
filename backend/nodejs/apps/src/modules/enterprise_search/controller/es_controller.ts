@@ -152,6 +152,8 @@ import {
   connectionLimitOf,
   redactSearchesFor,
   redactWithTurns,
+  givenWithPicks,
+  sourcesGivenBy,
   viewerOf,
   withShownProvenance,
   startsTurn,
@@ -171,7 +173,6 @@ import {
 } from '../services/conversation/privacy/visibility';
 import {
   apiRecord,
-  apiStoredRecords,
   SHOWN_WHEN_READ_FIELDS,
 } from '../utils/internal-record-fields';
 import {
@@ -289,6 +290,7 @@ import {
   assignToolsToPayload,
   assignTurnDatesToPayload,
   parseChatMode,
+  searchedScopeOf,
 } from '../utils/ai-chat-payload';
 import { hydrateScopedRequestAsUser } from '../utils/scoped-request';
 import { startAIStream } from '../utils/ai-stream';
@@ -3337,6 +3339,42 @@ async function regenerateAnswersInternal(
     );
     // Only the history that goes to the model is checked, not the turn being redone: a hidden answer is never repeated.
     const accessMemo = newReadable();
+    // The history filter first (it reads what each answer names), then only what the reader check lets reach
+    // the asker's model, sealed with each row's version.
+    const regenGiven = await includableRows(
+      {
+        userId: String(userId),
+        orgId: String(orgId),
+        member: true,
+        identity: callerIdentityOf(req),
+      },
+      readSessionOf(req) ?? (existingConversation as unknown as ReaderSession),
+      await historyForModel(
+        appConfig,
+        viewerOf(userId, orgId),
+        regenHistory,
+        accessMemo,
+      ),
+      {
+        appConfig,
+        known: accessMemo,
+        // A service agent's answer the filter emptied for the agent's own sources goes by its label.
+        unfiltered: regenHistory,
+        ownerId: String(existingConversation.userId),
+        ...(typeof existingConversation.agentKey === 'string' &&
+          existingConversation.agentKey !== '' && {
+            usableAgents: [existingConversation.agentKey],
+          }),
+        // As the follow-up it answers again: the row its question replies to is the sender's pick.
+        ...(repliedRowOf(askedQuestion) !== undefined && {
+          replyTargetId: repliedRowOf(askedQuestion),
+        }),
+        // And kept to what its question is: a row kept to anyone else is no part of its history.
+        ...(gate.lease !== undefined && {
+          keptTo: userQuery.agentUsersOnly ?? [],
+        }),
+      },
+    );
     const regenContext = await turns.regenerationContext({
       req,
       deps,
@@ -3350,43 +3388,7 @@ async function regenerateAnswersInternal(
               content: turnQuery,
               ...(editedAttachments && { attachments: editedAttachments }),
             },
-      // The history filter first (it reads what each answer names), then only what the reader check lets reach
-      // the asker's model, sealed with each row's version.
-      history: await includableRows(
-        {
-          userId: String(userId),
-          orgId: String(orgId),
-          member: true,
-          identity: callerIdentityOf(req),
-        },
-        readSessionOf(req) ??
-          (existingConversation as unknown as ReaderSession),
-        await historyForModel(
-          appConfig,
-          viewerOf(userId, orgId),
-          regenHistory,
-          accessMemo,
-        ),
-        {
-          appConfig,
-          known: accessMemo,
-          // A service agent's answer the filter emptied for the agent's own sources goes by its label.
-          unfiltered: regenHistory,
-          ownerId: String(existingConversation.userId),
-          ...(typeof existingConversation.agentKey === 'string' &&
-            existingConversation.agentKey !== '' && {
-              usableAgents: [existingConversation.agentKey],
-            }),
-          // As the follow-up it answers again: the row its question replies to is the sender's pick.
-          ...(repliedRowOf(askedQuestion) !== undefined && {
-            replyTargetId: repliedRowOf(askedQuestion),
-          }),
-          // And kept to what its question is: a row kept to anyone else is no part of its history.
-          ...(gate.lease !== undefined && {
-            keptTo: userQuery.agentUsersOnly ?? [],
-          }),
-        },
-      ),
+      history: regenGiven,
       storedHistory: regenHistory,
       gate,
     });
@@ -3396,6 +3398,29 @@ async function regenerateAnswersInternal(
       turnRun = { ...turnRun, earlierResults: true };
       run = turnRun;
     }
+    // A project's own sources are no more its asker's pick than an agent's are.
+    const agentChat =
+      (typeof existingConversation.agentKey === 'string' &&
+        existingConversation.agentKey !== '') ||
+      existingConversation.projectId != null;
+    turnRun = {
+      ...turnRun,
+      // The question is asked now, so what it picks is judged by what its asker can open now.
+      sourcesGiven: await givenWithPicks(
+        appConfig,
+        viewerOf(userId, orgId),
+        askedQuestion.appliedFilters,
+        sourcesGivenBy(viewerOf(userId, orgId), regenHistory, regenGiven, {
+          ownerId: String(existingConversation.userId),
+          ...(agentChat && { agentChat }),
+        }),
+        {
+          agentChat,
+          sent: searchedScopeOf(req.body as Record<string, unknown>),
+        },
+      ),
+    };
+    run = turnRun;
 
     // The title of a chat is its first question, so editing that question moves the title too,
     // unless the user already renamed the chat. Only the owner's edit does: where others may edit too,
@@ -5466,9 +5491,13 @@ export const search =
             chunkIndex: result.chunkIndex ?? 0, // fallback to 0 if not present
             citationType: result.citationType,
             // Provenance is worked out per viewer when read; a saved search never stores it.
-            metadata: withoutProvenance(
-              result.metadata as unknown as Record<string, unknown>,
-            ),
+            metadata: {
+              ...withoutProvenance(
+                result.metadata as unknown as Record<string, unknown>,
+              ),
+              // The organization, as an answer's citations have it.
+              orgId: String(orgId),
+            },
           }))
         : undefined;
 
@@ -5915,11 +5944,13 @@ export const shareSearch =
       const shared = updatedSearch as unknown as Record<string, unknown> & {
         toJSON?: () => Record<string, unknown>;
       };
-      const sharedView = shared.toJSON?.() ?? shared;
-      res.status(HTTP_STATUS.OK).json({
-        ...sharedView,
-        records: apiStoredRecords(sharedView.records),
-      });
+      // The stored row is from when the search ran: what its owner may read now decides, as when it is opened.
+      const [sharedView] = await redactSearchesFor(
+        appConfig,
+        viewerOf(userId, orgId, connectionLimitOf(req.user)),
+        [shared.toJSON?.() ?? shared],
+      );
+      res.status(HTTP_STATUS.OK).json(sharedView);
     } catch (error: any) {
       next(error);
     }

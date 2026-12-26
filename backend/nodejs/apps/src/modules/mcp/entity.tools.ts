@@ -433,27 +433,27 @@ export function entityInstructions(caps: EntityCapabilities): string {
   const lines = ['', '', '## People, entities and values', ''];
   if (entities.includes('search'))
     lines.push(
-      `- A named thing (a project, folder, channel, topic, customer, colleague, a document title): \`${ENTITIES_TOOL}\` \`action:"search"\` finds it and returns its \`entityId\` and \`entityType\`; \`action:"records"\` lists all its records (for "how many / all / every").`,
+      `- A named thing (project, channel, customer, colleague, title): \`${ENTITIES_TOOL}\` \`action:"search"\` gives its \`entityId\`; \`action:"records"\` lists its records.`,
     );
   if (findRecords.includes('by_person'))
     lines.push(
-      `- Records a person is assigned, reported, created, wrote, owns or leads ("my tickets": \`person:"me"\`): \`${FIND_RECORDS_TOOL}\` \`action:"by_person"\`.`,
+      `- A person's records ("mine": \`person:"me"\`): \`${FIND_RECORDS_TOOL}\` \`action:"by_person"\`.`,
     );
   if (findRecords.includes('by_value'))
     lines.push(
-      `- A value rather than words ("deals over $50k", "incidents in March"): \`${FIND_RECORDS_TOOL}\` \`action:"by_value"\`.`,
+      `- A value ("deals over $50k"): \`${FIND_RECORDS_TOOL}\` \`action:"by_value"\`.`,
     );
   if (entities.includes('co_mentioned'))
     lines.push(
-      `- Who or what comes up with an entity ("who worked with Acme"): \`${ENTITIES_TOOL}\` \`action:"co_mentioned"\` with the entity ids ${entities.includes('search') ? '`action:"search"` returned' : 'an earlier answer gave'}.`,
+      `- Who or what comes up with an entity: \`${ENTITIES_TOOL}\` \`action:"co_mentioned"\` with entity ids.`,
     );
   if (findRecords.includes('by_entities'))
     lines.push(
-      `- Content about specific people, companies or products, especially two together: \`${FIND_RECORDS_TOOL}\` \`action:"by_entities"\` (\`match:"all"\` for records naming every one).`,
+      `- Records naming given people or products: \`${FIND_RECORDS_TOOL}\` \`action:"by_entities"\`.`,
     );
   lines.push(
     '',
-    'Records come back with ids: read one with `pipeshub_get_record_content`. A listing ending in a `Continue with:` call is unfinished: make that call.',
+    'Read an id with `pipeshub_get_record_content`; a `Continue with:` call means more.',
   );
   return lines.join('\n');
 }

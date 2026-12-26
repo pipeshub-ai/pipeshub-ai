@@ -632,6 +632,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # full_sync_coverage.
             self._full_sync_incomplete = False
             self._skipped = {"mailboxes": 0, "shared mailboxes": 0, "folders": 0, "groups": 0, "mails": 0}
+            self._changes_to_retry = 0
 
             # Recover from an idle-closed HTTP transport before the first Graph call.
             await self._reinitialize_client_if_needed()
@@ -672,7 +673,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             if users_to_sync and self._skipped["mailboxes"] == len(users_to_sync):
                 raise Exception(f"All {len(users_to_sync)} mailboxes failed to sync")
 
-            self.logger.info("Outlook sync completed successfully")
+            self._log_sync_end("Outlook")
             await notify_sync_outcome(self, None, self._skipped)
 
         except Exception as e:

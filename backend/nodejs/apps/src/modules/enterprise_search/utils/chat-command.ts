@@ -3,6 +3,7 @@ import { NextFunction, Request, RequestHandler, Response } from 'express';
 import { z } from 'zod/v3';
 import {
   BadRequestError,
+  ForbiddenError,
   HttpError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
@@ -17,7 +18,11 @@ import {
 import type { IMessage } from '../types/conversation.interfaces';
 import { getMessages, REGENERATE_TAIL_MESSAGES } from './utils';
 import { runCommandSchema } from '../../agent-harness/transport/schemas';
-import { identityString } from '../../agent-harness/transport/request-identity';
+import {
+  identityString,
+  KNOWLEDGE_LIMITED_MESSAGE,
+  knowledgeLimited,
+} from '../../agent-harness/transport/request-identity';
 import type {
   PromptCommandRequest,
   PromptCommandResult,
@@ -381,6 +386,9 @@ export const pipeshubCommandsFor =
     const orgId = identityString(user?.['orgId']);
     const actorId = identityString(user?.['userId']);
     if (orgId === null || actorId === null) return null;
+    // `/review` opens the workspace of the conversation's runs, as `workspace/diff` does.
+    if (name === 'review' && knowledgeLimited(req))
+      throw new ForbiddenError(KNOWLEDGE_LIMITED_MESSAGE);
     const sessionId = req.params['conversationId'];
     const agentKey = req.params['agentKey'];
     return expand({
