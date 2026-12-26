@@ -105,7 +105,8 @@ SIGN_IN_LOCK_MARGIN_SECONDS = 5.0
 
 def _code_claim_path(credentials_path: str, code: str) -> str:
     # Hashed: the code is a credential. Outside credentials_path, whose /services/toolsets/ prefix is scanned as records.
-    return "/services/oauth-code-claims/" + hashlib.sha256(f"{credentials_path}\n{code}".encode()).hexdigest()
+    # Under /services/oauth/, which the connectors service may write on the PostgreSQL store (platform.kv_may).
+    return "/services/oauth/code-claims/" + hashlib.sha256(f"{credentials_path}\n{code}".encode()).hexdigest()
 
 
 async def read_oauth_config(config_service: ConfigurationService, path: str) -> dict[str, Any]:

@@ -1945,7 +1945,7 @@ class TestHandleCallbackStore:
         await oauth_provider.handle_callback(code="CODE-MARKER", state="valid-state")
 
         (key, value), kwargs = mock_config_service.create_config_if_absent.await_args
-        assert key.startswith("/services/oauth-code-claims/") and "CODE-MARKER" not in key
+        assert key.startswith("/services/oauth/code-claims/") and "CODE-MARKER" not in key
         assert (value, kwargs) == ({"claimed": True}, {"ttl_seconds": 600})
         assert key == oauth_service._code_claim_path("/test/creds/path", "CODE-MARKER")
         assert key != oauth_service._code_claim_path("/other/creds/path", "CODE-MARKER")
