@@ -6,7 +6,6 @@ import contextlib
 import copy
 import json
 import random
-import time
 import unicodedata
 from collections import defaultdict
 from pathlib import Path
@@ -20,6 +19,7 @@ from hypothesis_jsonschema import from_schema
 from pydantic import ValidationError
 
 from app.modules.dashboards.contract import (
+    HIDDEN,
     SCHEMA_VERSION,
     DefinitionRefused,
     Refusal,
@@ -33,6 +33,7 @@ from app.modules.dashboards.generated.query import Query
 from app.modules.dashboards.generated.tile import Tile
 from app.modules.retrieval.record_fields import canonical_field, canonical_record_type
 from harness_core.contracts import canonical_json, validate_contract
+from tests.support.cpu_budget import thread_cpu
 from tests.unit.contracts_harness.support import bundle, instance_schemas
 from tests.unit.modules.dashboards.support import (
     definitions,
@@ -148,6 +149,19 @@ def test_a_draft_is_answered_as_a_stored_definition_unless_the_case_is_about_the
     assert same is not case.get("writer", False)
 
 
+def _unseen(char: str) -> bool:
+    """A character a reader of the file cannot see, or cannot tell from another: a mark that joins the letter before it too."""
+    return char not in " \n" and (not char.isprintable() or char in HIDDEN or unicodedata.category(char).startswith("M"))
+
+
+@pytest.mark.parametrize("path", [
+    pytest.param(p, id=p.relative_to(DASHBOARDS).as_posix()) for p in sorted(DASHBOARDS.rglob("*")) if p.is_file()])
+def test_a_character_a_reader_cannot_see_is_written_as_an_escape(path: Path) -> None:
+    lines = path.read_bytes().decode("utf-8").split("\n")
+    raw = [f"line {n}: U+{ord(char):04X}" for n, line in enumerate(lines, 1) for char in sorted(set(filter(_unseen, line)))]
+    assert not raw, "write it as a JSON escape"
+
+
 def test_a_domain_pack_changes_no_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     # Two installs that read one definition differently could not share it; Node knows no packs at all.
     _install(monkeypatch, AliasPack("sample", {"story_points": "points"}, {"OPPORTUNITY": "DEAL"}))
@@ -182,13 +196,12 @@ def test_a_stored_definition_is_unsupported_no_further_than_it_must_be(case: dic
 
 
 def _milliseconds(case: dict[str, Any], scale: float) -> float:
-    """This process's own time for one answer, the best of three: what else the machine does is not counted."""
+    """The work of one answer, the best of three: what else the machine does is not counted."""
     raw, best = built(case, scale), float("inf")
     for _ in range(3):
-        start = time.process_time()
-        with contextlib.suppress(DefinitionRefused):
+        with thread_cpu() as spent, contextlib.suppress(DefinitionRefused):
             check_draft(raw)
-        best = min(best, (time.process_time() - start) * 1000)
+        best = min(best, spent.seconds * 1000)
     return best
 
 

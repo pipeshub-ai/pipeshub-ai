@@ -393,7 +393,7 @@
         {
           "field": "labels",
           "in": [
-            "a‮b"
+            "a\u202eb"
           ]
         }
       ]
@@ -406,7 +406,7 @@
         {
           "container": {
             "ids": [
-              "a b"
+              "a\u2028b"
             ]
           }
         }

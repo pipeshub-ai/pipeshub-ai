@@ -339,7 +339,7 @@
     "description": "a mark that turns the direction in a title",
     "instance": {
       "type": "text",
-      "title": "a⁦b",
+      "title": "a\u2066b",
       "width": "half",
       "text": "x"
     }
@@ -350,7 +350,7 @@
       "type": "text",
       "title": "a",
       "width": "half",
-      "text": "x\n‪b"
+      "text": "x\n\u202ab"
     }
   }
 ]
