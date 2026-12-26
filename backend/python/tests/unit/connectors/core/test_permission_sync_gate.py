@@ -662,6 +662,7 @@ async def test_grant_edits_and_withdrawals_are_skipped() -> None:
     await proc.delete_principal_permission_from_record("rec-1", "a@x.com", CONNECTOR)
     assert await proc.remove_user_grants_from_records(["rec-1"], {"a@x.com"}, CONNECTOR) == 0
     await proc.stop_inheriting_permissions("rec-1", CONNECTOR)
+    assert await proc.forget_record_place(MagicMock(connector_id=CONNECTOR)) is False
     await proc.resume_inheriting_permissions("rec-1", CONNECTOR, parent_record_id="rec-0")
     assert await proc.remove_user_access_to_connector(CONNECTOR, "a@x.com") == 0
     await proc.remove_user_grants(CONNECTOR, "u1", ["rec-1"])

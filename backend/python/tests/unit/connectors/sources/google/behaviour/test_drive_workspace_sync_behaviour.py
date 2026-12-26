@@ -1375,6 +1375,28 @@ async def test_an_owner_lookup_that_fails_holds_the_change_for_next_sync(ws: Wor
     assert "a1" not in ws.records.records
 
 
+@pytest.mark.parametrize("first", [ALICE, BOB])
+@pytest.mark.parametrize("parent", ["sd-1", "dir"], ids=["at-the-root", "in-a-folder"])
+async def test_a_shared_drive_file_deleted_for_good_is_deleted_whoever_reports_it_first(
+    ws: Workspace, first: str, parent: str
+) -> None:
+    """Every member gets "not found" for it and still opens its folder, as for a file moved out of their reach."""
+    ws.records.active_users.sort(key=lambda u: u.email != first)
+    ws.world.add_drive("sd-1", "Engineering", {ALICE: "reader", BOB: "organizer"})
+    ws.world.folder("dir", "dir", parent="sd-1")
+    ws.world.add_item("sd-f1", "spec.txt", parent=parent)
+    ws.world.add_item("sd-f2", "kept.txt", parent=parent)
+    await ws.sync()
+    assert "sd-f1" in ws.records.records
+
+    ws.world.delete("sd-f1")
+    await ws.sync()
+
+    assert "sd-f1" not in ws.records.records
+    kept = ws.records.records["sd-f2"]
+    assert kept.inherit_permissions and kept.parent_external_record_id == (None if parent == "sd-1" else parent)
+
+
 async def test_an_organizer_leaving_a_shared_drive_does_not_delete_its_files(ws: Workspace) -> None:
     ws.world.add_drive("sd-1", "Engineering", {ALICE: "organizer", BOB: "organizer"})
     ws.world.add_item("sd-f1", "spec.txt", parent="sd-1", perms=[{"type": "user", "role": "organizer", "emailAddress": ALICE}])
@@ -6658,6 +6680,41 @@ async def test_an_undecided_shared_drive_removal_holds_the_drive_only_up_to_the_
     ws.world.cut_user_listing = None
     await ws.sync()
     assert "d" not in ws.records.records, "checked again with Alice listed: nobody can open it"
+
+
+async def test_a_shared_drive_item_google_keeps_failing_holds_the_drive_only_up_to_the_limit(ws: Workspace) -> None:
+    from app.connectors.sources.google.drive.utils.folder_filter_utils import (
+        MAX_UNRECOGNISED_403_RUNS,
+    )
+
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "writer"})
+    for name in ("bad", "behind", "later"):
+        ws.world.add_item(name, f"{name}.txt", parent="sd-1", perms=[])
+    await ws.sync()
+
+    def drive_token() -> str | None:
+        uid = ws.world.users[BOB].user_id
+        return (ws.sync_points.value(f"/{uid}_sd-1") or {}).get("pageToken")
+
+    held = drive_token()
+    ws.http.fail("GET", "/drive/v3/files/bad", 500, "backendError")
+    ws.world.delete("bad")
+    ws.world.delete("behind")
+    await ws.sync()
+    assert "behind" not in ws.records.records, "a removal behind it in the feed applies on the same run"
+    for _ in range(MAX_UNRECOGNISED_403_RUNS - 2):
+        await ws.sync()
+        assert drive_token() == held and "bad" in ws.records.records
+
+    await ws.sync()
+    assert drive_token() != held, "at the limit the drive's checkpoint moves on"
+    ws.world.delete("later")
+    await ws.sync()
+    assert "later" not in ws.records.records and "bad" in ws.records.records
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert "bad" not in ws.records.records, "checked again on a later run, once Google answers"
 
 
 async def _park_an_undecided_removal_of_g1(ws: Workspace) -> None:

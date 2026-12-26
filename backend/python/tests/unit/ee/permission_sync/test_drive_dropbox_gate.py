@@ -71,6 +71,7 @@ ENTRY_POINTS = [
     (GoogleDriveWorkspacePermissionsMixin, "_reconcile_drive_restrictions", ({"id": "sd-1"},), {}, None),
     (GoogleDriveWorkspacePermissionsMixin, "_drop_reporters_grant", (MagicMock(), MagicMock(), {}, None), {}, None),
     (GoogleDriveWorkspacePermissionsMixin, "_recheck_parked_holders", (), {}, None),
+    (GoogleDriveWorkspacePermissionsMixin, "_check_stored_root_items_once", (), {}, None),
 ]
 
 

@@ -1961,6 +1961,7 @@ def _make_record(record_id="rec-1", external_id="file-1", record_name="test.txt"
     r.version = version
     r.external_revision_id = external_revision_id
     r.parent_external_record_id = parent_external_record_id
+    r.is_placeholder = False
     r.parsing_status = None
     r.indexing_status = indexing_status
     r.extraction_status = extraction_status
@@ -3549,6 +3550,7 @@ class TestSharedWithMeFromSharedDrive:
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing)
         meta = _make_file_metadata()
         meta["driveId"] = "sd-1"
+        connector._reads_as_drive_member = AsyncMock(return_value=False)  # a grantee, not a member
         connector._fetch_permissions = AsyncMock(return_value=([], False, []))
 
         result = await connector._process_drive_item(
@@ -3573,6 +3575,7 @@ class TestSharedWithMeFromSharedDrive:
         meta = _make_file_metadata()
         meta["driveId"] = "sd-1"
         meta["capabilities"] = {"canShare": True}  # a reader who can list its sharing
+        connector._reads_as_drive_member = AsyncMock(return_value=False)  # a grantee, not a member
         connector._fetch_permissions = AsyncMock(return_value=([], False, []))
 
         result = await connector._process_drive_item(
@@ -4340,8 +4343,9 @@ class TestAnyoneLinkKeepsTheReadList:
         connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(return_value=False)
         # u@t.com is not a member of sd-1, so the link share gives them a grant of their own.
         connector._drive_member_email_list = AsyncMock(return_value=[])
+        connector._admin_sees_drive = AsyncMock(return_value=True)  # sd-1 is this Workspace's
         meta = _make_file_metadata()
-        meta["driveId"] = "sd-1"
+        meta["driveId"], meta["parents"] = "sd-1", ["sd-1"]  # shown at the drive's root
         meta["capabilities"] = {"canShare": True}  # a reader who can list its sharing
 
         result = await connector._process_drive_item(meta, "", "u@t.com", "sd-1", is_shared_drive=True)
