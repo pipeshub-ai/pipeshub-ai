@@ -11249,6 +11249,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             list(VERIFIED_EMAIL_WRITE_COLLECTIONS),
             [*VERIFIED_EMAIL_WRITE_COLLECTIONS, CollectionNames.APPS.value, CollectionNames.ORGS.value],      # and the grant locks
         )
+        committing = False
         try:
             await release_addresses(self, stub_peers, released, txn)
             for stub_key in stub_keys:
@@ -11266,12 +11267,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 CollectionNames.USERS.value,
                 transaction=txn,
             )
+            committing = True
             await self.commit_transaction(txn)
         except BaseException as failure:  # a cancellation too: the open transaction holds its locks and a connection
             try:
                 await self.rollback_transaction(txn)
             except Exception as rollback_error:  # a failed commit may have closed it already; what went wrong first counts
-                if isinstance(failure, EmailPeerChangedError):  # read again at once: that would meet this one's locks
+                # These are read again at once, which would meet this one's locks. A refused commit has let them go.
+                if isinstance(failure, EmailPeerChangedError) or (not committing and self.is_write_conflict(failure)):
                     raise
                 error_class.log_failure(
                     self.logger, "graph.provider.step_failed", rollback_error, include_error_text=False,
