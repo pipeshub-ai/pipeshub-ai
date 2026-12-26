@@ -12,7 +12,6 @@ import {
   UserErasureStep,
 } from '../domain/principal-erasure';
 import {
-  ATTACHMENT_ERASE_PAGE,
   ERASURE_ALERT_AFTER_FAILURES,
   erasureBackoffMs,
 } from '../domain/session-erasure';
@@ -28,13 +27,11 @@ import {
   UserControlPlaneEraser,
 } from '../ports/principal-erasure';
 import { SandboxReaper } from '../ports/sandbox-reaper';
-import {
-  AttachmentEraser,
-  SessionErasureQueue,
-  UnsentAttachments,
-} from '../ports/session-erasure';
+import { SessionErasureQueue } from '../ports/session-erasure';
 import type { CodingEnginePreferences } from '../ports/coding-engines';
+import type { OrgMemberLookup } from '../ports/org-members';
 import { ExecutionService } from './execution-service';
+import { eraseUnsentPage, type UnsentUploads } from './unsent-uploads';
 import type { WorkspaceService } from './workspace-service';
 import {
   harnessLogMeta,
@@ -92,7 +89,9 @@ export interface PrincipalErasureDependencies<Tx> {
   /** Null: org jobs wait, as no step of theirs runs where this runner is built. */
   orgSteps: OrgErasureSteps | null;
   recorder: SessionOwnerRecorder<Tx> | null;
-  unsent: { uploads: UnsentAttachments; eraser: AttachmentEraser } | null;
+  unsent: UnsentUploads | null;
+  /** Whether the account is live (restored since, or not marked deleted yet); absent: no user records here. */
+  members?: OrgMemberLookup | null;
   /** Absent: no control plane in this deployment, so the user owns nothing there. */
   controlPlane?: UserControlPlaneEraser | null;
   /** A deleted person's spend rows; absent: none are kept here. */
@@ -111,6 +110,28 @@ type Outcome = PrincipalErasureOutcome;
 
 /** Unsent-upload pages one pass reads. */
 const UNSENT_PAGES = 20;
+
+/**
+ * How long after the deletion the person's own data is looked at: the job is written before the account is marked
+ * deleted, and a message sent just before is written by then, so its files count as carried.
+ */
+export const UNSENT_SETTLE_MS = 5 * 60_000;
+
+/**
+ * How long after the deletion an account that is live may still be marked deleted: the job is written first, and the
+ * deletion's later steps have no limit of their own. Until then the job looks again; after it, the account was restored
+ * (or never deleted) and keeps its data. A new deletion starts this anew.
+ */
+export const LIVE_ACCOUNT_LIMIT_MS = DAY_MS;
+export const LIVE_ACCOUNT_RECHECK_MS = 15 * 60_000;
+
+/** The steps that erase what the person holds; the ones before them finish the conversations that moved. */
+const PERSONAL_STEPS: ReadonlySet<string> = new Set<UserErasureStep>([
+  'unsent_uploads',
+  'control_plane',
+  'cost_ledger',
+  'engine_choices',
+]);
 
 const errorType = (error: unknown): string =>
   error instanceof Error ? error.name : typeof error;
@@ -298,7 +319,41 @@ export class PrincipalErasureRunner<Tx> {
         `A user erasure has no step ${job.step}`,
       );
     }
-    return run(job);
+    return PERSONAL_STEPS.has(job.step)
+      ? this.ofDeletedPerson(job, now, run)
+      : run(job);
+  }
+
+  /**
+   * A step that erases what the person holds, run once the deletion has settled and only while the account is
+   * deleted. A live one keeps its data: its deletion may still be on its way, so the step waits for it
+   * (`LIVE_ACCOUNT_LIMIT_MS`); after that each of these steps is passed over and the job ends.
+   */
+  private async ofDeletedPerson(
+    job: PrincipalErasureJob,
+    now: number,
+    erase: (job: PrincipalErasureJob) => Promise<Outcome>,
+  ): Promise<Outcome> {
+    const { members, unsent } = this.deps;
+    const settled = job.requestedAt + UNSENT_SETTLE_MS;
+    if ((members ?? unsent) !== null && now < settled)
+      return { kind: 'wait', at: settled };
+    if (
+      job.userId !== null &&
+      (await members?.isMember(job.orgId, job.userId)) === true
+    ) {
+      if (now < job.requestedAt + LIVE_ACCOUNT_LIMIT_MS)
+        return { kind: 'wait', at: now + LIVE_ACCOUNT_RECHECK_MS };
+      this.logger.info(
+        'principal_erasure.account_live',
+        harnessLogMeta('principal_erasure.account_live', {
+          ...this.ids(job),
+          step: job.step,
+        }),
+      );
+      return { kind: 'done' };
+    }
+    return erase(job);
   }
 
   /** An org job runs its org steps; with none bound, it is left as it is and looked at again later. */
@@ -452,22 +507,15 @@ export class PrincipalErasureRunner<Tx> {
     let after: string | null = null;
     let erased = 0;
     for (let page = 0; page < UNSENT_PAGES; page += 1) {
-      const { uploads, remaining, next } = await unsent.uploads.unsent(
+      const { erased: gone, next } = await eraseUnsentPage(
+        unsent,
         job.orgId,
         now + 1,
-        ATTACHMENT_ERASE_PAGE,
         after,
+        job.userId,
       );
-      const theirs = uploads.filter((upload) => upload.ownerId === job.userId);
-      if (theirs.length > 0) {
-        erased += (
-          await unsent.eraser.eraseAttachments(
-            job.orgId,
-            theirs.map(({ recordId, ownerId }) => ({ recordId, ownerId })),
-          )
-        ).attachments;
-      }
-      if (!remaining || next === null) break;
+      erased += gone;
+      if (next === null) break;
       after = next;
     }
     return { kind: 'done', counts: { unsentUploads: erased } };

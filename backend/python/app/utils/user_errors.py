@@ -107,6 +107,8 @@ CONNECTOR_OFF = (
     "This file's connector is turned off, so it wasn't indexed. Turn the connector on "
     "again (or ask your admin to), and the file will be indexed."
 )
+# The reason of a record whose indexing was stopped by hand (AUTO_INDEX_OFF). Its queued messages are then skipped.
+INDEXING_STOPPED = "Indexing of this file was stopped by an administrator. Reindex it to start again."
 CONNECTOR_REMOVED = "The connector this file came from was removed, so the file won't be indexed."
 ENRICHMENT_STOPPED_CONNECTOR_OFF = (
     "This file is searchable, but its connector was turned off before PipesHub finished "
@@ -334,6 +336,21 @@ def page_detection_failed_note() -> str:
 
 def is_page_detection_failed_note(value: object) -> bool:
     return value == _PAGE_DETECTION_FAILED_NOTE
+
+
+_IMAGES_WITHOUT_ADDRESS_NOTE = (
+    "Some images could not be read because their full web address (starting with https://) is not given, "
+    "so they are missing from search and chat."
+)
+
+
+def images_without_address_note() -> str:
+    """The note on a record whose images were left out because it does not say where on the web they are."""
+    return _IMAGES_WITHOUT_ADDRESS_NOTE
+
+
+def is_images_without_address_note(value: object) -> bool:
+    return value == _IMAGES_WITHOUT_ADDRESS_NOTE
 
 
 def is_unreadable_pages_note(value: object) -> bool:

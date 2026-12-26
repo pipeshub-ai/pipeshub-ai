@@ -77,6 +77,16 @@ def is_app_served(app: Mapping[str, Any] | None, now_ms: int | None = None) -> b
     )
 
 
+def is_only_off(app: Mapping[str, Any]) -> bool:
+    """An app that is not served because it is off or signed out, and is served again once that ends. False for one that is
+    served, that is being deleted, or whose setting or markers cannot be read."""
+    readable = app.get(RECORDS_WHEN_OFF) in (None, *RECORDS_WHEN_OFF_VALUES) and all(
+        marked is None or (isinstance(marked, (int, float)) and not isinstance(marked, bool))
+        for marked in (app.get(ADMIN_OFF_AT), app.get(CREDENTIALS_REVOKED_AT), app.get(CONFIG_SAVE_OFF_AT))
+    )
+    return readable and not is_app_deleting(app) and not is_app_served(app)
+
+
 def _within(marked: Any, since: int) -> bool:  # noqa: ANN401
     """No marker, or one set after ``since``. A marker that is not a number fails closed."""
     if marked is None:

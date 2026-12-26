@@ -156,14 +156,6 @@ export interface MemberSummaryDto {
   email?: string;
 }
 
-export interface RestoreServiceAccountInput {
-  fullName: string;
-  /** `undefined` clears the stored text. */
-  description?: string;
-  restoreOpId: string;
-  role: UserRole;
-}
-
 /**
  * The admin-role lease a `withAdminLease` callback runs under. Nothing stops a holder
  * whose lease expired, so a write that removes an admin confirms the lease first.
@@ -337,6 +329,7 @@ export interface UserRepository {
   /**
    * Marks the account removed (kept for restore); null when there is none, with `onlyMember` when it is an admin at
    * the moment of the write, and with `onlyLive` when it was already removed (of two removals at once, one gets null).
+   * With `tx`, only if that commits.
    */
   markDeleted(
     orgId: string,
@@ -355,6 +348,7 @@ export interface UserRepository {
       /** Stored as `purge.deleteData`, with or without an heir. */
       deleteData?: boolean;
     },
+    tx?: Tx,
   ): Promise<UserDto | null>;
   /**
    * One organisation's accounts removed at or after `since` (when: the row's last change), `limit` per page in id order after the
@@ -381,7 +375,18 @@ export interface UserRepository {
     id: string,
     restoredAt: number,
     purge: UserPurgeState | null,
+    tx?: Tx,
   ): Promise<void>;
+  /**
+   * Inside `tx`, holds the account restored at `restoredAt` while that restore is open, until `tx` ends, so a removal of
+   * it and the caller's write cannot both commit; false when the restore is closed or the account was removed again.
+   */
+  holdOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    tx?: Tx,
+  ): Promise<boolean>;
   /**
    * Takes one project off `purge.heirProjectRoles` of the person restored at `restoredAt`, while that restore is open.
    * False when it is not on the list any more: another run took it, and its role is not this run's to give.
@@ -413,16 +418,17 @@ export interface UserRepository {
     after?: { deletedAt: Date; id: string },
   ): Promise<UserDto[]>;
   /**
-   * Writes `purge` (null clears it) while the account is still removed at `deletedAt`; false when it is not. With
-   * `whileRequestedAt`, only while the stored request is still the one sent at that time.
+   * Writes `purge` (null clears it) while the account is still removed at `deletedAt` (null as in `holdRemoved`); false
+   * when it is not. With
+   * `whileRequestedAt`, only while the stored request is still the one sent at that time (null: while there is none).
    */
   setPurgeState(
     orgId: string,
     id: string,
-    deletedAt: Date,
+    deletedAt: Date | null,
     purge: UserPurgeState | null,
     tx?: Tx,
-    opts?: { whileRequestedAt?: number },
+    opts?: { whileRequestedAt?: number | null },
   ): Promise<boolean>;
   /** Hard delete while the account is still removed at `deletedAt` (not restored, not removed again); false otherwise. */
   hardDeleteIfStillDeleted(
@@ -436,10 +442,22 @@ export interface UserRepository {
   /** Serialises concurrent admin changes in this organisation (inside a transaction). */
   lockOrgAdminChanges(orgId: string, tx: Tx): Promise<void>;
   /**
-   * Inside `tx`, holds a live human admin's account until `tx` ends, so a demotion or removal of the account and the
+   * Inside `tx`, holds an active (live, not disabled) human admin's account until `tx` ends, so a demotion or removal of the account and the
    * caller's write (an approval decision) cannot both commit; false when the account is not one.
    */
   holdLiveAdmin(orgId: string, id: string, tx?: Tx): Promise<boolean>;
+  /**
+   * Inside `tx`, holds an account that is still removed at `deletedAt` (null: with no time stored, as people removed
+   * before it was kept) until `tx` ends, so a restore of it, or another
+   * writer of its purge state, and the caller's write cannot both commit. Returns that state as it is stored now (empty
+   * when there is none); null when the account is not removed.
+   */
+  holdRemoved(
+    orgId: string,
+    id: string,
+    deletedAt: Date | null,
+    tx?: Tx,
+  ): Promise<UserPurgeState | null>;
   /**
    * Runs `fn` while holding this organisation's admin-role lease, for stores whose
    * units of work are not transactions (a standalone MongoDB), where
@@ -494,18 +512,6 @@ export interface UserRepository {
   correctEmail(id: string, email: string): Promise<void>;
 
   // --- service accounts (same table, `kind: 'service'`)
-  restoreServiceAccount(
-    orgId: string,
-    id: string,
-    input: RestoreServiceAccountInput,
-  ): Promise<UserDto | null>;
-  /** Puts a half-restored account back; only when `restoreOpId` still marks this attempt. */
-  abortServiceAccountRestore(id: string, restoreOpId: string): Promise<void>;
-  /** Re-enables a restored account; null when something else moved it on. */
-  finishServiceAccountRestore(
-    id: string,
-    restoreOpId: string,
-  ): Promise<UserDto | null>;
   /** Enable a service account unless a restore is in flight. */
   enableServiceAccount(orgId: string, id: string): Promise<boolean>;
   /** False when no live service account matched (it was deleted since it was read): nothing was written. */

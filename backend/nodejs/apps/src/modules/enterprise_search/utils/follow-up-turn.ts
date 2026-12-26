@@ -97,7 +97,7 @@ export function turnCallerOf(
 const idOf = (value: StoredId): string | undefined =>
   isValidId(String(value)) ? String(value) : undefined;
 
-/** Appends the caller's `user_query` to an existing conversation and moves the session to `Inprogress`, as one write. */
+/** Appends the caller's `user_query` to an existing conversation and moves the session to `Inprogress`, unless another run has it, as one write. */
 export async function appendPlainFollowUp(
   input: FollowUpAppendInput,
 ): Promise<AppendedTurn> {
@@ -145,10 +145,16 @@ export async function appendPlainFollowUp(
       conversation.orgId,
       [userMessage],
       tx,
+      input.gate,
     );
     if (
       !stored ||
-      !(await patchTurnSession(conversation, sessionPatch, {}, tx))
+      !(await patchTurnSession(
+        conversation,
+        sessionPatch,
+        input.gate.beside ? { beside: true } : {},
+        tx,
+      ))
     ) {
       throw new NotFoundError('Conversation not found');
     }
@@ -158,6 +164,8 @@ export async function appendPlainFollowUp(
     conversation,
     userRow,
     run: {
+      ...(input.gate.hold && { hold: input.gate.hold }),
+      ...(input.gate.beside && { beside: true }),
       requestedBy: authorUserId,
       inReplyTo: userRow._id,
       ...sentRunId(body),
@@ -189,10 +197,9 @@ export async function plainFollowUpContext(
   // The history's access check runs while the project loads: both come before the first token.
   let label: TurnLabel | undefined;
   const agentKey = (conversation as { agentKey?: unknown }).agentKey;
+  const isAgents = typeof agentKey === 'string' && agentKey !== '';
   // A project's own sources are no more its asker's pick than an agent's are.
-  const agentChat =
-    (typeof agentKey === 'string' && agentKey !== '') ||
-    conversation.projectId != null;
+  const agentChat = isAgents || conversation.projectId != null;
   const sender = viewerOf(
     String(turn.run.requestedBy ?? conversation.userId),
     String(conversation.orgId),
@@ -215,6 +222,7 @@ export async function plainFollowUpContext(
             userRow.appliedFilters,
             sourcesGivenBy(sender, rows, given, {
               ownerId: String(conversation.userId),
+              ...(isAgents && { agentKey }),
               ...(agentChat && { agentChat }),
             }),
             {
@@ -270,6 +278,10 @@ export const historyForSender = async <M extends IMessage>(
     viewerOf(senderId, orgId),
     rows,
     known,
+    {
+      ownerId: String(turn.conversation.userId),
+      ...(typeof agentKey === 'string' && agentKey !== '' && { agentKey }),
+    },
   );
   return includableRows(
     {

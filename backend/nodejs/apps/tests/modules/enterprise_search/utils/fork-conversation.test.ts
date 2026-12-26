@@ -505,7 +505,7 @@ describe('copySessionUpToMessage', () => {
     const applied = () => ({ people: PEOPLE, apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }], records: [] })
 
     /** `opens`: the sources the forker can open; null when that can't be checked. */
-    const forkOf = async (forker: 'owner' | 'other', opens: string[] | null = ['app-1'], handedOver = false) => {
+    const forkOf = async (forker: 'owner' | 'other', opens: string[] | null = ['app-1'], handedOver = false, copied = false) => {
       const store = new InMemoryChatStore()
       store.install()
       const orgId = oid()
@@ -517,14 +517,14 @@ describe('copySessionUpToMessage', () => {
         labelRule: async () => true,
         readable: async (_who, ids) => ({ readable: new Set(opens ?? []), asked: new Set(opens === null ? [] : ids), deleted: new Set<string>(), failed: opens === null, validUntil: Date.now() + 30_000 }),
       })
-      store.addMessage(source, { messageType: 'user_query', content: 'Q', appliedFilters: applied() } as any)
+      store.addMessage(source, { messageType: 'user_query', content: 'Q', appliedFilters: applied(), copied } as any)
       // Answered, with an answer the owner shared: a fork leaves out another person's question that has no answer.
       const content = 'A'
       const parts = [{ type: 'text', content }]
       const ver = String(oid())
       const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
       const last = store.addMessage(source, {
-        messageType: 'bot_response', requestedBy: owner, content, parts, labelVer: ver,
+        messageType: 'bot_response', ...(!copied && { requestedBy: owner }), copied, content, parts, labelVer: ver,
         provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
         consent: { by: owner, ver, scope: 'everyone' },
       } as never)
@@ -541,9 +541,15 @@ describe('copySessionUpToMessage', () => {
       )
       const copies = store.messagesOf(result.conversation._id) as any[]
       // Who said the turn goes with it, for the memory parts registry, whoever copies it.
-      expect(copies.map((m) => m.metadata?.partAuthorId)).to.deep.equal([String(handedOver ? other : owner), String(owner)])
+      // An older copy notes nobody: no hand-over makes it the earlier owner's.
+      expect(copies.map((m) => m.metadata?.partAuthorId)).to.deep.equal(copied ? [null, null] : [String(handedOver ? other : owner), String(owner)])
       return copies[0]
     }
+
+    for (const handedOver of [false, true])
+      it(`an older copy that notes nobody is credited to nobody when it is copied on${handedOver ? ', in a chat that was handed over' : ''}`, async () => {
+        expect((await forkOf('owner', ['app-1'], handedOver, true)).content).to.equal('Q')
+      })
 
     it('the asker forks and keeps their people and place chips', async () => {
       const copy = await forkOf('owner')
@@ -1698,6 +1704,65 @@ describe('who a copied row is by', () => {
   afterEach(() => {
     resetVisibility()
     sinon.restore()
+  })
+
+  describe("a fork of another person's answer that replied before its last reply", () => {
+    afterEach(() => resetVisibility())
+
+    /** Dana's answer with two replies, forked by Bob, who opens rec-1: the answer as the fork stores it. */
+    const forked = async (sourcesRead: object | undefined, by: 'bob' | 'dana' = 'bob') => {
+      sinon.restore()
+      configureVisibility({
+        labelRule: async () => true,
+        readable: async (_who, ids) => ({ readable: new Set(ids.filter((id) => id === 'rec-1')), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+      })
+      const store = new InMemoryChatStore()
+      store.install()
+      const orgId = oid()
+      const people = { dana: oid(), bob: oid() }
+      const source = store.addSession({ orgId, userId: people.dana, initiator: people.dana, title: 'Room', sessionType: 'chat', isShared: true, sharedWith: [{ userId: people.bob, accessLevel: 'write' }] })
+      store.addMessage(source, { messageType: 'user_query', content: 'A story, please', authorUserId: people.dana })
+      const parts = [
+        { type: 'text', content: 'THE STORY' },
+        { type: 'user_input', content: 'Quoted excerpt:\n"""\nQUOTED WORDS\n"""\n\nNow say quince', messageSeq: 1 },
+        { type: 'text', content: 'quince', isFinal: true },
+      ]
+      const ver = String(oid())
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      const at = store.addMessage(source, {
+        messageType: 'bot_response',
+        requestedBy: people.dana,
+        content: 'quince',
+        parts,
+        labelVer: ver,
+        provenance: { v: 5, ver, contentHash: labelContentHash('quince', parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+        ...(sourcesRead !== undefined && { sourcesRead }),
+      } as never)
+      const result = await copySessionUpToMessage(source, String(at._id), String(people[by]), String(orgId), { sessionType: 'chat' })
+      const answer = store.messagesOf(result.conversation._id)[1] as unknown as { content: string; parts: Array<Record<string, unknown>> }
+      return { answer, dana: String(people.dana) }
+    }
+
+    it('keeps them, and names who added the message, when everything the run read is open to the forker', async () => {
+      const { answer, dana } = await forked({ recordIds: ['rec-1'], complete: true, callsCounted: true })
+      expect(answer.content).to.equal('quince')
+      expect(answer.parts.map((part) => part.content)).to.deep.equal(['THE STORY', 'Now say quince', 'quince'])
+      expect(String(answer.parts[1]?.askedBy)).to.equal(dana)
+    })
+
+    it('keeps the last reply alone when a source is closed to the forker, or the list does not count every call', async () => {
+      for (const list of [{ recordIds: ['rec-1', 'rec-2'], complete: true, callsCounted: true }, { recordIds: ['rec-1'], complete: true }, undefined]) {
+        const { answer } = await forked(list)
+        expect(answer.content).to.equal('quince')
+        expect(JSON.stringify(answer), JSON.stringify(list)).to.not.match(/STORY|QUOTED/)
+      }
+    })
+
+    it("the asker's own fork keeps the answer as she had it", async () => {
+      const { answer } = await forked(undefined, 'dana')
+      expect(answer.parts.map((part) => String(part.content).replace(/[^]*"""\n\n/, ''))).to.deep.equal(['THE STORY', 'Now say quince', 'quince'])
+      expect(answer.parts[1]).to.not.have.property('askedBy')
+    })
   })
 
   it("the forker's own questions and card answers name them; another person's rows name nobody", async () => {

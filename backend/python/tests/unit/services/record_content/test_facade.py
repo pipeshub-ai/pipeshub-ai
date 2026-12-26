@@ -25,6 +25,7 @@ from app.services.record_content.models import (
     ResolvedRecordContent,
 )
 from app.utils.error_class import mark_error
+from tests.support.edition import default_chat_hooks  # noqa: F401 - fixture
 from tests.support.log_capture import assert_text_free
 from tests.support.record_access import InMemoryRecordAccess
 
@@ -348,6 +349,7 @@ async def test_a_run_of_a_limited_app_attaches_nothing_outside_the_limit() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("default_chat_hooks")
 async def test_a_limited_app_still_attaches_the_files_of_its_chat() -> None:
     from app.agents.actions.util.attachments import resolve_attachments
 

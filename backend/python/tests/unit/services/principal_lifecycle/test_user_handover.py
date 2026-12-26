@@ -11,11 +11,16 @@ from app.agents.agent_loop.skills.graph_store import transfer_skill_author
 from app.services.messaging.kafka.handlers import entity
 from app.services.principal_lifecycle import user_handover
 from app.services.principal_lifecycle.user_handover import (
+    follow_projects,
     give_back_handover,
     handover_key,
     record_handover,
 )
-from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
+from app.services.principal_lifecycle.user_purge import PurgeDeps, purge_user
+from app.services.principal_lifecycle.user_transfer import (
+    HeirNotFoundError,
+    transfer_user_ownership,
+)
 from tests.unit.services.principal_lifecycle.support import FakeGraph, FakeKv
 from tests.unit.services.principal_lifecycle.test_user_transfer import (
     ORG,
@@ -551,6 +556,217 @@ def _with_project(g: FakeGraph, creator: str) -> FakeGraph:
     for user in ("hk", *(["ek"] if creator == "editor" else [])):
         g.link("userAppRelation", "users", user, "apps", "kb-p")
     return g
+
+
+def _with_two_heirs() -> FakeGraph:
+    """The project of ``kb-p`` went to ``admin1``, an editor of it, who then was no admin any more; ``admin2`` takes the rest."""
+    g = _world()
+    g.put("users", "jk", userId="admin2", email="a2@test.local")
+    g.put("apps", "kb-p", orgId=ORG, type="KB", isHidden=True, createdBy="u1", name="project:p")
+    g.link("permission", "users", "uk", "apps", "kb-p", role="OWNER")
+    g.link("permission", "users", "hk", "apps", "kb-p", role="WRITER")
+    return g
+
+
+OF_ADMIN1 = [{"id": "kb-p", "ownerUserId": "admin1"}]
+
+
+async def _delete_with(monkeypatch: pytest.MonkeyPatch, g: FakeGraph, kv: FakeKv, **extra: object) -> entity.EntityEventService:
+    svc = _handler(monkeypatch, g, kv)
+    for step in ("disable_personal_connectors", "delete_user_everywhere", "org_connector_ids", "stop_user_runs"):
+        monkeypatch.setattr(entity, step, AsyncMock(return_value=0))
+    for step in ("_unlink_source_accounts", "_remove_mcp_data", "_remove_personal_toolsets", "_remove_api_toolset_data", "_remove_personal_oauth_apps"):
+        monkeypatch.setattr(svc, step, AsyncMock())
+    monkeypatch.setattr(g, "batch_upsert_nodes", AsyncMock())  # the fake replaces a whole document
+    event = {"orgId": ORG, "userId": "u1", "email": "u1@test.local", "reason": "delete", "heirUserId": "admin2", **extra}
+    for _ in range(2):  # delivered twice
+        await svc._handle_user_deleted(event)
+    return svc
+
+
+@pytest.mark.parametrize("delete_data", [False, True])
+async def test_the_files_of_a_project_go_to_its_owner_and_the_rest_to_the_heir(monkeypatch: pytest.MonkeyPatch, delete_data: bool) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    svc = await _delete_with(monkeypatch, g, kv, projectCollections=OF_ADMIN1, deleteData=delete_data)
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "admin1"
+    assert (_role(g, "hk", "kb-p"), _role(g, "jk", "kb-p"), _role(g, "uk", "kb-p")) == ("OWNER", None, None)
+    assert _member(g, "hk", "kb-p") and not _member(g, "jk", "kb-p")
+    # What nobody else reaches is never the demoted admin's.
+    assert g.docs["apps"]["kb-private"]["createdBy"] == ("u1" if delete_data else "admin2")
+    assert (g.docs["apps"]["kb-1"]["createdBy"], _role(g, "hk", "kb-1")) == ("admin2", None)
+
+    restored = {**EVENT_WITHOUT_A_LIST, "heirUserId": "admin1", "returnedCollections": [{"id": "kb-p", "heirRole": "WRITER"}]}
+    for _ in range(2):
+        assert await svc.process_event("userAdded", restored) is True
+        assert [g.docs["apps"][k]["createdBy"] for k in ("kb-p", "kb-1", "kb-private")] == ["u1"] * 3
+        assert (_role(g, "uk", "kb-p"), _role(g, "hk", "kb-p"), _role(g, "jk", "kb-p")) == ("OWNER", "WRITER", None)
+    assert kv.keys[KEY] == {}
+
+
+async def test_the_files_of_a_project_that_did_not_move_yet_wait_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    await _delete_with(monkeypatch, g, kv, projectCollections=[{"id": "kb-p", "ownerUserId": "u1"}])
+    assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "jk", "kb-p")) == ("u1", None)
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin2"
+    await _delete_with(monkeypatch, g, kv, projectCollections=[])  # the next delete moved it to the heir
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "admin2"
+
+
+@pytest.mark.parametrize("before", [None, "WRITER", "OWNER"])
+async def test_the_files_of_a_project_that_went_on_to_the_next_heir_go_with_it(monkeypatch: pytest.MonkeyPatch, before: str | None) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    if before is None:
+        del g.edges["permission", "users", "hk", "apps", "kb-p"]
+    else:
+        g.link("permission", "users", "hk", "apps", "kb-p", role=before)
+    await _delete_with(monkeypatch, g, kv, heirUserId="admin1", projectCollections=OF_ADMIN1)
+    assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "hk", "kb-p")) == ("admin1", "OWNER")
+
+    # admin1 is no admin any more: the next delete passed the project on to admin2.
+    svc = await _delete_with(monkeypatch, g, kv, projectCollections=[{"id": "kb-p", "ownerUserId": "admin2"}])
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "admin2"
+    # A project has one owner: an OWNER from before is one left over, and is not given again.
+    before = None if before == "OWNER" else before
+    assert (_role(g, "jk", "kb-p"), _role(g, "hk", "kb-p"), _role(g, "uk", "kb-p")) == ("OWNER", before, None)
+    assert _member(g, "jk", "kb-p") and not _member(g, "hk", "kb-p") and not _member(g, "uk", "kb-p")
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1"  # of no project: it stays with the first heir
+
+    restored = {**EVENT_WITHOUT_A_LIST, "heirUserId": "admin2", "returnedCollections": [{"id": "kb-p", "heirRole": None}]}
+    assert await svc.process_event("userAdded", restored) is True
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "u1"
+    assert (_role(g, "uk", "kb-p"), _role(g, "jk", "kb-p"), _role(g, "hk", "kb-p")) == ("OWNER", None, before)
+    # What the first heir got and still holds comes back from them.
+    for coll, key, owner in (("apps", "kb-1", "u1"), ("apps", "kb-private", "u1"), ("agentInstances", "ag-1", "uk"), ("agentTemplates", "tp-1", "uk")):
+        assert g.docs[coll][key]["createdBy"] == owner
+        assert g.edge("permission", "users", "hk", coll, key) is None
+    assert kv.keys[KEY] == {}
+
+
+async def test_a_team_given_to_two_heirs_in_turn_comes_back_from_both() -> None:
+    g, kv = _with_teams(), FakeKv({})
+    g.put("users", "jk", userId="admin2", email="a2@test.local", isActive=True)
+    await _delete(g, kv)
+    g.docs["users"]["hk"]["isActive"] = False  # removed as well: the team needs another owner
+
+    async def record(items: list[dict]) -> None:
+        await record_handover(g, kv, ORG, "u1", heir_user_id="admin2", heir_key="jk", items=items)
+
+    for _ in range(2):  # delivered twice
+        await transfer_user_ownership(g, ORG, user_key="uk", user_id="u1", heir_user_id="admin2", record=record)
+    assert g.edge("permission", "users", "jk", "teams", "alone")["role"] == "OWNER"
+    assert sorted(str(i.get("heirKey")) for i in kv.keys[KEY]["items"] if i["id"] == "alone") == ["None", "hk"]
+
+    await give_back_handover(g, kv, ORG, "u1", "uk")
+    assert g.edge("permission", "users", "uk", "teams", "alone")["role"] == "OWNER"
+    assert [g.edge("permission", "users", who, "teams", "alone") for who in ("hk", "jk")] == [None, None]
+
+
+@pytest.mark.parametrize("stop_after", range(5))
+async def test_a_move_that_stopped_leaves_nothing_with_the_heir_when_the_next_delete_names_another(stop_after: int) -> None:
+    g, kv = _world(), FakeKv({})
+    g.rolls_back = True
+    g.put("users", "jk", userId="admin2", email="a2@test.local", isActive=True)
+    g.link("permission", "users", "hk", "apps", "kb-1", role="READER")
+    writes, names = 0, ("update_node", "batch_create_edges", "batch_delete_edges", "ensure_app_membership")
+    real = {n: getattr(g, n) for n in names}
+
+    def stopping(name: str) -> Callable[..., Awaitable[Any]]:
+        async def run(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            nonlocal writes
+            writes += 1
+            if writes > stop_after:
+                raise ConnectionError("stopped")
+            return await real[name](*args, **kwargs)
+        return run
+
+    for n in names:
+        setattr(g, n, stopping(n))
+    with pytest.raises(ConnectionError):
+        await _delete(g, kv)
+    for n in names:
+        setattr(g, n, real[n])
+
+    async def record(items: list[dict]) -> None:
+        await record_handover(g, kv, ORG, "u1", heir_user_id="admin2", heir_key="jk", items=items)
+
+    await transfer_user_ownership(g, ORG, user_key="uk", user_id="u1", heir_user_id="admin2", record=record)
+    owners = [who for who in ("uk", "hk", "jk") if _role(g, who, "kb-1") == "OWNER"]
+    creator = {"admin1": "hk", "admin2": "jk"}[g.docs["apps"]["kb-1"]["createdBy"]]
+    assert owners == [creator]
+    assert creator == "hk" or _role(g, "hk", "kb-1") == "READER"
+
+
+async def test_only_recorded_files_of_the_organization_follow_a_project() -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    g.put("apps", "kb-elsewhere", orgId="org-2", type="KB", isHidden=True, createdBy="admin1", name="project:x")
+    g.put("apps", "kb-own", orgId=ORG, type="KB", isHidden=True, createdBy="admin1", name="project:y")
+    kv.keys[KEY] = {"heirUserId": "admin1", "heirKey": "hk", "items": [{"c": "apps", "id": "kb-elsewhere", "at": 1, "set": {"createdBy": "u1"}}]}
+    await follow_projects(g, kv, ORG, "u1", "uk", {"kb-elsewhere": "admin2", "kb-own": "admin2"})
+    assert [g.docs["apps"][k]["createdBy"] for k in ("kb-elsewhere", "kb-own")] == ["admin1"] * 2
+
+
+async def test_the_files_of_a_project_stay_with_its_owner_whose_account_is_off_until_the_project_moves(monkeypatch: pytest.MonkeyPatch) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    g.docs["users"]["hk"]["isActive"] = False
+    await _delete_with(monkeypatch, g, kv, projectCollections=OF_ADMIN1)
+    assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "jk", "kb-p"), _role(g, "hk", "kb-p")) == ("admin1", None, "OWNER")
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin2"
+
+    # Their own purge passes the project on, and its files with it.
+    await transfer_user_ownership(g, ORG, user_key="hk", user_id="admin1", heir_user_id="admin2", project_owners={"kb-p": "admin2"})
+    assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "jk", "kb-p"), _role(g, "hk", "kb-p")) == ("admin2", "OWNER", None)
+
+
+@pytest.mark.parametrize("delete_data", [False, True])
+async def test_an_owner_removed_first_passes_the_files_on_with_their_own_purge(monkeypatch: pytest.MonkeyPatch, delete_data: bool) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    # admin1, whose project it is by now, is removed first. Its files are still with u1.
+    g.docs["users"]["hk"]["isActive"] = False
+    await _delete_with(monkeypatch, g, kv, userId="admin1", email="a1@test.local", heirUserId="admin2", deleteData=delete_data)
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "u1"
+    # u1's removal was announced before that, and still names admin1.
+    await _delete_with(monkeypatch, g, kv, projectCollections=OF_ADMIN1, deleteData=delete_data)
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "admin1"
+
+    deps = PurgeDeps(
+        graph=g, config_service=kv, producer=AsyncMock(), blobs=AsyncMock(), erase_user_kv=AsyncMock(), logger=MagicMock(),
+        delete_kb=AsyncMock(return_value={"success": True}),
+    )  # type: ignore[arg-type]
+    purged = await purge_user(
+        deps, ORG, "admin1", "hk", "admin2", dry_run=False, delete_data=delete_data, project_owners={"kb-p": "admin2"},
+    )
+    assert (purged["state"], g.docs["apps"]["kb-p"]["createdBy"]) == ("done", "admin2")
+    assert (_role(g, "jk", "kb-p"), _role(g, "hk", "kb-p"), _role(g, "uk", "kb-p")) == ("OWNER", None, None)
+    assert "kb-p" not in [c.args[0] for c in deps.delete_kb.await_args_list]
+
+
+async def test_an_older_sender_names_no_project_owner_and_all_goes_to_the_heir(monkeypatch: pytest.MonkeyPatch) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    await _delete_with(monkeypatch, g, kv)
+    assert [g.docs["apps"][k]["createdBy"] for k in ("kb-p", "kb-1", "kb-private")] == ["admin2"] * 3
+    assert not any("heirUserId" in i for i in kv.keys[KEY]["items"])
+
+
+@pytest.mark.parametrize("before", [None, "READER"])
+async def test_a_holder_who_is_not_the_projects_heir_keeps_only_what_they_had_before(monkeypatch: pytest.MonkeyPatch, before: str | None) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    if before:
+        g.link("permission", "users", "jk", "apps", "kb-p", role=before)
+    svc = await _delete_with(monkeypatch, g, kv)  # one heir for everything, as an older sender says it
+    restored = {**EVENT_WITHOUT_A_LIST, "heirUserId": "admin1", "returnedCollections": [{"id": "kb-p", "heirRole": "WRITER"}]}
+    assert await svc.process_event("userAdded", restored) is True
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "u1"
+    assert (_role(g, "jk", "kb-p"), _role(g, "hk", "kb-p"), _role(g, "uk", "kb-p")) == (before, "WRITER", "OWNER")
+
+
+async def test_a_project_owner_the_organization_does_not_have_gets_nothing_and_holds_up_nothing_else(monkeypatch: pytest.MonkeyPatch) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    g.put("users", "xk", userId="elsewhere", orgId="org-2")
+    with pytest.raises(HeirNotFoundError):
+        await _delete_with(monkeypatch, g, kv, projectCollections=[{"id": "kb-p", "ownerUserId": "elsewhere"}, {"id": "kb-other", "ownerUserId": "admin2"}])
+    assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "xk", "kb-p"), _role(g, "jk", "kb-p")) == ("u1", None, None)
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin2"
+    assert g.docs["apps"]["kb-other"]["createdBy"] == "u2"  # not the removed person's: naming it moves nothing
 
 
 @pytest.mark.parametrize("role", [None, "READER", "WRITER"])
