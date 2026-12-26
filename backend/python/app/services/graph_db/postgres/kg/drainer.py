@@ -172,7 +172,7 @@ async def drain(db: KernelDB, org: str, *, limit: int = PAGE, app_ids: Collectio
     if failed and not taken:
         raise failed[0]
     for x in failed:
-        error_class.log_failure(logger, "graph.provider.step_failed", x, include_error_text=False, level=logging.WARNING, op="kg_drain", step="page")
+        error_class.log_failure(logger, "graph.provider.step_failed", x, include_error_text=False, op="kg_drain", step="page")
     return taken
 
 
