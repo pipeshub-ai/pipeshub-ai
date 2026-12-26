@@ -225,6 +225,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listVisible',
   'listVisibleSummaries',
   'listWithGroups',
+  'listWithLinkedKb',
   'listWithLinkedKbForMember',
   'memberIdsOfTypes',
   'pageByConnector',

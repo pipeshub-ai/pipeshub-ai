@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import EntityRelations
 from app.connectors.core.base.data_processor.record_people import SINGLE_PERSON_EDGES
+from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
 from app.models.entities import DeliveryStatus, Priority, Status
 from app.models.work_state import StateCategory
 from app.modules.retrieval.record_types import (
@@ -106,6 +107,13 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 tuple(c.value for c in StateCategory),
                 description="the source's status mapped to a category every source shares: "
                             + ", ".join(c.value for c in StateCategory)),
+    RecordField("content_state", FieldKind.VALUE, Store.RECORD, CONTENT_STATE_PROPERTY, None,
+                tuple(c.value for c in ContentState),
+                description="whether a page or document is live at its source: "
+                            + ", ".join(c.value for c in ContentState)
+                            + ". Archived records are left out unless the query names this field. To count every record,"
+                            " add it to describe; a condition on it leaves out records with no stored state, as most"
+                            " sources store none"),
     # No fixed values: a connector may store its own type name, which a query must still reach.
     RecordField("item_type", FieldKind.VALUE, Store.TICKET, "type", TICKET_TYPES,
                 description="the item type the source stores: EPIC, FEATURE, STORY, BUG, TASK, ..."),

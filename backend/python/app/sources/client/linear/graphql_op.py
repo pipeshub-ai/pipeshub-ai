@@ -84,6 +84,7 @@ class LinearGraphQLOperations:
                 team {
                     ...TeamFields
                 }
+                labelIds
                 labels(first: 50) {
                     nodes {
                         id
@@ -193,6 +194,7 @@ class LinearGraphQLOperations:
                     key
                     name
                 }
+                labelIds
                 labels(first: 20) {
                     nodes {
                         id
@@ -930,6 +932,27 @@ class LinearGraphQLOperations:
             """,
             "fragments": ["CommentFields", "UserFields"],
             "description": "Further pages of an issue's comments"
+        },
+
+        "labelsOfIssue": {
+            "query": """
+                query labelsOfIssue($id: String!, $first: Int, $after: String) {
+                    issue(id: $id) {
+                        id
+                        labels(first: $first, after: $after) {
+                            nodes {
+                                id name
+                            }
+                            pageInfo {
+                                hasNextPage
+                                endCursor
+                            }
+                        }
+                    }
+                }
+            """,
+            "fragments": [],
+            "description": "All of one issue's labels"
         },
 
         "issueAttachments": {

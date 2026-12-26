@@ -261,6 +261,7 @@ def test_dr3_context_and_spend_name_their_reason() -> None:
     [
         ("the model answered", _state([(4, 9_000)] * 4 + [(4, 9_000)], answered_last=True), 6, {}),
         ("two turns or fewer left", _state([(4, 9_000)] * 5), 6, {"max_turns": 6}),
+        ("the last three of fifteen", _state([(1, 9_000)] * 12), 13, {}),
         ("waiting for a person", _state([(4, 9_000)] * 5, waiting=True), 6, {}),
         ("a code task already ran", _state([(4, 9_000)] * 5, tool="code_task"), 6, {}),
         (
