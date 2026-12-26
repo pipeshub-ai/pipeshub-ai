@@ -182,15 +182,14 @@ const deletedMeta = (node: AppliedFilterNode): CollectionMeta => ({
 });
 
 /**
- * The questions of a chat read just now mark sources as deleted: a check that found one open before does not hold any
- * more, also for a question that is not the latest. Only a check made from here on can lift it (`refusedAt`).
+ * The questions of a chat read just now mark sources as deleted: a check that found one open before, or is still
+ * running, does not hold any more, also for a question that is not the latest. Only a check made from here on can lift it (`refusedAt`).
  */
 export function noteDeletedSources(asked: ReadonlyArray<AppliedFilters | null | undefined>): void {
-  const { collectionMetaCache: known, setCollectionMetaCache } = useChatStore.getState();
   const gone = asked
     .flatMap((applied) => BUCKETS.flatMap((bucket) => applied?.[bucket] ?? []))
-    .filter((node) => selectable(true)(node) && node.deleted === true && known[node.id]?.unavailable === false);
-  if (gone.length > 0) setCollectionMetaCache(Object.fromEntries(gone.map((node) => [node.id, deletedMeta(node)])));
+    .filter((node) => selectable(true)(node) && node.deleted === true);
+  if (gone.length > 0) useChatStore.getState().setCollectionMetaCache(Object.fromEntries(gone.map((node) => [node.id, deletedMeta(node)])));
 }
 
 /**

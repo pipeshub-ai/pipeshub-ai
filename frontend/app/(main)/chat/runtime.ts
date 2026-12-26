@@ -39,7 +39,7 @@ import {
 } from './types';
 import { withoutFailedTurn } from './components/message-area/message-pairs';
 import { isPlainChat, nothingOpenIn, nothingOpenText, openTurnScope, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
-import { giveBackWithFiles } from './utils/queued-send';
+import { giveBackText, giveBackWithFiles } from './utils/queued-send';
 import { hasAnyFilter, openSources, SELECTION_KEYS } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
@@ -1648,7 +1648,7 @@ export function buildExternalStoreConfig(
             nothingOpenText('picked'),
           );
         } else {
-          useChatStore.getState().updateSlot(targetSlotId, { composerRestore: displayQuery });
+          giveBackText(targetSlotId, displayQuery);
         }
         return;
       }

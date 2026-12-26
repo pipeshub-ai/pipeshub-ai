@@ -4,6 +4,8 @@ import type { HeldQuestion } from '@/lib/store/setup-required-store';
 import { useChatStore } from '@/app/(main)/chat/store';
 import type { ChatSlot, QueuedSend, StreamChatRequest } from '@/app/(main)/chat/types';
 import { toast } from '@/lib/store/toast-store';
+import { buildDraftKey, loadDraftFields, saveDraft, withGivenBack } from './composer-draft';
+import { getCurrentUserId } from './current-user-id';
 
 /*
  * The questions queue: a question asked while the chat is busy waits its turn instead of being refused, several of
@@ -51,6 +53,21 @@ const setQueue = (slotId: string, queue: QueuedSend[]): void => useChatStore.get
 function boxSlotOf(slotId: string): string {
   const { activeSlotId, slots } = useChatStore.getState();
   return activeSlotId && chatExtension.queue.pairedSlotId(slots, slotId) === activeSlotId ? activeSlotId : slotId;
+}
+
+/**
+ * A text goes back to the box of the chat it was written in. While another chat is in front nobody saves that chat's
+ * draft, so the text joins the stored one too and a reload does not lose it; the box takes it once.
+ */
+export function giveBackText(slotId: string, text: string): void {
+  const { activeSlotId, slots, updateSlot } = useChatStore.getState();
+  updateSlot(slotId, { composerRestore: text });
+  const slot = slots[slotId];
+  if (slotId === activeSlotId || !slot?.convId) return;
+  const key = buildDraftKey({ userId: getCurrentUserId(), convId: slot.convId, agentId: slot.threadAgentId });
+  if (!key) return;
+  const since = loadDraftFields(key);
+  saveDraft(key, withGivenBack(text, since.text), { excerpt: since.quotedExcerpt, truncated: since.quotedExcerptTruncated });
 }
 
 function newQueuedId(): string {
@@ -126,6 +143,9 @@ export function requeueFirst(slotId: string, item: QueuedSend, failed?: string):
   if (failed) back.failed = failed;
   else delete back.failed;
   setQueue(slotId, [back, ...queue]);
+  // The chat page keeps the tab's copy, and only of the chat in front.
+  const convId = slotOf(slotId)?.convId;
+  if (convId) keepHeldSends(convId, queueOf(slotOf(slotId)));
 }
 
 /**
@@ -183,9 +203,6 @@ export function keepHeldQuestion({ slotId, question, attachments, mentionIds, tu
   if (!slotOf(slotId)) return;
   giveBackWithFiles(slotId, { query: question, attachments, mentionIds, turn });
   holdQueue(slotId);
-  // The chat page keeps the tab's copy, and it may not be the page in front.
-  const convId = slotOf(slotId)?.convId;
-  if (convId) keepHeldSends(convId, queueOf(slotOf(slotId)));
 }
 
 /**

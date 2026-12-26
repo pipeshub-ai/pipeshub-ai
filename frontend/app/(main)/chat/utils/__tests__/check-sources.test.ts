@@ -14,10 +14,10 @@ vi.mock('@/app/(main)/knowledge-base/api', () => ({ KnowledgeHubApi: hub }));
 
 import { useChatStore } from '@/chat/store';
 import { useToastStore } from '@/lib/store/toast-store';
-import type { AppliedFilterNode } from '@/chat/types';
+import type { AppliedFilterNode, AppliedFilters } from '@/chat/types';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { askedAgainHere, checkSources, sourceChecksDone } from '../check-sources';
-import { noteDeletedSources } from '../restore-applied-filters';
+import { filtersToRestore, noteDeletedSources, restoreAppliedFilters } from '../restore-applied-filters';
 import { isPlainChat, nothingOpenIn, openTurnScope, picksAreClosed, withoutClosedSources } from '../open-scope';
 
 const refusal = (statusCode: number) => ({ type: ErrorType.NOT_FOUND, message: 'no', statusCode });
@@ -96,10 +96,15 @@ describe('checkSources', () => {
     expect(openTurnScope(older)?.apps).toEqual([node('gone')]);
   });
 
-  it('a check made before the chat was read does not lift its mark when it answers after it', async () => {
+  it.each([
+    ['found open before', { ...node('gone'), unavailable: false }],
+    ['not known yet', undefined],
+    ['not checked yet', { ...node('gone') }],
+    ['refused before', { ...closed, refusedAt: 500 }],
+  ])('a check made before the chat was read does not lift its mark when it answers after it (%s)', async (_, known) => {
     let answer: (value: unknown) => void = () => undefined;
     hub.getNodeChildren.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
-    useChatStore.setState({ collectionMetaCache: { gone: { ...node('gone'), unavailable: false } } });
+    useChatStore.setState({ collectionMetaCache: known ? { gone: known } : {} });
     vi.useFakeTimers({ toFake: ['Date'], now: 1_000 });
     const earlier = checkSources({ apps: ['gone'] });
     vi.setSystemTime(2_000);
@@ -218,7 +223,7 @@ describe('the scope a plain chat asks in', () => {
         settings: { ...settings, mode, queryMode, agentCapabilities: { ...settings.agentCapabilities, internalSearch } },
       });
       const blocked = picksAreClosed(useChatStore.getState());
-      if (mode === 'chat') expect(openTurnScope({ apps: [node('lost')], kb: [] })).toEqual(blocked ? null : { apps: [], kb: [] });
+      if (mode === 'chat') expect(openTurnScope({ apps: [node('lost')], kb: [] })).toEqual(blocked ? null : { apps: [], kb: [], narrowed: true });
       return blocked;
     };
     expect(held('agent', true)).toBe(true);
@@ -227,6 +232,26 @@ describe('the scope a plain chat asks in', () => {
     // The switch is not sent in this mode, and the search view searches whatever it says.
     expect(held('chat', false)).toBe(true);
     expect(held('agent', false, 'search')).toBe(true);
+  });
+
+  it('says of a stored question asked again with none of its picks left that the chat was limited', () => {
+    useChatStore.setState({ collectionMetaCache: { lost: closed } });
+    const named = { ...node('named'), mentioned: true };
+    const again = (turn: AppliedFilters, noSource = true) => openTurnScope(turn, noSource);
+    const reopened = (applied: AppliedFilters | null) => filtersToRestore([applied], false);
+
+    // One that looks in no source, and one that names another source with @.
+    for (const [apps, left, noSource] of [[[node('lost')], [], true], [[node('lost'), named], [named], false]] as const) {
+      const next = again({ apps: [...apps], kb: [] }, noSource);
+      expect(next).toEqual({ apps: [...left], kb: [], narrowed: true });
+      restoreAppliedFilters(reopened(next), false);
+      expect(picksAreClosed(useChatStore.getState())).toBe(true);
+      useChatStore.getState().setFilters({ apps: [], kb: [] });
+    }
+    // Nothing was picked, or one of the picks is still open.
+    expect(again({ apps: [], kb: [] })).toEqual({ apps: [], kb: [] });
+    expect(again({ apps: [named], kb: [] })).toEqual({ apps: [named], kb: [] });
+    expect(again({ apps: [node('lost'), node('open')], kb: [] })).toEqual({ apps: [node('open')], kb: [] });
   });
 
   it('asks a stored question again in what is left of it, else in what is picked now, never in everything', () => {

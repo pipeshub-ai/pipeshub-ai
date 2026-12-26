@@ -1771,6 +1771,36 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       expect(useChatStore.getState().slots[slotId].composerRestore).toBe('Edited question, again');
     });
 
+    it('keeps those words in the draft of their own chat, so a reload in the other one does not lose them', async () => {
+      const key = 'pipeshub-chat-draft:u1:-:conv-1';
+      window.localStorage.clear();
+      allowChatDraftWrites();
+      useAuthStore.setState({ user: { id: 'u1' } });
+      try {
+        const slotId = openActiveConversation();
+        saveDraft(key, 'Typed before the edit');
+        const check = deferred<unknown>();
+        loseSource(() => check.promise);
+        renderInput({ onUploadFile: vi.fn(), onDeleteFile: vi.fn(), persistDraft: true });
+        act(() => {
+          useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+        });
+        type('Edited question');
+        fireEvent.keyDown(composer(), { key: 'Enter' });
+        act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+        await act(async () => check.resolve({ breadcrumbs: [] }));
+
+        expect(loadDraft(key)).toBe('Edited question\nTyped before the edit');
+        expect(composer().value).toBe('');
+        // Back in it, the box has them once.
+        act(() => useChatStore.setState({ activeSlotId: slotId }));
+        expect(composer().value).toBe('Edited question\nTyped before the edit');
+      } finally {
+        useAuthStore.setState({ user: null });
+        window.localStorage.clear();
+      }
+    });
+
     it('a question asked while no pick could be opened is not regenerated in everything', async () => {
       openActiveConversation();
       loseSource(refusedStill);
