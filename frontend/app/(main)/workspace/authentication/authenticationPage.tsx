@@ -12,10 +12,13 @@ import {
   Heading,
   Button,
   IconButton,
+  Link as RadixLink,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { EnterpriseFeatureNotice } from '@/config';
 import { planOf } from '@/app/(main)/workspace/enterprise/enterprise-overview';
+import { useLicenseNotice } from '@/app/components/license-notices/use-license-notice';
+import { Link } from '@/lib/navigation';
 import { SettingsSaveBar } from '../components/settings-save-bar';
 import { ConfirmationDialog } from '../components/confirmation-dialog';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
@@ -55,6 +58,8 @@ export default function AuthenticationPage() {
       router.replace('/workspace/general');
     }
   }, [isProfileInitialized, isAdmin, router]);
+
+  const overSeats = useLicenseNotice(isAdmin === true)?.seatLimit?.refusing === true;
 
   // ── State ─────────────────────────────────────────────────
   const [methods, setMethods] = useState<AuthMethodState[]>(
@@ -408,7 +413,15 @@ export default function AuthenticationPage() {
                 <EnterpriseFeatureNotice
                   availableIn={planOf('samlSso')}
                   title={t('workspace.authentication.lockedSaml.title')}
-                  description={t('workspace.authentication.lockedSaml.description')}
+                  // Over their seats, they have the plan already: say what turned it off, not which plan to buy.
+                  description={t(overSeats ? 'licenseNotices.seatsRefusing' : 'workspace.authentication.lockedSaml.description')}
+                  action={
+                    overSeats ? (
+                      <RadixLink asChild size="1" weight="medium" style={{ alignSelf: 'flex-start' }}>
+                        <Link href="/workspace/license/">{t('licenseNotices.openLicensePage')}</Link>
+                      </RadixLink>
+                    ) : undefined
+                  }
                 />
               )}
               <EnterpriseFeatureNotice

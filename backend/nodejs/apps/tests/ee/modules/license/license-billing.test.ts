@@ -431,6 +431,28 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(await installId(store)).to.equal(kept.installId);
     });
 
+    it("gives an install refused another install's key the ID support asks for, and still refuses when it can't", async () => {
+      const post = (license: SignedLicense) =>
+        serve((url) => send('POST', url, { license }));
+      const status = () => serve((url) => send('GET', url));
+      const refusal = 'HTTP_LICENSE_WRONG_INSTALL';
+      // The billing service can't be reached (it answers 500 here): the refusal is the same, with no ID to show yet.
+      expect((await post(signed())).json.code).to.equal(refusal);
+      expect((await status()).json.installId).to.equal(null);
+
+      replies['POST /v1/installs/register'] = registration(OTHER_INSTALL);
+      expect((await post(signed())).json.code).to.equal(refusal);
+      expect((await status()).json.installId).to.equal(OTHER_INSTALL);
+      // Any other refusal registers nothing.
+      const seen = calls.length;
+      await post(signed({ installId: OTHER_INSTALL, licensee: '' }));
+      expect(calls).to.have.length(seen);
+      // Support moved it: the key naming this install is accepted.
+      const moved = await post(signed({ installId: OTHER_INSTALL }));
+      expect(moved.status).to.equal(200);
+      expect(moved.json.status.installId).to.equal(OTHER_INSTALL);
+    });
+
     it('answers 502 unreachable when the billing service is down or fails, and keeps nothing', async () => {
       process.env[BILLING_URL_ENV] = 'http://127.0.0.1:9/';
       const down = await route('trial/start', { email: 'li@globex.com' });

@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { SWRConfig } from 'swr';
 import { AxiosError, AxiosHeaders } from 'axios';
@@ -75,6 +75,7 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   hadPurchasedKey: false,
   upgradeGrace: null,
   seatLimit: null,
+  installId: null,
   ...over,
 });
 
@@ -651,8 +652,17 @@ describe('License page: the subscription', () => {
     await screen.findByText(/Renews on/);
     expect((screen.getByRole('button', { name: 'Change seats' }) as HTMLButtonElement).disabled).toBe(true);
     type('Number of users', '30');
+    // More seats are charged at once: nothing happens until that is confirmed.
     click('Change seats');
+    const dialog = await screen.findByRole('alertdialog', { name: 'Change to 30 users?' });
+    expect(dialog.textContent).toMatch(/You pay for 25 users today\..*charged to your saved payment method now/);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(api.changeSeats).not.toHaveBeenCalled();
+    click('Change seats');
+    click('Change and pay');
     await waitFor(() => expect(api.changeSeats).toHaveBeenCalledWith(30));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Seats changed.' }));
   });
 

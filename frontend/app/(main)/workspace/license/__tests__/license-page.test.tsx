@@ -52,6 +52,7 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   hadPurchasedKey: false,
   upgradeGrace: null,
   seatLimit: null,
+  installId: null,
   ...over,
 });
 
@@ -338,6 +339,21 @@ describe('License page: installing a key', () => {
     paste('{"license":{}}');
     fireEvent.click(screen.getByRole('button', { name: 'Install key' }));
     expect((await screen.findByRole('alert')).textContent).toMatch(words);
+  });
+
+  it("another installation's key: says whom to ask, and shows the installation ID they need", async () => {
+    const installId = 'acac0002-0000-4000-8000-000000000002';
+    api.install.mockRejectedValue(refusal('HTTP_LICENSE_WRONG_INSTALL'));
+    renderPage();
+    await screen.findByText('No license key');
+    expect(screen.queryByText('Installation ID')).toBeNull();
+    // The refusal gave this installation its ID.
+    api.getStatus.mockResolvedValue(view({ installId }));
+    paste('{"license":{}}');
+    fireEvent.click(screen.getByRole('button', { name: 'Install key' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('sales@pipeshub.com');
+    expect(await screen.findByText(installId)).toBeTruthy();
+    expect(screen.getByText('Installation ID')).toBeTruthy();
   });
 
   it("keeps the server's sentence for a rarer refusal", async () => {

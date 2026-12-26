@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
 import { Button, Callout, Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
+import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { SWR_NS } from '@/lib/api/swr-cache';
 import { LicenseApi, licenseErrorReason, procurementReason } from './api';
@@ -528,6 +529,7 @@ export function SubscriptionPanel({
   const [seats, setSeats] = useState('');
   const [busy, setBusy] = useState<'seats' | 'portal' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -574,6 +576,7 @@ export function SubscriptionPanel({
       setError(errorText(failure));
     }
     setBusy(null);
+    setConfirming(false);
   };
 
   // Back from Stripe's portal: the page returns with the button still busy.
@@ -667,10 +670,27 @@ export function SubscriptionPanel({
                   setError(null);
                 }}
               />
-              <Button onClick={() => void changeSeats()} disabled={!seatsChanged || busy !== null} loading={busy === 'seats'}>
+              {/* More seats are charged at once, so they are confirmed; fewer cost nothing and can be set back. */}
+              <Button
+                onClick={() => (count > subscription.seats ? setConfirming(true) : void changeSeats())}
+                disabled={!seatsChanged || busy !== null}
+                loading={busy === 'seats'}
+              >
                 {t('workspace.license.procurement.changeSeats')}
               </Button>
             </Flex>
+            <ConfirmationDialog
+              open={confirming}
+              onOpenChange={setConfirming}
+              title={t('workspace.license.procurement.confirmSeatsTitle', { seats: count })}
+              message={t('workspace.license.procurement.confirmSeatsMessage', { paid: subscription.seats })}
+              confirmLabel={t('workspace.license.procurement.confirmSeats')}
+              confirmLoadingLabel={t('workspace.license.procurement.confirmSeatsBusy')}
+              confirmVariant="primary"
+              isLoading={busy === 'seats'}
+              onConfirm={() => void changeSeats()}
+              returnFocus
+            />
             <Text id="license-seats-hint" size="1" style={{ color: 'var(--slate-11)' }}>
               {subscription.cancelAtPeriodEnd && subscription.currentPeriodEnd
                 ? t('workspace.license.procurement.seatsHintCancelled', {
