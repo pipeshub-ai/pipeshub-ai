@@ -890,6 +890,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         encoded_uuid: str,
         raise_on_error: bool = False,
         read_so_far: Optional[list[ZoomParticipant]] = None,
+        *,
         may_be_gone: bool = False,
     ) -> list[ZoomParticipant]:
         """GET /v2/report/meetings/{uuid}/participants — paginated.

@@ -3261,8 +3261,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         same files would be asked each run and the rest never."""
         page_size = drive_full_sync_reconciler.RECONCILE_PAGE_SIZE
         first: str | None = None
-        for after_key in (_random_record_id(), None):
-            rounding = after_key is None
+        for start in (_random_record_id(), None):
+            after_key, rounding = start, start is None
             while True:
                 page = await self.data_entities_processor.get_records_by_status(
                     self.connector_id, None, limit=page_size, is_placeholder=False, after_key=after_key

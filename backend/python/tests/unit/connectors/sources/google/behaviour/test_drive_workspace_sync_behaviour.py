@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 import pytest
 from drive_world import FOLDER, DriveWorld, FileState
 from fastapi.responses import StreamingResponse
+from google.auth.exceptions import RefreshError
 from google_behaviour_fakes import (
     ApiRequest,
     FakeConfigService,
@@ -28,7 +29,6 @@ from google_behaviour_fakes import (
     FakeSyncPointStore,
     google_error,
 )
-from google.auth.exceptions import RefreshError
 from googleapiclient.errors import HttpError
 
 from app.connectors.core.base.connector.connector_service import IncompleteSyncError
