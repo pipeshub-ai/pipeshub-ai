@@ -249,6 +249,30 @@ class TestSearchToolsGrantCeiling:
         assert agent.visible_tools is None
         assert "how_to_call" not in result.content, "no call_tool registered: nothing to call through"
 
+    async def test_a_match_says_all_that_fetch_tools_says_about_the_tool(self) -> None:
+        """A found tool is called without another look, so a limit stated after its first line has to be there."""
+        class _LimitedTool(_SimpleTool):
+            @property
+            def description(self) -> str:
+                return f"{self.short_description}. It can't open somebody else's mailbox."
+
+        registry = ToolRegistry()
+        registry.register_tool(_LimitedTool("mail_search"))
+        registry.register_toolset("mail", "Mail.", ["mail_search"])
+        agent = _FakeAgent(_spec(tool_names=[]))
+        ctx = _FakeRouteContext(agent=agent, spec=agent.spec)
+
+        found = await SearchToolsTool(registry).handle(
+            ToolCall(id="c1", name="search_tools", arguments={"query": "mail search"}), ctx,
+        )
+        fetched = await FetchToolsTool(registry).handle(
+            ToolCall(id="c2", name="fetch_tools", arguments={"toolset": "mail"}), ctx,
+        )
+
+        [match], [tool] = found.content["matches"], fetched.content["tools"]
+        assert match["description"] == tool["description"]
+        assert match["description"].endswith("It can't open somebody else's mailbox.")
+
     async def test_with_call_tool_registered_a_match_says_how_to_call_it(self) -> None:
         from app.agent_loop_lib.tools.builtin.lazy_toolsets import CallToolTool
 
