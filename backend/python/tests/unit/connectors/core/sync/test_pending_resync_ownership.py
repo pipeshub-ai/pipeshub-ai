@@ -168,6 +168,28 @@ async def test_a_request_made_after_the_stop_of_a_starting_run_is_kept() -> None
 
 
 # --- a start nobody answered -----------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("asked_again", [False, True])
+@pytest.mark.asyncio
+async def test_a_stop_answered_while_the_start_is_being_written_marks_that_start(asked_again) -> None:
+    """The stop looked at the row before the start was on it, so the run marks itself; a request made after the stop is kept."""
+    g = Row(pendingResync=False)
+    lease = SyncLease(CID, "t", 1)
+    settled = []
+
+    async def stopped_meanwhile():
+        lease.stop_requested.set()
+        g.row["pendingResync"] = asked_again
+
+    async def boot_of_a_peer(*_a, **_k):
+        settled.append(await g.peer_owes())
+
+    g.after_start[1] = stopped_meanwhile
+    with patch.object(sr, "publish_connector_declaration", boot_of_a_peer):
+        submitted, _ran = await _run(g, lease=lease)
+    assert settled == [True] and sr.stop_was_requested(g.row)
+    assert len(submitted) == int(asked_again)
+
+
 def _unanswered_start(**kw):
     """The start landed, its reply was lost, and neither the row nor a further write answers until the retries are over."""
     g = Row(lose_reply=[1], refuse=[2, 3], **kw)

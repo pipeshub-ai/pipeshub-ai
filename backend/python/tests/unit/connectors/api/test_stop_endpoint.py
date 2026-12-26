@@ -94,7 +94,13 @@ class TestTheQueuedRequestIsAlwaysCleared:
         gp = _graph({"id": "c1", "status": AppStatus.SYNCING.value, ConnectorStateKeys.LAST_SYNC_STARTED_AT: 1000,
                      ConnectorStateKeys.PENDING_RESYNC: True})
         order: list[str] = []
-        gp.update_node_fields_if_match = AsyncMock(side_effect=lambda *a, **k: order.append("row") or True)
+
+        async def write(_id, _collection, updates, _expected) -> bool:
+            order.append("row")
+            gp.get_document.return_value = {**gp.get_document.return_value, **updates}
+            return True
+
+        gp.update_node_fields_if_match = AsyncMock(side_effect=write)
         signal = AsyncMock(side_effect=lambda *a: order.append("signal") or True)
         await _call(gp, running=not remote, remote_stop=remote, signal=signal)
         assert order == ["row", "signal"]
@@ -102,6 +108,28 @@ class TestTheQueuedRequestIsAlwaysCleared:
         assert write.args[2] == {ConnectorStateKeys.PENDING_RESYNC: False, SYNC_STOP_REQUESTED_FOR: 1000}
         assert write.args[3] == {"status": AppStatus.SYNCING.value, ConnectorStateKeys.LAST_SYNC_STARTED_AT: 1000,
                                  ConnectorStateKeys.PENDING_RESYNC: True}
+
+    @pytest.mark.parametrize("remote", [False, True])
+    @pytest.mark.asyncio
+    async def test_a_start_written_before_the_run_is_told_is_marked_too(self, remote: bool) -> None:
+        """The stop marked the fence's start; the run's own start then replaced it before the signal."""
+        from app.connectors.core.sync.sync_runner import (
+            SYNC_STOP_REQUESTED_FOR,
+            stop_was_requested,
+        )
+
+        row = {"id": "c1", "status": AppStatus.SYNCING.value, ConnectorStateKeys.LAST_SYNC_STARTED_AT: 1000}
+        gp = _graph()
+        gp.get_document = AsyncMock(side_effect=lambda *_a, **_k: dict(row))
+        gp.update_node_fields_if_match = AsyncMock(side_effect=lambda _i, _c, updates, _e: row.update(updates) or True)
+
+        def starts_then_told(*_a) -> bool:
+            assert row[SYNC_STOP_REQUESTED_FOR] == 1000
+            row[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = 2000
+            return True
+
+        await _call(gp, running=not remote, remote_stop=remote, signal=AsyncMock(side_effect=starts_then_told))
+        assert stop_was_requested(row)
 
     @pytest.mark.asyncio
     async def test_nothing_is_written_when_nothing_was_flagged(self) -> None:

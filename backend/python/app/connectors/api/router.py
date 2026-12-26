@@ -6782,17 +6782,23 @@ async def stop_connector_sync(
     # pendingFullSync is deliberately kept: a filter change sets it, and the
     # sync that applies a connector's new scope is owed until one runs. The cost
     # is that a stopped full-sync request runs as a full sync next time.
-    try:
-        await record_stop(graph_provider, connector_id)
-    except Exception as e:
-        logger.warning(
-            f"Could not clear pending resync flags for {connector_id} "
-            f"while stopping: {e}"
-        )
+    async def record() -> None:
+        try:
+            await record_stop(graph_provider, connector_id)
+        except Exception as e:
+            logger.warning(
+                f"Could not clear pending resync flags for {connector_id} "
+                f"while stopping: {e}"
+            )
 
+    await record()
+
+    # Recorded again after every signal: the run may have written its start since the
+    # first time, and a start on the row before the signal carries no mark of the stop.
     coordinator = get_coordinator()
     if coordinator is not None and coordinator.is_running_here(connector_id):
         await coordinator.request_stop(connector_id)
+        await record()
         return {
             "success": True,
             "stopped": True,
@@ -6806,6 +6812,7 @@ async def stop_connector_sync(
     # second, independent route to duplicate records.
     dispatcher = get_dispatcher()
     if dispatcher is not None and await dispatcher.request_stop(connector_id):
+        await record()
         return {
             "success": True,
             "stopped": True,
@@ -6836,6 +6843,7 @@ async def stop_connector_sync(
         # sync IDLE. Cancel it instead, as if it had been running all along.
         if coordinator is not None and coordinator.is_running_here(connector_id):
             await coordinator.request_stop(connector_id)
+            await record()
             return {
                 "success": True,
                 "stopped": True,
@@ -6916,6 +6924,7 @@ async def stop_connector_sync(
                     # The stop above was not recorded, so nothing will halt this
                     # sync unless a retry records it.
                     if dispatcher is not None and await dispatcher.request_stop(connector_id):
+                        await record()
                         return {
                             "success": True,
                             "stopped": True,

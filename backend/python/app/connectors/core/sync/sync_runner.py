@@ -205,14 +205,15 @@ def stop_was_requested(doc: dict[str, Any]) -> bool:
 _ROW_CAS_TRIES = 4
 
 
-async def record_stop(graph_provider: IGraphDBProvider, connector_id: str) -> None:
+async def record_stop(graph_provider: IGraphDBProvider, connector_id: str, *, keep_request: bool = False) -> None:
     """Cancel, on the row, what was asked for before a stop: clear pendingResync and, in the same write, mark the run the row
     shows as stopped (``SYNC_STOP_REQUESTED_FOR``).
 
     The mark orders the stop against the writers that set the flag for a debt nobody asked for after it (a peer's boot
     catch-up, a run giving back the request of a start it could not record): each of them writes only while the row shows
     no stop of that run, so whichever comes second sees the other. A request made after the stop sets the flag as before
-    and is kept. Raises when the row cannot be read or written."""
+    and is kept. ``keep_request`` only marks: for the run itself, which writes after the stop was answered.
+    Raises when the row cannot be read or written."""
     for _ in range(_ROW_CAS_TRIES):
         doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
         if not isinstance(doc, dict):
@@ -220,7 +221,7 @@ async def record_stop(graph_provider: IGraphDBProvider, connector_id: str) -> No
         started = doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT)
         updates: dict[str, Any] = {}
         # Only when set: a stop with nothing to cancel writes nothing.
-        if doc.get(ConnectorStateKeys.PENDING_RESYNC):
+        if doc.get(ConnectorStateKeys.PENDING_RESYNC) and not keep_request:
             updates[ConnectorStateKeys.PENDING_RESYNC] = False
         if doc.get("status") in _RUNNING_STATUSES and started is not None and not stop_was_requested(doc):
             updates[SYNC_STOP_REQUESTED_FOR] = started
@@ -1742,7 +1743,7 @@ async def run_sync_task(
         # the row as read here, so it never clears a request that is not the one read (a full sync asked for since, a peer's
         # catch-up on this very run). A full sync owed to an incremental run keeps its flag: the finalizer re-issues it, and the
         # re-issue merges pendingFullSync and runs full.
-        sent = False
+        sent = stopping = False
         for attempt in range(_START_STATUS_TRIES):
             try:
                 row = await _row_before_start(graph_provider, logger, connector_id)
@@ -1785,6 +1786,12 @@ async def run_sync_task(
             connector.last_sync_summary = {"stopReason": "start_not_recorded"}
             start_failed = True
             raise not_recorded
+        if not stopping and lease is not None and lease.stop_requested.is_set():
+            # Asked while the start was being written: the stop may have looked at the row before the start was on it.
+            try:
+                await record_stop(graph_provider, connector_id, keep_request=True)
+            except Exception as e:
+                error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="record_stop")
         if link_start.owes:
             await link_catchup.flag_org_after_start(graph_provider, run_org_id, logger)
         heartbeat = spawn_in_request(
