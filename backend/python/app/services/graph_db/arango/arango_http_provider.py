@@ -283,6 +283,7 @@ from app.services.graph_db.common.record_query_rows import (
     LINKED_PER_ROW,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
+    WALK_EDGES_PER_NODE,
     WALK_PARENTS_PER_RECORD,
     CandidateKey,
     RecordCandidates,
@@ -22746,6 +22747,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         sort_by: str,
         sort_order: str,
         ownership: str = "all",
+        *,
+        with_counts: bool = True,
     ) -> tuple[list[dict], dict[str, int]]:
         """Permission-first gallery listing. ``user_id`` is the graph user key."""
         try:
@@ -22786,6 +22789,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             records = await self.execute_query(
                 main_query, bind_vars={**bind, "skip": skip, "limit": limit}
             )
+            if not with_counts:
+                return records or [], {}
             count_results = await self.execute_query(count_query, bind_vars=bind)
             counts = {"mine": 0, "shared": 0}
             for row in count_results or []:
@@ -27992,9 +27997,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
     # attachments) from the roots and those, each record visited once a start,
     # never entering a record of a type outside @record_types; then every record
     # that contains each walked record, so a record reached from several parents
-    # keeps each edge, and a parent over both relations is one edge. Shallowest first, so a
-    # walk cut at its cap keeps the records nearest the roots. Bounded by @limit records
-    # and @parents_per_node parents a record.
+    # keeps each edge, and a parent over both relations is one edge. Bounded by @limit records,
+    # the shallowest, @parents_read parents a record, and @visits visits: two starts may reach one
+    # record, and each reach is a visit. @visits cuts start by start, not by level, so ``cut`` says it
+    # was met: records near the last starts may be missing though fewer than @limit came back.
     @classmethod
     def _walk_query(cls, direction: str) -> str:
         """The walk, its link hop in ``direction`` (checked against a closed set by the fragment)."""
@@ -28007,7 +28013,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 {hop}
                     FILTER e.relationshipType IN @links AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", v)
                         AND {cls._WALK_OK}
-                    LIMIT @limit
+                    LIMIT @visits
                     RETURN {{id: v._id, key: v._key, parent: s._key, connectorId: v.connectorId, depth: 1}})
         LET walked = (
             FOR s IN APPEND((FOR r IN starts FILTER @root_children RETURN {{id: r._id, base: 0}}),
@@ -28019,18 +28025,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                               vertexCollections: ["{CollectionNames.RECORDS.value}"]}}
                     FILTER e.relationshipType IN @containment AND {cls._WALK_OK}
                         AND s.base + LENGTH(p.edges) <= @levels
-                    LIMIT @limit
+                    LIMIT @visits
                     RETURN {{id: v._id, key: v._key, connectorId: v.connectorId,
                              depth: s.base + LENGTH(p.edges)}})
+        LET cut = LENGTH(walked) >= @visits OR LENGTH(linked) >= @visits
         FOR n IN APPEND(walked, linked[* RETURN UNSET(CURRENT, "parent")])
             COLLECT id = n.id, key = n.key, connectorId = n.connectorId AGGREGATE depth = MIN(n.depth)
             SORT depth, key
+            LIMIT @limit
             LET parents = (FOR pv, pe IN 1..1 INBOUND id {CollectionNames.NODE_RELATIONS.value}
                 FILTER pe.relationshipType IN @containment
                     AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", pv)
                 COLLECT parent = pv._key
-                LIMIT @parents_per_node RETURN parent)
-            RETURN {{id: key, connectorId, parents,
+                LIMIT @parents_read RETURN parent)
+            RETURN {{id: key, connectorId, parents, cut,
                      linkedFrom: linked[* FILTER CURRENT.key == key RETURN CURRENT.parent]}}"""
 
 
@@ -28041,13 +28049,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         spec = pushed["walk"]
         roots = list(spec["ids"])
         cap = min(cap, int(spec.get("max_nodes") or cap))
+        # One start visits a record once. Several may meet the same ones: a walk of one level in a tree, read one past
+        # it, meets each from two roots at most, so within this bound it is whole and says so. Roots are not in the cap.
+        limit = visits = cap + 1
+        if len(roots) > 1 or spec["link_relations"]:
+            limit = cap + len(roots) + 1
+            visits = WALK_EDGES_PER_NODE * (cap + len(roots)) + 1
         rows = await self.execute_query(
             self._walk_query(str(spec.get("link_direction") or "any")),
             bind_vars={"roots": roots, "org_id": org_id, "record_types": list(spec["record_types"]),
                        "containment": containment_param(),
                        "links": list(spec["link_relations"]), "levels": walk_levels(pushed),
                        "root_children": bool(spec.get("root_children", True)),
-                       "limit": cap + 1, "parents_per_node": WALK_PARENTS_PER_RECORD},
+                       "limit": limit, "visits": visits, "parents_read": WALK_PARENTS_PER_RECORD + 1},
             **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
         )
         rows = [r for r in rows or [] if r]
@@ -28058,11 +28072,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         edges = [
             WalkEdge(str(r["id"]), str(parent), str(r.get("connectorId") or ""))
             for r in rows for parent in [*(r.get("linkedFrom") or []),
-                                         *(p for p in r.get("parents") or [] if p not in set(roots) or p in under_root)]
+                                         *(p for p in (r.get("parents") or [])[:WALK_PARENTS_PER_RECORD]
+                                           if p not in set(roots) or p in under_root)]
             if parent in known
         ]
         walk, dropped = bounded_walk(roots, edges, cap)
-        capped = dropped or len(walked - set(roots)) > cap
+        # A parent past the bound may be the only one in the walk, and its record is then missing.
+        capped = dropped or len(walked - set(roots)) > cap or any(
+            r.get("cut") or len(r.get("parents") or []) > WALK_PARENTS_PER_RECORD for r in rows)
         self.logger.debug("record query walk: roots=%d levels<=%d edges=%d records=%d capped=%s", len(roots),
                           walk_levels(pushed), len(walk), len({e.id for e in walk}), capped)
         return walk, capped

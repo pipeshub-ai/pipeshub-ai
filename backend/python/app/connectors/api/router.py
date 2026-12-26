@@ -301,11 +301,6 @@ from app.modules.ocr import viewing as ocr_viewing
 from app.modules.pipeline.models import RETRYABLE_STAGES
 from app.modules.pipeline.parse_now import ParseNow, optional_redis
 from app.modules.pipeline.state import stage_summaries
-from app.services.artifact_registry.models import Actor
-from app.services.artifact_registry.viewer_access import (
-    artifact_viewer_access,
-    is_artifact_record,
-)
 from app.services.cache.invalidation_hooks import (
     notify_connector_permissions_changed,
     notify_kb_records_changed,
@@ -347,7 +342,12 @@ from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
     check_url_allowed,
 )
-from app.utils.api_call import ResponseTooLargeError, make_api_call, relay_stored_file
+from app.utils.api_call import (
+    ResponseTooLargeError,
+    make_api_call,
+    relay_stored_file,
+    spooled_response,
+)
 from app.utils.byte_range import ByteRange, resolve_range
 from app.utils.chat_helpers import (
     accessible_node_ids,
@@ -398,6 +398,7 @@ from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_
 from app.utils.render_budget import FETCH_MAX_CHARS
 from app.utils.request_context import current_request_id
 from app.utils.retry import retry_async
+from app.utils.spool import SpoolFull, SpoolHandle
 from app.utils.streaming import create_stream_record_response, start_streaming_response
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -586,10 +587,19 @@ def _refuse_epub_pdf_preview(file_extension: str | None) -> None:
         )
 
 
+# What a record says of the artifact itself, whichever version is read. Any other field describes the newest version, a
+# field added later included, so an older version is answered without it.
+_SAME_FOR_EVERY_VERSION = (
+    "id", "_key", "orgId", "recordName", "recordType", "externalRecordId", "connectorId", "connectorName", "origin",
+    "createdAtTimestamp", "sourceCreatedAtTimestamp", "isDeleted", "isArchived", "webUrl", "hideWeburl",
+    "previewRenderable", "accessRule", "externalGroupId", "externalParentId", "recordGroupId", "rootRecordGroupId",
+    "parentNodeId",
+)
+
+
 async def _record_as_of(graph_provider: IGraphDBProvider, record: dict, version: int) -> dict:
     """An artifact's record as of `version`: what a reader who may open no later version is told of it."""
-    current = record.get("version")
-    if not isinstance(current, int) or version == current:
+    if version == (record.get("version") or 1):
         return record
     record_id = record.get("id") or record.get("_key")
     artifact = await graph_provider.get_document(record_id, CollectionNames.ARTIFACTS.value) if record_id else None
@@ -597,12 +607,17 @@ async def _record_as_of(graph_provider: IGraphDBProvider, record: dict, version:
         (e for e in deserialize_artifact_versions((artifact or {}).get("versions")) if e.get("registryVersion") == version),
         {},
     )
+    changed = entry.get("createdAt") or record.get("createdAtTimestamp")
     return {
-        **record,
+        **{key: record[key] for key in _SAME_FOR_EVERY_VERSION if key in record},
         "version": version,
         "sizeInBytes": entry.get("sizeBytes"),
-        "updatedAtTimestamp": entry.get("createdAt") or record.get("createdAtTimestamp"),
-        **({"mimeType": entry["mimeType"]} if entry.get("mimeType") else {}),
+        "mimeType": entry.get("mimeType"),
+        "updatedAtTimestamp": changed,
+        "sourceLastModifiedTimestamp": changed,
+        # Artifacts are not indexed.
+        "indexingStatus": ProgressStatus.NOT_STARTED.value,
+        "extractionStatus": ProgressStatus.NOT_STARTED.value,
     }
 
 
@@ -704,6 +719,7 @@ async def _stream_artifact_from_storage(
             "Version-pinned stream: resolved storage_version=%s for registry version=%s",
             storage_version, version,
         )
+    of_version = version is not None and record.record_type == RecordType.ARTIFACT
 
     endpoints = await config_service.get_config(
         config_node_constants.ENDPOINTS.value
@@ -713,9 +729,26 @@ async def _stream_artifact_from_storage(
     )
 
     buffer_url = f"{storage_url}/api/v1/document/internal/{external_id}/buffer"
-    if storage_version is not None:
-        buffer_url = f"{buffer_url}?version={storage_version}"
-    logger.debug("Version-pinned stream: final buffer_url=%s", buffer_url)
+
+    held: list[SpoolHandle] = []
+
+    async def read(index: int | None) -> bytes | SpoolHandle:
+        response = await make_api_call(
+            route=buffer_url if index is None else f"{buffer_url}?version={index}", token=storage_token,
+            max_bytes=_relay_cap(record), spool_body=not needs_conversion,
+        )
+        data = response["data"]
+        if isinstance(data, SpoolHandle):
+            held.append(data)
+            return data
+        if isinstance(data, dict):
+            data = data.get("data")
+        return (bytes(data) if isinstance(data, list) else data) or b""
+
+    async def history() -> list[dict]:
+        from app.modules.transformers.blob_storage import BlobStorage
+
+        return await BlobStorage(logger, config_service).get_document_version_history(org_id, external_id)
 
     jwt_payload = {
         "orgId": org_id,
@@ -731,11 +764,14 @@ async def _stream_artifact_from_storage(
             record, mime_type=mime
         )
 
-    if not needs_conversion:
+    # A version of a chat file is known only from its bytes: all are read, a large file's to disk, and compared before
+    # any is given.
+    if not needs_conversion and not of_version:
         # The file goes through in chunks: this process never holds it whole.
         try:
             return await relay_stored_file(
-                buffer_url, storage_token, media_type=mime,
+                buffer_url if storage_version is None else f"{buffer_url}?version={storage_version}", storage_token,
+                media_type=mime,
                 headers=untrusted_content_headers(mime), max_bytes=_relay_cap(record),
             )
         except Exception as e:
@@ -743,24 +779,41 @@ async def _stream_artifact_from_storage(
             _log_by_answer(err, "Failed to fetch artifact buffer for record %s: %s", record.id, str(e))
             raise err from e
 
+    from app.services.artifact_registry.versioning import (
+        VersionNotStoredError,
+        read_version,
+    )
+
     try:
-        response = await make_api_call(route=buffer_url, token=storage_token)
+        buffer = await read(storage_version) if not of_version else await read_version(
+            version=version, current_version=getattr(record, "version", None) or 1, index=storage_version,
+            versions=getattr(record, "versions", None),
+            content_hash=getattr(record, "content_hash", None), read=read, history=history,
+        )
+        if isinstance(buffer, SpoolHandle):
+            answer = spooled_response(buffer, media_type=mime, headers=untrusted_content_headers(mime))
+            held.remove(buffer)
+            return answer
+    except VersionNotStoredError as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This version of the file"),
+        ) from e
     except Exception as e:
         # make_api_call raises ApiCallError carrying the storage service's own
         # status; without this it falls through to a blanket 500.
-        err = to_internal_service_error(e)
+        err = _relay_failure(e)
         _log_by_answer(err, "Failed to fetch artifact buffer for record %s: %s", record.id, str(e))
         raise err from e
+    finally:
+        for handle in held:
+            handle.release()
 
-    if isinstance(response["data"], dict):
-        data = response["data"].get("data")
-        buffer = bytes(data) if isinstance(data, list) else data
-    else:
-        buffer = response["data"]
+    if not needs_conversion:
+        return Response(content=buffer, media_type=mime, headers=untrusted_content_headers(mime))
 
     try:
         return await convert_buffer_to_pdf_stream(
-            buffer or b"", record_name, file_extension
+            buffer, record_name, file_extension
         )
     except HTTPException:
         raise
@@ -789,6 +842,10 @@ def _relay_failure(exc: BaseException) -> HTTPException:
         return HTTPException(
             status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
             detail="This file is larger than the size limit for its type.",
+        )
+    if isinstance(exc, SpoolFull):
+        return HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("open this file"), headers={"Retry-After": "30"},
         )
     return to_internal_service_error(exc)
 
@@ -883,6 +940,14 @@ def refuse_connector_state(connector_instance: dict[str, Any] | None, *, loaded:
             status_code=HttpStatusCode.NOT_FOUND.value,
             detail="The connector for this record no longer exists or was deleted. The record cannot be streamed.",
         )
+
+
+def _version_to_serve(record: Record, asked: int | None) -> int | None:
+    """The version of an artifact the check is made for and the content is read by: the current one of `record` when none
+    was asked."""
+    if asked is None and record.record_type == RecordType.ARTIFACT:
+        return getattr(record, "version", None) or 1
+    return asked
 
 
 async def _resolve_record_content_response(
@@ -1353,6 +1418,7 @@ async def get_record_content_internal(
         # Independent ACL check — never trust the caller. Denied reads look
         # exactly like a missing record so the route is no existence oracle.
         # The check is of the version served.
+        version = _version_to_serve(record, version)
         if not await read_or_503(can_read_record(
             graph_provider, user_id=user_id, org_id=org_id, record=record, version=version,
         )):
@@ -1399,7 +1465,9 @@ async def _publication_raw_read(
     denied: HTTPException,
 ) -> None:
     """For a record the user cannot read themselves (P2.13, D21): returns when a live ``full`` publication discloses
-    it to them and ``allow_full``; an ``answer_only`` one is a typed 403; anything else raises ``denied`` (today's)."""
+    it to them and ``allow_full``; an ``answer_only`` one is a typed 403; anything else raises ``denied`` (today's).
+
+    Not for a chat's file (`is_chat_content`): it is in no collection, and its own check has refused it."""
     publications = KnowledgePublications(graph_provider, config_service)
     if not await publications.enabled():
         raise denied
@@ -1458,35 +1526,18 @@ def _refuse_artifact_not_served(record: Record) -> None:
             )
 
 
-async def _authorize_link_read(graph_provider: IGraphDBProvider, org_id: str, user_id: str, record: Record) -> None:
+async def _authorize_link_read(
+    graph_provider: IGraphDBProvider, org_id: str, user_id: str, record: Record, version: int | None,
+) -> None:
     """The reader's check behind a file link, minting it or following it: the same as before a stream, so a link opens
-    nothing the stream refuses. 404 for a record they may not read."""
+    nothing the stream refuses. `version` is the one the link serves (`_version_to_serve`). 404 for a record they may
+    not read, an artifact made from something they can't open included (`resolve_read_access`)."""
     granted = await read_or_503(resolve_read_access(
-        graph_provider, user_id=user_id, org_id=org_id, record=record,
+        graph_provider, user_id=user_id, org_id=org_id, record=record, version=version,
     ))
     if granted is None:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
     _refuse_artifact_not_served(record)
-    await _refuse_artifact_hidden_from_viewer(graph_provider, org_id, user_id, record)
-
-
-async def _refuse_artifact_hidden_from_viewer(
-    graph_provider: IGraphDBProvider, org_id: str, user_id: str, record: Record
-) -> None:
-    """A READER edge on an artifact comes from a conversation share, which is not
-    a check of what the artifact was derived from (SS0). Errors propagate: the
-    caller turns them into a failed stream, never into the bytes."""
-    if not is_artifact_record(record):
-        return
-    if await artifact_viewer_access(graph_provider).may_stream(
-        Actor(org_id=org_id, user_id=user_id), record.id
-    ):
-        return
-    logger.warning("artifacts.stream_refused recordId=%s reason=provenance_not_readable", record.id)
-    raise HTTPException(
-        status_code=HttpStatusCode.FORBIDDEN.value,
-        detail="You do not have permission to access this record",
-    )
 
 
 class ReindexFailedRequest(BaseModel):
@@ -2376,7 +2427,9 @@ async def get_signed_url(
 
         mint_user = caller_user or path_user
         if not is_scoped:
-            await _authorize_link_read(graph_provider, caller_org, mint_user, record)
+            await _authorize_link_read(
+                graph_provider, caller_org, mint_user, record, _version_to_serve(record, None),
+            )
             await refuse_outside_connection(request, graph_provider, caller_org, mint_user, record_id)
 
         additional_claims = {
@@ -2596,8 +2649,9 @@ async def download_file(
                 status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"
             )
 
+        version = _version_to_serve(record, None)
         if not is_scoped:
-            await _authorize_link_read(graph_provider, record_org, user_id, record)
+            await _authorize_link_read(graph_provider, record_org, user_id, record, version)
 
         connector_id = record.connector_id
         await refuse_hidden_demo_record(
@@ -2618,7 +2672,7 @@ async def download_file(
             user_id=user_id,
             is_admin=False,
             convert_to=None,
-            version=None,
+            version=version,
             request=request,
             config_service=request.app.container.config_service(),
             graph_provider=graph_provider,
@@ -2683,15 +2737,30 @@ async def _authorize_record_read(
     ))
     if granted is None:
         logger.warning(f"User {user_id} does not have access to record {record_id}")
+        denied = HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+        if is_chat_content(record):
+            raise denied
         await _publication_raw_read(
-            graph_provider, config_service, org_id, user_id, record_id, allow_full=True,
-            denied=HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"),
+            graph_provider, config_service, org_id, user_id, record_id, allow_full=True, denied=denied,
         )
     version = served_version(granted, version)
+    if record.record_type == RecordType.ARTIFACT and granted:
+        # A converted file is saved under the record's name: the one the reader is told.
+        stored_name = record.record_name
+        record.record_name = (granted.get("record") or {}).get("recordName") or stored_name
+        # And as the type of the version served: the record's own is the newest one's.
+        if version != (getattr(record, "version", None) or 1):
+            entry = next((
+                e for e in deserialize_artifact_versions(getattr(record, "versions", None))
+                if e.get("registryVersion") == version
+            ), {})
+            # An entry from before types were kept: by the stored name's ending, which no version changes.
+            record.mime_type = (
+                entry.get("mimeType") or mimetypes.guess_type(stored_name or "")[0] or "application/octet-stream"
+            )
     await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
     await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
     _refuse_artifact_not_served(record)
-    await _refuse_artifact_hidden_from_viewer(graph_provider, org_id, user_id, record)
     return record, version, org_id, user_id
 
 
@@ -3139,13 +3208,15 @@ async def get_record_by_id(
             graph_provider, user_id=user_id, org_id=org_id, record=record_id, newest_readable=True,
         ))
         logger.debug(f"🚀 has_access: {has_access}")
+        doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
         if not has_access:
+            denied = HTTPException(status_code=404, detail="You do not have access to this record")
+            if is_chat_content(doc):
+                raise denied
             await _publication_raw_read(
-                graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True,
-                denied=HTTPException(status_code=404, detail="You do not have access to this record"),
+                graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True, denied=denied,
             )
         served = has_access.pop(SERVED_VERSION, None) if has_access else None
-        doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
         await refuse_hidden_demo_record(
             graph_provider, container.config_service(), org_id, user_id, (doc or {}).get("connectorId")
         )
@@ -3214,10 +3285,12 @@ async def get_record_content(
             # its answer.
             accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id, opening=True)
         if record_id not in accessible:
+            denied = HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+            if is_chat_content(doc):
+                raise denied
             # Without own access, a live `full` publication may still disclose the record (P2.13).
             await _publication_raw_read(
-                graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True,
-                denied=HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"),
+                graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True, denied=denied,
             )
         await refuse_hidden_demo_record(
             graph_provider, container.config_service(), org_id, user_id, (doc or {}).get("connectorId")
