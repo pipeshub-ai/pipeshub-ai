@@ -27,7 +27,8 @@ services:
         memlock:
           soft: -1
           hard: -1
-    # Docker publishes past the host's firewall, and the logins below have default values or none: this computer only.
+    # Docker publishes past the host's firewall, and the logins below have default values or none: this computer only
+    # (with Docker Engine 28 or newer; older ones let machines on the same network segment in).
     # DEV_BIND_ADDRESS=0.0.0.0 in .env opens them to the network.
     ports:
       - "${DEV_BIND_ADDRESS:-127.0.0.1}:8091:8091"

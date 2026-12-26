@@ -32,10 +32,12 @@ def test_a_hot_reload_stack_is_published_to_this_computer(path: Path) -> None:
 
 def test_the_makefiles_containers_are_published_to_this_computer() -> None:
     assert re.search(r"^DEV_BIND_ADDRESS \?= 127\.0\.0\.1$", MAKEFILE, re.M)
+    # An empty address in the environment or on the command line is the default too.
+    assert re.search(r"^PUBLISH_ON := \$\(or \$\(strip \$\(DEV_BIND_ADDRESS\)\),127\.0\.0\.1\)$", MAKEFILE, re.M)
     runs = [line for line in MAKEFILE.splitlines() if "docker run" in line or re.search(r"-p \S*\d+:\d+", line)]
     ports = [port for line in runs for port in re.findall(r"-p (\S*\d+:\d+)", line)]
     assert len(ports) > 10
-    assert [port for port in ports if not port.startswith("$(DEV_BIND_ADDRESS):")] == []
+    assert [port for port in ports if not port.startswith("$(PUBLISH_ON):")] == []
 
 
 def test_the_documented_commands_publish_to_this_computer() -> None:

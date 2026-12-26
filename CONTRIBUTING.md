@@ -128,7 +128,7 @@ Passwords and the Qdrant API key in those files must match the containers in the
 
 ### Default stores
 
-Start Redis, Qdrant, Neo4j, and MongoDB. Passwords and keys must match the `.env` files above. `127.0.0.1:` keeps each one to this computer: Docker publishes past the host's firewall otherwise.
+Start Redis, Qdrant, Neo4j, and MongoDB. Passwords and keys must match the `.env` files above. `127.0.0.1:` keeps each one to this computer: Docker publishes past the host's firewall otherwise. Use Docker Engine 28 or newer: older ones let machines on the same network segment reach these ports too.
 
 **Redis** (config KV and Redis Streams as the event bus):
 
