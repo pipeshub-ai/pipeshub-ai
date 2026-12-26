@@ -47,7 +47,9 @@ _DEFAULT_WARN_AFTER_SECONDS = 1.0
 _DEFAULT_STACK_AFTER_SECONDS = 5.0
 _DEFAULT_WARN_EVERY_SECONDS = 10.0
 _RECENT_WINDOW_SECONDS = 60.0
-_STACK_FRAMES = 12
+# Innermost frames kept. A graph call held inside its driver has about 20 driver and client frames
+# below the code that made the call, and that code is what the line has to name.
+_STACK_FRAMES = 40
 # A tick this late or later is a hold; an earlier one is on time and ends a run of holds.
 _LATE_SECONDS = 0.05
 # Holds are kept this long for held_since. Ticks are at least an interval apart, so this bounds the deque too.

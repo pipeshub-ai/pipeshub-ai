@@ -147,14 +147,19 @@ def _preflight_command() -> int:
 VERSION_LABEL = "org.opencontainers.image.version"
 CAPABILITIES_LABEL = "ai.pipeshub.capabilities"
 _CHART_CAPABILITIES = re.compile(r'^image:\n(?:(?:[ #].*)?\n)*?  capabilities:[ \t]*"([^"]*)"', re.M)
+# What `auto` stands for in the chart (pipeshub-ai.imageCan in templates/_helpers.tpl). The chart adds secret-key-file
+# only for a release after 1.3; every image built from this tree reads the file, so it is always asked for here.
+AUTO_CAPABILITIES = frozenset({"sandbox-broker", "agent-harness", "secret-key-file"})
 
 
 def chart_capabilities(repo: Path = REPO) -> set[str]:
-    """What the chart's default `image.capabilities` says the image it runs can do."""
+    """What the chart's default `image.capabilities` says the image it runs can do, with `auto` spelled out."""
     found = _CHART_CAPABILITIES.search((repo / CHART / "values.yaml").read_text(encoding="utf-8"))
     names = {name.strip() for name in found[1].split(",") if name.strip()} if found else set()
     if not names:
         raise SystemExit("::error::the chart's values.yaml has no default image.capabilities to check the image against")
+    if "auto" in names:
+        names = (names - {"auto"}) | AUTO_CAPABILITIES
     return names
 
 

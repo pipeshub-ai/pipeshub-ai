@@ -117,6 +117,40 @@ def test_a_stalled_loop_logs_what_its_thread_is_executing_once(logger, caplog) -
     assert monitor.stats()["stalls_with_stack"] == 1
 
 
+def test_a_stall_deep_inside_a_library_still_names_the_code_that_called_it(logger, caplog) -> None:
+    clock = _Clock()
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, stack_after=2.0, clock=clock)
+    blocked = threading.Event()
+    release = threading.Event()
+
+    def library_frame(depth: int) -> None:
+        if depth:
+            library_frame(depth - 1)
+            return
+        blocked.set()
+        release.wait(5)
+
+    def product_code_that_made_the_call() -> None:
+        library_frame(20)  # as many frames as the graph client and its driver put below a provider method
+
+    thread = threading.Thread(target=product_code_that_made_the_call)
+    thread.start()
+    try:
+        assert blocked.wait(5)
+        monitor._loop_thread_id = thread.ident
+        monitor._last_tick = clock.now
+        clock.now += 3.0
+        with caplog.at_level(logging.WARNING, logger=logger.name):
+            assert monitor.check_stalled() is True
+    finally:
+        release.set()
+        thread.join()
+
+    (warning,) = _warnings(caplog)
+    assert "in product_code_that_made_the_call" in warning
+    assert "in library_frame" in warning
+
+
 @pytest.mark.asyncio
 async def test_monitor_measures_a_blocked_loop(logger, caplog) -> None:
     monitor = LoopLagMonitor(logger, "worker", interval=0.02, warn_after=0.1, stack_after=None)
