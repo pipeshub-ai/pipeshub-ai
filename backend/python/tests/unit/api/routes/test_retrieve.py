@@ -482,6 +482,31 @@ class TestHeadingOnlyPassages:
         assert [c["text"] for c in body["chunks"]] == ["Monitor allowance\n\nEngineers\n\nTwo monitors, 900 USD."]
 
     @pytest.mark.asyncio
+    async def test_a_docling_heading_reads_its_sub_heading_and_the_value_under_it(self) -> None:
+        """Headings known by their stored ``heading_level`` alone: no sub-type and no "#" in their text."""
+        heading = _hit("r1", 0, "Pump manual", 0.9)
+        heading["block_sub_type"] = "heading"
+        stored = {"block_containers": {"blocks": [
+            {"index": 0, "type": "text", "data": "Pump manual", "heading_level": 1},
+            {"index": 1, "type": "text", "data": "Key parameters", "heading_level": 2},
+            {"index": 2, "type": "text", "data": "Flow rate 40 l/min."},
+        ]}}
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(heading), stored=stored)
+        assert [c["text"] for c in body["chunks"]] == ["Pump manual\n\nKey parameters\n\nFlow rate 40 l/min."]
+
+    @pytest.mark.asyncio
+    async def test_a_docling_peer_heading_ends_the_section(self) -> None:
+        heading = _hit("r1", 0, "Contractors", 0.9)
+        heading["block_sub_type"] = "heading"
+        stored = {"block_containers": {"blocks": [
+            {"index": 0, "type": "text", "data": "Contractors", "heading_level": 1},
+            {"index": 1, "type": "text", "data": "Employees", "heading_level": 1},
+            {"index": 2, "type": "text", "data": "Employees get 24 days of holiday."},
+        ]}}
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(heading), stored=stored)
+        assert [c["text"] for c in body["chunks"]] == ["Contractors"]
+
+    @pytest.mark.asyncio
     async def test_the_stored_level_wins_over_a_contrary_heading_mark(self) -> None:
         heading = _hit("r1", 0, "Monitor allowance", 0.9)
         heading["block_sub_type"] = "heading"

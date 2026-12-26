@@ -8,6 +8,7 @@ from app.models.blocks import (
     BlockGroup,
     BlockGroupChildren,
     BlocksContainer,
+    BlockSubType,
     BlockType,
     CitationMetadata,
     DataFormat,
@@ -285,10 +286,13 @@ class DoclingDocToBlocksConverter():
             if text and _is_speaker_notes(item, doc_dict):
                 text = f"{SPEAKER_NOTES_PREFIX}{text}"
             if item.get("text") != "":
+                heading_level = heading_level_of(item)
                 block = Block(
                         id=str(uuid.uuid4()),
                         index=len(blocks),
                         type=BlockType.TEXT,
+                        # Marked as every other parser marks a heading, so readers need not know Docling's labels.
+                        sub_type=BlockSubType.HEADING if heading_level is not None else None,
                         format=DataFormat.TXT,
                         data=text,
                         comments=[],
@@ -298,7 +302,7 @@ class DoclingDocToBlocksConverter():
                         source_name=None,
                         source_type=None,
                         parent_index=parent_index,
-                        heading_level=heading_level_of(item),
+                        heading_level=heading_level,
                     )
                 _enrich_metadata(block, item, doc_dict, default_page_number=page_number)
                 blocks.append(block)

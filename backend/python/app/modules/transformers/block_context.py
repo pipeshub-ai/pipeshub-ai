@@ -14,7 +14,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from app.models.blocks import BlockSubType, BlockType, DataFormat, GroupType
+from app.models.blocks import BlockType, DataFormat, GroupType
+from app.utils.block_headings import is_heading_block, stored_heading_level
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -44,11 +45,11 @@ def _heading(block: Block) -> tuple[int | None, str] | None:
     if getattr(block, "type", None) != BlockType.TEXT or not isinstance(data, str):
         return None
     first = data[:512].strip().split("\n", 1)[0].strip()
-    level = getattr(block, "heading_level", None)
-    heading = getattr(block, "sub_type", None) == BlockSubType.HEADING
-    marked = _HEADING_MARK.match(first) if heading or isinstance(level, int) or getattr(block, "format", None) == DataFormat.MARKDOWN else None
+    level = stored_heading_level(block)
+    heading = is_heading_block(block)
+    marked = _HEADING_MARK.match(first) if heading or getattr(block, "format", None) == DataFormat.MARKDOWN else None
     text = marked.group(2).strip() if marked else first
-    if isinstance(level, int) and not isinstance(level, bool) and text:
+    if level is not None and text:
         return level, text
     if marked:
         return len(marked.group(1)), text
