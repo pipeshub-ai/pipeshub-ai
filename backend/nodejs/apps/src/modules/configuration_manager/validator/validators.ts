@@ -1119,6 +1119,7 @@ export const webSearchProviderType = z.enum([
   'firecrawl',
   'crawl4ai',
   'keenable',
+  'autom',
 ]);
 
 const notADefaultPageReader = (body: {

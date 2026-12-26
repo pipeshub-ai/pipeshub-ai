@@ -193,10 +193,11 @@ def load_canaries(run_dir: Path, stack: Any) -> dict[str, str]:
     """The planted canaries (made once per stack and kept, mode 600, so a rerun plants the same), the stack's own
     credentials and the platform's, from its environments and its config store."""
     kept = run_dir / "seckey-canaries.json"
-    if kept.exists():
-        planted = json.loads(kept.read_text())
-    else:
-        planted = {c.name: c.value for c in inv.plan()}
+    planted = json.loads(kept.read_text()) if kept.exists() else {}
+    # A file kept before a kind was added to the inventory gets a canary for it, so the seed finds every one.
+    missing = {c.name: c.value for c in inv.plan() if c.name not in planted}
+    if missing:
+        planted = {**planted, **missing}
         fd = os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as handle:
             json.dump(planted, handle)
