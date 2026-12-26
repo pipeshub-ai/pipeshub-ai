@@ -132,6 +132,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 from tests.support.in_memory_config import InMemoryConfigService
 
@@ -219,6 +220,8 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             cleanup.push_async_callback(_remove, w)
         else:
             cleanup.push_async_callback(_drop_database, graph, database)
+        await cleanup.enter_async_context(org_document(graph, w.org_id))
+        await _add_app(w)
         yield w
 
 
