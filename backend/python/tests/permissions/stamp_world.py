@@ -65,6 +65,11 @@ class WorldGraph:
         return {"_key": key, "orgId": ORG, "connectorId": n.connector_id, "recordGroupId": n.groups[0] if n.groups else None,
                 "virtualRecordId": n.vrid, "isDeleted": n.deleted}
 
+    async def get_records_by_record_ids(self, ids: list[str], org_id: str, *args: object, **kwargs: object) -> list[dict]:
+        """Live records only, as the providers' default visibility gives them."""
+        docs = [self.doc(i) for i in ids] if org_id == ORG else []
+        return [d for d in docs if d is not None and not d["isDeleted"] and self.stamps.node_map[d["_key"]].kind == "record"]
+
     async def get_records_by_virtual_record_id(self, vrid: str, *args: object, **kwargs: object) -> list[str]:
         return [d["_key"] for d in self.docs(vrid)]
 
@@ -77,6 +82,10 @@ class WorldGraph:
         key = node_id.split("/", 1)[1]
         n = self.stamps.node_map.get(key)
         return [{"_from": node_id, "_to": f"recordGroups/{g}"} for g in (n.groups if n else ())]
+
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], *args: object, **kwargs: object) -> list[dict]:
+        assert collection == "apps" and field == "_key"
+        return [dict(self.app_docs[v]) for v in values if v in self.app_docs]
 
     async def update_node(self, key: str, collection: str, updates: dict, *args: object) -> bool:
         self.app_docs.setdefault(key, {"_key": key}).update(updates)

@@ -347,7 +347,7 @@ class DoclingClient(BaseServiceClient):
             end = min(start + batch_size - 1, page_count)
             serialized = await self.parse_pdf(record_name, pdf_binary, page_range=(start, end))
             docs.append(await asyncio.to_thread(DoclingDocument.model_validate_json, serialized))
-            self.logger.info(f"Parsed pages {start}-{end} of {page_count} for '{record_name}'")
+            self.logger.debug(f"Parsed pages {start}-{end} of {page_count} for '{record_name}'")
 
         merged = await asyncio.to_thread(DoclingDocument.concatenate, docs)
         # concatenate() names the result by joining every input name with " + ".

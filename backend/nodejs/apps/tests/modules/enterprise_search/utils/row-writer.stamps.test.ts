@@ -137,7 +137,7 @@ describe('row writer: change stamps', () => {
 
   it('an error replace and a stopped replace each stamp the row they change', async () => {
     const { session, doc, store, rev } = world()
-    const [bot] = await appendMessages(session._id, ORG, [row('bot_response', 'old')])
+    const [bot] = await appendMessages(session._id, ORG, [row('error', 'old')])
 
     await replaceMessageWithError(doc, bot!._id, 'It failed')
     expect(store.messagesOf(session._id)[0]).to.include({ messageType: 'error', changeRev: rev() })

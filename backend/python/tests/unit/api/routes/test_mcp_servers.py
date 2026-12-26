@@ -44,6 +44,7 @@ from app.api.routes.mcp_servers import (
     handle_oauth_callback,
     remove_credentials,
 )
+from tests.support.agent_admin import caller_administers_the_org
 from tests.support.bound_org import bind_test_org
 from tests.support.config_double import bridge_cas
 
@@ -1009,7 +1010,8 @@ class TestBuildOauthAuthorizationUrlDcrReuse:
                 )
 
         assert exc.value.status_code == 502
-        assert "not a web address" in exc.value.detail
+        assert exc.value.detail["reasonCode"] == "sign_in_address_invalid"
+        assert "not a web address" in exc.value.detail["message"]
         register.assert_not_awaited()
         config_service.create_config_if_absent.assert_not_awaited()
 
@@ -1150,7 +1152,8 @@ class TestWhichClientASignInUses:
                 )
 
         assert caught.value.status_code == 502
-        assert "PKCE" in caught.value.detail
+        assert caught.value.detail["reasonCode"] == "pkce_unsupported"
+        assert "PKCE" in caught.value.detail["message"]
         register.assert_not_awaited()
         config_service.set_config.assert_not_awaited()
         config_service.create_config_if_absent.assert_not_awaited()
@@ -1982,6 +1985,11 @@ class TestSignInAsksForTheServersScopesAndNamesIt:
 class TestTheSignInStateBelongsToItsInitiator:
     """SEC-13: a state value in the wrong hands can't cancel the sign-in, and an agent's
     sign-in is saved only while the caller can still edit the agent."""
+
+    @pytest.fixture(autouse=True)
+    def _caller_administers_the_org(self) -> Iterator[AsyncMock]:
+        yield from caller_administers_the_org()
+
 
     _helpers = TestHandleOauthCallback()
 

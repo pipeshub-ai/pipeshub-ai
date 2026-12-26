@@ -184,6 +184,64 @@ async def test_qa15g_3_the_recorded_uploader_decides_and_an_unrecorded_upload_ne
     assert sorted(graph.nodes["records"]) == ["legacy-service"]
 
 
+def _failing_record_reads(graph: FakeGraphProvider) -> None:
+    async def fails(*_: object, raise_on_error: bool = False, **__: object) -> None:
+        if raise_on_error:  # as every graph store does; without the flag the failure reads as "no record"
+            raise ConnectionError("store unreachable")
+
+    graph.get_document = fails
+
+
+async def test_an_attachment_whose_record_read_fails_is_an_error_not_reported_removed() -> None:
+    from app.api.routes.chatbot import erase_attachments
+
+    graph, blob = FakeGraphProvider(), FakeBlobStore()
+    graph.add_user("u1")
+    _attachment(graph, blob, "mine", org="org-1", owner="u1")
+    _failing_record_reads(graph)
+    with patch("app.api.routes.chatbot.BlobStorage", return_value=blob), pytest.raises(HTTPException) as exc:
+        await authed(erase_attachments)(
+            _request({"attachments": [{"recordId": "mine", "ownerId": "u1"}]}), graph, MagicMock(), {"orgId": "org-1"},
+        )
+    assert exc.value.status_code == 500
+    assert "unreachable" not in str(exc.value.detail)
+    assert "mine" in graph.nodes["records"]
+    assert len(blob.documents) == 2
+
+
+async def test_an_artifact_whose_record_read_fails_is_an_error_and_keeps_its_record_and_file() -> None:
+    from app.api.routes.chatbot import erase_artifacts
+
+    graph, blob = await _two_conversations()
+    records, files = len(graph.nodes["records"]), len(blob.documents)
+    _failing_record_reads(graph)
+    with patch("app.api.routes.chatbot.BlobStorage", return_value=blob), pytest.raises(HTTPException) as exc:
+        await authed(erase_artifacts)(_request({"conversationId": "conv-a"}), graph, MagicMock(), {"orgId": "org-1"})
+    assert exc.value.status_code == 500
+    assert (len(graph.nodes["records"]), len(blob.documents)) == (records, files)
+
+
+async def test_an_id_the_store_reads_as_another_record_is_refused() -> None:
+    from app.api.routes.chatbot import erase_attachments
+
+    graph, blob = FakeGraphProvider(), FakeBlobStore()
+    graph.add_user("u1")
+    _attachment(graph, blob, "mine", org="org-1", owner="u1", uploader=Uploader("u1", UploaderKind.PERSON))
+    read = graph.get_document
+
+    async def lenient(key: str, *args: object, **kwargs: object) -> dict[str, Any] | None:
+        return await read(key.partition("?")[0], *args, **kwargs)
+
+    graph.get_document = lenient
+    with patch("app.api.routes.chatbot.BlobStorage", return_value=blob):
+        out = await authed(erase_attachments)(
+            _request({"attachments": [{"recordId": "mine?x", "ownerId": "u1"}]}), graph, MagicMock(), {"orgId": "org-1"},
+        )
+    assert out == {"attachments": 0, "blobs": 0, "refused": 1, "unrecorded": 0, "removed": []}
+    assert "mine" in graph.nodes["records"]
+    assert len(blob.documents) == 2
+
+
 async def test_an_unrecorded_upload_whose_owner_edge_read_fails_is_a_503_not_refused() -> None:
     """Refused was final (Node counts it and moves on); a 503 has Node send the step again once the store answers."""
     from app.api.routes.chatbot import erase_attachments

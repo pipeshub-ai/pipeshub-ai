@@ -755,7 +755,9 @@ def test_a_check_that_waited_for_the_lock_finds_the_account_already_settled_and_
     must not drop what that account filled since."""
     _fill(tmp_path, "r1", "rita")
     (_cdir(tmp_path) / STAMP_FILE).write_text(f"{A} settled")
-    real = CacheAccess._exclusive
+    from app.connectors.core.base.content_cache import access
+
+    real = access._check_lock
 
     import contextlib
 
@@ -765,6 +767,6 @@ def test_a_check_that_waited_for_the_lock_finds_the_account_already_settled_and_
         with real(directory) as running:
             yield running
 
-    monkeypatch.setattr(CacheAccess, "_exclusive", staticmethod(exclusive))
+    monkeypatch.setattr(access, "_check_lock", exclusive)
     assert CacheAccess(tmp_path, HeartbeatWatcher()).check("o", "c", B)
     assert _who(tmp_path, "r1") == "rita", "the second check dropped the same account's fills"

@@ -1,0 +1,74 @@
+# Your own Neo4j 5 (or Neo4j Aura) instead of the bundled one, which then does not start. It needs the APOC plugin. Set
+# in .env
+#
+#   NEO4J_URI='neo4j+s://xxxxxxxx.databases.neo4j.io'
+#   NEO4J_PASSWORD='...'
+#   # NEO4J_USERNAME=neo4j   NEO4J_DATABASE=neo4j
+#
+# then either
+#
+#   PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-neo4j.yml ./install.sh      (with .env already holding the values)
+#   docker compose -f docker-compose.yml -f docker-compose.external-neo4j.yml -p pipeshub-ai up -d
+#
+# TLS is the URI scheme: neo4j+s:// or bolt+s:// with a public certificate. For a private CA use neo4j:// or bolt://
+# with NEO4J_TLS_ENABLED=true and NEO4J_TLS_CA_PATH=/etc/pipeshub/store-ca/<file>, the file in ./store-ca (STORE_CA_DIR).
+# A neo4j:// or bolt:// address needs NEO4J_TLS_ENABLED: false sends the password unencrypted.
+# NO DATA IS COPIED: an install that already runs the bundled Neo4j keeps its graph there (volume neo4j_data).
+#
+# Needs Docker Compose v2.24.4 or later (!override).
+
+services:
+  # Kept in the project under a profile nothing turns on (graph-neo4j no longer starts them).
+  neo4j:
+    profiles: !override [bundled-neo4j]
+  neo4j-users:
+    profiles: !override [bundled-neo4j]
+
+  # Stops the start when the image cannot do what .env asks for: releases up to 1.3.0 do not read NEO4J_TLS_* and
+  # would send the password unencrypted without saying so.
+  neo4j-tls-check:
+    image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}
+    restart: "no"
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    network_mode: none
+    environment:
+      - NEO4J_URI=${NEO4J_URI:-}
+      - NEO4J_TLS_ENABLED=${NEO4J_TLS_ENABLED:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        case "$$NEO4J_URI" in neo4j+s://* | neo4j+ssc://* | bolt+s://* | bolt+ssc://*) exit 0 ;; esac
+        case "$$(printf %s "$$NEO4J_TLS_ENABLED" | tr '[:upper:]' '[:lower:]')" in
+          false) echo "NEO4J_TLS_ENABLED=false: the Neo4j password and data cross the network unencrypted." >&2; exit 0 ;;
+          "") echo "NEO4J_URI is unencrypted. Use neo4j+s://, or set NEO4J_TLS_ENABLED=true in .env; NEO4J_TLS_ENABLED=false sends the password unencrypted." >&2; exit 1 ;;
+        esac
+        grep -rqs NEO4J_TLS_ENABLED /app/python/app/services/graph_db/neo4j && exit 0
+        echo "This image cannot use NEO4J_TLS_ENABLED. Use a neo4j+s:// address, upgrade to a release after 1.3.0, or set NEO4J_TLS_ENABLED=false in .env to send the password unencrypted." >&2
+        exit 1
+    logging:
+      driver: ${LOG_DRIVER:-local}
+      options:
+        max-size: "${LOG_MAX_SIZE:-20m}"
+        max-file: "${LOG_MAX_FILE:-15}"
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          pids: 64
+
+  pipeshub-ai:
+    environment:
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD:?Set NEO4J_PASSWORD in .env to the password of your Neo4j}
+      - NEO4J_URI=${NEO4J_URI:?Set NEO4J_URI in .env to the address of your Neo4j, for example neo4j+s://host}
+      - NEO4J_TLS_ENABLED=${NEO4J_TLS_ENABLED:-false}
+      - NEO4J_TLS_CA_PATH=${NEO4J_TLS_CA_PATH:-}
+      - NEO4J_TLS_REJECT_UNAUTHORIZED=${NEO4J_TLS_REJECT_UNAUTHORIZED:-true}
+    volumes:
+      - ${STORE_CA_DIR:-./store-ca}:/etc/pipeshub/store-ca:ro,z
+    depends_on:
+      neo4j-tls-check:
+        condition: service_completed_successfully

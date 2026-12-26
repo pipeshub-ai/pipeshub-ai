@@ -9,10 +9,16 @@ import { expect } from 'chai';
 import { PgConversationRepository } from '../../src/libs/repositories/conversation/pg';
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import { describeConversationContract } from './contract/conversation.contract';
+import { describeCitationVerificationContract } from './contract/citation-verification.contract';
+import { PgCitationVerificationStore } from '../../src/libs/repositories/citation-verification/pg';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeMemoryServeGateContract } from './contract/memory-serve-gate.contract';
+import { describeChatRecordsContract } from './contract/chat-records.contract';
 import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
 import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
 import { PgPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/pg';
+import { PgMemoryIndexFeed } from '../../src/libs/repositories/agent-harness/memory-index-feed/pg';
+import { BrokerTopic } from '../../src/libs/types/messaging.types';
 import sinon from 'sinon';
 import { Client } from 'pg';
 import { PgOutboxRepository } from '../../src/libs/repositories/outbox/pg';
@@ -49,6 +55,18 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     });
     after(async () => {
       await stack?.stop();
+    });
+
+    describe('citation verification contract (CIT-03)', () => {
+      describeCitationVerificationContract({
+        store: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0, listVerifications: 0, deleteVerifications: 0 }),
+        newOrg: newId,
+        countRows: (orgId) =>
+          stack.admin(async (c) => {
+            const { rows } = await c.query<{ n: string }>('SELECT count(*) AS n FROM conversation.citation_verifications WHERE org_id = $1', [orgId]);
+            return Number(rows[0]?.n);
+          }),
+      });
     });
 
     it('gives one runId sent several times at once to one request', async () => {
@@ -110,6 +128,7 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
         stripsNul: true,
         aclVersions: false,
         newId,
+        verifications: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0, listVerifications: 0, deleteVerifications: 0 }),
         storeRawAppliedFilters: (sessionId, appliedFilters) =>
           stack.admin(async (c) => {
             const { rowCount } = await c.query(
@@ -136,6 +155,17 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
             return { rev: Number(rows[0]?.rev), changeRev: Number(rows[0]?.change_rev), updatedAt: rows[0]?.updated_at.getTime() };
           }),
       });
+    });
+
+    describe('memory serve gate', () => {
+      describeMemoryServeGateContract({
+        repo: scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+        newId,
+      });
+    });
+
+    describe('chat records', () => {
+      describeChatRecordsContract({ repo: scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS), newId });
     });
 
     describe('ConversationRepository change rows', () => {
@@ -209,11 +239,54 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
       });
     });
 
+    // The deleted-chat sweeps list chats as the jobs role, which needs no read of who a chat is shared with: those people
+    // are read in the chat's own organisation, through the share seam.
+    describe('the deleted-chat sweeps', () => {
+      it("read a deleted chat's people in its own organisation, through the share seam, none as the jobs role", async () => {
+        const repo = scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS);
+        const org = newId(), owner = newId(), sharee = newId(), seamSharee = newId();
+        const s = await repo.createSession({ orgId: org, userId: owner, initiator: owner, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+        await repo.setSharing({ kind: 'chat' }, s._id, { isShared: true, orgId: org, sharedWith: [{ userId: sharee, accessLevel: 'read' }] });
+        await shareAsEdition(org, s._id, { userId: seamSharee, teamId: `team-${newId()}` });
+        await shareAsEdition(org, s._id, { userId: owner, teamId: `team-${newId()}` }); // the owner is never one of its people
+        await repo.softDelete(s._id, { orgId: org, userId: owner });
+        // Every table a chat's people are kept in, as this build installed the seam, that the jobs role may read.
+        const tables = [...new Set(['conversation.chat_session_members', 'conversation.session_members', 'conversation.test_edition_principals', ...installed.tables])];
+        const people = (await stack.admin((c) => c.query<{ t: string }>(`SELECT t FROM unnest($1::text[]) t WHERE has_table_privilege('pipeshub_jobs', t, 'SELECT')`, [tables])))
+          .rows.map((r) => r.t).join(', ');
+        await stack.admin((c) => c.query(`REVOKE SELECT ON ${people} FROM pipeshub_jobs`));
+        try {
+          const sweep = new PgConversationRepository(); // as the janitor calls it: no organisation bound
+          for (const rows of [await sweep.listPurgeable(Number.MAX_SAFE_INTEGER, null, 10_000), await sweep.listRevocationOwed(null, 10_000)]) {
+            const mine = rows.filter((r) => r.orgId === org);
+            expect(mine.map((r) => r.id)).to.deep.equal([s._id]);
+            expect(mine[0]!.sharedWithUserIds).to.have.members([sharee, seamSharee]);
+          }
+        } finally {
+          await stack.admin((c) => c.query(`GRANT SELECT ON ${people} TO pipeshub_jobs`));
+        }
+      });
+    });
+
     describe('the parts registry over PostgreSQL conversations', () => {
       const partsFixture: MemoryPartsFixture = {
         repo: new PgConversationRepository(),
         registry: new PgPartRegistry(),
         docStore: 'postgres',
+        marking: {
+          registry: (marks) => new PgPartRegistry(marks),
+          feed: new PgMemoryIndexFeed(),
+          outbox: new PgOutboxRepository(),
+          wakeUps: (partitionKey) =>
+            stack.admin(async (c) =>
+              Number(
+                (await c.query<{ n: string }>('SELECT count(*) AS n FROM platform.outbox WHERE topic = $1 AND msg_key = $2', [
+                  BrokerTopic.MEMORY_INDEX_EVENTS,
+                  partitionKey,
+                ])).rows[0]!.n,
+              ),
+            ),
+        },
         newId,
         rewritePartsLikeOldCode: (orgId, messageId, parts) =>
           stack.admin(async (c) => {
@@ -402,6 +475,8 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
           stack.admin(async (c) => Number((await c.query('SELECT count(*)::int AS n FROM conversation.citations WHERE id = ANY($1::text[])', [ids])).rows[0].n)),
         setCreatedAt: (id, at) =>
           stack.admin(async (c) => { await c.query('UPDATE conversation.semantic_searches SET created_at = $2 WHERE id = $1', [id, at]) }),
+        verifications: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0, listVerifications: 0, deleteVerifications: 0 }),
+        transactional: true,
       });
     });
   });

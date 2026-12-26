@@ -1,4 +1,8 @@
-import { detachedInterval, forOrg } from '../../../../libs/context/orgContext';
+import {
+  detachedInterval,
+  forOrg,
+  spawnDetached,
+} from '../../../../libs/context/orgContext';
 import { opsMetrics } from '../../../../libs/metrics';
 import { BrokerTopic } from '../../../../libs/types/messaging.types';
 import type {
@@ -7,6 +11,7 @@ import type {
 } from '../../../../libs/types/messaging.types';
 import { PartPoisonError } from '../../domain/memory-parts';
 import { harnessLogMeta, type HarnessLogger } from '../harness-log';
+import type { ChatNodeReconciler } from './chat-node-reconciler';
 import type { PartIngestion, PartSyncOutcome } from './part-ingestion';
 import { deliveryHeartbeat } from '../../../../libs/services/delivery-heartbeat';
 
@@ -81,6 +86,13 @@ export const partConsumerCount = (
 /** The consumer group the parts layer reads `conversation-changes` in; the Redis stream is trimmed behind it. */
 export const PART_REGISTRY_GROUP = 'memory-part-registry';
 
+/** Changes after which a conversation may be no chat record any more: its node's tombstone is checked at once. */
+const TOMBSTONE_KINDS = new Set([
+  'session.deleted',
+  'session.memory',
+  'session.owner',
+]);
+
 const MESSAGE_KINDS = new Set([
   'messages.added',
   'messages.rewritten',
@@ -143,6 +155,8 @@ interface Ready {
 /** How long a ready batch waits for others to be applied with it, and the most applied together. */
 const FLUSH_MS = 5;
 const FLUSH_MAX = 100;
+/** Inside a container's stop grace period, with room for the reconciler and the erasure worker that stop after it. */
+export const STOP_WAIT_MS = 5_000;
 
 /**
  * Follows `conversation-changes` in its own consumer group and brings the registry in line with each named
@@ -164,6 +178,7 @@ export class PartChangeConsumer {
   private readonly ready: Ready[] = [];
   private flushTimer: NodeJS.Timeout | null = null;
   private stopping = false;
+  private starting: Promise<void> | null = null;
   /** Called on stop: held changes stop retrying, and their deliveries are left for another consumer. Each removes itself. */
   private readonly onStop = new Set<() => void>();
 
@@ -181,35 +196,108 @@ export class PartChangeConsumer {
       new Promise((resolve) => setTimeout(resolve, ms)),
     /** A cheap read of the store (`PartRegistry.ping`): it throws while the store is unreachable. */
     private readonly probe: () => Promise<void> = () => Promise.resolve(),
+    /** Memory's chat nodes (CHAT-3): their tombstones; absent, nodes go only with the reconciliation. */
+    private readonly chatNodes?: Pick<ChatNodeReconciler, 'removeIfGone'>,
+    /** The longest `stop()` waits, for a start-up still in progress and the disconnects together. */
+    private readonly stopWaitMs = STOP_WAIT_MS,
   ) {}
 
-  async start(): Promise<void> {
+  /** Composition does not await `start()`: `stop()` waits for it, so a consumer it connects late is still let go. */
+  start(): Promise<void> {
+    if (this.starting === null) {
+      const starting = this.startConsumers();
+      this.starting = starting;
+      starting.catch(() => {
+        if (this.starting === starting) this.starting = null;
+      });
+    }
+    return this.starting;
+  }
+
+  private async startConsumers(): Promise<void> {
     if (this.consumers.length > 0) return;
-    for (let i = 0; i < this.concurrency; i += 1) {
+    // Read after each await (a stop can land in any of them): stopped, `stop()` disconnects what is tracked once this
+    // returns, and nothing more subscribes or reads.
+    const stopped = (): boolean => this.stopping;
+    for (let i = 0; i < this.concurrency && !stopped(); i += 1) {
       const consumer = this.createConsumer(i);
       // Tracked before its setup, so a setup that fails part-way still lets it go.
       this.consumers.push(consumer);
       try {
         await consumer.connect();
+        if (stopped()) {
+          await this.letGo(consumer);
+          return;
+        }
         await consumer.subscribe([BrokerTopic.CONVERSATION_CHANGES], true);
+        if (stopped()) {
+          await this.letGo(consumer);
+          return;
+        }
         await consumer.consume((message) => this.handle(message));
       } catch (error) {
-        this.consumers.pop();
-        if (consumer.isConnected())
-          await consumer.disconnect().catch(() => undefined);
+        await this.letGo(consumer);
         throw error;
       }
     }
   }
 
+  /**
+   * Untracks and disconnects one consumer. Disconnect is not gated on `isConnected()`: that is false while the
+   * connection is down, and a skipped disconnect left the consumer running. A consumer `stop()` already let go is
+   * disconnected again here, since its setup may have connected it after that (disconnect is idempotent).
+   */
+  private async letGo(consumer: IMessageConsumer): Promise<void> {
+    const at = this.consumers.indexOf(consumer);
+    if (at >= 0) this.consumers.splice(at, 1);
+    await consumer.disconnect().catch(() => undefined);
+  }
+
   async stop(): Promise<void> {
     this.stopping = true;
     for (const listener of [...this.onStop]) listener();
+    this.releaseReady();
+    // One bound for the whole stop, so composition reaches the reconciler and erasure worker stops behind it. The
+    // streams clients retry without limit while the broker is down: a setup command, and a disconnect (which waits for
+    // its read loop's queued read), can then wait for ever. A setup that ends later lets its consumer go (`letGo`).
+    const deadline = Date.now() + this.stopWaitMs;
+    if (this.starting !== null)
+      await this.settlesBy(
+        this.starting.catch(() => undefined),
+        deadline,
+      );
     const consumers = this.consumers;
     this.consumers = [];
-    await Promise.all(
-      consumers.filter((c) => c.isConnected()).map((c) => c.disconnect()),
+    const disconnected = Promise.all(
+      consumers.map((c) => c.disconnect().catch(() => undefined)),
     );
+    if (!(await this.settlesBy(disconnected, deadline)))
+      this.logger.warn(
+        'memory_parts.consumer_stop_timed_out',
+        harnessLogMeta('memory_parts.consumer_stop_timed_out', {
+          consumers: consumers.length,
+          waitMs: this.stopWaitMs,
+        }),
+      );
+  }
+
+  /** Whether `work` settled before `deadline`; it is not cancelled when it did not. */
+  private async settlesBy(
+    work: Promise<unknown>,
+    deadline: number,
+  ): Promise<boolean> {
+    let timer: NodeJS.Timeout | undefined;
+    const bound = new Promise<false>((resolve) => {
+      timer = setTimeout(
+        () => resolve(false),
+        Math.max(0, deadline - Date.now()),
+      );
+    });
+    try {
+      return await Promise.race([work.then(() => true), bound]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async handle(message: StreamMessage<unknown>): Promise<void> {
@@ -236,6 +324,7 @@ export class PartChangeConsumer {
 
   /** Resolves once the change is applied or parked; never rejects, so the broker consumer never crashes or stops. */
   apply(change: ConversationChangeEvent): Promise<void> {
+    if (TOMBSTONE_KINDS.has(change.kind)) this.tombstone(change);
     const key = `${change.orgId}:${change.sessionId}`;
     const rows =
       MESSAGE_KINDS.has(change.kind) && change.messageIds.length > 0
@@ -261,6 +350,11 @@ export class PartChangeConsumer {
       const run = (this.tails.get(key) ?? Promise.resolve()).then(
         () =>
           new Promise<void>((done) => {
+            // Stopped: not applied; the delivery was left unacknowledged for another consumer.
+            if (this.stopping) {
+              done();
+              return;
+            }
             this.ready.push({ key, batch, done });
             this.scheduleFlush();
           }),
@@ -272,15 +366,50 @@ export class PartChangeConsumer {
     });
   }
 
+  /** Not awaited: the parts never wait on the graph. A failure is logged and left to the next reconciliation. */
+  private tombstone(change: ConversationChangeEvent): void {
+    const nodes = this.chatNodes;
+    if (nodes === undefined) return;
+    void forOrg(change.orgId, 'memory-chat-nodes', () =>
+      nodes.removeIfGone(change.orgId, change.sessionId),
+    ).catch((error: unknown) => {
+      this.logger.warn(
+        'memory_chat_nodes.tombstone_failed',
+        harnessLogMeta('memory_chat_nodes.tombstone_failed', {
+          orgId: change.orgId,
+          sessionId: change.sessionId,
+          errorType: error instanceof Error ? error.name : typeof error,
+        }),
+      );
+    });
+  }
+
+  /**
+   * The timer is shared by every delivery whose batch is ready, so it carries none of their org contexts: started from
+   * one delivery's, it would refuse to bind another org's batch (`OrgMismatch`). `sync` binds each org.
+   */
   private scheduleFlush(): void {
-    if (this.flushTimer !== null) return;
-    this.flushTimer = setTimeout(() => {
-      this.flushTimer = null;
-      void this.flush();
-    }, FLUSH_MS);
+    if (this.flushTimer !== null || this.stopping) return;
+    this.flushTimer = spawnDetached(() =>
+      setTimeout(() => {
+        this.flushTimer = null;
+        void this.flush();
+      }, FLUSH_MS),
+    );
+  }
+
+  /** On stop: batches waiting for the timer are released without being applied, and the timer is cancelled. */
+  private releaseReady(): void {
+    if (this.flushTimer !== null) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+    for (const { done } of this.ready.splice(0)) done();
   }
 
   private async flush(): Promise<void> {
+    if (this.stopping) {
+      this.releaseReady();
+      return;
+    }
     const taken = this.ready.splice(0, FLUSH_MAX);
     if (this.ready.length > 0) this.scheduleFlush();
     // From here on, changes of these conversations open their next batch.

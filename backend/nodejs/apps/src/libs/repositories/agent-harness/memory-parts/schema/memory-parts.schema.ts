@@ -21,6 +21,7 @@ export type MemoryPartHolderDocument = PartHolder & {
   _id: string;
   orgId: string;
   contentKey: string;
+  repairClaim?: string;
 };
 
 const originSchema = new Schema(
@@ -66,6 +67,8 @@ const holderSchema = new Schema<MemoryPartHolderDocument>(
     suspended: { type: Boolean, required: true },
     projectId: { type: String, default: null },
     agentKey: { type: String, default: null },
+    // Set by `repairOrphans` on a holder it means to delete; every put replaces the row, which drops it.
+    repairClaim: { type: String },
   },
   {
     collection: 'agentMemoryPartHolders',

@@ -290,6 +290,7 @@ class TestDeleteRecordGaps:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={"success": True, "connector": "c1", "timestamp": 123})
         kafka = AsyncMock()
 
@@ -303,6 +304,7 @@ class TestDeleteRecordGaps:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(
             return_value={"success": True, "eventData": {"eventType": "x"}, "connector": "c1"}
         )
@@ -317,6 +319,7 @@ class TestDeleteRecordGaps:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(side_effect=RuntimeError("db down"))
         kafka = AsyncMock()
 
@@ -330,6 +333,7 @@ class TestDeleteRecordGaps:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {"eventType": "deleted", "payload": {"id": "rec-1"}, "topic": "t"},
@@ -2262,11 +2266,13 @@ class TestValidateConnectorPermissions:
             )
 
     def test_personal_admin_non_creator_raises(self):
-        """Admin can access personal connectors of others."""
-        _validate_connector_permissions(
-            {"scope": ConnectorScope.PERSONAL.value, "createdBy": "other"},
-            "u1", is_admin=True, action="update"
-        )
+        """A personal connector is its creator's alone, for an admin too."""
+        with pytest.raises(HTTPException) as refused:
+            _validate_connector_permissions(
+                {"scope": ConnectorScope.PERSONAL.value, "createdBy": "other"},
+                "u1", is_admin=True, action="update"
+            )
+        assert refused.value.status_code == 403
 
     def test_personal_creator_passes(self):
         _validate_connector_permissions(
@@ -2461,6 +2467,7 @@ class TestDeleteRecordEventPublish:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {"eventType": "deleted", "payload": {"id": "rec-1"}, "topic": "t"},
@@ -2479,6 +2486,7 @@ class TestDeleteRecordEventPublish:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": False, "reason": "not found", "code": 404,
         })
@@ -3528,6 +3536,7 @@ class TestDeleteRecordGapsCoverage:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={"success": True, "connector": "c1", "timestamp": 123})
         kafka = AsyncMock()
 
@@ -3541,6 +3550,7 @@ class TestDeleteRecordGapsCoverage:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(
             return_value={"success": True, "eventData": {"eventType": "x"}, "connector": "c1"}
         )
@@ -3555,6 +3565,7 @@ class TestDeleteRecordGapsCoverage:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(side_effect=RuntimeError("db down"))
         kafka = AsyncMock()
 
@@ -3568,6 +3579,7 @@ class TestDeleteRecordGapsCoverage:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {"eventType": "deleted", "payload": {"id": "rec-1"}, "topic": "t"},
@@ -5500,11 +5512,13 @@ class TestValidateConnectorPermissionsCoverage:
             )
 
     def test_personal_admin_non_creator_raises(self):
-        """Admin can access personal connectors of others."""
-        _validate_connector_permissions(
-            {"scope": ConnectorScope.PERSONAL.value, "createdBy": "other"},
-            "u1", is_admin=True, action="update"
-        )
+        """A personal connector is its creator's alone, for an admin too."""
+        with pytest.raises(HTTPException) as refused:
+            _validate_connector_permissions(
+                {"scope": ConnectorScope.PERSONAL.value, "createdBy": "other"},
+                "u1", is_admin=True, action="update"
+            )
+        assert refused.value.status_code == 403
 
     def test_personal_creator_passes(self):
         _validate_connector_permissions(
@@ -5699,6 +5713,7 @@ class TestDeleteRecordEventPublishCoverage:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {"eventType": "deleted", "payload": {"id": "rec-1"}, "topic": "t"},
@@ -5717,6 +5732,7 @@ class TestDeleteRecordEventPublishCoverage:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": False, "reason": "not found", "code": 404,
         })
@@ -6705,6 +6721,7 @@ class TestGraphFailuresNeverReachThePerson:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": False, "code": 500,
             "reason": "psycopg2.OperationalError: could not connect to server",

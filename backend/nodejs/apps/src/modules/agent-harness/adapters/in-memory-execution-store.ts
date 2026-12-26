@@ -163,6 +163,8 @@ import {
   rootRunDocument,
   rootRunRequirements,
   withPinnedHistory,
+  pinnedTurnConflicts,
+  withoutWithheldHistory,
   durableSessionTitle,
   earlierRunLabel,
   pinsHistory,
@@ -482,7 +484,7 @@ export class InMemoryExecutionStore
       if (
         command.nextRunId !== undefined ||
         command.regenerate !== undefined ||
-        command.pinnedHistory !== undefined ||
+        pinnedTurnConflicts(active, command) ||
         command.input.sandboxCommand !== undefined
       ) {
         throw new HarnessConflictError(
@@ -492,7 +494,7 @@ export class InMemoryExecutionStore
       }
       if (waitsAsNextRun(active, command)) {
         return this.enqueueNextRun(
-          { ...command, absoluteDeadlineAt },
+          { ...withoutWithheldHistory(command), absoluteDeadlineAt },
           active,
           now,
           scopeKey,

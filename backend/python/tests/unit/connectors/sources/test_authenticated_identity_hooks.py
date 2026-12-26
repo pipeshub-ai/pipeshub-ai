@@ -57,6 +57,9 @@ from app.sources.client.notion.notion import (
     NotionRESTClientViaToken,
 )
 from app.sources.external.servicenow.models import TableAPIRecord
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 
 async def _send(call: Callable[[], object]) -> object:
@@ -665,7 +668,7 @@ def _directory_conn(connector_cls: type, pages: list[dict], admin: object = None
         return_value=None if isinstance(admin, Exception) else admin,
         side_effect=admin if isinstance(admin, Exception) else None,
     )
-    return _connector(
+    conn = _connector(
         connector_cls,
         config={"credentials": {"auth": {"adminEmail": "admin@corp.com"}}},
         admin_data_source=admin_data_source,
@@ -681,6 +684,7 @@ def _directory_conn(connector_cls: type, pages: list[dict], admin: object = None
         synced_users=[],
         synced_user_emails=set(),
     )
+    return stub_source_accounts(conn)
 
 
 def _row(email: str, uid: str, aliases: list[str] | None = None, hidden: list[str] | None = None) -> dict:
@@ -713,10 +717,12 @@ class TestGoogleWorkspaceListing:
 
     async def test_a_complete_gmail_listing_is_complete(self) -> None:
         conn = _directory_conn(GoogleGmailTeamConnector, [{"users": [_row("alice@corp.com", "1")]}])
+        conn.source_accounts.settle = AsyncMock(wraps=conn.source_accounts.settle)
 
         await GoogleGmailTeamConnector._sync_users(conn)
 
         assert _nobody(conn) is Presence.ABSENT
+        conn.source_accounts.settle.assert_awaited_once()
 
     async def test_a_cut_listing_is_incomplete(self) -> None:
         conn = _directory_conn(

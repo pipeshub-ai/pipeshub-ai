@@ -1245,6 +1245,7 @@ class TestDeleteRecord:
 
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {
@@ -1278,6 +1279,7 @@ class TestDeleteRecord:
         for event_data, titles in ((None, 1), ({"eventType": "deleteRecord", "topic": "record-events", "payload": {"recordId": "rec-1"}}, 0)):
             gp = AsyncMock()
             InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+            gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
             gp.delete_record = AsyncMock(return_value={"success": True, "eventData": event_data, "connectorId": "kb-1"})
             kafka = AsyncMock()
             kafka.publish_event = AsyncMock()
@@ -1295,6 +1297,7 @@ class TestDeleteRecord:
 
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": False,
             "code": 404,
@@ -1315,6 +1318,7 @@ class TestDeleteRecord:
 
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {
@@ -1345,6 +1349,7 @@ class TestDeleteRecord:
 
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {
@@ -1376,6 +1381,7 @@ class TestDeleteRecord:
 
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {"payload": {"recordId": "rec-1"}},  # missing eventType/topic
@@ -1399,6 +1405,7 @@ class TestDeleteRecord:
 
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "folder-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {
@@ -1427,6 +1434,7 @@ class TestDeleteRecord:
 
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {
@@ -2927,14 +2935,16 @@ class TestValidateConnectorPermissions:
                 is_admin=False,
             )
 
-    def test_personal_admin_passes(self):
+    def test_personal_admin_non_creator_raises(self):
         from app.connectors.api.router import _validate_connector_permissions
 
-        _validate_connector_permissions(
-            {"scope": ConnectorScope.PERSONAL.value, "createdBy": "u1"},
-            "u2",
-            is_admin=True,
-        )
+        with pytest.raises(HTTPException) as refused:
+            _validate_connector_permissions(
+                {"scope": ConnectorScope.PERSONAL.value, "createdBy": "u1"},
+                "u2",
+                is_admin=True,
+            )
+        assert refused.value.status_code == 403
 
     def test_unknown_scope_non_creator_non_admin_raises(self):
         from app.connectors.api.router import _validate_connector_permissions

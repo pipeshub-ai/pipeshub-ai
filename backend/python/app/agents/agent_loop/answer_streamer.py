@@ -77,6 +77,7 @@ def resolve_streamed_answer(
     *,
     ref_to_url: dict[str, str] | None,
     web_records: list[dict[str, Any]],
+    quote_memo: "QuoteMemo | None" = None,
 ) -> tuple[str, list[dict[str, Any]], str | None]:
     """The answer streamed so far as it is shown: confidence trailer hidden,
     citation refs numbered against the sources the collector holds."""
@@ -89,6 +90,7 @@ def resolve_streamed_answer(
         ref_to_url=ref_to_url,
         virtual_record_id_to_result=collector.virtual_records,
         web_records=web_records,
+        quote_memo=quote_memo,
     )
     return normalized, citations, confidence
 
@@ -98,6 +100,7 @@ if TYPE_CHECKING:
     from app.agents.agent_loop.context import AgentContext
     from app.agents.agent_loop.hooks.citations import CitationCollector
     from app.modules.agents.event_sink import EventSink
+    from app.utils.citation_fields import QuoteMemo
 
 __all__ = ["TerminalAnswerStreamer", "resolve_streamed_answer"]
 
@@ -123,6 +126,7 @@ class TerminalAnswerStreamer:
         self._carried = 0
         self._web_records: list[dict[str, Any]] = []
         self._ref_to_url: dict[str, str] | None = None
+        self._quote_memo: QuoteMemo = {}
         self.streamed_answer = ""
         # The text a model call had shown when it failed mid-stream and was taken back; "" once another call starts.
         # A run that ends on that failure keeps it as its answer (`model_failure_answer`, `answer_cut_off`).
@@ -251,7 +255,7 @@ class TerminalAnswerStreamer:
         # A Private mode shows only this turn's citations here too, before the numbering would take any https link.
         normalized, citations, confidence = resolve_streamed_answer(
             private_stream_text(self._context, self._buffer, final=True), self._collector,
-            ref_to_url=self._ref_to_url, web_records=self._web_records,
+            ref_to_url=self._ref_to_url, web_records=self._web_records, quote_memo=self._quote_memo,
         )
         for evt in self._context.formatter.answer_delta(
             self._context, chunk=chunk, accumulated=normalized, citations=citations,

@@ -10,11 +10,13 @@ journaled, a child's result document, a run's final answer.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, cast
 
 from harness_core.contracts import canonical_json
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pydantic import JsonValue
 
 # Node's limit on one content object (``CONTENT_MAX_BYTES`` in run-content.ts); C-5 does not generate it.
@@ -26,6 +28,13 @@ COMMIT_MAX_BYTES: Final = 10 * 1024 * 1024
 # What one commit's events may take on the wire (``commit_parts.pack`` cuts by it): the rest of the body is its
 # envelope and, on the last part, its transition, which holds a child result's reference, never the result.
 COMMIT_EVENTS_MAX_BYTES: Final = COMMIT_MAX_BYTES - 256 * 1024
+# Array items plus object keys in one request, and in one array or object of it, that Node reads
+# (``DEFAULT_MAX_TOTAL_ITEMS`` and ``DEFAULT_MAX_ARRAY_LENGTH`` in array-length-guard.ts); C-5 does not generate them.
+# A commit over either is refused 400 whatever its bytes, and the run fails.
+COMMIT_MAX_ITEMS: Final = 100_000
+CONTAINER_MAX_ITEMS: Final = 10_000
+# What one commit's events may hold of them beyond a few each: the rest is those few, the envelope and the transition.
+COMMIT_EVENTS_MAX_ITEMS: Final = 90_000
 # One tool result as the journal keeps it. The model never reads more than a slice of it (the context compiler caps
 # results far lower); an engine reads the full result from the gateway's answer or its shelf file.
 TOOL_RESULT_MAX_BYTES: Final = 2 * 1024 * 1024
@@ -35,6 +44,24 @@ CHILD_RESULT_MAX_BYTES: Final = 2 * 1024 * 1024
 ANSWER_MAX_BYTES: Final = 1024 * 1024
 # The child result keys a parent cannot do without; anything else is dropped first when the document is too large.
 _CORE_CHILD_KEYS: Final = frozenset({"output", "success", "confidence", "needs_input", "truncatedBy", "stopped_early"})
+
+
+def json_items(value: object) -> tuple[int, int]:
+    """``value``'s array items plus object keys, as Node counts a request's, and the most any one container holds."""
+    total = longest = 0
+    stack: list[object] = [value]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, dict):
+            children = cast("dict[str, object]", current).values()
+        elif isinstance(current, list | tuple):
+            children = cast("Sequence[object]", current)
+        else:
+            continue
+        total += len(children)
+        longest = max(longest, len(children))
+        stack.extend(child for child in children if isinstance(child, dict | list | tuple))
+    return total, longest
 
 
 def shortened_note(dropped: int) -> str:
@@ -89,11 +116,15 @@ __all__ = [
     "ANSWER_MAX_BYTES",
     "CHILD_RESULT_MAX_BYTES",
     "COMMIT_EVENTS_MAX_BYTES",
+    "COMMIT_EVENTS_MAX_ITEMS",
     "COMMIT_MAX_BYTES",
+    "COMMIT_MAX_ITEMS",
+    "CONTAINER_MAX_ITEMS",
     "CONTENT_MAX_BYTES",
     "TOOL_RESULT_MAX_BYTES",
     "bounded_child_document",
     "bounded_content",
     "bounded_text",
+    "json_items",
     "shortened_note",
 ]

@@ -265,10 +265,10 @@
       "react": {
        "ref": {
         "ref": "sealed:memory/1",
-        "hash": "sha256:5074e8c43bcb3216ce078cac9acbac8b244ebd70b65bd7c4524ac462b35b4b72",
-        "size": 18569
+        "hash": "sha256:fdc90472d1d14a321db9e0065e7e4793f978b9bd4680899d28c9eeef243215aa",
+        "size": 18911
        },
-       "digest": "sha256:f87a153faec39ba6cf81537e152e07b572141895eeb4f60e1cdb5090cbbcd32c",
+       "digest": "sha256:333b0b18ad8b47e1ec4141dab27f4e254a15574ea54484f0725f05a0fa2f02d5",
        "count": 15
       }
      }
@@ -556,7 +556,7 @@
    "writer": "worker",
    "visibility": "owner",
    "data": {
-    "contextDigest": "sha256:389a61f6ac9d0653302b5e8728d008c7fe2a67a0c8a692b5d4d0620f67c12f3e",
+    "contextDigest": "sha256:26553a6de7542d131e4e38f59fa2c3b29127e5331b832cd160e1dcbd578bb3cf",
     "route": {
      "provider": "openai",
      "model": "scripted-model"
@@ -794,7 +794,7 @@
    "writer": "worker",
    "visibility": "owner",
    "data": {
-    "contextDigest": "sha256:8b62e6f97399e834a5b2bcbb8123a02b097fc7cc123af42973b3945d672847f6",
+    "contextDigest": "sha256:9fc55653bf84c7efca8c3fec2344e357e0569f0597b9047687fca030f760d5d4",
     "route": {
      "provider": "openai",
      "model": "scripted-model"

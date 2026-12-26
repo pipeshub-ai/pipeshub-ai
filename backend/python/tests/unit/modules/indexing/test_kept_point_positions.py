@@ -215,7 +215,7 @@ async def test_a_store_that_cannot_return_vectors_keeps_the_record_indexed(db) -
     v2 = _text(_paras("x", "a", "b"))
     assert await run(store, blob, v2) is True
     assert embedded_texts(store)[-1:] == _paras("x"), "the update itself is indexed"
-    store.logger.info.assert_any_call(
+    store.logger.debug.assert_any_call(
         "Record rec-race: the vector store cannot return stored vectors; kept points keep their stored position")
 
 

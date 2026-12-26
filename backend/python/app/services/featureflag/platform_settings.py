@@ -55,6 +55,7 @@ PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.ENABLE_API_TOOLSETS: False,
     CONFIG.ENABLE_CLASSIFY_ON_FIRST_USE: False,
     CONFIG.ENABLE_ARTIFACT_WRITE: False,
+    CONFIG.ENABLE_SEARCH_RERANK: False,
 }
 
 # Flags read here that the Labs page does not list (set in the platform settings directly), so Node's registry
@@ -646,10 +647,17 @@ async def is_user_context_enabled(config_service: Optional["ConfigurationService
     return await _platform_flag(config_service, CONFIG.ENABLE_USER_CONTEXT)
 
 
-async def is_knowledge_publications_enabled(config_service: "ConfigurationService | None" = None) -> bool:
+async def is_knowledge_publications_enabled(
+    config_service: "ConfigurationService | None" = None, *, raise_on_error: bool = False,
+) -> bool:
     """Org-level gate for knowledge publications (P2.13, D21). Defaults to DISABLED; an unreadable setting
-    reads as off, which is today's retrieval: no publication is read or created."""
-    return await _platform_flag(config_service, CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS)
+    reads as off, which is today's retrieval: no publication is read or created. With ``raise_on_error`` it raises
+    instead, for a caller that must tell "off" from "not known"."""
+    flag = CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS
+    if not raise_on_error or config_service is None or pinned_stage(flag) is not None:
+        return await _platform_flag(config_service, CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS)
+    settings = await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}, use_cache=False, raise_on_error=True)
+    return _flags_from_settings(settings, {flag: platform_flag_default(flag)})[flag]
 
 
 async def is_knowledge_graph_view_enabled(config_service: "ConfigurationService | None" = None) -> bool:
@@ -698,6 +706,16 @@ async def is_kh_scope_listing_enabled(config_service: Optional["ConfigurationSer
     if config_service is None:
         return False
     return await read_platform_feature_flag(CONFIG.ENABLE_KH_SCOPE_LISTING, config_service, use_cache=True)
+
+
+async def is_search_rerank_enabled(config_service: ConfigurationService | None = None) -> bool:
+    """Whether chat and agent searches outside a Private mode rerank with the deployment's
+    rerank service (``ENABLE_SEARCH_RERANK``). Read on every such search, through the config
+    cache; a save in Labs invalidates it everywhere. Defaults to DISABLED, and settings that
+    cannot be read answer disabled too: nothing is sent."""
+    if config_service is None:
+        return False
+    return await read_platform_feature_flag(CONFIG.ENABLE_SEARCH_RERANK, config_service, use_cache=True)
 
 
 PARSE_NOW_DEFAULT_WAIT_SECONDS = 55

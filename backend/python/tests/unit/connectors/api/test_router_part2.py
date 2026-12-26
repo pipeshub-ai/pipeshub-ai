@@ -205,9 +205,12 @@ class TestValidateConnectorPermissions:
         inst = _make_instance(scope="personal", created_by="u1")
         _validate_connector_permissions(inst, "u1", is_admin=False, action="access")
 
-    def test_personal_connector_admin_passes(self):
+    def test_an_admin_may_not_act_on_anothers_personal_connector(self) -> None:
+        """Sharing it with them shows it in lists; its credentials and content stay the creator's."""
         inst = _make_instance(scope="personal", created_by="other")
-        _validate_connector_permissions(inst, "admin1", is_admin=True, action="access")
+        with pytest.raises(HTTPException) as refused:
+            _validate_connector_permissions(inst, "admin1", is_admin=True, action="access")
+        assert refused.value.status_code == 403
 
     def test_personal_connector_non_creator_non_admin_raises(self):
         inst = _make_instance(scope="personal", created_by="other_user")
@@ -1569,6 +1572,19 @@ class TestGetOAuthAuthorizationUrl:
                 await get_oauth_authorization_url("c1", req, graph_provider=AsyncMock())
         assert exc_info.value.status_code == 403
 
+    async def test_an_admin_gets_no_sign_in_url_for_anothers_personal_connector(self) -> None:
+        from app.connectors.api.router import get_oauth_authorization_url
+
+        req = _make_request(user_id="admin1", is_admin=True)
+        req.app.state.connector_registry.get_connector_instance = AsyncMock(
+            return_value=_make_instance(scope="personal", created_by="other_user", auth_type="OAUTH"))
+        with (
+            patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock),
+            pytest.raises(HTTPException) as refused,
+        ):
+            await get_oauth_authorization_url("c1", req, graph_provider=AsyncMock())
+        assert refused.value.status_code == 403
+
     async def test_success_returns_url(self):
         from app.connectors.api.router import get_oauth_authorization_url
 
@@ -2541,7 +2557,8 @@ class TestToggleLocalFsOwnerClaim:
              patch("app.connectors.api.router._ensure_connector_initialized", new=init), \
              patch("app.connectors.api.router.get_epoch_timestamp_in_ms", return_value=1000):
             await toggle_connector_instance("c1", req, graph_provider=graph_provider)
-        return registry.update_connector_instance.await_args.kwargs["updates"], init
+        # The flip is the first write; a published on then records its handoff and clears its off markers.
+        return registry.update_connector_instance.await_args_list[0].kwargs["updates"], init
 
     async def test_unclaimed_without_device_is_refused(self):
         with pytest.raises(HTTPException) as exc_info:
@@ -2740,7 +2757,8 @@ class TestToggleRollsBackOnPublishFailure:
         )
 
         assert error is None and result["success"] is True
-        assert len(updates) == 1
+        # One flip and no revert: the handoff record and the marker clear that follow a published on change no state.
+        assert [u["isActive"] for u in updates if "isActive" in u] == [True]
         assert connectors_map == {"c1": conn}
 
 

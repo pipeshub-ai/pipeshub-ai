@@ -166,7 +166,7 @@ def index_and_rows() -> Any:  # noqa: ANN401
         await index.ensure_collection()
         docs = [build_document(r, org_id=ORG, record_version=r["version"], access=_access(r)) for r in rows]
         for i in range(0, len(docs), 200):
-            outcome = await index.upsert(docs[i:i + 200])
+            outcome = await index.upsert(docs[i:i + 200], fence=1)
             assert outcome.completed, outcome.status
 
     loop.run_until_complete(load())
@@ -259,7 +259,7 @@ def test_a_deferring_scope_counts_no_record_its_stamps_do_not_decide(index_and_r
         build_document(outside, org_id=org, record_version=1, access=_access(outside)),
         build_document(readable, org_id=org, record_version=1, access=_access(readable)),
     ]
-    assert loop.run_until_complete(index.upsert(docs)).completed
+    assert loop.run_until_complete(index.upsert(docs, fence=1)).completed
     try:
         scope = ScopeFilter(current=frozenset({base["connectorId"]}), readable_groups=frozenset({group}),
                             version=SCOPE_FIELDS_VERSION, generation=current_scope_generation())

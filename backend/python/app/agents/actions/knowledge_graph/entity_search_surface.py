@@ -210,8 +210,8 @@ _TAXONOMY_VARIANTS: dict[str, _Variant] = {
     ),
     FIND_RECORDS_TOOL_NAME: _Variant(
         description=(
-            _Edit('{"person": {"role": role, "name": full name, email or "me"}}, {"organization": {"ids": [...]}}, ',
-                  ""),
+            _Edit('{"person": {"role": role, "name": full name, email or "me"}}, {"person": {"role": role, '
+                  '"missing": true}} (nobody holds it: unassigned), {"organization": {"ids": [...]}}, ', ""),
             _Edit(f"\nRoles: {roles_guide()}.", ""),
             _Edit("A person name matching several people lists them to pick by email. Get organization and entity "
                   "ids from search_entities.", "Get entity ids from search_entities."),

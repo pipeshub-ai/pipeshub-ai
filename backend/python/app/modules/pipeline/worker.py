@@ -69,6 +69,12 @@ from app.services.messaging.config import (
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.messaging.precision_flip import precision_flip_in
+from app.services.messaging.work_hold import held_delay_s, work_held
+from app.services.model_identity.errors import (
+    GatewayPolicyError,
+    GatewayPolicyKind,
+    watch_refusals,
+)
 from app.services.spend_guard.retry_policy import clamp_retry_after
 from app.utils.error_class import log_failure, quotes_content
 from app.utils.indexing_timing import note
@@ -177,6 +183,20 @@ def _now_ms() -> int:
 
 def _default_worker_id() -> str:
     return f"{socket.gethostname()}:{os.getpid()}"
+
+
+MODEL_ACCESS_REFUSED = (
+    "The model gateway does not let PipesHub's background key use this model, so retrying cannot help. "
+    "Allow the model for that key in the gateway, or clear the key in the connection's identity forwarding "
+    "settings, then re-index."
+)
+
+
+def _fail_refused_model_access(result: StageResult, refusals: Sequence[GatewayPolicyError]) -> StageResult:
+    """A model-access refusal comes back the same on every attempt until an admin changes the key's access."""
+    if result.outcome is not StageOutcome.RETRY or not any(r.kind is GatewayPolicyKind.MODEL_ACCESS for r in refusals):
+        return result
+    return StageResult(outcome=StageOutcome.FAILED, reason=f"{MODEL_ACCESS_REFUSED} ({result.reason})" if result.reason else MODEL_ACCESS_REFUSED)
 
 
 class StageJobHandler:
@@ -319,6 +339,19 @@ class StageJobHandler:
         if connector_deleting is not None and await connector_deleting(job):
             # Before the state is claimed, so a held job has written nothing at all.
             raise ConnectorBeingDeleted(job.connector_id)
+        if await work_held(job.org_id, job.connector_id, models=True):
+            self._count(job.stage, "paused")
+            note(stage_outcome="paused")
+            # Off the queue, as an unpublished claim: the sweep passes over what is on hold and publishes it afterwards.
+            # Not before its publisher noted the publication: that note, coming later, would hide the claim from the sweep.
+            claim = None if job.record_events else await self._states.get(job.state_key)
+            if claim is not None and claim.published_at_ms is not None and await self._states.cas(
+                job.state_key, expected=ProgressStatus.QUEUED, new=ProgressStatus.QUEUED, patch=StageStatePatch(published_at_ms=None),
+            ):
+                return
+            raise StageInBackoff(
+                f"stage job {job.job_id}: its organisation or connector is on hold", delay_s=held_delay_s(), log_level=logging.DEBUG
+            )
         state = await self._state_for(job, io)
         if state is None:
             self._logger.debug(
@@ -385,6 +418,7 @@ class StageJobHandler:
 
         trace: JobTrace | None = None
         budget: asyncio.Timeout | None = None
+        refusals: list[GatewayPolicyError] = []
         try:
             if refusal is not None:
                 # The budget of this revision is spent: an automatic re-dispatch must not send anything. A stage the
@@ -396,9 +430,10 @@ class StageJobHandler:
                     outcome=StageOutcome.FAILED, reason=shared_refusal_reason() if state.attempt == 0 else f"{refusal[1]}{last}"
                 )
             else:
-                with llm_job(job.state_key, allowance=allowance) as trace:
+                with llm_job(job.state_key, allowance=allowance) as trace, watch_refusals() as refusals:
                     async with asyncio.timeout(stage.budget_s) as budget:
                         result = await self._run_or_resume(job, stage, io, state, prior, fingerprint)
+                    result = _fail_refused_model_access(result, refusals)
         except TimeoutError:
             if budget is not None and budget.expired():  # not a shorter timeout raised inside the stage
                 note(timeout_s=stage.budget_s)
@@ -406,7 +441,10 @@ class StageJobHandler:
                 # The stage's own deadline cut off a request that never answered: a hang is a failed send.
                 trace.meter.failed += trace.abandoned
                 trace.abandoned = 0
-            result = StageResult(outcome=StageOutcome.RETRY, reason=f"ran past its {stage.budget_s:.0f}s budget")
+            # A refusal met before the deadline (the gateway records it before settling with the fleet) still fails the stage.
+            result = _fail_refused_model_access(
+                StageResult(outcome=StageOutcome.RETRY, reason=f"ran past its {stage.budget_s:.0f}s budget"), refusals
+            )
         except ConnectorBeingDeleted:
             await self._commit_sends(job, run_attempt, trace)
             raise
@@ -416,6 +454,11 @@ class StageJobHandler:
                 # failure of this job. It waits for the budget like for any dependency that is down: backed off, no attempt
                 # spent, and ended by the pause wall with a reason that names the budget.
                 result = StageResult.paused_for_budget()
+            elif (
+                refused := _fail_refused_model_access(StageResult(outcome=StageOutcome.RETRY, reason=type(exc).__name__), refusals)
+            ).outcome is StageOutcome.FAILED:
+                # A refusal raised out of the stage (a write that embeds re-raises it) would be queued and sent again, refused the same.
+                result = refused
             else:
                 await self._commit_sends(job, run_attempt, trace)
                 # The consumer classifies it (retry or dead-letter); the reason stays for whoever looks next.

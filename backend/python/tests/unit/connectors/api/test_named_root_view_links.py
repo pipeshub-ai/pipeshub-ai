@@ -13,7 +13,11 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.mark.parametrize(("setting", "shown"), [(True, False), ("yes", False), (False, True), (None, True)])
 async def test_a_named_row_carries_a_source_link_only_when_the_record_shows_it(setting: object, shown: bool) -> None:
-    doc = {"recordName": "item.pdf", "recordType": "FILE", "webUrl": "https://console.example.com/bucket/item.pdf"}
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"s3-app": "S3"})       # the record's app, as the store holds it (the link rule reads it)
+    doc = {"recordName": "item.pdf", "recordType": "FILE", "webUrl": "https://console.example.com/bucket/item.pdf",
+           "connectorName": "S3", "connectorId": "s3-app"}
     if setting is not None:
         doc["hideWeburl"] = setting
     named = [NamedNode(key="records", id="rec-1", doc=doc)]

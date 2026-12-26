@@ -1576,7 +1576,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
         if getattr(record, "is_placeholder", False) is True:
             raise not_found_at_source(self.display_name)
         try:
-            self.logger.info(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
+            self.logger.debug(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
 
             if record.record_type == RecordType.WEBPAGE:
                 content = await self._fetch_article_content(
@@ -3194,7 +3194,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                     ServiceNowTables.KB_KNOWLEDGE, f"{ServiceNowFields.NUMBER}={key}^{self._current_article_query()}"
                 )]
             if gone:
-                self.logger.info(f"Removing {len(gone)} stored articles with no current version in ServiceNow")
+                self.logger.debug(f"Removing {len(gone)} stored articles with no current version in ServiceNow")
             for key in gone:
                 await self.data_entities_processor.delete_record_by_external_id(self.connector_id, key)
         except Exception as e:

@@ -108,7 +108,7 @@ class IndexingPipeline:
                         blocks_to_index_ids, block_ids_to_delete, rekey_ids = reconciliation_service.compute_rekey(
                             old_metadata, new_metadata
                         )
-                        logger.info(
+                        logger.debug(
                             f"Reconciliation (1:1, re-key): {len(rekey_ids)} to move, "
                             f"{len(blocks_to_index_ids)} to index, {len(block_ids_to_delete)} to delete"
                         )
@@ -130,7 +130,7 @@ class IndexingPipeline:
                         new_metadata = reconciliation_service.build_metadata(block_containers)
                         new_metadata.id_scheme = old_metadata.id_scheme
 
-                    logger.info(
+                    logger.debug(
                         f"Reconciliation (1:1): {len(blocks_to_index_ids)} to index, "
                         f"{len(block_ids_to_delete)} to delete"
                     )
@@ -143,12 +143,12 @@ class IndexingPipeline:
                 attempt = current_attempt()
                 if attempt is not None and attempt.resume:
                     # The points already written by the interrupted run are what a resume keeps.
-                    logger.info(
+                    logger.debug(
                         f"Resuming the first reconciliation pass of {record.virtual_record_id}; "
                         f"not purging its vectors"
                     )
                     return ReconciliationContext(new_metadata=new_metadata.to_dict())
-                logger.info(
+                logger.debug(
                     f"No previous metadata found for {record.virtual_record_id}, "
                     f"purging stale vectors and indexing all blocks (first reconciliation pass)"
                 )
@@ -165,13 +165,13 @@ class IndexingPipeline:
                     )
             elif prev_vrid and prev_vrid != record.virtual_record_id:
                 # N:1 case: new vrid generated, index all blocks (no diff needed)
-                logger.info(
+                logger.debug(
                     f"Reconciliation (N:1): prev_vrid={prev_vrid}, new_vrid={record.virtual_record_id}. "
                     f"Indexing all blocks with new vrid."
                 )
             else:
                 # No prev_vrid available, index all blocks
-                logger.info(
+                logger.debug(
                     f"No prev_virtual_record_id, indexing all blocks for {record.virtual_record_id}"
                 )
 
@@ -217,7 +217,7 @@ class IndexingPipeline:
                         await self.sink_orchestrator.vector_store.purge_record_vectors(
                             record.org_id, record.virtual_record_id, record
                         )
-                        self.logger.info(
+                        self.logger.debug(
                             f"Deleted old embeddings for empty document update (1:1): "
                             f"{record.virtual_record_id}"
                         )

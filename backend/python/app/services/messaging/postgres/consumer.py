@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import socket
 import threading
@@ -158,6 +159,23 @@ class RecordHeld(RequeueWithoutAttempt):
     pauses_consumer = False
 
 
+class NotDueYet(RequeueWithoutAttempt):
+    """The message carries a ``_retry_not_before`` that has not come: it waits in the queue, not as a failure and holding no slot."""
+
+    counts_toward_backstop = False
+    pauses_consumer = False
+
+
+def _seconds_until_due(payload: dict[str, Any]) -> float:
+    """Seconds until the payload's ``_retry_not_before``; 0 when it has passed, is missing or is malformed (NaN and inf included), as
+    on the Kafka consumer."""
+    try:
+        not_before = float(payload.get("_retry_not_before") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return max(0.0, not_before - time.time()) if math.isfinite(not_before) else 0.0
+
+
 def _retry_base_s() -> float:
     return float(os.getenv("PG_QUEUE_RETRY_BASE_S", "5"))
 
@@ -207,7 +225,8 @@ def _queue_write(reason: str) -> "Iterator[None]":
         raise
 
 
-# How the delivery being settled in this task ended, for its ``message.consumed`` event. Set where the queue write is asked for.
+# How the delivery being settled in this task ended, for its ``message.consumed`` event. Set where the queue write is asked for;
+# ``requeued`` (handed back to wait, no attempt used) only once the write was made.
 _settled: ContextVar["list[str] | None"] = ContextVar("pg_delivery_settled", default=None)
 
 
@@ -666,11 +685,12 @@ class PgMessagingConsumer(IMessagingConsumer):
                     timing.note(disposition="retry", reason="claim_lost")
                 return "failed"
             with _queue_write("nack_failed"):
-                if isinstance(e, DatabaseUnavailable):
+                if isinstance(e, DatabaseUnavailable | NotDueYet):
                     nacked = await self._nack_through_outage(d, delay, str(e))
                 else:
                     nacked = await self._nack(d, delay, str(e), refund=True, reissue=True)
             if nacked:
+                _note_settled("requeued")
                 timing.note(disposition="retry")
             else:
                 timing.note(disposition="retry", reason="claim_lost")
@@ -772,11 +792,12 @@ class PgMessagingConsumer(IMessagingConsumer):
         delay = delays[0] if n == 1 else delays[0] * 10
         delay = _within_lifetime(delay)
         self._handback_log["precision"] = self._handback_log.get("precision", 0) + 1
-        await self._nack(d, delay, "waiting for the embedding precision", refund=True, reissue=True)
+        if await self._nack(d, delay, "waiting for the embedding precision", refund=True, reissue=True):
+            _note_settled("requeued")
         return True
 
     async def _nack_through_outage(self, d: Delivery, delay: float, error: str) -> bool:
-        """The refunding nack of an outage hand-back, tried again while the outage also fails it. Left to expire instead, the claim
+        """The refunding nack of an outage hand-back or a message not due yet, tried again while an outage fails it. Left to expire instead, the claim
         would hand the row out again with the attempt it counted still spent, and repeated outages would dead-letter good work long
         before the hand-back backstop. The nack is conditional on this claim, as always: False (another consumer took the row once
         its claim lapsed) ends the tries."""
@@ -1013,6 +1034,8 @@ class PgMessagingConsumer(IMessagingConsumer):
                     timing.note(reason="unparseable")
                     return False, True, None, "unparseable message"
                 self._remember(parsed, seen)
+                if (wait := _seconds_until_due(parsed.payload)) > 0:
+                    raise NotDueYet("not due yet", delay_s=wait, log_level=logging.DEBUG)
                 parsed.is_final_failure = final
                 # A hand-back is a nack of the same row, so the row names the event across its retries.
                 stamp_delivery_id(parsed.payload, f"{d.topic}:{d.message_id}", parsed.org_ctx)

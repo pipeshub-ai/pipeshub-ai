@@ -31,6 +31,7 @@ vi.mock('@/lib/store/toast-store', () => ({
 
 const { useChatStore, ASSISTANT_CTX } = await import('../store');
 const { buildExternalStoreConfig } = await import('../runtime');
+const { temporaryChatStarted } = await import('../utils/delete-temporary-chat');
 
 const MODEL = { modelKey: 'model-1', modelName: 'gpt-5', modelFriendlyName: 'GPT-5' };
 const initialSettings = useChatStore.getState().settings;
@@ -88,5 +89,99 @@ describe('sending before the model list has loaded', () => {
 
     expect(toastWarning).not.toHaveBeenCalled();
     expect(streamMessageForSlot.mock.calls[0][2]).toMatchObject({ modelKey: '', modelName: '' });
+  });
+
+  it('sends nothing when a temporary chat is closed while the send waits for the list', async () => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, { isTemporaryChat: true });
+    useChatStore.setState({ activeSlotId: slotId });
+
+    const sending = send(slotId);
+    await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+    expect(temporaryChatStarted(useChatStore.getState().slots[slotId])).toBe(true);
+    useChatStore.getState().updateSlot(slotId, { temporaryChatDeleted: true });
+    loaded();
+    await sending;
+
+    expect(streamMessageForSlot).not.toHaveBeenCalled();
+    expect(useChatStore.getState().slots[slotId].sendPending).toBe(false);
+  });
+
+  it('keeps an ordinary question ordinary while the send waits', async () => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.setState({ activeSlotId: slotId });
+
+    const sending = send(slotId);
+    await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+    useChatStore.getState().setTemporaryChat(slotId, true);
+    loaded();
+    await sending;
+
+    expect(streamMessageForSlot.mock.calls[0][2]).not.toHaveProperty('temporary');
+  });
+
+  it.each([
+    ['the project', { projectScope: null }],
+    ['the chat', { activeSlotId: null }],
+  ])('keeps the actions and sources picked in a project when %s is left while the send waits', async (_, left) => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+    useChatStore.setState((state) => ({
+      activeSlotId: slotId,
+      settings: { ...state.settings, queryMode: 'agent' },
+      universalAgentToolCatalogFullNames: ['jira.create_issue'],
+      projectScope: { projectId: 'p1', toolCatalogFullNames: ['jira.create_issue'], knowledgeDefaults: { apps: ['a', 'b'], kb: [] } } as never,
+      projectKnowledgeScope: { apps: ['a'], kb: [] },
+      projectStreamTools: [],
+    }));
+    try {
+      const sending = send(slotId);
+      await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+      useChatStore.getState().setProjectScope(null);
+      useChatStore.setState(left);
+      loaded();
+      await sending;
+
+      const request = streamMessageForSlot.mock.calls[0][2];
+      expect(request).toMatchObject({ projectId: 'p1', filters: { apps: ['a'] } });
+      expect(request.agentStreamTools).toEqual([]);
+    } finally {
+      useChatStore.getState().setProjectScope(null);
+      useChatStore.setState({ universalAgentToolCatalogFullNames: [] });
+    }
+  });
+
+  it.each([
+    ['a project question', '', { projectId: 'p1' }, undefined, '?agentId=agent-1'],
+    ['a first agent question', '?agentId=agent-1', {}, 'agent-1', ''],
+  ])('sends %s to whom it was asked when the address changes while the send waits', async (_, before, chat, agentId, after) => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    window.history.replaceState(null, '', `/chat${before}`);
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, chat);
+    useChatStore.setState({ activeSlotId: slotId, agentKnowledgeScope: { apps: ['picked'], kb: [] } });
+    try {
+      const sending = send(slotId);
+      await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+      window.history.replaceState(null, '', `/chat${after}`);
+      useChatStore.setState({ agentKnowledgeScope: null });
+      loaded();
+      await sending;
+
+      const request = streamMessageForSlot.mock.calls[0][2];
+      expect(request.agentId).toBe(agentId);
+      if (agentId) expect(request.filters.apps).toEqual(['picked']);
+      else expect(request.projectId).toBe('p1');
+    } finally {
+      window.history.replaceState(null, '', '/');
+      useChatStore.setState({ agentKnowledgeScope: null });
+    }
   });
 });

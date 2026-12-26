@@ -1810,6 +1810,27 @@ class TestHandleCallback:
         assert token.access_token == "existing-tok"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("state", ["valid-state", "different-state"])
+    async def test_a_repeated_callback_reports_the_sign_in_fields_stored_with_its_tokens(self, mock_config_service, state) -> None:
+        """The repeat writes nothing, so the fields it was given describe no stored tokens: it reports the ones the
+        sign-in that spent the code stored, for the caller to finish that sign-in."""
+        mock_config_service.get_config = AsyncMock(return_value={
+            "oauth": {"state": "valid-state", "used_codes": ["auth-code"]},
+            "credentials": {"access_token": "existing-tok", "token_type": "Bearer"},
+            "setByAdmin": False, "credentialVersion": "v-first", "other": "kept-out",
+        })
+        provider = OAuthProvider(
+            _make_oauth_config(), mock_config_service, "/test/creds/path",
+            sign_in_fields={"setByAdmin": True, "credentialVersion": "v-retry"},
+        )
+
+        token = await provider.handle_callback(code="auth-code", state=state)
+
+        assert token.access_token == "existing-tok"
+        assert provider.replayed_sign_in == {"setByAdmin": False, "credentialVersion": "v-first"}
+        mock_config_service.set_config.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_callback_code_already_used_no_valid_creds(self, oauth_provider, mock_config_service):
         """State matches, code used, but no valid credentials raises error."""
         mock_config_service.get_config = AsyncMock(return_value={

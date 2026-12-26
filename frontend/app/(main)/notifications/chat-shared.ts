@@ -40,6 +40,8 @@ export function popUpChatShared(n: NotificationListItem): void {
     description: text.message,
     icon: 'chat',
     duration: TOAST_DURATION_MS,
+    // It comes up in the middle of whatever the reader is doing, so it leaves their buttons free.
+    placement: 'clear',
     action: {
       label: i18n.t('notifications.chatShared.open'),
       href: link.startsWith('/') ? link : `/${link}`,

@@ -39,6 +39,10 @@ FIELDS: dict[str, str] = {
     "ambiguous_references": "references with several candidates, skipped rather than guessed",
     "answer": "who answered: kg, walk, or why the walk did",
     "broker": "message broker: kafka, redis or postgres",
+    "cache_read_tokens": "prompt tokens the provider served from its cache",
+    "cache_reported": "whether the provider stated its cache counts, zeros included; false with zero counts means unknown",
+    "cache_write_1h_tokens": "the part of cache_write_tokens the provider keeps for an hour",
+    "cache_write_tokens": "prompt tokens the provider wrote to its cache",
     "call_site": "which indexing step made the model call; None outside indexing",
     "capability": "the database capability concerned",
     "change": "what happened to the kept request: written, cleared, resent, expired, ...",
@@ -51,6 +55,7 @@ FIELDS: dict[str, str] = {
     "connectors": "connector type names the citations came from, sorted",
     "connectors_by_type_status": "connector instances configured, by (connector type, status: disabled, syncing, failing or healthy)",
     "consumer_id": "process-local number of an indexing consumer, never reused",
+    "conversation_id": "conversation id; None outside one",
     "count": "how many",
     "demo_sources": "whether a citation came from a demo connector",
     "direction": "input or output",
@@ -65,6 +70,7 @@ FIELDS: dict[str, str] = {
     "error_class": "class of the failure, from the closed set of app.utils.error_class; None when it succeeded",
     "error_code": "class name of the error",
     "event_type": "event type of the broker message",
+    "expected": "whether the caller said beforehand that this answer is a normal one for the request, such as a cache miss",
     "external_references": "references to names no file in the repo defines",
     "files_without_facts": "files whose stored facts could not be read",
     "fresh_until": "time.monotonic() of this process past which the count is too old to serve; None with no count",
@@ -91,6 +97,7 @@ FIELDS: dict[str, str] = {
     "mime_type": "the record's MIME type, or none",
     "mode": "which mode, from a closed set named in the event's summary",
     "model": "model name as an administrator configured it, or other",
+    "new_conversation": "whether the conversation had no turn before the request that made the call",
     "node_count": "nodes returned",
     "ok": "whether it succeeded",
     "oldest_pending_age_seconds": "how long the oldest pending item has waited, in seconds",
@@ -105,6 +112,7 @@ FIELDS: dict[str, str] = {
     "pool_idle": "pooled connections open and not in use",
     "pool_max": "most connections the pool may open",
     "pool_size": "connections the pool holds open",
+    "principal_key": "opaque key of whose provider prompt cache the call may share (the person a run is for); never the identity itself",
     "provider": "provider name",
     "query": "which read: descendants or levels",
     "query_count": "number of queries in the request",
@@ -152,6 +160,7 @@ FIELDS: dict[str, str] = {
     "tokens_out": "model tokens received; None when the provider reported none",
     "tool": "tool name",
     "tool_calls": "tool calls the run made",
+    "tool_list_id": "number this process gave a tool list within its request, read with app.agents.agent_loop.agent_call_events.sent_tools while the request lives; None without tools",
     "topic": "broker topic name",
     "trigger": "what triggered it",
     "turns": "model turns the run took",
@@ -813,7 +822,7 @@ _event(
 )
 _event(
     "message.consumed",
-    "One delivery of a broker message ended: success, skipped (acknowledged without work), retry or dead_letter. lag_ms is from the broker's timestamp of the message (kafka, redis) or the one its producer stamped in it (postgres)",
+    "One delivery of a broker message ended: success, skipped (acknowledged without work), requeued (handed back to wait, no attempt used), retry or dead_letter. lag_ms is from the broker's timestamp of the message (kafka, redis) or the one its producer stamped in it (postgres)",
     "broker",
     "topic",
     "message_type",
@@ -1012,6 +1021,12 @@ _event(
     "permission.serving.degraded",
     "Searches that a provider answered with less than its full search (searchDegraded), by how they were read: scopes (the scope filter was carried) or legacy",
     "plan",
+)
+
+_event(
+    "permission.serving.switched_on_with_fields",
+    "A process switched the deployment's default to scope-filter serving in the same start that first turned the scope fields on (one upgrade did "
+    "both: a pass may predate writers that track nothing)",
 )
 
 _event(
@@ -1510,6 +1525,13 @@ _event(
     "connector",
 )
 _event(
+    "connector.sync.start_refused",
+    "A request to sync met a run in progress at the concurrency limit and was recorded on that run (live_run_recorded), or met a run a person asked to stop and was dropped (live_run_stopped), or was a full sync that met a live run and was recorded as a catch-up only (live_run_full_not_recorded); no run was stopped or queued over it. trigger is the caller: event, boot or failed_start",
+    "connector",
+    "reason",
+    "trigger",
+)
+_event(
     "graph.schema.not_ensured",
     "The connector service could not ensure the graph schema at start, after its retries",
 )
@@ -1565,6 +1587,29 @@ _event(
     "chat_mode",
     "search_type",
     "streaming",
+)
+_event(
+    "agent.model_call.started",
+    "An agent's model call was sent. source: the agent route (main, sub_agent, single_shot, ...), never an agent's name",
+    "source",
+    "provider",
+    "model",
+    "principal_key",
+    "conversation_id",
+    "new_conversation",
+    "tool_list_id",
+)
+_event(
+    "agent.model_call.finished",
+    "An agent's model call finished, with the prompt-cache counts its provider reported. source: as for agent.model_call.started",
+    "source",
+    "provider",
+    "model",
+    "tokens_in",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "cache_write_1h_tokens",
+    "cache_reported",
 )
 _event(
     "agent.run.started",
@@ -1750,6 +1795,7 @@ _event(
     "status_class",
     "duration_seconds",
     "library",
+    "expected",
 )
 _event(
     "db.pool.sampled",
@@ -1758,4 +1804,9 @@ _event(
     "pool_size",
     "pool_idle",
     "pool_max",
+)
+_event(
+    "outbound_address.refused",
+    "Something asked to connect to an address the deployment never reaches for a customer (a connector, model, MCP or sign-in server's host, or a page to fetch). kind: metadata (link-local or cloud metadata), loopback (this machine) or private (any other address or name that is not public). Never the address or the host name",
+    "kind",
 )
