@@ -65,13 +65,14 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     await repo.appendMessages(chat._id, org, rest);
     expect(await repo.transferOwners(org, [chat._id], bob, ann)).to.deep.equal([chat._id]);
     await repo.appendMessages(chat._id, org, [...(await turn(org, 'plover', OWN, true)), ...(await turn(org, 'curlew', OWN, false))]);
-    // Turns of `bob`'s copied in since: the rows name who asked for them, and no note says who said them.
-    const copies = [...(await turn(org, 'wigeon', CITED, true)), ...(await turn(org, 'gadwall', READ, false))];
-    await repo.appendMessages(
-      chat._id,
-      org,
-      copies.map((row) => ({ ...row, copied: true, ...(row.messageType === 'user_query' ? { authorUserId: bob } : { requestedBy: bob }) }) as NewMessage),
-    );
+    // Turns copied in since. The first two name who asked for them and no note says who said them; of the last two the
+    // note alone says it: `bob`, and nobody.
+    const copyOf = (rows: NewMessage[], of: (row: NewMessage) => object) =>
+      repo.appendMessages(chat._id, org, rows.map((row) => ({ ...row, ...of(row), copied: true }) as NewMessage));
+    const asked = (row: NewMessage) => (row.messageType === 'user_query' ? { authorUserId: bob } : { requestedBy: bob });
+    await copyOf([...(await turn(org, 'wigeon', CITED, true)), ...(await turn(org, 'gadwall', READ, false))], asked);
+    await copyOf(await turn(org, 'pintail', CITED, true), () => ({ metadata: { partAuthorId: bob } }));
+    await copyOf(await turn(org, 'smew', READ, false), () => ({ metadata: { partAuthorId: null } }));
     const rows = await repo.appendMessages(chat._id, org, [
       question('the last question'),
       { messageType: 'bot_response', content: 'the last answer', createdAt: new Date(), updatedAt: new Date() },
@@ -148,7 +149,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     const words = (
       await told('follow-up', org, ann, await copied(org, ann, await inOrg(org, () => handedOver(org, bob, ann), ann)))
     ).map((t) => t.content);
-    expect(words).to.include.members(['heron asked', 'osprey asked', 'curlew answered']);
+    // A copy leaves another person's answer from before labels behind, and a question left with no answer goes with it.
+    expect(words).to.include.members(['plover asked', 'plover answered', 'curlew asked', 'curlew answered']);
     expect(words).to.not.include.members(['heron answered']);
     expect(words).to.not.include.members(['osprey answered']);
   });
@@ -173,9 +175,9 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         expect(answersOf(await ask(), 'osprey')).to.deep.equal([]);
       });
 
-      it('leaves out what the page leaves out: a copied answer that names who asked for it', async () => {
+      it("leaves out a copied answer that names or notes somebody else, or is noted as nobody's", async () => {
         const all = await ask();
-        expect([...answersOf(all, 'wigeon'), ...answersOf(all, 'gadwall')]).to.deep.equal([]);
+        expect(['wigeon', 'gadwall', 'pintail', 'smew'].flatMap((name) => answersOf(all, name))).to.deep.equal([]);
       });
 
       it("keeps the owner's own answers, with what an agent read for them", async () => {
