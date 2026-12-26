@@ -64,7 +64,7 @@ from app.utils.record_access import knowledge_user_id_of
 
 from .catalog import ConnectorCatalog
 from .listing_citations import cite_listed_records, context_facts, row_facts
-from .models import NavigationView
+from .models import NavigationView, NodeRow
 from .navigator import GraphNavigator, ListingFailedError
 from .ops import INVALID_CALL
 from .ops.entity_filters import remember_record_groups
@@ -105,11 +105,11 @@ from .views import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from app.agent_loop_lib.core.messages import Part
     from app.agent_loop_lib.core.types import ToolResult
     from app.agent_loop_lib.tools.base import Tool
-
-    from .models import NodeRow
 
 logger = logging.getLogger(__name__)
 
@@ -770,12 +770,28 @@ class KnowledgeGraph:
         if view.pagination is not None:
             view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
         fetchable = set(_record_ids_in_view(view))
-        cite_refs = await cite_listed_records(state, graph_provider, org_id, _listed_facts(view, fetchable))
         # A cursor page is past the first: no header, breadcrumbs or related again.
         shown_page = 2 if cursor else page
-        text, emitted = render_navigation_view_with_ids(view, shown_page, record_id_shortener, cite_refs)
-        # Only the groups this reply shows: the opened node and rows past the byte cap or the
-        # access filters above are left out, and the path only on the first page.
+        facts = _listed_facts(view, fetchable)
+        renders: list[tuple[str, list[str]]] = []
+
+        def render(cite_refs: Mapping[str, str]) -> dict[str, str]:
+            """Render the listing, and return its facts as it printed them."""
+            shortened: dict[str, NodeRow | str] = {}
+            renders.append(
+                render_navigation_view_with_ids(view, shown_page, record_id_shortener, cite_refs, shortened),
+            )
+            return {**facts, **{
+                rid: row_facts(cut) if isinstance(cut, NodeRow) else context_facts(cut)
+                for rid, cut in shortened.items() if rid in facts
+            }}
+
+        cite_refs = await cite_listed_records(state, graph_provider, org_id, facts, shown=render)
+        if not renders:
+            render(cite_refs)
+        text, emitted = renders[-1]
+        # Only the groups this reply shows: rows the access filters above removed are not
+        # in it, and the path only on the first page.
         # search(entity_ids) re-checks every record anyway.
         path = view.breadcrumbs if shown_page == 1 else []
         shown = set(emitted) | {crumb.id for crumb in path}
@@ -1150,6 +1166,7 @@ class KnowledgeGraph:
         result_summary=lambda args, result: _timeline_result_summary(args, result),
         display_name="Searched the knowledge base",
     )
+    @gate_once_per_call
     async def search(
         self,
         query: str | None = None,
@@ -1236,6 +1253,7 @@ class KnowledgeGraph:
         args_summary=lambda args: f'Summarized results for "{args.get("query", "")}"' if args.get("query") else None,
         display_name="Summarized results in isolation",
     )
+    @gate_once_per_call
     async def summarize(
         self,
         query: str,
@@ -1347,6 +1365,7 @@ class KnowledgeGraph:
         ),
         display_name="Searched knowledge graph entities",
     )
+    @gate_once_per_call
     async def search_entities(
         self,
         query: str | None = None,
@@ -1364,6 +1383,7 @@ class KnowledgeGraph:
             named_entity_kinds=named_entity_kinds,
         )
 
+    @gate_once_per_call
     async def _search_entities_with_queries(
         self,
         query: str | None = None,
@@ -1461,6 +1481,7 @@ class KnowledgeGraph:
         ),
         display_name="Found records connected to entity",
     )
+    @gate_once_per_call
     async def find_records_by_entity(
         self,
         entity_id: str | None = None,
@@ -1586,6 +1607,7 @@ class KnowledgeGraph:
         args_summary=lambda args: "Queried records",
         display_name="Queried records",
     )
+    @gate_once_per_call
     async def find_records(
         self,
         where: list[dict[str, Any]] | None = None,
@@ -1676,6 +1698,7 @@ class KnowledgeGraph:
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         display_name="Found records by typed value",
     )
+    @gate_once_per_call
     async def find_records_by_value(
         self,
         kinds: list[str] | None = None,
@@ -1744,6 +1767,7 @@ class KnowledgeGraph:
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         display_name="Found entities mentioned together",
     )
+    @gate_once_per_call
     async def find_co_mentioned_entities(
         self, entity_ids: list[str], kinds: list[str] | None = None, limit: int = 20,
     ) -> tuple[bool, str]:
@@ -1817,6 +1841,7 @@ class KnowledgeGraph:
         ),
         display_name="Found records linked to a person",
     )
+    @gate_once_per_call
     async def find_records_by_person(
         self,
         person: str | None = None,
@@ -1900,6 +1925,7 @@ class KnowledgeGraph:
         result_summary=lambda args, result: _search_by_entities_result_summary(args, result),
         display_name="Searched records mentioning named entities",
     )
+    @gate_once_per_call
     async def search_by_entities(
         self,
         mentions: list[dict[str, Any]] | None = None,
@@ -1918,14 +1944,17 @@ class KnowledgeGraph:
         from .entity_search_surface import retired_tools
         return retired_tools(self, tools, knowledge_graph_policy_in(self.state))
 
+    @gate_once_per_call
     async def _merged_find_records_by_entity(self, **args: Any) -> tuple[bool, str]:  # noqa: ANN401
         from .ops.merged_listings import find_records_for_entity
         return await find_records_for_entity(self.state, **args)
 
+    @gate_once_per_call
     async def _merged_find_records_by_person(self, **args: Any) -> tuple[bool, str]:  # noqa: ANN401
         from .ops.merged_listings import find_records_for_person
         return await find_records_for_person(self.state, **args)
 
+    @gate_once_per_call
     async def _merged_find_records_by_value(self, **args: Any) -> tuple[bool, str]:  # noqa: ANN401
         from .ops.merged_listings import find_records_for_value
         return await find_records_for_value(self.state, **args)
@@ -2176,6 +2205,7 @@ class KnowledgeGraph:
         result_summary=lambda args, result: _timeline_result_summary(args, result),
         display_name="Searched the knowledge base over time",
     )
+    @gate_once_per_call
     async def search_timeline(
         self,
         query: str | None = None,

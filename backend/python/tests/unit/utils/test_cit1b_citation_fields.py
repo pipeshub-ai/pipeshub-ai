@@ -110,7 +110,7 @@ class TestFieldsOnTheAnswerPath:
         assert meta["indexedAt"] == "2026-12-16T09:00:00.000Z"
 
     def test_the_text_at_the_span_is_the_quote(self) -> None:
-        # QA-CIT1b-7: offsets and quote count the same (normalised) text, in code points.
+        # offsets and quote count the same (normalised) text, in code points.
         text = "Ünïcode  😀 plan\n\nships"
         [citation] = _cite([_with_block(_stored_record("rec-1"), data=text)])
         meta = citation["metadata"]
@@ -119,7 +119,7 @@ class TestFieldsOnTheAnswerPath:
         assert span == {"start": 0, "end": len(exact)}
 
     def test_a_search_hit_carries_no_quote_until_the_answer_cites_it(self) -> None:
-        # QA-CIT1b-3: the quote is a cited block's, never every search hit's; the hit's metadata is not changed.
+        # the quote is a cited block's, never every search hit's; the hit's metadata is not changed.
         record = _stored_record("rec-1")
         block = record["block_containers"]["blocks"][0]
         url = "https://app.example/record/rec-1/preview#blockIndex=0"
@@ -192,7 +192,7 @@ class TestFieldsOnTheAnswerPath:
         assert citation["metadata"]["blockId"] == "blk-1"
 
     def test_a_table_row_has_references_and_no_quote(self) -> None:
-        # QA-CIT1b-2: a row's sentence is written by a model, not the source's words.
+        # a row's sentence is written by a model, not the source's words.
         record = _with_block(
             _stored_record("rec-1", external_revision_id="etag-7"), type="table_row",
             data={"row_natural_language_text": "Revenue for Q1 was 10 million", "row_number": 2},
@@ -226,7 +226,7 @@ class TestNoStandInRevision:
         assert merged["indexed_at"] == "2025-12-16T16:00:00.000Z"
         [citation] = _cite([merged])
         assert "externalRevisionId" not in citation["metadata"]
-        # QA-CIT1b-10: the md5 is of the shared bytes, true of the copy too.
+        # the md5 is of the shared bytes, true of the copy too.
         assert citation["metadata"]["recordHash"] == _sri("md5", bytes.fromhex(MD5))
 
     def test_a_file_changed_but_not_indexed_again_is_cited_at_the_revision_its_text_is_of(self) -> None:
@@ -372,7 +372,7 @@ class TestChatCitation:
 
     @pytest.mark.parametrize("agent", [False, True])
     def test_a_container_whose_text_is_in_its_fragments_stays_text_free(self, agent: bool) -> None:
-        # QA-CIT1b-1: the fragment enrichment runs after the metadata is built and wrote the words back.
+        # the fragment enrichment runs after the metadata is built and wrote the words back.
         [citation] = _cite([_split_chat_record()], agent=agent)
         _assert_text_free(citation)
         # Text joined from children is no quote (QA r2-1), so not hashed either; the block is still named.
@@ -524,7 +524,7 @@ class TestHashes:
             assert block_hash(other) is None, other
 
     def test_one_encoding_per_label(self) -> None:
-        # QA-CIT1b-8: every `<alg>-` digest is base64 (SRI).
+        # every `<alg>-` digest is base64 (SRI).
         for value in (block_hash(RECON), quote_hash("x")):
             alg, digest = value.split("-", 1)
             assert alg == "sha256" and len(base64.b64decode(digest, validate=True)) == 32

@@ -420,12 +420,31 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/compose_sandbox_env_test.sh
 
+      # The runner's own Compose is newer than many hosts': render with the oldest release install.sh accepts. The key
+      # follows the test, which pins that release and its sha256.
+      - name: Cache the oldest supported Docker Compose
+        if: steps.changes.outputs.changed == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pipeshub/compose-floor
+          key: compose-floor-${{ hashFiles('deployment/docker-compose/tests/compose_floor_test.sh') }}
+
+      - name: The oldest supported Docker Compose reads every compose file
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          COMPOSE_FLOOR_DOWNLOAD: '1'
+        run: bash deployment/docker-compose/tests/compose_floor_test.sh
+
       # installer_test.sh has existed with ~184 assertions and was not run by
       # any workflow. It needs neither Docker nor network, so there is no
       # reason for it not to gate a deployment change.
       - name: Installer unit tests
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/installer_test.sh
+
+      - name: Installer upgrade and day-2 command tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/installer_day2_test.sh
 
       - name: One-click upgrade helper tests
         if: steps.changes.outputs.changed == 'true'
@@ -468,6 +487,18 @@ jobs:
       - name: Entrypoint ownership pass tests
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/entrypoint_ownership_test.sh
+
+      # A new caller of the schema upgrade can be in any folder, so this one runs on every pull request.
+      - name: Every caller of the schema upgrade stops the app first
+        run: bash deployment/docker-compose/tests/migrate_callers_test.sh
+
+      - name: Every PostgreSQL service waits for the migration job and stops while it runs
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/compose_migrate_deps_test.sh
+
+      - name: An upgrade stops the app before the migration job and starts it after
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/compose_migrate_order_test.sh
 
   workflow-lint:
     name: Lint GitHub Actions workflows

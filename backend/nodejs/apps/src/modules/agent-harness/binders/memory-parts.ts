@@ -11,6 +11,8 @@ import { getConversationRepository } from '../../../libs/repositories/conversati
 import { getOrgRepository } from '../../../libs/repositories/org';
 import { getUserRepository } from '../../../libs/repositories/user';
 import type { UserRepository } from '../../../libs/repositories/user/types';
+import type { PartRegistry } from '../ports/part-registry';
+import type { MemoryIndexFeed } from '../ports/memory-index-feed';
 import { silentHarnessLogger } from '../application/harness-log';
 import { PartChangeConsumer } from '../application/memory-parts/part-change-consumer';
 import { PartIngestion } from '../application/memory-parts/part-ingestion';
@@ -50,6 +52,9 @@ export interface MemoryPartServices {
   consumer: PartChangeConsumer;
   reconciler: PartReconciler;
   index: MemoryIndexAuthority;
+  /** The registry and feed the index reads, for the pre-run packet's gate (memory v2 B1). */
+  registry: PartRegistry;
+  feed: MemoryIndexFeed;
 }
 
 export const bindMemoryParts: HarnessBinder = ({
@@ -117,6 +122,8 @@ export const bindMemoryParts: HarnessBinder = ({
           feed,
           erasedAuthors,
         }),
+        registry,
+        feed,
       };
     })
     .inSingletonScope();
