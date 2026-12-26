@@ -707,7 +707,10 @@ class ConfigurationService:
                     "username": os.getenv("OPENSEARCH_USERNAME", "admin"),
                     "password": os.getenv("OPENSEARCH_PASSWORD", "admin"),
                     "useSsl": os.getenv("OPENSEARCH_USE_SSL", "false").lower() == "true",
-                    "verifyCerts": os.getenv("OPENSEARCH_VERIFY_CERTS", "false").lower() == "true",
+                    # Empty is "not said", which OpenSearchConfig decides from the security profile.
+                    "verifyCerts": (os.getenv("OPENSEARCH_VERIFY_CERTS") or "").strip().lower() == "true"
+                    if (os.getenv("OPENSEARCH_VERIFY_CERTS") or "").strip() else None,
+                    "caCerts": os.getenv("OPENSEARCH_CA_CERTS") or None,
                     # HNSW / quantization tuning — all optional; defaults match OpenSearchConfig.
                     "m": int(os.getenv("OPENSEARCH_HNSW_M", "16")),
                     "efConstruction": int(os.getenv("OPENSEARCH_EF_CONSTRUCTION", "128")),

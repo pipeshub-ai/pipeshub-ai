@@ -264,6 +264,8 @@ class MariaDBClient:
             "user": self.user,
             "password": self.password,
             "connect_timeout": self.timeout,
+            # On unless it is said to be off: the server could then ask for a file of this machine.
+            "local_infile": False,
         }
         if self.host.startswith("/"):
             kwargs["unix_socket"] = self.host
@@ -695,7 +697,8 @@ def _read_only(
     """The read-only exchange of ``execute_read_only_query``, on the blocking driver."""
     conn = mariadb.connect(**kwargs)
     try:
-        cursor = conn.cursor()
+        # Buffered, the driver would hold the whole result in memory before the cap takes its rows.
+        cursor = conn.cursor(buffered=max_rows is None)
         cursor.execute("SET SESSION TRANSACTION READ ONLY")
         try:
             cursor.execute(f"SET SESSION max_statement_time = {float(timeout_s):g}")

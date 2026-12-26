@@ -528,7 +528,7 @@ services:
         soft: 65536
         hard: 65536
     ports: 
-    - "6379:6379"
+    - "127.0.0.1:6379:6379"
     restart: always
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}

@@ -5,6 +5,7 @@ import {
   LocalSyncRootMissingError,
   type BatchPayload,
 } from './watcher/connector-fs-watcher';
+import type { RootRequest } from './persistence/approved-roots';
 import { LocalSyncJournal, type ConnectorMeta, type JournalRecord } from './persistence/journal';
 import { expandWatchEventsForReplay, type WatchEvent } from './watcher/replay-event-expander';
 import {
@@ -84,6 +85,8 @@ export interface BootstrapResult {
 export interface LocalSyncManagerOptions {
   app: Pick<Electron.App, 'getPath'>;
   onStatusChange?: (status: ConnectorStatus) => void;
+  /** Whether the person at this computer agreed to sync this folder. Asked before anything is mounted or kept. */
+  approveRoot: (request: RootRequest) => Promise<boolean>;
 }
 
 export interface StartArgs {
@@ -202,7 +205,7 @@ function loadWatcherStateFiles(baseDir: string, connectorId: string): FileSnapsh
   }
 }
 
-function normalizeSyncRootPath(rootPath: string): string {
+export function normalizeSyncRootPath(rootPath: string): string {
   const resolved = path.resolve(String(rootPath || ''));
   try {
     return fs.realpathSync.native(resolved);
@@ -243,6 +246,7 @@ function buildRuntimeSignature(args: RuntimeSignatureArgs): string {
 export class LocalSyncManager {
   app: Pick<Electron.App, 'getPath'>;
   onStatusChange?: (status: ConnectorStatus) => void;
+  private readonly approveRoot: LocalSyncManagerOptions['approveRoot'];
   baseDir: string;
   journal: LocalSyncJournal;
   private runtimes: Map<string, RuntimeState>;
@@ -254,8 +258,9 @@ export class LocalSyncManager {
   /** Per connector: the full walk still being built, whichever run started it. */
   private walksInFlight: Map<string, WalkInFlight>;
 
-  constructor({ app, onStatusChange }: LocalSyncManagerOptions) {
+  constructor({ app, onStatusChange, approveRoot }: LocalSyncManagerOptions) {
     this.app = app;
+    this.approveRoot = approveRoot;
     this.onStatusChange = onStatusChange;
     this.baseDir = path.join(this.app.getPath('userData'), 'local-sync-journal');
     this.journal = new LocalSyncJournal(this.baseDir);
@@ -269,6 +274,21 @@ export class LocalSyncManager {
 
   getRootPath(connectorId: string): string | null {
     return this.journal.getMeta(connectorId)?.rootPath || null;
+  }
+
+  /**
+   * The root whose files the connected server may read; null until the person at this computer said yes to it for that
+   * server. The journal may still name the server used before.
+   */
+  getServedRootPath(
+    connectorId: string,
+    connectedTo: string | null | undefined,
+    isApproved: (request: RootRequest) => boolean,
+  ): string | null {
+    const meta = this.journal.getMeta(connectorId);
+    if (!meta?.rootPath || !connectedTo) return null;
+    const rootPath = normalizeSyncRootPath(meta.rootPath);
+    return isApproved({ connectorId, rootPath, apiBaseUrl: connectedTo }) ? meta.rootPath : null;
   }
 
   private emitStatus(connectorId: string): void {
@@ -359,6 +379,8 @@ export class LocalSyncManager {
     if (
       existing
       && existing.startSignature === startSignature
+      // Another server needs its own yes for the folder.
+      && existing.apiBaseUrl === apiBaseUrl
       && (existing.watcherState === 'watching' || existing.watcherState === 'starting')
     ) {
       this.emitStatus(connectorId);
@@ -366,6 +388,14 @@ export class LocalSyncManager {
     }
 
     const normalizedRootPath = normalizeSyncRootPath(rootPath);
+    // Before the question too: a yes to a folder that cannot be mounted would replace the yes to the one that is.
+    this.assertRootPathAvailable(normalizedRootPath, connectorId);
+    // The path comes from the server: this computer's person has the last word on it.
+    if (!(await this.approveRoot({ connectorId, connectorName, rootPath: normalizedRootPath, apiBaseUrl }))) {
+      throw new Error(
+        `Syncing this folder was not approved on this computer: ${normalizedRootPath}. Choose it with the folder picker to allow it.`,
+      );
+    }
     this.assertRootPathAvailable(normalizedRootPath, connectorId);
     this.rootPathStartLocks.set(normalizedRootPath, { connectorId, connectorName });
 
