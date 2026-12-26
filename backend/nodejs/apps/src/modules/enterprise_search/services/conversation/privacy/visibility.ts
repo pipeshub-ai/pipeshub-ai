@@ -7954,12 +7954,12 @@ export async function includableRows<R extends object>(
       }
       if (!isLabelledType(row)) return sealed(m);
       const withheld = isWithheld(row);
-      const cut =
-        !withheld &&
-        answerOfAnother(row, reader, ownerId) &&
-        (before || givenEarlierResults(row));
+      const others = answerOfAnother(row, reader, ownerId);
+      const cut = !withheld && others && (before || givenEarlierResults(row));
       if (withheld || cut) before = true;
-      return cut ? blank(m) : sealed(m);
+      if (cut) return blank(m);
+      // As text, never with what its tools were asked and returned: the page shows no more of it.
+      return sealed(others ? othersText(m) : m);
     });
   }
   /** A row read with no id has no stored label: shown before labels to its asker and to readers from then. */
